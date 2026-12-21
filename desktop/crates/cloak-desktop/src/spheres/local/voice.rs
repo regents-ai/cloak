@@ -25,12 +25,11 @@ use cloak_desktop_service::domains::voice::{
     VoiceNote, VoiceNoteSource, VoicePackState,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, WORST_CJK_RTL, WORST_NAME, act_btn,
-    action_group, banner, btn, card_box, col, end_truncate, ensure_global_window_eviction,
-    format_bytes, human_plural, inset_text_box, kv_sub, middle_truncate, page_header, pick,
-    progress_bar_toned, quiet_value, row_sub, row_wrap, section_heading_sm, section_heading_xs,
-    section_sub, selectable_text, status_pill, window_mount_hook, wrap_bar,
+    BreakUiMode, Btn, FormPageBuilder, Format, MeterCard, NoticeTone, PageHeader, PostureBanner,
+    PrivacyBadgeTone, Row, StatusPill, UiSurface, WindowStore,
 };
+const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
+const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, VirtualListScrollHandle,
@@ -125,7 +124,7 @@ fn ensure_voice_ui_mounted(
     window: &mut Window,
     cx: &mut App,
 ) {
-    ensure_global_window_eviction::<Entity<VoiceUiState>, VoiceUiGlobal>(window_id, window, cx);
+    WindowStore::ensure_eviction::<Entity<VoiceUiState>, VoiceUiGlobal>(window_id, window, cx);
     if service.snapshot().is_ok_and(|s| s.locked) {
         return;
     }
@@ -136,7 +135,7 @@ fn ensure_voice_ui_mounted(
     }
 
     let mut input = |placeholder, limit| {
-        cx.new(|cx| cloak_ui_kit::capped_input(window, cx, placeholder, limit))
+        cx.new(|cx| cloak_ui_kit::InputCap::capped_input(window, cx, placeholder, limit))
     };
     let title_inp = input("Note title (e.g. Weekly design sync)", 256);
     let transcript_inp = input(
@@ -314,13 +313,18 @@ fn dismissible_notice_row(
         .min_w_0()
         .gap_2()
         .items_start()
-        .child(div().flex_1().min_w_0().child(banner(tone, title, msg, cx)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(PostureBanner::new(tone, title).body(msg).render(cx)),
+        )
         .when_some(dismiss_id, |row, id| {
             let click = cx.listener(move |this, _, _, cx| {
                 dismiss(&this.service);
                 cx.notify();
             });
-            row.child(act_btn(id, "Dismiss", Btn::Ghost, click))
+            row.child(Btn::act(id, "Dismiss", Btn::Ghost, click))
         })
 }
 
@@ -386,34 +390,38 @@ impl WorkspaceWindow {
         let svc_mount = self.service.clone();
 
         local_page_shell("local-voice-page")
-            .child(window_mount_hook(move |window, cx| {
+            .child(WindowStore::mount_hook(move |window, cx| {
                 ensure_voice_ui_mounted(&win_id_mount, &svc_mount, workspace, window, cx);
             }))
-            .child(page_header(
-                "Local Voice & Offline Translate",
-                Some(
-                    format!(
-                        "Host OS: {} ({}) — Speech Output, On-Device Dictation, \
+            .child(
+                PageHeader::new("Local Voice & Offline Translate")
+                    .maybe_subtitle(Some(
+                        format!(
+                            "Host OS: {} ({}) — Speech Output, On-Device Dictation, \
                          Encrypted Voice Notes, and Offline Translate stay on this device.",
-                        friendly_os_name(caps.os),
-                        caps.arch
-                    )
-                    .into(),
-                ),
-                Some(
-                    row_wrap()
-                        .child(local_boundary_pill(
-                            "On-device audio only",
-                            PrivacyBadgeTone::LocalOnly,
-                            cx,
-                        ))
-                        .when(routed_to_notes, |row| {
-                            row.child(status_pill("Voice Notes ready", NoticeTone::InfoBlue, cx))
-                        })
-                        .into_any_element(),
-                ),
-                cx,
-            ))
+                            friendly_os_name(caps.os),
+                            caps.arch
+                        )
+                        .into(),
+                    ))
+                    .maybe_right(Some(
+                        UiSurface::row_wrap()
+                            .child(local_boundary_pill(
+                                "On-device audio only",
+                                PrivacyBadgeTone::LocalOnly,
+                                cx,
+                            ))
+                            .when(routed_to_notes, |row| {
+                                row.child(StatusPill::label(
+                                    "Voice Notes ready",
+                                    NoticeTone::InfoBlue,
+                                    cx,
+                                ))
+                            })
+                            .into_any_element(),
+                    ))
+                    .render(cx),
+            )
             .child(self.render_speech_output_section(&snap, &sess, online_ok, cx))
             .child(self.render_dictation_section(&snap, voice_ui.read(cx), cx))
             .child(self.render_voice_notes_section(&snap, &voice_ui, break_mode, narrow_320, cx))
@@ -437,7 +445,7 @@ impl WorkspaceWindow {
                     "{} · {} pinned SHA-256 files ({}) · Voice {SUPERTONIC_VOICE_NAME}",
                     cap.engine_label,
                     snap.pack_file_count,
-                    format_bytes(snap.pack_total_bytes),
+                    Format::bytes(snap.pack_total_bytes),
                 ),
                 None,
             ),
@@ -449,7 +457,7 @@ impl WorkspaceWindow {
                 let (pct, bytes) = download_progress(*downloaded_bytes, *total_bytes);
                 let cur = current_file
                     .as_deref()
-                    .map(|f| format!(" · {}", middle_truncate(f, 34)))
+                    .map(|f| format!(" · {}", Format::middle_truncate(f, 34)))
                     .unwrap_or_default();
                 (
                     format!("Downloading {pct}%"),
@@ -471,7 +479,7 @@ impl WorkspaceWindow {
                 )
             }
             VoicePackState::Ready { loaded } => (
-                pick(*loaded, "Ready · Loaded", "Installed · Files present").to_owned(),
+                Format::pick(*loaded, "Ready · Loaded", "Installed · Files present").to_owned(),
                 if *loaded {
                     NoticeTone::LiveGreen
                 } else {
@@ -480,7 +488,7 @@ impl WorkspaceWindow {
                 format!(
                     "{} · {} ({}s idle unload; works 100% offline)",
                     cap.engine_label,
-                    pick(
+                    Format::pick(
                         *loaded,
                         "Resident in Memory Governor",
                         "Cloak will check the files before playback"
@@ -492,7 +500,7 @@ impl WorkspaceWindow {
             VoicePackState::Failed { reason } => (
                 "Voice pack error".to_owned(),
                 NoticeTone::ErrorRed,
-                end_truncate(reason, 120),
+                Format::end_truncate(reason, 120),
                 None,
             ),
         };
@@ -503,7 +511,7 @@ impl WorkspaceWindow {
             .as_deref()
             .unwrap_or("No local audio player found");
         let runtime_status = if cap.synthesis_runtime_ready {
-            pick(
+            Format::pick(
                 cap.audio_backend.is_some(),
                 "Built-in ONNX Runtime ready (in-process · offline)",
                 "Built-in ONNX Runtime ready; no local audio player detected",
@@ -532,16 +540,12 @@ impl WorkspaceWindow {
             }
         };
 
-        action_group(
-            "voice-tts-group",
-            "1. Speech Output · Supertonic 3 Offline TTS",
-            Some(
+        FormPageBuilder::group_section("voice-tts-group", "1. Speech Output · Supertonic 3 Offline TTS", Some(
                 "Cloak checks all 7 files with SHA-256 before playback. Installed packs work offline."
                     .into(),
-            ),
-            [
-                row_sub("Supertonic 3 Voice Pack", pack_detail, controls, cx),
-                kv_sub(
+            ), [
+                Row::sub("Supertonic 3 Voice Pack", pack_detail, controls, cx),
+                Row::kv_sub(
                     "Audio Backend & Synthesis Runtime",
                     format!(
                         "Revision {} · Audio output: {audio_backend_label}",
@@ -550,23 +554,16 @@ impl WorkspaceWindow {
                     runtime_status,
                     cx,
                 ),
-            ],
-            cx,
-        )
+            ], None, cx)
         .id("voice-section-tts")
         .when_some(bar_pct, |el, pct| {
-            el.child(progress_bar_toned(pct, pack_tone, cx))
+            el.child(MeterCard::bar(pct, pack_tone, cx))
         })
         .when(pack_ready && !snap.synthesis_available, |el| {
             let msg = cap.unavailable_reason.clone().unwrap_or_else(|| {
                 "Offline synthesis playback is not ready on this host yet.".to_owned()
             });
-            el.child(banner(
-                NoticeTone::Neutral,
-                "Local Audio Output Unavailable",
-                msg,
-                cx,
-            ))
+            el.child(PostureBanner::new(NoticeTone::Neutral, "Local Audio Output Unavailable").body(msg).render(cx))
         })
         .when_some(playback_notice, |el, (tone, msg, dismissible)| {
             el.child(dismissible_notice_row(
@@ -598,11 +595,11 @@ impl WorkspaceWindow {
         sample_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let base = row_wrap()
+        let base = UiSurface::row_wrap()
             .flex_shrink_0()
-            .child(status_pill(pack_badge, pack_tone, cx));
+            .child(StatusPill::label(pack_badge, pack_tone, cx));
         let download = |id: &'static str, label: &'static str, notice: Option<&'static str>| {
-            btn(
+            Btn::of(
                 id,
                 label,
                 Btn::Primary,
@@ -626,7 +623,7 @@ impl WorkspaceWindow {
                            style,
                            action: fn(&DesktopService) -> VoiceDomainSnapshot,
                            notice: &'static str| {
-            act_btn(
+            Btn::act(
                 id,
                 label,
                 style,
@@ -671,7 +668,7 @@ impl WorkspaceWindow {
                 ))
                 .child(cancel(Btn::Ghost)),
             VoicePackState::Ready { .. } => base
-                .child(btn(
+                .child(Btn::of(
                     "voice-supertonic-sample",
                     if sample_active {
                         "Stop Sample"
@@ -698,12 +695,12 @@ impl WorkspaceWindow {
                         this.set_local_status_notice(notice, cx);
                     }),
                 ))
-                .child(act_btn(
+                .child(Btn::act(
                     "voice-supertonic-verify",
                     "Verify SHA-256",
                     Btn::Ghost,
                     cx.listener(|this, _, _, cx| {
-                        let notice = pick(
+                        let notice = Format::pick(
                             this.service.voice_verify_and_update_pack_state(),
                             "All 7 Supertonic 3 files passed SHA-256 verification.",
                             "SHA-256 verification failed: reinstall Supertonic 3.",
@@ -711,7 +708,7 @@ impl WorkspaceWindow {
                         this.set_local_status_notice(notice.into(), cx);
                     }),
                 ))
-                .child(act_btn(
+                .child(Btn::act(
                     "voice-supertonic-remove",
                     "Remove",
                     Btn::Danger,
@@ -726,7 +723,7 @@ impl WorkspaceWindow {
                 )),
             VoicePackState::Failed { .. } => base
                 .child(download("voice-supertonic-retry", "Retry Install", None))
-                .child(act_btn(
+                .child(Btn::act(
                     "voice-supertonic-clear-failed",
                     "Clear Partial",
                     Btn::Ghost,
@@ -752,19 +749,19 @@ impl WorkspaceWindow {
         let id = if in_composer {
             "voice-note-dictate-btn"
         } else {
-            pick(stop, "voice-dictation-stop", "voice-dictation-test")
+            Format::pick(stop, "voice-dictation-stop", "voice-dictation-test")
         };
         let label = if stop {
-            pick(in_composer, "Stop Dictating", "Stop")
+            Format::pick(in_composer, "Stop Dictating", "Stop")
         } else if snap.live_mic_available {
             "Dictate Note"
         } else if in_composer {
-            pick(linux, "Dictate (Linux N/A)", "Dictate (Runtime N/A)")
+            Format::pick(linux, "Dictate (Linux N/A)", "Dictate (Runtime N/A)")
         } else {
-            pick(linux, "Unavailable on Linux", "Runtime not bundled")
+            Format::pick(linux, "Unavailable on Linux", "Runtime not bundled")
         };
         let transcript = st.note_transcript_input.clone();
-        btn(
+        Btn::of(
             id,
             label,
             active_button_style(stop),
@@ -781,7 +778,7 @@ impl WorkspaceWindow {
                         }
                         st.note_dictation_gen = None;
                     });
-                    let notice = pick(
+                    let notice = Format::pick(
                         in_composer,
                         "Stopped note dictation; transcript preserved.",
                         "On-device dictation stopped.",
@@ -800,7 +797,7 @@ impl WorkspaceWindow {
                             st.last_synced_note_draft = composed_draft;
                             st.pending_source = VoiceNoteSource::LiveMic;
                         });
-                        let notice = pick(
+                        let notice = Format::pick(
                             in_composer,
                             "Listening on device for encrypted Voice Note...",
                             "Listening on device — streaming into Voice Note transcript.",
@@ -840,12 +837,12 @@ impl WorkspaceWindow {
             ("Runtime not bundled", NoticeTone::Neutral)
         };
         let tr_for_cancel = st.note_transcript_input.clone();
-        let controls = row_wrap()
+        let controls = UiSurface::row_wrap()
             .flex_shrink_0()
-            .child(status_pill(pill_label, pill_tone, cx))
+            .child(StatusPill::label(pill_label, pill_tone, cx))
             .child(Self::note_dictation_button(snap, st, false, cx))
             .when(listening, |row| {
-                row.child(act_btn(
+                row.child(Btn::act(
                     "voice-dictation-cancel",
                     "Cancel",
                     Btn::Ghost,
@@ -866,7 +863,7 @@ impl WorkspaceWindow {
                 ))
             });
 
-        action_group(
+        FormPageBuilder::group_section(
             "voice-dictation-group",
             "2. On-Device Dictation · Chat Composer & Voice Notes",
             Some(
@@ -874,34 +871,36 @@ impl WorkspaceWindow {
                      cleanly and never clobbers existing text."
                     .into(),
             ),
-            [row_sub(
+            [Row::sub(
                 cap.engine_name.clone(),
                 cap.detail.clone(),
                 controls,
                 cx,
             )],
+            None,
             cx,
         )
         .id("voice-section-dictation")
         .when_some(live_preview, |el, preview| {
-            el.child(banner(
-                NoticeTone::InfoBlue,
-                "Live On-Device Transcript",
-                end_truncate(preview, 180),
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(NoticeTone::InfoBlue, "Live On-Device Transcript")
+                    .body(Format::end_truncate(preview, 180))
+                    .render(cx),
+            )
         })
         .when(cap.os == "linux" && dictation_err.is_none(), |el| {
             let reason = cap
                 .unavailable_reason
                 .clone()
                 .unwrap_or_else(|| "On-device dictation is not yet available on Linux.".to_owned());
-            el.child(banner(
-                NoticeTone::SecurityOrange,
-                "Linux On-Device Dictation Status",
-                reason,
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "Linux On-Device Dictation Status",
+                )
+                .body(reason)
+                .render(cx),
+            )
         })
         .when_some(dictation_err, |el, err| {
             el.child(dismissible_notice_row(
@@ -943,27 +942,18 @@ impl WorkspaceWindow {
         let active_playback_turn = playback_turn(snap).map(str::to_owned);
         let synthesis_ready = snap.synthesis_available;
         let preview = break_mode != BreakUiMode::Normal;
-        col()
+        UiSurface::col()
             .id("voice-section-notes")
-            .child(section_sub(
-                format!(
+            .child(UiSurface::section_header(format!(
                     "3. Encrypted Voice Notes ({})",
-                    human_plural(filtered.len(), "note", "notes")
-                ),
-                format!(
+                    Format::plural(filtered.len(), "note", "notes")
+                ), Some((format!(
                     "Encrypted at rest in {} using SecretStore (zero plaintext in SQLite). \
                          Local summaries run strictly on 127.0.0.1.",
-                    middle_truncate(&snap.voice_notes_db_path.to_string_lossy(), 54)
-                ),
-                cx,
-            ))
+                    Format::middle_truncate(&snap.voice_notes_db_path.to_string_lossy(), 54)
+                )).into()), cx))
             .when_some(st.notes_error.clone(), |el, err| {
-                el.child(banner(
-                    NoticeTone::ErrorRed,
-                    "Voice Notes Storage Error",
-                    err,
-                    cx,
-                ))
+                el.child(PostureBanner::new(NoticeTone::ErrorRed, "Voice Notes Storage Error").body(err).render(cx))
             })
             .child(self.render_voice_note_composer_card(snap, st, break_mode, cx))
             .when_some(st.note_search_input.as_ref(), |el, inp| {
@@ -990,22 +980,22 @@ impl WorkspaceWindow {
                     let is_summarizing = summarizing_id == Some(note_id);
                     let turn_key = format!("voice-note:{note_id}");
                     let is_speaking = active_playback_turn.as_deref() == Some(turn_key.as_str());
-                    let summary_tag = pick(note.local_summary.is_some(), " · Summarized locally", "");
+                    let summary_tag = Format::pick(note.local_summary.is_some(), " · Summarized locally", "");
                     let meta = format!(
                         "{} · {} · {}{summary_tag}",
                         note.source.label(),
                         format_duration_secs(note.duration_seconds),
-                        end_truncate(&note.transcript, if narrow_320 { 42 } else { 88 })
+                        Format::end_truncate(&note.transcript, if narrow_320 { 42 } else { 88 })
                     );
                     vrow_line(
                         format!("voice-note-row-{note_id}"),
-                        end_truncate(&note.title, if narrow_320 { 28 } else { 58 }),
+                        Format::end_truncate(&note.title, if narrow_320 { 28 } else { 58 }),
                         meta,
-                        row_wrap()
+                        UiSurface::row_wrap()
                             .min_w_0()
-                            .child(act_btn(
+                            .child(Btn::act(
                                 format!("voice-note-open-{note_id}"),
-                                pick(is_selected, "Reopened", "Open"),
+                                Format::pick(is_selected, "Reopened", "Open"),
                                 active_button_style(is_selected),
                                 cx.listener(move |this, _, _, cx| {
                                     if let Some(note) = &preview_note {
@@ -1025,18 +1015,18 @@ impl WorkspaceWindow {
                                     this.set_local_status_notice(message, cx);
                                 }),
                             ))
-                            .child(btn(
+                            .child(Btn::of(
                                 format!("voice-note-summarize-{note_id}"),
-                                pick(is_summarizing, "Summarizing...", "Summarize"),
+                                Format::pick(is_summarizing, "Summarizing...", "Summarize"),
                                 Btn::Ghost,
                                 is_summarizing || preview,
                                 cx.listener(move |this, _, _, cx| {
                                     this.trigger_local_voice_note_summary(note_id, cx);
                                 }),
                             ))
-                            .child(btn(
+                            .child(Btn::of(
                                 format!("voice-note-speak-{note_id}"),
-                                pick(is_speaking, "Stop", "Read Aloud"),
+                                Format::pick(is_speaking, "Stop", "Read Aloud"),
                                 active_button_style(is_speaking),
                                 !synthesis_ready && !is_speaking,
                                 cx.listener(move |this, _, _, cx| {
@@ -1048,7 +1038,7 @@ impl WorkspaceWindow {
                                     cx.notify();
                                 }),
                             ))
-                            .child(btn(
+                            .child(Btn::of(
                                 format!("voice-note-delete-{note_id}"),
                                 "Delete",
                                 Btn::Danger,
@@ -1084,15 +1074,15 @@ impl WorkspaceWindow {
         let wav_importing = st.wav_importing;
         let title_inp = st.note_title_input.clone();
         let transcript_inp = st.note_transcript_input.clone();
-        card_box("voice-note-create-card", cx)
+        UiSurface::card("voice-note-create-card", cx)
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
                     .child(
-                        section_heading_xs("New Encrypted Voice Note")
+                        UiSurface::heading_xs("New Encrypted Voice Note")
                             .text_color(cx.theme().foreground),
                     )
-                    .child(status_pill(
+                    .child(StatusPill::label(
                         "SecretStore · regents-cloak/voice/v1",
                         NoticeTone::LiveGreen,
                         cx,
@@ -1111,14 +1101,14 @@ impl WorkspaceWindow {
                 let trans_for_wav = transcript_inp.clone();
                 let wav_disabled = wav_importing || locked || break_mode != BreakUiMode::Normal;
                 c.child(
-                    wrap_bar()
+                    UiSurface::bar()
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(160.))
                                 .child(Input::new(inp).id("voice-note-wav-path-input").w_full()),
                         )
-                        .child(btn(
+                        .child(Btn::of(
                             "voice-note-browse-wav-btn",
                             "Browse…",
                             Btn::Ghost,
@@ -1146,7 +1136,7 @@ impl WorkspaceWindow {
                                 );
                             }),
                         ))
-                        .child(btn(
+                        .child(Btn::of(
                             "voice-note-import-wav-btn",
                             if wav_importing {
                                 "Transcribing WAV..."
@@ -1183,8 +1173,8 @@ impl WorkspaceWindow {
                 )
             })
             .child(
-                wrap_bar()
-                    .child(act_btn(
+                UiSurface::bar()
+                    .child(Btn::act(
                         "voice-note-save-btn",
                         "Save Encrypted Note",
                         Btn::Primary,
@@ -1193,7 +1183,7 @@ impl WorkspaceWindow {
                         }),
                     ))
                     .child(Self::note_dictation_button(snap, st, true, cx))
-                    .child(act_btn(
+                    .child(Btn::act(
                         "voice-note-reload-btn",
                         "Reload from Disk",
                         Btn::Ghost,
@@ -1269,9 +1259,9 @@ impl WorkspaceWindow {
             note.title, note.transcript
         );
         let is_sum = summarizing_id == Some(note_id);
-        card_box("voice-note-detail-card", cx)
+        UiSurface::card("voice-note-detail-card", cx)
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
                     .child(
                         v_flex()
@@ -1279,33 +1269,33 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .gap_0p5()
                             .child(
-                                section_heading_sm(note.title)
+                                UiSurface::heading_sm(note.title)
                                     .text_color(cx.theme().foreground)
                                     .text_ellipsis()
                                     .overflow_hidden(),
                             )
-                            .child(quiet_value(
+                            .child(UiSurface::quiet(
                                 format!(
                                     "{} · {} · Unlocked via SecretStore (regents-cloak/voice/v1/{})",
                                     note.source.label(),
                                     note.created,
-                                    end_truncate(&note.id.to_string(), 12)
+                                    Format::end_truncate(&note.id.to_string(), 12)
                                 ),
                                 cx,
                             )),
                     )
                     .child(
-                        row_wrap()
-                            .child(btn(
+                        UiSurface::row_wrap()
+                            .child(Btn::of(
                                 "voice-note-detail-summarize",
-                                pick(is_sum, "Summarizing...", "Summarize (127.0.0.1)"),
+                                Format::pick(is_sum, "Summarizing...", "Summarize (127.0.0.1)"),
                                 Btn::Primary,
                                 is_sum || break_mode != BreakUiMode::Normal,
                                 cx.listener(move |this, _, _, cx| {
                                     this.trigger_local_voice_note_summary(note_id, cx);
                                 }),
                             ))
-                            .child(act_btn(
+                            .child(Btn::act(
                                 "voice-note-detail-open-chat",
                                 "Open in Chat",
                                 Btn::Ghost,
@@ -1317,7 +1307,7 @@ impl WorkspaceWindow {
                                     this.select_sphere(CloakSphere::Chat, window, cx);
                                 }),
                             ))
-                            .child(act_btn(
+                            .child(Btn::act(
                                 "voice-note-detail-close",
                                 "Close",
                                 Btn::Ghost,
@@ -1334,14 +1324,14 @@ impl WorkspaceWindow {
                     .as_deref()
                     .map(|m| format!("Local Summary · {m} (127.0.0.1)"))
                     .unwrap_or_else(|| "Local Summary (127.0.0.1)".to_owned());
-                card.child(banner(NoticeTone::LiveGreen, model_lbl, summary, cx))
+                card.child(PostureBanner::new(NoticeTone::LiveGreen, model_lbl).body(summary).render(cx))
                     .when(!note.action_items.is_empty(), |c| {
-                        let items = note.action_items.iter().map(|item| quiet_value(format!("• {item}"), cx));
-                        c.child(col().children(items))
+                        let items = note.action_items.iter().map(|item| UiSurface::quiet(format!("• {item}"), cx));
+                        c.child(UiSurface::col().children(items))
                     })
             })
             .child(
-                inset_text_box(note.transcript, false, cx)
+                UiSurface::inset_text(note.transcript, false, cx)
                     .min_w_0()
                     .p_2p5()
                     .rounded(px(8.)),
@@ -1500,9 +1490,9 @@ impl WorkspaceWindow {
         let busy = ui.translating;
         let disabled = issue.is_some() || busy || self.voice_note_action_blocked(cx);
         let result = issue.or_else(|| ui.translation.clone().filter(|_| !busy));
-        let run = btn(
+        let run = Btn::of(
             "translate-run",
-            pick(busy, "Translating…", "Translate"),
+            Format::pick(busy, "Translating…", "Translate"),
             Btn::Primary,
             disabled,
             cx.listener(move |this, _, _, cx| {
@@ -1527,8 +1517,8 @@ impl WorkspaceWindow {
             (("English", "Japanese"), "English → Japanese"),
             (("German", "English"), "German → English"),
         ];
-        card_box("voice-section-translate", cx)
-            .child(section_heading_sm("4. Offline Translate"))
+        UiSurface::card("voice-section-translate", cx)
+            .child(UiSurface::heading_sm("4. Offline Translate"))
             .child(self.local_choice_row(
                 "Language pair",
                 "Uses the local model running in Cloak.",
@@ -1539,13 +1529,11 @@ impl WorkspaceWindow {
                 },
                 cx,
             ))
-            .child(cloak_ui_kit::input_bar(
-                "translate-input",
-                input.as_ref(),
-                run,
-            ))
+            .child(UiSurface::input_bar("translate-input", input.as_ref(), run))
             .when_some(result, |el, text| {
-                el.child(selectable_text("translation", text.clone(), cx).test_text(text))
+                el.child(
+                    UiSurface::selectable_text("translation", text.clone(), cx).test_text(text),
+                )
             })
     }
 }

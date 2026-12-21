@@ -841,7 +841,7 @@ impl PrivateFundsUiState {
                 headline: p.headline.clone(),
                 detail: format!(
                     "JCS {} · Chain {} · Not broadcast",
-                    cloak_ui_kit::middle_truncate(&p.plan_jcs_sha256, 18),
+                    cloak_ui_kit::Format::middle_truncate(&p.plan_jcs_sha256, 18),
                     p.chain_id
                 ),
                 amount_display: p.amount_display.clone(),
@@ -1159,7 +1159,8 @@ impl PrivateFundsUiState {
     ) -> Vec<Subscription> {
         let mut mk = |ph: &'static str, val: &str, limit, masked| {
             cx.new(|cx| {
-                let mut st = cloak_ui_kit::capped_input(window, cx, ph, limit).masked(masked);
+                let mut st =
+                    cloak_ui_kit::InputCap::capped_input(window, cx, ph, limit).masked(masked);
                 if !val.is_empty() {
                     st.set_value(val.to_owned(), window, cx);
                 }
@@ -1274,7 +1275,7 @@ impl PrivateFundsUiState {
 cloak_ui_kit::impl_window_store_global!(tuple pub PrivateFundsUiRegistry, PrivateFundsUiState);
 
 pub fn ensure_window_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-    cloak_ui_kit::ensure_global_window_eviction_with::<PrivateFundsUiState, PrivateFundsUiRegistry>(
+    cloak_ui_kit::WindowStore::ensure_eviction_with::<PrivateFundsUiState, PrivateFundsUiRegistry>(
         window_id,
         window,
         cx,

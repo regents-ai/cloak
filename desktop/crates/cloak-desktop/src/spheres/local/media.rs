@@ -145,7 +145,7 @@ impl WorkspaceWindow {
                 move |t: &mut Self, cx: &mut Context<Self>| t.media_job(Some(grant.clone()), cx);
             buttons = buttons.child(v_primary(id, label, disabled, search, cx));
         }
-        cloak_ui_kit::input_bar("media-query", input.as_ref(), buttons)
+        cloak_ui_kit::Surface::input_bar("media-query", input.as_ref(), buttons)
     }
 
     fn media_job(&self, grant: Option<ProjectGrant>, cx: &mut Context<Self>) {

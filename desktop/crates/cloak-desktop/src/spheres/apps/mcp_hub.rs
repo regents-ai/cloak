@@ -17,11 +17,8 @@ use cloak_core::external_mcp::{
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{ExternalMcpServerView, ExternalMcpSnapshot, ExternalMcpUpsertRequest};
 use cloak_ui_kit::{
-    Btn, GalleryGrid, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon, NoticeTone, act_btn, banner, btn,
-    btn_pair, capped_input, card_box, clamped_sheet, col, empty_group, end_truncate, grouped_rows,
-    header_bar, human_plural, lucide_icon, modal_frame, pick, quiet_value, row_divider, row_wrap,
-    section_heading_xs, section_sub, settings_group, status_dot, switch_row, v_choice_strip,
-    v_scroll, wrap_bar,
+    BrandMark, Btn, ConfirmSheet, EmptyState, Format, GalleryGrid, InputCap, LucideIcon,
+    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -92,7 +89,7 @@ fn server_status_summary(srv: &ExternalMcpServerView) -> (NoticeTone, String) {
         let label = if srv.tool_count == srv.enabled_tool_count {
             format!(
                 "Connected · {} ready",
-                human_plural(srv.enabled_tool_count, "tool", "tools")
+                Format::plural(srv.enabled_tool_count, "tool", "tools")
             )
         } else {
             format!(
@@ -105,7 +102,7 @@ fn server_status_summary(srv: &ExternalMcpServerView) -> (NoticeTone, String) {
     if let Some(err) = &srv.last_error {
         return (
             NoticeTone::SecurityOrange,
-            format!("Not connected · {}", end_truncate(err, 72)),
+            format!("Not connected · {}", Format::end_truncate(err, 72)),
         );
     }
     if srv.tool_count > 0 {
@@ -113,7 +110,7 @@ fn server_status_summary(srv: &ExternalMcpServerView) -> (NoticeTone, String) {
             NoticeTone::Neutral,
             format!(
                 "Idle · {} cached — click Refresh to connect",
-                human_plural(srv.tool_count, "tool", "tools")
+                Format::plural(srv.tool_count, "tool", "tools")
             ),
         )
     } else {
@@ -134,7 +131,7 @@ fn input_field_row(
         .w_full()
         .min_w_0()
         .gap_1()
-        .child(quiet_value(label, cx))
+        .child(UiSurface::quiet(label, cx))
         .child(Input::new(state).id(id).w_full())
 }
 
@@ -194,7 +191,7 @@ fn build_setup_draft(
                       val: String,
                       w: &mut Window,
                       cx: &mut Context<WorkspaceWindow>| {
-        let ent = cx.new(|cx| capped_input(w, cx, placeholder, max));
+        let ent = cx.new(|cx| InputCap::capped_input(w, cx, placeholder, max));
         if !val.is_empty() {
             ent.update(cx, |s, cx| s.set_value(val, w, cx));
         }
@@ -210,29 +207,29 @@ fn build_setup_draft(
         policy,
         mask_pii,
         id_input: make_input("zotero", 48, id_val, window, cx),
-        name_input: make_input("Zotero", INPUT_MAX_NAME, name_val, window, cx),
+        name_input: make_input("Zotero", InputCap::NAME, name_val, window, cx),
         cmd_or_url_input: make_input(
-            pick(
+            Format::pick(
                 is_http,
                 "https://mcp.example.com/mcp",
                 "uvx or /path/to/bin",
             ),
-            INPUT_MAX_PATH,
+            InputCap::PATH,
             cmd_or_url,
             window,
             cx,
         ),
-        args_input: make_input("zotero-mcp", INPUT_MAX_PATH, args_str, window, cx),
+        args_input: make_input("zotero-mcp", InputCap::PATH, args_str, window, cx),
         secret_key_input: make_input(
-            pick(is_http, "Authorization", "API_KEY (optional)"),
-            INPUT_MAX_NAME,
+            Format::pick(is_http, "Authorization", "API_KEY (optional)"),
+            InputCap::NAME,
             sec_key,
             window,
             cx,
         ),
         secret_val_input: make_input(
             "Sealed in Cloak vault (optional)",
-            INPUT_MAX_PATH,
+            InputCap::PATH,
             String::new(),
             window,
             cx,
@@ -543,7 +540,7 @@ impl WorkspaceWindow {
                                 NoticeTone::LiveGreen,
                                 format!(
                                     "Saved & connected {name} ({} ready).",
-                                    human_plural(count, "tool", "tools")
+                                    Format::plural(count, "tool", "tools")
                                 ),
                             )),
                         ))
@@ -588,7 +585,7 @@ impl WorkspaceWindow {
                         NoticeTone::LiveGreen,
                         format!(
                             "Imported {} from mcp.json (Read-Only default, secrets sealed).",
-                            human_plural(count, "MCP server", "MCP servers")
+                            Format::plural(count, "MCP server", "MCP servers")
                         ),
                     )),
                 ))
@@ -615,26 +612,26 @@ impl WorkspaceWindow {
         };
 
         let posture_banner = if locked {
-            Some(banner(
-                NoticeTone::SecurityOrange,
-                "Cloak is locked",
-                "Unlock Cloak to connect, configure, or call external MCP servers.",
-                cx,
-            ))
+            Some(
+                PostureBanner::new(NoticeTone::SecurityOrange, "Cloak is locked")
+                    .body("Unlock Cloak to connect, configure, or call external MCP servers.")
+                    .render(cx),
+            )
         } else if apps_paused {
-            Some(banner(
-                NoticeTone::SecurityOrange,
-                "Connected Apps paused",
-                "External MCP tool execution is paused until you resume Connected Apps.",
-                cx,
-            ))
+            Some(
+                PostureBanner::new(NoticeTone::SecurityOrange, "Connected Apps paused")
+                    .body("External MCP tool execution is paused until you resume Connected Apps.")
+                    .render(cx),
+            )
         } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
-            Some(banner(
-                NoticeTone::Neutral,
-                "Local-only posture active",
-                "Local stdio MCP servers (such as Zotero, Obsidian, and Filesystem) stay available; remote HTTPS servers are blocked.",
-                cx,
-            ))
+            Some(
+                PostureBanner::new(NoticeTone::Neutral, "Local-only posture active")
+                    .body(
+                        "Local stdio MCP servers (such as Zotero, Obsidian, and Filesystem) \
+                         stay available; remote HTTPS servers are blocked.",
+                    )
+                    .render(cx),
+            )
         } else {
             None
         };
@@ -644,17 +641,14 @@ impl WorkspaceWindow {
             .as_deref()
             .and_then(|id| snap.servers.iter().find(|s| s.id == id));
 
-        v_scroll("apps-mcp-hub-scroll")
-            .child(header_bar(
-                "External MCP Hub",
-                Some(
+        UiSurface::v_scroll("apps-mcp-hub-scroll")
+            .child(PageHeader::new("External MCP Hub").compact().maybe_subtitle(Some(
                     "Connect local or remote MCP servers behind Cloak's automatic secret blocking, PII masking, and per-tool policies."
                         .into(),
-                ),
-                Some(
-                    btn(
+                )).maybe_right(Some(
+                    Btn::of(
                         "mcp-hub-refresh-all",
-                        pick(busy, "Working…", "Refresh All"),
+                        Format::pick(busy, "Working…", "Refresh All"),
                         Btn::Ghost,
                         locked || busy,
                         cx.listener(|this, _, _, cx| {
@@ -676,7 +670,7 @@ impl WorkspaceWindow {
                                             NoticeTone::InfoBlue,
                                             format!(
                                                 "Refreshed {}.",
-                                                human_plural(refreshed, "active MCP server", "active MCP servers")
+                                                Format::plural(refreshed, "active MCP server", "active MCP servers")
                                             ),
                                         )),
                                     ))
@@ -686,17 +680,10 @@ impl WorkspaceWindow {
                         }),
                     )
                     .into_any_element(),
-                ),
-                cx,
-            ))
+                )).render(cx))
             .when_some(posture_banner, |el, b| el.child(b))
             .when_some(snap.store_error.clone(), |el, err| {
-                el.child(banner(
-                    NoticeTone::SecurityOrange,
-                    "External MCP config warning",
-                    err,
-                    cx,
-                ))
+                el.child(PostureBanner::new(NoticeTone::SecurityOrange, "External MCP config warning").body(err).render(cx))
             })
             .when_some(ui.mcp_setup_draft.as_ref(), |el, draft| {
                 el.child(self.render_mcp_setup_modal(draft, busy, window, cx))
@@ -724,19 +711,22 @@ impl WorkspaceWindow {
         } else {
             String::new()
         };
-        let heading = section_sub(
+        let heading = UiSurface::section_header(
             format!("Connected MCP Servers ({})", snap.servers.len()),
-            format!(
-                "{} ready across {} enabled{} · {} redactions applied",
-                human_plural(snap.ready_tool_count, "tool", "tools"),
-                snap.enabled_server_count,
-                schema_note,
-                snap.total_redactions
+            Some(
+                (format!(
+                    "{} ready across {} enabled{} · {} redactions applied",
+                    Format::plural(snap.ready_tool_count, "tool", "tools"),
+                    snap.enabled_server_count,
+                    schema_note,
+                    snap.total_redactions
+                ))
+                .into(),
             ),
             cx,
         );
         if snap.servers.is_empty() {
-            return col().child(heading).child(empty_group(
+            return UiSurface::col().child(heading).child(EmptyState::quiet_group(
                 "mcp-hub-connected-empty",
                 "No external MCP servers configured yet. Choose one from Popular MCPs below or add a custom server.",
                 cx,
@@ -760,7 +750,7 @@ impl WorkspaceWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(lucide_icon(
+                    .child(BrandMark::icon(
                         icon_for_server(&srv.id, srv.requires_network),
                         14.,
                     ));
@@ -768,14 +758,14 @@ impl WorkspaceWindow {
                     Some(format!(
                         "{} · {} · {} redactions",
                         srv.policy.label(),
-                        human_plural(srv.total_calls as usize, "call", "calls"),
+                        Format::plural(srv.total_calls as usize, "call", "calls"),
                         srv.redactions_applied
                     ))
                 } else {
                     Some(format!(
                         "{} · {}",
                         srv.policy.label(),
-                        end_truncate(&srv.transport_label, 52)
+                        Format::end_truncate(&srv.transport_label, 52)
                     ))
                 };
 
@@ -813,20 +803,22 @@ impl WorkspaceWindow {
                                             .min_w_0()
                                             .items_center()
                                             .gap_1p5()
-                                            .child(status_dot(tone, 7., cx))
+                                            .child(StatusPill::dot(tone, 7., cx))
                                             .child(
-                                                quiet_value(status_text, cx).min_w_0().truncate(),
+                                                UiSurface::quiet(status_text, cx)
+                                                    .min_w_0()
+                                                    .truncate(),
                                             ),
                                     )
                                     .when_some(meta_line, |c, m| {
-                                        c.child(quiet_value(m, cx).min_w_0().truncate())
+                                        c.child(UiSurface::quiet(m, cx).min_w_0().truncate())
                                     }),
                             ),
                     )
                     .child(
-                        row_wrap()
+                        UiSurface::row_wrap()
                             .flex_shrink_0()
-                            .child(btn(
+                            .child(Btn::of(
                                 format!("mcp-refresh-{}", srv.id),
                                 "Refresh",
                                 Btn::Ghost,
@@ -850,7 +842,7 @@ impl WorkspaceWindow {
                                                     NoticeTone::LiveGreen,
                                                     format!(
                                                         "Connected to {name} ({} ready).",
-                                                        human_plural(tools, "tool", "tools")
+                                                        Format::plural(tools, "tool", "tools")
                                                     ),
                                                 )),
                                             ))
@@ -859,7 +851,7 @@ impl WorkspaceWindow {
                                     );
                                 }),
                             ))
-                            .child(btn(
+                            .child(Btn::of(
                                 format!("mcp-configure-{}", srv.id),
                                 "Configure",
                                 Btn::Ghost,
@@ -901,9 +893,11 @@ impl WorkspaceWindow {
             })
             .collect();
 
-        col()
-            .child(heading)
-            .child(grouped_rows("mcp-hub-connected-servers", rows, cx))
+        UiSurface::col().child(heading).child(UiSurface::group_rows(
+            "mcp-hub-connected-servers",
+            rows,
+            cx,
+        ))
     }
 
     fn render_mcp_config_sheet(
@@ -921,16 +915,16 @@ impl WorkspaceWindow {
         let srv_edit = srv.clone();
 
         let tools_view: AnyElement = if srv.tools.is_empty() {
-            quiet_value(
+            UiSurface::quiet(
                 "No tools discovered yet. Click Refresh Tools to inspect this server's catalog.",
                 cx,
             )
             .into_any_element()
         } else {
-            let mut list = settings_group("mcp-config-tools-group", cx);
+            let mut list = UiSurface::group_box("mcp-config-tools-group", cx);
             for (idx, tool) in srv.tools.iter().enumerate() {
                 if idx > 0 {
-                    list = list.child(row_divider(cx));
+                    list = list.child(UiSurface::divider(cx));
                 }
                 let sid_t = srv.id.clone();
                 let tname = tool.name.clone();
@@ -944,7 +938,7 @@ impl WorkspaceWindow {
                 } else {
                     tool.description.clone()
                 };
-                list = list.child(switch_row(
+                list = list.child(Row::switch(
                     title,
                     subtitle,
                     (
@@ -969,12 +963,12 @@ impl WorkspaceWindow {
                     cx,
                 ));
             }
-            clamped_sheet("mcp-config-tools-scroll", window)
+            ConfirmSheet::clamped_scroll("mcp-config-tools-scroll", window)
                 .child(list)
                 .into_any_element()
         };
 
-        modal_frame(
+        ConfirmSheet::modal(
             "mcp-hub-config-sheet",
             format!("Configure {}", srv.name),
             Some(srv.transport_label.clone().into()),
@@ -987,8 +981,8 @@ impl WorkspaceWindow {
         .child(
             v_flex()
                 .gap_1()
-                .child(section_heading_xs("Approval Policy"))
-                .child(v_choice_strip(
+                .child(UiSurface::heading_xs("Approval Policy"))
+                .child(SectionTabs::view_choices(
                     "mcp-policy-choice",
                     POLICY_CHOICES,
                     srv.policy,
@@ -1012,32 +1006,32 @@ impl WorkspaceWindow {
                     },
                     cx,
                 ))
-                .child(quiet_value(srv.policy.short_note(), cx)),
+                .child(UiSurface::quiet(srv.policy.short_note(), cx)),
         )
         .child(
             h_flex()
                 .gap_1p5()
                 .items_center()
-                .child(lucide_icon(LucideIcon::ShieldCheck, 13.))
-                .child(quiet_value(
+                .child(BrandMark::icon(LucideIcon::ShieldCheck, 13.))
+                .child(UiSurface::quiet(
                     format!(
                         "Cloak MCP Firewall active · {} · {} redactions applied",
-                        human_plural(srv.total_calls as usize, "call", "calls"),
+                        Format::plural(srv.total_calls as usize, "call", "calls"),
                         srv.redactions_applied
                     ),
                     cx,
                 )),
         )
-        .child(section_heading_xs(format!(
+        .child(UiSurface::heading_xs(format!(
             "Tools ({} of {} enabled)",
             srv.enabled_tool_count, srv.tool_count
         )))
         .child(tools_view)
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .justify_between()
-                .child(btn_pair(
-                    btn(
+                .child(Btn::pair(
+                    Btn::of(
                         "mcp-config-refresh",
                         "Refresh Tools",
                         Btn::Primary,
@@ -1058,7 +1052,7 @@ impl WorkspaceWindow {
                             );
                         }),
                     ),
-                    btn(
+                    Btn::of(
                         "mcp-config-edit",
                         "Edit Connection",
                         Btn::Ghost,
@@ -1068,7 +1062,7 @@ impl WorkspaceWindow {
                         }),
                     ),
                 ))
-                .child(btn(
+                .child(Btn::of(
                     "mcp-config-remove",
                     "Remove Server",
                     Btn::Danger,
@@ -1105,8 +1099,8 @@ impl WorkspaceWindow {
             .map(|tpl| {
                 let configured = snap.servers.iter().any(|s| s.id == tpl.id);
                 let tpl_click = tpl.clone();
-                let scope_note = pick(tpl.requires_network, "HTTPS", "Local");
-                card_box(format!("mcp-popular-card-{}", tpl.id), cx)
+                let scope_note = Format::pick(tpl.requires_network, "HTTPS", "Local");
+                UiSurface::card(format!("mcp-popular-card-{}", tpl.id), cx)
                     .justify_between()
                     .child(
                         v_flex()
@@ -1121,7 +1115,7 @@ impl WorkspaceWindow {
                                             .items_center()
                                             .gap_1p5()
                                             .min_w_0()
-                                            .child(lucide_icon(
+                                            .child(BrandMark::icon(
                                                 icon_for_server(&tpl.id, tpl.requires_network),
                                                 14.,
                                             ))
@@ -1133,13 +1127,13 @@ impl WorkspaceWindow {
                                                     .child(tpl.name.clone()),
                                             ),
                                     )
-                                    .child(quiet_value(scope_note, cx)),
+                                    .child(UiSurface::quiet(scope_note, cx)),
                             )
-                            .child(quiet_value(tpl.description.clone(), cx)),
+                            .child(UiSurface::quiet(tpl.description.clone(), cx)),
                     )
-                    .child(h_flex().pt_1().justify_end().child(btn(
+                    .child(h_flex().pt_1().justify_end().child(Btn::of(
                         format!("mcp-popular-setup-{}", tpl.id),
-                        pick(configured, "Edit", "Set Up"),
+                        Format::pick(configured, "Edit", "Set Up"),
                         if configured { Btn::Ghost } else { Btn::Primary },
                         locked,
                         cx.listener(move |this, _, window, cx| {
@@ -1149,10 +1143,14 @@ impl WorkspaceWindow {
             })
             .collect();
 
-        col()
-            .child(section_sub(
+        UiSurface::col()
+            .child(UiSurface::section_header(
                 "Popular MCPs",
-                "1-click templates preconfigured with Read-Only defaults and Cloak's automatic secret & PII firewall.",
+                Some(
+                    "1-click templates preconfigured with Read-Only defaults and Cloak's \
+                     automatic secret & PII firewall."
+                        .into(),
+                ),
                 cx,
             ))
             .child(GalleryGrid {
@@ -1165,22 +1163,22 @@ impl WorkspaceWindow {
     }
 
     fn render_manual_setup_bar(&self, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        card_box("mcp-hub-manual-bar", cx).child(
-            wrap_bar()
+        UiSurface::card("mcp-hub-manual-bar", cx).child(
+            UiSurface::bar()
                 .justify_between()
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w(px(180.))
                         .gap_0p5()
-                        .child(section_heading_xs("Manual MCP server setup"))
-                        .child(quiet_value(
+                        .child(UiSurface::heading_xs("Manual MCP server setup"))
+                        .child(UiSurface::quiet(
                             "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
                             cx,
                         )),
                 )
-                .child(btn_pair(
-                    btn(
+                .child(Btn::pair(
+                    Btn::of(
                         "mcp-hub-add-custom",
                         "+ Add custom MCP",
                         Btn::Primary,
@@ -1189,7 +1187,7 @@ impl WorkspaceWindow {
                             this.open_mcp_setup_custom(window, cx);
                         }),
                     ),
-                    btn(
+                    Btn::of(
                         "mcp-hub-import-json",
                         "Import mcp.json",
                         Btn::Ghost,
@@ -1214,13 +1212,17 @@ impl WorkspaceWindow {
             .min_w_0()
             .gap_2()
             .when_some(draft.setup_hint.clone(), |el, hint| {
-                el.child(banner(NoticeTone::InfoBlue, "Setup hint", hint, cx))
+                el.child(
+                    PostureBanner::new(NoticeTone::InfoBlue, "Setup hint")
+                        .body(hint)
+                        .render(cx),
+                )
             })
             .child(
                 v_flex()
                     .gap_1()
-                    .child(quiet_value("Transport", cx))
-                    .child(v_choice_strip(
+                    .child(UiSurface::quiet("Transport", cx))
+                    .child(SectionTabs::view_choices(
                         "mcp-setup-transport",
                         TRANSPORT_CHOICES,
                         draft.is_http,
@@ -1247,7 +1249,7 @@ impl WorkspaceWindow {
                 cx,
             ))
             .child(input_field_row(
-                pick(draft.is_http, "HTTPS Server URL", "Command"),
+                Format::pick(draft.is_http, "HTTPS Server URL", "Command"),
                 "mcp-setup-cmd-or-url",
                 &draft.cmd_or_url_input,
                 cx,
@@ -1264,7 +1266,7 @@ impl WorkspaceWindow {
 
         form = form
             .child(input_field_row(
-                pick(
+                Format::pick(
                     draft.is_http,
                     "Header Name (e.g. Authorization)",
                     "Env Variable Name (optional)",
@@ -1282,8 +1284,8 @@ impl WorkspaceWindow {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(quiet_value("Approval Policy", cx))
-                    .child(v_choice_strip(
+                    .child(UiSurface::quiet("Approval Policy", cx))
+                    .child(SectionTabs::view_choices(
                         "mcp-setup-policy",
                         POLICY_CHOICES,
                         draft.policy,
@@ -1298,7 +1300,7 @@ impl WorkspaceWindow {
                     )),
             );
 
-        modal_frame(
+        ConfirmSheet::modal(
             "mcp-hub-setup-modal",
             draft.title.clone(),
             Some("Configured behind Cloak's automatic secret blocking & PII firewall.".into()),
@@ -1312,16 +1314,16 @@ impl WorkspaceWindow {
             }),
             cx,
         )
-        .child(clamped_sheet("mcp-setup-scroll", window).child(form))
-        .child(btn_pair(
-            btn(
+        .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
+        .child(Btn::pair(
+            Btn::of(
                 "mcp-setup-save",
-                pick(draft.is_edit, "Save Changes", "Save & Connect"),
+                Format::pick(draft.is_edit, "Save Changes", "Save & Connect"),
                 Btn::Primary,
                 busy,
                 cx.listener(|this, _, window, cx| this.submit_mcp_setup_draft(window, cx)),
             ),
-            act_btn(
+            Btn::act(
                 "mcp-setup-cancel",
                 "Cancel",
                 Btn::Ghost,
@@ -1349,7 +1351,7 @@ impl WorkspaceWindow {
                 .w_full()
                 .child(Textarea::new(ta).w_full().h(px(160.)))
         });
-        modal_frame(
+        ConfirmSheet::modal(
             "mcp-hub-import-modal",
             "Import mcp.json",
             Some(
@@ -1372,23 +1374,23 @@ impl WorkspaceWindow {
             cx,
         )
         .child(
-            clamped_sheet("mcp-import-scroll", window)
+            ConfirmSheet::clamped_scroll("mcp-import-scroll", window)
                 .gap_2()
                 .when_some(editor, |el, ta| el.child(ta))
-                .child(quiet_value(
+                .child(UiSurface::quiet(
                     "Imported servers default to Read-Only and route remote HTTPS endpoints through Cloak's Tor/offline posture gates.",
                     cx,
                 )),
         )
-        .child(btn_pair(
-            btn(
+        .child(Btn::pair(
+            Btn::of(
                 "mcp-import-submit",
                 "Import Servers",
                 Btn::Primary,
                 busy,
                 cx.listener(|this, _, window, cx| this.submit_mcp_import(window, cx)),
             ),
-            act_btn(
+            Btn::act(
                 "mcp-import-cancel",
                 "Cancel",
                 Btn::Ghost,
@@ -1415,7 +1417,7 @@ mod tests {
     use crate::workspace::WorkspaceWindow;
     use cloak_core::external_mcp::{ExternalMcpPolicyMode, ExternalMcpTransport};
     use cloak_desktop_service::{DesktopService, ExternalMcpServerView};
-    use cloak_ui_kit::NoticeTone;
+
     use tempfile::TempDir;
 
     fn sample_server(enabled: bool, connected: bool) -> ExternalMcpServerView {

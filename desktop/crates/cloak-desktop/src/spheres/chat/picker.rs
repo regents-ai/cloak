@@ -10,10 +10,7 @@ use super::state::{
 use cloak_desktop_service::{
     ConversationThread, LocalPickerModel, domains::workspace_agent::catalog::ROUTE_CATALOG,
 };
-use cloak_ui_kit::{
-    Btn, NoticeTone, card_box, col, end_truncate, format_bytes, format_usd_micros, notice_banner,
-    pick, section_heading_sm, section_heading_xs, wrap_bar,
-};
+use cloak_ui_kit::{Btn, Format, NoticeTone, PostureBanner, UiSurface};
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -56,7 +53,7 @@ pub(crate) fn render_two_part_route_picker(
         .iter()
         .any(|m| m.running || (m.installed && m.runnable_on_host));
 
-    card_box("chat-two-part-route-picker", cx)
+    UiSurface::card("chat-two-part-route-picker", cx)
         .child(
             h_flex()
                 .w_full()
@@ -68,7 +65,7 @@ pub(crate) fn render_two_part_route_picker(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(section_heading_xs("Model & Route Picker (20+1 routes)"))
+                        .child(UiSurface::heading_xs("Model & Route Picker (20+1 routes)"))
                         .child(muted_xs(
                             "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.",
                             cx,
@@ -81,7 +78,7 @@ pub(crate) fn render_two_part_route_picker(
                     });
                 })),
         )
-        .child(wrap_bar().gap_1().children(PICKER_GROUPS.iter().copied().map(|grp| {
+        .child(UiSurface::bar().gap_1().children(PICKER_GROUPS.iter().copied().map(|grp| {
             let grp_owned = grp.to_owned();
             let kind = if selected_group == grp {
                 Btn::Primary
@@ -111,9 +108,9 @@ pub(crate) fn render_two_part_route_picker(
                             let is_local = route.route_id == "local";
                             inset_box(cx)
                                 .child(
-                                    wrap_bar()
+                                    UiSurface::bar()
                                         .justify_between()
-                                        .child(section_heading_xs(route.display_name))
+                                        .child(UiSurface::heading_xs(route.display_name))
                                         .child(muted_xs(
                                             if allowed {
                                                 format!("{tags} · {}", route.destination_host)
@@ -126,7 +123,7 @@ pub(crate) fn render_two_part_route_picker(
                                 .child(muted_xs(route.retention_summary, cx))
                                 .when(is_local && !has_installed_local, |el| {
                                     el.child(
-                                        wrap_bar()
+                                        UiSurface::bar()
                                             .justify_between()
                                             .child(
                                                 muted_xs(
@@ -163,7 +160,7 @@ pub(crate) fn render_two_part_route_picker(
                                     )
                                     .into_any_element()
                                 } else {
-                                    wrap_bar()
+                                    UiSurface::bar()
                                         .gap_1()
                                         .children(route.models.iter().map(|m| {
                                             let is_sel = thread.selected_route_id == route.route_id
@@ -177,7 +174,7 @@ pub(crate) fn render_two_part_route_picker(
                                             } else {
                                                 format!(
                                                     "{}/1k in",
-                                                    format_usd_micros(m.input_micro_usd_per_1k)
+                                                    Format::usd_micros(m.input_micro_usd_per_1k)
                                                 )
                                             };
                                             route_model_btn(
@@ -219,7 +216,7 @@ fn render_live_local_model_buttons(
     allowed: bool,
     ctx: &ChatCtx,
 ) -> Stateful<Div> {
-    wrap_bar()
+    UiSurface::bar()
         .id("chat-picker-live-local-models")
         .gap_1()
         .children(local_models.iter().map(|m| {
@@ -237,7 +234,7 @@ fn render_live_local_model_buttons(
                 format!("pick-local-{}", m.model_id),
                 format!(
                     "{} · {}",
-                    end_truncate(&m.display_name, 34),
+                    Format::end_truncate(&m.display_name, 34),
                     local_model_status_badge(m)
                 ),
                 is_sel,
@@ -264,21 +261,23 @@ pub(crate) fn render_route_lock_banner(
     let pending_model_id = thread.pending_route_switch_model_id.clone();
 
     Some(
-        col()
+        UiSurface::col()
             .id("chat-route-lock-banner")
-            .child(notice_banner(
-                NoticeTone::SecurityOrange,
-                "First-turn route lock protects your history",
-                Some(prompt.clone().into()),
-                cx,
-            ))
+            .child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "First-turn route lock protects your history",
+                )
+                .maybe_body(Some(prompt.clone().into()))
+                .render(cx),
+            )
             .when_some(
                 thread.pending_route_switch.clone(),
                 |el, (next_route, next_model)| {
                     let e_inp = excerpt_inp.clone();
                     let prev_id = thread.id.clone();
                     el.child(
-                        wrap_bar()
+                        UiSurface::bar()
                             .child(
                                 Input::new(&excerpt_inp)
                                     .id("chat-route-lock-excerpt")
@@ -458,15 +457,15 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
     let url = rec.download_url.clone();
     let url_copy = url.clone();
 
-    let details = col()
+    let details = UiSurface::col()
         .child(muted_xs(
             format!(
                 "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
                 rec.display_name,
                 rec.model_id,
                 rec.quant_label,
-                format_bytes(rec.size_bytes),
-                format_bytes(rec.available_disk_bytes),
+                Format::bytes(rec.size_bytes),
+                Format::bytes(rec.available_disk_bytes),
             ),
             cx,
         ))
@@ -490,7 +489,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                         .text_color(cx.theme().link)
                         .child(url),
                 )
-                .child(wrap_bar().child(ctx.act(
+                .child(UiSurface::bar().child(ctx.act(
                     "chat-missing-model-copy-url",
                     "Copy full URL",
                     Btn::Ghost,
@@ -501,15 +500,15 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 ))),
         );
 
-    card_box("chat-missing-model-card", cx)
-        .child(section_heading_sm("No local model ready yet"))
+    UiSurface::card("chat-missing-model-card", cx)
+        .child(UiSurface::heading_sm("No local model ready yet"))
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .gap_1()
                 .child(
                     ctx.btn(
                         "chat-missing-model-open-local",
-                        pick(offline, "Offline", "Local Models"),
+                        Format::pick(offline, "Offline", "Local Models"),
                         Btn::Primary,
                         offline,
                         |ctx, w, cx| {
@@ -518,12 +517,12 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                             });
                         },
                     )
-                    .accessibility_label(pick(
+                    .accessibility_label(Format::pick(
                         offline,
                         "Download blocked (Offline)",
                         "Open Local Models to install",
                     ))
-                    .tooltip(pick(
+                    .tooltip(Format::pick(
                         offline,
                         "Downloads are off during Offline Session",
                         "Open Local Models to install",
@@ -531,7 +530,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 )
                 .child(ctx.act(
                     "chat-missing-model-import-toggle",
-                    pick(show_import, "Hide import", "Import local file"),
+                    Format::pick(show_import, "Hide import", "Import local file"),
                     Btn::Ghost,
                     |ctx, _, cx| {
                         ctx.ui.update(cx, |u, cx| {
@@ -560,7 +559,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                 "Choose a local .gguf file or MLX folder"
             };
             el.child(
-                wrap_bar()
+                UiSurface::bar()
                     .child(
                         Input::new(&import_inp)
                             .id("chat-model-import-input")
@@ -606,7 +605,7 @@ pub(crate) fn render_missing_model_card(view_ctx: &ChatViewCtx<'_>, cx: &App) ->
                     )
                     .child(ctx.btn(
                         "chat-model-import-submit",
-                        pick(model_importing, "Importing…", "Import offline"),
+                        Format::pick(model_importing, "Importing…", "Import offline"),
                         Btn::Primary,
                         import_disabled,
                         move |ctx, w, cx| {

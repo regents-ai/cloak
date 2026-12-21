@@ -27,9 +27,7 @@ use cloak_core::storage;
 use cloak_desktop_service::{DispatchFaultInjector, PresenceEvidence};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, act_btn, btn, card_box, dev_preview_banner, end_truncate, labeled_checkbox,
-    middle_truncate, notice_banner, pick, quiet_value, section_heading_sm, section_heading_xs,
-    section_picker, sub_surface, v_btn, v_ghost, window_mount_hook,
+    BreakUiHarness, BreakUiMode, Btn, Format, PostureBanner, SectionTabs, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, input::Input, v_flex};
@@ -56,7 +54,7 @@ fn review_panel(border: Hsla, title: Option<&'static str>) -> Div {
         .rounded_sm()
         .border_1()
         .border_color(border)
-        .when_some(title, |el, t| el.child(section_heading_xs(t)))
+        .when_some(title, |el, t| el.child(UiSurface::heading_xs(t)))
 }
 
 fn review_lines_card(
@@ -64,9 +62,9 @@ fn review_lines_card(
     lines: impl IntoIterator<Item = String>,
     cx: &App,
 ) -> Div {
-    sub_surface(cx)
+    UiSurface::sub(cx)
         .gap_0p5()
-        .child(section_heading_xs(title))
+        .child(UiSurface::heading_xs(title))
         .children(lines.into_iter().map(review_line))
 }
 
@@ -311,7 +309,7 @@ impl WorkspaceWindow {
     }
 
     pub fn confirm_active_review(&mut self, cx: &mut Context<Self>) {
-        let notice = pick(
+        let notice = Format::pick(
             self.service.is_fixture_mode(),
             "Simulated test transfer confirmed and recorded in local SQLite ledger.",
             "Transfer confirmed and recorded in local SQLite ledger.",
@@ -609,7 +607,7 @@ impl WorkspaceWindow {
             px(0.)
         };
         let close_drawer = drawer.clone();
-        let sections = section_picker(
+        let sections = SectionTabs::segmented(
             AppsSubTab::ALL
                 .into_iter()
                 .map(|(t, id, l)| (t, id, l.into(), None)),
@@ -645,7 +643,7 @@ impl WorkspaceWindow {
                     format!("Inbox ({})", items.len())
                 };
                 row.child(
-                    act_btn(
+                    Btn::act(
                         "apps-toggle-inbox-rail",
                         label,
                         Btn::Ghost,
@@ -668,7 +666,7 @@ impl WorkspaceWindow {
             .id("apps-agent-home-surface")
             .size_full()
             .min_w_0()
-            .child(window_mount_hook(move |window, cx| {
+            .child(WindowStore::mount_hook(move |window, cx| {
                 let _ = ws_weak.update(cx, |this, cx| {
                     AppsSphereGlobal::bind_window_lifecycle(
                         &this.window_id, &this.session, &this.service, window, cx,
@@ -681,14 +679,14 @@ impl WorkspaceWindow {
             }))
             .child(subtab_bar)
             .when(mode != BreakUiMode::Normal, |el| {
-                el.child(div().px_3().pt_2().child(dev_preview_banner(
+                el.child(div().px_3().pt_2().child(BreakUiHarness::preview_banner(
                     mode,
                     "Synthetic preview fixture data is displayed (not live leases, grants, or activity).",
                     cx,
                 )))
             })
             .when_some(ui.notice.clone(), |el, (tone, msg)| {
-                el.child(div().px_3().pt_2().child(notice_banner(tone, msg, None, cx)))
+                el.child(div().px_3().pt_2().child(PostureBanner::new(tone, msg).maybe_body(None).render(cx)))
             })
             .child(
                 h_flex()
@@ -702,11 +700,7 @@ impl WorkspaceWindow {
                     .gap(px(12.))
                     .items_start()
                     .when(inbox_open, |el| {
-                        el.child(self.render_apps_inbox_rail(&sess, items, cx).when_else(
-                            compact,
-                            |col| col.w_full(),
-                            |col| col.w(px(196.)),
-                        ))
+                        el.child(self.render_apps_inbox_rail(&sess, items, compact, cx))
                     })
                     .when(!inbox_only, |el| {
                         let panel = div().flex_1().min_w_0().h_full();
@@ -773,83 +767,85 @@ impl WorkspaceWindow {
         &self,
         sess: &crate::state::AppSession,
         items: Vec<wallet_clear_sign_core::InboxProposalRef>,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        v_flex()
-            .id("agent-home-inbox-column")
-            .min_w_0()
-            .max_h_full()
-            .overflow_y_scroll()
-            .max_w_full()
-            .flex_shrink_0()
-            .gap_2()
-            .when_some(sess.last_notice.clone(), |el, notice| {
-                el.child(
-                    sub_surface(cx)
-                        .id("pilot-notice-banner")
-                        .child(review_line(notice)),
-                )
-            })
-            .when(sess.locked, |el| {
-                el.child(
-                    card_box("wallet-locked-card", cx)
-                        .child(section_heading_sm("Wallet review locked"))
-                        .child(quiet_value(
-                            sess.lock_reason.clone().unwrap_or_else(|| {
-                                "Locked. Re-authenticate to inspect details.".into()
-                            }),
-                            cx,
-                        ))
-                        .child(v_btn(
-                            "wallet-unlock-btn",
-                            pick(
-                                sess.os_auth_in_progress,
-                                "Authenticating…",
-                                "Re-authenticate (Fresh Snapshot)",
-                            ),
-                            Btn::Primary,
-                            sess.os_auth_in_progress,
-                            |this, cx| this.request_verified_unlock(cx),
-                            cx,
-                        )),
-                )
-            })
-            .child(
-                card_box("agent-home-inbox-card", cx)
-                    .child(section_heading_sm("Agent Home Inbox"))
-                    .child(quiet_value(
-                        "Redacted references only; detail loads on open.",
+        let mut cards: Vec<AnyElement> = Vec::new();
+        if let Some(notice) = sess.last_notice.clone() {
+            cards.push(
+                UiSurface::sub(cx)
+                    .id("pilot-notice-banner")
+                    .child(review_line(notice))
+                    .into_any_element(),
+            );
+        }
+        if sess.locked {
+            cards.push(
+                UiSurface::card("wallet-locked-card", cx)
+                    .child(UiSurface::heading_sm("Wallet review locked"))
+                    .child(UiSurface::quiet(
+                        sess.lock_reason.clone().unwrap_or_else(|| {
+                            "Locked. Re-authenticate to inspect details.".into()
+                        }),
                         cx,
                     ))
-                    .children(items.into_iter().map(|item| {
-                        review_panel(cx.theme().border, None)
-                            .id(format!("inbox-item-{}", item.proposal_id))
-                            .child(
-                                review_line(format!(
-                                    "{} · {}",
-                                    item.proposal_id,
-                                    end_truncate(&item.summary_label, 34)
-                                ))
-                                .font_medium(),
-                            )
-                            .child(quiet_value(
-                                format!(
-                                    "rev {} · {} · {}",
-                                    item.revision, item.state, item.environment_badge
-                                ),
-                                cx,
+                    .child(Btn::view(
+                        "wallet-unlock-btn",
+                        Format::pick(
+                            sess.os_auth_in_progress,
+                            "Authenticating…",
+                            "Re-authenticate (Fresh Snapshot)",
+                        ),
+                        Btn::Primary,
+                        sess.os_auth_in_progress,
+                        |this, cx| this.request_verified_unlock(cx),
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        }
+        cards.push(
+            UiSurface::card("agent-home-inbox-card", cx)
+                .child(UiSurface::quiet(
+                    "Redacted references only; detail loads on open.",
+                    cx,
+                ))
+                .children(items.into_iter().map(|item| {
+                    review_panel(cx.theme().border, None)
+                        .id(format!("inbox-item-{}", item.proposal_id))
+                        .child(
+                            review_line(format!(
+                                "{} · {}",
+                                item.proposal_id,
+                                Format::end_truncate(&item.summary_label, 34)
                             ))
-                            .child(btn(
-                                format!("inbox-row-{}", item.proposal_id),
-                                "Open review",
-                                Btn::Ghost,
-                                sess.locked || sess.os_auth_in_progress,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.open_proposal_review(&item.proposal_id, window, cx);
-                                }),
-                            ))
-                    })),
-            )
+                            .font_medium(),
+                        )
+                        .child(UiSurface::quiet(
+                            format!(
+                                "rev {} · {} · {}",
+                                item.revision, item.state, item.environment_badge
+                            ),
+                            cx,
+                        ))
+                        .child(Btn::of(
+                            format!("inbox-row-{}", item.proposal_id),
+                            "Open review",
+                            Btn::Ghost,
+                            sess.locked || sess.os_auth_in_progress,
+                            cx.listener(move |this, _, window, cx| {
+                                this.open_proposal_review(&item.proposal_id, window, cx);
+                            }),
+                        ))
+                }))
+                .into_any_element(),
+        );
+        cloak_ui_kit::SidebarShell::new("agent-home-inbox-column")
+            .title("Agent Home Inbox")
+            .width(196.0)
+            .full_width(compact)
+            .section(None, cards, cx)
+            .render(cx)
     }
 
     fn render_wallet_review(
@@ -889,7 +885,7 @@ impl WorkspaceWindow {
         let action_row = h_flex()
             .gap_2()
             .flex_wrap()
-            .child(v_btn(
+            .child(Btn::view(
                 "wallet-review-decline",
                 "Decline",
                 Btn::Danger,
@@ -898,9 +894,9 @@ impl WorkspaceWindow {
                 cx,
             ))
             .when(proj.can_execute, |el| {
-                el.child(v_btn(
+                el.child(Btn::view(
                     "wallet-review-confirm",
-                    pick(
+                    Format::pick(
                         self.service.is_fixture_mode(),
                         "Confirm test transfer",
                         "Confirm transfer",
@@ -915,19 +911,19 @@ impl WorkspaceWindow {
         let action_row = action_row.when(
             self.service.is_fixture_mode() && plan.proposal_id == "p1",
             |el| {
-                el.child(v_ghost(
+                el.child(Btn::v_ghost(
                     "wallet-mutate-p1-amount",
                     "Simulate Rev 8 (+1 atomic unit)",
                     Self::trigger_p1_mutation_amount,
                     cx,
                 ))
-                .child(v_ghost(
+                .child(Btn::v_ghost(
                     "wallet-mutate-p1-recipient",
                     "Simulate Rev 8 (Recipient)",
                     Self::trigger_p1_mutation_recipient,
                     cx,
                 ))
-                .child(v_ghost(
+                .child(Btn::v_ghost(
                     "wallet-stale-rev7-callback",
                     "Simulate Late Rev 7 Callback",
                     Self::trigger_stale_rev7_callback,
@@ -974,12 +970,12 @@ impl WorkspaceWindow {
                     ],
                     cx,
                 )
-                .child(quiet_value(
+                .child(UiSurface::quiet(
                     format!("Chain: {} · Instance: {}", chain.caip2, chain.instance_generation),
                     cx,
                 ))
                 .when_some(caller.caller_note.as_ref(), |el, note| {
-                    el.child(quiet_value(
+                    el.child(UiSurface::quiet(
                         format!("Untrusted caller text: {}", note.sanitized_display()),
                         cx,
                     ))
@@ -1011,12 +1007,12 @@ impl WorkspaceWindow {
                     match &plan.semantics {
                         ReviewSemantics::SafeBatchV141(s) => Some(format!(
                             "Safe v1.4.1 {} · threshold {}/{} · nonce {} · executor {} · fee payer {}",
-                            middle_truncate(&s.safe_address, 26),
+                            Format::middle_truncate(&s.safe_address, 26),
                             s.threshold,
                             s.owner_count,
                             s.nonce,
-                            middle_truncate(&s.executor_account, 22),
-                            middle_truncate(&s.fee_payer_account, 22),
+                            Format::middle_truncate(&s.executor_account, 22),
+                            Format::middle_truncate(&s.fee_payer_account, 22),
                         )),
                         _ => None,
                     },
@@ -1029,7 +1025,7 @@ impl WorkspaceWindow {
                         .items_center()
                         .flex_wrap()
                         .child(Input::new(&self.amount_input).id("wallet-amount-input").flex_1())
-                        .child(quiet_value(amount_parse_status, cx).id("wallet-amount-parse-status")),
+                        .child(UiSurface::quiet(amount_parse_status, cx).id("wallet-amount-parse-status")),
                 ),
             )
             .child(review_lines_card(
@@ -1061,9 +1057,9 @@ impl WorkspaceWindow {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(v_ghost(
+                    .child(Btn::v_ghost(
                         "wallet-toggle-details",
-                        pick(
+                        Format::pick(
                             review.show_technical_details,
                             "Hide technical details",
                             "Show technical details",
@@ -1077,7 +1073,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .when(review.show_technical_details, |el| {
-                        el.child(quiet_value(
+                        el.child(UiSurface::quiet(
                             format!(
                                 "Plan JCS SHA-256: {} · Challenge: {}",
                                 proj.plan_digest_sha256, proj.challenge_nonce
@@ -1109,8 +1105,8 @@ impl WorkspaceWindow {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(section_heading_sm(plan.headline.clone()))
-                            .child(quiet_value(
+                            .child(UiSurface::heading_sm(plan.headline.clone()))
+                            .child(UiSurface::quiet(
                                 format!(
                                     "{} · rev {} · {} · {}",
                                     plan.proposal_id,
@@ -1121,7 +1117,7 @@ impl WorkspaceWindow {
                                 cx,
                             )),
                     )
-                    .child(act_btn(
+                    .child(Btn::act(
                         "wallet-review-close",
                         "Close",
                         Btn::Ghost,
@@ -1133,7 +1129,7 @@ impl WorkspaceWindow {
                 review_panel(cx.theme().border, Some("5. Deliberate Choice"))
                     .children(plan.required_acknowledgments.iter().map(|ack| {
                         let ack_id = ack.ack_id.clone();
-                        labeled_checkbox(
+                        UiSurface::checkbox(
                             format!("wallet-ack-{}", ack.ack_id),
                             ack.label.clone(),
                             review.checked_acks.contains(&ack_id),
@@ -1155,7 +1151,9 @@ impl WorkspaceWindow {
                             v_flex()
                                 .gap_0p5()
                                 .child(review_line(reason).font_medium())
-                                .children(proj.blocked_remedy.clone().map(|r| quiet_value(r, cx))),
+                                .children(
+                                    proj.blocked_remedy.clone().map(|r| UiSurface::quiet(r, cx)),
+                                ),
                         )
                     })
                     .child(action_row),
@@ -1179,7 +1177,7 @@ impl WorkspaceWindow {
                             review_line(format!("{} [{tag}]: {}", t.tx_ref, t.status_message))
                         }))
                         .when(op.has_uncertain_or_in_flight_tx(), |el| {
-                            el.child(v_ghost(
+                            el.child(Btn::v_ghost(
                                 "wallet-check-status",
                                 "Check status",
                                 Self::check_active_attempt_status,

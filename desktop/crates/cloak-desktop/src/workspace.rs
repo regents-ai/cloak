@@ -23,10 +23,8 @@ use cloak_platform::{
 };
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BreakUiMode, ElementTier, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon,
-    NoticeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
-    bind_break_ui_window_eviction, break_ui_mode_for, break_ui_toolbar, cap_input_len,
-    capped_input, lucide_icon, quiet_value, regents_crown_mark, set_break_ui_mode_for, toggle_btn,
+    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, InputCap,
+    LucideIcon, NoticeTone, SHOW_BREAK_UI, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -532,20 +530,22 @@ impl WorkspaceWindow {
             window,
             cx,
         );
-        let amount_input =
-            cx.new(|cx| capped_input(window, cx, "Verify exact decimal (e.g. 25.000001)", 64));
+        let amount_input = cx.new(|cx| {
+            InputCap::capped_input(window, cx, "Verify exact decimal (e.g. 25.000001)", 64)
+        });
         let candidate_input = cx.new(|cx| {
-            let mut st = cap_input_len(
+            let mut st = InputCap::cap_input(
                 InputState::new(window, cx).placeholder("Edit preference text before saving..."),
-                INPUT_MAX_PATH,
+                InputCap::PATH,
             );
             if !initial_candidate_text.is_empty() {
                 st.set_value(initial_candidate_text, window, cx);
             }
             st
         });
-        let help_search_input =
-            cx.new(|cx| capped_input(window, cx, "Search Cloak Guide offline...", INPUT_MAX_NAME));
+        let help_search_input = cx.new(|cx| {
+            InputCap::capped_input(window, cx, "Search Cloak Guide offline...", InputCap::NAME)
+        });
         let help_catalog = OfflineGuideCatalog::bundled();
         let help_active_key = help_catalog
             .pages
@@ -798,7 +798,7 @@ impl WorkspaceWindow {
         window.focus(&window_focus, cx);
 
         let initial_reply_seq = service.workspace_completed_assistant_replies();
-        bind_break_ui_window_eviction(&window_id, window, cx);
+        BreakUiHarness::bind_window_eviction(&window_id, window, cx);
         let init_db_path = service.db_path();
         Self::bind_settings_window_eviction(
             &window_id,
@@ -1276,10 +1276,12 @@ impl WorkspaceWindow {
             CloakSphere::Apps => (LucideIcon::Plug, 18.),
             CloakSphere::PrivateFunds => (LucideIcon::ShieldLock, 17.),
             CloakSphere::Work => (LucideIcon::Briefcase, 18.),
-            CloakSphere::Regents => return regents_crown_mark(19., color).into_any_element(),
+            CloakSphere::Regents => return BrandMark::crown(19., color).into_any_element(),
             CloakSphere::Settings => (LucideIcon::Settings, 17.),
         };
-        lucide_icon(icon, size).text_color(color).into_any_element()
+        BrandMark::icon(icon, size)
+            .text_color(color)
+            .into_any_element()
     }
 
     pub fn inbox_count(&self, cx: &App) -> usize {
@@ -1781,7 +1783,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        break_ui_mode_for(&self.window_id, cx)
+        BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     pub fn retain_subscriptions(&mut self, subs: impl IntoIterator<Item = Subscription>) {
@@ -1796,7 +1798,7 @@ impl WorkspaceWindow {
         if !SHOW_BREAK_UI {
             return;
         }
-        let prev = set_break_ui_mode_for(&self.window_id, next, cx);
+        let prev = BreakUiHarness::set_mode_for(&self.window_id, next, cx);
         if prev == next {
             return;
         }
@@ -1826,7 +1828,7 @@ impl WorkspaceWindow {
             .border_1()
             .border_color(cx.theme().border)
             .shadow_sm()
-            .child(break_ui_toolbar(
+            .child(BreakUiHarness::toolbar(
                 "global",
                 mode,
                 cx.listener(|this, m: &BreakUiMode, _, cx| {
@@ -1842,7 +1844,7 @@ impl WorkspaceWindow {
                 !self.help_open && self.active_sphere == CloakSphere::Chat,
                 |row| {
                     let narrow = crate::spheres::chat::is_chat_narrow_320(&self.window_id, cx);
-                    row.child(toggle_btn(
+                    row.child(Btn::toggle(
                         "break-ui-320px",
                         "320px",
                         narrow,
@@ -2229,8 +2231,7 @@ impl WorkspaceWindow {
                             .rounded(px(999.))
                             .accessibility_label(format!("Security Profile: {profile_label}"))
                             .when(show_agent_tooltips, |b| {
-                                b.tooltip(agent_details_tooltip_text(
-                                    &SECURITY_PROFILE_AGENT_SPEC,
+                                b.tooltip(SECURITY_PROFILE_AGENT_SPEC.tooltip_text(
                                     Some("cloak capabilities --json"),
                                     Some(&paranoid_endpoint),
                                 ))
@@ -2277,9 +2278,8 @@ impl WorkspaceWindow {
                             ),
                     )
                     .when_some(
-                        agent_details_badge(
+                        SECURITY_PROFILE_AGENT_SPEC.badge(
                             "agent-badge-security-profile",
-                            &SECURITY_PROFILE_AGENT_SPEC,
                             Some("cloak capabilities --json"),
                             Some(&paranoid_endpoint),
                             show_agent_tooltips,
@@ -2291,7 +2291,7 @@ impl WorkspaceWindow {
                         RailItemSpec {
                             id: "sidebar-open-help",
                             label: "Help",
-                            icon: lucide_icon(LucideIcon::CircleQuestionMark, 16.0)
+                            icon: BrandMark::icon(LucideIcon::CircleQuestionMark, 16.0)
                                 .text_color(help_color)
                                 .into_any_element(),
                             selected: self.help_open,
@@ -2362,7 +2362,7 @@ impl WorkspaceWindow {
                             h_flex()
                                 .items_center()
                                 .gap_1()
-                                .child(lucide_icon(LucideIcon::ChevronLeft, 13.0))
+                                .child(BrandMark::icon(LucideIcon::ChevronLeft, 13.0))
                                 .child(div().text_xs().font_medium().child(text)),
                         ),
                 )
@@ -2375,7 +2375,7 @@ impl WorkspaceWindow {
                             this.return_link = None;
                             cx.notify();
                         }))
-                        .child(lucide_icon(LucideIcon::X, 12.0)),
+                        .child(BrandMark::icon(LucideIcon::X, 12.0)),
                 )
                 .into_any_element(),
         )
@@ -2494,7 +2494,7 @@ impl WorkspaceWindow {
                     .gap_1p5()
                     .items_center()
                     .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(rgb(dot_hex)))
-                    .child(lucide_icon(icon, 12.0).text_color(cx.theme().foreground))
+                    .child(BrandMark::icon(icon, 12.0).text_color(cx.theme().foreground))
                     .child(
                         div()
                             .text_xs()
@@ -2694,7 +2694,7 @@ impl WorkspaceWindow {
                         .flex_wrap()
                         .child(btn)
                         .when(is_locked, |el| {
-                            el.child(quiet_value("Unlock Cloak to change Paranoid Mode", cx))
+                            el.child(UiSurface::quiet("Unlock Cloak to change Paranoid Mode", cx))
                         })
                 });
             return Some(
@@ -2828,7 +2828,7 @@ impl WorkspaceWindow {
                                                 this.traffic_inspector_open = false;
                                                 cx.notify();
                                             }))
-                                            .child(lucide_icon(LucideIcon::X, 12.0)),
+                                            .child(BrandMark::icon(LucideIcon::X, 12.0)),
                                     ),
                             ),
                     )
@@ -2856,7 +2856,7 @@ impl WorkspaceWindow {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(regents_crown_mark(16.0, cx.theme().primary))
+                            .child(BrandMark::crown(16.0, cx.theme().primary))
                             .child(
                                 v_flex()
                                     .gap_0p5()
@@ -2927,7 +2927,7 @@ impl WorkspaceWindow {
                                         this.agents_popover_open = false;
                                         cx.notify();
                                     }))
-                                    .child(lucide_icon(LucideIcon::X, 12.0)),
+                                    .child(BrandMark::icon(LucideIcon::X, 12.0)),
                             ),
                     )
                     .into_any_element(),
@@ -2964,7 +2964,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(LucideIcon::Search, 13.0))
+                        .child(BrandMark::icon(LucideIcon::Search, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Quick"))),
                 );
             if quick_bar_open {
@@ -2986,7 +2986,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child(lucide_icon(LucideIcon::Compass, 13.0))
+                        .child(BrandMark::icon(LucideIcon::Compass, 13.0))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Wheel"))),
                 );
             if wheel_open { b.primary() } else { b.ghost() }
@@ -3014,7 +3014,7 @@ impl WorkspaceWindow {
                     h_flex()
                         .items_center()
                         .gap_1p5()
-                        .child(regents_crown_mark(13.0, agents_crown_color))
+                        .child(BrandMark::crown(13.0, agents_crown_color))
                         .when(!compact_bar, |el| el.child(div().text_xs().child("Agents"))),
                 );
             if self.agents_popover_open {
@@ -3059,7 +3059,7 @@ impl WorkspaceWindow {
                                     window.focus(&this.rail_peek_focus, cx);
                                     cx.notify();
                                 }))
-                                .child(lucide_icon(LucideIcon::PanelLeft, 14.0)),
+                                .child(BrandMark::icon(LucideIcon::PanelLeft, 14.0)),
                         )
                     })
                     .child(
@@ -3109,17 +3109,15 @@ impl WorkspaceWindow {
                     .child(
                         self.render_network_traffic_sigil(&sess, door, compact_bar, cx)
                             .when(show_agent_tooltips, |b| {
-                                b.tooltip(agent_details_tooltip_text(
-                                    &CLOAKDOOR_AGENT_SPEC,
+                                b.tooltip(CLOAKDOOR_AGENT_SPEC.tooltip_text(
                                     Some("cloak home status --json"),
                                     Some(&door_mcp_endpoint),
                                 ))
                             }),
                     )
                     .when_some(
-                        agent_details_badge(
+                        CLOAKDOOR_AGENT_SPEC.badge(
                             "agent-badge-cloakdoor",
-                            &CLOAKDOOR_AGENT_SPEC,
                             Some("cloak home status --json"),
                             Some(&door_mcp_endpoint),
                             show_agent_tooltips,

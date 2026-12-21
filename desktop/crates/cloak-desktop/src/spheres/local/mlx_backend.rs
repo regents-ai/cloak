@@ -16,6 +16,7 @@ mod imp {
     use crate::state::CloakSphere;
     use cloak_core::state::constant_time_eq;
     use cloak_core::trust_bundle::sha256_file_hex;
+    use cloak_ui_kit::{Btn, Format, Row, StatusPill, UiSurface};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
 
@@ -126,7 +127,7 @@ mod imp {
     impl MlxBackendState {
         pub(crate) fn init_input(window: &mut Window, cx: &mut App) -> Option<Entity<InputState>> {
             Some(cx.new(|cx| {
-                cloak_ui_kit::capped_input(
+                cloak_ui_kit::InputCap::capped_input(
                     window,
                     cx,
                     "Absolute path to local MLX snapshot folder (or choose below)...",
@@ -408,7 +409,7 @@ mod imp {
             match resolved {
                 Ok(Some((path, via_cellar))) => {
                     seen_kinds.insert(kind);
-                    let source = pick(via_cellar, "Homebrew (Cellar)", src);
+                    let source = Format::pick(via_cellar, "Homebrew (Cellar)", src);
                     report
                         .binaries
                         .push(DetectedMlxBinary::candidate(kind, path, source));
@@ -839,7 +840,7 @@ mod imp {
                             break;
                         }
                         Some(status @ ("loading" | "warming")) => {
-                            let stage = pick(
+                            let stage = Format::pick(
                                 status == "loading",
                                 "Loading weights (HTTP 503)…",
                                 "Warming KV cache (HTTP 503)…",
@@ -974,7 +975,7 @@ mod imp {
                     last_checked,
                     ..
                 } => (
-                    pick(health == "ready", "Running", "Degraded"),
+                    Format::pick(health == "ready", "Running", "Degraded"),
                     if health == "ready" {
                         NoticeTone::LiveGreen
                     } else {
@@ -990,19 +991,19 @@ mod imp {
             };
 
             let mut rows: Vec<AnyElement> = vec![
-                action_row(
+                Row::action(
                     "Managed Apple Silicon Runtime (mlx-serve / oMLX)",
                     status_detail,
                     (
                         "mlx-runtime-detect-btn",
-                        pick(probing, "Detecting…", "Detect Runtimes"),
+                        Format::pick(probing, "Detecting…", "Detect Runtimes"),
                         Btn::Ghost,
                         probing || controls_disabled,
                     ),
                     cx.listener(|this, _, _, cx| this.trigger_mlx_detection(cx)),
                     cx,
                 ),
-                row_sub(
+                Row::sub(
                     "Runtime Engine & Installation Status",
                     if fixture && break_mode == BreakUiMode::Normal {
                         "Offline fixture mode active — host runtime detection is skipped.".into()
@@ -1021,18 +1022,22 @@ mod imp {
                     } else {
                         "Not checked yet (click Detect Runtimes).".into()
                     },
-                    row_wrap()
-                        .child(status_pill(status_badge, status_tone, cx))
+                    UiSurface::row_wrap()
+                        .child(StatusPill::label(status_badge, status_tone, cx))
                         .children(
                             [
                                 ("mlx-kind-serve", ManagedMlxKind::MlxServe),
                                 ("mlx-kind-omlx", ManagedMlxKind::Omlx),
                             ]
                             .map(|(id, kind)| {
-                                btn(
+                                Btn::of(
                                     id,
                                     kind.label(),
-                                    choice_kind(selected_kind == kind),
+                                    if selected_kind == kind {
+                                        Btn::Primary
+                                    } else {
+                                        Btn::Ghost
+                                    },
                                     selection_disabled,
                                     cx.listener(move |this, _, _, cx| {
                                         this.update_local_ui(cx, |s| {
@@ -1049,7 +1054,7 @@ mod imp {
 
             if !det.skipped_symlinks.is_empty() {
                 rows.push(
-                    quiet_value(
+                    UiSurface::quiet(
                         format!(
                             "Skipped symlinked runtime paths: {}",
                             det.skipped_symlinks.join(", ")
@@ -1066,7 +1071,7 @@ mod imp {
                 live.and_then(|state| state.mlx.error.clone()),
                 cx,
             ));
-            let controls = row_wrap()
+            let controls = UiSurface::row_wrap()
                 .child(Self::path_button(
                     "mlx-model-browse-btn",
                     "Choose Folder…",
@@ -1074,14 +1079,14 @@ mod imp {
                     selection_disabled,
                     cx,
                 ))
-                .child(btn(
+                .child(Btn::of(
                     "mlx-runtime-start-btn",
                     "Start",
                     Btn::Primary,
                     !can_start,
                     cx.listener(|this, _, _, cx| this.start_managed_mlx_runtime(cx)),
                 ))
-                .child(btn(
+                .child(Btn::of(
                     "mlx-runtime-stop-btn",
                     "Stop",
                     Btn::Danger,
@@ -1091,7 +1096,7 @@ mod imp {
                     }),
                 ))
                 .when(matches!(phase, ManagedMlxPhase::Running { .. }), |bar| {
-                    bar.child(btn(
+                    bar.child(Btn::of(
                         "mlx-runtime-health-btn",
                         "Check Health",
                         Btn::Ghost,
@@ -1100,7 +1105,8 @@ mod imp {
                     ))
                 });
             rows.push(
-                input_bar("mlx-model-path-input", model_inp.as_ref(), controls).into_any_element(),
+                UiSurface::input_bar("mlx-model-path-input", model_inp.as_ref(), controls)
+                    .into_any_element(),
             );
             if let Some(picks) = Self::model_quick_picks(
                 "mlx-quick-pick",
@@ -1112,7 +1118,7 @@ mod imp {
             ) {
                 rows.push(picks.into_any_element());
             }
-            grouped_rows("studio-mlx-managed-group", rows, cx).into_any_element()
+            UiSurface::group_rows("studio-mlx-managed-group", rows, cx).into_any_element()
         }
     }
 }

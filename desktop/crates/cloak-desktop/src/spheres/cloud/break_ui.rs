@@ -3,7 +3,7 @@
 use super::state::NearTraceRow;
 use chrono::{DateTime, Duration, Utc};
 use cloak_core::cloud_usage::{ActivityRangeFilter, CloudActivityEvent, CloudUsageStatus};
-use cloak_ui_kit::BreakUiMode;
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
 
 #[derive(Debug, Clone)]
 pub struct SpendBucketPoint {
@@ -38,7 +38,6 @@ pub fn preview_near_traces(_: BreakUiMode) -> Vec<NearTraceRow> {
 mod fixtures {
     use super::*;
     use cloak_core::cloud_usage::{CloudCostSource, CloudFundingKind};
-    use cloak_ui_kit::{WORST_HASH, pick, pipe_parse};
 
     pub fn build_rail_balances(mode: BreakUiMode) -> Vec<RailBalanceFixture> {
         const WORST: &[&str] = &[
@@ -52,7 +51,7 @@ mod fixtures {
             BreakUiMode::One => &WORST[..1],
             BreakUiMode::WorstCase | BreakUiMode::Huge => WORST,
         };
-        pipe_parse(rows, 5, |p| RailBalanceFixture {
+        Format::pipe_parse(rows, 5, |p| RailBalanceFixture {
             rail_name: p[0].into(),
             asset_label: p[1].into(),
             amount_display: p[2].into(),
@@ -85,8 +84,8 @@ mod fixtures {
                 CloudActivityEvent {
                     id: format!("ev-{}-{i:04}", mode.id()),
                     timestamp: now - Duration::minutes((i as i64) * 38),
-                    source: pick(i % 3 == 0, "chat", "app").into(),
-                    app_name: pick(i % 3 == 0, "Cloak Chat", "Claude Code").into(),
+                    source: Format::pick(i % 3 == 0, "chat", "app").into(),
+                    app_name: Format::pick(i % 3 == 0, "Cloak Chat", "Claude Code").into(),
                     provider: prov.into(),
                     model: model.into(),
                     funding_kind: fk,
@@ -118,12 +117,12 @@ mod fixtures {
         (0..n)
             .map(|i| NearTraceRow {
                 id: format!("near-tr-{i:02}"),
-                model: pick(i == 0, "Qwen/Qwen3.8-27B", "deepseek-ai/DeepSeek-V3.1").into(),
+                model: Format::pick(i == 0, "Qwen/Qwen3.8-27B", "deepseek-ai/DeepSeek-V3.1").into(),
                 stage_label: "Authenticated E2EE v4 stream".into(),
                 tdx_verified: true,
                 ed25519_verified: true,
-                gateway_tls_sha256: WORST_HASH.into(),
-                wire_receipt_sha256: WORST_HASH.into(),
+                gateway_tls_sha256: BreakUiHarness::WORST_HASH.into(),
+                wire_receipt_sha256: BreakUiHarness::WORST_HASH.into(),
                 latency_ms: 412 + (i as u32) * 126,
             })
             .collect()

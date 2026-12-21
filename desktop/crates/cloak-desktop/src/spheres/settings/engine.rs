@@ -13,8 +13,7 @@ use cloak_core::ui_settings_spec::SettingSpec;
 use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    LucideIcon, NoticeTone, agent_context_badge, lucide_icon, notice_banner, pick, quiet_value,
-    settings_row, wrap_bar,
+    AgentDetailsSpec, BrandMark, Format, LucideIcon, NoticeTone, PostureBanner, Row, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -85,19 +84,7 @@ pub(super) fn group_rows(
     rows: impl IntoIterator<Item = AnyElement>,
     cx: &App,
 ) -> Stateful<Div> {
-    let mut g = col_shrink()
-        .id(id)
-        .rounded(px(12.))
-        .overflow_hidden()
-        .bg(cx.theme().group_box);
-    let line = cx.theme().foreground.opacity(0.06);
-    for (i, r) in rows.into_iter().enumerate() {
-        if i > 0 {
-            g = g.child(div().mx(px(10.)).h(px(1.)).flex_shrink_0().bg(line));
-        }
-        g = g.child(r);
-    }
-    g
+    UiSurface::group_rows(id, rows, cx)
 }
 
 pub(super) fn dialog_frame(dialog: Dialog, title: &'static str, width: f32) -> Dialog {
@@ -123,7 +110,7 @@ pub(super) fn info_btn(
         .mx(px(-6.))
         .my(px(-2.))
         .accessibility_label(format!("About {title}"))
-        .child(lucide_icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
+        .child(BrandMark::icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
     Popover::new(format!("{id}-info"))
         .trigger(trig)
         .content(move |_, w, _| {
@@ -168,7 +155,7 @@ pub(super) fn empty_card(
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .child(lucide_icon(icon, icon_size).text_color(cx.theme().muted_foreground))
+        .child(BrandMark::icon(icon, icon_size).text_color(cx.theme().muted_foreground))
         .child(div().text_size(px(13.)).font_semibold().child(title))
         .child(
             muted(12., body, cx)
@@ -185,14 +172,7 @@ pub(super) fn copy_btn(
     text: String,
     dis: bool,
 ) -> Button {
-    Button::new(id)
-        .ghost()
-        .xsmall()
-        .disabled(dis)
-        .accessibility_label(a11y)
-        .tooltip(tip)
-        .child(lucide_icon(LucideIcon::Copy, 13.))
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+    cloak_ui_kit::CopySecretButton::plain(id, a11y, tip, text, dis)
 }
 
 pub(super) fn resp_row(
@@ -203,19 +183,11 @@ pub(super) fn resp_row(
     trailing: impl IntoElement,
     cx: &App,
 ) -> AnyElement {
-    if !narrow && !stack {
-        return settings_row(title, sub, trailing, cx).into_any_element();
-    }
-    let head = col0()
-        .gap_0p5()
-        .child(div().text_sm().font_medium().child(title.into()))
-        .when_some(sub, |el, s| el.child(muted(12., s, cx)));
-    col0()
-        .px_3()
-        .py_2p5()
-        .gap_2()
-        .child(head)
-        .child(h_flex().w_full().min_w_0().flex_wrap().child(trailing))
+    Row::new(title)
+        .maybe_subtitle(sub)
+        .stacked(narrow || stack)
+        .trailing(trailing)
+        .render(cx)
         .into_any_element()
 }
 
@@ -451,7 +423,7 @@ impl PageBuilder<'_, '_> {
         sub: &str,
         val: impl Into<SharedString>,
     ) {
-        let qv = quiet_value(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx);
         self.row(title, sub, qv);
     }
 
@@ -497,7 +469,7 @@ impl PageBuilder<'_, '_> {
         } else {
             "off"
         };
-        let badge = agent_context_badge(
+        let badge = AgentDetailsSpec::context_badge(
             format!("{}-agent-ctx", spec.id),
             spec.element_id,
             spec.agent_markdown(state_label),
@@ -532,7 +504,7 @@ impl PageBuilder<'_, '_> {
     }
 
     pub(super) fn kv(&mut self, title: &'static str, val: impl Into<SharedString>) {
-        let qv = quiet_value(val, self.cx);
+        let qv = UiSurface::quiet(val, self.cx);
         self.push(label_row(title, qv));
     }
 
@@ -595,7 +567,7 @@ impl PageBuilder<'_, '_> {
     }
 
     pub(super) fn footer(&mut self, note: Option<SharedString>, ctrl: impl IntoElement) {
-        let el = wrap_bar()
+        let el = UiSurface::bar()
             .px(px(10.))
             .py(px(8.))
             .justify_end()
@@ -657,7 +629,12 @@ impl PageBuilder<'_, '_> {
         let save = self.btn(btn_id, btn_lbl, dis, move |t, w, cx| {
             t.commit_settings_field(field, w, cx)
         });
-        self.row_opt(self.narrow, title, sub, wrap_bar().child(inp).child(save));
+        self.row_opt(
+            self.narrow,
+            title,
+            sub,
+            UiSurface::bar().child(inp).child(save),
+        );
     }
 
     pub(super) fn finish(mut self, id: &'static str) -> Stateful<Div> {
@@ -787,7 +764,7 @@ impl WorkspaceWindow {
             .accessibility_label(a11y);
         (if small { b.small() } else { b.xsmall() })
             .label(label)
-            .child(lucide_icon(LucideIcon::ChevronsUpDown, 12.))
+            .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
             .dropdown_menu(move |menu, _, _| {
                 choices.iter().fold(menu, |menu, &(title, next)| {
                     let (owner, on_pick) = (owner.clone(), on_pick.clone());
@@ -808,7 +785,9 @@ impl WorkspaceWindow {
         on_dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = notice_banner(content.0, content.1, Some(content.2.into()), cx);
+        let body = PostureBanner::new(content.0, content.1)
+            .maybe_body(Some(content.2.into()))
+            .render(cx);
         let btn = self
             .s_btn(
                 ids.1,
@@ -850,7 +829,7 @@ impl WorkspaceWindow {
                 .w_full()
                 .into_any_element()
         } else {
-            quiet_value(spec.placeholder, cx).into_any_element()
+            UiSurface::quiet(spec.placeholder, cx).into_any_element()
         };
         if field == SettingsInputField::DoorPort {
             return div().w(px(80.)).child(inner).into_any_element();
@@ -918,7 +897,7 @@ impl WorkspaceWindow {
             SettingsInputField::DoorPort | SettingsInputField::DailySpendUsd
         ) && self.is_any_break_ui_active(cx)
         {
-            let msg = pick(
+            let msg = Format::pick(
                 field == SettingsInputField::DoorPort,
                 "BreakUI preview active — real CloakDoor port unchanged.",
                 "BreakUI preview active — real Spend Guard cap unchanged.",

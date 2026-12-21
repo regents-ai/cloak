@@ -14,10 +14,7 @@ use cloak_desktop_service::{
     AgentRunState, DesktopService, WorkspaceAgentSnapshot, WorkspaceMessage,
 };
 use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{
-    Btn, INPUT_MAX_NAME, INPUT_MAX_PATH, LucideIcon, act_btn, btn, capped_input,
-    ensure_global_window_eviction, human_plural, lucide_icon, middle_truncate,
-};
+use cloak_ui_kit::{BrandMark, Btn, Format, InputCap, LucideIcon, WindowStore};
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -62,14 +59,14 @@ impl Default for ChatSidebarPref {
 cloak_ui_kit::impl_window_store_global!(tuple ChatSidebarPrefGlobal, ChatSidebarPref);
 
 fn pref_mut<'a>(window_id: &str, window: &mut Window, cx: &'a mut App) -> &'a mut ChatSidebarPref {
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
+    WindowStore::ensure_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
     cx.default_global::<ChatSidebarPrefGlobal>()
         .0
         .entry_mut(window_id)
 }
 
 pub(crate) fn load_sidebar_open(window_id: &str, window: &mut Window, cx: &mut App) -> bool {
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
+    WindowStore::ensure_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
     cx.try_global::<ChatSidebarPrefGlobal>()
         .is_none_or(|g| g.0.read_for(window_id).open)
 }
@@ -79,7 +76,7 @@ pub(crate) fn set_sidebar_open(window_id: &str, open: bool, window: &mut Window,
 }
 
 pub(crate) fn load_project_rail_open(window_id: &str, window: &mut Window, cx: &mut App) -> bool {
-    ensure_global_window_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
+    WindowStore::ensure_eviction::<ChatSidebarPref, ChatSidebarPrefGlobal>(window_id, window, cx);
     cx.try_global::<ChatSidebarPrefGlobal>()
         .is_none_or(|g| g.0.read_for(window_id).project_rail_open)
 }
@@ -262,7 +259,7 @@ pub(crate) fn render_work_trace_section(
     } else {
         LucideIcon::ChevronRight
     };
-    let step_count = human_plural(trace.steps.len(), "step", "steps");
+    let step_count = Format::plural(trace.steps.len(), "step", "steps");
     let trigger = Button::new(format!("{prefix}-work-trace-toggle-{mid}"))
         .xsmall()
         .ghost()
@@ -272,7 +269,7 @@ pub(crate) fn render_work_trace_section(
             h_flex()
                 .items_center()
                 .gap_1()
-                .child(lucide_icon(chevron, 12.).text_color(cx.theme().muted_foreground))
+                .child(BrandMark::icon(chevron, 12.).text_color(cx.theme().muted_foreground))
                 .child(
                     div()
                         .text_xs()
@@ -330,7 +327,7 @@ pub(crate) fn render_work_trace_section(
                                     .min_w_0()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(lucide_icon(icon, 12.).text_color(accent))
+                                    .child(BrandMark::icon(icon, 12.).text_color(accent))
                                     .child(
                                         div()
                                             .px_1()
@@ -349,7 +346,7 @@ pub(crate) fn render_work_trace_section(
                                             .child(step.tool_name.clone()),
                                     )
                                     .child(
-                                        muted_xs(middle_truncate(&step.summary, 46), cx)
+                                        muted_xs(Format::middle_truncate(&step.summary, 46), cx)
                                             .flex_1()
                                             .min_w_0(),
                                     ),
@@ -474,7 +471,7 @@ pub(crate) fn render_message_card(
                             .border_color(cx.theme().border)
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(middle_truncate(c, 34))
+                            .child(Format::middle_truncate(c, 34))
                     })),
             )
         })
@@ -568,7 +565,7 @@ impl ChatCtx {
         f: impl Fn(&ChatCtx, &mut Window, &mut App) + 'static,
     ) -> Button {
         let ctx = self.clone();
-        act_btn(id, label, kind, move |_, w, cx| f(&ctx, w, cx))
+        Btn::act(id, label, kind, move |_, w, cx| f(&ctx, w, cx))
     }
 
     pub fn btn(
@@ -580,7 +577,7 @@ impl ChatCtx {
         f: impl Fn(&ChatCtx, &mut Window, &mut App) + 'static,
     ) -> Button {
         let ctx = self.clone();
-        btn(id, label, kind, disabled, move |_, w, cx| f(&ctx, w, cx))
+        Btn::of(id, label, kind, disabled, move |_, w, cx| f(&ctx, w, cx))
     }
 
     pub fn nav_btn(
@@ -900,7 +897,7 @@ impl ChatUiState {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scroller = TranscriptScroller::new(cx);
         let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx));
-        let mut input = |ph, cap| cx.new(|cx| capped_input(window, cx, ph, cap));
+        let mut input = |ph, cap| cx.new(|cx| InputCap::capped_input(window, cx, ph, cap));
         Self {
             scroller,
             scroller_thread_key: String::new(),
@@ -911,7 +908,7 @@ impl ChatUiState {
             diff_soft_wrap: true,
             show_exact_diff: false,
             before_after_path: None,
-            search_input: input("Search conversations...", INPUT_MAX_NAME),
+            search_input: input("Search conversations...", InputCap::NAME),
             search_cache_query: String::new(),
             search_cache_revision: 0,
             search_cache_live_draft: String::new(),
@@ -919,12 +916,12 @@ impl ChatUiState {
             search_cache_active_popped_out: false,
             search_cache_matched_ids: None,
             search_cache_gen: 0,
-            rename_input: input("Rename conversation...", INPUT_MAX_NAME),
+            rename_input: input("Rename conversation...", InputCap::NAME),
             renaming_thread_id: None,
-            folder_input: input("Choose a project folder…", INPUT_MAX_PATH),
+            folder_input: input("Choose a project folder…", InputCap::PATH),
             folder_picker_open: false,
             excerpt_input: input("Optional reviewed excerpt for the new chat...", 8_192),
-            model_import_input: input("Choose a .gguf model file or MLX folder…", INPUT_MAX_PATH),
+            model_import_input: input("Choose a .gguf model file or MLX folder…", InputCap::PATH),
             sidebar_open: true,
             project_rail_open: true,
             details_open: false,

@@ -4,10 +4,7 @@
 use std::sync::Arc;
 
 use cloak_ui_kit::{
-    Btn, NoticeTone, QrMatrix, act_btn, adaptive_row, banner, btn, btn_pair, col, end_truncate,
-    grouped_rows, human_plural, input_bar, kv_sub, middle_truncate, modal_frame, muted_card_box,
-    pick, quiet_value, row_sub, row_wrap, section_heading_xs, section_sub, switch_row, v_btn,
-    v_choice, v_ghost, v_primary, v_row_btn,
+    Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, QrMatrix, Row, UiSurface,
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,7 +28,7 @@ impl RegentsWorkbenchView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let link = url.to_owned();
-        let copy = v_ghost(
+        let copy = Btn::v_ghost(
             id,
             label,
             move |this, cx| {
@@ -55,16 +52,16 @@ impl RegentsWorkbenchView {
         let network_blocked = !allowed || sess.locked || self.regents_via_tor;
         let orders_disabled = network_blocked || self.orders_slot.busy;
         let sync_orders = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            v_btn(
+            Btn::view(
                 id,
-                pick(self.orders_slot.busy, "Syncing…", label),
+                Format::pick(self.orders_slot.busy, "Syncing…", label),
                 Btn::Ghost,
                 orders_disabled || !connected,
                 Self::refresh_techtree_orders,
                 cx,
             )
         };
-        let mut acct_rows = vec![switch_row(
+        let mut acct_rows = vec![Row::switch(
             "Route Regents lookups & SIWA over Tor",
             "Optional Tor circuit for regents.sh public reads & SIWA RFC 9421 checks. \
              While on, direct-HTTPS Regents Account / Techtree order sync is blocked (zero clearnet bypass).",
@@ -84,12 +81,12 @@ impl RegentsWorkbenchView {
             cx,
         )];
         match &self.account_state {
-            PkceDeviceLinkState::Disconnected => acct_rows.push(v_row_btn(
+            PkceDeviceLinkState::Disconnected => acct_rows.push(Row::view_action(
                 "Link Regents Account",
                 "Not connected · Single-use RFC 7636 PKCE S256 + Ed25519 device link",
                 (
                     "regents-start-pkce",
-                    pick(
+                    Format::pick(
                         self.account_slot.busy,
                         "Starting Link…",
                         "Connect Regents Account…",
@@ -111,14 +108,14 @@ impl RegentsWorkbenchView {
                 let sub = if rem > 0 {
                     format!(
                         "Code {short_code} · Link {} · Expires in {} · Polling every {poll_interval_secs}s",
-                        middle_truncate(link_id, 18),
+                        Format::middle_truncate(link_id, 18),
                         format_countdown_secs(rem),
                     )
                 } else {
                     "PKCE challenge expired — cancel and start a fresh link.".into()
                 };
                 let (reviewed_id, reviewed_url) = (link_id.clone(), qr_url.clone());
-                let open = v_btn(
+                let open = Btn::view(
                     "regents-open-pkce-url",
                     "Open in Browser",
                     Btn::Primary,
@@ -143,16 +140,16 @@ impl RegentsWorkbenchView {
                     },
                     cx,
                 );
-                let cancel = v_ghost(
+                let cancel = Btn::v_ghost(
                     "regents-cancel-pkce",
                     "Cancel",
                     Self::cancel_pkce_device_link,
                     cx,
                 );
-                acct_rows.push(row_sub(
+                acct_rows.push(Row::sub(
                     format!("Approve Regents Link ({short_code})"),
                     sub,
-                    btn_pair(open, cancel),
+                    Btn::pair(open, cancel),
                     cx,
                 ));
                 if rem > 0 {
@@ -175,19 +172,19 @@ impl RegentsWorkbenchView {
                 linked_wallet_count,
                 linked_device_count,
                 ..
-            } => acct_rows.push(row_sub(
+            } => acct_rows.push(Row::sub(
                 format!("Connected: {account_label}"),
                 format!(
                     "Device {} · {} · {} (read-only)",
-                    middle_truncate(device_id, 18),
-                    human_plural(*linked_device_count, "device", "devices"),
-                    human_plural(*linked_wallet_count, "linked wallet", "linked wallets"),
+                    Format::middle_truncate(device_id, 18),
+                    Format::plural(*linked_device_count, "device", "devices"),
+                    Format::plural(*linked_wallet_count, "linked wallet", "linked wallets"),
                 ),
-                btn_pair(
+                Btn::pair(
                     sync_orders("regents-refresh-orders-acct", "Refresh Orders", cx),
-                    v_btn(
+                    Btn::view(
                         "regents-disconnect-acct",
-                        pick(self.account_slot.busy, "Disconnecting…", "Disconnect"),
+                        Format::pick(self.account_slot.busy, "Disconnecting…", "Disconnect"),
                         Btn::Danger,
                         sess.locked || self.account_slot.busy,
                         Self::disconnect_regents_account,
@@ -198,12 +195,12 @@ impl RegentsWorkbenchView {
             )),
         }
 
-        let mut order_rows = vec![row_sub(
+        let mut order_rows = vec![Row::sub(
             "Techtree Skill & Environment Uplift Orders",
             "Live authenticated orders from regents.sh with verified SHA-256 .tar.gz downloads.",
-            btn_pair(
-                quiet_value(
-                    human_plural(self.techtree_orders.len(), "order", "orders"),
+            Btn::pair(
+                UiSurface::quiet(
+                    Format::plural(self.techtree_orders.len(), "order", "orders"),
                     cx,
                 ),
                 sync_orders("regents-refresh-orders", "Sync Live Orders", cx),
@@ -215,43 +212,55 @@ impl RegentsWorkbenchView {
             if let (Some(path), Some(sha)) = (&order.verified_saved_path, &order.package_sha256) {
                 sub.push_str(&format!(
                     " · Verified {sha:.10}… -> {}",
-                    middle_truncate(path, 34)
+                    Format::middle_truncate(path, 34)
                 ));
             }
             let right = if order.package_ready {
                 let oid = order.id.clone();
-                v_primary(
+                Btn::v_primary(
                     format!("tt-download-{oid}"),
-                    pick(self.orders_slot.busy, "Downloading…", "Download & Verify"),
+                    Format::pick(self.orders_slot.busy, "Downloading…", "Download & Verify"),
                     orders_disabled,
                     move |this, cx| this.verify_and_download_techtree_order(&oid, cx),
                     cx,
                 )
                 .into_any_element()
             } else {
-                quiet_value(order.verdict.clone(), cx).into_any_element()
+                UiSurface::quiet(order.verdict.clone(), cx).into_any_element()
             };
-            order_rows.push(row_sub(order.title.clone(), sub, right, cx));
+            order_rows.push(Row::sub(order.title.clone(), sub, right, cx));
         }
 
-        col()
+        UiSurface::col()
             .id("regents-account-card")
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 "Regents Account & Techtree Deliveries",
-                "OAuth PKCE device link across web and Regents Mobile. Local AI, Library, \
-                 Anonymous Cloud, and local wallets need no account.",
+                Some(
+                    "OAuth PKCE device link across web and Regents Mobile. Local AI, Library, \
+                     Anonymous Cloud, and local wallets need no account."
+                        .into(),
+                ),
                 cx,
             ))
             .when(!allowed, |el| {
-                el.child(banner(
-                    NoticeTone::SecurityOrange,
-                    "Regents Account network sync paused by global privacy mode",
-                    "Switch global Settings to Cloud allowed (with Offline Session off) to link an account or download Techtree packages.",
-                    cx,
-                ))
+                el.child(
+                    PostureBanner::new(
+                        NoticeTone::SecurityOrange,
+                        "Regents Account network sync paused by global privacy mode",
+                    )
+                    .body(
+                        "Switch global Settings to Cloud allowed (with Offline Session off) \
+                         to link an account or download Techtree packages.",
+                    )
+                    .render(cx),
+                )
             })
-            .child(grouped_rows("regents-acct-group", acct_rows, cx))
-            .child(grouped_rows("regents-techtree-orders", order_rows, cx))
+            .child(UiSurface::group_rows("regents-acct-group", acct_rows, cx))
+            .child(UiSurface::group_rows(
+                "regents-techtree-orders",
+                order_rows,
+                cx,
+            ))
     }
 
     fn build_companion_status_rows(
@@ -277,7 +286,7 @@ impl RegentsWorkbenchView {
             .as_ref()
             .map(|inv| (inv, inv.expires_at_unix - now));
         let invite_btn = |id, label, kind, cx: &mut Context<Self>| {
-            v_btn(
+            Btn::view(
                 id,
                 label,
                 kind,
@@ -296,7 +305,7 @@ impl RegentsWorkbenchView {
             (_, Some(pending), _) => format!("Pairing request waiting: {pending}"),
             _ if !data.devices.is_empty() => format!(
                 "Paired ({})",
-                human_plural(data.devices.len(), "device", "devices")
+                Format::plural(data.devices.len(), "device", "devices")
             ),
             (_, _, Some(device)) => format!("Paired: {device}"),
             _ if invite.is_some_and(|(_, rem)| rem > 0) => {
@@ -316,11 +325,11 @@ impl RegentsWorkbenchView {
                 data.fingerprint.as_deref().unwrap_or("pending"),
                 data.lan_origin.as_deref().unwrap_or("detecting on check"),
                 data.tailscale_origin.as_deref().unwrap_or("none"),
-                end_truncate(CLOAK_HANDOFF_CAPABILITIES, 42)
+                Format::end_truncate(CLOAK_HANDOFF_CAPABILITIES, 42)
             )
         };
-        let actions = btn_pair(
-            v_btn(
+        let actions = Btn::pair(
+            Btn::view(
                 "phone-refresh-status",
                 "Refresh",
                 Btn::Ghost,
@@ -330,7 +339,7 @@ impl RegentsWorkbenchView {
             ),
             invite_btn(
                 "phone-create-qr",
-                pick(invite.is_some(), "Regenerate QR", "Prepare 5m QR"),
+                Format::pick(invite.is_some(), "Regenerate QR", "Prepare 5m QR"),
                 Btn::Primary,
                 cx,
             ),
@@ -338,7 +347,7 @@ impl RegentsWorkbenchView {
         .gap_1();
         let mut rows = vec![
             labeled(
-                adaptive_row(title.clone(), Some(sub.clone().into()), actions, cx),
+                Row::custom(title.clone(), Some(sub.clone().into()), actions, cx),
                 "phone-status",
                 Role::Status,
                 title,
@@ -349,12 +358,9 @@ impl RegentsWorkbenchView {
         if let Some(err) = &comp.error {
             rows.push(
                 labeled(
-                    banner(
-                        NoticeTone::ErrorRed,
-                        "Phone Companion Error",
-                        err.clone(),
-                        cx,
-                    ),
+                    PostureBanner::new(NoticeTone::ErrorRed, "Phone Companion Error")
+                        .body(err.clone())
+                        .render(cx),
                     "phone-error",
                     Role::Status,
                     err.clone(),
@@ -370,17 +376,17 @@ impl RegentsWorkbenchView {
                 ("phone-regen-qr", Btn::Ghost)
             };
             let regen = invite_btn(id, "Regenerate", kind, cx);
-            let cancel = v_ghost(
+            let cancel = Btn::v_ghost(
                 "phone-clear-qr",
                 "Cancel",
                 Self::cancel_companion_invite,
                 cx,
             );
             if expired {
-                rows.push(row_sub(
+                rows.push(Row::sub(
                     "Pairing QR Expired",
                     "This 5-minute pairing invitation expired. Generate a fresh QR to pair your phone.",
-                    btn_pair(regen, cancel),
+                    Btn::pair(regen, cancel),
                     cx,
                 ));
             } else {
@@ -394,7 +400,7 @@ impl RegentsWorkbenchView {
                     .as_deref()
                     .or(inv.tailscale_origin.as_deref())
                     .unwrap_or("LAN");
-                let copy = v_ghost(
+                let copy = Btn::v_ghost(
                     "phone-copy-qr-link",
                     "Copy Pairing Link",
                     Self::copy_companion_invite_url,
@@ -406,7 +412,7 @@ impl RegentsWorkbenchView {
                     heading.clone(),
                     Some(format!("{addr}{pin} · Single-use invitation").into()),
                     Some(&inv.url),
-                    btn_pair(copy, regen).gap_1().child(cancel),
+                    Btn::pair(copy, regen).gap_1().child(cancel),
                     cx,
                 );
                 rows.push(
@@ -419,14 +425,14 @@ impl RegentsWorkbenchView {
         if let Some(pending) = &data.pending_device {
             let req = data.pending_request_id.as_deref();
             let disabled = !can_pair || req.is_none();
-            rows.push(row_sub(
+            rows.push(Row::sub(
                 format!("Pending Phone Request: {pending}"),
                 format!(
                     "Request ID {} · Verify device name matches your phone before allowing.",
-                    middle_truncate(req.unwrap_or("pending"), 18)
+                    Format::middle_truncate(req.unwrap_or("pending"), 18)
                 ),
-                btn_pair(
-                    v_btn(
+                Btn::pair(
+                    Btn::view(
                         "phone-approve-pending",
                         "Allow",
                         Btn::Primary,
@@ -434,7 +440,7 @@ impl RegentsWorkbenchView {
                         |t, cx| t.resolve_pending_companion_device(true, cx),
                         cx,
                     ),
-                    v_btn(
+                    Btn::view(
                         "phone-deny-pending",
                         "Deny",
                         Btn::Ghost,
@@ -458,7 +464,7 @@ impl RegentsWorkbenchView {
             };
             for item in items {
                 let id = item.id.clone();
-                let act = v_btn(
+                let act = Btn::view(
                     format!("{pfx}-{id}"),
                     lbl,
                     Btn::Ghost,
@@ -467,7 +473,7 @@ impl RegentsWorkbenchView {
                     cx,
                 )
                 .accessibility_label(format!("{lbl} · {}", item.title));
-                rows.push(row_sub(item.title.clone(), detail, act, cx));
+                rows.push(Row::sub(item.title.clone(), detail, act, cx));
             }
         }
         for dev in &data.devices {
@@ -475,15 +481,15 @@ impl RegentsWorkbenchView {
             let caps = if dev.capabilities.is_empty() {
                 "standard".into()
             } else {
-                end_truncate(&dev.capabilities.join(", "), 44)
+                Format::end_truncate(&dev.capabilities.join(", "), 44)
             };
-            let kind = pick(dev.device_kind.is_empty(), "phone", &dev.device_kind);
-            rows.push(v_row_btn(
+            let kind = Format::pick(dev.device_kind.is_empty(), "phone", &dev.device_kind);
+            rows.push(Row::view_action(
                 format!("{} ({kind})", dev.name),
                 format!(
                     "ID {} · {caps} · key={}",
-                    middle_truncate(&dev.id, 16),
-                    pick(dev.has_public_key, "pinned", "token")
+                    Format::middle_truncate(&dev.id, 16),
+                    Format::pick(dev.has_public_key, "pinned", "token")
                 ),
                 (
                     format!("phone-unpair-{did:.8}"),
@@ -500,12 +506,12 @@ impl RegentsWorkbenchView {
         } else {
             local_only
         } {
-            let scope = pick(
+            let scope = Format::pick(
                 local_only,
                 "Remove all phone pairings and connection settings from this computer. Reconnect to unpair one phone.",
                 "Disconnect all paired phones.",
             );
-            let unpair = v_btn(
+            let unpair = Btn::view(
                 "phone-unpair-all",
                 "Unpair",
                 Btn::Ghost,
@@ -513,7 +519,7 @@ impl RegentsWorkbenchView {
                 |t, cx| t.unpair_companion_device(None, cx),
                 cx,
             );
-            rows.push(row_sub("Unpair All", scope, unpair.tooltip(scope), cx));
+            rows.push(Row::sub("Unpair All", scope, unpair.tooltip(scope), cx));
         }
         let backup_status = match data.guardian {
             GuardianStatus::Unknown if can_pair => {
@@ -529,8 +535,8 @@ impl RegentsWorkbenchView {
             }
         };
         let g_acts = if data.guardian == GuardianStatus::ConfirmClear {
-            btn_pair(
-                v_btn(
+            Btn::pair(
+                Btn::view(
                     "phone-guardian-clear-confirm",
                     "Clear Staged Backup",
                     Btn::Danger,
@@ -538,7 +544,7 @@ impl RegentsWorkbenchView {
                     Self::clear_guardian_copy,
                     cx,
                 ),
-                v_ghost(
+                Btn::v_ghost(
                     "phone-guardian-clear-cancel",
                     "Cancel",
                     |t, cx| {
@@ -549,9 +555,9 @@ impl RegentsWorkbenchView {
                 ),
             )
         } else {
-            row_wrap()
+            UiSurface::row_wrap()
                 .child(
-                    btn(
+                    Btn::of(
                         "phone-guardian-open",
                         "Stage Backup…",
                         Btn::Ghost,
@@ -561,7 +567,7 @@ impl RegentsWorkbenchView {
                     .tooltip(backup_status),
                 )
                 .when(data.guardian == GuardianStatus::Staged, |row| {
-                    row.child(v_btn(
+                    row.child(Btn::view(
                         "phone-guardian-clear",
                         "Clear Staged Backup…",
                         Btn::Ghost,
@@ -578,7 +584,7 @@ impl RegentsWorkbenchView {
         };
         rows.push(
             labeled(
-                adaptive_row("Guardian Vault", Some(backup_status.into()), g_acts, cx),
+                Row::custom("Guardian Vault", Some(backup_status.into()), g_acts, cx),
                 "phone-guardian-status",
                 Role::Status,
                 "Guardian Vault".into(),
@@ -586,16 +592,20 @@ impl RegentsWorkbenchView {
             .aria_description(backup_status)
             .into_any_element(),
         );
-        rows.push(kv_sub(
+        rows.push(Row::kv_sub(
             "Cloak Mesh Peers (Pinned TLS SPKI + Ed25519)",
             "Remote GPU hosts pinned via 64-hex SPKI SHA-256 and Ed25519 public key.",
-            human_plural(self.mesh_peers.len(), "mesh peer", "mesh peers"),
+            Format::plural(self.mesh_peers.len(), "mesh peer", "mesh peers"),
             cx,
         ));
         for peer in &self.mesh_peers {
             let pid = peer.id.clone();
-            let state = pick(!online, "Paused", pick(peer.enabled, "Ready", "Disabled"));
-            rows.push(v_row_btn(
+            let state = Format::pick(
+                !online,
+                "Paused",
+                Format::pick(peer.enabled, "Ready", "Disabled"),
+            );
+            rows.push(Row::view_action(
                 format!("{} ({})", peer.name, peer.id),
                 format!(
                     "{} · spki:{}… · ed25519:{}… · {state}",
@@ -624,20 +634,16 @@ impl RegentsWorkbenchView {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
         let comp_rows =
             self.build_companion_status_rows(sess, online, chrono::Utc::now().timestamp(), cx);
-        col()
+        UiSurface::col()
             .id("regents-phone-companion-card")
-            .child(section_sub(
-                "Phone Companion (cloak-handoff)",
-                format!(
+            .child(UiSurface::section_header("Phone Companion (cloak-handoff)", Some((format!(
                     "Bonjour {CLOAK_HANDOFF_BONJOUR_SERVICE} (port {CLOAK_HANDOFF_DEFAULT_PORT}) \
                      · iOS (29229ad8) & Android (75f398ec)."
-                ),
-                cx,
-            ))
-            .child(grouped_rows("phone-companion-status-group", comp_rows, cx))
-            .child(grouped_rows(
+                )).into()), cx))
+            .child(UiSurface::group_rows("phone-companion-status-group", comp_rows, cx))
+            .child(UiSurface::group_rows(
                 "aztec-zktls-queue-group",
-                [kv_sub(
+                [Row::kv_sub(
                     "aztec-zktls Revolut Handoff",
                     "Unavailable until the verified zkTLS verifier and Aztec PXE runtime pack ship.",
                     "Disabled",
@@ -675,7 +681,7 @@ impl RegentsWorkbenchView {
                 CloakSphere::PrivateFunds,
             ),
         ];
-        modal_frame(
+        ConfirmSheet::modal(
             "regents-agents-modal",
             "Regents Agents (SIWA)",
             Some("Create local identities offline or pair with your Regents account.".into()),
@@ -688,18 +694,18 @@ impl RegentsWorkbenchView {
         )
         .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
         .child(if self.siwa_agents.is_empty() {
-            quiet_value("No local SIWA identities found in this profile yet.", cx)
+            UiSurface::quiet("No local SIWA identities found in this profile yet.", cx)
                 .into_any_element()
         } else {
-            row_wrap()
+            UiSurface::row_wrap()
                 .w_full()
                 .children(self.siwa_agents.iter().map(|agent| {
                     let aid = agent.agent_id.clone();
-                    let mut lbl = end_truncate(&agent.name, 32);
+                    let mut lbl = Format::end_truncate(&agent.name, 32);
                     if agent.paired {
                         lbl.push_str(" · Paired");
                     }
-                    v_choice(
+                    Btn::v_choice(
                         format!("siwa-select-{aid}"),
                         lbl,
                         self.selected_siwa_id.as_ref() == Some(&aid),
@@ -714,26 +720,26 @@ impl RegentsWorkbenchView {
         })
         .when_some(selected, |el, agent| {
             el.child(
-                muted_card_box("siwa-selected-agent-panel", cx)
+                UiSurface::outlined_card("siwa-selected-agent-panel", cx)
                     .p_2p5()
                     .gap_1()
-                    .child(section_heading_xs(format!(
+                    .child(UiSurface::heading_xs(format!(
                         "{} · {} · {}",
                         agent.name,
                         agent.status,
-                        pick(agent.paired, "Pairing recorded", "On this device")
+                        Format::pick(agent.paired, "Pairing recorded", "On this device")
                     )))
-                    .child(quiet_value(
+                    .child(UiSurface::quiet(
                         format!(
                             "{} · {}",
-                            middle_truncate(&agent.address, 18),
+                            Format::middle_truncate(&agent.address, 18),
                             agent.active_grants_summary
                         ),
                         cx,
                     ))
-                    .child(v_btn(
+                    .child(Btn::view(
                         "siwa-check-status-btn",
-                        pick(busy, "Checking…", "Check Remote SIWA Status"),
+                        Format::pick(busy, "Checking…", "Check Remote SIWA Status"),
                         Btn::Ghost,
                         !online || sess.locked || busy,
                         Self::check_selected_siwa_status,
@@ -741,38 +747,40 @@ impl RegentsWorkbenchView {
                     )),
             )
         })
-        .child(input_bar(
+        .child(UiSurface::input_bar(
             "siwa-agent-name-input",
             self.inputs.siwa_name.as_ref(),
-            btn(
+            Btn::of(
                 "siwa-create-agent-btn",
-                pick(busy, "Working…", "Create Local Agent"),
+                Format::pick(busy, "Working…", "Create Local Agent"),
                 Btn::Ghost,
                 sess.locked || busy,
                 cx.listener(|t, _, w, cx| t.create_local_siwa_agent(w, cx)),
             ),
         ))
-        .child(input_bar(
+        .child(UiSurface::input_bar(
             "siwa-pair-code-input",
             self.inputs.siwa_code.as_ref(),
-            btn(
+            Btn::of(
                 "siwa-pair-agent-btn",
-                pick(busy, "Pairing…", "Pair Agent"),
+                Format::pick(busy, "Pairing…", "Pair Agent"),
                 Btn::Primary,
                 !online || sess.locked || !has_code || selected.is_none() || busy,
                 cx.listener(|t, _, w, cx| t.pair_selected_siwa_agent(w, cx)),
             ),
         ))
-        .child(row_wrap().children(links.map(|(id, lbl, sphere)| {
-            act_btn(
-                id,
-                lbl,
-                Btn::Ghost,
-                cx.listener(move |t, _, w, cx| {
-                    t.close_agents_modal(w, cx);
-                    t.open_sphere(sphere, w, cx);
-                }),
-            )
-        })))
+        .child(
+            UiSurface::row_wrap().children(links.map(|(id, lbl, sphere)| {
+                Btn::act(
+                    id,
+                    lbl,
+                    Btn::Ghost,
+                    cx.listener(move |t, _, w, cx| {
+                        t.close_agents_modal(w, cx);
+                        t.open_sphere(sphere, w, cx);
+                    }),
+                )
+            })),
+        )
     }
 }

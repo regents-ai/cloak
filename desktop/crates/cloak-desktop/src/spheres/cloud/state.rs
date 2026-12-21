@@ -16,7 +16,7 @@ use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::ServiceSnapshot;
-use cloak_ui_kit::ensure_global_window_eviction;
+use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -713,6 +713,6 @@ impl CloudSphereGlobal {
         self.0.add_subscription(window_id, sub);
     }
     pub fn ensure_window_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-        ensure_global_window_eviction::<CloudUiState, Self>(window_id, window, cx);
+        WindowStore::ensure_eviction::<CloudUiState, Self>(window_id, window, cx);
     }
 }

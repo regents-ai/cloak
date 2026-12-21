@@ -35,11 +35,8 @@ use cloak_core::storage;
 use cloak_desktop_service::domains::types::DoorGatewayConfig;
 use cloak_desktop_service::{DesktopService, LifecycleEvent};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, action_row, btn, btn_pair, end_truncate, grouped_rows,
-    header_bar, human_plural, labeled_checkbox, maybe_group_rows, middle_truncate, padded_notice,
-    padded_quiet, pick, quiet_value, row_divider, row_sub, row_wrap, section_heading_xs,
-    section_sub, settings_group, status_pill, switch_row, v_btn, v_choice_strip, v_scroll,
-    v_switch_row,
+    BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner,
+    Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, switch::Switch, v_flex};
@@ -57,18 +54,18 @@ pub fn ledger_backup_row(
     cx: &App,
 ) -> AnyElement {
     let available = service.quarantined_spend_ledger().is_some();
-    let detail = pick(
+    let detail = Format::pick(
         available,
         "Cloak kept a copy of the unreadable ledger.",
         "No backup is available.",
     );
     let label = cloak_platform::PlatformCapabilities::current().file_manager_reveal_label();
-    settings_group("apps-ledger-backup", cx)
+    UiSurface::group_box("apps-ledger-backup", cx)
         .role(Role::Group)
         .aria_label("Spending ledger backup")
         .aria_description(detail)
         .test_support()
-        .child(action_row(
+        .child(Row::action(
             "Spending ledger backup",
             detail,
             (
@@ -243,7 +240,7 @@ fn wired_mcp_api_key(tool_id: &str, hermes_profile: &str, home: &Path) -> Option
     let root =
         read_bounded_json::<serde_json::Value>(&mcp_path, DEFAULT_JOURNAL_MAX_BYTES).ok()??;
     let auth = root
-        .get(pick(tool_id == "opencode", "mcp", "mcpServers"))?
+        .get(Format::pick(tool_id == "opencode", "mcp", "mcpServers"))?
         .get(AgentAutoWirer::CONTEXT_MCP_SERVER_NAME)?
         .get("headers")?
         .get("Authorization")?
@@ -382,7 +379,7 @@ fn execute_tool_change(
                         p.local_only = !p.local_only;
                         format!(
                             "{} for {}.",
-                            pick(
+                            Format::pick(
                                 p.local_only,
                                 "Saved Local-only rule",
                                 "Restored global routing rule"
@@ -394,7 +391,7 @@ fn execute_tool_change(
                         p.is_paused = !p.is_paused;
                         format!(
                             "{} {} in connected-apps.json.",
-                            pick(p.is_paused, "Paused", "Resumed"),
+                            Format::pick(p.is_paused, "Paused", "Resumed"),
                             spec.name
                         )
                     }
@@ -493,7 +490,7 @@ fn execute_tool_change(
                 let changed = ctx.unwire(&bdir, true)?;
                 return Ok(format!(
                     "{} for {}.",
-                    pick(
+                    Format::pick(
                         changed,
                         "Removed Context MCP entry",
                         "No Context MCP entry found"
@@ -849,7 +846,7 @@ impl WorkspaceWindow {
                             }
                             st.set_notice(
                                 NoticeTone::InfoBlue,
-                                pick(
+                                Format::pick(
                                     count > 0,
                                     "Revoked Remote MCP lease on disk.",
                                     "Lease was already revoked or expired.",
@@ -1126,68 +1123,97 @@ impl WorkspaceWindow {
                     cx.notify();
                 }
             }));
-        let hero = settings_group("apps-incognito-hero", cx)
-            .child(row_sub(
+        let hero = UiSurface::group_box("apps-incognito-hero", cx)
+            .child(Row::sub(
                 "Cloak Incognito Conduit",
                 format!(
                     "http://127.0.0.1:{door_port} · {conduit_status} · {} wired",
-                    human_plural(wired_count, "app", "apps")
+                    Format::plural(wired_count, "app", "apps")
                 ),
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(quiet_value(pick(incognito_on, "On", "Paused"), cx))
+                    .child(UiSurface::quiet(
+                        Format::pick(incognito_on, "On", "Paused"),
+                        cx,
+                    ))
                     .child(toggle),
                 cx,
             ))
             .when(!incognito_on, |el| {
-                el.child(row_divider(cx)).child(padded_notice(
-                    NoticeTone::SecurityOrange,
-                    "Connected Apps paused",
-                    Some(
-                        format!(
-                            "All localhost:{door_port} requests from coding tools are paused until resumed."
-                        )
-                        .into(),
-                    ),
-                    cx,
-                ))
+                el.child(UiSurface::divider(cx)).child(
+                    PostureBanner::new(NoticeTone::SecurityOrange, "Connected Apps paused")
+                        .body(format!(
+                            "All localhost:{door_port} requests from coding tools are paused \
+                             until resumed."
+                        ))
+                        .padded(cx),
+                )
             });
         let (normal, scan_busy) = (break_mode == BreakUiMode::Normal, ui.slot(Slot::Scan).busy);
-        v_scroll("apps-rules-scroll")
+        UiSurface::v_scroll("apps-rules-scroll")
             .child(hero)
             .child(ledger_backup_row(self.service.clone(), can_mutate, App::reveal_path, cx))
             .child(self.render_connected_apps_share_card(cx))
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 "Hermes Agent · Migration & Remote MCP",
-                "Comment-preserving config.yaml wiring, $0 local auxiliary split, and bounded \
-                 persistent remote leases.",
+                Some(
+                    "Comment-preserving config.yaml wiring, $0 local auxiliary split, and \
+                     bounded persistent remote leases."
+                        .into(),
+                ),
                 cx,
             ))
             .child(self.render_hermes_card(
-                ui, stamp, apps_paused, door_port, break_mode == BreakUiMode::WorstCase, can_mutate, leases, cx,
+                ui,
+                stamp,
+                apps_paused,
+                door_port,
+                break_mode == BreakUiMode::WorstCase,
+                can_mutate,
+                leases,
+                cx,
             ))
-            .child(header_bar(
-                format!("Coding-Agent Wirers ({} supported · + WSL2)", tools.len()),
-                Some("Reversible config & env-profile wiring with owner-only backups and Context MCP.".into()),
-                Some(
-                    v_btn(
+            .child(
+                PageHeader::new(format!(
+                    "Coding-Agent Wirers ({} supported · + WSL2)",
+                    tools.len()
+                ))
+                .compact()
+                .maybe_subtitle(Some(
+                    "Reversible config & env-profile wiring with owner-only backups and Context MCP."
+                        .into(),
+                ))
+                .maybe_right(Some(
+                    Btn::view(
                         "apps-scan-tools-btn",
-                        pick(scan_busy, "Scanning…", pick(ui.tools_scanned, "Re-scan PATH", "Scan PATH (Read-Only)")),
+                        Format::pick(
+                            scan_busy,
+                            "Scanning…",
+                            Format::pick(
+                                ui.tools_scanned,
+                                "Re-scan PATH",
+                                "Scan PATH (Read-Only)",
+                            ),
+                        ),
                         Btn::Ghost,
                         scan_busy,
                         |this, cx| this.trigger_tool_scan_async(true, cx),
                         cx,
                     )
                     .into_any_element(),
-                ),
-                cx,
-            ))
+                ))
+                .render(cx),
+            )
             .children(store_notice(&ui.scan_snap.apps_error, normal, cx))
             .child(self.render_coding_agent_wirers_group(ui, tools, can_mutate, cx))
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 "Secret Firewall & Neural PII",
-                "Automatic secret blocking and reversible local PII masking before requests leave this device.",
+                Some(
+                    "Automatic secret blocking and reversible local PII masking before requests \
+                     leave this device."
+                        .into(),
+                ),
                 cx,
             ))
             .children(store_notice(&ui.firewall_policy_error, normal, cx))
@@ -1226,7 +1252,7 @@ impl WorkspaceWindow {
             .bg(cx.theme().secondary)
             .border_1()
             .border_color(cx.theme().warning)
-            .child(section_heading_xs(format!(
+            .child(UiSurface::heading_xs(format!(
                 "One-time bearer token for {} — shown once, never saved in plaintext",
                 banner.label
             )))
@@ -1237,30 +1263,30 @@ impl WorkspaceWindow {
                     .font_medium()
                     .child(token),
             )
-            .child(quiet_value(
+            .child(UiSurface::quiet(
                 format!(
                     "Expires: {} · Tunnel: {}",
                     banner.expires_at,
-                    end_truncate(&banner.ssh_tunnel_command, 84)
+                    Format::end_truncate(&banner.ssh_tunnel_command, 84)
                 ),
                 cx,
             ))
             .child(
-                row_wrap()
+                UiSurface::row_wrap()
                     .gap_1()
-                    .child(act_btn(
+                    .child(Btn::act(
                         "rmcp-copy-token-btn",
                         "Copy Token",
                         Btn::Primary,
                         copy(false, "one-time token"),
                     ))
-                    .child(act_btn(
+                    .child(Btn::act(
                         "rmcp-copy-json-btn",
                         "Copy MCP JSON",
                         Btn::Ghost,
                         copy(true, "MCP JSON snippet"),
                     ))
-                    .child(v_btn(
+                    .child(Btn::view(
                         "rmcp-dismiss-token-btn",
                         "Dismiss & Wipe",
                         Btn::Danger,
@@ -1299,7 +1325,7 @@ impl WorkspaceWindow {
             local_aux_enabled: ui.scan_snap.hermes_local_aux,
             install_plugin: true,
         };
-        let mut rows: Vec<AnyElement> = vec![row_sub(
+        let mut rows: Vec<AnyElement> = vec![Row::sub(
             format!("Hermes ({} profile)", ui.hermes_profile()),
             if wired && !active_routed {
                 "Provider is wired, but Hermes active model bypasses Cloak — switch active model to route traffic."
@@ -1308,8 +1334,8 @@ impl WorkspaceWindow {
             } else {
                 "Not wired yet. Turn on to write Hermes config.yaml with reversible backup."
             },
-            btn_pair(
-                status_pill(pill_text, pill_tone, cx).id("hermes-active-model-pill"),
+            Btn::pair(
+                StatusPill::label(pill_text, pill_tone, cx).id("hermes-active-model-pill"),
                 Switch::new("hermes-wire-switch")
                     .accessibility_label("Toggle Hermes privacy wiring")
                     .checked(wired)
@@ -1330,18 +1356,20 @@ impl WorkspaceWindow {
             cx,
         )];
         if wired && !active_routed {
-            rows.push(padded_notice(
-                NoticeTone::SecurityOrange,
-                "Model not routed — Hermes active model bypasses Cloak",
-                Some(
+            rows.push(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "Model not routed — Hermes active model bypasses Cloak",
+                )
+                .maybe_body(Some(
                     "Your wired Hermes profile registers providers.cloak, but its active model \
                      points elsewhere. Switch active model to Cloak to enforce Privacy Shield."
                         .into(),
-                ),
-                cx,
-            ));
+                ))
+                .padded(cx),
+            );
         }
-        rows.push(switch_row(
+        rows.push(Row::switch(
             "Route active Hermes model through Cloak",
             "Updates config.yaml model.provider to cloak (reversible from backup).",
             (
@@ -1363,12 +1391,12 @@ impl WorkspaceWindow {
             ui.scan_snap.hermes_provider_wired,
             ui.hermes_context_mcp_on_disk,
         );
-        rows.push(row_sub(
+        rows.push(Row::sub(
             "Keep background tasks on Local AI ($0) & Context MCP",
             "Routes compression/session search to cloak-local-only; exposes scoped localhost Context MCP.",
-            row_wrap()
+            UiSurface::row_wrap()
                 .gap_2()
-                .child(labeled_checkbox(
+                .child(UiSurface::checkbox(
                     "hermes-local-aux-check",
                     "Local aux $0",
                     ui.scan_snap.hermes_local_aux,
@@ -1383,7 +1411,7 @@ impl WorkspaceWindow {
                         }
                     }),
                 ))
-                .child(labeled_checkbox(
+                .child(UiSurface::checkbox(
                     "hermes-ctx-mcp-check",
                     "Context MCP",
                     ui.scan_snap.hermes_context_mcp,
@@ -1396,7 +1424,7 @@ impl WorkspaceWindow {
                         }
                     }),
                 ))
-                .child(v_btn(
+                .child(Btn::view(
                     "hermes-migration-audit-btn",
                     "Run Cloud Migration Audit",
                     Btn::Ghost,
@@ -1407,13 +1435,13 @@ impl WorkspaceWindow {
             cx,
         ));
         if let Some((_, a)) = ui.hermes_cloud_audit.as_ref() {
-            rows.push(padded_quiet(
+            rows.push(EmptyState::padded_quiet(
                 format!(
                     "Audit ({} · {}): {}, {} — {}",
                     a.profile_name,
-                    human_plural(a.scanned_files, "file", "files"),
-                    human_plural(a.secret_finding_count, "secret", "secrets"),
-                    human_plural(a.pii_finding_count, "PII item", "PII items"),
+                    Format::plural(a.scanned_files, "file", "files"),
+                    Format::plural(a.secret_finding_count, "secret", "secrets"),
+                    Format::plural(a.pii_finding_count, "PII item", "PII items"),
                     a.summary
                 ),
                 cx,
@@ -1421,7 +1449,7 @@ impl WorkspaceWindow {
         }
         let lease_busy = ui.slot(Slot::Lease).busy;
         let lease_disabled = !can_mutate || !remote_allowed || lease_busy;
-        let ttl_strip = v_choice_strip(
+        let ttl_strip = SectionTabs::view_choices(
             "rmcp-ttl",
             LEASE_TTL_CHOICES,
             ui.lease_ttl(),
@@ -1431,10 +1459,10 @@ impl WorkspaceWindow {
         let set_scope = |set: fn(&mut AppsUiState, bool)| {
             cx.listener(move |this, v: &bool, _, cx| this.update_apps_ui(cx, |st| set(st, *v)))
         };
-        rows.push(row_sub(
+        rows.push(Row::sub(
             format!(
                 "Remote MCP Bridge Leases ({})",
-                human_plural(leases.len(), "lease", "leases")
+                Format::plural(leases.len(), "lease", "leases")
             ),
             if remote_allowed {
                 format!(
@@ -1444,26 +1472,26 @@ impl WorkspaceWindow {
             } else {
                 "Disabled outside Private cloud / while Strict Offline Session is active.".into()
             },
-            row_wrap()
+            UiSurface::row_wrap()
                 .gap_1()
                 .child(ttl_strip)
-                .child(labeled_checkbox(
+                .child(UiSurface::checkbox(
                     "rmcp-scope-memory",
                     "Memory",
                     ui.lease_allow_memory,
                     lease_disabled,
                     set_scope(|st, v| st.lease_allow_memory = v),
                 ))
-                .child(labeled_checkbox(
+                .child(UiSurface::checkbox(
                     "rmcp-scope-drafts",
                     "Drafts",
                     ui.lease_allow_write_draft,
                     lease_disabled,
                     set_scope(|st, v| st.lease_allow_write_draft = v),
                 ))
-                .child(v_btn(
+                .child(Btn::view(
                     "hermes-mint-remote-lease-btn",
-                    pick(lease_busy, "Creating…", "Create Lease"),
+                    Format::pick(lease_busy, "Creating…", "Create Lease"),
                     Btn::Ghost,
                     lease_disabled,
                     |this, cx| this.trigger_create_remote_lease(cx),
@@ -1474,12 +1502,11 @@ impl WorkspaceWindow {
         if !self.is_any_break_ui_active(cx)
             && let Some(err) = ui.remote_leases_error.as_ref()
         {
-            rows.push(padded_notice(
-                NoticeTone::SecurityOrange,
-                err.clone(),
-                None,
-                cx,
-            ));
+            rows.push(
+                PostureBanner::new(NoticeTone::SecurityOrange, err.clone())
+                    .maybe_body(None)
+                    .padded(cx),
+            );
         }
         if let Some(banner) = ui.one_time_lease.as_ref().filter(|b| !b.is_wiped())
             && let Some(token) = banner.secret_snapshot(false)
@@ -1487,7 +1514,7 @@ impl WorkspaceWindow {
             rows.push(self.render_one_time_lease_banner(banner, token, cx));
         }
         if leases.is_empty() {
-            rows.push(padded_quiet("No active Remote MCP leases.", cx));
+            rows.push(EmptyState::padded_quiet("No active Remote MCP leases.", cx));
         } else {
             let disable_revoke = !self.is_any_break_ui_active(cx) && (!can_mutate || lease_busy);
             for lease in leases {
@@ -1497,18 +1524,18 @@ impl WorkspaceWindow {
                 } else {
                     "Paused (requires Private cloud)".into()
                 };
-                rows.push(action_row(
+                rows.push(Row::action(
                     format!(
                         "{} · {}…",
-                        end_truncate(&lease.label, 34),
+                        Format::end_truncate(&lease.label, 34),
                         lease.token_prefix.trim_end_matches('…')
                     ),
                     format!(
                         "{suffix} · {}{} · {} · {} scrubbed",
-                        human_plural(lease.allowed_tools.len(), "allowed tool", "allowed tools"),
+                        Format::plural(lease.allowed_tools.len(), "allowed tool", "allowed tools"),
                         format_lease_scope_note(&lease),
-                        human_plural(lease.call_count as usize, "call", "calls"),
-                        human_plural(lease.secrets_redacted_count as usize, "secret", "secrets"),
+                        Format::plural(lease.call_count as usize, "call", "calls"),
+                        Format::plural(lease.secrets_redacted_count as usize, "secret", "secrets"),
                     ),
                     (
                         format!("revoke-lease-{lid}"),
@@ -1523,7 +1550,7 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        grouped_rows("apps-hermes-10x-card", rows, cx)
+        UiSurface::group_rows("apps-hermes-10x-card", rows, cx)
     }
 
     fn render_coding_agent_wirers_group(
@@ -1555,7 +1582,7 @@ impl WorkspaceWindow {
                     tool.path.as_str()
                 };
                 let mut parts = vec![if tool.detected || (worst_case && idx == 0) {
-                    middle_truncate(path, 36)
+                    Format::middle_truncate(path, 36)
                 } else {
                     tool.path.clone()
                 }];
@@ -1570,9 +1597,9 @@ impl WorkspaceWindow {
                     }
                 }
                 if !tool.primary_config_path.is_empty() {
-                    parts.push(middle_truncate(&tool.primary_config_path, 30));
+                    parts.push(Format::middle_truncate(&tool.primary_config_path, 30));
                 }
-                parts.push(human_plural(
+                parts.push(Format::plural(
                     tool.request_count as usize,
                     "request",
                     "requests",
@@ -1581,33 +1608,33 @@ impl WorkspaceWindow {
                     !can_mutate || wire_busy || tool.wsl,
                     ui.expanded_tool_preflight == Some(tid),
                 );
-                let wire_lbl = pick(
+                let wire_lbl = Format::pick(
                     ui.wire_tool == Some(tid),
                     "Working…",
-                    pick(tool.wired, "Unwire", "Wire"),
+                    Format::pick(tool.wired, "Unwire", "Wire"),
                 );
                 let changes = [
                     ("wire", wire_lbl, ToolChange::Wire(!tool.wired, None)),
                     (
                         "mcp-wire",
-                        pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
+                        Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
                         ToolChange::ContextMcp(!tool.context_mcp_wired),
                     ),
                     (
                         "rule-local",
-                        pick(tool.per_app_local_only, "Local Only", "Global Rule"),
+                        Format::pick(tool.per_app_local_only, "Local Only", "Global Rule"),
                         ToolChange::Rule(PerAppRule::LocalOnly),
                     ),
                     (
                         "rule-pause",
-                        pick(tool.per_app_paused, "Resume", "Pause"),
+                        Format::pick(tool.per_app_paused, "Resume", "Pause"),
                         ToolChange::Rule(PerAppRule::Paused),
                     ),
                 ];
                 let buttons = changes.into_iter().map(|(prefix, label, chg)| {
                     let needs_app =
                         matches!(chg, ToolChange::Rule(_)) && !tool.connected_app_registered;
-                    btn(
+                    Btn::of(
                         format!("{prefix}-btn-{tid}"),
                         label,
                         Btn::Ghost,
@@ -1617,22 +1644,25 @@ impl WorkspaceWindow {
                         }),
                     )
                 });
-                let controls = row_wrap().gap_1().children(buttons).child(v_btn(
-                    format!("tool-preflight-btn-{tid}"),
-                    pick(expanded, "Hide Diff", "Diff"),
-                    Btn::Ghost,
-                    false,
-                    move |this, cx| {
-                        this.update_apps_ui(cx, |st| {
-                            st.expanded_tool_preflight =
-                                (st.expanded_tool_preflight != Some(tid)).then_some(tid);
-                        });
-                    },
-                    cx,
-                ));
+                let controls = UiSurface::row_wrap()
+                    .gap_1()
+                    .children(buttons)
+                    .child(Btn::view(
+                        format!("tool-preflight-btn-{tid}"),
+                        Format::pick(expanded, "Hide Diff", "Diff"),
+                        Btn::Ghost,
+                        false,
+                        move |this, cx| {
+                            this.update_apps_ui(cx, |st| {
+                                st.expanded_tool_preflight =
+                                    (st.expanded_tool_preflight != Some(tid)).then_some(tid);
+                            });
+                        },
+                        cx,
+                    ));
                 v_flex()
-                    .child(row_sub(
-                        format!("{}{}", tool.name, pick(tool.wired, " · Wired", "")),
+                    .child(Row::sub(
+                        format!("{}{}", tool.name, Format::pick(tool.wired, " · Wired", "")),
                         parts.join(" · "),
                         controls,
                         cx,
@@ -1643,12 +1673,12 @@ impl WorkspaceWindow {
                         } else {
                             tool.preflight_summary.clone()
                         };
-                        el.child(div().px_3().pb_2().child(quiet_value(summary, cx)))
+                        el.child(div().px_3().pb_2().child(UiSurface::quiet(summary, cx)))
                     })
                     .into_any_element()
             })
             .collect();
-        maybe_group_rows(
+        FormPageBuilder::rows_or_empty(
             "apps-14-wirers-group",
             "No coding tools detected on PATH yet.",
             rows,
@@ -1693,7 +1723,7 @@ impl WorkspaceWindow {
             )
         };
         let neural_btn = if n_busy && ui.neural_pii_abort.is_some() {
-            v_btn(
+            Btn::view(
                 "neural-pii-cancel-btn",
                 "Cancel",
                 Btn::Danger,
@@ -1709,11 +1739,11 @@ impl WorkspaceWindow {
             )
         } else {
             let label = if installed {
-                pick(n_busy, "Removing…", "Remove Model").to_owned()
+                Format::pick(n_busy, "Removing…", "Remove Model").to_owned()
             } else {
                 format!("Download {size}")
             };
-            v_btn(
+            Btn::view(
                 "neural-pii-install-btn",
                 label,
                 Btn::Ghost,
@@ -1730,7 +1760,7 @@ impl WorkspaceWindow {
         };
         let fw_disabled = !can_mutate || ui.slot(Slot::Firewall).busy;
         let mut rows: Vec<AnyElement> = vec![
-            v_switch_row(
+            Row::view_switch(
                 "Automatic secret blocking",
                 "Blocks API keys, private keys, and credentials before requests leave this \
                  computer (saved to door-gateway-policy.json).",
@@ -1742,7 +1772,7 @@ impl WorkspaceWindow {
                 |this, val, cx| this.trigger_firewall_policy_patch(Some(val), None, None, cx),
                 cx,
             ),
-            v_switch_row(
+            Row::view_switch(
                 "Rewrite & rehydrate personal details",
                 "Replaces emails, paths, wallet addresses, and Private words outbound; \
                  rehydrates locally in replies (never in tool arguments).",
@@ -1754,13 +1784,13 @@ impl WorkspaceWindow {
                 |this, val, cx| this.trigger_firewall_policy_patch(None, Some(val), None, cx),
                 cx,
             ),
-            row_sub(
+            Row::sub(
                 format!(
                     "On-device Neural PII detector (NewmeanPII{ver} · {} categories)",
                     TRACKED_LABELS.len()
                 ),
                 neural_sub,
-                btn_pair(
+                Btn::pair(
                     neural_btn,
                     Switch::new("neural-pii-enable-switch")
                         .checked(ui.policy.neural_pii_enabled)
@@ -1771,7 +1801,7 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ),
-            action_row(
+            Row::action(
                 "Interactive Secret Firewall Self-Test",
                 "Runs live in memory with 0 bytes sent to verify secret blocking + PII round-trip.",
                 (
@@ -1797,12 +1827,12 @@ impl WorkspaceWindow {
                 ),
                 format!(
                     "Masked outbound: {}",
-                    end_truncate(&demo.masked_pii_output, 110)
+                    Format::end_truncate(&demo.masked_pii_output, 110)
                 ),
                 format!(
                     "Restored locally (exact={}): {}",
                     demo.pii_roundtrip_exact,
-                    end_truncate(&demo.restored_pii_output, 110)
+                    Format::end_truncate(&demo.restored_pii_output, 110)
                 ),
             ];
             rows.push(
@@ -1811,12 +1841,12 @@ impl WorkspaceWindow {
                     .px_3()
                     .py_2()
                     .gap_1()
-                    .child(section_heading_xs(demo.summary))
-                    .children(details.into_iter().map(|line| quiet_value(line, cx)))
+                    .child(UiSurface::heading_xs(demo.summary))
+                    .children(details.into_iter().map(|line| UiSurface::quiet(line, cx)))
                     .into_any_element(),
             );
         }
-        grouped_rows("apps-firewall-neural-group", rows, cx)
+        UiSurface::group_rows("apps-firewall-neural-group", rows, cx)
     }
 }
 
@@ -1829,7 +1859,7 @@ mod rules_regression_tests {
     use cloak_core::remote_mcp::{RemoteMcpCreateOutcome, RemoteMcpLeaseSummary};
     use cloak_core::security_profile::SecurityProfile;
     use cloak_desktop_service::DesktopService;
-    use cloak_ui_kit::NoticeTone;
+
     use gpui_kit::base::Root;
     use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 

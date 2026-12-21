@@ -5,10 +5,7 @@ use crate::spheres::local::state::{LocalUiState, local_ui_entity};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage::reject_symlink_path;
-use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, card_box, clamped_sheet, compact_label, quiet_value, row_wrap,
-    section_heading_xs, selectable_mono, selectable_text, wrap_bar,
-};
+use cloak_ui_kit::{Btn, ConfirmSheet, NoticeTone, UiSurface, WindowStore};
 use gpui_kit::component::{ActiveTheme as _, button::Button, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,11 +66,11 @@ pub(super) fn bordered_alert_card(
     cx: &App,
 ) -> AnyElement {
     let hdr = match right {
-        Some(el) => wrap_bar()
+        Some(el) => UiSurface::bar()
             .justify_between()
-            .child(section_heading_xs(title))
+            .child(UiSurface::heading_xs(title))
             .child(el),
-        None => div().child(section_heading_xs(title)),
+        None => div().child(UiSurface::heading_xs(title)),
     };
     let card = v_flex()
         .w_full()
@@ -86,7 +83,7 @@ pub(super) fn bordered_alert_card(
         .border_1()
         .border_color(rgb(tone.border_hex(cx.theme().is_dark())))
         .child(hdr)
-        .child(selectable_text(text_id, body, cx));
+        .child(UiSurface::selectable_text(text_id, body, cx));
     match id {
         Some(eid) => card.id(eid).into_any_element(),
         None => card.into_any_element(),
@@ -145,33 +142,37 @@ impl RenderOnce for ClampedPreviewCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = self.prefix;
         let (d_full, d_short, on_dismiss) = self.dismiss;
-        let controls = row_wrap()
+        let controls = UiSurface::row_wrap()
             .when_some(self.primary_btn, |bar, b| bar.child(b))
             .when_some(self.secondary_btn, |bar, b| bar.child(b))
-            .child(act_btn(
+            .child(Btn::act(
                 format!("{p}-dismiss-btn"),
-                compact_label(window, d_full, d_short),
+                WindowStore::compact_label(window, d_full, d_short),
                 Btn::Ghost,
                 on_dismiss,
             ));
-        card_box(format!("{p}-card"), cx)
+        UiSurface::card(format!("{p}-card"), cx)
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
-                    .child(section_heading_xs(self.heading))
+                    .child(UiSurface::heading_xs(self.heading))
                     .child(controls),
             )
-            .child(quiet_value(self.subtitle, cx))
-            .child(selectable_mono(format!("{p}-meta"), self.mono_line, cx))
+            .child(UiSurface::quiet(self.subtitle, cx))
+            .child(UiSurface::selectable_mono(
+                format!("{p}-meta"),
+                self.mono_line,
+                cx,
+            ))
             .when(!self.body.is_empty(), |card| {
                 let bid = format!("{p}-body");
                 let inner = if self.mono_body {
-                    selectable_mono(bid, self.body, cx)
+                    UiSurface::selectable_mono(bid, self.body, cx)
                 } else {
-                    selectable_text(bid, self.body, cx)
+                    UiSurface::selectable_text(bid, self.body, cx)
                 };
                 card.child(
-                    clamped_sheet(format!("{p}-sheet"), window)
+                    ConfirmSheet::clamped_scroll(format!("{p}-sheet"), window)
                         .p_2()
                         .rounded(px(8.))
                         .bg(cx.theme().background)

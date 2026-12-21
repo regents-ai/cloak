@@ -18,11 +18,9 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsRailId, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, LucideIcon, NoticeTone, QrMatrix, act_btn, action_group, banner, btn,
-    btn_pair, card_box, choice_strip, col, encode_qr, end_truncate, ensure_global_window_eviction,
-    format_usd_micros, grouped_rows, header_bar, human_plural, kv_sub, metrics_rows,
-    middle_truncate, pick, quiet_value, selectable_row, status_pill, v_btn, v_primary, v_row_btn,
-    window_mount_hook, wrap_bar,
+    BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, LucideIcon, MetricStrip,
+    NoticeTone, PageHeader, PostureBanner, QrCard, QrMatrix, Row, SectionTabs, StatusPill,
+    UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -38,8 +36,8 @@ use wallet_clear_sign_core::{
 };
 
 use crate::spheres::shared_integration::{
-    SearchableGallery, qr_detail_row, readout_row, session_online_unlocked,
-    spawn_owner_presence_op, unavailable_integration_card, wipe_opt_secret,
+    qr_detail_row, readout_row, session_online_unlocked, spawn_owner_presence_op,
+    unavailable_integration_card, wipe_opt_secret,
 };
 use crate::state::{AppSession, FundsStore, gallery};
 use crate::workspace::WorkspaceWindow;
@@ -138,14 +136,14 @@ pub(super) fn rail_stack(
     rows: Vec<AnyElement>,
     cx: &App,
 ) -> Div {
-    let mut c = col().gap_3();
+    let mut c = UiSurface::col().gap_3();
     if let Some((t, h, b)) = notice {
-        c = c.child(banner(t, h, b, cx));
+        c = c.child(PostureBanner::new(t, h).body(b).render(cx));
     }
     if !metrics.is_empty() {
-        c = c.child(metrics_rows(metrics, cx));
+        c = c.child(MetricStrip::tuples(metrics, cx));
     }
-    c.child(grouped_rows(group_id, rows, cx))
+    c.child(UiSurface::group_rows(group_id, rows, cx))
 }
 
 fn state_action(
@@ -232,7 +230,7 @@ impl WorkspaceWindow {
             ensure_window_inputs(w, cx, &t.window_id);
             t.pf_update(cx, |s| s.focus_modal(modal));
         });
-        act_btn(id, lbl, style, on_clk)
+        Btn::act(id, lbl, style, on_clk)
     }
 
     fn stage_btn(
@@ -246,7 +244,7 @@ impl WorkspaceWindow {
     ) -> Button {
         let on_clk =
             cx.listener(move |t, _, _, cx| t.stage_rail_clear_sign(spec.clone(), None, cx));
-        btn(id, lbl, style, dis, on_clk)
+        Btn::of(id, lbl, style, dis, on_clk)
     }
 
     fn private_qr_slot<'a>(&self, cx: &'a App) -> Option<&'a PrivateFundsQrSlot> {
@@ -293,7 +291,7 @@ impl WorkspaceWindow {
         } else {
             "Show Destination QR"
         };
-        let copy = v_btn(
+        let copy = Btn::view(
             format!("pf-qr-copy-{key}"),
             "Copy",
             Btn::Ghost,
@@ -305,7 +303,7 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let tog = v_btn(
+        let tog = Btn::view(
             format!("pf-qr-toggle-{key}"),
             lbl,
             Btn::Ghost,
@@ -329,7 +327,7 @@ impl WorkspaceWindow {
                         card_key: key,
                         payload: Arc::clone(&arc),
                         context: c,
-                        matrix: encode_qr(arc.as_bytes()),
+                        matrix: QrCard::encode(arc.as_bytes()),
                     });
                 }
                 cx.notify();
@@ -343,17 +341,17 @@ impl WorkspaceWindow {
         let mut out = v_flex()
             .w_full()
             .min_w_0()
-            .child(window_mount_hook(move |w, cx| {
-                ensure_global_window_eviction::<Option<PrivateFundsQrSlot>, PrivateFundsQrGlobal>(
+            .child(WindowStore::mount_hook(move |w, cx| {
+                WindowStore::ensure_eviction::<Option<PrivateFundsQrSlot>, PrivateFundsQrGlobal>(
                     &win_hook, w, cx,
                 );
             }))
-            .child(selectable_row(
+            .child(Row::selectable(
                 format!("pf-qr-addr-{key}"),
                 title,
                 masked,
                 true,
-                btn_pair(copy, tog),
+                Btn::pair(copy, tog),
                 cx,
             ));
         if let Some(matrix) = cached {
@@ -411,17 +409,21 @@ impl WorkspaceWindow {
                 let content = match st.overview_tab {
                     Balances => self.panel_overview(panel, funds, cx).into_any_element(),
                     _ if context.is_none() => {
-                        let msg = pick(
+                        let msg = Format::pick(
                             st.privacy_shield_hidden,
                             "Select Show Balances to view details.",
                             &p.headline,
                         );
-                        quiet_value(msg.to_owned(), cx).into_any_element()
+                        UiSurface::quiet(msg.to_owned(), cx).into_any_element()
                     }
                     Activity => self.panel_activity(st, cx),
                     FundAi | Swaps => self.panel_wallet_quote(panel, cx),
                 };
-                col().gap_3().child(tabs).child(content).into_any_element()
+                UiSurface::col()
+                    .gap_3()
+                    .child(tabs)
+                    .child(content)
+                    .into_any_element()
             }
             R::PrivacyPoolsV2 => self.panel_ppv2(panel, cx).into_any_element(),
             R::Railgun => self.panel_railgun(panel, cx).into_any_element(),
@@ -446,7 +448,7 @@ impl WorkspaceWindow {
         f: fn(&mut PrivateFundsUiState),
         cx: &mut Context<Self>,
     ) -> Button {
-        v_btn(id, lbl, Btn::Ghost, dis, state_action(f), cx)
+        Btn::view(id, lbl, Btn::Ghost, dis, state_action(f), cx)
     }
 
     pub(super) fn verify_button(
@@ -468,9 +470,9 @@ impl WorkspaceWindow {
                 }
             });
         });
-        btn(
+        Btn::of(
             id,
-            pick(flags.0, labels.0, labels.1),
+            Format::pick(flags.0, labels.0, labels.1),
             flags.1,
             flags.2,
             on_clk,
@@ -508,7 +510,7 @@ impl WorkspaceWindow {
             ensure_window_inputs(w, cx, &t.window_id);
             cx.notify();
         });
-        act_btn(id, lbl, Btn::Ghost, on_clk).into_any_element()
+        Btn::act(id, lbl, Btn::Ghost, on_clk).into_any_element()
     }
 
     fn input_fields(
@@ -524,7 +526,7 @@ impl WorkspaceWindow {
         if let &[(id, w, f)] = fields {
             return inp_flex(id, w, f(inp)).into_any_element();
         }
-        let mut bar = wrap_bar().flex_1();
+        let mut bar = UiSurface::bar().flex_1();
         for &(id, w, f) in fields {
             bar = bar.child(inp_flex(id, w, f(inp)));
         }
@@ -567,7 +569,7 @@ impl WorkspaceWindow {
                 let is_pp = rail == PrivateFundsRailId::PrivacyPoolsV2
                     && rt.connection == RailConnectionState::ConnectedSynced;
                 (
-                    pick(is_pp, "Wallet connected", rt.connection.label()),
+                    Format::pick(is_pp, "Wallet connected", rt.connection.label()),
                     tone,
                     detail,
                 )
@@ -589,9 +591,9 @@ impl WorkspaceWindow {
         let rail = st.active_rail;
         let (badge, tone, detail, teardown) = self.rail_status(st, rail);
         let probing = st.runtime.status_gen.is_some();
-        let act = v_btn(
+        let act = Btn::view(
             format!("pf-rail-refresh-{}", rail.key()),
-            pick(probing, "Checking…", "Refresh"),
+            Format::pick(probing, "Checking…", "Refresh"),
             Btn::Ghost,
             probing || teardown || st.sync.locked,
             move |t, cx| {
@@ -605,7 +607,7 @@ impl WorkspaceWindow {
         pf_row(
             rail.spec().title,
             detail,
-            btn_pair(status_pill(badge, tone, cx), act),
+            Btn::pair(StatusPill::label(badge, tone, cx), act),
             cx,
         )
     }
@@ -621,11 +623,11 @@ impl WorkspaceWindow {
         };
         let busy = panel.state.ens_resolve_gen.is_some();
         let lbl = if rail == R::Railgun {
-            pick(busy, "Checking Tor…", "Check .eth Linkability")
+            Format::pick(busy, "Checking Tor…", "Check .eth Linkability")
         } else {
-            pick(busy, "Resolving Tor…", "Resolve .eth Over Tor")
+            Format::pick(busy, "Resolving Tor…", "Resolve .eth Over Tor")
         };
-        v_btn(
+        Btn::view(
             id,
             lbl,
             kind,
@@ -779,7 +781,7 @@ impl WorkspaceWindow {
             Ready(rows) => rows.clone(),
             Failed => {
                 let act = ("pf-activity-retry", "Retry", Btn::Ghost, false);
-                return v_row_btn(
+                return Row::view_action(
                     "Couldn’t read wallet activity",
                     "Check the wallet connection.",
                     act,
@@ -791,7 +793,7 @@ impl WorkspaceWindow {
                 if matches!(st.activity.load, Idle) {
                     self.load_wallet_activity(st, cx);
                 }
-                return quiet_value("Reading activity…", cx).into_any_element();
+                return UiSurface::quiet("Reading activity…", cx).into_any_element();
             }
         };
         let previews: Vec<_> = rail_rows_for_mode_with_live(st, st.active_rail, mode, &[])
@@ -825,7 +827,7 @@ impl WorkspaceWindow {
                 r
             })
             .collect();
-        let mut actions = wrap_bar()
+        let mut actions = UiSurface::bar()
             .child(self.state_button(
                 "pf-activity-refresh",
                 "Refresh",
@@ -833,7 +835,7 @@ impl WorkspaceWindow {
                 |s| s.activity.load = Idle,
                 cx,
             ))
-            .child(v_btn(
+            .child(Btn::view(
                 "pf-activity-export",
                 "Export redacted CSV",
                 Btn::Ghost,
@@ -850,7 +852,7 @@ impl WorkspaceWindow {
             ("Previous", page.saturating_sub(1)),
             ("Next", (page + 1).min(pages - 1)),
         ] {
-            actions = actions.child(v_btn(
+            actions = actions.child(Btn::view(
                 format!("pf-activity-{lbl}"),
                 lbl,
                 Btn::Ghost,
@@ -882,15 +884,26 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        col()
+        UiSurface::col()
             .child(tabs)
-            .child(header_bar(
-                format!("{count} matches · Page {} of {pages}", page + 1),
-                Some("Latest 64 reviews plus transactions and local previews. Export omits addresses, hashes and memos.".into()),
-                Some(actions.into_any_element()),
+            .child(
+                PageHeader::new(format!("{count} matches · Page {} of {pages}", page + 1))
+                    .compact()
+                    .maybe_subtitle(Some(
+                        "Latest 64 reviews plus transactions and local previews. Export omits \
+                         addresses, hashes and memos."
+                            .into(),
+                    ))
+                    .maybe_right(Some(actions.into_any_element()))
+                    .render(cx),
+            )
+            .child(self.render_virtualized_rail_rows(
+                st,
+                "Activity",
+                "No matching activity",
+                rows,
                 cx,
             ))
-            .child(self.render_virtualized_rail_rows(st, "Activity", "No matching activity", rows, cx))
             .into_any_element()
     }
 
@@ -903,7 +916,7 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> Div {
         let (wid, weak) = (self.window_id.clone(), cx.weak_entity());
-        choice_strip(id, opts, active, move |val, _, cx| {
+        SectionTabs::choices(id, opts, active, move |val, _, cx| {
             with_window_state(cx, &wid, |s| {
                 set(s, val);
                 s.discard_quote();
@@ -952,7 +965,7 @@ impl WorkspaceWindow {
         } else if !ai && fixture && src == dst {
             Some("Choose different assets for the swap.")
         } else if amount.is_err() {
-            Some(pick(
+            Some(Format::pick(
                 prec == 8,
                 "Enter a positive amount with up to eight decimal places.",
                 "Enter a positive amount in the source asset’s units.",
@@ -981,7 +994,7 @@ impl WorkspaceWindow {
         } else {
             let targets = if ai { &providers } else { &assets };
             let Some((_, dest)) = targets.iter().find(|(a, _)| *a == dst) else {
-                return quiet_value("Destination unavailable.", cx).into_any_element();
+                return UiSurface::quiet("Destination unavailable.", cx).into_any_element();
             };
             let bar = self.quote_choice(
                 "pf-quote-target",
@@ -997,7 +1010,7 @@ impl WorkspaceWindow {
             };
             (bar, route, dst.chain_id(), dst.symbol())
         };
-        let source = pick(live_swap && src == EthereumEth, "WETH", src.symbol());
+        let source = Format::pick(live_swap && src == EthereumEth, "WETH", src.symbol());
         let slip = st.slippage_bps;
         let req = PrivateQuoteRequest {
             source_chain_id: src.chain_id(),
@@ -1010,7 +1023,7 @@ impl WorkspaceWindow {
             max_slippage_bps: slip as u32,
             recipient_address: recip.unwrap_or_default(),
         };
-        let title = pick(ai, "Fund AI", "Swap assets");
+        let title = Format::pick(ai, "Fund AI", "Swap assets");
         let disp_t = req
             .recipient_address
             .clone()
@@ -1024,7 +1037,7 @@ impl WorkspaceWindow {
         );
         let mut spec = RailClearSignSpec::simple(
             PrivateFundsRailId::Overview,
-            pick(ai, "preview.fund_ai", "preview.swap"),
+            Format::pick(ai, "preview.fund_ai", "preview.swap"),
             title,
             (src.chain_id(), true),
             disp_t,
@@ -1055,9 +1068,9 @@ impl WorkspaceWindow {
             ],
             cx,
         ));
-        let review = v_primary(
+        let review = Btn::v_primary(
             "pf-quote-preview",
-            pick(fixture, "Review request", "Preview quote"),
+            Format::pick(fixture, "Review request", "Preview quote"),
             hint.is_some() || st.wallet_views.pending.is_some(),
             move |t, cx| {
                 t.stage_rail_clear_sign(spec.clone(), None, cx);
@@ -1088,17 +1101,18 @@ impl WorkspaceWindow {
         };
         let rows = [
             pf_row("From", "", from, cx),
-            pf_row(pick(ai, "Provider", "To"), route, to, cx),
+            pf_row(Format::pick(ai, "Provider", "To"), route, to, cx),
             pf_row("Max slippage", "", slip_bar, cx),
             input,
             pf_row(
-                pick(ai, "Optional provider address", "Recipient address"),
+                Format::pick(ai, "Optional provider address", "Recipient address"),
                 hint.unwrap_or("Editing any field cancels the preview."),
                 review,
                 cx,
             ),
         ];
-        action_group("pf-quote", title, Some(note.into()), rows, cx).into_any_element()
+        FormPageBuilder::group_section("pf-quote", title, Some(note.into()), rows, None, cx)
+            .into_any_element()
     }
 
     fn review_rail_website(&self, url: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1115,7 +1129,7 @@ impl WorkspaceWindow {
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let owner = owner.clone();
-            let open = btn(
+            let open = Btn::of(
                 "private-site-open",
                 "Open Browser",
                 Btn::Primary,
@@ -1133,10 +1147,10 @@ impl WorkspaceWindow {
                     }
                 },
             );
-            let cancel = act_btn("private-site-cancel", "Cancel", Btn::Ghost, |_, w, cx| {
+            let cancel = Btn::act("private-site-cancel", "Cancel", Btn::Ghost, |_, w, cx| {
                 w.close_dialog(cx)
             });
-            let msg = pick(
+            let msg = Format::pick(
                 sess.is_some(),
                 "Your browser will connect directly outside Cloak.",
                 "Browser access is unavailable in this mode.",
@@ -1145,9 +1159,9 @@ impl WorkspaceWindow {
                 .title("Open external link?")
                 .centered()
                 .w(px(420.))
-                .child(quiet_value(msg, cx))
-                .child(cloak_ui_kit::selectable_text("private-site-url", url, cx))
-                .footer(btn_pair(cancel, open))
+                .child(UiSurface::quiet(msg, cx))
+                .child(UiSurface::selectable_text("private-site-url", url, cx))
+                .footer(Btn::pair(cancel, open))
         });
     }
 
@@ -1161,15 +1175,18 @@ impl WorkspaceWindow {
         let h = st.privacy_shield_hidden || panel.session.locked;
         let mut pos = Vec::new();
         match mode {
-            BreakUiMode::One => pos.push(kv_sub(
+            BreakUiMode::One => pos.push(Row::kv_sub(
                 "Preview Shielded Vault (1)",
                 "Dev /break-ui single-item fixture · Holds: 0.00",
                 mask_if_shielded("1.00 USDC", h),
                 cx,
             )),
             BreakUiMode::WorstCase => {
-                let n = end_truncate("aleksandra-wisniewska-kowalczyk-safe-v141-treasury.eth", 44);
-                pos.push(kv_sub(
+                let n = Format::end_truncate(
+                    "aleksandra-wisniewska-kowalczyk-safe-v141-treasury.eth",
+                    44,
+                );
+                pos.push(Row::kv_sub(
                     n,
                     "Dev /break-ui stress · Holds: 999,999.999999 USDC",
                     mask_if_shielded("999,999,999.999999 USDC", h),
@@ -1177,12 +1194,12 @@ impl WorkspaceWindow {
                 ));
             }
             _ if mode == BreakUiMode::Empty || funds.positions.is_empty() => {
-                let sub = pick(
+                let sub = Format::pick(
                     mode == BreakUiMode::Empty,
                     "Zero custody positions synced.",
                     "No custody positions synced yet.",
                 );
-                pos.push(kv_sub(
+                pos.push(Row::kv_sub(
                     "Observed Local Positions",
                     sub,
                     mask_if_shielded("—", h),
@@ -1232,21 +1249,21 @@ impl WorkspaceWindow {
         ] {
             let lbl = match status {
                 Some(s) if s.staged && s.verified => {
-                    pick(s.running, "Running · Verified", "Staged · Verified")
+                    Format::pick(s.running, "Running · Verified", "Staged · Verified")
                 }
                 _ => "Not connected",
             };
             let detail = status
                 .as_ref()
                 .map_or("Refresh to check the wallet.", |s| &s.detail);
-            pos.push(kv_sub(name, detail, lbl, cx));
+            pos.push(Row::kv_sub(name, detail, lbl, cx));
         }
         let summary_val = match mode {
             BreakUiMode::Empty => "0 positions".into(),
             BreakUiMode::One => "1 preview position".into(),
             BreakUiMode::WorstCase => "999,999,999.999999 USDC".into(),
             BreakUiMode::Huge => "1,284 entries / rail".into(),
-            _ => human_plural(
+            _ => Format::plural(
                 funds.positions.len(),
                 "observed position",
                 "observed positions",
@@ -1261,7 +1278,7 @@ impl WorkspaceWindow {
             let key = private_rail_pin_key(rail, &pins)
                 .cloned()
                 .unwrap_or_else(|| format!("private.{}", rail.key()));
-            let base = card_box(format!("private-card-{}", rail.key()), cx)
+            let base = UiSurface::card(format!("private-card-{}", rail.key()), cx)
                 .min_h(px(140.))
                 .p(px(14.))
                 .gap(px(10.))
@@ -1297,7 +1314,7 @@ impl WorkspaceWindow {
                 .min_w_0()
                 .gap(px(3.))
                 .child(div().font_semibold().child(spec.short_label))
-                .child(status_pill(badge, tone, cx));
+                .child(StatusPill::label(badge, tone, cx));
             let head = h_flex()
                 .items_start()
                 .gap(px(10.))
@@ -1305,7 +1322,7 @@ impl WorkspaceWindow {
                 .child(title_col);
             let tile = card
                 .child(head)
-                .child(quiet_value(spec.summary, cx))
+                .child(UiSurface::quiet(spec.summary, cx))
                 .child(actions.mt_auto().justify_end().children(site))
                 .tooltip(move |w, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(w, cx)
@@ -1327,9 +1344,9 @@ impl WorkspaceWindow {
             || st.sync.locked
             || st.sync.offline
             || st.sync.profile == Some(SecurityProfile::LocalOnly);
-        let refresh = v_btn(
+        let refresh = Btn::view(
             "private-refresh-rails-status",
-            pick(probing, "Refreshing…", "Refresh wallet status"),
+            Format::pick(probing, "Refreshing…", "Refresh wallet status"),
             Btn::Ghost,
             dis,
             Self::refresh_private_rails_runtime_status,
@@ -1343,7 +1360,7 @@ impl WorkspaceWindow {
             ),
             ("SEAL Backup Gate", bkp.into(), "0600 encrypted archive"),
         ];
-        let gallery = SearchableGallery::new(
+        let gallery = CatalogWorkbench::new(
             [
                 "private-rail-filter",
                 "private-overview-rails",
@@ -1361,17 +1378,18 @@ impl WorkspaceWindow {
             cards,
         )
         .trailing("Switching rails locks Cloak and clears copied wallet data.");
-        col()
+        UiSurface::col()
             .gap_3()
-            .child(metrics_rows(metrics, cx))
+            .child(MetricStrip::tuples(metrics, cx))
             .child(gallery)
-            .child(header_bar(
-                "Wallet details",
-                None,
-                Some(refresh.into_any_element()),
-                cx,
-            ))
-            .child(grouped_rows("private-overview-positions", pos, cx))
+            .child(
+                PageHeader::new("Wallet details")
+                    .compact()
+                    .maybe_subtitle(None)
+                    .maybe_right(Some(refresh.into_any_element()))
+                    .render(cx),
+            )
+            .child(UiSurface::group_rows("private-overview-positions", pos, cx))
     }
 
     fn panel_ppv2(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
@@ -1468,11 +1486,11 @@ impl WorkspaceWindow {
         } else {
             "Sync to check pool activity. Event counts can include repeat deposits.".into()
         };
-        let mut presets = wrap_bar();
+        let mut presets = UiSurface::bar();
         if live {
-            presets = presets.child(v_btn(
+            presets = presets.child(Btn::view(
                 "ppv2-sync",
-                pick(syncing, "Syncing…", "Sync pool"),
+                Format::pick(syncing, "Syncing…", "Sync pool"),
                 Btn::Ghost,
                 !net || !conn || st.privacy_shield_hidden || busy,
                 move |t, cx| {
@@ -1495,7 +1513,7 @@ impl WorkspaceWindow {
             let mut dep = shield.clone();
             let amt_label = format!("{amt} USDC");
             dep.amount_display = amt_label.clone();
-            presets = presets.child(btn(
+            presets = presets.child(Btn::of(
                 format!("ppv2-amount-{amt}"),
                 amt_label,
                 Btn::Ghost,
@@ -1540,7 +1558,7 @@ impl WorkspaceWindow {
                     "ppv2-check-pack",
                     (
                         "Pack Verified",
-                        pick(installed, "Installed · Verify Pack", "Verify Pack On Disk"),
+                        Format::pick(installed, "Installed · Verify Pack", "Verify Pack On Disk"),
                     ),
                     (st.ppv2.pack_verified, Btn::Ghost, !net),
                     |t| t.verify_pack("anon_funds_ppv2"),
@@ -1549,7 +1567,7 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ),
-            selectable_row(
+            Row::selectable(
                 "ppv2-ens-resolved-text",
                 "Tor .eth ENS & ASP Screening",
                 ens_val,
@@ -1566,12 +1584,12 @@ impl WorkspaceWindow {
                 ],
                 cx,
             )),
-            selectable_row(
+            Row::selectable(
                 "ppv2-target-hint-text",
                 format!("Shield / Relayed Withdraw ({chain} · Chain {cid})"),
                 target_hint,
                 addr_res.is_ok(),
-                btn_pair(
+                Btn::pair(
                     self.stage_btn(
                         "ppv2-stage-shield",
                         "Review Shield",
@@ -1607,7 +1625,7 @@ impl WorkspaceWindow {
             .flat_map(|r| &r.in_flight_op_ids)
         {
             let op = id.clone();
-            rows.push(v_row_btn(
+            rows.push(Row::view_action(
                 "Pending wallet operation",
                 id.clone(),
                 (
@@ -1643,7 +1661,7 @@ impl WorkspaceWindow {
                 "Refresh and check Activity before sending again.".into(),
             )
         });
-        col().gap_3().child(bar).child(rail_stack(
+        UiSurface::col().gap_3().child(bar).child(rail_stack(
             notice,
             Vec::new(),
             "ppv2-status-group",
@@ -1661,12 +1679,12 @@ impl WorkspaceWindow {
             || panel.session.offline_session_enforced
             || panel.session.security_profile == SecurityProfile::LocalOnly;
         let rev = st.preview.railgun_viewing_key_revealed.is_some();
-        let rev_btn = v_btn(
+        let rev_btn = Btn::view(
             "railgun-reveal-vk",
-            pick(
+            Format::pick(
                 busy,
                 "Authorizing…",
-                pick(rev, "Hide Key", "Reveal Viewing Key"),
+                Format::pick(rev, "Hide Key", "Reveal Viewing Key"),
             ),
             Btn::Ghost,
             blk,
@@ -1674,7 +1692,7 @@ impl WorkspaceWindow {
             cx,
         );
         let vk_ctrls = if rev {
-            let copy = v_btn(
+            let copy = Btn::view(
                 "railgun-copy-vk",
                 "Copy (Auto-Scrub)",
                 Btn::Ghost,
@@ -1697,7 +1715,7 @@ impl WorkspaceWindow {
                 },
                 cx,
             );
-            btn_pair(copy, rev_btn).into_any_element()
+            Btn::pair(copy, rev_btn).into_any_element()
         } else {
             rev_btn.into_any_element()
         };
@@ -1724,7 +1742,7 @@ impl WorkspaceWindow {
                 &[("railgun-ens-input", 180., |i| &i.recipient)],
                 cx,
             )),
-            selectable_row(
+            Row::selectable(
                 "railgun-ens-diag",
                 "ENS Self-Linkability Guard",
                 ens_msg,
@@ -1732,7 +1750,7 @@ impl WorkspaceWindow {
                 self.ens_btn(panel, cx),
                 cx,
             ),
-            selectable_row(
+            Row::selectable(
                 "railgun-viewing-key-readout",
                 "Viewing Key Export (Owner Presence)",
                 vk_msg,
@@ -1785,7 +1803,7 @@ impl WorkspaceWindow {
                 "Post-Broadcast Reconciliation Required",
                 format!(
                     "{}: reconcile before sending again to prevent double-spends.",
-                    human_plural(pend.len(), "pending tx", "pending txs")
+                    Format::plural(pend.len(), "pending tx", "pending txs")
                 ),
             )
         });
@@ -1823,12 +1841,12 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ),
-            v_row_btn(
+            Row::view_action(
                 "Note Recovery & Reconcile",
                 "Unconditional teardown on Tor loss, Local only, or Offline.",
                 (
                     "zcash-reconcile-pending",
-                    pick(
+                    Format::pick(
                         matches!(st.wallet_views.pending, Some((WalletRead::Reconcile, _))),
                         "Checking…",
                         "Reconcile Pending",
@@ -1861,7 +1879,7 @@ impl WorkspaceWindow {
                 "zcash-pending-txids",
                 "Pending Unknown-Outcome Tx Hashes",
                 pend.join("\n"),
-                human_plural(pend.len(), "txid", "txids"),
+                Format::plural(pend.len(), "txid", "txids"),
                 cx,
             ));
         }
@@ -1941,12 +1959,12 @@ impl WorkspaceWindow {
                 panel,
                 cx,
             ),
-            selectable_row(
+            Row::selectable(
                 "seal-backup-receipt",
                 "Verified-Binary Encrypted Backup Gate",
                 bkp_sub,
                 !matches!(st.preview.seal_backup_gate, SealBackupGate::NotExported),
-                v_btn(
+                Btn::view(
                     "seal-verify-backup",
                     bkp_lbl,
                     Btn::Ghost,
@@ -1960,13 +1978,13 @@ impl WorkspaceWindow {
                 cx,
             ),
             input_strip(amt_el),
-            selectable_row(
+            Row::selectable(
                 "seal-plan-status",
                 "Honest Plan vs Execute Separation",
                 plan_sub,
                 false,
-                btn_pair(
-                    v_btn(
+                Btn::pair(
+                    Btn::view(
                         "seal-plan-quote",
                         "Preview Plan",
                         Btn::Ghost,
@@ -2002,7 +2020,7 @@ impl WorkspaceWindow {
         rail_stack(
             Some((
                 NoticeTone::SecurityOrange,
-                pick(
+                Format::pick(
                     SEAL_MAINNET_AUDITED,
                     "SEAL Audited Build",
                     "Sepolia Testnet Preview — Mainnet Locked Off",
@@ -2023,7 +2041,7 @@ impl WorkspaceWindow {
             pf_row(
                 "Preview Network & Prover Pack (anon_funds_aztec)",
                 format!("Active: {} · BN254 CRS", st.preview.aztec_network.label()),
-                btn_pair(
+                Btn::pair(
                     self.state_button(
                         "aztec-toggle-net",
                         st.preview.aztec_network.label(),
@@ -2077,7 +2095,7 @@ impl WorkspaceWindow {
         rail_stack(
             Some((
                 NoticeTone::SecurityOrange,
-                pick(
+                Format::pick(
                     AZTEC_MAINNET_LOCKED,
                     "Preview-Only Lock (aztec-sandbox / aztec-testnet)",
                     "Aztec Audited Build",
@@ -2120,7 +2138,7 @@ impl WorkspaceWindow {
             cx,
         );
         #[cfg(not(any(test, feature = "fixture-pilot")))]
-        let w_btn = v_btn(
+        let w_btn = Btn::view(
             "zama-verify-registry",
             "Refresh Zama Status",
             Btn::Ghost,
@@ -2148,7 +2166,7 @@ impl WorkspaceWindow {
                 "Chain 11155111",
                 cx,
             ),
-            selectable_row(
+            Row::selectable(
                 "zama-wrapper-status",
                 "Onchain Wrapper Registry (isValid)",
                 format!("{w_tag} · Revoked wrappers are hard-blocked even if non-zero."),
@@ -2199,15 +2217,15 @@ impl WorkspaceWindow {
         rail_stack(
             Some((
                 NoticeTone::SecurityOrange,
-                pick(
+                Format::pick(
                     ZAMA_MAINNET_AUDITED,
                     "Zama Mainnet Audited",
                     "Sepolia v1 Preview — Mainnet Locked",
                 ),
                 format!(
                     "Registry {} · Sepolia USDC {} · Telemetry stripped.",
-                    middle_truncate(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 14),
-                    middle_truncate(SEPOLIA_USDC_ADDRESS, 14)
+                    Format::middle_truncate(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 14),
+                    Format::middle_truncate(SEPOLIA_USDC_ADDRESS, 14)
                 ),
             )),
             Vec::new(),
@@ -2221,7 +2239,7 @@ impl WorkspaceWindow {
         let (rail, spec) = (panel.state.active_rail, panel.state.active_rail.spec());
         let site_btn = |id: &'static str| {
             rail_website(rail).map(|url| {
-                act_btn(
+                Btn::act(
                     id,
                     "Review Documentation…",
                     Btn::Ghost,
@@ -2240,7 +2258,7 @@ impl WorkspaceWindow {
                     ),
                     (
                         "Mainnet Lock",
-                        pick(
+                        Format::pick(
                             PQAI_MAINNET_LOCKED,
                             "LOCKED OFF (Mainnet/Base/Sepolia blocked)",
                             "Audited",
@@ -2253,7 +2271,7 @@ impl WorkspaceWindow {
                             .into(),
                     ),
                 ],
-                Some(act_btn(
+                Some(Btn::act(
                     "pqai-crosslink-seal",
                     "Open SEAL (Sepolia) →",
                     Btn::Ghost,
@@ -2266,7 +2284,7 @@ impl WorkspaceWindow {
                 vec![
                     (
                         "Private Funds Tor",
-                        pick(
+                        Format::pick(
                             panel.session.tor_available,
                             "Proxy reachable",
                             "Proxy unavailable",
@@ -2291,9 +2309,9 @@ impl WorkspaceWindow {
                 None,
             ),
         };
-        col()
+        UiSurface::col()
             .gap_3()
-            .child(grouped_rows(
+            .child(UiSurface::group_rows(
                 format!("pf-unavail-status-{}", rail.key()),
                 [self.rail_runtime_status_row(panel.state, cx)],
                 cx,
@@ -2338,17 +2356,17 @@ impl WorkspaceWindow {
             )
         };
         let addr = parse_nonzero_evm_addr(draft);
-        let addr_st = pick(
+        let addr_st = Format::pick(
             draft.trim().is_empty(),
             missing,
-            pick(addr.is_ok(), "Valid EIP-55", "Invalid 0x"),
+            Format::pick(addr.is_ok(), "Valid EIP-55", "Invalid 0x"),
         );
         let edit = if st.safe_address_draft.trim().is_empty() {
             "Enter Safe Address & USD Amount…".into()
         } else {
             format!(
                 "Safe: {} · Edit…",
-                middle_truncate(&st.safe_address_draft, 16)
+                Format::middle_truncate(&st.safe_address_draft, 16)
             )
         };
         let fields = [field, ("signer-amount-input", 116., |i| &i.amount)];
@@ -2359,21 +2377,21 @@ impl WorkspaceWindow {
             .map(|m| {
                 format!(
                     "{} ({})",
-                    format_usd_micros(*m),
-                    pick(use_safe, "Zodiac Dry-Run", "EOA Dry-Run")
+                    Format::usd_micros(*m),
+                    Format::pick(use_safe, "Zodiac Dry-Run", "EOA Dry-Run")
                 )
             })
             .unwrap_or_default();
         let mut spec = RailClearSignSpec::simple(
             PrivateFundsRailId::NativeSignerDefi,
-            pick(use_safe, "safe.v141.execTransaction", "evm.eoa.call"),
-            pick(
+            Format::pick(use_safe, "safe.v141.execTransaction", "evm.eoa.call"),
+            Format::pick(
                 use_safe,
                 "Gnosis Safe v1.4.1 MultiSendCallOnly Batch",
                 "Direct EOA Clear-Sign Preview",
             ),
             (1, true),
-            pick(
+            Format::pick(
                 use_safe,
                 SAFE_MULTISEND_CALL_ONLY_V141_HEX,
                 addr.as_deref().unwrap_or_default(),
@@ -2412,28 +2430,28 @@ impl WorkspaceWindow {
                 "signer-multisend-addr",
                 "Gnosis Safe v1.4.1 MultiSendCallOnly (inner DELEGATECALL blocked)",
                 SAFE_MULTISEND_CALL_ONLY_V141_HEX,
-                pick(
+                Format::pick(
                     amt.is_err(),
                     "Enter Amount",
-                    pick(pol.allowed_within_policy, "Policy OK", "Escalation"),
+                    Format::pick(pol.allowed_within_policy, "Policy OK", "Escalation"),
                 ),
                 cx,
             ),
-            input_strip(btn_pair(inp, quiet_value(addr_st, cx))),
+            input_strip(Btn::pair(inp, UiSurface::quiet(addr_st, cx))),
             readout_row(
                 "signer-zodiac-cap-diag",
                 "Zodiac Roles Daily Spend Cap",
                 cap_sub,
-                format_usd_micros(SAFE_ZODIAC_CAP_MICRO_USD),
+                Format::usd_micros(SAFE_ZODIAC_CAP_MICRO_USD),
                 cx,
             ),
             pf_row(
                 "Safe execTransaction Clear-Sign",
                 "Local EIP-712 domainSeparator, structHash, safeTxHash (dry-run nonce 0).",
-                btn_pair(
+                Btn::pair(
                     self.state_button(
                         "signer-toggle-safe-mode",
-                        pick(use_safe, "Safe Mode: ON", "EOA Mode"),
+                        Format::pick(use_safe, "Safe Mode: ON", "EOA Mode"),
                         false,
                         |s| {
                             s.preview.use_eoa_mode ^= true;
@@ -2443,7 +2461,7 @@ impl WorkspaceWindow {
                     ),
                     self.stage_btn(
                         "signer-preview-safe-exec",
-                        pick(use_safe, "Review Safe Batch…", "Review EOA Call…"),
+                        Format::pick(use_safe, "Review Safe Batch…", "Review EOA Call…"),
                         Btn::Primary,
                         !can_stage,
                         spec,
@@ -2466,7 +2484,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        grouped_rows("signer-safe-v141-group", rows, cx)
+        UiSurface::group_rows("signer-safe-v141-group", rows, cx)
     }
 
     fn panel_native_signer(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
@@ -2484,7 +2502,7 @@ impl WorkspaceWindow {
                 );
                 let title = format!(
                     "ERC-20 Allowance Scanner ({})",
-                    human_plural(n, "approval", "approvals")
+                    Format::plural(n, "approval", "approvals")
                 );
                 let rows = [
                     self.rail_runtime_status_row(st, cx),
@@ -2495,7 +2513,7 @@ impl WorkspaceWindow {
                         cx,
                     ),
                 ];
-                grouped_rows("signer-allowances-summary", rows, cx).into_any_element()
+                UiSurface::group_rows("signer-allowances-summary", rows, cx).into_any_element()
             }
             SafeZodiac => self.render_safe_zodiac_group(panel, cx).into_any_element(),
             LocalDeFi => {
@@ -2514,7 +2532,7 @@ impl WorkspaceWindow {
                             "{} → {} (isolated Tor · resolver {})",
                             r.name,
                             r.address.as_deref().unwrap_or("none"),
-                            middle_truncate(&r.resolver, 14)
+                            Format::middle_truncate(&r.resolver, 14)
                         ),
                         None => "Enter a .eth name in Target above to resolve strictly over \
                                  Private Funds Tor."
@@ -2583,15 +2601,15 @@ impl WorkspaceWindow {
                     cx,
                 ));
                 let mono = target_res.is_ok() || st.ens_last_result.is_some();
-                let card = grouped_rows(
+                let card = UiSurface::group_rows(
                     "signer-defi-card",
                     [
                         inp,
-                        selectable_row("signer-defi-target-diag", lbl, diag, mono, act, cx),
+                        Row::selectable("signer-defi-target-diag", lbl, diag, mono, act, cx),
                     ],
                     cx,
                 );
-                col().child(bar).child(card).into_any_element()
+                UiSurface::col().child(bar).child(card).into_any_element()
             }
             HardwareClearSign => {
                 let mut rows = vec![
@@ -2637,7 +2655,7 @@ impl WorkspaceWindow {
                         let tx = last
                             .tx_hash
                             .as_deref()
-                            .map(|h| format!(" · {}", middle_truncate(h, 14)))
+                            .map(|h| format!(" · {}", Format::middle_truncate(h, 14)))
                             .unwrap_or_default();
                         (
                             "signer-last-live-outcome",
@@ -2661,7 +2679,7 @@ impl WorkspaceWindow {
                         .flatten()
                         .map(|(id, t, v, tag)| readout_row(id, t, v, tag, cx)),
                 );
-                grouped_rows("signer-hw-cs-links", rows, cx).into_any_element()
+                UiSurface::group_rows("signer-hw-cs-links", rows, cx).into_any_element()
             }
         };
         let tabs = [
@@ -2670,7 +2688,7 @@ impl WorkspaceWindow {
             (LocalDeFi, "Local DeFi (4 Modules)"),
             (HardwareClearSign, "Hardware & Clear-Sign"),
         ];
-        col()
+        UiSurface::col()
             .gap_3()
             .child(choice_bar(
                 "signer-tab",

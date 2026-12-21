@@ -16,10 +16,7 @@ use cloak_desktop_service::{
     AgentRunState, ConversationThread, DesktopService, GuestCheckState, ProjectGrant,
     StagedFileEdit, StagedFileStatus, StagedPatch, is_check_report_stale,
 };
-use cloak_ui_kit::{
-    NoticeTone, banner, card_box, col, human_plural, middle_truncate, pick, row_wrap,
-    section_heading_sm, section_heading_xs, wrap_bar,
-};
+use cloak_ui_kit::{Format, NoticeTone, PostureBanner, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -53,7 +50,7 @@ fn review_status_banner(
         ),
         (_, Some(ReviewState::Conflict(reason))) => (
             NoticeTone::SecurityOrange,
-            pick(
+            Format::pick(
                 can_undo,
                 "Change interrupted — earlier saved files still have Undo",
                 "Change interrupted — review before retrying",
@@ -62,7 +59,7 @@ fn review_status_banner(
         ),
         _ if has_conflict => (
             NoticeTone::SecurityOrange,
-            pick(
+            Format::pick(
                 can_undo,
                 "File changed externally — earlier saved files still have Undo",
                 "File changed externally — nothing was saved",
@@ -74,9 +71,9 @@ fn review_status_banner(
             "Partial save active — review remaining changes",
             format!(
                 "{} already saved (Undo available) · {} remaining selected · digest {}.",
-                human_plural(patch.undo_records.len(), "file", "files"),
-                human_plural(selected_count, "file", "files"),
-                middle_truncate(&patch.candidate_digest, 16)
+                Format::plural(patch.undo_records.len(), "file", "files"),
+                Format::plural(selected_count, "file", "files"),
+                Format::middle_truncate(&patch.candidate_digest, 16)
             ),
         ),
         _ if can_undo => (
@@ -84,7 +81,7 @@ fn review_status_banner(
             "Saved & verified on disk",
             format!(
                 "{} saved (Undo available) · no pending edits remain.",
-                human_plural(patch.undo_records.len(), "file", "files")
+                Format::plural(patch.undo_records.len(), "file", "files")
             ),
         ),
         _ => (
@@ -92,12 +89,12 @@ fn review_status_banner(
             "Nothing was saved yet — review before applying",
             format!(
                 "{} selected · digest {} · review never times out into consent.",
-                human_plural(selected_count, "file", "files"),
-                middle_truncate(&patch.candidate_digest, 16)
+                Format::plural(selected_count, "file", "files"),
+                Format::middle_truncate(&patch.candidate_digest, 16)
             ),
         ),
     };
-    banner(tone, title, detail, cx)
+    PostureBanner::new(tone, title).body(detail).render(cx)
 }
 
 pub(crate) fn render_review_card(
@@ -131,7 +128,7 @@ pub(crate) fn render_review_card(
     );
     let file_rows = patch.edits.iter().enumerate().map(|(index, edit)| {
         let open = before_after_path == Some(edit.rel_path.as_str());
-        col()
+        UiSurface::col()
             .gap_1()
             .child(render_staged_file_row(index, edit, open, view_ctx, cx))
             .when(open, |row| row.child(render_before_after_panel(edit, cx)))
@@ -144,15 +141,15 @@ pub(crate) fn render_review_card(
             patch
                 .citations
                 .iter()
-                .map(|c| middle_truncate(c, 36))
+                .map(|c| Format::middle_truncate(c, 36))
                 .collect::<Vec<_>>()
                 .join(" · ")
         )
     };
-    let exact_label = pick(show_exact, "Hide exact changes", "Show exact changes");
-    card_box("chat-review-card", cx)
+    let exact_label = Format::pick(show_exact, "Hide exact changes", "Show exact changes");
+    UiSurface::card("chat-review-card", cx)
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .items_start()
                 .justify_between()
                 .child(
@@ -161,7 +158,7 @@ pub(crate) fn render_review_card(
                         .flex_basis(px(220.))
                         .min_w_0()
                         .gap_0p5()
-                        .child(section_heading_sm(patch.headline.clone()))
+                        .child(UiSurface::heading_sm(patch.headline.clone()))
                         .child(muted_xs(sources_text, cx)),
                 )
                 .child(diff_toggle(
@@ -176,7 +173,7 @@ pub(crate) fn render_review_card(
         .child(status)
         .when(show_exact, |el| el.child(render_exact_diff_panel(ui, cx)))
         // Share the outer scroll so a wheel event never advances two lists at once.
-        .child(col().gap_1().children(file_rows))
+        .child(UiSurface::col().gap_1().children(file_rows))
         .child(render_guest_check_section(
             thread, patch, grant, view_ctx, cx,
         ))
@@ -204,7 +201,7 @@ fn render_staged_file_row(
     let preview_path = path.clone();
     let service = view_ctx.service.clone();
     let parent = view_ctx.parent.clone();
-    wrap_bar()
+    UiSurface::bar()
         .id(format!("chat-staged-file-{idx}"))
         .px_2()
         .py_1p5()
@@ -237,12 +234,12 @@ fn render_staged_file_row(
                             div()
                                 .text_xs()
                                 .font_medium()
-                                .child(middle_truncate(&edit.rel_path, 34)),
+                                .child(Format::middle_truncate(&edit.rel_path, 34)),
                         )
                         .child(muted_xs(
                             format!(
                                 "{} · {}",
-                                middle_truncate(&edit.summary, 42),
+                                Format::middle_truncate(&edit.summary, 42),
                                 edit.status.label()
                             ),
                             cx,
@@ -252,7 +249,7 @@ fn render_staged_file_row(
         .child(diff_toggle(
             view_ctx.ui,
             format!("chat-staged-ba-{idx}"),
-            pick(is_ba_open, "Hide before/after", "Before / After"),
+            Format::pick(is_ba_open, "Hide before/after", "Before / After"),
             move |state| {
                 let open = state.before_after_path.as_deref() == Some(preview_path.as_str());
                 state.before_after_path = (!open).then(|| preview_path.clone());
@@ -297,12 +294,12 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
     let wrap = diff_toggle(
         ui,
         "chat-diff-wrap",
-        pick(soft_wrap, "Wrap: On", "Wrap: Off"),
+        Format::pick(soft_wrap, "Wrap: On", "Wrap: Off"),
         |state| {
             state.diff_soft_wrap = !state.diff_soft_wrap;
         },
     );
-    col()
+    UiSurface::col()
         .id("chat-exact-diff-container")
         .gap_1p5()
         .child(
@@ -312,8 +309,13 @@ fn render_exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> 
                 .justify_between()
                 .gap_2()
                 .flex_wrap()
-                .child(section_heading_xs("Exact changes"))
-                .child(row_wrap().gap_1().children(mode_btns).child(wrap)),
+                .child(UiSurface::heading_xs("Exact changes"))
+                .child(
+                    UiSurface::row_wrap()
+                        .gap_1()
+                        .children(mode_btns)
+                        .child(wrap),
+                ),
         )
         .child(
             div()
@@ -450,7 +452,7 @@ fn render_guest_check_section(
                     "Backend: {host_backend} · Network: OFF · Changes cannot write back automatically.\n\
                      Command: `{command}` · Copied: {} · Candidate: {}",
                     files_copied.join(", "),
-                    middle_truncate(candidate_digest, 16)
+                    Format::middle_truncate(candidate_digest, 16)
                 ),
             )
         }
@@ -471,7 +473,7 @@ fn render_guest_check_section(
                 "Running in isolated networkless Linux guest...".into(),
                 format!(
                     "Command: `{command}` · Candidate: {}",
-                    middle_truncate(candidate_digest, 16)
+                    Format::middle_truncate(candidate_digest, 16)
                 ),
             )
         }
@@ -481,7 +483,7 @@ fn render_guest_check_section(
             summary,
             stdout,
         } => {
-            let digest = middle_truncate(candidate_digest, 16);
+            let digest = Format::middle_truncate(candidate_digest, 16);
             if report_stale {
                 (
                     NoticeTone::SecurityOrange,
@@ -506,7 +508,7 @@ fn render_guest_check_section(
             exit_code,
             stdout,
         } => {
-            let digest = middle_truncate(candidate_digest, 16);
+            let digest = Format::middle_truncate(candidate_digest, 16);
             if report_stale {
                 (
                     NoticeTone::SecurityOrange,
@@ -536,7 +538,7 @@ fn render_guest_check_section(
             format!(
                 "Prior digest {} no longer matches the current selection, disk files, or folder access. \
                  Run checks again if needed.",
-                middle_truncate(prior_digest, 16)
+                Format::middle_truncate(prior_digest, 16)
             ),
         ),
         GuestCheckState::Unavailable {
@@ -565,7 +567,7 @@ fn render_guest_check_section(
                             }
                         });
                     });
-                wrap_bar()
+                UiSurface::bar()
                     .child(setup)
                     .child(muted_xs("Your changes are still available for review.", cx).max_w_full())
                     .into_any_element()
@@ -577,16 +579,16 @@ fn render_guest_check_section(
                 NoticeTone::SecurityOrange,
                 format!(
                     "Isolated Linux checks {} on {os_label}",
-                    pick(can_setup || has_backend, "unavailable", "not yet available")
+                    Format::pick(can_setup || has_backend, "unavailable", "not yet available")
                 ),
                 reason.clone(),
             )
         }
     };
-    col()
+    UiSurface::col()
         .id("chat-guest-check-panel")
         .gap_1p5()
-        .child(banner(tone, title, detail, cx))
+        .child(PostureBanner::new(tone, title).body(detail).render(cx))
         .children(footer)
 }
 
@@ -630,15 +632,15 @@ pub(crate) fn host_supports_isolated_check_setup(host_os: &str, setup_link: &str
 }
 
 fn render_before_after_panel(edit: &StagedFileEdit, cx: &App) -> Stateful<Div> {
-    let short = middle_truncate(&edit.rel_path, 32);
+    let short = Format::middle_truncate(&edit.rel_path, 32);
     let pane = |id: &'static str, label: &str, text: &str| {
         inset_box(cx)
             .flex_1()
             .flex_basis(px(220.))
-            .child(section_heading_xs(format!("{label} · {short}")))
+            .child(UiSurface::heading_xs(format!("{label} · {short}")))
             .child(TextView::markdown(id, fenced_text_markdown(text)).selectable(true))
     };
-    wrap_bar()
+    UiSurface::bar()
         .id("chat-before-after-panel")
         .items_start()
         .child(pane("chat-ba-before", "Before", &edit.original_text))

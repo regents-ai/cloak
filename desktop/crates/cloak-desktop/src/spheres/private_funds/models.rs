@@ -11,7 +11,7 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{
     ActivityOutcome, ClearSignActivityRecord, DesktopService, ServiceError,
 };
-use cloak_ui_kit::{BreakUiMode, NoticeTone, middle_truncate, pipe_parse};
+use cloak_ui_kit::{BreakUiMode, Format, NoticeTone};
 use wallet_clear_sign_core::{
     DisplayLocale, TxObservation, TxStatus, UntrustedSource, UntrustedText, parse_checked_decimal,
 };
@@ -186,7 +186,7 @@ pub fn allowances_for_mode(base: &[AllowanceItem], mode: BreakUiMode) -> Vec<All
         ),
     ];
     let parse = |rows: &[&str]| {
-        pipe_parse(rows, 8, |p| AllowanceItem {
+        Format::pipe_parse(rows, 8, |p| AllowanceItem {
             id: p[0].into(),
             token_symbol: p[1].into(),
             token_decimals: p[2].parse().unwrap_or(18),
@@ -526,13 +526,13 @@ fn one_sample_row(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
 }
 
 fn worst_case_rows(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
-    let hash = middle_truncate(
+    let hash = Format::middle_truncate(
         "0xf4e3d2c1b0a99887766554433221100ffeeddccbbaa9988776655443322110ab",
         20,
     );
     let iban = format_iban_display("MT84MALT011000012345MTLCAST001S");
     let bidi = sanitize_untrusted("Treasury Settlement — 日本語 \u{202E}0x0000evil");
-    let ua = middle_truncate(
+    let ua = Format::middle_truncate(
         "utest1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq9z8y7x",
         26,
     );
@@ -585,7 +585,10 @@ fn huge_rows(rail: PrivateFundsRailId, h: bool) -> Vec<PrivateListRow> {
             PrivateListRow::new(
                 format!("{}-row-{i}", rail.key()),
                 format!("{} Entry #{:04}", rail.spec().short_label, i + 1),
-                format!("Ref {} · Stress fixture", middle_truncate(&hash, 20)),
+                format!(
+                    "Ref {} · Stress fixture",
+                    Format::middle_truncate(&hash, 20)
+                ),
                 mask_if_shielded(&amt, h),
                 STATUS[i % 5],
                 (i % 5 == 0).then(|| ("Reconcile", format!("row-{i}"))),

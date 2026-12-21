@@ -17,11 +17,9 @@ use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
 use crate::state::AppSession;
 use crate::workspace::LayoutTier;
 use cloak_ui_kit::{
-    BrandLogo, BreakUiMode, Btn, LucideIcon, NoticeTone, act_btn, adaptive_row, brand_logo,
-    brand_logo_sized, btn, choice_btn, dev_preview_banner, empty_state_card, end_truncate,
-    grouped_rows, human_plural, kv_row, lucide_icon, middle_truncate, modal_frame, notice_banner,
-    quiet_value, selectable_vlist_row, sidebar_rail, status_dot, toggle_btn, virtual_list_frame,
-    vlist_flex_frame, wrap_bar,
+    BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState, Format,
+    LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs, SidebarShell,
+    StatusPill, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -55,13 +53,13 @@ fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
 pub(super) fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElement {
     let is_dark = cx.theme().is_dark();
     match work_tab_brand_logo(tab) {
-        Some(logo) => brand_logo(logo, size_px, is_dark),
+        Some(logo) => BrandMark::logo(logo, size_px, is_dark),
         None => {
             let icon = match tab {
                 WorkTabId::Visa => LucideIcon::Terminal,
                 _ => LucideIcon::LayoutGrid,
             };
-            lucide_icon(icon, size_px).into_any_element()
+            BrandMark::icon(icon, size_px).into_any_element()
         }
     }
 }
@@ -75,7 +73,7 @@ fn work_tab_ax_label(label: &str, is_live: bool) -> String {
 }
 
 fn work_live_dot(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    status_dot(NoticeTone::LiveGreen, 7.0, cx).id(id)
+    StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx).id(id)
 }
 
 impl Render for WorkWorkbenchView {
@@ -125,7 +123,7 @@ impl Render for WorkWorkbenchView {
 
         // Visa owns its search results, refresh and empty states.
         let visa = self.active_tab == WorkTabId::Visa && break_mode == BreakUiMode::Normal;
-        let r_btn = btn(
+        let r_btn = Btn::of(
             "work-refresh-btn",
             pick(busy, "Refreshing...", "Refresh"),
             Btn::Ghost,
@@ -138,7 +136,7 @@ impl Render for WorkWorkbenchView {
             .max_w_full()
             .gap_1()
             .items_center()
-            .when(compact, cloak_ui_kit::horizontal_scroll)
+            .when(compact, cloak_ui_kit::SectionTabs::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
             .when(!visa, |r| r.child(div().flex_shrink_0().child(r_btn)))
             .into_any_element();
@@ -161,53 +159,54 @@ impl Render for WorkWorkbenchView {
         let foot = format!("MCP domain: {} · Tools: {tools}", spec.mcp_domain);
         let b_msg = "Showing synthetic preview rows — switch to Live for real workspace state.";
         let sub = (!short).then(|| spec.subtitle.into());
-        let main_pane = v_flex()
-            .id("work-main-pane")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .when(compact, |el| el.p_2().gap_1p5())
-            .when(!compact, |el| el.p_4().gap_3())
-            .overflow_y_scroll()
-            .when(compact, |col| {
-                col.child(self.render_compact_tab_bar(&sess, cx))
-            })
-            .child(self.render_work_header(spec, sub, hdr_acts, &sess, cx))
-            .when(break_mode != BreakUiMode::Normal, |el| {
-                let bn = if short {
-                    let t = format!("BreakUI Preview ({})", break_mode.label());
-                    notice_banner(NoticeTone::InfoBlue, t, None, cx)
-                } else {
-                    dev_preview_banner(break_mode, b_msg, cx)
-                };
-                el.child(bn)
-            })
-            .when_some(honesty, |el, (t, b)| {
-                let d = (!short).then(|| b.into());
-                el.child(notice_banner(NoticeTone::Neutral, t, d, cx))
-            })
-            .when_some(blockers.first().cloned(), |el, mut p| {
-                if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
-                    p.cta_label = None;
-                    p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
-                }
-                let rem = blockers.len().saturating_sub(1);
-                el.child(self.render_action_graph_strip(&p, rem, short, &sess, cx))
-            })
-            .children(self.notices.banners(cx))
-            .when(!visa, |el| {
-                el.child(self.render_filter_bar(shown, total, compact, &sess, cx))
-            })
-            .child(body)
-            .child(quiet_value(foot, cx));
+        let mut notices: Vec<AnyElement> = Vec::new();
+        if break_mode != BreakUiMode::Normal {
+            let bn = if short {
+                let t = format!("BreakUI Preview ({})", break_mode.label());
+                PostureBanner::new(NoticeTone::InfoBlue, t).render(cx)
+            } else {
+                BreakUiHarness::preview_banner(break_mode, b_msg, cx)
+            };
+            notices.push(bn.into_any_element());
+        }
+        if let Some((t, b)) = honesty {
+            let d = (!short).then(|| b.into());
+            notices.push(
+                PostureBanner::new(NoticeTone::Neutral, t)
+                    .maybe_body(d)
+                    .render(cx)
+                    .into_any_element(),
+            );
+        }
+        if let Some(mut p) = blockers.first().cloned() {
+            if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
+                p.cta_label = None;
+                p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
+            }
+            let rem = blockers.len().saturating_sub(1);
+            notices.push(
+                self.render_action_graph_strip(&p, rem, short, &sess, cx)
+                    .into_any_element(),
+            );
+        }
+        notices.extend(
+            self.notices
+                .banners(cx)
+                .into_iter()
+                .map(IntoElement::into_any_element),
+        );
 
-        h_flex()
-            .id("work-workbench-shell")
-            .size_full()
-            .min_w_0()
-            .overflow_hidden()
-            .when(!compact, |row| row.child(self.render_tab_rail(&sess, cx)))
-            .child(main_pane)
+        let mut wb = LedgerWorkbench::new("work-workbench-shell", "work-main-pane", compact)
+            .sidebar(self.render_tab_rail(&sess, cx))
+            .compact_bar(self.render_compact_tab_bar(&sess, cx))
+            .header(self.render_work_header(spec, sub, hdr_acts, &sess, cx))
+            .notices(notices)
+            .child(body)
+            .footer(UiSurface::quiet(foot, cx));
+        if !visa {
+            wb = wb.toolbar(self.render_filter_bar(shown, total, compact, &sess, cx));
+        }
+        wb.render()
     }
 }
 
@@ -298,8 +297,8 @@ impl WorkWorkbenchView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(brand_logo(BrandLogo::Darkbloom, 22.0, is_dark))
-                .child(brand_logo_sized(
+                .child(BrandMark::logo(BrandLogo::Darkbloom, 22.0, is_dark))
+                .child(BrandMark::logo_sized(
                     BrandLogo::DarkbloomWordmark,
                     136.0,
                     20.0,
@@ -309,8 +308,8 @@ impl WorkWorkbenchView {
                 .min_w_0()
                 .items_center()
                 .gap_2()
-                .child(brand_logo(BrandLogo::Bio, 20.0, is_dark))
-                .child(brand_logo(BrandLogo::Molecule, 18.0, is_dark))
+                .child(BrandMark::logo(BrandLogo::Bio, 20.0, is_dark))
+                .child(BrandMark::logo(BrandLogo::Molecule, 18.0, is_dark))
                 .child(div().text_lg().font_semibold().child(spec.label)),
             _ => h_flex()
                 .min_w_0()
@@ -334,7 +333,7 @@ impl WorkWorkbenchView {
             .min_w_0()
             .gap_0p5()
             .child(title_row)
-            .when_some(subtitle, |el, s| el.child(quiet_value(s, cx)));
+            .when_some(subtitle, |el, s| el.child(UiSurface::quiet(s, cx)));
         h_flex()
             .id("work-active-header")
             .w_full()
@@ -365,29 +364,41 @@ impl WorkWorkbenchView {
         let tab = spec.id;
         let selected = self.active_tab == tab;
         let is_live = self.is_work_tab_live_running(tab, sess, cx);
-        let lbl = div()
-            .text_xs()
-            .font_medium()
-            .when(!compact, |d| d.flex_1().min_w_0().truncate())
-            .child(spec.label);
+        if !compact {
+            let mut row = NavRow::new(
+                btn_id,
+                spec.label,
+                cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)),
+            )
+            .icon(work_tab_mark(tab, 15.0, cx))
+            .selected(selected)
+            .a11y(work_tab_ax_label(spec.label, is_live));
+            if is_live {
+                row = row.live_dot_id(dot_id, NoticeTone::LiveGreen);
+            }
+            if let Some(notify) = self.render_notify_dot(spec, notify_prefix, cx) {
+                row = row.trailing(notify);
+            }
+            return row.render(cx);
+        }
         let inner = h_flex()
             .items_center()
-            .when(compact, |r| r.gap_1p5())
-            .when(!compact, |r| r.w_full().min_w_0().gap_2())
-            .child(work_tab_mark(tab, pick(compact, 15.0, 16.0), cx))
-            .child(lbl)
+            .gap_1p5()
+            .child(work_tab_mark(tab, 15.0, cx))
+            .child(div().text_xs().font_medium().child(spec.label))
             .when(is_live, |r| r.child(work_live_dot(dot_id, cx)));
         let b = Button::new(btn_id)
             .xsmall()
-            .when(!compact, |b| b.flex_1().min_w_0().justify_start())
+            .ghost()
+            .aria_selected(selected)
             .accessibility_label(work_tab_ax_label(spec.label, is_live))
             .on_click(cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)))
-            .child(inner);
+            .child(inner)
+            .when(selected, |b| b.bg(cx.theme().accent));
         h_flex()
             .items_center()
-            .when(compact, |r| r.flex_shrink_0())
-            .when(!compact, |r| r.w_full().gap_1())
-            .child(cloak_ui_kit::sidebar_button(b, selected, cx))
+            .flex_shrink_0()
+            .child(b)
             .children(self.render_notify_dot(spec, notify_prefix, cx))
     }
 
@@ -413,7 +424,7 @@ impl WorkWorkbenchView {
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .map(cloak_ui_kit::horizontal_scroll)
+            .map(SectionTabs::horizontal_scroll)
             .children(tabs)
     }
 
@@ -422,25 +433,14 @@ impl WorkWorkbenchView {
             .workspace
             .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
             .unwrap_or_default();
-        let mut pinned = WORK_TAB_SPECS
+        let pinned_specs: Vec<&WorkTabSpec> = WORK_TAB_SPECS
             .iter()
             .filter(|spec| {
                 spec.id != WorkTabId::Overview
                     && (pins.contains(&format!("work.{}", spec.slug))
                         || (spec.id == WorkTabId::Arkhai && pins.contains("work.arkhai scm")))
             })
-            .peekable();
-        let section = |title: &'static str| {
-            v_flex().w_full().flex_shrink_0().gap_0p5().pb_2().child(
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
-            )
-        };
+            .collect();
         let rail_tab = |spec: &WorkTabSpec, prefix: &str| {
             self.render_tab_item(
                 spec,
@@ -453,21 +453,34 @@ impl WorkWorkbenchView {
                 sess,
                 cx,
             )
+            .into_any_element()
         };
-        let mut categories = WorkCategory::ALL.iter().map(|&cat| {
-            let tabs = WORK_TAB_SPECS
+        let mut shell = SidebarShell::new("work-tab-rail").width(204.0);
+        let mut cats = WorkCategory::ALL.iter();
+        if let Some(&first_cat) = cats.next() {
+            let items: Vec<AnyElement> = WORK_TAB_SPECS
                 .iter()
-                .filter(|spec| spec.category == cat)
-                .map(|spec| rail_tab(spec, "work"));
-            section(cat.label()).children(tabs)
-        });
-        sidebar_rail("work-tab-rail", 196.0, cx)
-            .p_2p5()
-            .children(categories.next()) // Summary contains Overview.
-            .when(pinned.peek().is_some(), |rail| {
-                rail.child(section("Pinned").children(pinned.map(|s| rail_tab(s, "work-pinned"))))
-            })
-            .children(categories)
+                .filter(|s| s.category == first_cat)
+                .map(|s| rail_tab(s, "work"))
+                .collect();
+            shell = shell.section(Some(first_cat.label()), items, cx);
+        }
+        if !pinned_specs.is_empty() {
+            let items: Vec<AnyElement> = pinned_specs
+                .into_iter()
+                .map(|s| rail_tab(s, "work-pinned"))
+                .collect();
+            shell = shell.section(Some("Pinned"), items, cx);
+        }
+        for &cat in cats {
+            let items: Vec<AnyElement> = WORK_TAB_SPECS
+                .iter()
+                .filter(|s| s.category == cat)
+                .map(|s| rail_tab(s, "work"))
+                .collect();
+            shell = shell.section(Some(cat.label()), items, cx);
+        }
+        shell.render(cx)
     }
 
     fn render_notify_dot(&self, spec: &WorkTabSpec, prefix: &str, cx: &Cx) -> Option<Button> {
@@ -578,7 +591,7 @@ impl WorkWorkbenchView {
                 }
                 ReadinessActionKind::None => {}
             });
-            btn(id, lbl, Btn::Primary, dis, cb).into_any_element()
+            Btn::of(id, lbl, Btn::Primary, dis, cb).into_any_element()
         });
         action_banner(
             "work-action-graph-strip",
@@ -602,13 +615,15 @@ impl WorkWorkbenchView {
         let spec = self.active_tab.spec();
         let is_tm = self.active_tab == WorkTabId::Taskmarket;
         let online = self.is_network_allowed(sess);
-        let plur = human_plural(total, spec.item_nouns.0, spec.item_nouns.1);
+        let plur = Format::plural(total, spec.item_nouns.0, spec.item_nouns.1);
         let count = pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
         let facets = h_flex()
             .id("work-facet-strip")
             .min_w_0()
             .gap_1()
-            .when(compact, |r| cloak_ui_kit::horizontal_scroll(r.w_full()))
+            .when(compact, |r| {
+                cloak_ui_kit::SectionTabs::horizontal_scroll(r.w_full())
+            })
             .when(!compact, |r| r.flex_wrap())
             .children(spec.facets_pipe.split('|').map(|f| {
                 let owned = f.to_owned();
@@ -620,9 +635,9 @@ impl WorkWorkbenchView {
                 });
                 div()
                     .flex_shrink_0()
-                    .child(choice_btn(id, f, self.active_facet == f, cb))
+                    .child(Btn::choice(id, f, self.active_facet == f, cb))
             }));
-        wrap_bar()
+        UiSurface::bar()
             .id("work-filter-bar")
             .gap_1p5()
             .when_some(self.search_input.as_ref(), |el, inp| {
@@ -640,7 +655,7 @@ impl WorkWorkbenchView {
                     super::taskmarket::extract_task_lookup(&self.filter_query).is_some();
                 let action = pick(has_lookup, "Open Task", "Search");
                 let sl = pick(self.refresh_busy, "Loading…", action);
-                let sb = btn(
+                let sb = Btn::of(
                     "tm-search-submit-btn",
                     sl,
                     Btn::Primary,
@@ -648,7 +663,7 @@ impl WorkWorkbenchView {
                     cx.listener(|t, _, _, cx| t.submit_taskmarket_search(cx)),
                 );
                 let tl = pick(self.taskmarket_via_tor, "Tor: On", "Tor: Direct");
-                let tb = toggle_btn(
+                let tb = Btn::toggle(
                     "tm-link-tor-toggle",
                     tl,
                     self.taskmarket_via_tor,
@@ -661,7 +676,7 @@ impl WorkWorkbenchView {
                 row.child(sb).child(tb)
             })
             .child(facets)
-            .child(div().flex_shrink_0().child(quiet_value(count, cx)))
+            .child(div().flex_shrink_0().child(UiSurface::quiet(count, cx)))
     }
 
     fn render_virtualized_list(
@@ -696,9 +711,11 @@ impl WorkWorkbenchView {
                     }
                     cx.notify();
                 });
-                act_btn("work-clear-filters", "Clear filters", Btn::Ghost, cb).into_any_element()
+                Btn::act("work-clear-filters", "Clear filters", Btn::Ghost, cb).into_any_element()
             });
-            return empty_state_card("work-empty-list", t, b, act, cx)
+            return EmptyState::new("work-empty-list", t, b)
+                .maybe_action(act)
+                .render(cx)
                 .flex_1()
                 .into_any_element();
         }
@@ -718,7 +735,7 @@ impl WorkWorkbenchView {
                     let on_sel = cx.listener(move |t, _, w, cx| {
                         t.open_taskmarket_row(r2.clone(), TaskDetailIntent::Inspect, w, cx);
                     });
-                    let mut btns = h_flex().gap_1().child(act_btn(
+                    let mut btns = h_flex().gap_1().child(Btn::act(
                         format!("work-select-{ix}-{}", row.id),
                         pick(sel, "Selected", "Inspect"),
                         Btn::Ghost,
@@ -729,7 +746,7 @@ impl WorkWorkbenchView {
                             t.select_row_id(r3.id.clone(), cx);
                             t.open_proposal_for_row(&r3, cx);
                         });
-                        btns = btns.child(act_btn(
+                        btns = btns.child(Btn::act(
                             format!("work-review-{ix}-{}", row.id),
                             "Review…",
                             Btn::Ghost,
@@ -745,19 +762,19 @@ impl WorkWorkbenchView {
                         .child(btns);
                     let meta = format!(
                         "{} · {}",
-                        middle_truncate(&row.identifier, icap),
+                        Format::middle_truncate(&row.identifier, icap),
                         row.status_label
                     );
                     let texts = (
-                        end_truncate(&row.title, tcap).into(),
+                        Format::end_truncate(&row.title, tcap).into(),
                         (!row.subtitle.is_empty())
-                            .then(|| end_truncate(&row.subtitle, scap).into()),
+                            .then(|| Format::end_truncate(&row.subtitle, scap).into()),
                         Some(meta.into()),
                     );
                     let on_row = cx.listener(move |t, _, w, cx| {
                         t.open_taskmarket_row(r1.clone(), TaskDetailIntent::Inspect, w, cx);
                     });
-                    Some(selectable_vlist_row(
+                    Some(VirtualList::selectable_row(
                         format!("work-row-{ix}-{}", row.id),
                         84.0,
                         sel,
@@ -774,9 +791,9 @@ impl WorkWorkbenchView {
 
         let id = "work-virtual-list-shell";
         if fixed_h > 0.0 {
-            virtual_list_frame(id, fixed_h, vlist, cx).into_any_element()
+            VirtualList::fixed(id, fixed_h, vlist, cx).into_any_element()
         } else {
-            vlist_flex_frame(id, 240.0, vlist, cx)
+            VirtualList::flex(id, 240.0, vlist, cx)
                 .h_full()
                 .into_any_element()
         }
@@ -789,10 +806,10 @@ impl WorkWorkbenchView {
             .pending_detail_retry
             .as_ref()
             .is_some_and(|r| r.row.id == row.id);
-        let mut bar = wrap_bar().px_3().py_2();
+        let mut bar = UiSurface::bar().px_3().py_2();
         if row.supports_isolated_draft && !row.flagged_untrusted {
             let cb = cx.listener(move |t, _, w, cx| t.launch_isolated_taskmarket_draft(&rd, w, cx));
-            bar = bar.child(act_btn(
+            bar = bar.child(Btn::act(
                 "detail-isolated-draft",
                 "Open Isolated Local Chat",
                 Btn::Primary,
@@ -801,11 +818,11 @@ impl WorkWorkbenchView {
         }
         if retry {
             let cb = cx.listener(|t, _, w, cx| t.retry_pending_taskmarket_detail(w, cx));
-            bar = bar.child(act_btn("detail-tm-retry-btn", "Retry", Btn::Primary, cb));
+            bar = bar.child(Btn::act("detail-tm-retry-btn", "Retry", Btn::Primary, cb));
         }
         if row.proposal_operation_id.is_some() {
             let cb = cx.listener(move |t, _, _, cx| t.open_proposal_for_row(&rr, cx));
-            bar = bar.child(act_btn(
+            bar = bar.child(Btn::act(
                 "detail-open-proposal",
                 "Open ApprovalBindingV3 Review",
                 Btn::Ghost,
@@ -813,7 +830,7 @@ impl WorkWorkbenchView {
             ));
         }
         let mut items = vec![
-            kv_row(
+            Row::kv(
                 row.title.clone(),
                 Some(row.identifier.clone().into()),
                 row.status_label.clone(),
@@ -824,9 +841,9 @@ impl WorkWorkbenchView {
         items.extend(
             row.detail_notes
                 .iter()
-                .map(|(k, v)| kv_row(k.clone(), None, end_truncate(v, 52), cx)),
+                .map(|(k, v)| Row::kv(k.clone(), None, Format::end_truncate(v, 52), cx)),
         );
-        grouped_rows("work-selected-detail", items, cx).flex_shrink_0()
+        UiSurface::group_rows("work-selected-detail", items, cx).flex_shrink_0()
     }
 
     fn render_proposal_drawer(
@@ -838,8 +855,8 @@ impl WorkWorkbenchView {
         let ok = self.proposal_block_reason(d, sess).is_none();
         let sub = format!(
             "Proposal {} · {}",
-            middle_truncate(&d.proposal_id, 28),
-            end_truncate(&d.summary, 64)
+            Format::middle_truncate(&d.proposal_id, 28),
+            Format::end_truncate(&d.summary, 64)
         );
         let op_l = format!(
             "Op: {} · Epoch {} · Gen {} · Rev {} · Effect {}",
@@ -847,9 +864,9 @@ impl WorkWorkbenchView {
             d.posture.policy_epoch,
             d.posture.service_generation,
             d.bound_revision,
-            middle_truncate(&d.effect_digest_sha256, 24)
+            Format::middle_truncate(&d.effect_digest_sha256, 24)
         );
-        let pos_l = format!("Posture: {}", middle_truncate(&d.posture_hash, 36));
+        let pos_l = format!("Posture: {}", Format::middle_truncate(&d.posture_hash, 36));
         let on_x = cx.listener(|t, _, _, cx| {
             t.proposal_drawer = None;
             cx.notify();
@@ -862,8 +879,8 @@ impl WorkWorkbenchView {
         });
         let on_dec = cx.listener(|t, _, _, cx| t.decline_staged_proposal(cx));
         let on_ok = cx.listener(|t, _, _, cx| t.approve_staged_proposal(cx));
-        let dec = act_btn("work-proposal-decline", "Decline", Btn::Ghost, on_dec);
-        let app = btn(
+        let dec = Btn::act("work-proposal-decline", "Decline", Btn::Ghost, on_dec);
+        let app = Btn::of(
             "work-proposal-approve",
             "Stage Preview (V3)",
             Btn::Primary,
@@ -871,7 +888,7 @@ impl WorkWorkbenchView {
             on_ok,
         );
         let bc = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
-        modal_frame(
+        ConfirmSheet::modal(
             "work-proposal-drawer",
             d.title.clone(),
             Some(sub.into()),
@@ -881,18 +898,29 @@ impl WorkWorkbenchView {
         )
         .border_color(bc)
         .when_some(d.stale_reason.clone(), |el, r| {
-            el.child(notice_banner(NoticeTone::SecurityOrange, r, None, cx))
+            el.child(
+                PostureBanner::new(NoticeTone::SecurityOrange, r)
+                    .maybe_body(None)
+                    .render(cx),
+            )
         })
         .when_some(d.outcome_status.clone(), |el, o| {
-            el.child(notice_banner(NoticeTone::InfoBlue, o, None, cx))
+            el.child(
+                PostureBanner::new(NoticeTone::InfoBlue, o)
+                    .maybe_body(None)
+                    .render(cx),
+            )
         })
-        .child(quiet_value(op_l, cx))
-        .child(quiet_value(pos_l, cx))
-        .children(
-            d.clear_sign_lines.iter().map(|(k, v)| {
-                adaptive_row(k.clone(), None, quiet_value(end_truncate(v, 44), cx), cx)
-            }),
-        )
+        .child(UiSurface::quiet(op_l, cx))
+        .child(UiSurface::quiet(pos_l, cx))
+        .children(d.clear_sign_lines.iter().map(|(k, v)| {
+            Row::custom(
+                k.clone(),
+                None,
+                UiSurface::quiet(Format::end_truncate(v, 44), cx),
+                cx,
+            )
+        }))
         .child(
             Checkbox::new("work-proposal-ack")
                 .checked(d.ack_checked)

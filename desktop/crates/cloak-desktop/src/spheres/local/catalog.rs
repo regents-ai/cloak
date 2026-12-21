@@ -17,7 +17,7 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
 };
 use cloak_desktop_service::{LocalPickerModel, ModelInventoryEntry};
-use cloak_ui_kit::{format_bytes, pick};
+use cloak_ui_kit::Format;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -277,7 +277,7 @@ fn catalog_download_url(curated: Option<&CatalogModelSpec>, repo: &str, revision
         return file.download_url(DEFAULT_HUGGINGFACE_BASE_URL);
     }
     let pending = revision.is_empty() || revision.starts_with("pending");
-    let revision = pick(pending, "main", revision);
+    let revision = Format::pick(pending, "main", revision);
     format!("{DEFAULT_HUGGINGFACE_BASE_URL}/{repo}/tree/{revision}")
 }
 
@@ -544,7 +544,7 @@ impl OfflinePackGroup {
             Self::LocalAi => {
                 "Optional on-device engines and offline reference libraries searchable in Local chats."
             }
-            Self::PrivateCloudSandbox if !current_host_has_execution_backend() => pick(
+            Self::PrivateCloudSandbox if !current_host_has_execution_backend() => Format::pick(
                 cloak_platform::PlatformCapabilities::current().is_macos(),
                 concat!(
                     "Isolated Linux checks are not supported on Intel macOS. ",
@@ -625,7 +625,7 @@ pub(crate) fn build_categorized_offline_packs(
                 .to_owned(),
             installed_files: meta.map_or(0, |m| m.installed_files),
             total_files: meta.map_or(0, |m| m.total_files),
-            size_label: format_bytes(size_bytes),
+            size_label: Format::bytes(size_bytes),
             requires_tor: spec.requires_tor,
             searchable: false,
         });
@@ -642,7 +642,7 @@ pub(crate) fn build_categorized_offline_packs(
             source_url: ds.website_url.clone(),
             installed_files: disk.map_or(0, |d| d.installed),
             total_files: files.clone().count(),
-            size_label: format_bytes(files.map(|f| f.bytes).sum()),
+            size_label: Format::bytes(files.map(|f| f.bytes).sum()),
             requires_tor: false,
             searchable: ds.searchable,
         });

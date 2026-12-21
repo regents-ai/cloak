@@ -22,9 +22,7 @@ use crate::spheres::local::reject_windows_reparse_points;
 use crate::state::{AppSession, GuardToken};
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, banner, btn, card_box, end_truncate, format_thousands,
-    human_plural, metrics_rows, middle_truncate, pick, quiet_value, row_wrap, section_heading_sm,
-    selectable_mono, status_pill, v_btn, v_ghost, v_primary, wrap_bar,
+    BreakUiMode, Btn, Format, MetricStrip, NoticeTone, PostureBanner, StatusPill, UiSurface,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -224,7 +222,7 @@ fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    end_truncate(&collapsed, max_chars)
+    Format::end_truncate(&collapsed, max_chars)
 }
 
 fn format_for_ext(ext: &str) -> Option<&'static str> {
@@ -881,7 +879,7 @@ fn parse_xyz(text: &str, cancel: &AtomicBool) -> Result<ParsedRaw, String> {
         if n == 0 || n > MAX_XYZ_ATOMS_PER_FRAME {
             return Err(format!(
                 "Invalid XYZ atom count ({n}): must be between 1 and {}.",
-                format_thousands(MAX_XYZ_ATOMS_PER_FRAME as u64)
+                Format::thousands(MAX_XYZ_ATOMS_PER_FRAME as u64)
             ));
         }
         let comment = lines
@@ -2005,15 +2003,15 @@ impl WorkWorkbenchView {
         let has_mol = v.molecule.is_some();
         let can_clear = is_normal && (has_mol || v.error.is_some() || loading.is_some());
 
-        let header_btns = row_wrap()
-            .child(v_primary(
+        let header_btns = UiSurface::row_wrap()
+            .child(Btn::v_primary(
                 "bio-viewer-browse-btn",
                 "Browse Structure (.pdb / .cif / .xyz)…",
                 actions_disabled,
                 Self::browse_bio_structure,
                 cx,
             ))
-            .child(v_btn(
+            .child(Btn::view(
                 "bio-viewer-sample-caffeine-btn",
                 "Load Built-In Sample (Caffeine)",
                 Btn::Ghost,
@@ -2022,7 +2020,7 @@ impl WorkWorkbenchView {
                 cx,
             ))
             .when(can_clear, |bar| {
-                bar.child(v_btn(
+                bar.child(Btn::view(
                     "bio-viewer-clear-btn",
                     "Clear",
                     Btn::Ghost,
@@ -2032,15 +2030,15 @@ impl WorkWorkbenchView {
                 ))
             });
 
-        let header = wrap_bar()
+        let header = UiSurface::bar()
             .justify_between()
             .child(
                 v_flex()
                     .flex_1()
                     .min_w(px(180.))
                     .gap_0p5()
-                    .child(section_heading_sm("3D Molecule Structure Viewer"))
-                    .child(quiet_value(
+                    .child(UiSurface::heading_sm("3D Molecule Structure Viewer"))
+                    .child(UiSurface::quiet(
                         "Pure-Rust GPUI canvas · offline parser (.pdb / .cif / .xyz, max 16 MiB) · \
                          zero outbound traffic",
                         cx,
@@ -2048,14 +2046,13 @@ impl WorkWorkbenchView {
             )
             .child(header_btns);
 
-        let mut card = card_box("bio-3d-viewer-card", cx).child(header);
+        let mut card = UiSurface::card("bio-3d-viewer-card", cx).child(header);
         if let Some(err) = &v.error {
-            card = card.child(banner(
-                NoticeTone::ErrorRed,
-                "Could not load molecular structure",
-                err.clone(),
-                cx,
-            ));
+            card = card.child(
+                PostureBanner::new(NoticeTone::ErrorRed, "Could not load molecular structure")
+                    .body(err.clone())
+                    .render(cx),
+            );
         }
 
         if let Some(mol) = &v.molecule {
@@ -2099,7 +2096,7 @@ impl WorkWorkbenchView {
                         action(&mut this.local.bio_viewer);
                         cx.notify();
                     };
-                    v_ghost(id, label, update, cx)
+                    Btn::v_ghost(id, label, update, cx)
                 };
             let reset = BioViewerState::reset_camera;
             let zoom_controls = h_flex()
@@ -2109,22 +2106,22 @@ impl WorkWorkbenchView {
                 .child(camera("bio-viewer-zoom-in", "+", |v| v.zoom_by(1.25)))
                 .child(camera("bio-viewer-reset-view", "Reset View", reset));
 
-            let controls = wrap_bar()
+            let controls = UiSurface::bar()
                 .justify_between()
                 .child(
-                    row_wrap()
+                    UiSurface::row_wrap()
                         .child(style_strip)
                         .when(style == RenderStyle::Backbone, |r| r.child(bb_strip))
                         .when(model_count > 1, |r| {
-                            let plus = pick(mol.models_truncated, "+", "");
+                            let plus = Format::pick(mol.models_truncated, "+", "");
                             let lbl = format!("Model {}/{model_count}{plus}", model_ix + 1);
                             let step = |id: &'static str, label: &'static str, delta, disabled| {
                                 let cb = cx
                                     .listener(move |this, _, _, cx| this.step_bio_model(delta, cx));
-                                btn(id, label, Btn::Ghost, disabled, cb)
+                                Btn::of(id, label, Btn::Ghost, disabled, cb)
                             };
                             r.child(step("bio-viewer-model-prev", "Prev", -1, model_ix == 0))
-                                .child(quiet_value(lbl, cx))
+                                .child(UiSurface::quiet(lbl, cx))
                                 .child(step(
                                     "bio-viewer-model-next",
                                     "Next",
@@ -2134,8 +2131,8 @@ impl WorkWorkbenchView {
                         }),
                 )
                 .child(
-                    row_wrap()
-                        .child(status_pill(src_lbl, src_tone, cx))
+                    UiSurface::row_wrap()
+                        .child(StatusPill::label(src_lbl, src_tone, cx))
                         .children(
                             [
                                 (model.backbone_only, "Cα/P Backbone Fallback"),
@@ -2143,7 +2140,9 @@ impl WorkWorkbenchView {
                             ]
                             .into_iter()
                             .filter(|(show, _)| *show)
-                            .map(|(_, label)| status_pill(label, NoticeTone::SecurityOrange, cx)),
+                            .map(|(_, label)| {
+                                StatusPill::label(label, NoticeTone::SecurityOrange, cx)
+                            }),
                         )
                         .child(zoom_controls),
                 );
@@ -2237,7 +2236,7 @@ impl WorkWorkbenchView {
                 );
             card = card.child(stage);
 
-            let count = |n: usize| format_thousands(n as u64);
+            let count = |n: usize| Format::thousands(n as u64);
             let mut atoms_val = count(model.atoms.len());
             if model.atoms.len() != model.total_atoms_in_file {
                 atoms_val.push_str(&format!(" / {}", count(model.total_atoms_in_file)));
@@ -2262,9 +2261,9 @@ impl WorkWorkbenchView {
             let conf_sub = format!("Rg {:.2} Å · {detail}", model.rg_angstrom);
             let links = model.backbone_links.len();
             let links_sub = if model.bonds.is_empty() && links > 0 {
-                human_plural(links, "backbone link", "backbone links")
+                Format::plural(links, "backbone link", "backbone links")
             } else {
-                human_plural(model.bonds.len(), "bond", "bonds")
+                Format::plural(model.bonds.len(), "bond", "bonds")
             };
             let atom_detail = format!("{links_sub} · {}", mol.format_label);
             let chains = format!("{} / {}", mol.chain_count, count(mol.residue_count));
@@ -2280,18 +2279,18 @@ impl WorkWorkbenchView {
                 ("Conformations", conf_val, conf_sub),
                 ("Bounding Span", span_val, radius),
             ];
-            card = card.child(metrics_rows(tiles, cx));
+            card = card.child(MetricStrip::tuples(tiles, cx));
 
             let mut meta_lines = vec![format!("File: {} ({})", mol.file_name, mol.format_label)];
             if mol.format_label != "XYZ" {
                 let labels = &mol.chain_labels[..mol.chain_count.min(8)];
-                let more = pick(mol.chain_count > labels.len(), " …", "");
+                let more = Format::pick(mol.chain_count > labels.len(), " …", "");
                 meta_lines.push(format!("Chains: {}{more}", labels.join(", ")));
             }
             let path = mol
                 .source_path
                 .as_ref()
-                .map(|p| middle_truncate(&p.display().to_string(), 96));
+                .map(|p| Format::middle_truncate(&p.display().to_string(), 96));
             for (label, value) in [
                 ("Header", &mol.header),
                 ("Title", &mol.title),
@@ -2301,7 +2300,7 @@ impl WorkWorkbenchView {
                     meta_lines.push(format!("{label}: {text}"));
                 }
             }
-            card = card.child(selectable_mono(
+            card = card.child(UiSurface::selectable_mono(
                 "bio-viewer-metadata-text",
                 meta_lines.join("\n"),
                 cx,
@@ -2331,7 +2330,7 @@ impl WorkWorkbenchView {
                     .bg(cx.theme().background)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .child(quiet_value(empty_msg, cx)),
+                    .child(UiSurface::quiet(empty_msg, cx)),
             );
         }
 

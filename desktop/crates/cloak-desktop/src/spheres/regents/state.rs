@@ -19,7 +19,7 @@ use cloak_core::siwa_identity::SiwaAgentStatus;
 use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_regents_tor_proxy;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
-use cloak_ui_kit::{BreakUiMode, QrMatrix, capped_input, encode_qr, human_plural, pick};
+use cloak_ui_kit::{BreakUiMode, Format, InputCap, QrCard, QrMatrix};
 use gpui_kit::component::{
     VirtualListScrollHandle,
     input::{InputEvent, InputState},
@@ -154,7 +154,7 @@ fn map_reply_to_items(
         .get("items")
         .and_then(Value::as_array)
         .ok_or("Regents reply missing items array.")?;
-    let lane = pick(
+    let lane = Format::pick(
         slug == RegentsSlug::Techtree && op_wire == "experiments" && lane_hint != "All lanes",
         lane_hint,
         "",
@@ -474,7 +474,7 @@ impl RegentsWorkbenchView {
         initial_sess: &AppSession,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
+        let mode = cloak_ui_kit::BreakUiHarness::mode_for(&window_id, cx);
         let results_by_slug = RegentsSlug::ALL
             .iter()
             .map(|&s| (s, build_regents_results(s, mode)))
@@ -577,7 +577,7 @@ impl RegentsWorkbenchView {
         };
         let allowed = request_allowed(&snap, true);
         if !allowed {
-            self.fail(pick(snap.locked, locked_msg, offline_msg), cx);
+            self.fail(Format::pick(snap.locked, locked_msg, offline_msg), cx);
         }
         allowed
     }
@@ -735,7 +735,7 @@ impl RegentsWorkbenchView {
         if !request_allowed(&snap, true) {
             self.companion.teardown();
             self.companion.error = Some(
-                pick(
+                Format::pick(
                     snap.locked,
                     "Unlock Cloak to inspect Phone Companion.",
                     "Phone Companion requires Cloud allowed with Offline Session off.",
@@ -807,7 +807,7 @@ impl RegentsWorkbenchView {
                 let url = nonblank(raw.get("url").and_then(Value::as_str))
                     .map(str::to_owned)
                     .ok_or("Pairing URL missing from `cloak-handoff` response.")?;
-                let qr = encode_qr(url.as_bytes())
+                let qr = QrCard::encode(url.as_bytes())
                     .ok_or("Pairing URL from `cloak-handoff` exceeded scannable QR capacity.")?;
                 let exp = raw
                     .get("expiresAt")
@@ -1132,7 +1132,7 @@ impl RegentsWorkbenchView {
     pub(crate) fn ensure_mounted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inputs.search.is_none() {
             let mut mk = |ph: &'static str, lim, masked| {
-                cx.new(|cx| capped_input(window, cx, ph, lim).masked(masked))
+                cx.new(|cx| InputCap::capped_input(window, cx, ph, lim).masked(masked))
             };
             let search = mk("Filter Regents results...", 256, false);
             let title = mk("Session draft title...", 256, false);
@@ -1439,7 +1439,7 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        cloak_ui_kit::break_ui_mode_for(&self.window_id, cx)
+        cloak_ui_kit::BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     fn preview_mesh_peers(mode: BreakUiMode) -> Vec<MeshPeerItem> {
@@ -1777,7 +1777,7 @@ impl RegentsWorkbenchView {
                 {
                     this.selected_result_id = Some(first.id.clone());
                 }
-                let count = human_plural(items.len(), "record", "records");
+                let count = Format::plural(items.len(), "record", "records");
                 this.results_by_slug.insert(slug, items);
                 this.reset_scroll();
                 this.ok_note(format!("{title}: loaded {count} ({op_label} · {ts})."), cx);
@@ -1859,7 +1859,7 @@ impl RegentsWorkbenchView {
                 }
                 match res {
                     Ok(p) => {
-                        this.pkce_qr_matrix = encode_qr(p.qr_url.as_bytes());
+                        this.pkce_qr_matrix = QrCard::encode(p.qr_url.as_bytes());
                         this.account_state = PkceDeviceLinkState::Pending {
                             link_id: p.link_id.clone(),
                             short_code: p.short_code.clone(),
@@ -2071,7 +2071,7 @@ impl RegentsWorkbenchView {
                         this.techtree_orders.clear();
                     }
                     this.ok_note(
-                        pick(
+                        Format::pick(
                             revoked,
                             "Disconnected Regents Account and revoked remote device token.",
                             "Cleared local Regents Account session token.",
@@ -2113,7 +2113,7 @@ impl RegentsWorkbenchView {
             },
             "Could not fetch Techtree orders",
             |this, orders, cx| {
-                let count = human_plural(orders.len(), "order", "orders");
+                let count = Format::plural(orders.len(), "order", "orders");
                 this.techtree_orders = orders;
                 this.orders_auto_synced = true;
                 this.ok_note(format!("Synced {count} from Regents Techtree."), cx);
@@ -2178,7 +2178,7 @@ impl RegentsWorkbenchView {
                     format!(
                         "Downloaded & SHA-256 verified {} ({}, {}…) -> {}",
                         dl.filename,
-                        human_plural(dl.size_bytes, "byte", "bytes"),
+                        Format::plural(dl.size_bytes, "byte", "bytes"),
                         &dl.sha256[..12.min(dl.sha256.len())],
                         dl.saved_path
                     ),
@@ -2220,7 +2220,7 @@ impl RegentsWorkbenchView {
         if !request_allowed(&snap, true) {
             self.clear_secret_inputs(w, cx);
             return self.fail(
-                pick(
+                Format::pick(
                     snap.locked,
                     "Unlock Cloak before pairing a SIWA identity.",
                     "Pairing requires Cloud allowed with Offline Session off.",
@@ -2257,7 +2257,7 @@ impl RegentsWorkbenchView {
     ) {
         let Some(id) = self.selected_siwa_id.as_deref() else {
             return self.fail(
-                pick(
+                Format::pick(
                     code.is_some(),
                     "Select a local SIWA identity first.",
                     "Select a SIWA identity first.",
@@ -2309,7 +2309,7 @@ impl RegentsWorkbenchView {
             .then(|| discover_regents_tor_proxy(&data_dir, tor_available))
             .flatten();
         if via_tor && tor_proxy.is_none() {
-            let act = pick(status, "status check", "SIWA pairing");
+            let act = Format::pick(status, "status check", "SIWA pairing");
             return self.fail(
                 format!("Regents Tor routing is enabled, but Tor is stopped; {act} blocked."),
                 cx,

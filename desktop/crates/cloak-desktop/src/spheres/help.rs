@@ -12,7 +12,7 @@ use crate::spheres::settings::ExternalConfirmOrigin;
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::GuideLinkTarget;
 use cloak_desktop_service::offline_docs::{guide_heading_anchor_slug, parse_guide_heading_line};
-use cloak_ui_kit::{human_plural, quiet_value, section_heading_sm};
+use cloak_ui_kit::{Format, UiSurface};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -61,7 +61,7 @@ cloak_ui_kit::impl_window_store_global!(HelpUiGlobal, HelpUiState);
 
 impl HelpUiGlobal {
     fn bind_window_close(window_id: &str, window: &mut Window, cx: &mut App) {
-        cloak_ui_kit::ensure_global_window_eviction::<HelpUiState, Self>(window_id, window, cx);
+        cloak_ui_kit::WindowStore::ensure_eviction::<HelpUiState, Self>(window_id, window, cx);
     }
 
     fn state_mut<'a>(window_id: &str, cx: &'a mut App) -> &'a mut HelpUiState {
@@ -442,9 +442,9 @@ impl WorkspaceWindow {
                 h_flex()
                     .justify_between()
                     .gap_2()
-                    .child(section_heading_sm(format!(
+                    .child(UiSurface::heading_sm(format!(
                         "Cloak Guide ({})",
-                        human_plural(total_pages, "page", "pages")
+                        Format::plural(total_pages, "page", "pages")
                     )))
                     .child(command("help-close", "Close").on_click(
                         cx.listener(|this, _, window, cx| this.close_help_guide(window, cx)),
@@ -486,7 +486,11 @@ impl WorkspaceWindow {
                                 hit.matched_snippet.filter(|_| !query.trim().is_empty()),
                                 |row, snippet| {
                                     row.child(
-                                        quiet_value(snippet, cx).w_full().min_w_0().px_2().pb_1(),
+                                        UiSurface::quiet(snippet, cx)
+                                            .w_full()
+                                            .min_w_0()
+                                            .px_2()
+                                            .pb_1(),
                                     )
                                 },
                             )
@@ -540,9 +544,9 @@ impl WorkspaceWindow {
                                 .min_w_0()
                                 .child(history_button(false))
                                 .child(history_button(true))
-                                .child(section_heading_sm(title)),
+                                .child(UiSurface::heading_sm(title)),
                         )
-                        .child(quiet_value("Bundled offline · Zero network", cx)),
+                        .child(UiSurface::quiet("Bundled offline · Zero network", cx)),
                 )
                 .when(headings.len() > 1, |el| {
                     el.child(

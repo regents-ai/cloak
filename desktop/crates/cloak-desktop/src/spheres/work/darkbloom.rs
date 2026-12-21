@@ -22,13 +22,10 @@ use cloak_core::storage::{reject_symlink_path, write_owner_only_atomically};
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{
-    BrandLogo, BreakUiMode, Btn as B, NoticeTone as T, action_group, banner, brand_logo, btn,
-    btn_pair, choice_strip, col, end_truncate, format_bytes, format_usd_micros, grouped_rows,
-    header_bar, human_plural, kv_group, kv_sub, metrics_rows, middle_truncate, progress_bar,
-    quiet_value, row_sub, row_wrap, section_kv, section_sub, status_pill, switch_row, wrap_bar,
+    BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Btn as B, FormPageBuilder, Format,
+    MeterCard, MetricStrip, NoticeTone, NoticeTone as T, PageHeader, PostureBanner, Row,
+    SectionTabs, StatusPill, UiSurface,
 };
-#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-use cloak_ui_kit::{WORST_CJK_RTL, WORST_NAME};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -685,7 +682,7 @@ impl DarkbloomModelEntry {
     }
     fn earn(&self, ok: bool) -> Option<String> {
         let u = self.chip_median_micro_usd_day.filter(|v| ok && *v > 0)?;
-        Some(format!("~{}/day", format_usd_micros(u)))
+        Some(format!("~{}/day", Format::usd_micros(u)))
     }
     fn pool(&self) -> Option<&'static str> {
         self.pinned
@@ -974,13 +971,13 @@ impl DarkbloomState {
                 Some(prev) if prev != ds.revision => Some(format!(
                     "Darkbloom settings changed outside Cloak (synced {}, live {}). \
                      Reload daemon settings before saving.",
-                    end_truncate(prev, 20),
-                    end_truncate(&ds.revision, 20),
+                    Format::end_truncate(prev, 20),
+                    Format::end_truncate(&ds.revision, 20),
                 )),
                 None if !matches_base => Some(format!(
                     "Live Darkbloom daemon settings (rev {}) differ from your \
                      local draft baseline. Reload daemon settings before saving.",
-                    end_truncate(&ds.revision, 20),
+                    Format::end_truncate(&ds.revision, 20),
                 )),
                 _ => None,
             }
@@ -1304,7 +1301,7 @@ pub(crate) fn evaluate_darkbloom_lease(
         return mk(LeaseKind::Running(earn), b, T::LiveGreen, det);
     }
     let cnt = ju(ag, "downloadedModelCount").unwrap_or(0) as usize;
-    let dl = human_plural(cnt, "downloaded model", "downloaded models");
+    let dl = Format::plural(cnt, "downloaded model", "downloaded models");
     let cap = pin.map_or(String::new(), |p| format!(" · {p:.1} GB pin cap"));
     let det = format!("Darkbloom reports {state} ({dl}{cap}).");
     mk(LeaseKind::Idle, "Connected · Idle", T::InfoBlue, det)
@@ -1471,7 +1468,7 @@ fn action_state(action: &Value, token: &str, label: &str) -> Result<String, (Str
     ) {
         let message = js(action, "message")
             .or_else(|| js(action, "error"))
-            .map(|m| end_truncate(&scrub_conn_text(&m, token), 240))
+            .map(|m| Format::end_truncate(&scrub_conn_text(&m, token), 240))
             .unwrap_or_else(|| format!("{label} {state}."));
         Err((state, message))
     } else {
@@ -1534,7 +1531,7 @@ fn loopback_control_json(
             .or_else(|| std::str::from_utf8(&body_bytes).ok())
             .map(|s| scrub_conn_text(s, &conn.token))
             .filter(|s| !s.is_empty())
-            .map(|s| end_truncate(&s, 240))
+            .map(|s| Format::end_truncate(&s, 240))
             .unwrap_or_else(|| format!("Darkbloom control API returned HTTP {status}."));
         return Err((status, "darkbloom_api_error", detail));
     }
@@ -1609,13 +1606,13 @@ fn apply_darkbloom_settings_blocking(
             Some(exp) => format!(
                 "Darkbloom settings changed outside Cloak (expected revision {}, \
                  live daemon is {}). Click Refresh or Reload Daemon Settings before saving.",
-                end_truncate(exp, 20),
-                end_truncate(&live_ds.revision, 20),
+                Format::end_truncate(exp, 20),
+                Format::end_truncate(&live_ds.revision, 20),
             ),
             None => format!(
                 "Live Darkbloom daemon is at revision {}, but Cloak had not synced daemon \
                  settings yet. Click Refresh before saving to avoid overwriting daemon settings.",
-                end_truncate(&live_ds.revision, 20),
+                Format::end_truncate(&live_ds.revision, 20),
             ),
         };
         return Ok(SettingsApplyOutcome::Conflict {
@@ -1797,7 +1794,7 @@ fn apply_darkbloom_settings_blocking(
         format!(
             "Submitted settings to Darkbloom (action {}), but saving local Cloak \
              settings failed: {error}. Click Refresh to sync.",
-            end_truncate(&op_id, 18),
+            Format::end_truncate(&op_id, 18),
         )
     })?;
     // A completed action can precede its revision in /state. Keep stale reads off the draft.
@@ -1977,15 +1974,17 @@ fn build_break_ui_preview(mode: BreakUiMode, net_ok: bool, win_30d: bool) -> Dar
     r["st"]["actionGraph"]["eligibleModelCount"] = json!(n.min(20));
     r["earn"]["window"] = json!(pick(win_30d, "30d", "7d"));
     if w {
-        r["st"]["daemon"]["providerName"] = json!(format!("{WORST_NAME} <b>raw</b>"));
+        r["st"]["daemon"]["providerName"] =
+            json!(format!("{} <b>raw</b>", BreakUiHarness::WORST_NAME));
         r["st"]["daemon"]["activity"]["requests"] = json!(9_999_999u64);
         r["st"]["daemon"]["activity"]["earningsMicroUsd"] = json!(big);
-        r["hw"]["topology"]["chip"] = json!(format!("Apple M4 Ultra · {WORST_NAME}"));
+        r["hw"]["topology"]["chip"] =
+            json!(format!("Apple M4 Ultra · {}", BreakUiHarness::WORST_NAME));
         r["hw"]["sample"]["gpu"]["utilization"] = json!(1.0);
         r["cool"]["temperature"] = json!(94.5);
         r["cool"]["fans"][0]["rpm"] = json!(5400.0);
         r["earn"]["cloud"]["balanceMicroUsd"] = json!(big);
-        r["earn"]["cloud"]["machines"][0]["name"] = json!(WORST_NAME);
+        r["earn"]["cloud"]["machines"][0]["name"] = json!(BreakUiHarness::WORST_NAME);
     }
     let med = pick(w, big, 1_850_000);
     let (mut ms, mut em) = (Vec::with_capacity(n), Vec::with_capacity(n));
@@ -1994,7 +1993,7 @@ fn build_break_ui_preview(mode: BreakUiMode, net_ok: bool, win_30d: bool) -> Dar
         let id = pick(w && i == 0, long_id.into(), format!("qwen3-{i}"));
         let nm = pick(
             w && i == 0,
-            format!("{WORST_CJK_RTL} · Qwen3"),
+            format!("{} · Qwen3", BreakUiHarness::WORST_CJK_RTL),
             format!("Preview MLX #{}", i + 1),
         );
         ms.push(json!({
@@ -2067,21 +2066,27 @@ fn pause_copy(s: &AppSession) -> (&'static str, &'static str) {
 }
 fn sec(ix: usize, rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let (id, t, s) = split3(SECS[ix]);
-    action_group(id, t, (!s.is_empty()).then(|| s.into()), rows, cx)
+    FormPageBuilder::group_section(id, t, (!s.is_empty()).then(|| s.into()), rows, None, cx)
 }
 fn info_row(copy: &'static str, cx: &App) -> AnyElement {
     let (title, detail, value) = split3(copy);
-    kv_sub(title, detail, value, cx)
+    Row::kv_sub(title, detail, value, cx)
 }
 fn db_warning(title: &'static str, detail: impl Into<SharedString>, cx: &App) -> Div {
-    banner(T::SecurityOrange, title, detail, cx)
+    PostureBanner::new(T::SecurityOrange, title)
+        .body(detail)
+        .render(cx)
 }
 fn db_heading(title: &'static str, detail: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .items_center()
         .gap_2()
-        .child(brand_logo(BrandLogo::Darkbloom, 18.0, cx.theme().is_dark()))
-        .child(section_sub(title, detail, cx))
+        .child(BrandMark::logo(
+            BrandLogo::Darkbloom,
+            18.0,
+            cx.theme().is_dark(),
+        ))
+        .child(UiSurface::section_header(title, Some((detail).into()), cx))
 }
 fn act_banner(
     id: &'static str,
@@ -2100,12 +2105,12 @@ fn card1(
     act: AnyElement,
     cx: &App,
 ) -> Stateful<Div> {
-    grouped_rows(id, [row_sub(t, d, act, cx)], cx)
+    UiSurface::group_rows(id, [Row::sub(t, d, act, cx)], cx)
 }
 fn db_btn(cmd: C, st: B, dis: bool, cx: &mut Cx) -> AnyElement {
     let (id, lbl) = cmd.id_lbl();
     let on = cx.listener(move |this, _, w, cx| this.exec_db_cmd(cmd.clone(), w, cx));
-    btn(format!("darkbloom-{id}"), lbl, st, dis, on).into_any_element()
+    Btn::of(format!("darkbloom-{id}"), lbl, st, dis, on).into_any_element()
 }
 fn db_g(c: C, cx: &mut Cx) -> AnyElement {
     db_btn(c, B::Ghost, false, cx)
@@ -2203,7 +2208,7 @@ impl WorkWorkbenchView {
         if let Some(m) = ws.local_models.iter().find(|m| m.running) {
             let mem = pick(
                 m.total_bytes > 0,
-                format_bytes(m.total_bytes),
+                Format::bytes(m.total_bytes),
                 "active".into(),
             );
             return Some((
@@ -2633,7 +2638,7 @@ impl WorkWorkbenchView {
                         db.synced_settings_revision = Some(settings.revision.clone());
                         db.daemon_settings = Some(settings);
                     }
-                    let action = end_truncate(&action_id, 18);
+                    let action = Format::end_truncate(&action_id, 18);
                     let (title, message) = if pending {
                         ("Submitted to Darkbloom", format!(
                             "Submitted supported settings to Darkbloom (action {action}). Refresh to confirm."
@@ -2847,7 +2852,7 @@ impl WorkWorkbenchView {
             );
             this.mutate_db(message, |draft| (switch.set)(draft, *enabled), cx);
         });
-        switch_row(title, detail, (id, on, locked), cb, cx)
+        Row::switch(title, detail, (id, on, locked), cb, cx)
     }
     fn db_strip<V: Copy + PartialEq + 'static>(
         &self,
@@ -2859,7 +2864,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> Div {
         let weak = cx.weak_entity();
-        choice_strip(id, items, cur, move |value, _, cx| {
+        SectionTabs::choices(id, items, cur, move |value, _, cx| {
             let _ = weak.update(cx, |view, cx| {
                 let selected = field(&mut view.darkbloom);
                 if refresh && *selected == value {
@@ -2889,10 +2894,10 @@ impl WorkWorkbenchView {
                 let message = format!("{title} set to {label}.");
                 this.mutate_db(message, move |draft| f(draft, value), cx);
             });
-            btn(format!("{prefix}-{index}"), label, style, lk, cb)
+            Btn::of(format!("{prefix}-{index}"), label, style, lk, cb)
         });
-        let controls = row_wrap().children(buttons);
-        row_sub(title, detail, controls, cx)
+        let controls = UiSurface::row_wrap().children(buttons);
+        Row::sub(title, detail, controls, cx)
     }
     fn db_hours(
         &self,
@@ -2903,15 +2908,15 @@ impl WorkWorkbenchView {
         lk: bool,
         cx: &mut Cx,
     ) -> AnyElement {
-        let c = row_wrap()
+        let c = UiSurface::row_wrap()
             .child(db_b(C::Hour(q, true, 23), lk, cx))
-            .child(quiet_value(fmt_h(st), cx))
+            .child(UiSurface::quiet(fmt_h(st), cx))
             .child(db_b(C::Hour(q, true, 1), lk, cx))
-            .child(quiet_value("to", cx))
+            .child(UiSurface::quiet("to", cx))
             .child(db_b(C::Hour(q, false, 23), lk, cx))
-            .child(quiet_value(fmt_h(en), cx))
+            .child(UiSurface::quiet(fmt_h(en), cx))
             .child(db_b(C::Hour(q, false, 1), lk, cx));
-        row_sub(t, sub, c, cx)
+        Row::sub(t, sub, c, cx)
     }
     fn db_ram(
         &self,
@@ -2924,9 +2929,9 @@ impl WorkWorkbenchView {
         let manual = iu || cur > 0;
         let dec = lk || (manual && cur <= 4);
         let inc = lk || (manual && cur >= cap);
-        let mut r = row_wrap()
+        let mut r = UiSurface::row_wrap()
             .child(db_b(C::Ram(iu, Some(-step)), dec, cx))
-            .child(quiet_value(lbl, cx))
+            .child(UiSurface::quiet(lbl, cx))
             .child(db_b(C::Ram(iu, Some(step)), inc, cx));
         if !iu {
             r = r.child(db_s(C::Ram(false, None), cur == 0, lk, cx));
@@ -2943,7 +2948,7 @@ impl WorkWorkbenchView {
         act_banner("darkbloom-privacy-pause", T::SecurityOrange, t, b, cta, cx)
     }
     fn render_confirm(&self, s: &AppSession, net_ok: bool, cx: &mut Cx) -> Option<Stateful<Div>> {
-        let mut actions = row_wrap();
+        let mut actions = UiSurface::row_wrap();
         let (id, tone, title, detail, ok) = match self.darkbloom.pending_confirm.as_ref()? {
             DarkbloomConfirm::EarnMode => (
                 "darkbloom-serving-confirm",
@@ -2955,7 +2960,10 @@ impl WorkWorkbenchView {
             DarkbloomConfirm::SwitchModel { id, name } => (
                 "darkbloom-switch-confirm",
                 T::SecurityOrange,
-                format!("Confirm Live Model Switch · {}", end_truncate(name, 48)),
+                format!(
+                    "Confirm Live Model Switch · {}",
+                    Format::end_truncate(name, 48)
+                ),
                 format!("Hot-swaps Darkbloom over 127.0.0.1 to {id} (dryRun: false)."),
                 db_p(C::Confirm(1), s.locked || self.darkbloom.control.busy, cx),
             ),
@@ -2965,7 +2973,7 @@ impl WorkWorkbenchView {
                     "darkbloom-external-confirm",
                     T::InfoBlue,
                     "Confirm External Link".into(),
-                    end_truncate(u, 80),
+                    Format::end_truncate(u, 80),
                     db_p(C::Confirm(2), !session_links_allowed(s), cx),
                 )
             }
@@ -2996,7 +3004,7 @@ impl WorkWorkbenchView {
             ("macos", "x86_64") => "Intel Mac (macOS x86_64)".into(),
             (o, a) => format!("{o}/{a}"),
         };
-        let acts = row_wrap()
+        let acts = UiSurface::row_wrap()
             .child(db_p(C::WorkTab(WorkTabId::Taskmarket), false, cx))
             .child(db_g(C::Funds, cx))
             .child(db_b(C::Docs(true), !ok, cx))
@@ -3004,18 +3012,18 @@ impl WorkWorkbenchView {
         let hd = "Apple Silicon serving unavailable on this OS/arch.";
         let pv = format!("{}/{}", caps.os, caps.arch);
         let rows = [
-            row_sub("Available Work & Funds Actions", note, acts, cx),
-            kv_sub("Host Platform", hd, pv, cx),
+            Row::sub("Available Work & Funds Actions", note, acts, cx),
+            Row::kv_sub("Host Platform", hd, pv, cx),
         ];
         let body =
             "Darkbloom host serving requires an Apple Silicon Mac. Use Taskmarket for local tasks.";
         let title = format!("Running on {plat}");
         let nh_hdr = db_heading("Darkbloom Idle Earn", "Apple Silicon Mac only", cx);
-        col()
+        UiSurface::col()
             .child(nh_hdr)
-            .child(banner(T::InfoBlue, title, body, cx))
+            .child(PostureBanner::new(T::InfoBlue, title).body(body).render(cx))
             .when(!ok, |c| c.child(self.render_pause(s, cx)))
-            .child(grouped_rows("darkbloom-nonhost-actions", rows, cx))
+            .child(UiSurface::group_rows("darkbloom-nonhost-actions", rows, cx))
             .children(self.render_confirm(s, false, cx))
             .child(self.render_networks("macOS Apple Silicon", cx))
             .into_any_element()
@@ -3058,7 +3066,7 @@ impl WorkWorkbenchView {
             _ => self.render_serve_tab(s, tel, &lease, net_ok, cx),
         };
         let rb = db_b(C::Refresh(0, busy), self.refresh_blocked(s, cx), cx);
-        let hdr_r = btn_pair(status_pill(lbl, tone, cx), rb);
+        let hdr_r = Btn::pair(StatusPill::label(lbl, tone, cx), rb);
         let stabs = &[
             (0, "Serve"),
             (1, "Models"),
@@ -3077,9 +3085,12 @@ impl WorkWorkbenchView {
         let dev_t = "Cloak Dev shares your Mac's live Darkbloom service";
         let dev_n = "Supported controls affect your Mac's shared Darkbloom daemon.";
         let hdr_left = db_heading("Apple Silicon Host", sub, cx).min_w_0();
-        let hdr_row = wrap_bar().justify_between().child(hdr_left).child(hdr_r);
+        let hdr_row = UiSurface::bar()
+            .justify_between()
+            .child(hdr_left)
+            .child(hdr_r);
         let dirty_bar = self.render_draft_banner(s, norm, cx);
-        col()
+        UiSurface::col()
             .when(dev, |c| c.child(db_warning(dev_t, dev_n, cx)))
             .when(s.locked || !net_ok, |c| c.child(self.render_pause(s, cx)))
             .child(hdr_row)
@@ -3099,7 +3110,7 @@ impl WorkWorkbenchView {
         let ctrl_busy = self.darkbloom.control.busy;
         let probe_busy = self.darkbloom.probe.busy;
         if norm && let Some(conflict) = &self.darkbloom.settings_apply_conflict {
-            let acts = row_wrap()
+            let acts = UiSurface::row_wrap()
                 .child(db_b(C::Refresh(5, false), s.locked || probe_busy, cx))
                 .child(db_p(C::DiscardDraft(2), s.locked || ctrl_busy, cx))
                 .into_any_element();
@@ -3126,7 +3137,7 @@ impl WorkWorkbenchView {
             match &self.darkbloom.synced_settings_revision {
                 Some(rev) => format!(
                     "Pending edits: {fields} · Synced daemon rev {}.",
-                    end_truncate(rev, 20)
+                    Format::end_truncate(rev, 20)
                 ),
                 None => format!(
                     "Pending edits: {fields} · Loopback connected (daemon reports no settings revision)."
@@ -3137,7 +3148,8 @@ impl WorkWorkbenchView {
                 "Pending edits: {fields} · Connect Darkbloom to apply to daemon, or save locally."
             )
         };
-        let mut acts = row_wrap().child(db_b(C::DiscardDraft(0), s.locked || ctrl_busy, cx));
+        let mut acts =
+            UiSurface::row_wrap().child(db_b(C::DiscardDraft(0), s.locked || ctrl_busy, cx));
         if norm && !connected {
             acts = acts.child(db_b(C::SaveLocalOnly, s.locked || ctrl_busy, cx));
         }
@@ -3162,21 +3174,21 @@ impl WorkWorkbenchView {
     ) -> Div {
         let (st, cfg) = (tel.status.as_ref(), &self.darkbloom.settings);
         let dis = s.locked || self.darkbloom.control.busy;
-        let m_btns = row_wrap().children(DarkbloomServingMode::ALL.iter().map(|&m| {
+        let m_btns = UiSurface::row_wrap().children(DarkbloomServingMode::ALL.iter().map(|&m| {
             let blk = m == DarkbloomServingMode::Earn && !net_ok;
             db_s(C::Mode(m), cfg.serving_mode == m, dis || blk, cx)
         }));
         let m_sub =
             "Change serving mode in Darkbloom. This preference cannot start or stop serving.";
         let mut ctrl = vec![
-            row_sub("Serving Mode", m_sub, m_btns, cx),
+            Row::sub("Serving Mode", m_sub, m_btns, cx),
             self.db_bool(HANDOFF, s.locked, cx),
         ];
         if self.break_ui_mode(cx) == BreakUiMode::Normal
             && let Some((ok, h, d)) = &self.darkbloom.last_control_note
         {
             let label = pick(*ok, "Last action", "Error");
-            ctrl.push(kv_sub(h.clone(), d.clone(), label, cx));
+            ctrl.push(Row::kv_sub(h.clone(), d.clone(), label, cx));
         }
         let running = st.filter(|status| st_run(status));
         let (d_sum, ap_sub, ap_val) = if let Some(status) = running {
@@ -3188,7 +3200,7 @@ impl WorkWorkbenchView {
                 js(daemon, "providerName")
                     .or_else(|| js(obj(daemon, "machine"), "name"))
                     .map_or("Linked".into(), |name| {
-                        format!("Linked ({})", end_truncate(&name, 28))
+                        format!("Linked ({})", Format::end_truncate(&name, 28))
                     })
             } else {
                 "Not linked".into()
@@ -3205,7 +3217,7 @@ impl WorkWorkbenchView {
             } else {
                 ("Manual selection".into(), "Off")
             };
-            let summary = format!("{} · {pool}", end_truncate(&models, 44));
+            let summary = format!("{} · {pool}", Format::end_truncate(&models, 44));
             (service, summary, mode)
         } else {
             let installed = st.is_some_and(|status| jb(status, "installed"));
@@ -3235,24 +3247,24 @@ impl WorkWorkbenchView {
             C::LocalModels(0),
             C::Settings(1),
         ];
-        let nav = row_wrap().children(cmds.map(|c| db_g(c, cx)));
+        let nav = UiSurface::row_wrap().children(cmds.map(|c| db_g(c, cx)));
         let nav_d = "Jump to Models, Hardware, Local → Models, or Settings.";
         let mon = [
-            kv_sub(
+            Row::kv_sub(
                 "MemoryGovernor Lease",
                 lease.detail.clone(),
                 lease.badge,
                 cx,
             ),
-            kv_sub("Darkbloom Service", d_sum, mv, cx),
-            kv_sub("Active Model & Autopilot", ap_sub, ap_val, cx),
-            row_sub(
+            Row::kv_sub("Darkbloom Service", d_sum, mv, cx),
+            Row::kv_sub("Active Model & Autopilot", ap_sub, ap_val, cx),
+            Row::sub(
                 "Schedule and unload preferences",
                 hw_s,
                 db_g(C::Tab(1, 3), cx),
                 cx,
             ),
-            row_sub("Quick Navigation", nav_d, nav, cx),
+            Row::sub("Quick Navigation", nav_d, nav, cx),
         ];
         let graph = obj(st.unwrap_or(&Value::Null), "actionGraph");
         let mut detail = lease.detail.clone();
@@ -3294,7 +3306,7 @@ impl WorkWorkbenchView {
                         Some("no_fitting_model" | "needs_model") => C::Tab(4, 1),
                         _ => C::Refresh(4, true),
                     };
-                    let title = format!("Next step · {}", end_truncate(&title, 48));
+                    let title = format!("Next step · {}", Format::end_truncate(&title, 48));
                     (T::InfoBlue, title, Some(action))
                 } else {
                     (
@@ -3332,7 +3344,7 @@ impl WorkWorkbenchView {
             db_p(cmd, disabled, cx)
         });
         let guide = act_banner("darkbloom-action-guide", tone, title, detail, cta, cx);
-        col()
+        UiSurface::col()
             .child(guide)
             .child(sec(0, ctrl, cx))
             .when_some(tel.hardware.as_ref(), |c, hw| {
@@ -3382,7 +3394,7 @@ impl WorkWorkbenchView {
             .or_else(|| jf(sa, "active").map(|a| format!("ANE {}%", pct(a))))
             .unwrap_or_else(ane_fb);
         let raw_c = text_or(topo, "chip", "Apple Silicon");
-        let chip = end_truncate(&raw_c, 56);
+        let chip = Format::end_truncate(&raw_c, 56);
         let th = text_or(obj(samp, "thermal"), "state", "unknown");
         let pr = text_or(sm, "pressure", "unknown");
         let gv = jf(sg, "utilization").map_or("—".into(), |u| format!("{}%", pct(u)));
@@ -3399,7 +3411,7 @@ impl WorkWorkbenchView {
         let positive = |key| jf(memory, key).filter(|value| *value > 0.0);
         let cores = ju(obj(topo, "gpu"), "cores").filter(|count| *count > 0);
         let mut specs = Vec::new();
-        specs.extend(js(topo, "model").map(|model| end_truncate(&model, 24)));
+        specs.extend(js(topo, "model").map(|model| Format::end_truncate(&model, 24)));
         specs.extend(cores.map(|count| format!("{count}-core GPU")));
         specs.extend(positive("totalGb").map(|size| format!("{size:.0} GB unified")));
         specs.extend(positive("peakBandwidthGbps").map(|rate| format!("{rate:.0} GB/s peak")));
@@ -3407,10 +3419,10 @@ impl WorkWorkbenchView {
             "Thermal: {th} · RAM: {pr} · Read-only Apple Silicon counters"
         ));
         let sub = specs.join(" · ");
-        col()
+        UiSurface::col()
             .id("darkbloom-hw-strip")
-            .child(section_sub(chip, sub, cx))
-            .child(metrics_rows(m, cx))
+            .child(UiSurface::section_header(chip, Some((sub).into()), cx))
+            .child(MetricStrip::tuples(m, cx))
     }
 
     fn render_setup(&self, s: &AppSession, lease: &DarkbloomLease, cx: &mut Cx) -> Div {
@@ -3425,20 +3437,20 @@ impl WorkWorkbenchView {
             LeaseKind::Unavailable(2) => "Not connected",
             _ => "Not installed",
         };
-        let r0 = kv_sub("Local Runtime Status", lease.detail.clone(), sb, cx);
-        let r1 = row_sub("Signed Runtime & Check", cli, btn_pair(chk, docs), cx);
+        let r0 = Row::kv_sub("Local Runtime Status", lease.detail.clone(), sb, cx);
+        let r1 = Row::sub("Signed Runtime & Check", cli, Btn::pair(chk, docs), cx);
         sec(2, [r0, r1], cx)
     }
 
     fn render_networks(&self, dk: &'static str, cx: &mut Cx) -> Div {
         let ant = db_g(C::WorkTab(WorkTabId::Antseed), cx);
-        let r0 = kv_sub(
+        let r0 = Row::kv_sub(
             "Darkbloom · console.darkbloom.dev",
             "Apple Silicon idle serving.",
             dk,
             cx,
         );
-        let r1 = row_sub(
+        let r1 = Row::sub(
             "Antseed · USDC on Base · ANTS",
             "Serve local inference with Colony across macOS, Windows, Linux.",
             ant,
@@ -3460,7 +3472,7 @@ impl WorkWorkbenchView {
         let dis = s.locked || self.darkbloom.control.busy;
         let title = "Model Autopilot Controls";
         let Some(st) = st.filter(|v| st_run(v)) else {
-            return kv_sub(
+            return Row::kv_sub(
                 title,
                 "Connect Darkbloom to manage Autopilot.",
                 "Offline",
@@ -3469,7 +3481,7 @@ impl WorkWorkbenchView {
         };
         if let Some(pair) = st_pair(st) {
             let detail = format!("Paused in cluster mode ({pair}).");
-            return kv_sub(title, detail, "Cluster active", cx);
+            return Row::kv_sub(title, detail, "Cluster active", cx);
         }
         let daemon = obj(st, "daemon");
         let ap = obj(daemon, "autopilot");
@@ -3481,20 +3493,20 @@ impl WorkWorkbenchView {
                 text_or(ap, "phase", "Active")
             };
             let (selected, pinned) = pool_counts(ap);
-            let count = human_plural(selected, "model", "models");
+            let count = Format::plural(selected, "model", "models");
             let blocked = pick(net_ok, "", " · Resume/Sync blocked");
             let sub = format!("{count} in pool · {pinned} pinned · {phase}{blocked}");
             let op = if paused { ApOp::Resume } else { ApOp::Pause };
             let toggle = db_s(C::Ap(op), paused, dis || (paused && !net_ok), cx);
             let sync = db_b(C::Ap(ApOp::Sync), dis || !net_ok, cx);
             let disable = db_btn(C::Ap(ApOp::Disable), B::Danger, dis, cx);
-            return row_sub(title, sub, btn_pair(toggle, sync).child(disable), cx);
+            return Row::sub(title, sub, Btn::pair(toggle, sync).child(disable), cx);
         }
         let elig = ju(obj(st, "actionGraph"), "eligibleModelCount").unwrap_or(0);
         if !net_ok {
             let settings = db_b(C::Settings(2), s.locked, cx);
             let detail = "Cloak needs Cloud allowed with Offline Session off to sync Autopilot.";
-            return row_sub(title, detail, settings, cx);
+            return Row::sub(title, detail, settings, cx);
         }
         let (detail, tag) = if !jb(daemon, "linked") {
             ("Link your account in Darkbloom, then refresh here.", 6)
@@ -3507,7 +3519,7 @@ impl WorkWorkbenchView {
             ("Enable Autopilot in Darkbloom, then refresh here.", 6)
         };
         let refresh = db_b(C::Refresh(tag, false), self.refresh_blocked(s, cx), cx);
-        row_sub(title, detail, refresh, cx)
+        Row::sub(title, detail, refresh, cx)
     }
 
     fn render_models_tab(
@@ -3535,16 +3547,20 @@ impl WorkWorkbenchView {
             "{cap} · {}",
             pick(net_ok, "Per-chip earnings on", "Local fit only")
         );
-        let bar = wrap_bar()
+        let bar = UiSurface::bar()
             .justify_between()
             .child(strip)
-            .child(quiet_value(note, cx));
+            .child(UiSurface::quiet(note, cx));
         let ap_r = self.render_autopilot_row(s, st, net_ok, cx);
         let is_normal = self.break_ui_mode(cx) == BreakUiMode::Normal;
-        let mut out = col().child(sec(4, [ap_r], cx));
+        let mut out = UiSurface::col().child(sec(4, [ap_r], cx));
         if is_normal && let Some((ok, title, detail)) = &self.darkbloom.last_control_note {
             let tone = pick(*ok, T::InfoBlue, T::ErrorRed);
-            out = out.child(banner(tone, title.clone(), detail.clone(), cx));
+            out = out.child(
+                PostureBanner::new(tone, title.clone())
+                    .body(detail.clone())
+                    .render(cx),
+            );
         }
         out = out.child(bar);
         if !st.is_some_and(st_run) {
@@ -3602,13 +3618,13 @@ impl WorkWorkbenchView {
         let val_id = self.darkbloom.active_validate_id.as_deref();
         let mut rows = Vec::new();
         for (ix, model) in flt.iter().enumerate() {
-            let mut acts = row_wrap();
+            let mut acts = UiSurface::row_wrap();
             if ap_on && (model.pinned || model.downloaded || (net_ok && model.in_autopilot_pool)) {
                 let pd = dis || (!model.pinned && !model.downloaded && !net_ok);
                 acts = acts.child(db_b(C::Pin(ix, model.id.clone(), model.pinned), pd, cx));
             }
             if model.serving {
-                acts = acts.child(status_pill("Serving", T::LiveGreen, cx));
+                acts = acts.child(StatusPill::label("Serving", T::LiveGreen, cx));
             } else {
                 if model.downloaded {
                     let v_busy = self.darkbloom.control.busy && val_id == Some(model.id.as_str());
@@ -3619,17 +3635,17 @@ impl WorkWorkbenchView {
                     } else {
                         pick(net_ok, "Not downloaded", "Offline")
                     };
-                    acts = acts.child(quiet_value(txt, cx));
+                    acts = acts.child(UiSurface::quiet(txt, cx));
                 }
                 let can = model.downloaded && model.eligible;
                 let sw = C::Switch(ix, model.id.clone(), model.display_name.clone());
                 acts = acts.child(db_s(sw, can, dis || !can, cx));
             }
-            let title = end_truncate(&model.display_name, 52);
-            let detail = end_truncate(&model.sub(net_ok, true), 92);
-            rows.push(row_sub(title, detail, acts, cx));
+            let title = Format::end_truncate(&model.display_name, 52);
+            let detail = Format::end_truncate(&model.sub(net_ok, true), 92);
+            rows.push(Row::sub(title, detail, acts, cx));
         }
-        out.child(grouped_rows("darkbloom-models-list", rows, cx))
+        out.child(UiSurface::group_rows("darkbloom-models-list", rows, cx))
     }
 
     fn render_activity_tab(
@@ -3644,9 +3660,11 @@ impl WorkWorkbenchView {
             let (t, d) = ("Earnings data unavailable in Cloak", pause_copy(s).1);
             let settings = db_p(C::Settings(3), s.locked, cx);
             let card = card1("darkbloom-activity-blocked", t, d, settings, cx);
-            return col().child(card).when_some(running, |col, status| {
-                col.child(self.render_live_monitor(status, cx))
-            });
+            return UiSurface::col()
+                .child(card)
+                .when_some(running, |col, status| {
+                    col.child(self.render_live_monitor(status, cx))
+                });
         }
         let Some(st) = running else {
             let (t, d) = (
@@ -3654,7 +3672,7 @@ impl WorkWorkbenchView {
                 "Connect local Darkbloom to inspect earnings.",
             );
             let check = db_b(C::Refresh(2, false), self.refresh_blocked(s, cx), cx);
-            return col().child(card1("darkbloom-activity-offline", t, d, check, cx));
+            return UiSurface::col().child(card1("darkbloom-activity-offline", t, d, check, cx));
         };
         let window = self.db_strip(
             "darkbloom-insights-win",
@@ -3664,13 +3682,19 @@ impl WorkWorkbenchView {
             true,
             cx,
         );
-        let hdr_r = btn_pair(window, db_g(C::Console, cx)).into_any_element();
+        let hdr_r = Btn::pair(window, db_g(C::Console, cx)).into_any_element();
         let ht = "Live Monitor · Settled Earnings & Insights";
         let hs = Some("Read-only cloak_darkbloom_earnings (0% cut).".into());
-        let mut out = col().child(header_bar(ht, hs, Some(hdr_r), cx));
+        let mut out = UiSurface::col().child(
+            PageHeader::new(ht)
+                .compact()
+                .maybe_subtitle(hs)
+                .maybe_right(Some(hdr_r))
+                .render(cx),
+        );
         if !jb(obj(st, "daemon"), "linked") {
             let d = "Link a free Darkbloom account to view 7d/30d earnings.";
-            out = out.child(kv_group(
+            out = out.child(FormPageBuilder::kv_group(
                 "darkbloom-activity-unlinked",
                 [("Account Not Linked", d, "Not linked")],
                 cx,
@@ -3683,7 +3707,7 @@ impl WorkWorkbenchView {
             out = self.append_earnings(out, earn, cx);
         } else {
             let d = "Click Refresh Local Service to load insights.";
-            out = out.child(kv_group(
+            out = out.child(FormPageBuilder::kv_group(
                 "darkbloom-earnings-pending",
                 [("Earnings Not Loaded", d, "Pending")],
                 cx,
@@ -3706,9 +3730,9 @@ impl WorkWorkbenchView {
             .unwrap_or_else(|| pick(self.darkbloom.insights_30d, "30d", "7d").into());
         let ins = earn.get("insights").filter(|x| x.is_object());
         let (tot, jobs, pr, cp, days) = ins.map(summarize_insights).unwrap_or_default();
-        let usd = |k: &str| ju(cloud, k).map_or("—".into(), format_usd_micros);
+        let usd = |k: &str| ju(cloud, k).map_or("—".into(), Format::usd_micros);
         let st_n = ju(cloud, "settledRecords").map_or("Settled".into(), |n| {
-            human_plural(n as usize, "job", "jobs")
+            Format::plural(n as usize, "job", "jobs")
         });
         let mac_s = pick(
             ins.is_some(),
@@ -3725,30 +3749,30 @@ impl WorkWorkbenchView {
             ("Lifetime", usd("lifetimeMicroUsd"), st_n),
             ("This Mac (24h)", usd("localDayMicroUsd"), mac_s),
         ];
-        out = out.child(metrics_rows(ms, cx));
+        out = out.child(MetricStrip::tuples(ms, cx));
         if ins.is_some() {
             let max_d = pick(win == "30d", 14, 7);
-            let jl = human_plural(jobs as usize, "job", "jobs");
+            let jl = Format::plural(jobs as usize, "job", "jobs");
             let tot_s = format!("{jl} · {} in · {} out", fmt_tok(pr), fmt_tok(cp));
             let mut kvs = vec![(
                 format!("{win} Insights Totals"),
                 tot_s,
-                format_usd_micros(tot),
+                Format::usd_micros(tot),
             )];
             for d in days.iter().take(max_d) {
                 let dt = vs(d, &["id", "date"]).unwrap_or_else(|| "day".into());
-                let dj = human_plural(ju(d, "jobs").unwrap_or(0) as usize, "job", "jobs");
+                let dj = Format::plural(ju(d, "jobs").unwrap_or(0) as usize, "job", "jobs");
                 let dc = fmt_tok(ju(d, "completionTokens").unwrap_or(0));
                 kvs.push((
                     dt,
                     format!("{dj} · {dc} out"),
-                    format_usd_micros(ins_micros(d)),
+                    Format::usd_micros(ins_micros(d)),
                 ));
             }
             if days.len() > max_d {
                 let ed = format!(
                     "All {} included in {win} totals.",
-                    cloak_ui_kit::human_plural(days.len(), "day", "days")
+                    cloak_ui_kit::Format::plural(days.len(), "day", "days")
                 );
                 kvs.push((
                     "Earlier Days".into(),
@@ -3756,36 +3780,50 @@ impl WorkWorkbenchView {
                     format!("+{}d", days.len() - max_d),
                 ));
             }
-            out = out.child(kv_group("darkbloom-insights-rows", kvs, cx));
+            out = out.child(FormPageBuilder::kv_group(
+                "darkbloom-insights-rows",
+                kvs,
+                cx,
+            ));
         } else {
             let r = [(
                 format!("{win} Insights"),
                 "Not returned by daemon.",
                 "Unavailable",
             )];
-            out = out.child(kv_group("darkbloom-insights-unavailable", r, cx));
+            out = out.child(FormPageBuilder::kv_group(
+                "darkbloom-insights-unavailable",
+                r,
+                cx,
+            ));
         }
         let mach = arr(cloud, "machines");
         if !mach.is_empty() {
             let fleet = mach.iter().take(10).map(|m| {
                 let life =
-                    || ju(m, "lifetimeMicroUsd").map(|v| format!("{} life", format_usd_micros(v)));
+                    || ju(m, "lifetimeMicroUsd").map(|v| format!("{} life", Format::usd_micros(v)));
                 let reqs = || {
                     vu(m, &["requests24h", "requests_24h"])
                         .map_or("—".into(), |r| format!("{r} reqs"))
                 };
                 let val = ju(m, "dayMicroUsd")
-                    .map(|v| format!("{}/24h", format_usd_micros(v)))
+                    .map(|v| format!("{}/24h", Format::usd_micros(v)))
                     .or_else(life)
                     .unwrap_or_else(reqs);
                 let chip = text_or(m, "chip", "Apple Silicon");
-                let mn = human_plural(arr(m, "models").len(), "model", "models");
+                let mn = Format::plural(arr(m, "models").len(), "model", "models");
                 let st = text_or(m, "status", "unknown");
-                let nm = end_truncate(&text_or(m, "name", "Unnamed Mac"), 40);
+                let nm = Format::end_truncate(&text_or(m, "name", "Unnamed Mac"), 40);
                 (nm, format!("{chip} · {mn} · {st}"), val)
             });
             let ft = format!("My Darkbloom Fleet ({})", mach.len());
-            out = out.child(section_kv("darkbloom-fleet-rows", ft, None, fleet, cx));
+            out = out.child(FormPageBuilder::kv_section(
+                "darkbloom-fleet-rows",
+                ft,
+                None,
+                fleet,
+                cx,
+            ));
         }
         if let Some(hist) = earn.get("requestHistory").filter(|h| h.is_object()) {
             let flts = &[(0, "All"), (1, "Settled"), (2, "Completed"), (3, "Failed")];
@@ -3798,7 +3836,7 @@ impl WorkWorkbenchView {
                 cx,
             );
             let rd = "Metadata only — prompts never stored.";
-            let mut rows = vec![row_sub("Recent Local Requests", rd, strip, cx)];
+            let mut rows = vec![Row::sub("Recent Local Requests", rd, strip, cx)];
             let recent = arr(hist, "records").iter().take(40);
             let filtered = recent.filter_map(|record| {
                 let outcome = text_or(record, "outcome", "unknown");
@@ -3819,22 +3857,26 @@ impl WorkWorkbenchView {
                 let input = ju(record, "inputTokens").unwrap_or(0);
                 let output = ju(record, "outputTokens").unwrap_or(0);
                 let detail = format!("{input} in · {output} out{duration} · {outcome}");
-                let value = ju(record, "earningsMicroUsd").map_or(outcome, format_usd_micros);
-                let name = end_truncate(&text_or(record, "model", "Unknown"), 42);
-                rows.push(kv_sub(name, detail, value, cx));
+                let value = ju(record, "earningsMicroUsd").map_or(outcome, Format::usd_micros);
+                let name = Format::end_truncate(&text_or(record, "model", "Unknown"), 42);
+                rows.push(Row::kv_sub(name, detail, value, cx));
             }
             if rows.len() == 1 {
                 let detail = "No local requests match this filter.";
-                rows.push(kv_sub("No matching requests", detail, "0", cx));
+                rows.push(Row::kv_sub("No matching requests", detail, "0", cx));
             }
-            out = out.child(grouped_rows("darkbloom-req-history", rows, cx));
+            out = out.child(UiSurface::group_rows("darkbloom-req-history", rows, cx));
         } else {
             let r = [(
                 "Recent Local Requests",
                 "Local request history was not returned by Darkbloom.",
                 "Unavailable",
             )];
-            out = out.child(kv_group("darkbloom-req-unavailable", r, cx));
+            out = out.child(FormPageBuilder::kv_group(
+                "darkbloom-req-unavailable",
+                r,
+                cx,
+            ));
         }
         out
     }
@@ -3855,7 +3897,7 @@ impl WorkWorkbenchView {
         let health = pick(ds == "running", "Healthy", &ds).to_owned();
         let mut rows = Vec::new();
         let mut add = |title: &'static str, detail: String, value: String| {
-            rows.push(kv_sub(title, detail, value, cx));
+            rows.push(Row::kv_sub(title, detail, value, cx));
         };
         add(
             "Daemon Health",
@@ -3885,7 +3927,7 @@ impl WorkWorkbenchView {
             );
         }
         if let Some(amount) = ju(act, "earningsMicroUsd").filter(|amount| *amount > 0) {
-            let settled = format_usd_micros(amount);
+            let settled = Format::usd_micros(amount);
             add("Session Settled", "Settled this session".into(), settled);
         }
         if let Some(u) = jf(met, "uptimeSeconds").filter(|u| *u >= 1.0 && *u < 1e11) {
@@ -3894,7 +3936,7 @@ impl WorkWorkbenchView {
             add("Session Uptime", "Active daemon uptime".into(), up);
         }
         let title = "Live Session Monitor";
-        action_group("darkbloom-live-monitor", title, None, rows, cx)
+        FormPageBuilder::group_section("darkbloom-live-monitor", title, None, rows, None, cx)
     }
 
     fn render_hardware_tab(
@@ -3905,7 +3947,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> Div {
         let st = tel.status.as_ref();
-        let mut out = col();
+        let mut out = UiSurface::col();
         if let Some(hw) = tel.hardware.as_ref() {
             let cool = self.render_cooling(hw, tel.cooling.as_ref(), cx);
             out = out.child(self.render_hw_strip(hw, cx)).child(cool);
@@ -3927,10 +3969,13 @@ impl WorkWorkbenchView {
         let ep_t = "Local Loopback OpenAI Endpoint";
         let ep_row = match ep {
             Some(u) => {
-                let d = format!("{} · Loopback-only (127.0.0.1)", middle_truncate(&u, 48));
-                row_sub(ep_t, d, db_b(C::Copy(2, u), s.locked, cx), cx)
+                let d = format!(
+                    "{} · Loopback-only (127.0.0.1)",
+                    Format::middle_truncate(&u, 48)
+                );
+                Row::sub(ep_t, d, db_b(C::Copy(2, u), s.locked, cx), cx)
             }
-            None => kv_sub(
+            None => Row::kv_sub(
                 ep_t,
                 "Appears once local daemon connects.",
                 "Not connected",
@@ -3960,7 +4005,7 @@ impl WorkWorkbenchView {
             let sup = pick(jb(c, "supported"), "Yes", "No");
             let sub = format!("Supported: {sup} · Thermal: {th}");
             let reading = format!("{temp} · {mode}");
-            rows.push(kv_sub("Thermal & Fan Telemetry", sub, reading, cx));
+            rows.push(Row::kv_sub("Thermal & Fan Telemetry", sub, reading, cx));
             for (ix, fan) in arr(c, "fans").iter().take(8).enumerate() {
                 let rv = jf(fan, "rpm").unwrap_or(0.0).clamp(0.0, 50_000.0);
                 let mv = jf(fan, "maxRpm")
@@ -3971,12 +4016,12 @@ impl WorkWorkbenchView {
                     || format!("{rv:.0} RPM"),
                     |m| format!("{rv:.0} / {m:.0} RPM"),
                 );
-                let fnm = end_truncate(&text_or(fan, "name", "Fan"), 32);
+                let fnm = Format::end_truncate(&text_or(fan, "name", "Fan"), 32);
                 let lbl = div().text_xs().font_medium().child(fnm);
-                let hdr = wrap_bar()
+                let hdr = UiSurface::bar()
                     .justify_between()
                     .child(lbl)
-                    .child(quiet_value(rpm, cx));
+                    .child(UiSurface::quiet(rpm, cx));
                 let row = v_flex()
                     .id(format!("darkbloom-fan-{ix}"))
                     .w_full()
@@ -3984,12 +4029,12 @@ impl WorkWorkbenchView {
                     .py_2()
                     .gap_1()
                     .child(hdr)
-                    .child(progress_bar(p, cx));
+                    .child(MeterCard::bar(p, NoticeTone::InfoBlue, cx));
                 rows.push(row.into_any_element());
             }
             if let Some(err) = js(c, "error") {
                 let detail = redact_diagnostic_text(&err);
-                rows.push(kv_sub("Cooling Note", detail, "Notice", cx));
+                rows.push(Row::kv_sub("Cooling Note", detail, "Notice", cx));
             }
         } else {
             let missing = "Cooling & Fans|Fan telemetry not reported.|Unavailable";
@@ -4021,7 +4066,7 @@ impl WorkWorkbenchView {
         let act_r = act.map_or("0.0 GB".into(), |a| format!("{a:.1} GB"));
         let mut sr = vec![self.db_bool(SCHEDULE, lk, cx)];
         if cfg.schedule_enabled {
-            let days = row_wrap().children(DAYS.iter().map(|&id| {
+            let days = UiSurface::row_wrap().children(DAYS.iter().map(|&id| {
                 let on = cfg.schedule_days.iter().any(|d| d == id);
                 let last = on && cfg.schedule_days.len() <= 1;
                 db_s(C::Day(id), on, lk || last, cx)
@@ -4030,7 +4075,7 @@ impl WorkWorkbenchView {
             let weekdays = cfg.schedule_days.join(", ");
             let ws = format!("{} to {} ({weekdays})", fmt_h(sh), fmt_h(eh));
             let detail = "Editing the schedule replaces all windows with one whole-hour window.";
-            sr.push(row_sub("Schedule Days", detail, days, cx));
+            sr.push(Row::sub("Schedule Days", detail, days, cx));
             sr.push(self.db_hours(false, "Serving Window", ws, (sh, eh), lk, cx));
         }
         sr.push(self.db_bool(IDLE_UNLOAD, lk, cx));
@@ -4070,7 +4115,7 @@ impl WorkWorkbenchView {
             match &self.darkbloom.synced_settings_revision {
                 Some(rev) => format!(
                     "Unsaved edits ({fs}) · Daemon rev {}.",
-                    end_truncate(rev, 20)
+                    Format::end_truncate(rev, 20)
                 ),
                 None => format!("Unsaved edits ({fs}) · Daemon reports no settings revision."),
             }
@@ -4080,25 +4125,25 @@ impl WorkWorkbenchView {
             match &self.darkbloom.synced_settings_revision {
                 Some(rev) => format!(
                     "Supported settings synced with Darkbloom (rev {}).",
-                    end_truncate(rev, 24)
+                    Format::end_truncate(rev, 24)
                 ),
                 None => "Connected to loopback daemon; local Cloak settings are up to date.".into(),
             }
         };
-        let mut sync_acts = row_wrap();
+        let mut sync_acts = UiSurface::row_wrap();
         if has_conflict {
-            sync_acts = sync_acts.child(status_pill("Conflict", T::SecurityOrange, cx));
+            sync_acts = sync_acts.child(StatusPill::label("Conflict", T::SecurityOrange, cx));
         } else if dirty {
             sync_acts = sync_acts
-                .child(status_pill("Unsaved changes", T::SecurityOrange, cx))
+                .child(StatusPill::label("Unsaved changes", T::SecurityOrange, cx))
                 .child(db_b(C::DiscardDraft(1), lk || ctrl_busy, cx));
         } else if connected && pending_sync {
-            sync_acts = sync_acts.child(status_pill("Waiting for revision", T::InfoBlue, cx));
+            sync_acts = sync_acts.child(StatusPill::label("Waiting for revision", T::InfoBlue, cx));
         } else if connected && self.darkbloom.synced_settings_revision.is_some() {
-            sync_acts = sync_acts.child(status_pill("Synced", T::LiveGreen, cx));
+            sync_acts = sync_acts.child(StatusPill::label("Synced", T::LiveGreen, cx));
         }
         sync_acts = sync_acts.child(db_p(C::SaveToDaemon(1, ctrl_busy), !can_save_daemon, cx));
-        sr.push(row_sub(
+        sr.push(Row::sub(
             "Save supported settings and local preferences",
             sync_sub,
             sync_acts,
@@ -4119,7 +4164,7 @@ impl WorkWorkbenchView {
         let r_co = self.db_choice(compute, co, (cfg.idle_compute_pct, lk), set_compute, cx);
         let r_io = self.db_choice(after, io, (cfg.idle_after_minutes, lk), set_after, cx);
         let mut qr = vec![
-            row_sub("Idle Max RAM Cap", id_sub, ic, cx),
+            Row::sub("Idle Max RAM Cap", id_sub, ic, cx),
             r_co,
             r_io,
             self.db_bool(IN_USE, lk, cx),
@@ -4129,7 +4174,7 @@ impl WorkWorkbenchView {
             let ul = format!("{shown_u} / {eff_i} GB");
             let uc = self.db_ram(true, 2, (shown_u, eff_i, lk), ul, cx);
             let d = format!("Clamped to {eff_i} GB idle cap.");
-            qr.push(row_sub("In-Use Max RAM Cap", d, uc, cx));
+            qr.push(Row::sub("In-Use Max RAM Cap", d, uc, cx));
         }
         qr.push(self.db_bool(PAUSE_BATTERY, lk, cx));
         qr.push(self.db_bool(PAUSE_THERMAL, lk, cx));
@@ -4144,8 +4189,8 @@ impl WorkWorkbenchView {
                 "Reset Darkbloom Controls & Limits",
                 "Restores default mode, RAM caps, and schedule.",
             );
-            qr.push(row_sub(t, d, db_b(C::Reset, lk, cx), cx));
+            qr.push(Row::sub(t, d, db_b(C::Reset, lk, cx), cx));
         }
-        col().child(sec(7, sr, cx)).child(sec(8, qr, cx))
+        UiSurface::col().child(sec(7, sr, cx)).child(sec(8, qr, cx))
     }
 }

@@ -17,9 +17,8 @@ use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    BrandLogo, BreakUiMode, LucideIcon, NoticeTone, PrivacyBadgeTone, banner, brand_logo, card_box,
-    col, dev_preview_banner, icon_choice_btn, lucide_icon, notice_banner, pick, privacy_pill,
-    quiet_value, section_heading_xs, window_mount_hook, wrap_bar, zk_api_circle_mark,
+    BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone,
+    PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -52,7 +51,7 @@ pub(super) fn gray_brand_mark(size_px: f32, cx: &App) -> AnyElement {
 fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElement {
     let is_dark = cx.theme().is_dark();
     let logo = match key {
-        CloudProviderKey::Zkapi => return zk_api_circle_mark(size_px, cx),
+        CloudProviderKey::Zkapi => return BrandMark::zk_api_circle(size_px, cx),
         CloudProviderKey::Near => BrandLogo::Near,
         CloudProviderKey::Phala => BrandLogo::Phala,
         CloudProviderKey::Orbio => BrandLogo::Orbio,
@@ -71,12 +70,12 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
         CloudProviderKey::Chutes => BrandLogo::Chutes,
         CloudProviderKey::Gray => return gray_brand_mark(size_px, cx),
         CloudProviderKey::Blackthorn => {
-            return lucide_icon(LucideIcon::Cpu, size_px)
+            return BrandMark::icon(LucideIcon::Cpu, size_px)
                 .text_color(cx.theme().foreground)
                 .into_any_element();
         }
     };
-    brand_logo(logo, size_px, is_dark)
+    BrandMark::logo(logo, size_px, is_dark)
 }
 
 const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudProviderKey])] = {
@@ -246,19 +245,19 @@ impl WorkspaceWindow {
             .id("cloud-sphere-surface")
             .size_full()
             .min_w_0()
-            .child(window_mount_hook(move |window, cx| {
+            .child(WindowStore::mount_hook(move |window, cx| {
                 CloudSphereGlobal::ensure_window_eviction(&win_id_evict, window, cx);
             }))
             .child(Self::render_cloud_header_bar(&ui, &tabs, cx))
             .when(preview != BreakUiMode::Normal, |el| {
-                el.child(div().px_4().pt_2().child(dev_preview_banner(
+                el.child(div().px_4().pt_2().child(BreakUiHarness::preview_banner(
                     preview,
                     "Synthetic preview fixture data is displayed (not live account balances or spend).",
                     cx,
                 )))
             })
             .when_some(active_notice, |el, note| {
-                el.child(div().px_4().pt_2().child(notice_banner(NoticeTone::InfoBlue, note, None, cx)))
+                el.child(div().px_4().pt_2().child(PostureBanner::new(NoticeTone::InfoBlue, note).maybe_body(None).render(cx)))
             })
             .when(tabs.is_empty(), |el| {
                 let names = CloudProviderKey::ALL
@@ -267,8 +266,8 @@ impl WorkspaceWindow {
                     .map(cloud_provider_display_label)
                     .collect::<Vec<_>>()
                     .join(" · ");
-                let title = pick(offline, "Strict Offline Session is active", "Local only mode is active");
-                let hint = pick(
+                let title = Format::pick(offline, "Strict Offline Session is active", "Local only mode is active");
+                let hint = Format::pick(
                     offline,
                     "Turn off Offline Session before choosing a cloud provider.",
                     "Choose Anon only or All modes in Connections to use cloud providers.",
@@ -284,18 +283,23 @@ impl WorkspaceWindow {
                     CloudProviderKey::ALL.len()
                 );
                 el.child(
-                    v_flex().p_4().gap_3().min_w_0()
-                        .child(banner(
-                            NoticeTone::SecurityOrange,
-                            title,
-                            format!("Cloud providers, funding and transfers are paused. {hint}"),
-                            cx,
-                        ).child(h_flex().child(settings)))
+                    v_flex()
+                        .p_4()
+                        .gap_3()
+                        .min_w_0()
                         .child(
-                            card_box("cloud-catalog-summary", cx)
+                            PostureBanner::new(NoticeTone::SecurityOrange, title)
+                                .body(format!(
+                                    "Cloud providers, funding and transfers are paused. {hint}"
+                                ))
+                                .render(cx)
+                                .child(h_flex().child(settings)),
+                        )
+                        .child(
+                            UiSurface::card("cloud-catalog-summary", cx)
                                 .gap_1p5()
-                                .child(section_heading_xs(summary))
-                                .child(quiet_value(format!("All paused: {names}"), cx)),
+                                .child(UiSurface::heading_xs(summary))
+                                .child(UiSurface::quiet(format!("All paused: {names}"), cx)),
                         ),
                 )
             })
@@ -319,7 +323,7 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let tab_button = |tab, id: &'static str, icon, label: &'static str| {
-            icon_choice_btn(
+            Btn::icon_choice(
                 id,
                 icon,
                 label,
@@ -327,9 +331,9 @@ impl WorkspaceWindow {
                 cx.listener(move |this, _, _, cx| this.select_cloud_tab(tab, cx)),
             )
         };
-        let row = wrap_bar().justify_between();
+        let row = UiSurface::bar().justify_between();
         let row = if tabs.is_empty() {
-            row.child(quiet_value(
+            row.child(UiSurface::quiet(
                 "Cloud providers paused in current privacy mode",
                 cx,
             ))
@@ -362,7 +366,7 @@ impl WorkspaceWindow {
                     )),
             )
         };
-        col()
+        UiSurface::col()
             .id("cloud-sphere-tabs-header")
             .px_4()
             .py_2()
@@ -390,7 +394,7 @@ impl WorkspaceWindow {
                 cloud_provider_display_label(key),
             ),
             None => (
-                lucide_icon(LucideIcon::Cloud, 13.0).into_any_element(),
+                BrandMark::icon(LucideIcon::Cloud, 13.0).into_any_element(),
                 "Providers",
             ),
         };
@@ -418,7 +422,7 @@ impl WorkspaceWindow {
                 .child(icon)
                 .child(div().text_xs().font_medium().child(label))
                 .when(target.is_none(), |row| {
-                    row.child(lucide_icon(LucideIcon::ChevronDown, 12.0))
+                    row.child(BrandMark::icon(LucideIcon::ChevronDown, 12.0))
                 }),
         );
         if selected {
@@ -451,21 +455,21 @@ impl WorkspaceWindow {
                 continue;
             }
             let buttons = allowed.map(|key| Self::cloud_provider_button(ui, Some(key), cx));
-            let heading = section_heading_xs(tier).text_color(cx.theme().muted_foreground);
+            let heading = UiSurface::heading_xs(tier).text_color(cx.theme().muted_foreground);
             let header = h_flex()
                 .items_center()
                 .gap_2()
                 .child(heading)
-                .child(privacy_pill(badge, tone, cx));
+                .child(StatusPill::privacy(badge, tone, cx));
             sections.push(
-                col()
+                UiSurface::col()
                     .gap_1p5()
                     .child(header)
                     .child(h_flex().w_full().gap_1p5().flex_wrap().children(buttons)),
             );
         }
 
-        col()
+        UiSurface::col()
             .id("cloud-providers-menu")
             .max_h(px(360.))
             .overflow_y_scroll()

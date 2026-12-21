@@ -18,9 +18,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{
     AgentRunState, ConversationThread, DesktopService, EventSubscriber, WorkspaceMessage,
 };
-use cloak_ui_kit::{
-    NoticeTone, PrivacyBadgeTone, banner, end_truncate, pick, privacy_pill, row_wrap, wrap_bar,
-};
+use cloak_ui_kit::{Format, NoticeTone, PostureBanner, PrivacyBadgeTone, StatusPill, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -483,7 +481,7 @@ fn initial_window_title(thread: Option<&ConversationThread>) -> String {
         .map(|t| t.title.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("Cloak Chat");
-    format!("Cloak · {}", end_truncate(title, 44))
+    format!("Cloak · {}", Format::end_truncate(title, 44))
 }
 
 fn popout_or_focus_thread(
@@ -951,7 +949,7 @@ impl Render for PopOutChatWindow {
         {
             self.status_notice = None;
         }
-        let desired_title = format!("Cloak · {}", end_truncate(&thread.title, 44));
+        let desired_title = format!("Cloak · {}", Format::end_truncate(&thread.title, 44));
         if self.last_title != desired_title {
             self.last_title = desired_title.clone();
             window.set_window_title(&desired_title);
@@ -993,16 +991,13 @@ impl Render for PopOutChatWindow {
         };
         let return_button = |id| dock_button(id).label("Return to Chat");
         let review_bar = |id: &'static str, title: &'static str, detail: String| {
-            wrap_bar()
-                .id(id)
-                .px_3()
-                .pt_2()
-                .child(div().flex_1().min_w_0().child(banner(
-                    NoticeTone::SecurityOrange,
-                    title,
-                    detail,
-                    cx,
-                )))
+            UiSurface::bar().id(id).px_3().pt_2().child(
+                div().flex_1().min_w_0().child(
+                    PostureBanner::new(NoticeTone::SecurityOrange, title)
+                        .body(detail)
+                        .render(cx),
+                ),
+            )
         };
         let review = match &thread.run_state {
             AgentRunState::NeedsReview { reason } => Some(
@@ -1024,7 +1019,10 @@ impl Render for PopOutChatWindow {
             _ => None,
         };
         let notice = |tone, title: &'static str, message: String| {
-            div().px_3().pt_2().child(banner(tone, title, message, cx))
+            div()
+                .px_3()
+                .pt_2()
+                .child(PostureBanner::new(tone, title).body(message).render(cx))
         };
 
         v_flex()
@@ -1061,7 +1059,7 @@ impl Render for PopOutChatWindow {
                 }
             }))
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .id("popout-chat-toolbar")
                     .px_3()
                     .py_2()
@@ -1069,24 +1067,24 @@ impl Render for PopOutChatWindow {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
-                        row_wrap()
+                        UiSurface::row_wrap()
                             .gap_2()
                             .child(
                                 div()
                                     .text_sm()
                                     .font_semibold()
-                                    .child(end_truncate(&thread.title, 34)),
+                                    .child(Format::end_truncate(&thread.title, 34)),
                             )
-                            .child(privacy_pill(posture_label, posture_tone, cx)),
+                            .child(StatusPill::privacy(posture_label, posture_tone, cx)),
                     )
                     .child(
-                        row_wrap()
+                        UiSurface::row_wrap()
                             .child(
                                 Button::new("popout-chat-save-toggle")
                                     .xsmall()
                                     .ghost()
                                     .disabled(paranoid_now)
-                                    .label(pick(saving_enabled, "Turn off saving", "Save"))
+                                    .label(Format::pick(saving_enabled, "Turn off saving", "Save"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.editor.update(cx, |e, cx| {
                                             e.set_saved(
@@ -1116,7 +1114,7 @@ impl Render for PopOutChatWindow {
             })
             .when_some(pending_review_detail, |el, detail| {
                 let review = thread.clone();
-                let actions = row_wrap()
+                let actions = UiSurface::row_wrap()
                     .child(return_button("popout-chat-review-return-btn").primary())
                     .child(
                         Button::new("popout-chat-review-cancel-btn")

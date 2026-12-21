@@ -6,7 +6,7 @@ use cloak_desktop_service::{
     FlushSaveResult, MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind,
     StartTurnError, WaitingItem, WaitingItemError,
 };
-use cloak_ui_kit::{INPUT_MAX_LONG, end_truncate, format_bytes, middle_truncate, pick, wrap_bar};
+use cloak_ui_kit::{Format, InputCap, UiSurface};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -561,8 +561,8 @@ impl SavedWork {
         if text == self.displayed {
             return;
         }
-        if text.len() > INPUT_MAX_LONG
-            && text.chars().count() > INPUT_MAX_LONG
+        if text.len() > InputCap::LONG
+            && text.chars().count() > InputCap::LONG
             && text.len() > self.displayed.len()
         {
             self.input
@@ -815,7 +815,7 @@ impl SavedWork {
             .thread
             .attachments
             .iter()
-            .map(|file| end_truncate(&file.filename, 52))
+            .map(|file| Format::end_truncate(&file.filename, 52))
             .collect::<Vec<_>>();
         let same_text = mine.text == other;
         let attachments = match (files.is_empty(), same_text) {
@@ -873,7 +873,7 @@ impl SavedWork {
                     .min_w_0()
                     .gap_1()
                     .child(muted_xs(label, cx))
-                    .child(pick(text.is_empty(), "(empty)", text).to_owned())
+                    .child(Format::pick(text.is_empty(), "(empty)", text).to_owned())
             };
             let body = dialog_body("draft-versions", w)
                 .gap_3()
@@ -891,7 +891,7 @@ impl SavedWork {
                 .child(close_review_btn("draft-cancel", "Cancel", true))
                 .child(
                     Button::new("draft-other")
-                        .label(pick(same_text, "Use current draft", "Use other"))
+                        .label(Format::pick(same_text, "Use current draft", "Use other"))
                         .on_click(choose(false)),
                 )
                 .when(!same_text, |el| {
@@ -903,7 +903,7 @@ impl SavedWork {
                 });
             dialog_shell(
                 d,
-                pick(same_text, "Review draft changes", "Choose a draft"),
+                Format::pick(same_text, "Review draft changes", "Choose a draft"),
                 false,
                 body,
                 footer,
@@ -969,7 +969,11 @@ impl SavedWork {
                     footer = footer.child(
                         Button::new("waiting-apply")
                             .primary()
-                            .label(pick(changed, "Replace reviewed version", "Save question"))
+                            .label(Format::pick(
+                                changed,
+                                "Replace reviewed version",
+                                "Save question",
+                            ))
                             .on_click(w.listener_for(&editor, move |this, _, w, cx| {
                                 this.apply_question(&owner, &item, w, cx);
                             })),
@@ -1013,7 +1017,7 @@ impl SavedWork {
             return;
         }
         let text = input.value();
-        if text.chars().count() > INPUT_MAX_LONG {
+        if text.chars().count() > InputCap::LONG {
             self.message = Some("Shorten the question to 65,536 characters.".into());
             cx.notify();
             return;
@@ -1181,7 +1185,7 @@ fn attachment_list(
             att.supported
                 .then_some(att.warning.as_ref())
                 .flatten()
-                .map(|w| format!("{}: {w}", middle_truncate(&att.filename, 24)))
+                .map(|w| format!("{}: {w}", Format::middle_truncate(&att.filename, 24)))
         })
         .collect();
     let agent = view.thread.mode == cloak_desktop_service::ChatMode::Agent;
@@ -1194,7 +1198,10 @@ fn attachment_list(
             let text = att.text_content.as_deref().unwrap_or_default();
             if text.is_empty() {
                 if att.warning.is_none() {
-                    warnings.push(format!("{} · no readable text", middle_truncate(name, 20)));
+                    warnings.push(format!(
+                        "{} · no readable text",
+                        Format::middle_truncate(name, 20)
+                    ));
                 }
             } else if att.warning.is_some()
                 || text.len() as u64 != att.byte_len
@@ -1206,7 +1213,7 @@ fn attachment_list(
             {
                 warnings.push(format!(
                     "{} · needs complete UTF-8 text",
-                    middle_truncate(name, 20)
+                    Format::middle_truncate(name, 20)
                 ));
             }
             if att.byte_len > LIMIT as u64 {
@@ -1240,7 +1247,7 @@ fn attachment_list(
                 *c += 1;
                 *c
             };
-            let base = middle_truncate(
+            let base = Format::middle_truncate(
                 &att.filename,
                 if agent {
                     14
@@ -1262,7 +1269,7 @@ fn attachment_list(
                     (_, Some(_)) => " · limited",
                     _ => "",
                 };
-                format!("{name} ({}){limit} ×", format_bytes(att.byte_len))
+                format!("{name} ({}){limit} ×", Format::bytes(att.byte_len))
             } else {
                 format!("Unsupported: {name} ×")
             };
@@ -1411,7 +1418,7 @@ impl Render for SavedWork {
                     .label(if active_edit {
                         "Resume edit".into()
                     } else {
-                        format!("{} waiting", cloak_ui_kit::format_thousands(count as u64))
+                        format!("{} waiting", cloak_ui_kit::Format::thousands(count as u64))
                     })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.showing(&for_waiting, cx) {
@@ -1421,7 +1428,7 @@ impl Render for SavedWork {
             );
         }
         if let Some(msg) = &self.message {
-            bar = bar.child(div().min_w_0().child(end_truncate(msg, 240)));
+            bar = bar.child(div().min_w_0().child(Format::end_truncate(msg, 240)));
         }
         let actions = h_flex()
             .when(stack, |row| row.w_full().justify_end())
@@ -1660,13 +1667,13 @@ impl SavedWork {
                 );
             let mut body = dialog_body("remove-chat-body", w)
                 .child(div().text_sm().child(review.thread.title.clone()))
-                .child(pick(
+                .child(Format::pick(
                     delete,
                     "Remove this chat, its draft and waiting questions from this device?",
                     "Messages, waiting questions and drafts will stay in this session only.",
                 ));
             if *files_checked {
-                body = body.child(pick(
+                body = body.child(Format::pick(
                     uncertain,
                     "Files checked. Some changes still need review.",
                     "Files checked. No changes need recovery.",
@@ -1745,7 +1752,7 @@ impl SavedWork {
             }
             dialog_shell(
                 d,
-                pick(delete, "Delete conversation?", "Turn off saved history?"),
+                Format::pick(delete, "Delete conversation?", "Turn off saved history?"),
                 true,
                 body,
                 actions,
@@ -2127,7 +2134,7 @@ fn quit_dialog(
                 cx.defer(move |cx| settle(service, previous, cx));
             }
         };
-        let mut actions = wrap_bar().w_auto();
+        let mut actions = UiSurface::bar().w_auto();
         let mut body = dialog_body("quit-details", w).text_sm();
         let title = match stage {
             Choice::Review => {
@@ -2141,8 +2148,8 @@ fn quit_dialog(
                     body = body.children(items.conversations.values().map(|v| {
                         div().child(format!(
                             "{} · {}",
-                            end_truncate(&v.thread.title, 84),
-                            pick(save_failed(v), "Save failed", "Open edit")
+                            Format::end_truncate(&v.thread.title, 84),
+                            Format::pick(save_failed(v), "Save failed", "Open edit")
                         ))
                     }));
                 }

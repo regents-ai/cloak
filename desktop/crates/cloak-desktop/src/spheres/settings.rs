@@ -29,8 +29,7 @@ use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewa
 use cloak_platform::GlobalHotkeyEvent;
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, LucideIcon, NoticeTone, agent_details_strip, lucide_icon, notice_banner,
-    regents_crown_mark, settings_group, settings_squircle_spec, squircle_icon,
+    BrandMark, BreakUiMode, LucideIcon, NoticeTone, PostureBanner, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -208,7 +207,7 @@ impl WorkspaceWindow {
             let p = SettingsGlobal::ensure(wid, db, cx).1;
             (p.onboarding_completed, p.tour_dismissed)
         };
-        let in_break = cloak_ui_kit::break_ui_mode_for(wid, cx) != BreakUiMode::Normal;
+        let in_break = cloak_ui_kit::BreakUiHarness::mode_for(wid, cx) != BreakUiMode::Normal;
         (done, tour, in_break, SettingsGlobal::has_load_error(db, cx))
     }
 
@@ -512,7 +511,7 @@ impl WorkspaceWindow {
                 .child(cancel),
             cx,
         );
-        settings_group(format!("{pfx}-external-browser-confirm"), cx)
+        UiSurface::group_box(format!("{pfx}-external-browser-confirm"), cx)
             .flex_shrink_0()
             .child(row)
             .into_any_element()
@@ -617,8 +616,7 @@ impl WorkspaceWindow {
             .when(show_tooltips, |el| {
                 let spec = &tab_meta.agent;
                 let summary = spec.markdown_summary();
-                el.child(agent_details_strip(
-                    spec,
+                el.child((spec).strip(
                     cx.listener(move |t, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
                         let copied = summary.clone();
@@ -647,7 +645,7 @@ impl WorkspaceWindow {
                     .p_0()
                     .disabled(dis)
                     .accessibility_label(name)
-                    .child(lucide_icon(ic, 14.))
+                    .child(BrandMark::icon(ic, 14.))
                     .on_click(cx.listener(move |t, _, _, cx| {
                         t.update_settings_ui(cx, |s| s.step_history(fwd))
                     }))
@@ -852,7 +850,7 @@ impl WorkspaceWindow {
             .justify_center()
             .rounded(px(7.))
             .bg(rgb(0x0a0a0a))
-            .child(regents_crown_mark(17., rgb(0xf5f5f5).into()));
+            .child(BrandMark::crown(17., rgb(0xf5f5f5).into()));
         let eng_meta = v_flex()
             .min_w_0()
             .flex_1()
@@ -894,7 +892,7 @@ impl WorkspaceWindow {
                     this.select_sphere(CloakSphere::Chat, w, cx);
                 }
             }));
-        let rail_tint = black().opacity(if cx.theme().is_dark() { 0.067 } else { 0.016 });
+        let tokens = ThemeTokens::of(cx);
         let nav_list = v_flex()
             .id("settings-nav-scroll")
             .flex_1()
@@ -913,8 +911,8 @@ impl WorkspaceWindow {
             .pt(px(top))
             .px(px(10.))
             .border_r(px(0.5))
-            .border_color(cx.theme().foreground.opacity(0.23))
-            .bg(cx.theme().background.blend(rail_tint))
+            .border_color(tokens.border_subtle)
+            .bg(tokens.sidebar_surface)
             .child(div().px(px(2.)).mb(px(10.)).child(search_box))
             .child(engine)
             .child(nav_list);
@@ -937,7 +935,7 @@ impl WorkspaceWindow {
             .items_center()
             .rounded_full()
             .bg(cx.theme().foreground.opacity(0.08))
-            .child(lucide_icon(LucideIcon::Search, 12.).text_color(cx.theme().muted_foreground))
+            .child(BrandMark::icon(LucideIcon::Search, 12.).text_color(cx.theme().muted_foreground))
             .child(self.native_input(SettingsInputField::Search, inputs, true, cx))
             .when(!query.is_empty(), |el| {
                 el.child(
@@ -947,7 +945,7 @@ impl WorkspaceWindow {
                         .p_0()
                         .size(px(14.))
                         .accessibility_label("Clear search")
-                        .child(lucide_icon(LucideIcon::CircleX, 13.))
+                        .child(BrandMark::icon(LucideIcon::CircleX, 13.))
                         .on_click(cx.listener(|t, _, _, cx| {
                             t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search))
                         })),
@@ -974,14 +972,14 @@ impl WorkspaceWindow {
                 }
                 let meta = tab.meta();
                 let sel = query.trim().is_empty() && active_tab == tab;
-                let (icon, top, bot) = settings_squircle_spec(meta.id);
+                let (icon, top, bot) = BrandMark::settings_squircle_spec(meta.id);
                 let inner = h_flex()
                     .min_w_0()
                     .px(px(6.))
                     .items_center()
                     .gap(px(9.))
                     .when(!compact, |el| el.w_full())
-                    .child(squircle_icon(
+                    .child(BrandMark::squircle(
                         icon,
                         top,
                         bot,
@@ -1043,15 +1041,11 @@ impl WorkspaceWindow {
                 "No settings matched \"{}\". Try Tor, updates, spend, shortcuts, Swarm, zkAPI, Privacy Pools, or proofs.",
                 query.trim()
             );
-            return v_flex()
-                .id("settings-search-results-empty")
-                .w_full()
-                .child(notice_banner(
-                    NoticeTone::Neutral,
-                    "No Matching Settings",
-                    Some(msg.into()),
-                    cx,
-                ));
+            return v_flex().id("settings-search-results-empty").w_full().child(
+                PostureBanner::new(NoticeTone::Neutral, "No Matching Settings")
+                    .maybe_body(Some(msg.into()))
+                    .render(cx),
+            );
         }
         let mk_row =
             |id: String, title: &'static str, sub: &'static str, sec: &'static str, (ic, t, b)| {
@@ -1075,11 +1069,11 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .items_center()
                             .gap(px(10.))
-                            .child(squircle_icon(ic, t, b, 24.))
+                            .child(BrandMark::squircle(ic, t, b, 24.))
                             .child(body)
                             .when(!narrow, |el| el.child(muted(10., sec, cx)))
                             .child(
-                                lucide_icon(LucideIcon::ChevronRight, 11.)
+                                BrandMark::icon(LucideIcon::ChevronRight, 11.)
                                     .text_color(cx.theme().muted_foreground),
                             ),
                     )
@@ -1093,7 +1087,7 @@ impl WorkspaceWindow {
                     title,
                     sub,
                     meta.title,
-                    settings_squircle_spec(meta.id),
+                    BrandMark::settings_squircle_spec(meta.id),
                 )
                 .on_click(
                     cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.reveal(anchor))),

@@ -6,7 +6,7 @@ use super::schema::{
     SurfaceTheme,
 };
 use crate::{state::CloakSphere, workspace::WorkspaceWindow};
-use cloak_ui_kit::{LucideIcon, lucide_icon};
+use cloak_ui_kit::{BrandMark, LucideIcon};
 use gpui_kit::{
     base::StyledExt as _,
     component::{
@@ -429,7 +429,7 @@ impl WorkspaceWindow {
                         cx,
                     ))
                     .child(
-                        lucide_icon(LucideIcon::ChevronRight, 11.)
+                        BrandMark::icon(LucideIcon::ChevronRight, 11.)
                             .text_color(cx.theme().muted_foreground),
                     ),
             )
@@ -451,7 +451,7 @@ impl WorkspaceWindow {
                     .items_center()
                     .gap(px(7.))
                     .text_size(px(12.))
-                    .child(lucide_icon(ic, 13.).text_color(cx.theme().muted_foreground))
+                    .child(BrandMark::icon(ic, 13.).text_color(cx.theme().muted_foreground))
                     .child(v.label());
                 Button::new(format!("iface-density-{}", v.label()))
                     .ghost()

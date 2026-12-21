@@ -5,9 +5,8 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::LifecycleEvent;
 use cloak_ui_kit::{
-    AgentDetailsSpec, Btn, ElementTier, LucideIcon, NoticeTone, PrivacyBadgeTone, act_btn, banner,
-    check_row, choice_strip, clamped_sheet, col, privacy_pill, quiet_value, selectable_text,
-    virtual_list_frame, vlist_row, wrap_bar,
+    AgentDetailsSpec, Btn, ConfirmSheet, ElementTier, EmptyState, LucideIcon, NoticeTone,
+    PostureBanner, PrivacyBadgeTone, Row, SectionTabs, StatusPill, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, VirtualListScrollHandle,
@@ -22,9 +21,30 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-pub(crate) use cloak_ui_kit::{
-    adaptive_row, empty_state_card as render_empty_state, scroll_pane as local_page_shell,
-};
+pub(crate) fn adaptive_row(
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    right: impl IntoElement,
+    cx: &App,
+) -> Div {
+    Row::custom(title, subtitle, right, cx)
+}
+
+pub(crate) fn render_empty_state(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    EmptyState::new(id, title, body)
+        .maybe_action(action)
+        .render(cx)
+}
+
+pub(crate) fn local_page_shell(id: impl Into<ElementId>) -> Stateful<Div> {
+    UiSurface::scroll_pane(id)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LocalPillar {
@@ -386,7 +406,7 @@ impl WorkspaceWindow {
         mutate: fn(&mut LocalUiState, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        check_row(
+        Row::check(
             title,
             sub,
             spec,
@@ -406,10 +426,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let weak = cx.weak_entity();
-        adaptive_row(
+        Row::custom(
             title,
             Some(sub.into()),
-            choice_strip(spec.0, spec.1, spec.2, move |val, _, cx| {
+            SectionTabs::choices(spec.0, spec.1, spec.2, move |val, _, cx| {
                 let _ = weak.update(cx, |this, cx| this.update_local_ui(cx, |s| mutate(s, val)));
             }),
             cx,
@@ -527,17 +547,17 @@ pub(super) fn vrow_line(
                 .trigger(trigger)
                 .w(px(340.).min(window.viewport_size().width - px(24.)))
                 .child(
-                    clamped_sheet("row-actions-content", window)
+                    ConfirmSheet::clamped_scroll("row-actions-content", window)
                         .gap_2()
                         .when_some(primary, |el, button| el.child(button))
                         .when_some(more, |el, group| el.child(group))
-                        .child(selectable_text(
+                        .child(UiSurface::selectable_text(
                             "row-details",
                             format!("{title}\n{sub}"),
                             cx,
                         )),
                 );
-            let mut row = vlist_row(
+            let mut row = VirtualList::row(
                 "line",
                 (ROW_HEIGHT * scale).ceil(),
                 cx.theme().border,
@@ -575,17 +595,19 @@ pub(crate) fn render_inline_mode_switch_bar(
         (true, false) => "Turn off Offline Session",
         (false, _) => "Switch to Private cloud",
     };
-    col()
+    UiSurface::col()
         .id(elem_id)
-        .child(banner(
-            NoticeTone::SecurityOrange,
-            format!("Blocked by privacy mode · {action_label}"),
-            blocked_download_reason(profile, offline_enforced),
-            cx,
-        ))
         .child(
-            wrap_bar()
-                .child(act_btn(
+            PostureBanner::new(
+                NoticeTone::SecurityOrange,
+                format!("Blocked by privacy mode · {action_label}"),
+            )
+            .body(blocked_download_reason(profile, offline_enforced))
+            .render(cx),
+        )
+        .child(
+            UiSurface::bar()
+                .child(Btn::act(
                     btn_id,
                     switch_label,
                     Btn::Primary,
@@ -609,7 +631,7 @@ pub(crate) fn render_inline_mode_switch_bar(
                         this.refresh_all_stores(cx);
                     }),
                 ))
-                .child(quiet_value(
+                .child(UiSurface::quiet(
                     "Nothing downloads until you click Download again.",
                     cx,
                 )),
@@ -641,7 +663,7 @@ pub(crate) fn render_wrapped_url_row(
             this.set_local_status_notice(format!("{message}: {url}"), cx);
         })
     };
-    wrap_bar()
+    UiSurface::bar()
         .items_start()
         .justify_between()
         .child(
@@ -649,7 +671,7 @@ pub(crate) fn render_wrapped_url_row(
                 .flex_1()
                 .min_w(px(160.))
                 .gap_0p5()
-                .child(quiet_value(label.to_owned(), cx))
+                .child(UiSurface::quiet(label.to_owned(), cx))
                 .child(
                     div()
                         .id(format!("open-url-{elem_key}"))
@@ -664,7 +686,7 @@ pub(crate) fn render_wrapped_url_row(
                         .child(wrappable_display_url(url)),
                 ),
         )
-        .child(act_btn(
+        .child(Btn::act(
             format!("copy-url-{elem_key}"),
             "Copy URL",
             Btn::Ghost,
@@ -735,7 +757,7 @@ where
         .h(px(clamped_h))
         .w_full()
         .min_w_0();
-        virtual_list_frame(frame_id, clamped_h, list, cx).min_w_0()
+        VirtualList::fixed(frame_id, clamped_h, list, cx).min_w_0()
     })
     .into_any_element()
 }
@@ -777,5 +799,5 @@ where
 }
 
 pub(crate) fn local_boundary_pill(label: &str, tone: PrivacyBadgeTone, cx: &App) -> Div {
-    privacy_pill(label.to_owned(), tone, cx)
+    StatusPill::privacy(label.to_owned(), tone, cx)
 }

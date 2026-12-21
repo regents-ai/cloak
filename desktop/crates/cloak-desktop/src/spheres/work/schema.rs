@@ -24,11 +24,12 @@ use cloak_core::taskmarket::{RichTaskDetail, RichTaskSummary, network_spec_for_c
 use cloak_core::visa::{self, Brief, Command, VisaProposal};
 use cloak_desktop_service::DesktopService;
 use cloak_platform::PlatformCapabilities;
-use cloak_ui_kit::{
-    BreakUiMode, NoticeTone, WORST_CJK_RTL, WORST_EMAIL, WORST_MARKUP, WORST_MULTILINE, WORST_NAME,
-    WORST_SHORT_NAME, WORST_SUFFIX_NAME, WORST_VIETNAMESE, WORST_ZWJ_EMOJI, end_truncate,
-    format_bytes, format_usd_micros, human_plural, pick,
-};
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, NoticeTone};
+const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
+const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
+const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
+const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
+const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -422,7 +423,7 @@ impl TaskmarketPublicBrief {
         let mut parts = Vec::new();
         parts.extend(self.reference_code.clone());
         parts.extend(self.mode.clone());
-        parts.push(human_plural(
+        parts.push(Format::plural(
             self.submission_count as usize,
             "submission",
             "submissions",
@@ -516,7 +517,7 @@ impl WorkItemRow {
     pub fn formatted_value(&self) -> Option<String> {
         self.amount_display
             .clone()
-            .or_else(|| self.amount_micro_usd.map(format_usd_micros))
+            .or_else(|| self.amount_micro_usd.map(Format::usd_micros))
     }
 
     pub fn matches_filter(&self, query: &str, facet: &str) -> bool {
@@ -576,7 +577,7 @@ impl WorkItemRow {
             .chars()
             .take(160)
             .collect();
-        let body_src = pick(extra_body.is_empty(), &sum.description_preview, extra_body);
+        let body_src = Format::pick(extra_body.is_empty(), &sum.description_preview, extra_body);
         let mut combined = clean_title.clone();
         for raw in [
             Some(body_src),
@@ -619,7 +620,7 @@ impl WorkItemRow {
             if !secrets.is_empty() {
                 reasons.push(format!(
                     "{} detected in brief",
-                    human_plural(secrets.len(), "secret pattern", "secret patterns")
+                    Format::plural(secrets.len(), "secret pattern", "secret patterns")
                 ));
             }
             notes.push(note(
@@ -733,12 +734,12 @@ impl WorkItemRow {
         let network = deal.network.label();
         let evidence = arkhai_evidence_label(deal.evidence_state);
         let arbiter = deal.arbiter_kind.as_str();
-        let step_a = end_truncate(&terms.approval_digest_a, 18);
-        let step_b = end_truncate(&terms.approval_digest_b, 18);
+        let step_a = Format::end_truncate(&terms.approval_digest_a, 18);
+        let step_b = Format::end_truncate(&terms.approval_digest_b, 18);
         let mut notes = vec![
             note(
                 "Mode",
-                pick(deal.live_broadcast, "Live On-Chain", "Local Simulation"),
+                Format::pick(deal.live_broadcast, "Live On-Chain", "Local Simulation"),
             ),
             note("Stage", format!("{stage_label} · {network} · {evidence}")),
             note(
@@ -748,7 +749,10 @@ impl WorkItemRow {
             note("Step A / B", format!("{step_a} / {step_b}")),
         ];
         if let Some(rep) = &deal.hardware_report {
-            notes.push(note("Hardware Truth", pick(rep.passed, "PASS", "FAIL")));
+            notes.push(note(
+                "Hardware Truth",
+                Format::pick(rep.passed, "PASS", "FAIL"),
+            ));
         }
         let identifier = deal
             .escrow_contract
@@ -765,7 +769,7 @@ impl WorkItemRow {
             ),
             subtitle: format!(
                 "{network} · {stage_label} · {}",
-                pick(deal.live_broadcast, "Live On-Chain", "Simulation")
+                Format::pick(deal.live_broadcast, "Live On-Chain", "Simulation")
             ),
             identifier,
             facet: facet.into(),
@@ -802,7 +806,7 @@ impl WorkItemRow {
             ),
             subtitle: format!("From {} · {}", prop.caller_label, prop.rationale),
             identifier: terms.approval_digest_a.clone(),
-            facet: pick(pending, "Lockable", "All").into(),
+            facet: Format::pick(pending, "Lockable", "All").into(),
             status_label: status_label.into(),
             amount_micro_usd: terms.total_cents.checked_mul(10_000),
             amount_display: Some(format!("{} USDC", format_usd_cents(terms.total_cents))),
@@ -810,7 +814,10 @@ impl WorkItemRow {
             proposal_operation_id: pending.then(|| "arkhai.approve_agent_proposal.v3".into()),
             detail_notes: vec![
                 note("Caller", &prop.caller_label),
-                note("Origin", pick(prop.is_remote, "Remote MCP", "Local MCP")),
+                note(
+                    "Origin",
+                    Format::pick(prop.is_remote, "Remote MCP", "Local MCP"),
+                ),
                 note("Rationale", &prop.rationale),
                 note("Reclaim Deadline", &terms.reclaim_deadline_utc),
                 note("Step A Digest", &terms.approval_digest_a),
@@ -837,10 +844,10 @@ impl WorkItemRow {
             subtitle: format!(
                 "marimo {} · {} · {trust}",
                 doc.provenance.marimo_version,
-                human_plural(doc.cells.len(), "cell", "cells")
+                Format::plural(doc.cells.len(), "cell", "cells")
             ),
             identifier: doc.source_path.to_string_lossy().into_owned(),
-            facet: pick(is_bioemu, "BioEmu2", "Evidence").into(),
+            facet: Format::pick(is_bioemu, "BioEmu2", "Evidence").into(),
             status_label: trust.into(),
             needs_reconcile: pending_edits > 0 || pending_pub > 0,
             detail_notes: vec![
@@ -875,7 +882,7 @@ impl WorkItemRow {
                 .target_lab_id
                 .clone()
                 .unwrap_or_else(|| format!("science: {kind}")),
-            facet: pick(op.target_lab_id.is_some(), "Molecule Lab", "IP X-Ray").into(),
+            facet: Format::pick(op.target_lab_id.is_some(), "Molecule Lab", "IP X-Ray").into(),
             status_label: phase.into(),
             amount_micro_usd: op.payment_binding.as_ref().map(|b| b.max_cost_micro_usd),
             needs_reconcile: needs_rec,
@@ -965,7 +972,7 @@ impl WorkItemRow {
             note("Selector", &op.selector),
             note(
                 "Verified via Tor",
-                pick(op.verified_via_tor, "Yes", "Direct HTTPS"),
+                Format::pick(op.verified_via_tor, "Yes", "Direct HTTPS"),
             ),
             note("Intent Hash", &op.reviewed_intent_hash),
         ];
@@ -1035,7 +1042,7 @@ impl WorkItemRow {
             note("On-Chain ID", item.on_chain_id.to_string()),
             note(
                 "Type",
-                pick(item.is_multiplayer, "Open (Multiplayer)", "Solo"),
+                Format::pick(item.is_multiplayer, "Open (Multiplayer)", "Solo"),
             ),
             note("Issuer", &item.issuer),
         ];
@@ -1044,7 +1051,7 @@ impl WorkItemRow {
         }
         notes.push(note(
             "Claims",
-            pick(item.has_claims, "Has claims", "None yet"),
+            Format::pick(item.has_claims, "Has claims", "None yet"),
         ));
         if let Some(a) = nonblank(item.album.as_deref()) {
             notes.push(note("Album", a));
@@ -1071,7 +1078,7 @@ impl WorkItemRow {
 
     pub fn from_poidh_draft(draft: &PoidhLocalDraft) -> Self {
         let net = draft.network.display_name();
-        let kind = pick(draft.is_open, "Open (Multiplayer)", "Solo");
+        let kind = Format::pick(draft.is_open, "Open (Multiplayer)", "Solo");
         Self {
             title: nonblank(Some(draft.name.trim()))
                 .unwrap_or_else(|| format!("Untitled {net} Draft")),
@@ -1115,7 +1122,7 @@ impl WorkItemRow {
             subtitle: prop.brief.clone(),
             identifier: prop.draft_check_token.clone(),
             facet: "Quote Ready".into(),
-            status_label: pick(pending, "Prepared", "Resolved").into(),
+            status_label: Format::pick(pending, "Prepared", "Resolved").into(),
             chain_id: Some(1),
             needs_reconcile: pending,
             proposal_operation_id: pending.then(|| "imd.review_request_proposal.v3".into()),
@@ -1133,14 +1140,14 @@ impl WorkItemRow {
             title: format!("Quarantined · {name}"),
             subtitle: format!(
                 "{} · Isolated in imd/quarantine/ (read-only metadata)",
-                format_bytes(bytes)
+                Format::bytes(bytes)
             ),
             identifier: format!("imd/quarantine/{name}"),
             facet: "Quarantined".into(),
             status_label: "Quarantined".into(),
             flagged_untrusted: true,
             detail_notes: vec![
-                note("File Size", format_bytes(bytes)),
+                note("File Size", Format::bytes(bytes)),
                 note(
                     "Quarantine Guard",
                     "Read-only inspection; untrusted payload never auto-executed",
@@ -1442,7 +1449,7 @@ pub(super) async fn visa_local_action(
             let saved = draft.get_or_insert_with(|| VisaDraft {
                 task: Brief {
                     id: uuid::Uuid::new_v4().to_string(),
-                    title: end_truncate(text.trim().lines().next().unwrap_or_default(), 56),
+                    title: Format::end_truncate(text.trim().lines().next().unwrap_or_default(), 56),
                     description: String::new(),
                     flagged: false,
                     reward: None,
@@ -1772,7 +1779,7 @@ pub fn evaluate_action_graph(i: ActionGraphInput) -> Vec<ActionBlocker> {
             Adv,
             format!(
                 "{} pending reconciliation",
-                human_plural(i.pending_reconcile_count, "operation", "operations")
+                Format::plural(i.pending_reconcile_count, "operation", "operations")
             ),
             "Inspect pending outcomes before preparing duplicate writes.".into(),
             Some(("Inspect Reconcile", A::ReconcileAll)),
@@ -1883,14 +1890,14 @@ fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
             supports_isolated_draft: tab == WorkTabId::Taskmarket,
             proposal_operation_id: Some(format!("{s}.worst_case_review.v3")),
             detail_notes: vec![
-                note("Literal Escaping", WORST_MARKUP),
-                note("Multiline", WORST_MULTILINE),
-                note("Suffix", WORST_SUFFIX_NAME),
+                note("Literal Escaping", BreakUiHarness::WORST_MARKUP),
+                note("Multiline", BreakUiHarness::WORST_MULTILINE),
+                note("Suffix", BreakUiHarness::WORST_SUFFIX_NAME),
             ],
             ..WorkItemRow::base(tab, first_id)
         },
         WorkItemRow {
-            title: WORST_SHORT_NAME.into(),
+            title: BreakUiHarness::WORST_SHORT_NAME.into(),
             identifier: "id-1".into(),
             facet: f2.into(),
             status_label: "1 item".into(),
@@ -1926,7 +1933,7 @@ fn huge_rows(tab: WorkTabId, count: usize) -> Vec<WorkItemRow> {
                 subtitle: format!("Virtualized entry {number} of {count}"),
                 identifier: format!("0x{number:08x}a4f9{:08x}c21e", number * 7919),
                 facet: facet.into(),
-                status_label: pick(needs_reconcile, "Needs Reconcile", "Ready").into(),
+                status_label: Format::pick(needs_reconcile, "Needs Reconcile", "Ready").into(),
                 amount_micro_usd: Some(((idx as u64 % 500) + 1) * 250_000),
                 chain_id: Some([8453, 4217, 42161][idx % 3]),
                 needs_reconcile,

@@ -7,7 +7,7 @@ use cloak_core::{
     CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir, write_owner_only_atomically,
 };
 use cloak_desktop_service::{ChatMode, ConversationThread, DesktopService};
-use cloak_ui_kit::{Btn, btn, col, human_plural, pick, quiet_value, row_wrap, selectable_text};
+use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -115,7 +115,7 @@ fn trace_file(path: &Path) -> Option<(String, String)> {
         return None;
     }
     let turns = records.iter().filter(|r| r["role"] == "assistant").count();
-    let count = human_plural(turns, "turn", "turns");
+    let count = Format::plural(turns, "turn", "turns");
     Some((id.into(), format!("{id} · {count} · {} bytes", bytes.len())))
 }
 
@@ -213,10 +213,10 @@ impl WorkspaceWindow {
         }
         let button = |id: &str, label: &'static str, action: TraceAction, kind: Btn| -> Button {
             let id = format!("near-{id}");
-            btn(id, label, kind, ui.near_traces_busy, cx.listener(move |this, _, window, cx| {
+            Btn::of(id, label, kind, ui.near_traces_busy, cx.listener(move |this, _, window, cx| {
                 let (title, detail) = match &action {
                     Export(chat) => {
-                        let count = human_plural(turns(chat).count(), "turn", "turns");
+                        let count = Format::plural(turns(chat).count(), "turn", "turns");
                         (
                             format!("Export {count} from {}?", chat.id),
                             "Save masked NEAR questions and replies as unencrypted text in this profile’s Traces folder. \
@@ -236,38 +236,42 @@ impl WorkspaceWindow {
                 .detach();
             }))
         };
-        let refresh = pick(
+        let refresh = Format::pick(
             matches!(ui.near_exports, Some(Err(_))),
             "Retry List",
             "Refresh",
         );
-        let mut bar = row_wrap()
+        let mut bar = UiSurface::row_wrap()
             .child(button("refresh", refresh, Refresh, Btn::Ghost))
             .child(button("folder", "Open Folder", Folder, Btn::Ghost));
-        let mut panel = col().child(quiet_value("Local NEAR chat traces", cx));
+        let mut panel = UiSurface::col().child(UiSurface::quiet("Local NEAR chat traces", cx));
         if let Some(chat) = current_chat(&self.service).filter(|chat| turns(chat).next().is_some())
         {
             let label = format!("Current chat · {} · {}", chat.title, chat.id);
-            panel = panel.child(selectable_text("near-current-chat", label, cx));
+            panel = panel.child(UiSurface::selectable_text("near-current-chat", label, cx));
             bar = bar.child(button("export", "Export", Export(chat), Btn::Primary));
         } else {
-            panel = panel.child(quiet_value(
+            panel = panel.child(UiSurface::quiet(
                 "Open a saved NEAR chat with a completed reply to export it.",
                 cx,
             ));
         }
         panel = panel.child(bar);
         match &ui.near_exports {
-            None => panel.child(quiet_value("Loading traces…", cx)),
-            Some(Err(message)) => panel.child(selectable_text("near-export-error", *message, cx)),
+            None => panel.child(UiSurface::quiet("Loading traces…", cx)),
+            Some(Err(message)) => panel.child(UiSurface::selectable_text(
+                "near-export-error",
+                *message,
+                cx,
+            )),
             Some(Ok(files)) if files.is_empty() => {
-                panel.child(quiet_value("No exported traces.", cx))
+                panel.child(UiSurface::quiet("No exported traces.", cx))
             }
             Some(Ok(files)) => panel.children(files.iter().map(|(id, info)| {
                 let key = format!("remove-{id}");
                 let remove = button(&key, "Remove", Remove(id.clone()), Btn::Danger);
-                row_wrap()
-                    .child(selectable_text(format!("near-file-{id}"), info, cx).flex_1())
+                UiSurface::row_wrap()
+                    .child(UiSurface::selectable_text(format!("near-file-{id}"), info, cx).flex_1())
                     .child(remove.accessibility_label(format!("Remove trace for {info}")))
             })),
         }

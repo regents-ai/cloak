@@ -19,10 +19,7 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::Private
 use cloak_desktop_service::{
     DesktopService, MoneriumExecuteOrderParams, MoneriumPrepareOrderParams, MoneriumServiceSnapshot,
 };
-use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, banner, btn, btn_pair, col, grouped_rows, kv_sub, labeled_checkbox,
-    middle_truncate, pick, selectable_row, status_pill, wrap_bar,
-};
+use cloak_ui_kit::{Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -249,7 +246,8 @@ impl MoneriumUiState {
     ) -> Vec<Subscription> {
         let mut mk = |ph: &'static str, val: &str, limit, masked| {
             cx.new(|cx| {
-                let mut st = cloak_ui_kit::capped_input(window, cx, ph, limit).masked(masked);
+                let mut st =
+                    cloak_ui_kit::InputCap::capped_input(window, cx, ph, limit).masked(masked);
                 if !val.is_empty() {
                     st.set_value(val.to_owned(), window, cx);
                 }
@@ -449,7 +447,7 @@ fn copy_btn(
     cx: &Context<WorkspaceWindow>,
 ) -> AnyElement {
     let label = id.into();
-    act_btn(
+    Btn::act(
         label,
         "Copy",
         Btn::Ghost,
@@ -827,7 +825,7 @@ impl WorkspaceWindow {
         let wid = self.window_id.clone();
         let prompt = format!(
             "Confirm owner identity to link {} to Monerium {} ({}).",
-            middle_truncate(&addr, 14),
+            Format::middle_truncate(&addr, 14),
             env.display_name(),
             chain.display_name()
         );
@@ -1231,13 +1229,13 @@ impl WorkspaceWindow {
             pf_row(
                 "Target Chain & Signing Account",
                 "Monerium bridges SEPA Instant EUR 1:1 with EURe; Safe uses EIP-1271.",
-                wrap_bar().gap_2().child(chain_bar).child(kind_bar),
+                UiSurface::bar().gap_2().child(chain_bar).child(kind_bar),
                 cx,
             ),
         ];
 
         if m.environment.is_production() && !prod_unlocked {
-            let unlock_btn = btn(
+            let unlock_btn = Btn::of(
                 "monerium-unlock-prod",
                 "Unlock Production (Owner Confirm)",
                 Btn::Primary,
@@ -1254,15 +1252,15 @@ impl WorkspaceWindow {
 
         // OAuth 2.0 PKCE + user-supplied client_id section
         let oauth_actions = if connected {
-            btn_pair(
-                btn(
+            Btn::pair(
+                Btn::of(
                     "monerium-sync",
-                    pick(busy, "Syncing…", "Sync via Tor"),
+                    Format::pick(busy, "Syncing…", "Sync via Tor"),
                     Btn::Primary,
                     busy || !tor_ready,
                     cx.listener(|this, _, _, cx| this.monerium_sync_action(cx)),
                 ),
-                btn(
+                Btn::of(
                     "monerium-disconnect",
                     "Disconnect",
                     Btn::Ghost,
@@ -1271,17 +1269,17 @@ impl WorkspaceWindow {
                 ),
             )
         } else {
-            btn_pair(
-                btn(
+            Btn::pair(
+                Btn::of(
                     "monerium-start-oauth",
                     "Start OAuth PKCE",
                     Btn::Primary,
                     busy || !tor_ready || m.client_id_draft.trim().is_empty(),
                     cx.listener(|this, _, _, cx| this.monerium_start_oauth_action(cx)),
                 ),
-                btn(
+                Btn::of(
                     "monerium-complete-oauth",
-                    pick(callback_ready, "Complete Callback", "Complete Sign-In"),
+                    Format::pick(callback_ready, "Complete Callback", "Complete Sign-In"),
                     Btn::Ghost,
                     busy || !tor_ready
                         || (!callback_ready
@@ -1317,7 +1315,7 @@ impl WorkspaceWindow {
         ));
 
         if let Some(inp) = &m.inputs {
-            let save_cid = btn(
+            let save_cid = Btn::of(
                 "monerium-save-cid",
                 "Save Client ID",
                 Btn::Ghost,
@@ -1325,7 +1323,7 @@ impl WorkspaceWindow {
                 cx.listener(|this, _, _, cx| this.monerium_save_client_id_action(cx)),
             );
             rows.push(input_strip(
-                wrap_bar()
+                UiSurface::bar()
                     .w_full()
                     .gap_2()
                     .child(inp_field("monerium-cid-in", 220., &inp.client_id))
@@ -1334,7 +1332,7 @@ impl WorkspaceWindow {
             ));
             if !connected && (m.pending_oauth_start.is_some() || !callback_ready) {
                 rows.push(input_strip(
-                    wrap_bar()
+                    UiSurface::bar()
                         .w_full()
                         .gap_2()
                         .child(inp_field("monerium-oauth-code-in", 200., &inp.oauth_code))
@@ -1342,7 +1340,7 @@ impl WorkspaceWindow {
                 ));
             }
         } else {
-            let open_inputs = act_btn(
+            let open_inputs = Btn::act(
                 "monerium-enable-inputs",
                 "Configure Client ID & Forms…",
                 Btn::Ghost,
@@ -1355,7 +1353,7 @@ impl WorkspaceWindow {
         }
 
         if let Some(ref started) = m.pending_oauth_start {
-            rows.push(selectable_row(
+            rows.push(Row::selectable(
                 "monerium-auth-url",
                 "PKCE Sign-In URL (open in browser; redirects to cloak://oauth/monerium/callback)",
                 started.auth_url.clone(),
@@ -1366,23 +1364,23 @@ impl WorkspaceWindow {
         }
 
         // Section 2: SIWE wallet linking & IBAN provisioning
-        let siwe_btns = btn_pair(
-            btn(
+        let siwe_btns = Btn::pair(
+            Btn::of(
                 "monerium-build-siwe",
                 "Build SIWE Challenge",
                 Btn::Ghost,
                 locked_or_off || m.source_addr_draft.trim().is_empty(),
                 cx.listener(|this, _, _, cx| this.monerium_build_siwe_action(cx)),
             ),
-            btn_pair(
-                btn(
+            Btn::pair(
+                Btn::of(
                     "monerium-link-addr",
                     "Link Address (Owner Confirm)",
                     Btn::Ghost,
                     busy || !tor_ready || !connected || m.siwe_sig_draft.trim().is_empty(),
                     cx.listener(|this, _, _, cx| this.monerium_link_address_action(cx)),
                 ),
-                btn(
+                Btn::of(
                     "monerium-provision-iban",
                     "Provision IBAN (Owner Confirm)",
                     Btn::Ghost,
@@ -1399,7 +1397,7 @@ impl WorkspaceWindow {
         ));
         if let Some(inp) = &m.inputs {
             rows.push(input_strip(
-                wrap_bar()
+                UiSurface::bar()
                     .w_full()
                     .gap_2()
                     .child(inp_field("monerium-source-addr-in", 240., &inp.source_addr))
@@ -1414,7 +1412,7 @@ impl WorkspaceWindow {
                 format!("Ownership digest {}", ch.ownership_eip191_digest_hex),
                 cx,
             ));
-            rows.push(selectable_row(
+            rows.push(Row::selectable(
                 "monerium-siwe-challenge",
                 "EIP-4361 SIWE Challenge",
                 format!("{}\nDigest: {}", ch.siwe_message, ch.siwe_eip191_digest_hex),
@@ -1431,10 +1429,13 @@ impl WorkspaceWindow {
                 } else {
                     format!("BIC {}", sanitize_untrusted(&iban.bic))
                 };
-                rows.push(selectable_row(
+                rows.push(Row::selectable(
                     format!("monerium-iban-{idx}"),
                     format!("Dedicated IBAN · {} ({})", iban.chain, iban.state),
-                    format!("{disp} · {bic} · {}", middle_truncate(&iban.address, 14)),
+                    format!(
+                        "{disp} · {bic} · {}",
+                        Format::middle_truncate(&iban.address, 14)
+                    ),
                     true,
                     copy_btn(format!("monerium-copy-iban-{idx}"), iban.iban.clone(), cx),
                     cx,
@@ -1449,8 +1450,8 @@ impl WorkspaceWindow {
             }) {
                 let d_load = draft.clone();
                 let d_id = draft.draft_id.clone();
-                let acts = btn_pair(
-                    btn(
+                let acts = Btn::pair(
+                    Btn::of(
                         format!("monerium-load-draft-{}", draft.draft_id),
                         "Load into Review",
                         Btn::Primary,
@@ -1463,7 +1464,7 @@ impl WorkspaceWindow {
                             });
                         }),
                     ),
-                    btn(
+                    Btn::of(
                         format!("monerium-dismiss-draft-{}", draft.draft_id),
                         "Dismiss",
                         Btn::Ghost,
@@ -1507,15 +1508,15 @@ impl WorkspaceWindow {
             "Stage a deterministic ERC-7730 clear-sign preview before signing or submitting."
                 .to_owned()
         };
-        let stage_btns = btn_pair(
-            btn(
+        let stage_btns = Btn::pair(
+            Btn::of(
                 "monerium-prepare-order",
                 "Review Clear-Sign Order",
                 Btn::Primary,
                 !can_prepare,
                 cx.listener(|this, _, _, cx| this.monerium_prepare_order_action(cx)),
             ),
-            btn(
+            Btn::of(
                 "monerium-clear-history",
                 "Clear Displayed History",
                 Btn::Ghost,
@@ -1532,14 +1533,14 @@ impl WorkspaceWindow {
 
         if let Some(inp) = &m.inputs {
             rows.push(input_strip(
-                wrap_bar()
+                UiSurface::bar()
                     .w_full()
                     .gap_2()
                     .child(inp_field("monerium-rec-name-in", 180., &inp.recipient_name))
                     .child(inp_field("monerium-rec-iban-in", 220., &inp.recipient_iban)),
             ));
             rows.push(input_strip(
-                wrap_bar()
+                UiSurface::bar()
                     .w_full()
                     .gap_2()
                     .child(inp_field("monerium-eur-amt-in", 140., &inp.eur_amount))
@@ -1595,15 +1596,15 @@ impl WorkspaceWindow {
             .fields
             .iter()
             .map(|f| {
-                kv_sub(
+                Row::kv_sub(
                     f.label.clone(),
-                    pick(f.monospaced, "Verified exact value", "ERC-7730 field"),
+                    Format::pick(f.monospaced, "Verified exact value", "ERC-7730 field"),
                     f.value.clone(),
                     cx,
                 )
             })
             .collect();
-        review_rows.push(selectable_row(
+        review_rows.push(Row::selectable(
             "monerium-place-order-msg",
             "Canonical placeOrderMessage (sign via EIP-191 / Safe)",
             preview.place_order_message.clone(),
@@ -1631,14 +1632,16 @@ impl WorkspaceWindow {
             cx,
         ));
         if let Some(inp) = &m.inputs {
-            review_rows.push(input_strip(wrap_bar().w_full().gap_2().child(inp_field(
-                "monerium-order-sig-in",
-                280.,
-                &inp.order_sig,
-            ))));
+            review_rows.push(input_strip(
+                UiSurface::bar().w_full().gap_2().child(inp_field(
+                    "monerium-order-sig-in",
+                    280.,
+                    &inp.order_sig,
+                )),
+            ));
         }
-        let mut card = col().gap_2().child(
-            wrap_bar()
+        let mut card = UiSurface::col().gap_2().child(
+            UiSurface::bar()
                 .justify_between()
                 .items_center()
                 .child(
@@ -1647,7 +1650,7 @@ impl WorkspaceWindow {
                         .font_semibold()
                         .child(format!("ERC-7730 Clear-Sign Review · {}", preview.action)),
                 )
-                .child(status_pill(
+                .child(StatusPill::label(
                     prepared.intent.environment.display_name(),
                     if prepared.intent.environment.is_production() {
                         NoticeTone::SecurityOrange
@@ -1663,11 +1666,15 @@ impl WorkspaceWindow {
                 MoneriumRiskSeverity::Caution => NoticeTone::SecurityOrange,
                 MoneriumRiskSeverity::Info => NoticeTone::Neutral,
             };
-            card = card.child(banner(tone, flag.title.clone(), flag.detail.clone(), cx));
+            card = card.child(
+                PostureBanner::new(tone, flag.title.clone())
+                    .body(flag.detail.clone())
+                    .render(cx),
+            );
         }
         card = card
-            .child(grouped_rows("monerium-clear-sign-fields", review_rows, cx))
-            .child(labeled_checkbox(
+            .child(UiSurface::group_rows("monerium-clear-sign-fields", review_rows, cx))
+            .child(UiSurface::checkbox(
                 "monerium-ack-verified",
                 "I verified the exact recipient name, IBAN, chain, and EUR amount.",
                 m.review_verified_ack,
@@ -1677,7 +1684,7 @@ impl WorkspaceWindow {
                 }),
             ))
             .when(preview.requires_risk_ack, |c| {
-                c.child(labeled_checkbox(
+                c.child(UiSurface::checkbox(
                     "monerium-ack-risk",
                     "I acknowledge the first-time IBAN / large-transfer SEPA irreversibility risks.",
                     m.review_risk_ack,
@@ -1688,7 +1695,7 @@ impl WorkspaceWindow {
                 ))
             })
             .when(preview.requires_production_opt_in, |c| {
-                c.child(labeled_checkbox(
+                c.child(UiSurface::checkbox(
                     "monerium-ack-prod",
                     "I explicitly confirm sending real live EUR on Production mainnet.",
                     m.review_prod_ack,
@@ -1702,8 +1709,8 @@ impl WorkspaceWindow {
             && !busy
             && m.review_acks_satisfied()
             && !m.order_sig_draft.trim().is_empty();
-        let actions = wrap_bar().justify_end().gap_2().child(btn_pair(
-            btn(
+        let actions = UiSurface::bar().justify_end().gap_2().child(Btn::pair(
+            Btn::of(
                 "monerium-cancel-review",
                 "Cancel Review",
                 Btn::Ghost,
@@ -1715,9 +1722,9 @@ impl WorkspaceWindow {
                     });
                 }),
             ),
-            btn(
+            Btn::of(
                 "monerium-approve-send",
-                pick(
+                Format::pick(
                     busy,
                     "Verifying & Submitting…",
                     "Approve & Send SEPA Order (Owner Confirm)",

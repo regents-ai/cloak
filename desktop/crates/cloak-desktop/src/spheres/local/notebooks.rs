@@ -30,10 +30,8 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     OWNED_CLIPBOARD_MARKER, random_clipboard_salt, salted_clipboard_digest,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, banner, btn, btn_pair, card_box, choice_btn,
-    end_truncate, grouped_rows, header_bar, human_plural, input_bar, middle_truncate, page_header,
-    pick, quiet_value, row_sub, row_wrap, section_heading_xs, section_sub, selectable_mono,
-    selectable_row, status_pill, v_btn, v_primary, window_mount_hook, wrap_bar,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, Row, StatusPill, UiSurface,
+    WindowStore,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -581,7 +579,7 @@ fn ensure_notebook_rt_window_bound(
         "Cell is at the 262,144-character limit; extra text was not inserted.";
     let cap_ent = ent.downgrade();
     let (ta_cap_sub, ta_cap_guard) =
-        cloak_ui_kit::cap_textarea_entity(&ta, 262_144, window, cx, move |rejected, cx| {
+        cloak_ui_kit::InputCap::cap_textarea(&ta, 262_144, window, cx, move |rejected, cx| {
             let _ = cap_ent.update(cx, |st, cx| {
                 if rejected {
                     st.edit_status = Some(CELL_CAP_NOTICE.to_owned());
@@ -870,7 +868,7 @@ fn uv_bin_names() -> &'static [&'static str] {
 }
 
 fn marimo_install_command(has_uv: bool, has_python: bool) -> String {
-    let installer = pick(has_uv || !has_python, "uv tool", "python3 -m pip");
+    let installer = Format::pick(has_uv || !has_python, "uv tool", "python3 -m pip");
     format!("{installer} install marimo=={PINNED_MARIMO_VERSION}")
 }
 
@@ -1290,7 +1288,7 @@ fn spawn_log_reader(
                 .saturating_add(1)
                 .clamp(128, MAX_LOG_LINE_BYTES / 2);
             let emit = |raw_piece: &str| {
-                let chunk = end_truncate(raw_piece.trim_end(), 480);
+                let chunk = Format::end_truncate(raw_piece.trim_end(), 480);
                 if chunk.is_empty() {
                     return;
                 }
@@ -1447,7 +1445,7 @@ pub(crate) fn check_notebook_external_launch_readiness(
             let Some(bin) = find_local_executable(marimo_bin_names(), data_dir) else {
                 let has_py = find_local_executable(python_bin_names(), data_dir).is_some()
                     || find_local_executable(uv_bin_names(), data_dir).is_some();
-                let note = pick(
+                let note = Format::pick(
                     has_py,
                     "Local Python/uv is present, but marimo is not installed",
                     "Neither Python 3.12 nor marimo 0.26.1 runtime pack is installed",
@@ -1620,7 +1618,7 @@ fn spawn_managed_marimo_blocking(
                 pid,
                 token,
                 network_policy: live.network_policy.clone(),
-                binary_label: middle_truncate(&marimo_bin.display().to_string(), 64),
+                binary_label: Format::middle_truncate(&marimo_bin.display().to_string(), 64),
                 doc_title: live.title.clone(),
             });
         }
@@ -1841,7 +1839,7 @@ impl WorkspaceWindow {
         select: impl Fn(&mut LocalUiState) + 'static,
         cx: &Context<Self>,
     ) -> Button {
-        choice_btn(
+        Btn::choice(
             id,
             label,
             active,
@@ -2111,7 +2109,7 @@ impl WorkspaceWindow {
                 .map_err(|e| e.to_string())?;
                 let msg = format!(
                     "{} proposed cell edit on '{}' (rev {}).",
-                    pick(commit, "Committed", "Dismissed"),
+                    Format::pick(commit, "Committed", "Dismissed"),
                     doc.title,
                     doc.local_document_revision
                 );
@@ -2884,7 +2882,7 @@ impl WorkspaceWindow {
             };
             format!(
                 "marimo found: {}{ext} (checked {})",
-                middle_truncate(&bin.display().to_string(), 58),
+                Format::middle_truncate(&bin.display().to_string(), 58),
                 rt.probe.checked_at_utc
             )
         } else if rt.probe_loaded {
@@ -2892,7 +2890,7 @@ impl WorkspaceWindow {
             let has_python = rt.probe.python_bin.is_some();
             let command = marimo_install_command(has_uv, has_python);
             let helper = if has_uv || has_python {
-                let tool = pick(has_uv, "uv", "Python");
+                let tool = Format::pick(has_uv, "uv", "Python");
                 format!("{tool} found, marimo not installed — run `{command}`")
             } else {
                 format!(
@@ -2922,7 +2920,7 @@ impl WorkspaceWindow {
                 NoticeTone::InfoBlue,
                 format!(
                     "'{doc_title}' ({}) · {stage}",
-                    pick(*read_only, "Run", "Edit")
+                    Format::pick(*read_only, "Run", "Edit")
                 ),
             ),
             MarimoSessionPhase::Running {
@@ -2939,7 +2937,7 @@ impl WorkspaceWindow {
                 format!(
                     "'{doc_title}' · {} · http://127.0.0.1:{port}/ · PID {pid} · started \
                      {started_at} · {binary_label}",
-                    pick(*read_only, "Run (read-only)", "Edit"),
+                    Format::pick(*read_only, "Run (read-only)", "Edit"),
                 ),
             ),
             MarimoSessionPhase::Failed { reason } => {
@@ -2958,7 +2956,7 @@ impl WorkspaceWindow {
             .gap_1()
             .children(modes.map(|(id, label, read_only)| {
                 let active = rt.session_read_only == read_only;
-                btn(
+                Btn::of(
                     id,
                     label,
                     if active { Btn::Primary } else { Btn::Ghost },
@@ -2972,9 +2970,9 @@ impl WorkspaceWindow {
                 )
             }));
 
-        let actions = row_wrap()
+        let actions = UiSurface::row_wrap()
             .child(mode_toggle)
-            .child(btn(
+            .child(Btn::of(
                 "nb-session-start-btn",
                 "Start Session",
                 Btn::Primary,
@@ -2982,7 +2980,7 @@ impl WorkspaceWindow {
                 cx.listener(|this, _, _, cx| this.start_managed_marimo_session(cx)),
             ))
             .when(mode_locked, |bar| {
-                bar.child(act_btn(
+                bar.child(Btn::act(
                     "nb-session-stop-btn",
                     "Stop Session",
                     Btn::Danger,
@@ -2996,14 +2994,14 @@ impl WorkspaceWindow {
                     Some(ts) => format!("Copy Token (copied {ts})"),
                     None => "Copy Token".to_owned(),
                 };
-                bar.child(btn(
+                bar.child(Btn::of(
                     "nb-session-open-btn",
                     "Open Session",
                     Btn::Primary,
                     locked,
                     cx.listener(|this, _, _, cx| this.open_managed_marimo_session(cx)),
                 ))
-                .child(btn(
+                .child(Btn::of(
                     "nb-session-copy-token-btn",
                     copy_lbl,
                     Btn::Ghost,
@@ -3011,7 +3009,7 @@ impl WorkspaceWindow {
                     cx.listener(|this, _, _, cx| this.copy_managed_session_token(cx)),
                 ))
             })
-            .child(btn(
+            .child(Btn::of(
                 "nb-runtime-recheck-btn",
                 "Recheck Runtime",
                 Btn::Ghost,
@@ -3019,22 +3017,31 @@ impl WorkspaceWindow {
                 cx.listener(|this, _, _, cx| this.refresh_notebook_runtime_probe(true, cx)),
             ));
 
-        let heading = row_wrap()
+        let heading = UiSurface::row_wrap()
             .gap_2()
-            .child(section_heading_xs(
+            .child(UiSurface::heading_xs(
                 "Managed Loopback marimo Session (127.0.0.1)",
             ))
-            .child(status_pill(pill_lbl, pill_tone, cx));
-        let mut card = card_box("notebooks-managed-session-card", cx)
-            .child(wrap_bar().justify_between().child(heading).child(actions))
-            .child(quiet_value(detail_line, cx))
-            .child(selectable_mono(
+            .child(StatusPill::label(pill_lbl, pill_tone, cx));
+        let mut card = UiSurface::card("notebooks-managed-session-card", cx)
+            .child(
+                UiSurface::bar()
+                    .justify_between()
+                    .child(heading)
+                    .child(actions),
+            )
+            .child(UiSurface::quiet(detail_line, cx))
+            .child(UiSurface::selectable_mono(
                 "nb-runtime-probe-summary",
                 runtime_summary,
                 cx,
             ))
             .when_some(rt.session_notice.clone(), |card, note| {
-                card.child(banner(NoticeTone::InfoBlue, "Session Status", note, cx))
+                card.child(
+                    PostureBanner::new(NoticeTone::InfoBlue, "Session Status")
+                        .body(note)
+                        .render(cx),
+                )
             });
 
         if !rt.session_logs.is_empty() && !locked {
@@ -3056,11 +3063,11 @@ impl WorkspaceWindow {
                     .bg(cx.theme().background)
                     .border_1()
                     .border_color(cx.theme().border)
-                    .child(quiet_value(
+                    .child(UiSurface::quiet(
                         "Live stdout / stderr (session token redacted)",
                         cx,
                     ))
-                    .child(selectable_mono("nb-session-log-tail", tail, cx)),
+                    .child(UiSurface::selectable_mono("nb-session-log-tail", tail, cx)),
             );
         }
 
@@ -3091,16 +3098,20 @@ impl WorkspaceWindow {
                 );
             })
         };
-        let chips = row_wrap()
+        let chips = UiSurface::row_wrap()
             .children(doc.cells.iter().enumerate().map(|(ix, cell)| {
-                choice_btn(
+                Btn::choice(
                     format!("nb-edit-cell-chip-{ix}"),
-                    format!("{} · {}", cell.cell_id, end_truncate(&cell.name, 20)),
+                    format!(
+                        "{} · {}",
+                        cell.cell_id,
+                        Format::end_truncate(&cell.name, 20)
+                    ),
                     active_cid == Some(cell.cell_id.as_str()),
                     open_cell(cell.cell_id.clone(), cell.code.clone()),
                 )
             }))
-            .child(btn(
+            .child(Btn::of(
                 "nb-edit-cell-new-btn",
                 "+ New Cell",
                 Btn::Ghost,
@@ -3108,13 +3119,13 @@ impl WorkspaceWindow {
                 open_cell(next_new_cell_id(doc), "# New Python cell\n".into()),
             ));
 
-        let mut card = card_box("nb-inline-cell-editor-card", cx)
-            .child(section_heading_xs(format!(
+        let mut card = UiSurface::card("nb-inline-cell-editor-card", cx)
+            .child(UiSurface::heading_xs(format!(
                 "Inline Cell Editor · {} ({})",
                 doc.title,
-                human_plural(doc.cells.len(), "cell", "cells")
+                Format::plural(doc.cells.len(), "cell", "cells")
             )))
-            .child(quiet_value(
+            .child(UiSurface::quiet(
                 "Select a cell to edit inline, stage a diff for review, or save directly to disk.",
                 cx,
             ))
@@ -3126,10 +3137,10 @@ impl WorkspaceWindow {
                 ("nb-edit-cell-stage-btn", "Stage Edit in Diff", false),
                 ("nb-edit-cell-save-btn", "Save Cell to Disk", true),
             ];
-            let acts = row_wrap()
+            let acts = UiSurface::row_wrap()
                 .children(saves.map(|(id, label, commit)| {
                     let did = doc.document_id.clone();
-                    btn(
+                    Btn::of(
                         id,
                         label,
                         if commit { Btn::Primary } else { Btn::Ghost },
@@ -3139,7 +3150,7 @@ impl WorkspaceWindow {
                         }),
                     )
                 }))
-                .child(act_btn(
+                .child(Btn::act(
                     "nb-edit-cell-close-btn",
                     "Close Editor",
                     Btn::Ghost,
@@ -3153,9 +3164,9 @@ impl WorkspaceWindow {
                 ));
             card = card
                 .child(
-                    wrap_bar()
+                    UiSurface::bar()
                         .justify_between()
-                        .child(quiet_value(format!("Editing {cid} (rev {rev})"), cx))
+                        .child(UiSurface::quiet(format!("Editing {cid} (rev {rev})"), cx))
                         .child(acts),
                 )
                 .child(
@@ -3166,7 +3177,7 @@ impl WorkspaceWindow {
                         .child(Textarea::new(ta).h(px(160.)).disabled(locked)),
                 );
             if let Some(status) = &rt.edit_status {
-                card = card.child(quiet_value(status.clone(), cx));
+                card = card.child(UiSurface::quiet(status.clone(), cx));
             }
         }
         card
@@ -3187,20 +3198,21 @@ impl WorkspaceWindow {
             (NotebookRuntimeKind::SealedVm, NotebookTrustLevel::Sealed),
             (NotebookRuntimeKind::Wasm, NotebookTrustLevel::Wasm),
         ];
-        let rt_btns = row_wrap().children(rts.into_iter().enumerate().map(|(ix, (rk, trust))| {
-            let id_c = doc.document_id.clone();
-            let active = doc.runtime_kind == rk && trust_allows_runtime(doc.trust_state, rk);
-            choice_btn(
-                format!("nb-runtime-opt-{ix}"),
-                runtime_kind_label(rk),
-                active,
-                cx.listener(move |this, _, _, cx| {
-                    this.update_selected_notebook_runtime(id_c.clone(), rev, rk, trust, cx)
-                }),
-            )
-        }));
+        let rt_btns =
+            UiSurface::row_wrap().children(rts.into_iter().enumerate().map(|(ix, (rk, trust))| {
+                let id_c = doc.document_id.clone();
+                let active = doc.runtime_kind == rk && trust_allows_runtime(doc.trust_state, rk);
+                Btn::choice(
+                    format!("nb-runtime-opt-{ix}"),
+                    runtime_kind_label(rk),
+                    active,
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_selected_notebook_runtime(id_c.clone(), rev, rk, trust, cx)
+                    }),
+                )
+            }));
         let mut rows = vec![
-            selectable_row(
+            Row::selectable(
                 "nb-selected-source-meta",
                 "Saved Source Path & SHA-256",
                 format!(
@@ -3209,10 +3221,10 @@ impl WorkspaceWindow {
                     doc.source_sha256
                 ),
                 true,
-                quiet_value(format!("rev {rev}"), cx),
+                UiSurface::quiet(format!("rev {rev}"), cx),
                 cx,
             ),
-            row_sub(
+            Row::sub(
                 "Runtime & Trust Boundary",
                 format!(
                     "{} / {} · Network policy — {}",
@@ -3229,10 +3241,10 @@ impl WorkspaceWindow {
                 ("nb-commit-proposal-btn", "Commit Edit", Btn::Primary, true),
                 ("nb-dismiss-proposal-btn", "Dismiss", Btn::Ghost, false),
             ];
-            let acts = row_wrap().children(choices.map(|(id, label, kind, commit)| {
+            let acts = UiSurface::row_wrap().children(choices.map(|(id, label, kind, commit)| {
                 let did = doc.document_id.clone();
                 let pid = prop.proposal_id.clone();
-                btn(
+                Btn::of(
                     id,
                     label,
                     kind,
@@ -3242,7 +3254,7 @@ impl WorkspaceWindow {
                     }),
                 )
             }));
-            rows.push(row_sub(
+            rows.push(Row::sub(
                 format!(
                     "Pending Cell Edit · {} ({})",
                     prop.cell_id, prop.proposed_by
@@ -3252,7 +3264,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        grouped_rows("notebooks-selected-meta-group", rows, cx)
+        UiSurface::group_rows("notebooks-selected-meta-group", rows, cx)
     }
 
     pub(crate) fn render_local_notebooks_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3272,8 +3284,8 @@ impl WorkspaceWindow {
             }
         }
         let diff_state = ui_ent.update(cx, |st, cx| st.ensure_notebook_diff(cx));
-        let hdr_actions = row_wrap()
-            .child(v_btn(
+        let hdr_actions = UiSurface::row_wrap()
+            .child(Btn::view(
                 "notebook-reload-btn",
                 "Reload Library",
                 Btn::Ghost,
@@ -3281,7 +3293,7 @@ impl WorkspaceWindow {
                 |this, cx| this.sync_notebooks_readonly(true, cx),
                 cx,
             ))
-            .child(v_btn(
+            .child(Btn::view(
                 "notebook-create-template-btn",
                 "Save Template to Library",
                 Btn::Ghost,
@@ -3289,7 +3301,7 @@ impl WorkspaceWindow {
                 |this, cx| this.create_notebook_from_selected_template(cx),
                 cx,
             ))
-            .child(v_primary(
+            .child(Btn::v_primary(
                 "notebook-launch-external-btn",
                 "Open in External Browser",
                 locked,
@@ -3298,15 +3310,15 @@ impl WorkspaceWindow {
             ))
             .into_any_element();
 
-        let import_actions = btn_pair(
-            btn(
+        let import_actions = Btn::pair(
+            Btn::of(
                 "notebook-browse-btn",
                 "Browse Notebook (.py / .ipynb)…",
                 Btn::Ghost,
                 locked || !is_normal,
                 cx.listener(|this, _, w, cx| this.browse_notebook_file(w, cx)),
             ),
-            v_btn(
+            Btn::view(
                 "notebook-import-btn",
                 "Import .ipynb / .py",
                 Btn::Ghost,
@@ -3364,13 +3376,13 @@ impl WorkspaceWindow {
                 let (did, rev) = (doc.document_id.clone(), doc.local_document_revision);
                 let pend = doc.proposed_edits.iter().filter(|p| !p.committed).count();
                 let p_tag = if pend > 0 {
-                    format!(" · {} pending", human_plural(pend, "edit", "edits"))
+                    format!(" · {} pending", Format::plural(pend, "edit", "edits"))
                 } else {
                     String::new()
                 };
                 let select = Self::diff_choice(
                     format!("nb-select-doc-{}", doc.document_id),
-                    pick(is_sel, "Selected", "Inspect"),
+                    Format::pick(is_sel, "Selected", "Inspect"),
                     is_sel,
                     move |state| {
                         state.notebook_selected_doc_id = Some(did.clone());
@@ -3378,7 +3390,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 );
-                selectable_row(
+                Row::selectable(
                     format!("nb-doc-meta-{}", doc.document_id),
                     format!("{} (rev {rev}{p_tag})", doc.title),
                     format!(
@@ -3386,38 +3398,32 @@ impl WorkspaceWindow {
                         doc.document_id,
                         notebook_trust_label(doc.trust_state),
                         runtime_kind_label(doc.runtime_kind),
-                        human_plural(doc.cells.len(), "cell", "cells")
+                        Format::plural(doc.cells.len(), "cell", "cells")
                     ),
                     true,
                     select,
                     cx,
                 )
             });
-            grouped_rows("notebooks-saved-group", rows, cx).into_any_element()
+            UiSurface::group_rows("notebooks-saved-group", rows, cx).into_any_element()
         };
 
         let win_hook_id = self.window_id.clone();
         let win_hook_svc = self.service.clone();
         local_page_shell("local-notebooks-page")
             .when(editor_active, |el| {
-                el.child(window_mount_hook(move |window, cx| {
+                el.child(WindowStore::mount_hook(move |window, cx| {
                     ensure_notebook_rt_window_bound(&win_hook_id, &win_hook_svc, window, cx);
                 }))
             })
-            .child(page_header(
-                format!(
+            .child(PageHeader::new(format!(
                     "Notebooks · marimo {PINNED_MARIMO_VERSION} (Python {PINNED_PYTHON_VERSION})"
-                ),
-                Some(INLINE_EXEC_HONESTY_NOTE.into()),
-                Some(hdr_actions),
-                cx,
-            ))
-            .child(banner(
-                NoticeTone::Neutral,
-                "External Browser Execution Boundary",
-                MARIMO_SANDBOX_HONESTY_NOTICE,
-                cx,
-            ))
+                )).maybe_subtitle(Some(INLINE_EXEC_HONESTY_NOTE.into())).maybe_right(Some(hdr_actions)).render(cx))
+            .child(
+                PostureBanner::new(NoticeTone::Neutral, "External Browser Execution Boundary")
+                    .body(MARIMO_SANDBOX_HONESTY_NOTICE)
+                    .render(cx),
+            )
             .child(session_card)
             .when_some(state.notebook_error_notice.clone(), |el, msg| {
                 el.child(bordered_alert_card(
@@ -3431,33 +3437,32 @@ impl WorkspaceWindow {
                 ))
             })
             .when_some(state.notebook_launch_notice.clone(), |el, msg| {
-                el.child(banner(NoticeTone::InfoBlue, "Notebook Library", msg, cx))
+                el.child(PostureBanner::new(NoticeTone::InfoBlue, "Notebook Library").body(msg).render(cx))
             })
-            .child(input_bar(
+            .child(UiSurface::input_bar(
                 "notebook-import-path-input",
                 state.notebook_import_path_input.as_ref(),
                 import_actions,
             ))
-            .child(section_sub(
-                format!(
+            .child(UiSurface::section_header(format!(
                     "Saved Local Notebooks ({})",
-                    human_plural(saved_docs.len(), "notebook", "notebooks")
-                ),
-                "Read-only snapshot from NotebookService; zero fabricated notebooks when disk is empty.",
-                cx,
-            ))
+                    Format::plural(saved_docs.len(), "notebook", "notebooks")
+                ), Some(("Read-only snapshot from NotebookService; zero fabricated notebooks when disk is empty.").into()), cx))
             .child(saved_list)
             .when_some(sel_doc, |el, doc| {
                 el.child(self.render_selected_notebook_panel(doc, locked, cx))
             })
             .when_some(cell_editor, |el, ed| el.child(ed))
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 "Template Previews (Unsaved — Read-Only)",
-                "Select a template to preview its real generated marimo source before saving to \
-                 your library.",
+                Some(
+                    "Select a template to preview its real generated marimo source before saving \
+                     to your library."
+                        .into(),
+                ),
                 cx,
             ))
-            .child(wrap_bar().gap_1p5().children(
+            .child(UiSurface::bar().gap_1p5().children(
                 notebook_template_catalog().into_iter().map(|tpl| {
                     let slug = tpl.id.to_ascii_lowercase();
                     let active = sel_doc.is_none() && sel_tpl == slug;
@@ -3473,19 +3478,14 @@ impl WorkspaceWindow {
                     )
                 }),
             ))
-            .child(header_bar(
-                if state.notebook_diff_label.is_empty() {
+            .child(PageHeader::new(if state.notebook_diff_label.is_empty() {
                     format!("Template Preview (unsaved) · {sel_tpl}.py")
                 } else {
                     state.notebook_diff_label.clone()
-                },
-                Some(
+                }).compact().maybe_subtitle(Some(
                     "Authoritative marimo source & cell-edit diff powered by cloak_core::notebooks."
                         .into(),
-                ),
-                Some(diff_toggle),
-                cx,
-            ))
+                )).maybe_right(Some(diff_toggle)).render(cx))
             .child(
                 div()
                     .id("notebook-inline-diff-gutter")

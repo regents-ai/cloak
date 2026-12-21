@@ -50,11 +50,8 @@ use cloak_desktop_service::{
     LocalSpeculativeStrategy, PersistedImportedModel,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, action_group, action_row, banner, btn,
-    btn_pair, card_box, choice_btn, choice_strip, col, end_truncate, format_bytes,
-    format_thousands, grouped_rows, human_plural, input_bar, kv_sub, labeled_checkbox,
-    metrics_rows, middle_truncate, page_header, pick, progress_bar, quiet_value, row_sub, row_wrap,
-    section_card, section_heading_sm, section_sub, selectable_mono, wrap_bar,
+    BreakUiMode, Btn, FormPageBuilder, Format, MeterCard, MetricStrip, NoticeTone, PageHeader,
+    PostureBanner, PrivacyBadgeTone, Row, SectionTabs, UiSurface,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
@@ -478,21 +475,18 @@ impl WorkspaceWindow {
         let installed_count = all_models.iter().filter(|m| m.installed).count();
 
         local_page_shell("local-models-page")
-            .child(page_header(
-                "Local Models",
-                Some(
+            .child(PageHeader::new("Local Models").maybe_subtitle(Some(
                     format!(
                         "{} · {} GB RAM · {} · {} installed",
                         hw.gpu_backend,
                         ram,
                         hw.os_label,
-                        human_plural(installed_count, "model", "models")
+                        Format::plural(installed_count, "model", "models")
                     )
                     .into(),
-                ),
-                Some(
+                )).maybe_right(Some(
                     local_boundary_pill(
-                        pick(online_ok, "Direct HTTPS downloads enabled", "Zero external egress"),
+                        Format::pick(online_ok, "Direct HTTPS downloads enabled", "Zero external egress"),
                         if online_ok {
                             PrivacyBadgeTone::PrivateCloud
                         } else {
@@ -501,10 +495,8 @@ impl WorkspaceWindow {
                         cx,
                     )
                     .into_any_element(),
-                ),
-                cx,
-            ))
-            .child(btn(
+                )).render(cx))
+            .child(Btn::of(
                 "models-reveal-overrides",
                 "Show Model Overrides",
                 Btn::Ghost,
@@ -521,7 +513,7 @@ impl WorkspaceWindow {
             ))
             .when_some(location, |el, text| {
                 el.child(div().id("models-override-location").child(
-                    selectable_mono("models-override-path", text.clone(), cx).test_text(text),
+                    UiSurface::selectable_mono("models-override-path", text.clone(), cx).test_text(text),
                 ))
             })
             .when_some(return_link, |el, (ret_label, ret_url)| {
@@ -544,9 +536,9 @@ impl WorkspaceWindow {
                 None
             })
             .child(
-                col()
+                UiSurface::col()
                     .child(
-                        wrap_bar()
+                        UiSurface::bar()
                             .id("local-models-category-tabs")
                             .gap_1p5()
                             .children(ModelCategoryTab::ALL.iter().copied().map(|cat| {
@@ -554,9 +546,9 @@ impl WorkspaceWindow {
                                     .iter()
                                     .filter(|m| model_matches_category(m, cat))
                                     .count();
-                                choice_btn(
+                                Btn::choice(
                                     cat.id(),
-                                    format!("{} ({})", cat.label(), format_thousands(count as u64)),
+                                    format!("{} ({})", cat.label(), Format::thousands(count as u64)),
                                     cat == active_cat,
                                     cx.listener(move |this, _, _, cx| {
                                         this.update_local_ui(cx, |s| s.model_category = cat);
@@ -564,10 +556,10 @@ impl WorkspaceWindow {
                                 )
                             })),
                     )
-                    .child(quiet_value(active_cat.subtitle(), cx)),
+                    .child(UiSurface::quiet(active_cat.subtitle(), cx)),
             )
             .when_some(cross_tab_dl, |el, dl| {
-                let cancel = btn(
+                let cancel = Btn::of(
                     "models-cross-tab-cancel",
                     "Cancel",
                     Btn::Ghost,
@@ -581,7 +573,7 @@ impl WorkspaceWindow {
                     .and_then(|active| active.spec.files.first())
                     .map(|file| file.download_url(DEFAULT_HUGGINGFACE_BASE_URL));
                 el.child(
-                    card_box("models-cross-tab-download", cx)
+                    UiSurface::card("models-cross-tab-download", cx)
                         .gap_1()
                         .child(adaptive_row(dl.spec_id.clone(), None, cancel, cx))
                         .child(render_active_download_progress(dl, cx))
@@ -620,7 +612,7 @@ impl WorkspaceWindow {
                     // Launch instructions need more room than a fixed-height virtual row.
                     let (decisions, rows): (Vec<_>, Vec<_>) =
                         cat_models.into_iter().partition(|m| m.is_external_decision);
-                    col()
+                    UiSurface::col()
                         .children(decisions.iter().map(|m| render_card(m, cx)))
                         .child(render_virtual_rows(
                             "models-virtual-list",
@@ -633,23 +625,26 @@ impl WorkspaceWindow {
                         ))
                         .into_any_element()
                 } else {
-                    col()
+                    UiSurface::col()
                         .children(cat_models.iter().map(|model| render_card(model, cx)))
                         .into_any_element()
                 }
             })
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 "Model Studio, KV Cache & Local Engines",
-                "Inspect local GGUF/HF repos, fine-tune LoRA adapters, shred KV cache, manage \
-                 Apple Silicon MLX runtimes, or scan loopback servers.",
+                Some(
+                    "Inspect local GGUF/HF repos, fine-tune LoRA adapters, shred KV cache, manage \
+                     Apple Silicon MLX runtimes, or scan loopback servers."
+                        .into(),
+                ),
                 cx,
             ))
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .id("local-models-studio-tabs")
                     .gap_1p5()
                     .children(StudioToolTab::ALL.iter().copied().map(|tab| {
-                        choice_btn(
+                        Btn::choice(
                             tab.id(),
                             tab.label(),
                             tab == active_studio,
@@ -686,7 +681,7 @@ impl WorkspaceWindow {
                       next,
                       set: fn(&mut LocalInferencePolicy, bool),
                       notice: &'static str| {
-            act_btn(
+            Btn::act(
                 id,
                 label,
                 kind,
@@ -703,21 +698,21 @@ impl WorkspaceWindow {
             StudioToolTab::LoraSpeculative => (
                 "studio-lora-spec-group",
                 vec![
-                    row_sub(
+                    Row::sub(
                         "Unfiltered LoRA Adapter (Backend-Dependent · Next Load)",
                         format!(
                             "Status: {} · Saved on DesktopService local inference policy. Requires \
                              an installed pinned LoRA adapter and engine restart to apply (no live \
                              weight splice).",
-                            pick(lora_unfiltered, "Enabled for next load", "Disabled")
+                            Format::pick(lora_unfiltered, "Enabled for next load", "Disabled")
                         ),
                         toggle(
                             "studio-lora-unfiltered-toggle",
-                            pick(lora_unfiltered, "Disable LoRA Pref", "Enable LoRA Pref"),
+                            Format::pick(lora_unfiltered, "Disable LoRA Pref", "Enable LoRA Pref"),
                             active_button_style(lora_unfiltered),
                             !lora_unfiltered,
                             |p, next| p.lora_unfiltered_enabled = next,
-                            pick(
+                            Format::pick(
                                 lora_unfiltered,
                                 "Disabled Unfiltered LoRA preference in local inference policy.",
                                 "Saved Unfiltered LoRA preference (backend-dependent; applies on next model load).",
@@ -725,7 +720,7 @@ impl WorkspaceWindow {
                         ),
                         cx,
                     ),
-                    row_sub(
+                    Row::sub(
                         "Speculative Decoding & Draft Pairing (Backend-Dependent)",
                         format!(
                             "Stored preference: {spec_mode} · Saved to local-inference-policy.json. \
@@ -771,13 +766,13 @@ impl WorkspaceWindow {
                     format!(
                         "Active: {} · Requested: {}",
                         active_mode.label(),
-                        pick(req_sealed, "Sealed", "Ephemeral")
+                        Format::pick(req_sealed, "Sealed", "Ephemeral")
                     )
                 };
                 let mode_button = |id: &'static str, label: &'static str, kind, persist| {
-                    btn(
+                    Btn::of(
                         id,
-                        pick(shredding, "Working…", label),
+                        Format::pick(shredding, "Working…", label),
                         kind,
                         shredding || sess.locked,
                         cx.listener(move |this, _, _, cx| {
@@ -785,7 +780,7 @@ impl WorkspaceWindow {
                         }),
                     )
                 };
-                let kv_controls = row_wrap()
+                let kv_controls = UiSurface::row_wrap()
                     .when(pending_sealed_activation, |bar| {
                         bar.child(mode_button(
                             "kv-cache-activate-sealed",
@@ -796,13 +791,13 @@ impl WorkspaceWindow {
                     })
                     .child(mode_button(
                         "kv-cache-toggle-persist",
-                        pick(req_sealed, "Switch to Ephemeral", "Persist (Sealed)"),
+                        Format::pick(req_sealed, "Switch to Ephemeral", "Persist (Sealed)"),
                         Btn::Ghost,
                         !req_sealed,
                     ))
-                    .child(btn(
+                    .child(Btn::of(
                         "kv-cache-shred-all",
-                        pick(shredding, "Shredding…", "Shred KV Cache"),
+                        Format::pick(shredding, "Shredding…", "Shred KV Cache"),
                         Btn::Danger,
                         sess.locked
                             || shredding
@@ -814,19 +809,19 @@ impl WorkspaceWindow {
                             this.trigger_kv_cache_shred_async(cx);
                         }),
                     ));
-                let mut kv_rows = vec![row_sub(
+                let mut kv_rows = vec![Row::sub(
                     "Encrypted KV Prefix Cache (XChaCha20-Poly1305)",
                     format!(
                         "{mode_detail} · Key gen {key_gen} · {} cached ({} / 2.0 GB LRU cap) · \
                          HMAC-SHA256 filenames.",
-                        human_plural(live_entries, "prefix", "prefixes"),
-                        format_bytes(live_bytes)
+                        Format::plural(live_entries, "prefix", "prefixes"),
+                        Format::bytes(live_bytes)
                     ),
                     kv_controls,
                     cx,
                 )];
                 if let Some(err) = last_err {
-                    kv_rows.push(kv_sub(
+                    kv_rows.push(Row::kv_sub(
                         "Last KV Cache Runtime Error",
                         err,
                         "Action needed",
@@ -838,7 +833,7 @@ impl WorkspaceWindow {
             StudioToolTab::PowerTools => (
                 "studio-power-tools-group",
                 vec![
-                    row_sub(
+                    Row::sub(
                         "Thinking Budget Cap (DesktopService Request Policy)",
                         format!(
                             "Saved policy: {} · Persisted to local-inference-policy.json and \
@@ -848,7 +843,7 @@ impl WorkspaceWindow {
                             if thinking_budget == 0 {
                                 "Off (0 tokens)".into()
                             } else {
-                                human_plural(thinking_budget as usize, "token", "tokens")
+                                Format::plural(thinking_budget as usize, "token", "tokens")
                             }
                         ),
                         policy_choices(
@@ -870,21 +865,21 @@ impl WorkspaceWindow {
                         ),
                         cx,
                     ),
-                    row_sub(
+                    Row::sub(
                         "Repetition-Loop Circuit Breaker (DesktopService Post-Response Policy)",
                         format!(
                             "Saved policy: {} · Persisted to local-inference-policy.json and \
                              exposed via DesktopService::guard_local_completion_text / \
                              guard_local_completion_json for local chat runtime callers.",
-                            pick(rep_guard, "Enabled", "Disabled")
+                            Format::pick(rep_guard, "Enabled", "Disabled")
                         ),
                         toggle(
                             "power-repetition-guard",
-                            pick(rep_guard, "Disable Guard", "Enable Guard"),
+                            Format::pick(rep_guard, "Disable Guard", "Enable Guard"),
                             Btn::Ghost,
                             !rep_guard,
                             |p, next| p.repetition_guard_enabled = next,
-                            pick(
+                            Format::pick(
                                 rep_guard,
                                 "Saved Repetition-Loop Circuit Breaker (disabled) on DesktopService local inference policy.",
                                 "Saved Repetition-Loop Circuit Breaker (enabled) on DesktopService local inference policy.",
@@ -896,11 +891,11 @@ impl WorkspaceWindow {
             ),
             StudioToolTab::StagedDecision => (
                 "studio-staged-decision-group",
-                vec![row_sub(
+                vec![Row::sub(
                     "Staged Decision Model (NVIDIA Nemotron-3.5-Decision-8B-NVFP4 · Backend-Dependent)",
                     format!(
                         "{} Staged decisions require an NVIDIA Blackwell GPU via vLLM or SGLang serving /v1/systemone.",
-                        pick(
+                        Format::pick(
                             nemotron_installed,
                             "Weights detected on disk.",
                             "Weights are not staged on disk."
@@ -908,7 +903,7 @@ impl WorkspaceWindow {
                     ),
                     toggle(
                         "staged-decision-toggle",
-                        pick(staged_decision, "Disable Preference", "Enable Preference"),
+                        Format::pick(staged_decision, "Disable Preference", "Enable Preference"),
                         Btn::Ghost,
                         !staged_decision,
                         |p, next| p.staged_decision_enabled = next,
@@ -924,9 +919,9 @@ impl WorkspaceWindow {
                 )],
             ),
         };
-        let group = grouped_rows(gid, rows, cx);
+        let group = UiSurface::group_rows(gid, rows, cx);
         if active_studio == StudioToolTab::LoraSpeculative {
-            col()
+            UiSurface::col()
                 .child(group)
                 .child(self.render_lora_studio_panel(cx))
                 .into_any_element()
@@ -981,7 +976,7 @@ impl WorkspaceWindow {
             .sandbox_posture
             .as_ref()
             .is_some_and(WorkerSandboxPosture::p2p_allowed);
-        let transport_choice = row_sub(
+        let transport_choice = Row::sub(
             "Transfer Transport",
             if !online_ok {
                 "Local only, Anonymous cloud and Offline session block HTTPS and P2P transfers."
@@ -990,7 +985,7 @@ impl WorkspaceWindow {
             } else {
                 "8x HTTPS is available. Confined P2P requires OS worker confinement."
             },
-            choice_strip(
+            SectionTabs::choices(
                 "swarm-transport",
                 &[
                     (SwarmTransportMode::ParallelHttps8x, "8x Parallel HTTPS"),
@@ -1021,7 +1016,7 @@ impl WorkspaceWindow {
             .map(sandbox_posture_short_label)
             .unwrap_or("Probing sandbox…");
         let posture_sub = match posture {
-            Some(p) if !p.sandbox_enforced => end_truncate(&p.detail, 54),
+            Some(p) if !p.sandbox_enforced => Format::end_truncate(&p.detail, 54),
             Some(_) if sw.worker_binary_available => "cloak-share-worker ready".into(),
             Some(_) => "HTTPS ready · worker binary absent".into(),
             None => "Checking OS confinement".into(),
@@ -1039,7 +1034,7 @@ impl WorkspaceWindow {
             .map(|info| {
                 format!(
                     "{} verified · {}",
-                    format_thousands(info.verified_entries as u64),
+                    Format::thousands(info.verified_entries as u64),
                     info.fetched_at.format("%Y-%m-%d %H:%M UTC")
                 )
             })
@@ -1077,32 +1072,34 @@ impl WorkspaceWindow {
         };
 
         local_page_shell("local-swarm-page")
-            .child(page_header(
-                "Swarm · OpenFace 10x Hub & PirateFace",
-                Some(
-                    "Verify Ed25519-witnessed snapshots locally, download via 8x \
+            .child(
+                PageHeader::new("Swarm · OpenFace 10x Hub & PirateFace")
+                    .maybe_subtitle(Some(
+                        "Verify Ed25519-witnessed snapshots locally, download via 8x \
                      parallel HTTPS or confined P2P, adopt bundles into Chat, and \
                      deduplicate weights."
-                        .into(),
-                ),
-                Some(local_boundary_pill(pill_text, pill_tone, cx).into_any_element()),
-                cx,
-            ))
+                            .into(),
+                    ))
+                    .maybe_right(Some(
+                        local_boundary_pill(pill_text, pill_tone, cx).into_any_element(),
+                    ))
+                    .render(cx),
+            )
             .children(mode_switch)
-            .child(metrics_rows(
+            .child(MetricStrip::tuples(
                 [
                     ("Worker Sandbox", posture_label.to_owned(), posture_sub),
                     (
                         "Witness Catalog",
-                        format_thousands(catalog_count),
+                        Format::thousands(catalog_count),
                         snapshot_sub,
                     ),
                     (
                         "Committed Bundles",
-                        format_thousands(install_count as u64),
+                        Format::thousands(install_count as u64),
                         format!(
                             "{} active",
-                            human_plural(active_transfer_count, "transfer", "transfers")
+                            Format::plural(active_transfer_count, "transfer", "transfers")
                         ),
                     ),
                     (
@@ -1111,10 +1108,10 @@ impl WorkspaceWindow {
                         if active_seed_count > 0 {
                             format!(
                                 "{} active",
-                                human_plural(active_seed_count, "seed", "seeds")
+                                Format::plural(active_seed_count, "seed", "seeds")
                             )
                         } else {
-                            pick(seeding_on, "Opt-in armed", "Seeding off").into()
+                            Format::pick(seeding_on, "Opt-in armed", "Seeding off").into()
                         },
                     ),
                 ],
@@ -1151,7 +1148,7 @@ impl WorkspaceWindow {
                     )
                     .into_any_element()
                 });
-                el.child(action_group(
+                el.child(FormPageBuilder::group_section(
                     "swarm-committed-installs-group",
                     "Committed Verified Swarm Bundles",
                     Some(
@@ -1160,6 +1157,7 @@ impl WorkspaceWindow {
                             .into(),
                     ),
                     rows,
+                    None,
                     cx,
                 ))
             })
@@ -1192,7 +1190,7 @@ impl WorkspaceWindow {
         let syncing = sw.snapshot_sync.is_armed();
         let fetching = sw.pirateface_fetch.is_armed();
         let cap_button = |id, label, disabled, adjust: fn(u32) -> u32| {
-            btn(
+            Btn::of(
                 id,
                 label,
                 Btn::Ghost,
@@ -1204,17 +1202,17 @@ impl WorkspaceWindow {
                 }),
             )
         };
-        grouped_rows(
+        UiSurface::group_rows(
             "swarm-transport-group",
             [
                 transport_choice,
-                row_sub(
+                Row::sub(
                     "Confined P2P seeding and upload cap for new seeds",
                     "Seeding is off by default and requires redistribution rights. \
                      Local only, Anonymous cloud and Offline session disable seeding.",
-                    row_wrap()
+                    UiSurface::row_wrap()
                         .gap_2()
-                        .child(labeled_checkbox(
+                        .child(UiSurface::checkbox(
                             "swarm-seeding-toggle",
                             "Allow seeding",
                             ui.swarm_seeding_enabled,
@@ -1258,26 +1256,26 @@ impl WorkspaceWindow {
                         )),
                     cx,
                 ),
-                row_sub(
+                Row::sub(
                     "Catalog Sync, CoW Dedupe & External Export",
                     "Sync offline Ed25519 snapshots, inspect PirateFace Spotlight, \
                      scan duplicate weights, or export verified bundles via CoW.",
-                    row_wrap()
-                        .child(btn(
+                    UiSurface::row_wrap()
+                        .child(Btn::of(
                             "swarm-sync-snapshot-btn",
-                            pick(syncing, "Syncing…", "Sync OpenFace Snapshot"),
+                            Format::pick(syncing, "Syncing…", "Sync OpenFace Snapshot"),
                             Btn::Primary,
                             !downloads.online_ok || syncing,
                             cx.listener(|this, _, _, cx| this.trigger_openface_snapshot_sync(cx)),
                         ))
-                        .child(btn(
+                        .child(Btn::of(
                             "swarm-pirateface-load-btn",
-                            pick(fetching, "Loading…", "PirateFace Spotlight"),
+                            Format::pick(fetching, "Loading…", "PirateFace Spotlight"),
                             Btn::Ghost,
                             !downloads.online_ok || fetching,
                             cx.listener(|this, _, _, cx| this.trigger_pirateface_home_fetch(cx)),
                         ))
-                        .child(labeled_checkbox(
+                        .child(UiSurface::checkbox(
                             "swarm-cow-toggle",
                             "OS CoW",
                             ui.swarm_cow_cross_seed,
@@ -1287,21 +1285,21 @@ impl WorkspaceWindow {
                                 this.update_local_ui(cx, |s| s.swarm_cow_cross_seed = v);
                             }),
                         ))
-                        .child(btn(
+                        .child(Btn::of(
                             "swarm-cache-dedupe",
-                            pick(sw.running_dedupe, "Scanning…", "Dedupe Cache"),
+                            Format::pick(sw.running_dedupe, "Scanning…", "Dedupe Cache"),
                             Btn::Ghost,
                             sw.running_dedupe,
                             cx.listener(|this, _, _, cx| this.trigger_swarm_dedupe(false, cx)),
                         ))
-                        .child(btn(
+                        .child(Btn::of(
                             "swarm-cross-seed-scan",
-                            pick(sw.running_cross_seed, "Scanning…", "Cross-Seed Scan"),
+                            Format::pick(sw.running_cross_seed, "Scanning…", "Cross-Seed Scan"),
                             Btn::Ghost,
                             sw.running_cross_seed,
                             cx.listener(|this, _, _, cx| this.trigger_swarm_cross_seed_scan(cx)),
                         ))
-                        .child(act_btn(
+                        .child(Btn::act(
                             "swarm-refresh-btn",
                             "Refresh",
                             Btn::Ghost,
@@ -1634,7 +1632,7 @@ impl WorkspaceWindow {
                             s.selected_model_id = None;
                         }
                     }
-                    let files = human_plural(out.removed_files.len(), "file", "files");
+                    let files = Format::plural(out.removed_files.len(), "file", "files");
                     let kept = out.preserved_sidecars.len();
                     s.status_notice = Some(if out.removed_files.is_empty() && !out.removed_dir {
                         format!("{name} was already absent from disk.")
@@ -1925,8 +1923,8 @@ impl WorkspaceWindow {
             s.blocked_download_label = None;
             s.status_notice = Some(format!(
                 "Connecting to download {display_name} ({} across {})…",
-                format_bytes(active.total_bytes),
-                human_plural(active.total_files, "file", "files")
+                Format::bytes(active.total_bytes),
+                Format::plural(active.total_files, "file", "files")
             ));
             s.active_download = Some(active);
             cx.notify();
@@ -1985,14 +1983,14 @@ impl WorkspaceWindow {
                                 let notice = if status.installed {
                                     format!(
                                         "Installed and verified {display_name} ({} across {}, SHA-256 receipt {}).",
-                                        format_bytes(receipt.total_bytes),
-                                        human_plural(receipt.files.len(), "file", "files"),
+                                        Format::bytes(receipt.total_bytes),
+                                        Format::plural(receipt.files.len(), "file", "files"),
                                         receipt.receipt_id
                                     )
                                 } else {
                                     format!(
                                         "Verification incomplete for {display_name} ({} on disk). Try downloading again.",
-                                        format_bytes(status.installed_bytes)
+                                        Format::bytes(status.installed_bytes)
                                     )
                                 };
                                 (status, notice)
@@ -2192,7 +2190,7 @@ impl WorkspaceWindow {
                         format!(
                             "Privacy mode tightened: stopped {} active Swarm {}.",
                             outcome.stopped_live,
-                            pick(outcome.stopped_live == 1, "transfer", "transfers")
+                            Format::pick(outcome.stopped_live == 1, "transfer", "transfers")
                         ),
                         cx,
                     );
@@ -2450,7 +2448,7 @@ impl WorkspaceWindow {
                 let msg = match res {
                     Ok(sync) => format!(
                         "Synced OpenFace snapshot ({} verified entries).",
-                        format_thousands(sync.verified_entries as u64)
+                        Format::thousands(sync.verified_entries as u64)
                     ),
                     Err(err) => format!("OpenFace snapshot sync failed: {err}"),
                 };
@@ -2477,7 +2475,7 @@ impl WorkspaceWindow {
                         s.pirateface_home = Some(home);
                         format!(
                             "Loaded {} PirateFace Spotlight listing(s).",
-                            format_thousands(n as u64)
+                            Format::thousands(n as u64)
                         )
                     }
                     Err(err) => format!("PirateFace Spotlight lookup failed: {err}"),
@@ -2655,7 +2653,7 @@ impl WorkspaceWindow {
             s.swarm_pending_p2p_repo = None;
             s.status_notice = Some(format!(
                 "Starting {} transfer for {repo_label}…",
-                pick(
+                Format::pick(
                     matches!(transport_mode, DownloadTransportMode::P2pConfined),
                     "confined P2P",
                     "8x parallel HTTPS",
@@ -2717,7 +2715,7 @@ impl WorkspaceWindow {
                     st.kind,
                     st.repo_id,
                     st.id,
-                    format_bytes(st.total_bytes)
+                    Format::bytes(st.total_bytes)
                 )
             },
             move |err| format!("Could not start Swarm transfer for {repo_label}: {err}"),
@@ -2737,7 +2735,7 @@ impl WorkspaceWindow {
                 let msg = match res {
                     Ok(n) => format!(
                         "Stopped {} ({label}).",
-                        human_plural(n, "Swarm transfer", "Swarm transfers")
+                        Format::plural(n, "Swarm transfer", "Swarm transfers")
                     ),
                     Err(err) => format!("Stop warning ({label}): {err}"),
                 };
@@ -2756,7 +2754,7 @@ impl WorkspaceWindow {
                 let notice = match res {
                     Ok(n) if n > 0 => Some(format!(
                         "Stopped {} after disabling seeding.",
-                        human_plural(n, "active seed", "active seeds")
+                        Format::plural(n, "active seed", "active seeds")
                     )),
                     Err(err) => Some(format!("Seed stop warning: {err}")),
                     Ok(_) => None,
@@ -2865,7 +2863,7 @@ impl WorkspaceWindow {
                 let detail = thread
                     .and_then(|t| t.route_change_prompt.as_deref())
                     .unwrap_or_else(|| {
-                        pick(
+                        Format::pick(
                             selected,
                             "Selected for Local Chat.",
                             "Your current chat was left unchanged.",
@@ -2932,14 +2930,14 @@ impl WorkspaceWindow {
                     format!(
                         "CoW dedupe finished: {} file(s) deduplicated, {} reclaimed.",
                         report.files_deduped,
-                        format_bytes(report.reclaimed_bytes)
+                        Format::bytes(report.reclaimed_bytes)
                     )
                 } else {
                     format!(
                         "Dedupe dry-run scanned {} file(s): {} duplicate(s), {} reclaimable.",
-                        format_thousands(report.files_scanned as u64),
-                        format_thousands(report.duplicate_files as u64),
-                        format_bytes(report.reclaimable_bytes)
+                        Format::thousands(report.files_scanned as u64),
+                        Format::thousands(report.duplicate_files as u64),
+                        Format::bytes(report.reclaimable_bytes)
                     )
                 }
             },
@@ -2970,9 +2968,9 @@ impl WorkspaceWindow {
             move |report| {
                 format!(
                     "Cross-seed scan visited {} file(s): {} repo match(es) ({} full).",
-                    format_thousands(report.stats.files_visited as u64),
-                    format_thousands(report.stats.matched_repos as u64),
-                    format_thousands(report.stats.full_repos as u64),
+                    Format::thousands(report.stats.files_visited as u64),
+                    Format::thousands(report.stats.matched_repos as u64),
+                    Format::thousands(report.stats.full_repos as u64),
                 )
             },
             cx,
@@ -3006,7 +3004,7 @@ impl WorkspaceWindow {
                     Some(format!(
                         "CoW-ingested {} ({}, {} clone(s), {} copy(ies)) as verified bundle {}.",
                         ing.repo_id,
-                        format_bytes(ing.total_bytes),
+                        Format::bytes(ing.total_bytes),
                         ing.cow_clones,
                         ing.atomic_copies,
                         ing.install_id
@@ -3033,7 +3031,7 @@ impl WorkspaceWindow {
                 format!(
                     "Exported {} to Hugging Face cache ({}, {} CoW clones).",
                     report.repo_id,
-                    format_bytes(report.total_bytes),
+                    Format::bytes(report.total_bytes),
                     report.cow_clones
                 )
             },
@@ -3192,7 +3190,7 @@ fn percent_u64(done: u64, total: u64) -> u64 {
 pub(super) fn download_progress(done: u64, total: u64) -> (u64, String) {
     (
         percent_u64(done, total),
-        format!("{} / {}", format_bytes(done), format_bytes(total)),
+        format!("{} / {}", Format::bytes(done), Format::bytes(total)),
     )
 }
 
@@ -3201,7 +3199,7 @@ fn render_models_return_bar(
     ret_url: &'static str,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Div {
-    wrap_bar()
+    UiSurface::bar()
         .justify_between()
         .px_3()
         .py_1p5()
@@ -3209,12 +3207,12 @@ fn render_models_return_bar(
         .bg(cx.theme().secondary)
         .border_1()
         .border_color(cx.theme().border)
-        .child(div().flex_1().min_w_0().child(quiet_value(
+        .child(div().flex_1().min_w_0().child(UiSurface::quiet(
             format!("Opened from {ret_label} · Return route: {ret_url}"),
             cx,
         )))
         .child(
-            act_btn(
+            Btn::act(
                 "local-models-return-btn",
                 format!("← Return to {ret_label}"),
                 Btn::Primary,
@@ -3236,7 +3234,7 @@ fn model_card(
     subtitle: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    section_card(id, title, Some(subtitle.into()), cx)
+    UiSurface::titled_card(id, title, Some(subtitle.into()), None, cx)
 }
 
 fn render_recommended_model_card(
@@ -3258,13 +3256,13 @@ fn render_recommended_model_card(
         cx,
     )
     .child(
-        wrap_bar()
+        UiSurface::bar()
             .justify_between()
-            .child(quiet_value(
+            .child(UiSurface::quiet(
                 format!(
                     "{} · {} · {}",
                     model_requirements(rec),
-                    pick(fits, "Fits this machine", "Needs more RAM"),
+                    Format::pick(fits, "Fits this machine", "Needs more RAM"),
                     rec.license
                 ),
                 cx,
@@ -3274,7 +3272,7 @@ fn render_recommended_model_card(
     .children(model_download_details(rec, rec_active, cx))
     .child(render_wrapped_url_row(
         "recommended-model-url",
-        pick(
+        Format::pick(
             rec.pinned_catalog_id.is_some(),
             "Hugging Face download source",
             "Hugging Face model repo (manual import)",
@@ -3283,7 +3281,7 @@ fn render_recommended_model_card(
         cx,
     ))
     .when(!online_ok && !rec.installed, |card| {
-        let target = blocked_label.unwrap_or(pick(
+        let target = blocked_label.unwrap_or(Format::pick(
             rec.pinned_catalog_id.is_some(),
             &rec.display_name,
             "Local model downloads",
@@ -3321,7 +3319,7 @@ fn render_high_ram_abliterated_mlx_card(
         let fit = if host_ram_gib < m.min_ram_gib {
             format!("Needs {} GB RAM", m.min_ram_gib)
         } else {
-            pick(
+            Format::pick(
                 best_abliterated_id == Some(m.id.as_str()),
                 "Best fit",
                 "Fits RAM",
@@ -3332,7 +3330,7 @@ fn render_high_ram_abliterated_mlx_card(
             "{} · {:.1} GB download · {fit}",
             m.display_name, m.download_gb
         );
-        quiet_value(line, cx)
+        UiSurface::quiet(line, cx)
     }))
     .child(render_wrapped_url_row(
         "models-high-ram-mlx-url",
@@ -3340,7 +3338,7 @@ fn render_high_ram_abliterated_mlx_card(
         &first.download_url,
         cx,
     ));
-    Some(card.child(act_btn(
+    Some(card.child(Btn::act(
         "models-open-uncensored-tab",
         "Show in Uncensored / Abliterated",
         Btn::Ghost,
@@ -3370,8 +3368,8 @@ fn render_swarm_p2p_confirm_card(
              remains OFF unless separately enabled.",
         cx,
     )
-    .child(btn_pair(
-        btn(
+    .child(Btn::pair(
+        Btn::of(
             "swarm-p2p-confirm-go",
             "Download via Confined P2P",
             Btn::Primary,
@@ -3385,7 +3383,7 @@ fn render_swarm_p2p_confirm_card(
                 );
             }),
         ),
-        act_btn(
+        Btn::act(
             "swarm-p2p-confirm-cancel",
             "Cancel",
             Btn::Ghost,
@@ -3401,7 +3399,7 @@ fn render_swarm_reports_and_transfers(
     cow_cross_seed: bool,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    col()
+    UiSurface::col()
         .when_some(sw.last_adopted.as_ref(), |el, adopted| {
             let adopted_open = adopted.clone();
             el.child(
@@ -3413,12 +3411,12 @@ fn render_swarm_reports_and_transfers(
                         adopted.model_id,
                         adopted.filename,
                         adopted.format.to_uppercase(),
-                        format_bytes(adopted.total_bytes)
+                        Format::bytes(adopted.total_bytes)
                     ),
                     cx,
                 )
-                .child(btn_pair(
-                    act_btn(
+                .child(Btn::pair(
+                    Btn::act(
                         "swarm-open-adopted-chat",
                         "Use in Chat",
                         Btn::Primary,
@@ -3430,7 +3428,7 @@ fn render_swarm_reports_and_transfers(
                             this.select_sphere(CloakSphere::Chat, window, cx);
                         }),
                     ),
-                    act_btn(
+                    Btn::act(
                         "swarm-view-in-local-models",
                         "View in Local Models",
                         Btn::Ghost,
@@ -3447,11 +3445,11 @@ fn render_swarm_reports_and_transfers(
         .when(!live_transfers.is_empty(), |el| {
             let mut rows: Vec<AnyElement> = Vec::new();
             if active_transfer_count > 0 {
-                rows.push(action_row(
+                rows.push(Row::action(
                     "Active Swarm Transfers",
                     format!(
                         "{} running inside Cloak's transfer boundary.",
-                        human_plural(active_transfer_count, "transfer", "transfers")
+                        Format::plural(active_transfer_count, "transfer", "transfers")
                     ),
                     (
                         "swarm-stop-all-btn",
@@ -3475,7 +3473,11 @@ fn render_swarm_reports_and_transfers(
                     .take(active_transfer_count.max(8))
                     .map(|tr| render_live_transfer_row(tr, cx).into_any_element()),
             );
-            el.child(grouped_rows("swarm-live-transfers-group", rows, cx))
+            el.child(UiSurface::group_rows(
+                "swarm-live-transfers-group",
+                rows,
+                cx,
+            ))
         })
         .when_some(sw.last_dedupe_report.as_ref(), |el, d| {
             let has_dups = d.dry_run && d.duplicate_files > 0 && !sw.running_dedupe;
@@ -3484,33 +3486,33 @@ fn render_swarm_reports_and_transfers(
                     "swarm-dedupe-report-card",
                     format!(
                         "Weight Cache Dedupe · {} scanned · {} duplicate(s)",
-                        format_thousands(d.files_scanned as u64),
-                        format_thousands(d.duplicate_files as u64)
+                        Format::thousands(d.files_scanned as u64),
+                        Format::thousands(d.duplicate_files as u64)
                     ),
                     format!(
                         "Reclaimable: {} · Reclaimed: {} · {}",
-                        format_bytes(d.reclaimable_bytes),
-                        format_bytes(d.reclaimed_bytes),
+                        Format::bytes(d.reclaimable_bytes),
+                        Format::bytes(d.reclaimed_bytes),
                         d.note
                     ),
                     cx,
                 )
                 .when(has_dups, |card| {
                     card.child(
-                        row_wrap()
+                        UiSurface::row_wrap()
                             .gap_2()
-                            .child(btn(
+                            .child(Btn::of(
                                 "swarm-cache-dedupe-apply",
                                 format!(
                                     "Apply OS CoW Dedupe ({})",
-                                    format_bytes(d.reclaimable_bytes)
+                                    Format::bytes(d.reclaimable_bytes)
                                 ),
                                 Btn::Primary,
                                 !cow_cross_seed,
                                 cx.listener(|this, _, _, cx| this.trigger_swarm_dedupe(true, cx)),
                             ))
                             .when(!cow_cross_seed, |row| {
-                                row.child(quiet_value(
+                                row.child(UiSurface::quiet(
                                     "Enable OS CoW above to apply Copy-on-Write deduplication.",
                                     cx,
                                 ))
@@ -3530,14 +3532,14 @@ fn render_swarm_reports_and_transfers(
                     "swarm-cross-seed-report-card",
                     format!(
                         "Local Cross-Seed Scan · {} repo match(es) · {} full",
-                        format_thousands(cs.stats.matched_repos as u64),
-                        format_thousands(cs.stats.full_repos as u64)
+                        Format::thousands(cs.stats.matched_repos as u64),
+                        Format::thousands(cs.stats.full_repos as u64)
                     ),
                     format!(
                         "Visited {} file(s) across {} cache dir(s); {} matched.",
-                        format_thousands(cs.stats.files_visited as u64),
+                        Format::thousands(cs.stats.files_visited as u64),
                         cs.scanned_dirs.len(),
-                        format_bytes(cs.stats.matched_bytes)
+                        Format::bytes(cs.stats.matched_bytes)
                     ),
                     cx,
                 )
@@ -3547,14 +3549,14 @@ fn render_swarm_reports_and_transfers(
                         m.repo_id.clone(),
                         m.matched_files.clone(),
                     );
-                    row_sub(
-                        middle_truncate(&m.repo_id, 52),
+                    Row::sub(
+                        Format::middle_truncate(&m.repo_id, 52),
                         format!(
                             "{} · {} · permissive license ready for isolated CoW ingest",
-                            format_bytes(m.matched_bytes),
+                            Format::bytes(m.matched_bytes),
                             m.license.as_deref().unwrap_or("License unspecified")
                         ),
-                        btn(
+                        Btn::of(
                             format!("swarm-cross-seed-ingest-{ix}-{}", m.infohash_v2),
                             "CoW Ingest",
                             Btn::Primary,
@@ -3579,11 +3581,11 @@ fn render_swarm_reports_and_transfers(
                 format!("Exported to Hugging Face Cache · {}", hf.repo_id),
                 format!(
                     "{} ({}) · {} CoW clone(s), {} atomic copy(ies) · {}",
-                    human_plural(hf.files_written, "file", "files"),
-                    format_bytes(hf.total_bytes),
+                    Format::plural(hf.files_written, "file", "files"),
+                    Format::bytes(hf.total_bytes),
                     hf.cow_clones,
                     hf.atomic_copies,
-                    middle_truncate(&hf.repo_cache_dir, 64)
+                    Format::middle_truncate(&hf.repo_cache_dir, 64)
                 ),
                 cx,
             ))
@@ -3596,11 +3598,11 @@ fn render_swarm_reports_and_transfers(
                     format!("Prepared Ollama Modelfile · {}", ol.model_name),
                     format!(
                         "Isolated GGUF + owner-only Modelfile ready: {}",
-                        middle_truncate(&ol.command_hint, 80)
+                        Format::middle_truncate(&ol.command_hint, 80)
                     ),
                     cx,
                 )
-                .child(act_btn(
+                .child(Btn::act(
                     "swarm-ollama-copy-cmd",
                     "Copy ollama create command",
                     Btn::Ghost,
@@ -3626,7 +3628,7 @@ impl SwarmDownloads {
     }
 
     fn label(self) -> &'static str {
-        pick(self.p2p, "P2P", "HTTPS 8x")
+        Format::pick(self.p2p, "P2P", "HTTPS 8x")
     }
 
     fn button(
@@ -3640,7 +3642,7 @@ impl SwarmDownloads {
         let disabled = !self.online_ok
             || has_issue
             || (self.p2p && (!witness_ok || !self.posture_p2p_allowed));
-        btn(
+        Btn::of(
             id,
             self.label(),
             Btn::Primary,
@@ -3678,13 +3680,13 @@ fn render_swarm_pirateface_section(
         };
         vrow_line(
             format!("swarm-pf-spot-{id}"),
-            format!("Spotlight · {}", middle_truncate(&sp.repo_id, 56)),
+            format!("Spotlight · {}", Format::middle_truncate(&sp.repo_id, 56)),
             format!(
                 "{} · {} · {} · {}",
-                format_bytes(sp.size_bytes),
-                human_plural(sp.seeders as usize, "seeder", "seeders"),
+                Format::bytes(sp.size_bytes),
+                Format::plural(sp.seeders as usize, "seeder", "seeders"),
                 sp.license.as_deref().unwrap_or("license unspecified"),
-                pick(
+                Format::pick(
                     sp.openface_witness_verified,
                     "Cross-verified in OpenFace snapshot",
                     "PirateFace SHA-256 verified"
@@ -3695,11 +3697,12 @@ fn render_swarm_pirateface_section(
         )
         .into_any_element()
     });
-    action_group(
+    FormPageBuilder::group_section(
         "swarm-pirateface-group",
         "PirateFace Spotlight",
         Some(pf.note.clone().into()),
         rows,
+        None,
         cx,
     )
 }
@@ -3719,7 +3722,7 @@ fn format_swarm_catalog_row_meta(
     let witness_lbl = if witness_ok {
         format!(
             "{} Ed25519 verified",
-            human_plural(it.locally_verified_witnesses, "witness", "witnesses")
+            Format::plural(it.locally_verified_witnesses, "witness", "witnesses")
         )
     } else {
         "Unverified witness (P2P blocked)".into()
@@ -3731,7 +3734,7 @@ fn format_swarm_catalog_row_meta(
     if it.auxiliary_gguf_filtered_count > 0 {
         extras.push(format!(
             "{} filtered",
-            human_plural(
+            Format::plural(
                 it.auxiliary_gguf_filtered_count,
                 "auxiliary GGUF",
                 "auxiliary GGUFs"
@@ -3745,11 +3748,11 @@ fn format_swarm_catalog_row_meta(
     };
     format!(
         "rev {} · {} · {} · {}{extra_suffix} · {witness_lbl} · {}{warn_suffix}",
-        middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
-        format_bytes(it.total_size_bytes),
-        human_plural(it.seeder_count as usize, "peer", "peers"),
+        Format::middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
+        Format::bytes(it.total_size_bytes),
+        Format::plural(it.seeder_count as usize, "peer", "peers"),
         it.health,
-        middle_truncate(url, if narrow_320 { 22 } else { 44 })
+        Format::middle_truncate(url, if narrow_320 { 22 } else { 44 })
     )
 }
 
@@ -3765,12 +3768,12 @@ fn render_swarm_catalog_section(
             rows,
             (
                 "swarm-empty-state",
-                pick(
+                Format::pick(
                     has_catalog,
                     "No matching models",
                     "No cached OpenFace snapshot entries on this device",
                 ),
-                pick(
+                Format::pick(
                     has_catalog,
                     "Try another search or clear the filter.",
                     "Click Sync OpenFace Snapshot in Private cloud to download the offline catalog, or load PirateFace Spotlight.",
@@ -3800,7 +3803,7 @@ fn render_swarm_catalog_section(
                 if !it.pickle_warning_files.is_empty() {
                     warnings.push(format!(
                         "Pickle warning ({})",
-                        human_plural(it.pickle_warning_files.len(), "file", "files")
+                        Format::plural(it.pickle_warning_files.len(), "file", "files")
                     ));
                 }
                 if it.has_python_code {
@@ -3816,7 +3819,7 @@ fn render_swarm_catalog_section(
                 };
                 vrow_line(
                     format!("swarm-row-{}", row.selection.id),
-                    middle_truncate(&it.repo_id, if narrow_320 { 28 } else { 64 }),
+                    Format::middle_truncate(&it.repo_id, if narrow_320 { 28 } else { 64 }),
                     format_swarm_catalog_row_meta(it, &url, &warn_suffix, narrow_320),
                     downloads.button(
                         format!("swarm-dl-{}", row.selection.id),
@@ -3845,21 +3848,21 @@ fn render_swarm_catalog_section(
                 let (repo_for_dl, witness_ok) = (item.repo_id.clone(), item.witness_verified);
                 vrow_line(
                     format!("swarm-row-{}", item.id),
-                    middle_truncate(&item.repo_id, if narrow_320 { 28 } else { 64 }),
+                    Format::middle_truncate(&item.repo_id, if narrow_320 { 28 } else { 64 }),
                     format!(
                         "rev {} · {} · {} · {} · {} · {}",
-                        middle_truncate(&item.revision, if narrow_320 { 8 } else { 14 }),
+                        Format::middle_truncate(&item.revision, if narrow_320 { 8 } else { 14 }),
                         item.size_label,
-                        human_plural(item.seeders as usize, "peer", "peers"),
+                        Format::plural(item.seeders as usize, "peer", "peers"),
                         item.health_label,
-                        pick(
+                        Format::pick(
                             witness_ok,
                             "OpenFace Ed25519 verified",
                             "Unverified witness (P2P blocked)"
                         ),
-                        middle_truncate(&item.source_url, if narrow_320 { 22 } else { 48 })
+                        Format::middle_truncate(&item.source_url, if narrow_320 { 22 } else { 48 })
                     ),
-                    btn(
+                    Btn::of(
                         format!("swarm-dl-{}", item.id),
                         downloads.label(),
                         Btn::Primary,
@@ -3890,30 +3893,33 @@ fn render_live_transfer_row(tr: &LiveTransferStatus, cx: &Context<WorkspaceWindo
     let pct = percent_u64(tr.downloaded_bytes, total);
     let kind = &tr.kind;
     let phase = &tr.phase;
-    let peers = human_plural(tr.live_peers, "peer", "peers");
+    let peers = Format::plural(tr.live_peers, "peer", "peers");
     let detail = if let Some(err) = &tr.error {
-        format!("{kind} · {phase} · error: {}", end_truncate(err, 96))
+        format!(
+            "{kind} · {phase} · error: {}",
+            Format::end_truncate(err, 96)
+        )
     } else if kind == "seed" {
         format!(
             "seed · {phase} · uploaded {} · {}/s up · {peers}",
-            format_bytes(tr.uploaded_bytes),
-            format_bytes(tr.upload_speed_bps),
+            Format::bytes(tr.uploaded_bytes),
+            Format::bytes(tr.upload_speed_bps),
         )
     } else {
         let size = if total == 0 {
             "unknown size".into()
         } else {
-            format!("{} ({pct}%)", format_bytes(total))
+            format!("{} ({pct}%)", Format::bytes(total))
         };
         format!(
             "{kind} · {phase} · {} / {size} · {}/s · {peers}",
-            format_bytes(tr.downloaded_bytes),
-            format_bytes(tr.download_speed_bps),
+            Format::bytes(tr.downloaded_bytes),
+            Format::bytes(tr.download_speed_bps),
         )
     };
     let right = if active {
         let stop_id = tr.id.clone();
-        btn(
+        Btn::of(
             format!("swarm-stop-transfer-{}", tr.id),
             "Cancel",
             Btn::Danger,
@@ -3924,18 +3930,18 @@ fn render_live_transfer_row(tr: &LiveTransferStatus, cx: &Context<WorkspaceWindo
         )
         .into_any_element()
     } else {
-        quiet_value(tr.phase.clone(), cx).into_any_element()
+        UiSurface::quiet(tr.phase.clone(), cx).into_any_element()
     };
-    col()
+    UiSurface::col()
         .gap_1()
         .child(adaptive_row(
-            middle_truncate(&tr.repo_id, 56),
+            Format::middle_truncate(&tr.repo_id, 56),
             Some(detail.into()),
             right,
             cx,
         ))
         .when(active && tr.kind != "seed" && total > 0, |el| {
-            el.child(progress_bar(pct, cx))
+            el.child(MeterCard::bar(pct, NoticeTone::InfoBlue, cx))
         })
 }
 
@@ -3950,8 +3956,8 @@ fn render_committed_install_row(
     let seed_note = seed_block.unwrap_or("Eligible for opt-in seeding (off by default)");
     let sub = format!(
         "{} · {} · {} · {seed_note}",
-        format_bytes(inst.total_bytes),
-        human_plural(inst.files.len(), "file", "files"),
+        Format::bytes(inst.total_bytes),
+        Format::plural(inst.files.len(), "file", "files"),
         inst.license_spdx
             .as_deref()
             .unwrap_or("license unspecified"),
@@ -3962,7 +3968,7 @@ fn render_committed_install_row(
     let actions: [(&str, &str, Btn, bool, InstallActionFn); 4] = [
         (
             "swarm-adopt",
-            pick(adopting, "Adopting…", "Adopt & Use in Chat"),
+            Format::pick(adopting, "Adopting…", "Adopt & Use in Chat"),
             Btn::Primary,
             adopting,
             WorkspaceWindow::adopt_swarm_install_async,
@@ -3991,11 +3997,11 @@ fn render_committed_install_row(
     ];
 
     adaptive_row(
-        middle_truncate(title, 56),
+        Format::middle_truncate(title, 56),
         Some(sub.into()),
-        row_wrap().children(actions.into_iter().map(|(prefix, lbl, kind, dis, act)| {
+        UiSurface::row_wrap().children(actions.into_iter().map(|(prefix, lbl, kind, dis, act)| {
             let id_c = inst.install_id.clone();
-            btn(
+            Btn::of(
                 format!("{prefix}-{}", inst.install_id),
                 lbl,
                 kind,
@@ -4018,7 +4024,7 @@ fn model_progress(prog: &ModelDownloadProgress) -> (u64, String, String, bool) {
 
 fn format_download_progress_notice(name: &str, prog: &ModelDownloadProgress) -> String {
     let (pct, bytes, file, verifying) = model_progress(prog);
-    let reused_tag = pick(prog.reused, " (reused from local cache)", "");
+    let reused_tag = Format::pick(prog.reused, " (reused from local cache)", "");
     if verifying {
         format!("Verifying SHA-256 for {name} ({bytes} · {file}){reused_tag}…")
     } else {
@@ -4045,12 +4051,12 @@ fn stopped_download_notice(
     };
     let saved = status.installed_bytes.saturating_add(status.partial_bytes);
     let detail = if status.installed {
-        let bytes = format_bytes(status.installed_bytes);
+        let bytes = Format::bytes(status.installed_bytes);
         format!("Files are present on disk ({bytes}).")
     } else if saved > 0 {
-        format!("Saved {} on disk for resume.", format_bytes(saved))
+        format!("Saved {} on disk for resume.", Format::bytes(saved))
     } else {
-        pick(
+        Format::pick(
             unexpected,
             "Try downloading again.",
             "No partial bytes retained on disk.",
@@ -4070,8 +4076,8 @@ fn render_active_download_progress(dl: &ActiveDownloadView, cx: &App) -> Div {
         } else {
             "Downloading"
         };
-        let reused_note = pick(prog.reused, " · reused from local cache", "");
-        let path = middle_truncate(&prog.file_path, 36);
+        let reused_note = Format::pick(prog.reused, " · reused from local cache", "");
+        let path = Format::middle_truncate(&prog.file_path, 36);
         let status = format!("{action} {bytes} ({pct}%) · {file}: {path}{reused_note}");
         (pct, status)
     } else if dl.cancelling {
@@ -4079,15 +4085,15 @@ fn render_active_download_progress(dl: &ActiveDownloadView, cx: &App) -> Div {
     } else {
         let connecting = format!(
             "Connecting to download ({} across {})…",
-            format_bytes(dl.total_bytes),
-            human_plural(dl.total_files, "file", "files")
+            Format::bytes(dl.total_bytes),
+            Format::plural(dl.total_files, "file", "files")
         );
         (0, connecting)
     };
-    col()
+    UiSurface::col()
         .gap_1()
-        .child(quiet_value(status_line, cx))
-        .child(progress_bar(pct, cx))
+        .child(UiSurface::quiet(status_line, cx))
+        .child(MeterCard::bar(pct, NoticeTone::InfoBlue, cx))
 }
 
 fn model_download_button(
@@ -4104,19 +4110,19 @@ fn model_download_button(
     };
     let is_cancelling = active.is_some_and(|a| a.cancelling);
     let label = if m.installed {
-        pick(m.is_external_decision, "Staged on disk", "Installed")
+        Format::pick(m.is_external_decision, "Staged on disk", "Installed")
     } else if is_cancelling {
         "Cancelling…"
     } else if active.is_some() {
-        pick(recommended, "Cancel download", "Cancel")
+        Format::pick(recommended, "Cancel download", "Cancel")
     } else if m.pinned_catalog_id.is_none() {
         "Manual import"
     } else if m.has_partials {
-        pick(recommended, "Resume download", "Resume")
+        Format::pick(recommended, "Resume download", "Resume")
     } else {
         "Download"
     };
-    btn(
+    Btn::of(
         id,
         label,
         Btn::Primary,
@@ -4138,13 +4144,13 @@ fn model_download_details(
     if model.installed || !model.has_partials || model.partial_bytes == 0 {
         return None;
     }
-    let hint = pick(
+    let hint = Format::pick(
         model.pinned_catalog_id.is_some(),
         "click Resume to continue SHA-256 verification",
         "import or verify local files in Model Studio",
     );
-    let saved = format_bytes(model.partial_bytes);
-    Some(quiet_value(
+    let saved = Format::bytes(model.partial_bytes);
+    Some(UiSurface::quiet(
         format!("Partial download on disk: {saved} saved ({hint})."),
         cx,
     ))
@@ -4178,7 +4184,7 @@ fn render_model_row_card(
     let can_select = m.installed && m.chat_runnable && !m.is_external_decision;
     let mut meta = model_requirements(m);
     if m.context_tokens > 0 {
-        let context = format_thousands(m.context_tokens as u64);
+        let context = Format::thousands(m.context_tokens as u64);
         meta.push_str(&format!(" · {context} ctx"));
     }
     let opt_in_tag = m
@@ -4189,7 +4195,7 @@ fn render_model_row_card(
         .or(m.highlight_tag.as_deref())
         .filter(|tag| !m.is_external_decision || !tag.contains("Decision"));
     for tag in [
-        Some(pick(fits, "Fits RAM", "Exceeds host RAM")),
+        Some(Format::pick(fits, "Fits RAM", "Exceeds host RAM")),
         m.supports_vision.then_some("Vision"),
         m.supports_tools.then_some("Tools"),
         opt_in_tag.as_deref().filter(|tag| Some(*tag) != highlight),
@@ -4212,9 +4218,9 @@ fn render_model_row_card(
             let model_id = m.id.clone();
             let chat_id = m.pinned_catalog_id.clone().unwrap_or_else(|| m.id.clone());
             let name = m.display_name.clone();
-            bar.child(btn(
+            bar.child(Btn::of(
                 format!("model-select-{}", m.id),
-                pick(is_selected, "Active", "Select"),
+                Format::pick(is_selected, "Active", "Select"),
                 Btn::Ghost,
                 is_selected,
                 cx.listener(move |this, _, _, cx| {
@@ -4242,7 +4248,7 @@ fn render_model_row_card(
         .when(can_delete_curated && row_active.is_none(), |bar| {
             let model_id = m.id.clone();
             let name = m.display_name.clone();
-            bar.child(act_btn(
+            bar.child(Btn::act(
                 format!("model-delete-{}", m.id),
                 "Delete",
                 Btn::Danger,
@@ -4253,10 +4259,10 @@ fn render_model_row_card(
         })
         .child(model_download_button(m, row_active, false, cx));
 
-    card_box(format!("model-card-{}", m.id), cx)
+    UiSurface::card(format!("model-card-{}", m.id), cx)
         .gap_1p5()
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .items_start()
                 .justify_between()
                 .child(
@@ -4265,27 +4271,27 @@ fn render_model_row_card(
                         .min_w(px(160.))
                         .gap_0p5()
                         .child(
-                            section_heading_sm(m.display_name.clone())
+                            UiSurface::heading_sm(m.display_name.clone())
                                 .text_color(cx.theme().foreground),
                         )
-                        .child(quiet_value(meta, cx)),
+                        .child(UiSurface::quiet(meta, cx)),
                 )
                 .child(actions),
         )
         .children(model_download_details(m, row_active, cx))
-        .child(quiet_value(end_truncate(&m.summary, 180), cx))
+        .child(UiSurface::quiet(Format::end_truncate(&m.summary, 180), cx))
         .when(
             m.category == ModelCategoryTab::UncensoredAbliterated
                 && m.pinned_catalog_id.is_none()
                 && !m.evidence.is_empty(),
-            |el| el.child(quiet_value(end_truncate(&m.evidence, 220), cx)),
+            |el| el.child(UiSurface::quiet(Format::end_truncate(&m.evidence, 220), cx)),
         )
         .child(render_wrapped_url_row(
             format!("model-url-{}", m.id),
             &format!(
                 "Repo: {} · rev {} · {}",
-                middle_truncate(&m.repo, 44),
-                middle_truncate(&m.revision, 12),
+                Format::middle_truncate(&m.repo, 44),
+                Format::middle_truncate(&m.revision, 12),
                 m.license
             ),
             &m.download_url,
@@ -4294,22 +4300,26 @@ fn render_model_row_card(
         .when(m.is_external_decision, |el| {
             let (vllm, sglang) = external_decision_launch_commands(m, models_dir);
             let commands = [("vLLM", vllm), ("SGLang", sglang)];
-            el.child(banner(
-                NoticeTone::Neutral,
-                "NVIDIA Blackwell GPU · vLLM / SGLang · /v1/systemone",
-                "Not runnable in bundled llama.cpp or Apple Silicon vMLX. Stage weights here or \
-                 run vLLM / SGLang on a Blackwell host; Cloak auto-discovers loopback \
-                 /v1/systemone on ports 8000 and 30000.",
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::Neutral,
+                    "NVIDIA Blackwell GPU · vLLM / SGLang · /v1/systemone",
+                )
+                .body(
+                    "Not runnable in bundled llama.cpp or Apple Silicon vMLX. Stage weights here \
+                     or run vLLM / SGLang on a Blackwell host; Cloak auto-discovers loopback \
+                     /v1/systemone on ports 8000 and 30000.",
+                )
+                .render(cx),
+            )
             .children(commands.into_iter().map(|(runtime, cmd)| {
                 let id = format!("model-launch-{}-{runtime}", m.id);
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
-                    .child(selectable_mono(id.clone(), cmd.clone(), cx).flex_1())
-                    .child(act_btn(
+                    .child(UiSurface::selectable_mono(id.clone(), cmd.clone(), cx).flex_1())
+                    .child(Btn::act(
                         format!("copy-{id}"),
                         "Copy",
                         Btn::Ghost,
@@ -4324,16 +4334,18 @@ fn render_model_row_card(
             }))
         })
         .when(m.opt_in_large && !fits, |el| {
-            el.child(banner(
-                NoticeTone::Neutral,
-                format!("Opt-in large model (requires >= {} GB RAM)", m.min_ram_gib),
-                pick(
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::Neutral,
+                    format!("Opt-in large model (requires >= {} GB RAM)", m.min_ram_gib),
+                )
+                .body(Format::pick(
                     m.working_memory_gb < m.download_gb,
                     "SSD-streamed Engram / large MoE model stays strictly opt-in.",
                     "Large opt-in model — verify unified RAM and free disk before downloading.",
-                ),
-                cx,
-            ))
+                ))
+                .render(cx),
+            )
         })
 }
 
@@ -4345,10 +4357,10 @@ fn policy_choices<T: Copy + Send + 'static>(
     notice: fn(&str) -> String,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    wrap_bar()
+    UiSurface::bar()
         .gap_1()
         .children(options.iter().enumerate().map(|(ix, &(value, label))| {
-            choice_btn(
+            Btn::choice(
                 format!("{prefix}-{ix}"),
                 label,
                 selected(value, label),
@@ -4392,21 +4404,20 @@ fn inspection_card(
     };
     header
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .justify_between()
                 .child(local_boundary_pill(verdict.label(), tone, cx))
                 .child(actions),
         )
         .when_some(gated, |card, message| {
-            card.child(banner(
-                NoticeTone::SecurityOrange,
-                "Gated Repository",
-                message,
-                cx,
-            ))
+            card.child(
+                PostureBanner::new(NoticeTone::SecurityOrange, "Gated Repository")
+                    .body(message)
+                    .render(cx),
+            )
         })
         .when_some(reason, |card, message| {
-            card.child(quiet_value(message.clone(), cx))
+            card.child(UiSurface::quiet(message.clone(), cx))
         })
 }
 
@@ -4428,30 +4439,30 @@ fn render_artifact_summary_lines(art: &ModelArtifact, cx: &App) -> Div {
     let size_note = art
         .resource_estimate
         .download_bytes_known
-        .map(format_bytes)
+        .map(Format::bytes)
         .unwrap_or_else(|| "size unknown".into());
     let ctx_note = ctx
-        .map(|c| format!("{} ctx", format_thousands(c as u64)))
+        .map(|c| format!("{} ctx", Format::thousands(c as u64)))
         .unwrap_or_else(|| "ctx unknown".into());
-    let mmproj_note = pick(art.has_mmproj_sibling, " · +mmproj vision", "");
+    let mmproj_note = Format::pick(art.has_mmproj_sibling, " · +mmproj vision", "");
     let shards_note = if art.split_shard_count > 1 {
         format!(" · {} shards", art.split_shard_count)
     } else {
         String::new()
     };
-    col()
-        .child(quiet_value(
+    UiSurface::col()
+        .child(UiSurface::quiet(
             format!(
                 "Arch: {arch} · Encoding: {enc} · {ctx_note} · {size_note}{shards_note}{mmproj_note}"
             ),
             cx,
         ))
-        .child(quiet_value(art.resource_estimate.fit_summary.clone(), cx))
-        .child(quiet_value(
+        .child(UiSurface::quiet(art.resource_estimate.fit_summary.clone(), cx))
+        .child(UiSurface::quiet(
             format!(
                 "{} · RAM fit: {} · Performance: {}",
                 art.badge_text,
-                pick(
+                Format::pick(
                     art.resource_estimate.fits_ram_conservatively,
                     "Fits host RAM",
                     "Exceeds conservative RAM cap",
@@ -4650,7 +4661,7 @@ impl WorkspaceWindow {
             );
         }
         self.run_kv_cache_job(
-            pick(
+            Format::pick(
                 persist,
                 "Activating sealed encrypted KV cache key…",
                 "Switching KV cache to ephemeral session key and shredding sealed key…",
@@ -4688,7 +4699,7 @@ impl WorkspaceWindow {
                         format!(
                             "Shredded encrypted KV cache ({}) and rotated session key \
                              (gen {key_gen}; 0 entries remaining).",
-                            human_plural(report.removed, "disk blob", "disk blobs")
+                            Format::plural(report.removed, "disk blob", "disk blobs")
                         )
                     } else {
                         format!(
@@ -4697,8 +4708,8 @@ impl WorkspaceWindow {
                              Error: {}",
                             report.removed,
                             report.failed,
-                            human_plural(report.remaining_entries, "entry", "entries"),
-                            format_bytes(report.remaining_bytes),
+                            Format::plural(report.remaining_entries, "entry", "entries"),
+                            Format::bytes(report.remaining_bytes),
                             report.first_error.as_deref().unwrap_or("I/O error"),
                         )
                     };
@@ -4748,7 +4759,7 @@ impl WorkspaceWindow {
         let Some(svc_gen) = self.model_service_generation() else {
             return;
         };
-        let prompt_title = pick(
+        let prompt_title = Format::pick(
             is_mlx,
             "Choose an Apple Silicon MLX Snapshot Folder",
             "Choose a Local GGUF Model File",
@@ -5071,7 +5082,7 @@ impl WorkspaceWindow {
         };
 
         let format_choice = |id: &'static str, label: &'static str, mlx| {
-            choice_btn(
+            Btn::choice(
                 id,
                 label,
                 is_mlx == mlx,
@@ -5092,31 +5103,35 @@ impl WorkspaceWindow {
                     let raw = read_input_trimmed(&field, cx);
                     action(this, raw, is_mlx, cx);
                 });
-                input_bar(
+                UiSurface::input_bar(
                     bar_id,
                     input.as_ref(),
-                    btn(button_id, label, Btn::Ghost, disabled, submit),
+                    Btn::of(button_id, label, Btn::Ghost, disabled, submit),
                 )
             };
 
-        col()
-            .child(grouped_rows(
+        UiSurface::col()
+            .child(UiSurface::group_rows(
                 "studio-inspector-group",
                 [
-                    row_sub(
+                    Row::sub(
                         "Model Format & Offline Inspection",
                         "Inspect a local GGUF file or Apple Silicon MLX folder offline, review \
                          compatibility and RAM fit, then explicitly import/pin.",
-                        wrap_bar()
+                        UiSurface::bar()
                             .gap_1()
                             .child(format_choice("studio-fmt-gguf", "GGUF", false))
                             .child(format_choice("studio-fmt-mlx", "Apple Silicon MLX", true))
-                            .child(btn(
+                            .child(Btn::of(
                                 "studio-import-local-gguf",
-                                pick(
+                                Format::pick(
                                     inspecting,
                                     "Inspecting…",
-                                    pick(is_mlx, "Choose MLX Folder…", "Inspect Local GGUF…"),
+                                    Format::pick(
+                                        is_mlx,
+                                        "Choose MLX Folder…",
+                                        "Inspect Local GGUF…",
+                                    ),
                                 ),
                                 Btn::Primary,
                                 inspect_disabled,
@@ -5126,10 +5141,10 @@ impl WorkspaceWindow {
                             )),
                         cx,
                     ),
-                    kv_sub(
+                    Row::kv_sub(
                         "Security Boundary & Policy",
                         policy_note,
-                        pick(online_ok, "HF Range allowed", "Offline import only"),
+                        Format::pick(online_ok, "HF Range allowed", "Offline import only"),
                         cx,
                     ),
                 ],
@@ -5139,7 +5154,7 @@ impl WorkspaceWindow {
                 "studio-local-path-bar",
                 "studio-inspect-path-btn",
                 &ui.studio_local_path_input,
-                pick(inspecting, "Inspecting…", "Inspect Path"),
+                Format::pick(inspecting, "Inspecting…", "Inspect Path"),
                 inspect_disabled,
                 |this, raw, mlx, cx| {
                     this.trigger_studio_inspect_local_path(expand_user_local_path(&raw), mlx, cx)
@@ -5149,7 +5164,7 @@ impl WorkspaceWindow {
                 "studio-hf-repo-bar",
                 "studio-hf-inspect-btn",
                 &ui.studio_hf_repo_input,
-                pick(inspecting, "Inspecting…", "Inspect HF Repo"),
+                Format::pick(inspecting, "Inspecting…", "Inspect HF Repo"),
                 inspect_disabled || !online_ok,
                 |this, raw, mlx, cx| this.trigger_studio_hf_inspect(raw, None, mlx, cx),
             ))
@@ -5157,12 +5172,16 @@ impl WorkspaceWindow {
                 "studio-hf-search-bar",
                 "studio-hf-search-btn",
                 &ui.studio_hf_search_input,
-                pick(searching, "Searching…", "Search HF"),
+                Format::pick(searching, "Searching…", "Search HF"),
                 searching || !online_ok || sess.locked,
                 Self::trigger_studio_hf_search,
             ))
             .when_some(ui.studio_error.clone(), |el, msg| {
-                el.child(banner(NoticeTone::ErrorRed, "Model Studio", msg, cx))
+                el.child(
+                    PostureBanner::new(NoticeTone::ErrorRed, "Model Studio")
+                        .body(msg)
+                        .render(cx),
+                )
             })
             .children(
                 ui.studio_local_artifact
@@ -5215,7 +5234,7 @@ impl StudioCards<'_> {
         allowed: bool,
         cx: &Context<WorkspaceWindow>,
     ) -> Button {
-        btn(
+        Btn::of(
             id,
             label,
             kind,
@@ -5232,13 +5251,13 @@ impl StudioCards<'_> {
         let header = model_card(
             "studio-local-inspection-preview",
             format!("Local Inspection Preview · {}", art.display_name),
-            middle_truncate(path, 72),
+            Format::middle_truncate(path, 72),
             cx,
         );
-        let actions = btn_pair(
+        let actions = Btn::pair(
             self.pin_button(
                 "studio-local-import-pin-btn",
-                pick(
+                Format::pick(
                     self.import_disabled,
                     "Importing…",
                     "Import & Pin to Local Models",
@@ -5248,7 +5267,7 @@ impl StudioCards<'_> {
                 art.compatibility.is_installable(),
                 cx,
             ),
-            act_btn(
+            Btn::act(
                 "studio-local-clear-preview",
                 "Dismiss",
                 Btn::Ghost,
@@ -5272,27 +5291,27 @@ impl StudioCards<'_> {
             "studio-hf-search-results",
             format!(
                 "Hugging Face {} Results ({})",
-                pick(is_mlx, "MLX", "GGUF"),
+                Format::pick(is_mlx, "MLX", "GGUF"),
                 hits.len()
             ),
             resp.privacy_notice.clone(),
             cx,
         )
         .when(hits.is_empty(), |el| {
-            el.child(quiet_value("No matching repositories found.", cx))
+            el.child(UiSurface::quiet("No matching repositories found.", cx))
         })
         .children(hits.iter().take(8).enumerate().map(|(ix, hit)| {
             let repo = hit.repo_id.clone();
             let repo_input = self.ui.studio_hf_repo_input.clone();
-            let gated_note = pick(hit.gated, " · Gated", "");
-            row_sub(
-                middle_truncate(&hit.repo_id, 56),
+            let gated_note = Format::pick(hit.gated, " · Gated", "");
+            Row::sub(
+                Format::middle_truncate(&hit.repo_id, 56),
                 format!(
                     "{} downloads · {} likes{gated_note}",
-                    format_thousands(hit.downloads),
-                    format_thousands(hit.likes)
+                    Format::thousands(hit.downloads),
+                    Format::thousands(hit.likes)
                 ),
-                btn(
+                Btn::of(
                     format!("studio-hf-hit-inspect-{ix}"),
                     "Inspect",
                     Btn::Ghost,
@@ -5326,10 +5345,10 @@ impl StudioCards<'_> {
                 let cid = cand.id.clone();
                 let size = cand
                     .total_bytes_known
-                    .map(|b| format!(" · {}", format_bytes(b)))
+                    .map(|b| format!(" · {}", Format::bytes(b)))
                     .unwrap_or_default();
                 let selected = current_id == Some(cid.as_str());
-                btn(
+                Btn::of(
                     format!("studio-hf-cand-{ix}"),
                     format!("{}{size}", cand.quant_label),
                     active_button_style(selected),
@@ -5339,7 +5358,7 @@ impl StudioCards<'_> {
                     }),
                 )
             });
-        wrap_bar().gap_1().children(buttons)
+        UiSurface::bar().gap_1().children(buttons)
     }
 
     fn hf_preview(
@@ -5352,12 +5371,12 @@ impl StudioCards<'_> {
         cx: &Context<WorkspaceWindow>,
     ) -> Stateful<Div> {
         let mlx = gguf.is_none();
-        let format = pick(mlx, "MLX", "GGUF");
-        let prefix = pick(mlx, "studio-hf-mlx", "studio-hf-gguf");
+        let format = Format::pick(mlx, "MLX", "GGUF");
+        let prefix = Format::pick(mlx, "studio-hf-mlx", "studio-hf-gguf");
         let pin = artifact.map(|art| {
             self.pin_button(
-                pick(mlx, "studio-hf-mlx-pin-btn", "studio-hf-pin-meta-btn"),
-                pick(self.import_disabled, "Pinning…", "Pin HF Metadata"),
+                Format::pick(mlx, "studio-hf-mlx-pin-btn", "studio-hf-pin-meta-btn"),
+                Format::pick(self.import_disabled, "Pinning…", "Pin HF Metadata"),
                 Btn::Primary,
                 StudioPinEdit::Pin(art.clone()),
                 verdict.is_installable()
@@ -5372,7 +5391,7 @@ impl StudioCards<'_> {
                 cx,
             )
         });
-        let dismiss = act_btn(
+        let dismiss = Btn::act(
             format!("{prefix}-dismiss"),
             "Dismiss",
             Btn::Ghost,
@@ -5392,14 +5411,14 @@ impl StudioCards<'_> {
             format!("Commit {commit:.12} · {privacy}"),
             cx,
         );
-        let actions = row_wrap().children(pin).child(dismiss);
+        let actions = UiSurface::row_wrap().children(pin).child(dismiss);
         inspection_card(header, verdict, actions, gated, cx)
             .when_some(gguf.and_then(|g| g.inspect_stats), |card, stats| {
-                card.child(quiet_value(
+                card.child(UiSurface::quiet(
                     format!(
                         "Bounded HTTP Range: {} · {} fetched",
-                        human_plural(stats.requests_used, "request", "requests"),
-                        format_bytes(stats.bytes_fetched)
+                        Format::plural(stats.requests_used, "request", "requests"),
+                        Format::bytes(stats.bytes_fetched)
                     ),
                     cx,
                 ))
@@ -5407,10 +5426,10 @@ impl StudioCards<'_> {
             .when_some(
                 gguf.filter(|g| g.filtered_auxiliary_gguf_count > 0),
                 |card, g| {
-                    card.child(quiet_value(
+                    card.child(UiSurface::quiet(
                         format!(
                             "Excluded {} (calibration / draft sidecars)",
-                            human_plural(
+                            Format::plural(
                                 g.filtered_auxiliary_gguf_count,
                                 "auxiliary GGUF",
                                 "auxiliary GGUFs"
@@ -5421,7 +5440,7 @@ impl StudioCards<'_> {
                 },
             )
             .when_some(gguf.filter(|g| g.candidates.len() > 1), |card, g| {
-                card.child(quiet_value("Choose GGUF variant to inspect:", cx))
+                card.child(UiSurface::quiet("Choose GGUF variant to inspect:", cx))
                     .child(self.gguf_choices(g, cx))
             })
             .children(artifact.map(|art| render_artifact_summary_lines(art, cx)))
@@ -5466,7 +5485,7 @@ impl StudioCards<'_> {
             );
             cards.push(
                 card.children(artifacts.into_iter().enumerate().map(|(ix, art)| {
-                    row_sub(
+                    Row::sub(
                         format!("{} · {}", art.display_name, art.compatibility.label()),
                         format!("{} · {}", art.badge_text, art.resource_estimate.fit_summary),
                         self.pin_button(
@@ -5494,15 +5513,15 @@ impl StudioCards<'_> {
         let quant = m.quant_label.as_deref().unwrap_or(&m.format);
         let ctx = m
             .context_length
-            .map(|c| format!(" · {} ctx", format_thousands(c as u64)))
+            .map(|c| format!(" · {} ctx", Format::thousands(c as u64)))
             .unwrap_or_default();
-        card_box(format!("studio-imported-row-{ix}"), cx)
-            .child(row_sub(
+        UiSurface::card(format!("studio-imported-row-{ix}"), cx)
+            .child(Row::sub(
                 format!("{} · {}", m.display_name, m.compatibility),
                 format!(
                     "{quant}{ctx} · {} · {}",
-                    format_bytes(m.total_bytes),
-                    middle_truncate(&m.path, 58)
+                    Format::bytes(m.total_bytes),
+                    Format::middle_truncate(&m.path, 58)
                 ),
                 self.pin_button(
                     format!("studio-remove-imported-{ix}"),
@@ -5514,7 +5533,7 @@ impl StudioCards<'_> {
                 ),
                 cx,
             ))
-            .child(selectable_mono(
+            .child(UiSurface::selectable_mono(
                 format!("studio-imported-id-{ix}"),
                 format!("id={} · imported {}", m.model_id, m.imported_at),
                 cx,

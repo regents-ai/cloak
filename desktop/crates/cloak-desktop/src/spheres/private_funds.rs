@@ -18,9 +18,9 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{DesktopService, LifecycleEvent, ServiceError};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    BreakUiMode, NoticeTone, banner, col, dev_preview_banner, pick, window_mount_hook,
+    BreakUiHarness, BreakUiMode, Format, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use wallet_clear_sign_core::{SafeTxInputCore, parse_checked_decimal};
@@ -268,7 +268,7 @@ impl WorkspaceWindow {
         });
         let terms_accepted = st.terms_accepted;
         let weak_ws = cx.weak_entity();
-        let mount = window_mount_hook(move |window, cx| {
+        let mount = WindowStore::mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
             let (sync_rail, sync_monerium, need_focus) = with_window_state(cx, &win_id, |s| {
                 (
@@ -329,42 +329,49 @@ impl WorkspaceWindow {
                 st.error_banner.clone(),
             ),
         ];
-        let content = col()
-            .p_3()
-            .gap_3()
-            .child(self.render_shared_toolbar(&st, &sess, &posture, show_sidebar, cx))
-            .when(mode != BreakUiMode::Normal, |c| {
-                c.child(dev_preview_banner(
+        let mut notice_els: Vec<AnyElement> = Vec::new();
+        if mode != BreakUiMode::Normal {
+            notice_els.push(
+                BreakUiHarness::preview_banner(
                     mode,
                     "Preview only. Wallet actions are unavailable and nothing will be sent.",
                     cx,
-                ))
+                )
+                .into_any_element(),
+            );
+        }
+        notice_els.extend(notices.into_iter().filter_map(|(t, h, m)| {
+            m.map(|b| {
+                PostureBanner::new(t, h)
+                    .body(b)
+                    .render(cx)
+                    .into_any_element()
             })
-            .children(
-                notices
-                    .into_iter()
-                    .filter_map(|(t, h, m)| m.map(|b| banner(t, h, b, cx))),
-            )
-            .children(self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx))
-            .child(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
-            .children(shared_list);
-        let pane = div()
-            .id("private-funds-main-pane")
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .h_full()
-            .overflow_y_scroll()
-            .child(content);
-        let body = h_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .w_full()
-            .when(show_sidebar, |el| {
-                el.child(self.render_rail_sidebar(st.active_rail, cx))
-            })
-            .child(pane);
+        }));
+        let mut wb = VaultWorkbench::new(
+            "private-funds-workbench",
+            "private-funds-main-pane",
+            !show_sidebar,
+        )
+        .top_toolbar(div().px_3().pt_3().child(self.render_shared_toolbar(
+            &st,
+            &sess,
+            &posture,
+            show_sidebar,
+            cx,
+        )))
+        .notices(notice_els)
+        .children(
+            self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
+                .into_iter()
+                .map(IntoElement::into_any_element),
+        )
+        .child(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
+        .children(shared_list);
+        if show_sidebar {
+            wb = wb.sidebar(self.render_rail_sidebar(st.active_rail, cx));
+        }
+        let body = wb.render().flex_1().min_h_0();
         v_flex()
             .id("private-funds-surface")
             .size_full()
@@ -645,9 +652,20 @@ impl WorkspaceWindow {
         };
         let win = self.service.platform_capabilities().is_windows();
         let required: &[&str] = match pack_id {
-            "anon_funds_ppv2" => &[pick(win, "node.exe", "node"), "worker/src/worker.mjs"],
-            "anon_funds_zcash" => &[pick(win, "cloak-zcash-wallet.exe", "cloak-zcash-wallet")],
-            "anon_funds_aztec" => &[pick(win, "cloak-aztec-helper.exe", "cloak-aztec-helper")],
+            "anon_funds_ppv2" => &[
+                Format::pick(win, "node.exe", "node"),
+                "worker/src/worker.mjs",
+            ],
+            "anon_funds_zcash" => &[Format::pick(
+                win,
+                "cloak-zcash-wallet.exe",
+                "cloak-zcash-wallet",
+            )],
+            "anon_funds_aztec" => &[Format::pick(
+                win,
+                "cloak-aztec-helper.exe",
+                "cloak-aztec-helper",
+            )],
             _ => return false,
         };
         let dir = self.service.data_dir();

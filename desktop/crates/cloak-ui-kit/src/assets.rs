@@ -1,7 +1,8 @@
 //! Embedded asset bundle (`CloakAssets`: 1,830+ Lucide SVGs + 38 official brand PNGs)
 //! and shared brand marks, 13-block Regents Crown, Ethereum zkAPI circle, and Settings squircles.
 
-use gpui_kit::assets::{AllAssets, IconName as LucideIcon};
+use gpui_kit::assets::AllAssets;
+pub use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -589,5 +590,44 @@ pub const fn settings_squircle_spec(tab_id: &str) -> (LucideIcon, u32, u32) {
             (LucideIcon::MessageSquareWarning, 0x30B0C7, 0x32ADE6)
         }
         _ => (LucideIcon::Settings, 0x8F8F8F, 0x666666),
+    }
+}
+
+/// Unified brand-artwork & icon namespace consolidating all embedded marks.
+pub struct BrandMark;
+
+impl BrandMark {
+    pub const CROWN_13_BLOCKS: &'static [(usize, usize)] = CROWN_13_BLOCKS;
+
+    pub fn icon(icon: LucideIcon, size_px: f32) -> Icon {
+        lucide_icon(icon, size_px)
+    }
+
+    pub fn logo(logo: BrandLogo, size_px: f32, is_dark: bool) -> AnyElement {
+        brand_logo(logo, size_px, is_dark)
+    }
+
+    pub fn logo_sized(logo: BrandLogo, width_px: f32, height_px: f32, is_dark: bool) -> AnyElement {
+        brand_logo_sized(logo, width_px, height_px, is_dark)
+    }
+
+    pub fn zk_api_circle(size_px: f32, cx: &App) -> AnyElement {
+        zk_api_circle_mark(size_px, cx)
+    }
+
+    pub fn crown(size_px: f32, color: Hsla) -> Div {
+        regents_crown_mark(size_px, color)
+    }
+
+    pub fn crown_tile(accent_hex: u32, tile_size: f32) -> Div {
+        regents_crown_tile(accent_hex, tile_size)
+    }
+
+    pub fn squircle(icon: LucideIcon, top_rgb: u32, bottom_rgb: u32, size_px: f32) -> Div {
+        squircle_icon(icon, top_rgb, bottom_rgb, size_px)
+    }
+
+    pub const fn settings_squircle_spec(tab_id: &str) -> (LucideIcon, u32, u32) {
+        settings_squircle_spec(tab_id)
     }
 }

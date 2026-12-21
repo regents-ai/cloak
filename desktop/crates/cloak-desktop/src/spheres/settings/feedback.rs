@@ -4,7 +4,7 @@ use super::engine::{copy_btn, dialog_frame, muted};
 use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{diagnostics::redact_diagnostic_text, scrub_engine::ScrubEngine};
-use cloak_ui_kit::{BreakUiMode, format_bytes, wrap_bar};
+use cloak_ui_kit::{BreakUiMode, Format, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -441,7 +441,7 @@ impl WorkspaceWindow {
         input.update(cx, |s, cx| s.set_value(initial.clone(), window, cx));
         let (owner, editor) = (cx.weak_entity(), input.downgrade());
         let (sub, _) =
-            cloak_ui_kit::cap_textarea_entity(&input, 4000, window, cx, move |rej, cx| {
+            cloak_ui_kit::InputCap::cap_textarea(&input, 4000, window, cx, move |rej, cx| {
                 if let Some(inp) = editor.upgrade() {
                     let text = inp.read(cx).value().to_string();
                     let _ = owner.update(cx, |ws, cx| {
@@ -484,7 +484,7 @@ impl WorkspaceWindow {
                         None => s.d.feedback.notice = Some("Copy a screenshot first.".into()),
                     });
                 }, cx);
-                let sz = muted(12., format!("{} of 25 MB", format_bytes(draft.total() as u64)), cx);
+                let sz = muted(12., format!("{} of 25 MB", Format::bytes(draft.total() as u64)), cx);
                 let inp_box = div()
                     .id("settings-feedback-input")
                     .w_full()
@@ -497,7 +497,7 @@ impl WorkspaceWindow {
                     .gap_2()
                     .flex_shrink_0()
                     .child(inp_box)
-                    .child(wrap_bar().child(attach).child(paste).child(sz));
+                    .child(UiSurface::bar().child(attach).child(paste).child(sz));
                 for (ix, (name, image)) in draft.images.iter().enumerate() {
                     let rm = ws
                         .s_btn(("remove-report-image", ix), "Remove", preview, move |t, _, cx| {
@@ -562,7 +562,7 @@ impl WorkspaceWindow {
                 }, cx);
                 let done_lbl = if pilot { "Cancel" } else { "Done" };
                 let done = Button::new("settings-feedback-done").small().primary().label(done_lbl).on_click(|_, w, cx| w.close_dialog(cx));
-                let actions = wrap_bar().justify_end().child(copy_sc).child(export).children(submit).child(done);
+                let actions = UiSurface::bar().justify_end().child(copy_sc).child(export).children(submit).child(done);
                 dialog_frame(dialog, "Feedback & Bug Report", 532.).child(panel).footer(actions)
             })
         });

@@ -19,10 +19,8 @@ use cloak_desktop_service::domains::benchmarks::{
     BenchmarkSubmitPreview, StoredBenchReceipt, is_strict_loopback_bench_url, verify_envelope,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, PrivacyBadgeTone, act_btn, banner, btn, btn_pair, col,
-    end_truncate, format_bytes, grouped_rows, human_plural, inset_text_box, page_header, pick,
-    quiet_value, row_divider, row_sub, row_wrap, section_card, section_sub, selectable_mono,
-    selectable_text, v_ghost, v_primary,
+    BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
+    UiSurface,
 };
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
@@ -531,7 +529,7 @@ impl WorkspaceWindow {
             .map(|k| format!("ed25519:{k:.16}"))
             .unwrap_or_else(|| "unsigned".into());
         let json_preview: String = preview.canonical_json_pretty.chars().take(1200).collect();
-        section_card(
+        UiSurface::titled_card(
             "bench-submit-confirm-card",
             format!(
                 "Confirm Opt-In Submission · {} ({})",
@@ -541,23 +539,24 @@ impl WorkspaceWindow {
                 format!(
                     "Destination: {} · {} · {} · signer {}",
                     preview.destination_url,
-                    format_bytes(preview.bytes_to_send as u64),
+                    Format::bytes(preview.bytes_to_send as u64),
                     preview.evidence_tier,
                     signer_lbl
                 )
                 .into(),
             ),
+            None,
             cx,
         )
-        .child(btn_pair(
-            v_primary(
+        .child(Btn::pair(
+            Btn::v_primary(
                 "bench-submit-confirm-send",
-                pick(submitting, "Submitting…", "Confirm & Submit Signed Receipt"),
+                Format::pick(submitting, "Submitting…", "Confirm & Submit Signed Receipt"),
                 submitting,
                 move |this, cx| this.confirm_submit_benchmark_receipt(sha_confirm.clone(), cx),
                 cx,
             ),
-            v_ghost(
+            Btn::v_ghost(
                 "bench-submit-confirm-cancel",
                 "Cancel",
                 |this, cx| this.update_local_ui(cx, |s| s.bench_pending_submit_preview = None),
@@ -565,7 +564,7 @@ impl WorkspaceWindow {
             ),
         ))
         .child(
-            inset_text_box(json_preview, true, cx)
+            UiSurface::inset_text(json_preview, true, cx)
                 .id("bench-submit-json-preview")
                 .max_h(px(140.))
                 .overflow_y_scroll(),
@@ -601,9 +600,9 @@ impl WorkspaceWindow {
             let submit_id = r.id.clone();
             let delete_id = r.id.clone();
             let name = r.model_name.clone();
-            let submit = btn(
+            let submit = Btn::of(
                 format!("bench-submit-{}", r.id),
-                pick(submitted, "Submitted", "Submit (Opt-in)"),
+                Format::pick(submitted, "Submitted", "Submit (Opt-in)"),
                 Btn::Primary,
                 read_only || submitted || !allowed || !r.verified_signature,
                 window.listener_for(&workspace, move |this, _, window, cx| {
@@ -611,7 +610,7 @@ impl WorkspaceWindow {
                     this.preview_benchmark_submit(&submit_id, cx);
                 }),
             );
-            let delete = btn(
+            let delete = Btn::of(
                 format!("bench-delete-{}", r.id),
                 "Delete",
                 Btn::Danger,
@@ -629,20 +628,36 @@ impl WorkspaceWindow {
             } else {
                 "Review the signed receipt before sending it to Regents."
             };
-            let details = col()
-                .child(selectable_text("bench-detail-model", &r.model_name, cx))
-                .child(quiet_value(r.suite.clone(), cx))
-                .child(selectable_mono("bench-detail-metrics", &r.headline, cx))
+            let details = UiSurface::col()
+                .child(UiSurface::selectable_text(
+                    "bench-detail-model",
+                    &r.model_name,
+                    cx,
+                ))
+                .child(UiSurface::quiet(r.suite.clone(), cx))
+                .child(UiSurface::selectable_mono(
+                    "bench-detail-metrics",
+                    &r.headline,
+                    cx,
+                ))
                 .child(receipt_badge(&r, cx))
-                .child(selectable_mono("bench-detail-sha", &r.sha256_short, cx))
+                .child(UiSurface::selectable_mono(
+                    "bench-detail-sha",
+                    &r.sha256_short,
+                    cx,
+                ))
                 .when_some(r.signer_key_short.as_deref(), |el, signer| {
-                    el.child(selectable_mono("bench-detail-signer", signer, cx))
+                    el.child(UiSurface::selectable_mono(
+                        "bench-detail-signer",
+                        signer,
+                        cx,
+                    ))
                 })
                 .when_some(receipt_link(&r), |el, url| {
-                    el.child(selectable_text("bench-detail-link", url, cx))
+                    el.child(UiSurface::selectable_text("bench-detail-link", url, cx))
                 })
-                .child(row_divider(cx))
-                .child(quiet_value(note, cx))
+                .child(UiSurface::divider(cx))
+                .child(UiSurface::quiet(note, cx))
                 .child(submit);
             sheet
                 .title("Benchmark receipt")
@@ -693,8 +708,8 @@ impl WorkspaceWindow {
         let receipts = benchmark_receipts_for_mode(&live_rows, break_mode);
         let read_only = sess.locked || break_mode != BreakUiMode::Normal;
 
-        let header_actions = btn_pair(
-            v_ghost(
+        let header_actions = Btn::pair(
+            Btn::v_ghost(
                 "bench-refresh-receipts",
                 "Refresh",
                 |this, cx| {
@@ -712,43 +727,33 @@ impl WorkspaceWindow {
         .into_any_element();
 
         local_page_shell("local-benchmarks-page")
-            .child(page_header(
-                "Local Benchmarks",
-                Some(
+            .child(PageHeader::new("Local Benchmarks").maybe_subtitle(Some(
                     format!(
                         "{} · {} GB RAM · 0 bytes out during benchmark · Ed25519 JCS signed receipts",
                         hw.gpu_backend, hw.ram_gib
                     )
                     .into(),
-                ),
-                Some(header_actions),
-                cx,
-            ))
+                )).maybe_right(Some(header_actions)).render(cx))
             .when_some(submit_preview.filter(|_| submit_allowed), |el, preview| {
                 el.child(self.render_bench_submit_confirm_card(preview, submitting, cx))
             })
             .when(submitting, |el| {
-                el.child(section_card(
-                    "bench-submit-inflight-card",
-                    "Submitting Ed25519-Signed Benchmark Receipt…",
-                    Some(
+                el.child(UiSurface::titled_card("bench-submit-inflight-card", "Submitting Ed25519-Signed Benchmark Receipt…", Some(
                         concat!(
                             "Sending canonical JCS metrics to ",
                             "https://regents.sh/api/v1/cloak/benchmarks ",
                             "(strictly opt-in; zero prompts or secrets)."
                         )
                         .into(),
-                    ),
-                    cx,
-                )
-                .child(act_btn(
+                    ), None, cx)
+                .child(Btn::act(
                     "bench-submit-abort-btn",
                     "Cancel Submission",
                     Btn::Danger,
                     cx.listener(|this, _, _, cx| this.cancel_benchmark_submit(cx)),
                 )))
             })
-            .child(grouped_rows(
+            .child(UiSurface::group_rows(
                 "benchmarks-controls-group",
                 [
                     self.local_choice_row(
@@ -762,7 +767,7 @@ impl WorkspaceWindow {
                         |st, s| st.bench_suite = s,
                         cx,
                     ),
-                    row_sub(
+                    Row::sub(
                         "Loopback Target & Optional Model ID",
                         format!(
                             "Defaults to http://127.0.0.1:{door_port} and /v1/models auto-discovery. \
@@ -771,15 +776,15 @@ impl WorkspaceWindow {
                         inputs,
                         cx,
                     ),
-                    row_sub(
+                    Row::sub(
                         "Run Local Loopback Benchmark",
                         "Connects strictly to 127.0.0.1, localhost, or [::1]. \
                          Signs receipts offline with Ed25519 over canonical JCS.",
                         h_flex()
                             .gap_1p5()
-                            .child(v_primary(
+                            .child(Btn::v_primary(
                                 "bench-run-local-btn",
-                                pick(running, "Running…", "Run Benchmark"),
+                                Format::pick(running, "Running…", "Run Benchmark"),
                                 running,
                                 move |this, cx| {
                                     let ep = read_input_raw(&endpoint, cx);
@@ -789,7 +794,7 @@ impl WorkspaceWindow {
                                 cx,
                             ))
                             .when(running, |row| {
-                                row.child(act_btn(
+                                row.child(Btn::act(
                                     "bench-cancel-local-btn",
                                     "Cancel",
                                     Btn::Danger,
@@ -815,20 +820,20 @@ impl WorkspaceWindow {
                 if let Some(passed) = prog.cases_passed {
                     detail.push_str(&format!(" · {passed} passed"));
                 }
-                el.child(banner(
-                    NoticeTone::InfoBlue,
-                    "Live Loopback Benchmark Progress",
-                    detail,
-                    cx,
-                ))
+                el.child(PostureBanner::new(NoticeTone::InfoBlue, "Live Loopback Benchmark Progress").body(detail).render(cx))
             })
             .when(sess.locked, |el| {
-                el.child(banner(
-                    NoticeTone::SecurityOrange,
-                    "Cloak is locked — receipt export, delete, and opt-in submission paused",
-                    "Unlock Cloak to export, delete, or submit Ed25519-signed benchmark receipts.",
-                    cx,
-                ))
+                el.child(
+                    PostureBanner::new(
+                        NoticeTone::SecurityOrange,
+                        "Cloak is locked — receipt export, delete, and opt-in submission paused",
+                    )
+                    .body(
+                        "Unlock Cloak to export, delete, or submit Ed25519-signed benchmark \
+                         receipts.",
+                    )
+                    .render(cx),
+                )
             })
             .when(!sess.locked && !submit_allowed, |el| {
                 el.child(render_inline_mode_switch_bar(
@@ -843,14 +848,10 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .child(section_sub(
-                format!(
+            .child(UiSurface::section_header(format!(
                     "Signed Ed25519 JCS Receipts ({})",
-                    human_plural(receipts.len(), "receipt", "receipts")
-                ),
-                "Canonical JCS payloads verified with SHA-256 + Ed25519 before any export or opt-in upload.",
-                cx,
-            ))
+                    Format::plural(receipts.len(), "receipt", "receipts")
+                ), Some(("Canonical JCS payloads verified with SHA-256 + Ed25519 before any export or opt-in upload.").into()), cx))
             .child(render_virtual_or_empty(
                 receipts,
                 (
@@ -868,7 +869,7 @@ impl WorkspaceWindow {
                 },
             ))
             .when(live_rows.is_empty() && break_mode == BreakUiMode::Normal, |el| {
-                el.child(quiet_value(
+                el.child(UiSurface::quiet(
                     "Stored receipts live in <data_dir>/benchmarks/receipts/ with owner-only 0600 permissions.",
                     cx,
                 ))
@@ -940,13 +941,13 @@ fn render_bench_receipt_row(
         format!("bench-row-{rid}"),
         format!(
             "{} · {}",
-            end_truncate(&r.model_name, if narrow_320 { 24 } else { 52 }),
+            Format::end_truncate(&r.model_name, if narrow_320 { 24 } else { 52 }),
             r.suite
         ),
-        end_truncate(&r.headline, if narrow_320 { 32 } else { 72 }),
-        row_wrap()
+        Format::end_truncate(&r.headline, if narrow_320 { 32 } else { 72 }),
+        UiSurface::row_wrap()
             .child(receipt_badge(r, cx))
-            .child(act_btn(
+            .child(Btn::act(
                 format!("bench-details-{rid}"),
                 "Details",
                 Btn::Primary,
@@ -967,15 +968,18 @@ fn confirm_receipt_delete(
 ) {
     let workspace = cx.entity();
     let id = rid.to_owned();
-    let title = format!("Delete the receipt for {}?", end_truncate(model_name, 48));
+    let title = format!(
+        "Delete the receipt for {}?",
+        Format::end_truncate(model_name, 48)
+    );
     window.open_dialog(cx, move |dialog, window, _| {
         let id = id.clone();
         dialog
             .title(title.clone())
             .close_button(false)
             .child("This permanently deletes the local receipt. It won’t remove any submitted results.")
-            .footer(btn_pair(
-                act_btn(
+            .footer(Btn::pair(
+                Btn::act(
                     "bench-delete-cancel",
                     "Cancel",
                     Btn::Primary,
@@ -983,7 +987,7 @@ fn confirm_receipt_delete(
                         window.close_dialog(cx);
                     },
                 ),
-                act_btn(
+                Btn::act(
                     "bench-delete-confirm",
                     "Delete receipt",
                     Btn::Danger,

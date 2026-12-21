@@ -91,8 +91,8 @@ use cloak_core::taskmarket::{
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_platform::chrome::CloakDestination;
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-use cloak_ui_kit::pipe_parse;
-use cloak_ui_kit::{BreakUiMode, capped_input, end_truncate, format_usd_micros, human_plural};
+use cloak_ui_kit::{BreakUiMode, Format, InputCap};
+
 use gpui_kit::component::{
     VirtualListScrollHandle,
     input::{InputEvent, InputState},
@@ -424,7 +424,7 @@ impl TaskmarketUiState {
             .map(|n| format!("{} ({} · {})", n.display_name, n.chain_id, n.token_symbol))
             .collect::<Vec<_>>()
             .join(" · ");
-        let count = human_plural(self.highlighted_rows.len(), "listing", "listings");
+        let count = Format::plural(self.highlighted_rows.len(), "listing", "listings");
         format!("{count} loaded · {networks}")
     }
 
@@ -488,7 +488,7 @@ impl TaskmarketUiState {
 impl TaskmarketAgentHandoff {
     pub(super) fn preview(&self) -> String {
         if let Some(command) = &self.shell_command {
-            return end_truncate(command, 160);
+            return Format::end_truncate(command, 160);
         }
         if self.is_gui {
             return format!(
@@ -965,7 +965,7 @@ async fn execute_taskmarket_op(
             if let Some(rows) = &out.rows
                 && lookup.is_none()
             {
-                let n = human_plural(rows.len(), "task", "tasks");
+                let n = Format::plural(rows.len(), "task", "tasks");
                 out.notice = Some(match (refresh, rows.is_empty()) {
                     (true, true) => "Taskmarket synced: no open listings matched.".into(),
                     (true, false) => format!("Taskmarket synced: {n} loaded."),
@@ -1050,7 +1050,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> Self {
         let init_sess = session.read(cx).clone();
-        let init_mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
+        let init_mode = cloak_ui_kit::BreakUiHarness::mode_for(&window_id, cx);
         let rows_by_tab = WorkTabId::ALL
             .iter()
             .map(|&t| (t, build_work_rows(t, init_mode)))
@@ -1353,7 +1353,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        cloak_ui_kit::break_ui_mode_for(&self.window_id, cx)
+        cloak_ui_kit::BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &App) {
@@ -1478,7 +1478,7 @@ impl WorkWorkbenchView {
         }
         if self.search_input.is_none() {
             let ph = self.search_placeholder();
-            let inp = cx.new(|cx| capped_input(w, cx, ph, 2048));
+            let inp = cx.new(|cx| InputCap::capped_input(w, cx, ph, 2048));
             let sub = cx.subscribe_in(&inp, w, |this, state, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
@@ -3092,7 +3092,7 @@ impl WorkWorkbenchView {
         } else {
             format!(
                 "{} awaiting reconciliation in {lbl}.",
-                human_plural(p, "operation", "operations")
+                Format::plural(p, "operation", "operations")
             )
         };
         self.succeed(msg, cx);
@@ -3214,7 +3214,7 @@ impl WorkWorkbenchView {
         let msg = if ok && prev.allowed {
             let estimate = prev
                 .estimated_micro_usd
-                .map(|est| format!("Pearl est. {} vs ", format_usd_micros(est)))
+                .map(|est| format!("Pearl est. {} vs ", Format::usd_micros(est)))
                 .unwrap_or_default();
             format!(
                 "$0 local egress preview passed (schema validated by {} · tool gate OK · {} masked · \
@@ -3253,7 +3253,7 @@ impl WorkWorkbenchView {
             let snap = ArkhaiJournal::open(dir)
                 .and_then(|j| j.snapshot_readonly(pos, chrono::Utc::now()))
                 .map_err(|e| e.to_string())?;
-            let n = human_plural(snap.deals.len(), "deal", "deals");
+            let n = Format::plural(snap.deals.len(), "deal", "deals");
             let m = format!(
                 "Loaded Arkhai SCM snapshot ({n}, {} pending approval).",
                 snap.pending_proposal_count
@@ -3295,7 +3295,7 @@ impl WorkWorkbenchView {
             false => ensure_identity(&dir).map(|(id, _)| id),
         };
         let principal = match result {
-            Ok(id) => end_truncate(&id.principal, 34),
+            Ok(id) => Format::end_truncate(&id.principal, 34),
             Err(e) => return self.fail(e.to_string(), cx),
         };
         self.load_arkhai_snapshot(cx);
@@ -3355,7 +3355,7 @@ impl WorkWorkbenchView {
                 .await
                 .map_err(|e| e.to_string())?;
             let n = value.catalog_entries.len().max(value.listings.len());
-            let count = human_plural(n, "listing", "listings");
+            let count = Format::plural(n, "listing", "listings");
             Ok((value, format!("Fetched {count} from Arkhai SCM.")))
         };
         let assign = |view: &mut Self, state| view.arkhai.orderbook = state;
@@ -3415,7 +3415,7 @@ impl WorkWorkbenchView {
                 if bad {
                     self.fail("Quote input blocked by local prompt-injection or secret disclosure checks.", cx);
                 } else {
-                    let q = human_plural(n, "quote", "quotes");
+                    let q = Format::plural(n, "quote", "quotes");
                     self.succeed(
                         format!("Scrubbed & extracted {q} locally (0 bytes sent)."),
                         cx,
@@ -3831,8 +3831,8 @@ impl WorkWorkbenchView {
             let labs: Vec<Value> = read_json_or_default(dir, "science/local-labs.json", 2)?;
             let drafts: Vec<Value> = read_json_or_default(dir, "science/openlabs-drafts.json", 2)?;
             let cached: Vec<Value> = read_json_or_default(dir, "science/research-cache.json", 2)?;
-            let nb_n = human_plural(notebooks.len(), "notebook", "notebooks");
-            let op_n = human_plural(operations.len(), "science op", "science ops");
+            let nb_n = Format::plural(notebooks.len(), "notebook", "notebooks");
+            let op_n = Format::plural(operations.len(), "science op", "science ops");
             let ro = BioLocalReadout {
                 notebooks,
                 hub_config,
@@ -3938,7 +3938,7 @@ impl WorkWorkbenchView {
             let door = format!("http://127.0.0.1:{port}");
             let tools =
                 LocalToolDetector::detect_installed(home, &door, &format!("{door}/v1"), None, true);
-            let n = human_plural(persisted.recent_receipts.len(), "receipt", "receipts");
+            let n = Format::plural(persisted.recent_receipts.len(), "receipt", "receipts");
             let mut ro = PearlLocalReadout {
                 persisted,
                 spend,
@@ -4045,7 +4045,7 @@ impl WorkWorkbenchView {
                 let s = pearl_reset_session_spend(dir, chrono::Utc::now());
                 Ok(format!(
                     "Reset Pearl session spend (in-flight {}; durable UTC daily spend preserved).",
-                    format_usd_micros(s.in_flight_reserved_micro_usd)
+                    Format::usd_micros(s.in_flight_reserved_micro_usd)
                 ))
             },
             cx,
@@ -4076,7 +4076,7 @@ impl WorkWorkbenchView {
             record_pearl_receipt_durable(dir, rcpt, 0, chrono::Utc::now())?;
             Ok(format!(
                 "Recorded {} into durable Pearl UTC daily spend ledger.",
-                format_usd_micros(micro_usd)
+                Format::usd_micros(micro_usd)
             ))
         };
         let lk = "Unlock Cloak before recording Pearl preview usage.";
@@ -4094,8 +4094,8 @@ impl WorkWorkbenchView {
                 read_json_or_default(dir, "poidh/drafts.json", 1)?;
             ops.reverse();
             drafts.reverse();
-            let on = human_plural(ops.len(), "op", "ops");
-            let dn = human_plural(drafts.len(), "draft", "drafts");
+            let on = Format::plural(ops.len(), "op", "ops");
+            let dn = Format::plural(drafts.len(), "draft", "drafts");
             let ro = PoidhLocalReadout {
                 registry: poidh_v3_contract_registry(),
                 pinning,
@@ -4201,7 +4201,7 @@ impl WorkWorkbenchView {
             let value = fetch_poidh_bounties_feed(&filter, &policy)
                 .await
                 .map_err(|error| error.to_string())?;
-            let count = human_plural(value.items.len(), "v3 bounty", "v3 bounties");
+            let count = Format::plural(value.items.len(), "v3 bounty", "v3 bounties");
             Ok((value, format!("Loaded {count} from poidh.xyz.")))
         };
         let assign = |view: &mut Self, state| view.local.poidh_feed = state;
@@ -4246,7 +4246,7 @@ impl WorkWorkbenchView {
                 }
             }
             let capabilities = pol.to_network_policy().capabilities(None, &[]);
-            let cn = human_plural(cache.pages.len(), "cached route", "cached routes");
+            let cn = Format::plural(cache.pages.len(), "cached route", "cached routes");
             let qn = quarantined.len();
             let ro = ImdLocalReadout {
                 watchlist,
@@ -4281,7 +4281,7 @@ impl WorkWorkbenchView {
         }
         match ImdController::check_draft_disclosure("report", brief, None, &[], &[]) {
             Ok(r) if r.disclosure_scan.passed => {
-                let tok = end_truncate(&r.draft_check_token, 12);
+                let tok = Format::end_truncate(&r.draft_check_token, 12);
                 let v = format!(
                     "Disclosure check passed (token {tok}). {}",
                     r.boundary_notice
@@ -4344,7 +4344,7 @@ impl WorkWorkbenchView {
                 obj(&desc, "disclosures"),
                 obj(&host, "localHost"),
             );
-            let n = human_plural(j.proposals.len(), "host proposal", "host proposals");
+            let n = Format::plural(j.proposals.len(), "host proposal", "host proposals");
             let ro = MalibuLocalReadout {
                 api_base: text_or(&desc, "apiBase", "https://api.malibu.tech/v1"),
                 default_model: text_or(&desc, "defaultModel", "glm-5.3-flash-uncensored"),
@@ -4824,7 +4824,7 @@ fn parse_antseed_offer((ix, val): (usize, &Value)) -> AntseedOfferSelection {
             (0, true, "Free ($0.00)".into())
         } else {
             let usd = |price| {
-                let mut label = format_usd_micros(price);
+                let mut label = Format::usd_micros(price);
                 if (100..10_000).contains(&price) && label.ends_with('0') {
                     label.pop();
                 }
@@ -4900,9 +4900,9 @@ fn antseed_preview_offers(mode: BreakUiMode) -> Vec<AntseedOfferSelection> {
         latency_ms: p[6].parse().unwrap_or(0),
         is_free: p[7] == "1",
     };
-    let mut out = pipe_parse(BASE, 8, mk);
+    let mut out = Format::pipe_parse(BASE, 8, mk);
     if mode == BreakUiMode::WorstCase {
-        out.extend(pipe_parse(WORST, 8, mk));
+        out.extend(Format::pipe_parse(WORST, 8, mk));
     }
     out
 }

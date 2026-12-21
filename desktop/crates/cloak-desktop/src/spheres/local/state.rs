@@ -832,7 +832,7 @@ pub(crate) fn build_document_diff(doc: &NotebookDocument) -> (String, String) {
         "Saved Notebook · {} (rev {} · {})",
         doc.title,
         doc.local_document_revision,
-        cloak_ui_kit::human_plural(doc.cells.len(), "cell", "cells")
+        cloak_ui_kit::Format::plural(doc.cells.len(), "cell", "cells")
     );
     (label, format_source_as_unified_diff(&rel_path, &source))
 }
@@ -847,7 +847,7 @@ pub(crate) fn build_template_preview_diff(template_slug: &str) -> (String, Strin
     let label = format!(
         "Template Preview (unsaved) · {} ({})",
         kind.default_title(),
-        cloak_ui_kit::human_plural(cells.len(), "cell", "cells")
+        cloak_ui_kit::Format::plural(cells.len(), "cell", "cells")
     );
     (label, format_source_as_unified_diff(&rel_path, &source))
 }
@@ -897,7 +897,7 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
     // Create the inputs before borrowing the window state, then attach them in one update.
     macro_rules! local_inputs {
         ($($field:ident => ($hint:literal, $max_len:literal),)+) => {{
-            $(let $field = cx.new(|cx| cloak_ui_kit::capped_input(window, cx, $hint, $max_len));)+
+            $(let $field = cx.new(|cx| cloak_ui_kit::InputCap::capped_input(window, cx, $hint, $max_len));)+
             move |st: &mut LocalUiState| {
                 $(st.$field = Some($field);)+
             }

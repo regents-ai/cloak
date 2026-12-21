@@ -18,10 +18,8 @@ use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::door_gateway::ConnectedActivity;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, action_row, adaptive_row, banner, btn_pair,
-    end_truncate, format_usd_micros, grouped_rows, header_bar, human_plural, kv_sub,
-    list_or_notice, maybe_group_rows, notice_banner, pick, quiet_value, row_wrap, section_sub,
-    v_choice_strip, v_ghost, v_scroll, vlist_flex_frame, vlist_row,
+    BreakUiMode, Btn, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner, Row,
+    SectionTabs, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
     ActiveTheme as _, h_flex,
@@ -140,21 +138,25 @@ fn render_activity_row(
     let right = h_flex()
         .gap_2()
         .items_center()
-        .child(quiet_value(row.outcome, cx))
+        .child(UiSurface::quiet(row.outcome, cx))
         .when(row.request_id.is_none(), |el| {
-            el.child(quiet_value(row.timestamp_label.clone(), cx))
+            el.child(UiSurface::quiet(row.timestamp_label.clone(), cx))
         });
-    let item = vlist_row(
+    let item = VirtualList::row(
         row.request_id
             .map_or_else(|| ("apps-act-row", ix).into(), ElementId::Uuid),
         48.0,
         cx.theme().border,
-        format!("[{}] {}", row.category, end_truncate(&row.title, 60)),
+        format!(
+            "[{}] {}",
+            row.category,
+            Format::end_truncate(&row.title, 60)
+        ),
         Some(
             format!(
                 "{} · {}",
-                end_truncate(&row.source, 32),
-                end_truncate(&row.detail, 52)
+                Format::end_truncate(&row.source, 32),
+                Format::end_truncate(&row.detail, 52)
             )
             .into(),
         ),
@@ -251,7 +253,7 @@ impl WorkspaceWindow {
                 match res {
                     Ok(revoked) => st.set_notice(
                         NoticeTone::InfoBlue,
-                        pick(
+                        Format::pick(
                             revoked,
                             "Revoked permission grant in permissions/grants.json.",
                             "Permission grant was already revoked or expired.",
@@ -308,13 +310,10 @@ impl WorkspaceWindow {
         if recent.is_none() {
             self.apps_ui_mut(cx).clear_request_inspection();
             if break_mode == BreakUiMode::Normal || self.session.read(cx).locked {
-                return banner(
-                    NoticeTone::Neutral,
-                    "Activity unavailable",
-                    "Unlock Cloak or wait for your session to refresh.",
-                    cx,
-                )
-                .into_any_element();
+                return PostureBanner::new(NoticeTone::Neutral, "Activity unavailable")
+                    .body("Unlock Cloak or wait for your session to refresh.")
+                    .render(cx)
+                    .into_any_element();
             }
         }
         let recent = recent.unwrap_or_default();
@@ -324,11 +323,11 @@ impl WorkspaceWindow {
             let request = recent.iter().find(|r| r.id == id);
             self.apps_ui_mut(cx).selected_item_id = request.map(|_| id.to_string());
             let detail = match request.map(door_activity_row) {
-                Some(r) => grouped_rows(
+                Some(r) => UiSurface::group_rows(
                     "apps-inspected-request",
                     [
-                        kv_sub(r.source.clone(), r.title.clone(), r.detail.clone(), cx),
-                        kv_sub("Request", id.to_string(), r.timestamp_label.clone(), cx),
+                        Row::kv_sub(r.source.clone(), r.title.clone(), r.detail.clone(), cx),
+                        Row::kv_sub("Request", id.to_string(), r.timestamp_label.clone(), cx),
                     ],
                     cx,
                 )
@@ -340,22 +339,19 @@ impl WorkspaceWindow {
                 ))
                 .test_support()
                 .into_any_element(),
-                None => banner(
-                    NoticeTone::Neutral,
-                    REQUEST_NOT_FOUND,
-                    "Return to Live Activity to see the latest requests.",
-                    cx,
-                )
-                .id("apps-missing-request")
-                .role(Role::Status)
-                .aria_label(REQUEST_NOT_FOUND)
-                .test_support()
-                .into_any_element(),
+                None => PostureBanner::new(NoticeTone::Neutral, REQUEST_NOT_FOUND)
+                    .body("Return to Live Activity to see the latest requests.")
+                    .render(cx)
+                    .id("apps-missing-request")
+                    .role(Role::Status)
+                    .aria_label(REQUEST_NOT_FOUND)
+                    .test_support()
+                    .into_any_element(),
             };
             return v_flex()
                 .gap_3()
                 .child(detail)
-                .child(v_ghost(
+                .child(Btn::v_ghost(
                     "apps-show-all-activity",
                     "Back to Live Activity",
                     |this, cx| this.update_apps_ui(cx, AppsUiState::clear_request_inspection),
@@ -382,7 +378,9 @@ impl WorkspaceWindow {
                 .filter(|s| !s.locked && s.service_generation == gen_id);
             let (Some(snap), Ok(events)) = (snap, self.service.list_unified_activity(gen_id))
             else {
-                return notice_banner(NoticeTone::Neutral, "Activity unavailable", None, cx)
+                return PostureBanner::new(NoticeTone::Neutral, "Activity unavailable")
+                    .maybe_body(None)
+                    .render(cx)
                     .into_any_element();
             };
             let mut fresh: Vec<_> = events.into_iter().map(activity_row).collect();
@@ -393,7 +391,7 @@ impl WorkspaceWindow {
                     .map(|ev| LiveActivityRow {
                         request_id: None,
                         seq: ev.sequence,
-                        category: pick(
+                        category: Format::pick(
                             ev.event_kind.contains("proposal")
                                 || ev.event_kind.contains("owner")
                                 || ev.event_kind.contains("attempt"),
@@ -437,17 +435,17 @@ impl WorkspaceWindow {
             .collect();
         let count = rows.len();
 
-        let filters = btn_pair(
-            v_choice_strip(
+        let filters = Btn::pair(
+            SectionTabs::view_choices(
                 "act-cat",
                 ACTIVITY_CATS,
                 cat,
                 |this, c, cx| this.update_apps_ui(cx, |st| st.activity_category_filter = c),
                 cx,
             ),
-            act_btn(
+            Btn::act(
                 "act-open-search-btn",
-                pick(
+                Format::pick(
                     ui.activity_search_input.is_some(),
                     "Focus Filter",
                     "Filter text…",
@@ -461,7 +459,7 @@ impl WorkspaceWindow {
                         .clone()
                         .unwrap_or_else(|| {
                             let i = cx.new(|cx| {
-                                cloak_ui_kit::capped_input(
+                                cloak_ui_kit::InputCap::capped_input(
                                     window,
                                     cx,
                                     "Filter events by app, tool, or action...",
@@ -496,25 +494,29 @@ impl WorkspaceWindow {
             .size_full()
             .min_w_0()
             .gap_3()
-            .child(header_bar(
-                format!("Live Activity ({})", human_plural(count, "event", "events")),
-                Some(
+            .child(
+                PageHeader::new(format!(
+                    "Live Activity ({})",
+                    Format::plural(count, "event", "events")
+                ))
+                .compact()
+                .maybe_subtitle(Some(
                     format!("Recorded activity on this device · Cloak Door port {door_port}")
                         .into(),
-                ),
-                Some(filters),
-                cx,
-            ))
+                ))
+                .maybe_right(Some(filters))
+                .render(cx),
+            )
             .when_some(ui.activity_search_input.clone(), |el, inp| {
                 el.child(Input::new(&inp).id("apps-activity-search-input").w_full())
             })
-            .child(list_or_notice(
+            .child(VirtualList::or_empty(
                 count == 0,
                 "No matching activity events",
                 "Clear filters or trigger a Connected App or review action to record events.",
                 cx,
                 |cx| {
-                    vlist_flex_frame(
+                    VirtualList::flex(
                         "apps-activity-virtual-frame",
                         260.0,
                         uniform_list(
@@ -563,15 +565,19 @@ impl WorkspaceWindow {
                 };
                 let uses = g
                     .remaining_uses
-                    .map(|u| format!(" · {} left", human_plural(u as usize, "use", "uses")))
+                    .map(|u| format!(" · {} left", Format::plural(u as usize, "use", "uses")))
                     .unwrap_or_default();
                 let budget = match g.remaining_inference_budget_micro_usd() {
                     Some(0) => "Budget exhausted ($0.00 left)".into(),
-                    Some(rem) => format!("{} remaining", format_usd_micros(rem)),
+                    Some(rem) => format!("{} remaining", Format::usd_micros(rem)),
                     None => "No spend cap".into(),
                 };
-                action_row(
-                    format!("{} · {}", end_truncate(&g.app_name, 34), g.scope.title()),
+                Row::action(
+                    format!(
+                        "{} · {}",
+                        Format::end_truncate(&g.app_name, 34),
+                        g.scope.title()
+                    ),
                     format!("{dur}{uses} · {budget}"),
                     (
                         format!("revoke-perm-{gid}"),
@@ -587,61 +593,66 @@ impl WorkspaceWindow {
             })
             .collect();
 
-        v_scroll("apps-permissions-scroll")
+        UiSurface::v_scroll("apps-permissions-scroll")
             .gap_4()
-            .child(header_bar(
-                format!(
+            .child(
+                PageHeader::new(format!(
                     "Context Permission Grants ({})",
-                    human_plural(grants.len(), "grant", "grants")
-                ),
-                Some(
+                    Format::plural(grants.len(), "grant", "grants")
+                ))
+                .compact()
+                .maybe_subtitle(Some(
                     "Scoped, revocable context grants persisted in permissions/grants.json; \
                      hard-blocked scopes can never be granted."
                         .into(),
-                ),
-                Some(
-                    v_ghost(
+                ))
+                .maybe_right(Some(
+                    Btn::v_ghost(
                         "apps-perm-refresh-btn",
                         "Refresh",
                         |this, cx| this.trigger_permissions_refresh(cx),
                         cx,
                     )
                     .into_any_element(),
-                ),
-                cx,
-            ))
+                ))
+                .render(cx),
+            )
             .children(store_notice(
                 &ui.perm_grants_error,
                 break_mode == BreakUiMode::Normal,
                 cx,
             ))
-            .child(maybe_group_rows(
+            .child(FormPageBuilder::rows_or_empty(
                 "apps-permission-grants-group",
                 "No active Context Permission grants. Apps will prompt on next access.",
                 grant_rows,
                 cx,
             ))
-            .child(banner(
-                NoticeTone::SecurityOrange,
-                format!(
-                    "Permanently Hard-Blocked Scopes ({})",
-                    matrix.hard_blocked_scopes.len()
-                ),
-                ContextPermissionScope::ALL
-                    .iter()
-                    .filter(|s| s.is_hard_blocked())
-                    .map(|s| s.title())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                cx,
-            ))
-            .child(section_sub(
+            .child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    format!(
+                        "Permanently Hard-Blocked Scopes ({})",
+                        matrix.hard_blocked_scopes.len()
+                    ),
+                )
+                .body(
+                    ContextPermissionScope::ALL
+                        .iter()
+                        .filter(|s| s.is_hard_blocked())
+                        .map(|s| s.title())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                )
+                .render(cx),
+            )
+            .child(UiSurface::section_header(
                 format!(
                     "MCP Authorization Matrix ({} matrix rows · {} live domains)",
                     matrix.domains.len(),
                     registry.len()
                 ),
-                matrix.policy_note.clone(),
+                Some((matrix.policy_note.clone()).into()),
                 cx,
             ))
             .child(self.render_mcp_authz_matrix_group(ui, matrix, registry, cx))
@@ -675,14 +686,14 @@ impl WorkspaceWindow {
                 let expanded = ui.expanded_mcp_domain.as_deref() == Some(entry.domain_id.as_str());
                 let dom_id = entry.domain_id.clone();
                 v_flex()
-                    .child(adaptive_row(
+                    .child(Row::custom(
                         format!("{} ({})", entry.domain_id, entry.prefixes.join(", ")),
                         Some(
                             format!(
                                 "Read-only: {read_cnt} · Mutating/Propose: {propose_cnt} · \
                                  Proposal required: {} · Remote default: {}",
-                                pick(entry.requires_proposal_for_mutations, "Yes", "No"),
-                                pick(
+                                Format::pick(entry.requires_proposal_for_mutations, "Yes", "No"),
+                                Format::pick(
                                     entry.remote_allowed_by_default,
                                     "true",
                                     "false (explicit allowlist only)"
@@ -690,14 +701,14 @@ impl WorkspaceWindow {
                             )
                             .into(),
                         ),
-                        row_wrap()
-                            .child(quiet_value(
+                        UiSurface::row_wrap()
+                            .child(UiSurface::quiet(
                                 format!("{} remote allowed", entry.explicit_remote_allowlist.len()),
                                 cx,
                             ))
-                            .child(v_ghost(
+                            .child(Btn::v_ghost(
                                 format!("mcp-matrix-exp-{}", entry.domain_id),
-                                pick(expanded, "Hide", "Details"),
+                                Format::pick(expanded, "Hide", "Details"),
                                 move |this, cx| {
                                     let d = dom_id.clone();
                                     this.update_apps_ui(cx, |st| {
@@ -716,7 +727,7 @@ impl WorkspaceWindow {
                         } else {
                             entry.explicit_remote_allowlist.join(", ")
                         };
-                        el.child(div().px_3().pb_2().child(quiet_value(
+                        el.child(div().px_3().pb_2().child(UiSurface::quiet(
                             format!(
                                 "Reviewed by: {} · Explicit remote allowlist: {allow}",
                                 entry.reviewed_by
@@ -734,7 +745,7 @@ impl WorkspaceWindow {
                 .iter()
                 .any(|m| matches_registry_domain(&m.domain_id, d))
         }) {
-            rows.push(kv_sub(
+            rows.push(Row::kv_sub(
                 format!("{} (live registry)", extra.domain_id),
                 format!(
                     "Read-only: {} · Mutating/Propose: {} · Remote default: false (local localhost only)",
@@ -745,6 +756,6 @@ impl WorkspaceWindow {
                 cx,
             ));
         }
-        grouped_rows("apps-mcp-authz-matrix-group", rows, cx)
+        UiSurface::group_rows("apps-mcp-authz-matrix-group", rows, cx)
     }
 }

@@ -32,8 +32,8 @@ use crate::workspace::{LayoutTier, WorkspaceWindow};
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute};
 use cloak_preferences::PreferenceStatus;
 use cloak_ui_kit::{
-    BreakUiMode, NoticeTone, SHOW_BREAK_UI, agent_details_strip, notice_banner, pick, quiet_value,
-    section_picker, v_ghost, v_toggle, window_mount_hook,
+    BreakUiMode, Btn, Format, NoticeTone, PostureBanner, SHOW_BREAK_UI, SectionTabs, UiSurface,
+    WindowStore,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -58,7 +58,7 @@ pub(crate) fn stop_imports(cx: &mut App) -> Vec<smol::channel::Receiver<()>> {
 }
 
 fn ensure_local_default_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-    cloak_ui_kit::ensure_global_window_eviction::<bool, LocalDefaultPageInitGlobal>(
+    cloak_ui_kit::WindowStore::ensure_eviction::<bool, LocalDefaultPageInitGlobal>(
         window_id, window, cx,
     );
 }
@@ -266,7 +266,7 @@ impl WorkspaceWindow {
             };
             (pillar.id, pillar.element_id, label, Some(pillar.icon))
         });
-        let sections = section_picker(
+        let sections = SectionTabs::segmented(
             tabs,
             Some(active_pillar.id),
             width - px(32.),
@@ -287,7 +287,7 @@ impl WorkspaceWindow {
                 el.w(width).border_r_1().border_color(cx.theme().border)
             })
             .min_w_0()
-            .child(window_mount_hook(move |window, cx| {
+            .child(WindowStore::mount_hook(move |window, cx| {
                 ensure_local_default_eviction(&win_hook_id, window, cx);
             }))
             .child(bar("local-pillar-bar", 8., cx).child(sections))
@@ -296,17 +296,19 @@ impl WorkspaceWindow {
                     let spec = page_spec(*pg);
                     (*pg, spec.element_id, spec.title.into(), None)
                 });
-                el.child(bar("local-subpage-bar", 7., cx).child(section_picker(
-                    pages,
-                    Some(active_page),
-                    width - px(32.),
-                    window,
-                    cx,
-                    cx.listener(|this, page: &LocalPage, window, cx| {
-                        window.focus(&this.window_focus, cx);
-                        this.navigate_local_page(*page, cx)
-                    }),
-                )))
+                el.child(
+                    bar("local-subpage-bar", 7., cx).child(SectionTabs::segmented(
+                        pages,
+                        Some(active_page),
+                        width - px(32.),
+                        window,
+                        cx,
+                        cx.listener(|this, page: &LocalPage, window, cx| {
+                            window.focus(&this.window_focus, cx);
+                            this.navigate_local_page(*page, cx)
+                        }),
+                    )),
+                )
             })
             .when(show_spec, |el| {
                 let spec_md = active_spec.agent_details.markdown_summary();
@@ -315,14 +317,13 @@ impl WorkspaceWindow {
                         .px_3()
                         .pt_2()
                         .gap_1()
-                        .child(agent_details_strip(
-                            &active_spec.agent_details,
+                        .child(active_spec.agent_details.strip(
                             move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(spec_md.clone()))
                             },
                             cx,
                         ))
-                        .child(quiet_value(active_spec.subtitle, cx)),
+                        .child(UiSurface::quiet(active_spec.subtitle, cx)),
                 )
             })
             .when_some(notice, |el, msg| {
@@ -332,13 +333,14 @@ impl WorkspaceWindow {
                         .pt_2()
                         .gap_2()
                         .items_start()
-                        .child(div().flex_1().min_w_0().child(notice_banner(
-                            NoticeTone::Neutral,
-                            "Local Status",
-                            Some(msg.into()),
-                            cx,
-                        )))
-                        .child(v_ghost(
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                PostureBanner::new(NoticeTone::Neutral, "Local Status")
+                                    .maybe_body(Some(msg.into()))
+                                    .render(cx),
+                            ),
+                        )
+                        .child(Btn::v_ghost(
                             "local-status-dismiss",
                             "Dismiss",
                             |t, cx| t.update_local_ui(cx, |s| s.status_notice = None),
@@ -447,16 +449,16 @@ impl WorkspaceWindow {
             });
         h_flex()
             .gap_1()
-            .child(v_toggle(
+            .child(Btn::v_toggle(
                 "local-break-ui-agent-spec",
-                pick(show_spec, "Agent Spec: ON", "Agent Spec"),
+                Format::pick(show_spec, "Agent Spec: ON", "Agent Spec"),
                 show_spec,
                 |t, cx| t.update_local_ui(cx, |s| s.show_agent_details = !s.show_agent_details),
                 cx,
             ))
-            .child(v_toggle(
+            .child(Btn::v_toggle(
                 "local-break-ui-320px",
-                pick(narrow_320, "320px: ON", "320px pane"),
+                Format::pick(narrow_320, "320px: ON", "320px pane"),
                 narrow_320,
                 |t, cx| t.update_local_ui(cx, |s| s.narrow_320_preview = !s.narrow_320_preview),
                 cx,

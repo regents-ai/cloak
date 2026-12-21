@@ -3,7 +3,7 @@ use super::engine::{copy_btn, label_row};
 use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::trust_bundle::sha256_file_hex;
-use cloak_ui_kit::{LucideIcon, lucide_icon, middle_truncate, pick, quiet_value};
+use cloak_ui_kit::{BrandMark, Format, LucideIcon, UiSurface};
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -152,7 +152,7 @@ impl WorkspaceWindow {
             )
             .ghost()
             .m_2()
-            .child(lucide_icon(
+            .child(BrandMark::icon(
                 if expanded {
                     LucideIcon::ChevronDown
                 } else {
@@ -188,7 +188,7 @@ impl WorkspaceWindow {
                         } else {
                             note
                         };
-                        el.child(quiet_value(txt.to_owned(), cx))
+                        el.child(UiSurface::quiet(txt.to_owned(), cx))
                     })
                     .when_some(val, |el, text| {
                         let tip = format!("{hint} · {text}");
@@ -196,7 +196,7 @@ impl WorkspaceWindow {
                             div()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(px(11.))
-                                .child(middle_truncate(&text, lim)),
+                                .child(Format::middle_truncate(&text, lim)),
                         )
                         .child(copy_btn(id, hint, tip, text, preview))
                     }),
@@ -225,7 +225,7 @@ impl WorkspaceWindow {
             rows.push(copy_row(
                 "settings-release-key",
                 "Release Key",
-                pick(info.release_key.is_some(), "Pinned", "Not enrolled"),
+                Format::pick(info.release_key.is_some(), "Pinned", "Not enrolled"),
                 info.release_key,
                 "Copy release key fingerprint",
             ));

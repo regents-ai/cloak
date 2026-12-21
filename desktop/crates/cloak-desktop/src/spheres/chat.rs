@@ -58,11 +58,9 @@ use cloak_platform::chrome::{
     AppsSubRoute, CloakDestination, CloudSubRoute, LocalSubRoute, RegentsSubRoute, SettingsSubRoute,
 };
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandLogo, BreakUiMode, Btn, ElementTier, INPUT_MAX_NAME, LucideIcon,
-    NoticeTone, PrivacyBadgeTone, SHOW_BREAK_UI, agent_details_badge, agent_details_tooltip_text,
-    banner, brand_logo, break_ui_mode_for, capped_input, card_box, col, end_truncate,
-    format_thousands, format_usd_micros, human_plural, input_bar, lucide_icon, middle_truncate,
-    pick, privacy_pill, row_wrap, section_heading_xs, wrap_bar, zk_api_circle_mark,
+    AgentDetailsSpec, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format,
+    InputCap, LucideIcon, NoticeTone, PostureBanner, PrivacyBadgeTone, SHOW_BREAK_UI, StatusPill,
+    UiSurface,
 };
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
@@ -385,11 +383,11 @@ impl RenderOnce for ChatSphereSurface {
             }
         }
         let find_input = window.use_keyed_state("cloak-chat-guest-find-input", cx, |window, cx| {
-            capped_input(
+            InputCap::capped_input(
                 window,
                 cx,
                 "Text to find inside selected files...",
-                INPUT_MAX_NAME,
+                InputCap::NAME,
             )
         });
         let ws = self.service.workspace_agent_snapshot();
@@ -417,7 +415,7 @@ impl RenderOnce for ChatSphereSurface {
                 .into_any_element();
         }
 
-        let break_mode = break_ui_mode_for(&win_id, cx);
+        let break_mode = BreakUiHarness::mode_for(&win_id, cx);
         let ui_snap = ui.read(cx);
         let (
             raw_sidebar_open,
@@ -517,7 +515,7 @@ impl RenderOnce for ChatSphereSurface {
 
         let compact_header = compact.then(|| {
             let compact_title = active_thread
-                .map(|t| end_truncate(&t.title, 20))
+                .map(|t| Format::end_truncate(&t.title, 20))
                 .unwrap_or_else(|| "Chat".into());
             let has_thread = active_thread.is_some();
             let pane_btn =
@@ -665,38 +663,50 @@ impl RenderOnce for ChatSphereSurface {
             body = body.child(top_bar).when(show_prefs_strip, |el| {
                 el.child(div().w_full().min_w_0().px_3().pt_2().child(prefs_header))
             });
-            split = split
-                .when(raw_sidebar_open, |el| {
-                    el.child(render_thread_sidebar(
-                        &render_data.thread_summaries,
-                        active_thread,
-                        false,
-                        &view_ctx,
-                        cx,
-                    ))
-                })
-                .child(render_center_column(
-                    &render_data,
+            let left_sb = raw_sidebar_open.then(|| {
+                render_thread_sidebar(
+                    &render_data.thread_summaries,
                     active_thread,
-                    active_grant,
-                    &find_input,
+                    false,
                     &view_ctx,
-                    tight,
                     cx,
-                ))
-                .when_some(active_thread.filter(|_| raw_details_open), |el, t| {
-                    el.child(render_details_drawer(t, active_grant, false, &view_ctx, cx))
-                })
-                .when(!raw_details_open && raw_project_rail_open, |el| {
-                    el.child(render_project_rail(
+                )
+                .into_any_element()
+            });
+            let right_dr = if let Some(t) = active_thread.filter(|_| raw_details_open) {
+                Some(
+                    render_details_drawer(t, active_grant, false, &view_ctx, cx).into_any_element(),
+                )
+            } else if raw_project_rail_open {
+                Some(
+                    render_project_rail(
                         active_thread,
                         active_grant,
                         active_patch_for_sync,
                         false,
                         &view_ctx,
                         cx,
+                    )
+                    .into_any_element(),
+                )
+            } else {
+                None
+            };
+            split = split.child(
+                cloak_ui_kit::StreamWorkbench::new("chat-stream-workbench")
+                    .left_sidebar(left_sb)
+                    .stream_body(render_center_column(
+                        &render_data,
+                        active_thread,
+                        active_grant,
+                        &find_input,
+                        &view_ctx,
+                        tight,
+                        cx,
                     ))
-                });
+                    .right_drawer(right_dr)
+                    .render(cx),
+            );
         }
         let body = body
             .when_some(toast_text, |el, msg| {
@@ -741,7 +751,7 @@ impl RenderOnce for ChatSphereSurface {
 
 fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> AnyElement {
     let logo = match route_id {
-        "zkapi" => return zk_api_circle_mark(size_px, cx),
+        "zkapi" => return BrandMark::zk_api_circle(size_px, cx),
         "gray" => return super::cloud::gray_brand_mark(size_px, cx),
         "near" => Some(BrandLogo::Near),
         "phala" => Some(BrandLogo::Phala),
@@ -762,14 +772,14 @@ fn chat_route_brand_mark(route_id: &str, size_px: f32, cx: &App) -> AnyElement {
         _ => None,
     };
     if let Some(mark) = logo {
-        brand_logo(mark, size_px, cx.theme().is_dark())
+        BrandMark::logo(mark, size_px, cx.theme().is_dark())
     } else {
         let icon = if route_id == "blackthorn" {
             LucideIcon::Cpu
         } else {
             LucideIcon::Laptop
         };
-        lucide_icon(icon, size_px)
+        BrandMark::icon(icon, size_px)
             .text_color(cx.theme().muted_foreground)
             .into_any_element()
     }
@@ -797,7 +807,7 @@ fn render_picker_brand_strip(
         .iter()
         .find(|m| m.running || (m.installed && m.runnable_on_host))
         .or_else(|| view_ctx.ws.local_models.first());
-    wrap_bar()
+    UiSurface::bar()
         .id("chat-picker-brand-strip")
         .px_2()
         .py_1p5()
@@ -867,7 +877,7 @@ fn build_live_announcement(thread: Option<&ConversationThread>) -> String {
         AgentRunState::Verified { summary } => summary.clone(),
         AgentRunState::NeedsReview { reason } => format!("Needs review: {reason}"),
         AgentRunState::Stopping => "Stopping active run.".into(),
-        AgentRunState::Stopped => pick(
+        AgentRunState::Stopped => Format::pick(
             t.messages
                 .last()
                 .is_some_and(|m| m.completion_status == Some(MessageCompletionStatus::Interrupted)),
@@ -912,9 +922,9 @@ fn render_top_workspace_bar(
     };
     let model_label = thread
         .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| end_truncate(&t.selected_model, 26))
+        .map(|t| Format::end_truncate(&t.selected_model, 26))
         .unwrap_or_else(empty_local);
-    let break_mode = break_ui_mode_for(&win_id, cx);
+    let break_mode = BreakUiHarness::mode_for(&win_id, cx);
     let paranoid_on = door_snap.paranoid.enabled;
     let active_tid = thread.map(|t| t.id.clone()).unwrap_or_default();
     let is_popped_out = !active_tid.is_empty() && popout::is_thread_popped_out(&active_tid, cx);
@@ -928,7 +938,7 @@ fn render_top_workspace_bar(
     let cloud_allowed = !sess.offline_session_enforced && sess.security_profile.allows_any_cloud();
     let project_label = grant
         .filter(|g| !g.revoked)
-        .map(|g| format!("Project: {}", end_truncate(&g.name, 16)))
+        .map(|g| format!("Project: {}", Format::end_truncate(&g.name, 16)))
         .unwrap_or_else(|| "No Project".to_owned());
     let (usage_label, credits_label) = build_toolbar_usage_and_credits(thread, cloud_allowed);
 
@@ -941,11 +951,10 @@ fn render_top_workspace_bar(
             .ghost()
             .accessibility_label(picker_label.clone())
             .when(show_agent_tooltips, |b| {
-                b.tooltip(agent_details_tooltip_text(
-                    &CHAT_MODEL_PICKER_AGENT_SPEC,
-                    Some("cloak mcp-bridge"),
-                    Some(&models_endpoint),
-                ))
+                b.tooltip(
+                    CHAT_MODEL_PICKER_AGENT_SPEC
+                        .tooltip_text(Some("cloak mcp-bridge"), Some(&models_endpoint)),
+                )
             })
             .on_click(move |_, _, cx| {
                 let opening = !ctx_p.ui.read(cx).picker_open;
@@ -977,7 +986,7 @@ fn render_top_workspace_bar(
     };
     let in_break = break_mode != BreakUiMode::Normal;
     let is_locked = sess.locked;
-    let paranoid_label = pick(paranoid_on, "Paranoid: ON", "Paranoid Mode");
+    let paranoid_label = Format::pick(paranoid_on, "Paranoid: ON", "Paranoid Mode");
     let paranoid_tip = if is_locked {
         "Unlock Cloak to change Paranoid Mode"
     } else if in_break {
@@ -990,7 +999,7 @@ fn render_top_workspace_bar(
     let tid_pop = active_tid.clone();
     let sidebar_btn = ctx.act(
         "chat-toggle-sidebar",
-        pick(sidebar_open, "Hide chats", "Chats"),
+        Format::pick(sidebar_open, "Hide chats", "Chats"),
         Btn::Ghost,
         move |ctx, w, cx| {
             let next = ctx.ui.update(cx, |u, cx| {
@@ -1012,9 +1021,8 @@ fn render_top_workspace_bar(
             },
         )
         .tooltip("Manage project scopes and memory in Local -> Projects");
-    let posture_badge = agent_details_badge(
+    let posture_badge = CHAT_POSTURE_AGENT_SPEC.badge(
         "agent-badge-chat-posture",
-        &CHAT_POSTURE_AGENT_SPEC,
         Some("cloak capabilities --json"),
         Some(&format!(
             "http://127.0.0.1:{door_port}/v1/context/capabilities"
@@ -1022,9 +1030,8 @@ fn render_top_workspace_bar(
         show_agent_tooltips,
         cx,
     );
-    let model_badge = agent_details_badge(
+    let model_badge = CHAT_MODEL_PICKER_AGENT_SPEC.badge(
         "agent-badge-chat-model-picker",
-        &CHAT_MODEL_PICKER_AGENT_SPEC,
         Some("cloak mcp-bridge"),
         Some(&models_endpoint),
         show_agent_tooltips,
@@ -1052,7 +1059,7 @@ fn render_top_workspace_bar(
                 }
             },
         )
-        .tooltip(pick(
+        .tooltip(Format::pick(
             is_cloud_route && cloud_allowed,
             "Inspect thread token usage and Cloud Activity",
             "Inspect thread turn receipts in Details",
@@ -1081,7 +1088,7 @@ fn render_top_workspace_bar(
             "chat-toolbar-popout-toggle",
             format!(
                 "{} ({popout_hotkey})",
-                pick(is_popped_out, "Dock", "Pop Out")
+                Format::pick(is_popped_out, "Dock", "Pop Out")
             ),
             if is_popped_out {
                 Btn::Primary
@@ -1102,7 +1109,7 @@ fn render_top_workspace_bar(
         )
         .tooltip(format!(
             "{} ({popout_hotkey})",
-            pick(
+            Format::pick(
                 is_popped_out,
                 "Return conversation to Main Window",
                 "Open conversation in a separate window",
@@ -1110,7 +1117,7 @@ fn render_top_workspace_bar(
         ));
     let mode_btn = ctx
         .nav_btn("chat-toolbar-mode-settings", "Mode Settings", mode_dest)
-        .tooltip(pick(
+        .tooltip(Format::pick(
             is_cloud_route,
             "Manage Cloud route settings and credentials",
             "Manage Local Models and on-device engines",
@@ -1128,7 +1135,7 @@ fn render_top_workspace_bar(
                 }
             },
         )
-        .accessibility_label(pick(
+        .accessibility_label(Format::pick(
             is_locked,
             "Unlock Cloak to change Paranoid Mode",
             paranoid_label,
@@ -1191,14 +1198,14 @@ fn render_top_workspace_bar(
         )
     });
 
-    let left = row_wrap()
+    let left = UiSurface::row_wrap()
         .child(sidebar_btn)
         .child(project_btn)
-        .child(privacy_pill(posture_text, posture_tone, cx))
+        .child(StatusPill::privacy(posture_text, posture_tone, cx))
         .children(posture_badge)
         .child(picker_btn)
         .children(model_badge);
-    let right = row_wrap()
+    let right = UiSurface::row_wrap()
         .child(usage_btn)
         .children(
             nav_specs
@@ -1212,7 +1219,7 @@ fn render_top_workspace_bar(
         .child(details_btn)
         .children(demo_btn);
 
-    wrap_bar()
+    UiSurface::bar()
         .id("chat-top-workspace-bar")
         .px_3()
         .py_2()
@@ -1237,16 +1244,16 @@ fn build_toolbar_usage_and_credits(
         .sum();
     let turns = t.turn_receipts.len();
     let usage = if total_tokens > 0 {
-        format!("{} tok", format_thousands(total_tokens))
+        format!("{} tok", Format::thousands(total_tokens))
     } else if turns > 0 {
-        human_plural(turns, "turn", "turns")
+        Format::plural(turns, "turn", "turns")
     } else {
         "Usage: 0".into()
     };
     let credits = if !cloud_allowed {
         "Credits · Local".into()
     } else if t.estimated_cost_micros > 0 {
-        format!("Credits · {}", format_usd_micros(t.estimated_cost_micros))
+        format!("Credits · {}", Format::usd_micros(t.estimated_cost_micros))
     } else {
         "Credits · $0.00".into()
     };
@@ -1316,11 +1323,14 @@ pub(super) fn build_posture_summary_for(
         Some(g) if !g.revoked => format!(
             "{} · {} · Changes need approval",
             base.0,
-            end_truncate(&g.name, if narrow_320 { 12 } else { 20 })
+            Format::end_truncate(&g.name, if narrow_320 { 12 } else { 20 })
         ),
         _ => base.0.to_owned(),
     };
-    (end_truncate(&raw, if narrow_320 { 28 } else { 52 }), base.1)
+    (
+        Format::end_truncate(&raw, if narrow_320 { 28 } else { 52 }),
+        base.1,
+    )
 }
 
 fn render_center_column(
@@ -1390,7 +1400,7 @@ fn render_center_column(
             },
         );
         guidance_items.push(
-            wrap_bar()
+            UiSurface::bar()
                 .gap_1p5()
                 .child(
                     Input::new(&folder_inp)
@@ -1406,7 +1416,7 @@ fn render_center_column(
     if picker_open && let Some(t) = thread {
         let group = view_ctx.ui.read(cx).picker_group.clone();
         guidance_items.push(
-            col()
+            UiSurface::col()
                 .gap_1p5()
                 .child(render_picker_brand_strip(t, &group, view_ctx, cx))
                 .child(render_two_part_route_picker(t, view_ctx, cx))
@@ -1417,7 +1427,12 @@ fn render_center_column(
         guidance_items.push(el.into_any_element());
     }
     let mut push_banner = |tone, title: String, body: String| {
-        guidance_items.push(banner(tone, title, body, cx).into_any_element());
+        guidance_items.push(
+            PostureBanner::new(tone, title)
+                .body(body)
+                .render(cx)
+                .into_any_element(),
+        );
     };
     if let Some(err) = thread.and_then(|t| t.persistence_error.clone()) {
         push_banner(
@@ -1479,7 +1494,7 @@ fn render_center_column(
             )
         });
         guidance_items.push(
-            wrap_bar()
+            UiSurface::bar()
                 .id("chat-isolated-work-banner")
                 .px_2p5()
                 .py_1p5()
@@ -1495,14 +1510,16 @@ fn render_center_column(
     }
     if let Some(note) = thread.and_then(|t| t.pending_mode_upgrade_prompt.clone()) {
         guidance_items.push(
-            col()
+            UiSurface::col()
                 .gap_1p5()
-                .child(banner(
-                    NoticeTone::InfoBlue,
-                    "Switch to Agent to inspect files and propose edits?",
-                    note,
-                    cx,
-                ))
+                .child(
+                    PostureBanner::new(
+                        NoticeTone::InfoBlue,
+                        "Switch to Agent to inspect files and propose edits?",
+                    )
+                    .body(note)
+                    .render(cx),
+                )
                 .child(ctx.act(
                     "chat-upgrade-to-agent",
                     "Switch to Agent",
@@ -1551,25 +1568,27 @@ fn render_center_column(
             },
         );
         guidance_items.push(
-            col()
+            UiSurface::col()
                 .id("chat-cloud-disclosure-card")
                 .gap_1p5()
-                .child(banner(
-                    NoticeTone::SecurityOrange,
-                    format!(
-                        "Send folder excerpts to {} ({})?",
-                        preview.provider_name, preview.destination_host
-                    ),
-                    format!(
+                .child(
+                    PostureBanner::new(
+                        NoticeTone::SecurityOrange,
+                        format!(
+                            "Send folder excerpts to {} ({})?",
+                            preview.provider_name, preview.destination_host
+                        ),
+                    )
+                    .body(format!(
                         "Eligible: {} · Excluded: {} · Cap: {} · Est: {}",
                         preview.eligible_categories.join("; "),
                         preview.excluded_categories.join("; "),
-                        format_usd_micros(preview.spend_cap_micros),
-                        format_usd_micros(preview.estimated_cost_micros)
-                    ),
-                    cx,
-                ))
-                .child(wrap_bar().child(approve).child(exclude).child(local))
+                        Format::usd_micros(preview.spend_cap_micros),
+                        Format::usd_micros(preview.estimated_cost_micros)
+                    ))
+                    .render(cx),
+                )
+                .child(UiSurface::bar().child(approve).child(exclude).child(local))
                 .into_any_element(),
         );
     }
@@ -1583,7 +1602,10 @@ fn render_center_column(
     }
     if let Some(summary) = thread.and_then(|t| t.compacted_summary.clone()) {
         guidance_items.push(
-            banner(NoticeTone::Neutral, "Conversation compacted", summary, cx).into_any_element(),
+            PostureBanner::new(NoticeTone::Neutral, "Conversation compacted")
+                .body(summary)
+                .render(cx)
+                .into_any_element(),
         );
     }
     if let Some(AgentRunState::NeedsReview { reason }) = thread
@@ -1591,13 +1613,10 @@ fn render_center_column(
         .map(|t| &t.run_state)
     {
         guidance_items.push(
-            banner(
-                NoticeTone::SecurityOrange,
-                "Action needed before sending",
-                reason.clone(),
-                cx,
-            )
-            .into_any_element(),
+            PostureBanner::new(NoticeTone::SecurityOrange, "Action needed before sending")
+                .body(reason.clone())
+                .render(cx)
+                .into_any_element(),
         );
     }
     if view_ctx.ws.missing_local_model && thread.is_none_or(|t| t.selected_route_id == "local") {
@@ -1702,12 +1721,12 @@ fn render_empty_welcome_state(view_ctx: &ChatViewCtx<'_>, tight: bool, cx: &App)
             .max_w(px(520.)),
         )
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .justify_center()
                 .child(
                     ctx.act(
                         "chat-try-sample-juniper",
-                        pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
+                        Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
                         Btn::Primary,
                         |ctx, w, cx| {
                             if let Ok(snap) = ctx.service.workspace_try_juniper_sample() {
@@ -1741,7 +1760,7 @@ fn render_empty_welcome_state(view_ctx: &ChatViewCtx<'_>, tight: bool, cx: &App)
                 .when(SHOW_BREAK_UI, |el| {
                     el.child(ctx.act(
                         "chat-toggle-missing-model-preview",
-                        pick(missing_now, "Restore local model", "Preview missing model"),
+                        Format::pick(missing_now, "Restore local model", "Preview missing model"),
                         Btn::Ghost,
                         move |ctx, _, cx| {
                             let _ = ctx.service.workspace_set_missing_local_model(!missing_now);
@@ -1790,7 +1809,7 @@ fn render_virtualized_transcript(
             el.child(muted_xs(
                 format!(
                     "Virtualized transcript: {} (zero pagination footers)",
-                    human_plural(total, "message", "messages")
+                    Format::plural(total, "message", "messages")
                 ),
                 cx,
             ))
@@ -2130,7 +2149,7 @@ fn render_shield_mcp_popover(
         LucideIcon::Shield
     };
     let trigger_text = if total_tools > 0 {
-        format!("Shield · {}", human_plural(total_tools, "tool", "tools"))
+        format!("Shield · {}", Format::plural(total_tools, "tool", "tools"))
     } else if policy.mask_entities {
         "Shield · PII Mask".to_owned()
     } else {
@@ -2145,11 +2164,13 @@ fn render_shield_mcp_popover(
             h_flex()
                 .items_center()
                 .gap_1()
-                .child(lucide_icon(trigger_icon, 13.).text_color(if shield_active {
-                    cx.theme().primary
-                } else {
-                    cx.theme().muted_foreground
-                }))
+                .child(
+                    BrandMark::icon(trigger_icon, 13.).text_color(if shield_active {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+                )
                 .when(!tight, |r| r.child(div().text_xs().child(trigger_text))),
         );
     let block_secrets = policy.block_secrets;
@@ -2169,28 +2190,28 @@ fn render_shield_mcp_popover(
                 .w(width)
                 .gap_2()
                 .child(
-                    col()
+                    UiSurface::col()
                         .gap_0p5()
-                        .child(section_heading_xs("Privacy Shield & MCP Tools"))
+                        .child(UiSurface::heading_xs("Privacy Shield & MCP Tools"))
                         .child(muted_xs(format!("{profile_label} · {route_summary}"), cx)),
                 )
                 .child(
                     inset_box(cx)
                         .p_2()
                         .gap_1()
-                        .child(section_heading_xs("Protection"))
+                        .child(UiSurface::heading_xs("Protection"))
                         .child(muted_xs(
                             format!(
                                 "Secret blocking: {} · Entity PII mask: {}",
-                                pick(block_secrets, "Active", "Off"),
-                                pick(mask_entities, "Active", "Off"),
+                                Format::pick(block_secrets, "Active", "Off"),
+                                Format::pick(mask_entities, "Active", "Off"),
                             ),
                             cx,
                         ))
                         .child(muted_xs(
                             format!(
                                 "Neural PII masking: {}",
-                                pick(neural_pii, "Active", "Off (opt-in)"),
+                                Format::pick(neural_pii, "Active", "Off (opt-in)"),
                             ),
                             cx,
                         )),
@@ -2199,7 +2220,7 @@ fn render_shield_mcp_popover(
                     inset_box(cx)
                         .p_2()
                         .gap_1()
-                        .child(section_heading_xs("Active Tools & MCP Hub"))
+                        .child(UiSurface::heading_xs("Active Tools & MCP Hub"))
                         .child(muted_xs(
                             if builtin_count > 0 {
                                 format!(
@@ -2216,7 +2237,7 @@ fn render_shield_mcp_popover(
                                 format!(
                                     "External MCP servers: {} ({} enabled)",
                                     ext_servers,
-                                    human_plural(ext_tools, "tool", "tools")
+                                    Format::plural(ext_tools, "tool", "tools")
                                 )
                             } else {
                                 "External MCP servers: 0 connected · Configure in MCP Hub".into()
@@ -2225,7 +2246,7 @@ fn render_shield_mcp_popover(
                         )),
                 )
                 .child(
-                    wrap_bar()
+                    UiSurface::bar()
                         .gap_1()
                         .child(ctx_mcp.act(
                             "chat-popover-manage-mcp-hub",
@@ -2289,7 +2310,7 @@ fn render_reasoning_effort_popover(
                 .gap_1()
                 .child(div().text_xs().font_medium().child(label))
                 .child(
-                    lucide_icon(LucideIcon::ChevronsUpDown, 11.)
+                    BrandMark::icon(LucideIcon::ChevronsUpDown, 11.)
                         .text_color(cx.theme().muted_foreground),
                 ),
         );
@@ -2302,7 +2323,7 @@ fn render_reasoning_effort_popover(
                 .id("chat-effort-popover-body")
                 .w(width)
                 .gap_1()
-                .child(section_heading_xs("Reasoning Effort"))
+                .child(UiSurface::heading_xs("Reasoning Effort"))
                 .child(muted_xs(
                     "Saved per conversation. Controls local thinking budget and cloud reasoning effort.",
                     cx,
@@ -2344,7 +2365,7 @@ fn render_reasoning_effort_popover(
                                 )
                                 .when(selected, |r| {
                                     r.child(
-                                        lucide_icon(LucideIcon::CircleCheck, 13.)
+                                        BrandMark::icon(LucideIcon::CircleCheck, 13.)
                                             .text_color(cx.theme().primary),
                                     )
                                 }),
@@ -2373,7 +2394,7 @@ fn render_composer_footer_bar(
         .to_owned();
     let model_name = thread
         .filter(|t| !t.selected_model.trim().is_empty())
-        .map(|t| end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
+        .map(|t| Format::end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
         .unwrap_or_else(|| "Select model".to_owned());
     let model_pill = Button::new("chat-composer-model-pill")
         .xsmall()
@@ -2466,7 +2487,7 @@ fn render_composer_footer_bar(
                 ),
         );
 
-    wrap_bar()
+    UiSurface::bar()
         .id("chat-composer-footer-bar")
         .justify_between()
         .items_center()
@@ -2599,7 +2620,7 @@ fn render_unified_composer(
         move |_, w, cx| dictate(w, cx),
     );
 
-    card_box("chat-unified-composer", cx)
+    UiSurface::card("chat-unified-composer", cx)
         .flex_shrink_0()
         .max_h(relative(0.82))
         .overflow_y_scroll()
@@ -2611,7 +2632,7 @@ fn render_unified_composer(
             }
         })
         .child(
-            wrap_bar().justify_between().child(
+            UiSurface::bar().justify_between().child(
                 h_flex()
                     .map(|r| if tight { r.gap(px(2.)) } else { r.gap_1() })
                     .items_center()
@@ -2626,7 +2647,7 @@ fn render_unified_composer(
                         let gid = g.id.clone();
                         row.child(ctx.act(
                             "chat-composer-revoke-grant",
-                            format!("{} ×", end_truncate(&g.name, 18)),
+                            format!("{} ×", Format::end_truncate(&g.name, 18)),
                             Btn::Ghost,
                             move |ctx, _, cx| {
                                 let _ = ctx.service.workspace_revoke_grant(&gid);
@@ -2637,7 +2658,7 @@ fn render_unified_composer(
             ),
         )
         .when(is_any_dictating, |el| {
-            let bar_msg = pick(
+            let bar_msg = Format::pick(
                 is_chat_dictating,
                 "Listening on this device — appending to your current draft.",
                 "On-device dictation active in Local -> Voice (Chat draft untouched).",
@@ -2735,17 +2756,21 @@ fn render_uncertain_recovery_banner(
     cx: &App,
 ) -> Stateful<Div> {
     let tid = thread_id.to_owned();
-    card_box("chat-review-uncertain-banner", cx)
+    UiSurface::card("chat-review-uncertain-banner", cx)
         .p_2p5()
         .gap_1p5()
         .border_color(cx.theme().danger)
-        .child(banner(
-            NoticeTone::ErrorRed,
-            "Uncertain disk state — verify files before writing",
-            "An interrupted save or partial rollback could not verify every file. Nothing else \
+        .child(
+            PostureBanner::new(
+                NoticeTone::ErrorRed,
+                "Uncertain disk state — verify files before writing",
+            )
+            .body(
+                "An interrupted save or partial rollback could not verify every file. Nothing else \
              will be written automatically until you inspect disk contents.",
-            cx,
-        ))
+            )
+            .render(cx),
+        )
         .child(
             v_flex()
                 .id("chat-uncertain-file-list")
@@ -2760,7 +2785,7 @@ fn render_uncertain_recovery_banner(
                         FileDiskState::Unchanged => cx.theme().muted_foreground,
                         FileDiskState::NeedsReview => cx.theme().danger,
                     };
-                    wrap_bar()
+                    UiSurface::bar()
                         .id(format!("chat-uncertain-file-{idx}"))
                         .px_2()
                         .py_1()
@@ -2773,7 +2798,7 @@ fn render_uncertain_recovery_banner(
                             div()
                                 .text_xs()
                                 .font_medium()
-                                .child(middle_truncate(&row.path, 38)),
+                                .child(Format::middle_truncate(&row.path, 38)),
                         )
                         .child(div().text_xs().text_color(badge_color).child(format!(
                             "{} · {}",
@@ -2783,7 +2808,7 @@ fn render_uncertain_recovery_banner(
                 })),
         )
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .child(ctx.act(
                     "chat-review-reconcile-uncertain",
                     "Re-check files on disk",
@@ -2824,7 +2849,7 @@ fn guest_plan_pane(title: &'static str, cmd: String, cx: &App) -> Div {
         .min_w(px(180.))
         .p_1p5()
         .gap_0()
-        .child(section_heading_xs(title))
+        .child(UiSurface::heading_xs(title))
         .child(muted_xs(cmd, cx))
 }
 
@@ -2846,7 +2871,7 @@ fn guest_output_card(
         .id(id)
         .flex_1()
         .min_w(px(200.))
-        .child(section_heading_xs(title))
+        .child(UiSurface::heading_xs(title))
         .when_some(subtitle, |el, sub| el.child(muted_xs(sub, cx)))
         .child(
             div()
@@ -2909,24 +2934,25 @@ fn render_guest_check_comparison_card(
         .unwrap_or_else(|| {
             format!(
                 "Selected files only ({} copied into /work). Unselected project files and external dependencies are excluded.",
-                human_plural(selected_count, "file", "files")
+                Format::plural(selected_count, "file", "files")
             )
         });
 
-    card_box("chat-guest-check-comparison-card", cx)
+    UiSurface::card("chat-guest-check-comparison-card", cx)
         .flex_shrink_0()
         .p_2p5()
         .gap_1p5()
         .overflow_hidden()
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .justify_between()
                 .child(
-                    section_heading_xs("Isolated Linux Check · Original vs Proposed").max_w_full(),
+                    UiSurface::heading_xs("Isolated Linux Check · Original vs Proposed")
+                        .max_w_full(),
                 )
                 .child(ctx.act(
                     "chat-guest-toggle-compare",
-                    pick(compare_on, "Comparing both", "Proposed only"),
+                    Format::pick(compare_on, "Comparing both", "Proposed only"),
                     if compare_on { Btn::Primary } else { Btn::Ghost },
                     move |ctx, _, cx| {
                         let _ = ctx
@@ -2937,7 +2963,7 @@ fn render_guest_check_comparison_card(
                 )),
         )
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .gap_1()
                 .children(CheckRecipe::ALL.iter().copied().map(|recipe| {
                     let incompatible = (recipe.uses_node() && !has_js)
@@ -2959,7 +2985,7 @@ fn render_guest_check_comparison_card(
                         },
                     );
                     b.when(incompatible, |b| {
-                        b.tooltip(pick(
+                        b.tooltip(Format::pick(
                             recipe.uses_node(),
                             "Requires a selected JavaScript file (.js, .mjs, .cjs).",
                             "Requires a selected notebook.py file.",
@@ -2984,7 +3010,7 @@ fn render_guest_check_comparison_card(
                     .id("chat-guest-find-term-row")
                     .w_full()
                     .min_w_0()
-                    .child(input_bar(
+                    .child(UiSurface::input_bar(
                         "chat-guest-find-term-input",
                         Some(find_input),
                         apply_btn,
@@ -3008,7 +3034,7 @@ fn render_guest_check_comparison_card(
                     current_plan.filter(|_| current_report.is_none()),
                     |body, plan| {
                         body.child(
-                            wrap_bar()
+                            UiSurface::bar()
                                 .id("chat-guest-plan-comparison")
                                 .items_start()
                                 .when_some(plan.original_command.as_ref(), |row, cmd| {
@@ -3045,52 +3071,68 @@ fn render_guest_check_report_excerpts(
     } else {
         report.label()
     };
-    col()
+    UiSurface::col()
         .id("chat-guest-check-report-box")
         .gap_1p5()
         .when(report.sources_changed, |el| {
-            el.child(banner(
-                NoticeTone::SecurityOrange,
-                "Project files changed after this check snapshot was prepared",
-                "Disk files drifted after this snapshot was prepared. Click Review again before applying.",
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "Project files changed after this check snapshot was prepared",
+                )
+                .body(
+                    "Disk files drifted after this snapshot was prepared. \
+                     Click Review again before applying.",
+                )
+                .render(cx),
+            )
         })
         .when(stale && !report.sources_changed, |el| {
-            el.child(banner(
-                NoticeTone::SecurityOrange,
-                "Previous check · Selection, options, files or access changed",
-                "Kept for reference only. Run checks again to evaluate the current selection and folder access.",
-                cx,
-            ))
+            el.child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    "Previous check · Selection, options, files or access changed",
+                )
+                .body(
+                    "Kept for reference only. Run checks again to evaluate \
+                     the current selection and folder access.",
+                )
+                .render(cx),
+            )
         })
-        .child(section_heading_xs(heading).text_color(if stale {
+        .child(UiSurface::heading_xs(heading).text_color(if stale {
             cx.theme().muted_foreground
         } else {
             cx.theme().foreground
         }))
         .when(show_scope, |el| {
-            el.child(muted_xs(format!("Checked scope: {}", report.scope.summary), cx))
+            el.child(muted_xs(
+                format!("Checked scope: {}", report.scope.summary),
+                cx,
+            ))
         })
         .child(
-            wrap_bar()
+            UiSurface::bar()
                 .items_start()
-                .when_some(report.original.as_ref(), |row, (orig_argv, orig_receipt)| {
-                    row.child(guest_output_card(
-                        "chat-guest-original-card",
-                        "chat-guest-original-output",
-                        format!(
-                            "Original · {} · Exit {} · {} ms",
-                            orig_receipt.label(report.recipe),
-                            orig_receipt.exit_code,
-                            orig_receipt.elapsed_ms
-                        ),
-                        Some(format_command_line(orig_argv)),
-                        format_guest_output(&orig_receipt.output, orig_receipt.truncated),
-                        false,
-                        cx,
-                    ))
-                })
+                .when_some(
+                    report.original.as_ref(),
+                    |row, (orig_argv, orig_receipt)| {
+                        row.child(guest_output_card(
+                            "chat-guest-original-card",
+                            "chat-guest-original-output",
+                            format!(
+                                "Original · {} · Exit {} · {} ms",
+                                orig_receipt.label(report.recipe),
+                                orig_receipt.exit_code,
+                                orig_receipt.elapsed_ms
+                            ),
+                            Some(format_command_line(orig_argv)),
+                            format_guest_output(&orig_receipt.output, orig_receipt.truncated),
+                            false,
+                            cx,
+                        ))
+                    },
+                )
                 .child(match &report.outcome {
                     CheckOutcome::Complete(prop) => guest_output_card(
                         "chat-guest-proposed-card",
@@ -3104,8 +3146,8 @@ fn render_guest_check_report_excerpts(
                         Some(format!(
                             "{} · snap {} · img {}",
                             format_command_line(&report.proposed_argv),
-                            middle_truncate(&prop.snapshot_sha256, 12),
-                            middle_truncate(&prop.image_sha256, 12)
+                            Format::middle_truncate(&prop.snapshot_sha256, 12),
+                            Format::middle_truncate(&prop.image_sha256, 12)
                         )),
                         format_guest_output(&prop.output, prop.truncated),
                         false,
@@ -3135,8 +3177,8 @@ fn render_guest_check_report_excerpts(
             muted_xs(
                 format!(
                     "Review binding {} · {}",
-                    middle_truncate(&report.binding, 16),
-                    human_plural(
+                    Format::middle_truncate(&report.binding, 16),
+                    Format::plural(
                         report.fingerprints.len(),
                         "SHA-256 file fingerprint",
                         "SHA-256 file fingerprints",

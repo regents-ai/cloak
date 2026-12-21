@@ -28,10 +28,8 @@ use cloak_core::antseed_mcp::{
 };
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, action_row, banner, btn, btn_pair, card_box,
-    choice_strip, col, end_truncate, format_bytes, format_thousands, format_usd_micros,
-    grouped_rows, human_plural, kv_group, kv_sub, metrics_rows, notice_banner, quiet_value,
-    row_sub, row_wrap, section_sub, status_dot, v_primary, v_row_btn, v_toggle, wrap_bar,
+    BreakUiMode, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PostureBanner, Row,
+    SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, tooltip::Tooltip, v_flex};
@@ -428,7 +426,7 @@ fn heatmap_day_label(day: &WorkHeatmapDay) -> String {
     if day.total == 0 {
         format!("{} · No recorded activity", day.date_utc)
     } else {
-        let ev = human_plural(day.total as usize, "event", "events");
+        let ev = Format::plural(day.total as usize, "event", "events");
         format!(
             "{} · {ev} (Colony: {} · Work ops: {})",
             day.date_utc, day.antseed_colony, day.other_work
@@ -653,15 +651,15 @@ impl WorkWorkbenchView {
                         .min_w_0()
                         .gap_1p5()
                         .items_center()
-                        .child(status_dot(tone, 7.0, cx))
+                        .child(StatusPill::dot(tone, 7.0, cx))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .child(div().text_xs().font_medium().truncate().child(name))
-                                .child(quiet_value(state_text, cx)),
+                                .child(UiSurface::quiet(state_text, cx)),
                         ),
                 )
-                .child(act_btn(id, "Open", Btn::Ghost, cb))
+                .child(Btn::act(id, "Open", Btn::Ghost, cb))
         };
 
         let net_ok = self.is_network_allowed(s);
@@ -744,7 +742,7 @@ impl WorkWorkbenchView {
                         div()
                             .w(px(48.))
                             .flex_shrink_0()
-                            .child(quiet_value(label, cx)),
+                            .child(UiSurface::quiet(label, cx)),
                     )
                     .children(cells),
             );
@@ -757,10 +755,10 @@ impl WorkWorkbenchView {
         } else {
             format!(
                 "{} active · {} total (Colony: {} · Other Work: {}) · Live: {live_count}/3",
-                human_plural(map.active_days, "day", "days"),
-                format_thousands(u64::from(map.total_events)),
-                format_thousands(u64::from(map.antseed_colony_events)),
-                format_thousands(u64::from(map.other_work_events)),
+                Format::plural(map.active_days, "day", "days"),
+                Format::thousands(u64::from(map.total_events)),
+                Format::thousands(u64::from(map.antseed_colony_events)),
+                Format::thousands(u64::from(map.other_work_events)),
             )
         };
 
@@ -768,7 +766,7 @@ impl WorkWorkbenchView {
             .gap_1()
             .items_center()
             .flex_shrink_0()
-            .child(quiet_value("Less", cx))
+            .child(UiSurface::quiet("Less", cx))
             .children((0u8..=4).map(|lvl| {
                 div()
                     .size(px(10.))
@@ -777,7 +775,7 @@ impl WorkWorkbenchView {
                     .border_1()
                     .border_color(cx.theme().border)
             }))
-            .child(quiet_value("More", cx));
+            .child(UiSurface::quiet("More", cx));
 
         let foot_note = if map.total_events == 0 {
             "Activity populates from durable Colony serving and Work logs (zero fabricated counts)."
@@ -785,15 +783,15 @@ impl WorkWorkbenchView {
             "28-day UTC utilization across Antseed Colony, Pearl, Arkhai, POIDH, IMD, and Bio."
         };
 
-        card_box("work-overview-heatmap", cx)
+        UiSurface::card("work-overview-heatmap", cx)
             .role(Role::Region)
             .aria_label("Serving Fleet & 28-Day Activity")
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
-                    .child(section_sub(
+                    .child(UiSurface::section_header(
                         "Serving Fleet & 28-Day Activity",
-                        summary_text,
+                        Some((summary_text).into()),
                         cx,
                     ))
                     .child(legend),
@@ -807,7 +805,7 @@ impl WorkWorkbenchView {
                     .gap_1()
                     .children(grid_rows),
             )
-            .child(quiet_value(foot_note, cx))
+            .child(UiSurface::quiet(foot_note, cx))
             .test_support()
             .into_any_element()
     }
@@ -832,14 +830,14 @@ impl WorkWorkbenchView {
             .count();
         let active_sessions = ledger.sessions.len();
         let models_val = if active_sessions > 0 {
-            human_plural(active_sessions, "active session", "active sessions")
+            Format::plural(active_sessions, "active session", "active sessions")
         } else {
             format!("{} local · {} ready", h.local_model_count, installed_local)
         };
         let lease_sub = h
             .colony_memory_lease_bytes
             .or_else(|| ledger.sessions.first().and_then(|s| s.memory_lease_bytes))
-            .map(|b| format!("{} MemoryGovernor lease", format_bytes(b)))
+            .map(|b| format!("{} MemoryGovernor lease", Format::bytes(b)))
             .unwrap_or_else(|| "No active MemoryGovernor lease".into());
 
         let wallet_positions = self.desktop_wallet_position_count(s, cx);
@@ -849,8 +847,8 @@ impl WorkWorkbenchView {
                 "Unlock to inspect settlement ledger".into(),
             )
         } else if ledger.ledger_present {
-            let settled = format_usd_micros(ledger.settlement.settled_claimable_micro_usd);
-            let today = format_usd_micros(ledger.settlement.pool_est_today_micro_usd);
+            let settled = Format::usd_micros(ledger.settlement.settled_claimable_micro_usd);
+            let today = Format::usd_micros(ledger.settlement.pool_est_today_micro_usd);
             let linked = ledger
                 .settlement
                 .short_payout_wallet()
@@ -864,7 +862,7 @@ impl WorkWorkbenchView {
             let desktop_note = if wallet_positions > 0 {
                 format!(
                     "{} in Private Funds · Durable ledger separate from UI receipts",
-                    human_plural(wallet_positions, "wallet position", "wallet positions")
+                    Format::plural(wallet_positions, "wallet position", "wallet positions")
                 )
             } else {
                 "Durable settlement ledger · Separate from UI receipts".into()
@@ -872,7 +870,7 @@ impl WorkWorkbenchView {
             ("$0.00 USDC".into(), desktop_note)
         };
 
-        let metrics = metrics_rows(
+        let metrics = MetricStrip::tuples(
             [
                 ("Serving Posture", posture_val.to_owned(), posture_sub),
                 ("Pinned Verifier", ver_val.to_owned(), ver_sub),
@@ -914,7 +912,7 @@ impl WorkWorkbenchView {
         let on_tab = move |tab, w: &mut Window, cx: &mut App| {
             _ = wt.update(cx, |this, cx| this.set_antseed_sub_tab(tab, w, cx))
         };
-        let tabs = choice_strip("antseed-tab", Tab::ITEMS, active, on_tab);
+        let tabs = SectionTabs::choices("antseed-tab", Tab::ITEMS, active, on_tab);
         let il = pick(h.tool_installed, "Installed", "Not installed");
         let run_s = format!(
             "Colony: {} · Buyer: {} · Seller: {} · Yield: {}",
@@ -929,14 +927,18 @@ impl WorkWorkbenchView {
             ),
         ];
         let show_funds = matches!(active, Tab::Colony | Tab::Ants);
-        col()
-            .child(section_sub(
+        UiSurface::col()
+            .child(UiSurface::section_header(
                 "Antseed · Serving Inference with Colony",
-                hdr_s,
+                Some((hdr_s).into()),
                 cx,
             ))
             .when_some(hro.error.clone(), |el, e| {
-                el.child(banner(NoticeTone::Neutral, "Antseed health readout", e, cx))
+                el.child(
+                    PostureBanner::new(NoticeTone::Neutral, "Antseed health readout")
+                        .body(e)
+                        .render(cx),
+                )
             })
             .child(
                 div()
@@ -960,9 +962,9 @@ impl WorkWorkbenchView {
                         cx,
                     )
                 });
-                el.child(act_btn("antseed-funds", "Private Funds…", Btn::Ghost, cb))
+                el.child(Btn::act("antseed-funds", "Private Funds…", Btn::Ghost, cb))
             })
-            .child(kv_group("antseed-health-group", hr, cx))
+            .child(FormPageBuilder::kv_group("antseed-health-group", hr, cx))
     }
 
     fn render_antseed_desktop_handoffs(
@@ -1011,41 +1013,45 @@ impl WorkWorkbenchView {
         } else {
             "Desktop Wallet".into()
         };
-        let actions = row_wrap()
-            .child(act_btn(
+        let actions = UiSurface::row_wrap()
+            .child(Btn::act(
                 "antseed-handoff-models",
                 models_label,
                 Btn::Ghost,
                 on_models,
             ))
-            .child(act_btn(
+            .child(Btn::act(
                 "antseed-handoff-agent",
                 agent_label,
                 Btn::Ghost,
                 on_agent,
             ))
-            .child(act_btn(
+            .child(Btn::act(
                 "antseed-handoff-wallet",
                 wallet_label,
                 Btn::Ghost,
                 on_wallet,
             ))
-            .child(act_btn(
+            .child(Btn::act(
                 "antseed-handoff-chat",
                 "Test in Chat",
                 Btn::Ghost,
                 on_chat,
             ));
 
-        card_box("antseed-desktop-handoffs", cx)
+        UiSurface::card("antseed-desktop-handoffs", cx)
             .role(Role::Region)
             .aria_label("Antseed Desktop Runtime Handoffs")
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .justify_between()
-                    .child(section_sub(
+                    .child(UiSurface::section_header(
                         "Desktop Runtime Handoffs",
-                        "Reuse downloaded local weights, review agent proposals, or reconcile Base USDC.",
+                        Some(
+                            "Reuse downloaded local weights, review agent proposals, or \
+                             reconcile Base USDC."
+                                .into(),
+                        ),
                         cx,
                     ))
                     .child(actions),
@@ -1077,7 +1083,7 @@ impl WorkWorkbenchView {
             Btn::Ghost,
             false,
         );
-        action_row("Local Models", reuse, b, cb, cx)
+        Row::action("Local Models", reuse, b, cb, cx)
     }
 
     fn render_antseed_colony_tab(
@@ -1102,7 +1108,7 @@ impl WorkWorkbenchView {
         let plan = pick(h.colony_plan_ready, "Plan ready", "Plan incomplete");
         let memory = h
             .colony_memory_lease_bytes
-            .map(format_bytes)
+            .map(Format::bytes)
             .unwrap_or_else(|| "Unknown".into());
         let suffix = hro
             .colony_step
@@ -1114,8 +1120,12 @@ impl WorkWorkbenchView {
             "{power} · {heat} · Memory {memory} · {plan} · {} local · {} downloaded.{suffix}",
             h.local_model_count, h.downloaded_cloak_model_count
         );
-        let mut rows = vec![kv_sub("Colony Serving Readiness", host, status, cx)];
-        let warn = |text| banner(NoticeTone::SecurityOrange, "Colony", text, cx);
+        let mut rows = vec![Row::kv_sub("Colony Serving Readiness", host, status, cx)];
+        let warn = |text| {
+            PostureBanner::new(NoticeTone::SecurityOrange, "Colony")
+                .body(text)
+                .render(cx)
+        };
         if h.external_colony_running {
             rows.push(
                 warn("Quit the standalone Antseed Colony app before starting Cloak’s built-in worker.")
@@ -1127,7 +1137,7 @@ impl WorkWorkbenchView {
         }
 
         if ledger.sessions.is_empty() {
-            rows.push(kv_sub(
+            rows.push(Row::kv_sub(
                 "Active Colony Sessions",
                 "No active Colony sessions recorded yet. Start a downloaded local model or join a pool to serve inference.",
                 "Idle",
@@ -1140,11 +1150,11 @@ impl WorkWorkbenchView {
         }
 
         let st = &ledger.settlement;
-        let settled_str = format_usd_micros(st.settled_claimable_micro_usd);
-        let pending_str = format_usd_micros(st.pending_channel_micro_usd);
-        let est_today = format_usd_micros(st.pool_est_today_micro_usd);
-        let est_7d = format_usd_micros(st.pool_est_7d_micro_usd);
-        let est_all = format_usd_micros(st.pool_est_total_micro_usd);
+        let settled_str = Format::usd_micros(st.settled_claimable_micro_usd);
+        let pending_str = Format::usd_micros(st.pending_channel_micro_usd);
+        let est_today = Format::usd_micros(st.pool_est_today_micro_usd);
+        let est_7d = Format::usd_micros(st.pool_est_7d_micro_usd);
+        let est_all = Format::usd_micros(st.pool_est_total_micro_usd);
         let contract = pick(
             st.pool_contract_verified,
             "Verified pool contract",
@@ -1171,7 +1181,7 @@ impl WorkWorkbenchView {
             chain = chain,
             payout_note = payout_note,
         );
-        rows.push(kv_sub(
+        rows.push(Row::kv_sub(
             "Durable Earnings & Settlement",
             settlement_detail,
             format!("{settled_str} USDC"),
@@ -1218,7 +1228,7 @@ impl WorkWorkbenchView {
         );
         let detail = hro.colony_attestation.clone().filter(|_| is_macos);
         rows.push(self.antseed_proposal_row(action, detail, blocked, cx));
-        grouped_rows("antseed-colony-group", rows, cx)
+        UiSurface::group_rows("antseed-colony-group", rows, cx)
             .test_support()
             .into_any_element()
     }
@@ -1237,11 +1247,14 @@ impl WorkWorkbenchView {
                 model_count,
                 model_ids,
             }) => {
-                let count = human_plural(*model_count, "model discovered", "models discovered");
+                let count = Format::plural(*model_count, "model discovered", "models discovered");
                 if model_ids.is_empty() {
                     count
                 } else {
-                    format!("{count} · {}", end_truncate(&model_ids.join(", "), 48))
+                    format!(
+                        "{count} · {}",
+                        Format::end_truncate(&model_ids.join(", "), 48)
+                    )
                 }
             }
             LiveLoadState::Loaded(AntseedBuyerProbeOutcome::VerifierMismatch {
@@ -1256,19 +1269,24 @@ impl WorkWorkbenchView {
         };
         let disabled = dis || self.refresh_busy;
         let check = ("antseed-check-buyer", "Check Buyer", Btn::Ghost, disabled);
-        let mut rows = vec![v_row_btn(url, result, check, Self::probe_antseed_buyer, cx)];
+        let mut rows = vec![Row::view_action(
+            url,
+            result,
+            check,
+            Self::probe_antseed_buyer,
+            cx,
+        )];
 
         if let LiveLoadState::Loaded(AntseedBuyerProbeOutcome::VerificationFailed { detail }) =
             probe_state
         {
             rows.push(
-                banner(
-                    NoticeTone::SecurityOrange,
-                    "Seller verification failed",
-                    format!("{detail} The local buyer is reachable; pick another verified seller."),
-                    cx,
-                )
-                .into_any_element(),
+                PostureBanner::new(NoticeTone::SecurityOrange, "Seller verification failed")
+                    .body(format!(
+                        "{detail} The local buyer is reachable; pick another verified seller."
+                    ))
+                    .render(cx)
+                    .into_any_element(),
             );
         }
 
@@ -1278,7 +1296,7 @@ impl WorkWorkbenchView {
             view.local.antseed_require_verifier = !view.local.antseed_require_verifier;
             cx.notify();
         };
-        let v_btn = v_toggle(
+        let v_btn = Btn::v_toggle(
             "antseed-require-verifier",
             pick(
                 req_v,
@@ -1289,7 +1307,7 @@ impl WorkWorkbenchView {
             toggle_v,
             cx,
         );
-        rows.push(row_sub("Peer Verification", v_summary, v_btn, cx));
+        rows.push(Row::sub("Peer Verification", v_summary, v_btn, cx));
 
         let probe_mismatch_pin = match probe_state {
             LiveLoadState::Loaded(AntseedBuyerProbeOutcome::VerifierMismatch {
@@ -1324,7 +1342,9 @@ impl WorkWorkbenchView {
                     _ => None,
                 })
                 .unwrap_or_else(|| "Pinned verifier needs attention before starting.".into());
-            let mut warn = banner(NoticeTone::SecurityOrange, title, body, cx);
+            let mut warn = PostureBanner::new(NoticeTone::SecurityOrange, title)
+                .body(body)
+                .render(cx);
             let pin_candidate = verifier
                 .as_ref()
                 .and_then(|v| v.pinned_version.clone())
@@ -1342,7 +1362,7 @@ impl WorkWorkbenchView {
                     t.local.antseed_confirming_repair = Some(pin.clone());
                     cx.notify();
                 });
-                warn = warn.child(btn(
+                warn = warn.child(Btn::of(
                     "antseed-repair-open",
                     label,
                     Btn::Primary,
@@ -1357,7 +1377,7 @@ impl WorkWorkbenchView {
             let msg = format!(
                 "Run `npm install --ignore-scripts @antseed/antseed-verifier@{pin}` in ~/.antseed/plugins and verify {pin} before serving."
             );
-            let confirm = v_primary(
+            let confirm = Btn::v_primary(
                 "antseed-repair-confirm",
                 "Confirm & Prepare",
                 disabled,
@@ -1368,14 +1388,11 @@ impl WorkWorkbenchView {
                 t.local.antseed_confirming_repair = None;
                 cx.notify();
             });
-            let cancel = act_btn("antseed-repair-cancel", "Cancel", Btn::Ghost, cancel_cb);
-            let box_el = banner(
-                NoticeTone::InfoBlue,
-                "Confirm Verifier Preparation",
-                msg,
-                cx,
-            )
-            .child(btn_pair(confirm, cancel));
+            let cancel = Btn::act("antseed-repair-cancel", "Cancel", Btn::Ghost, cancel_cb);
+            let box_el = PostureBanner::new(NoticeTone::InfoBlue, "Confirm Verifier Preparation")
+                .body(msg)
+                .render(cx)
+                .child(Btn::pair(confirm, cancel));
             rows.push(box_el.into_any_element());
         }
         if let Some((ok, msg)) = self.local.antseed_verifier_note.as_ref() {
@@ -1384,7 +1401,12 @@ impl WorkWorkbenchView {
             } else {
                 NoticeTone::ErrorRed
             };
-            rows.push(notice_banner(tone, msg.clone(), None, cx).into_any_element());
+            rows.push(
+                PostureBanner::new(tone, msg.clone())
+                    .maybe_body(None)
+                    .render(cx)
+                    .into_any_element(),
+            );
         }
         if let Some(sel) = &nav.selected_offer {
             let mut sd = format!(
@@ -1395,7 +1417,7 @@ impl WorkWorkbenchView {
                 sd.push_str(&format!(" · {route}"));
             }
             let t = format!("Selected Offer · {}", sel.label);
-            rows.push(kv_sub(t, sd, sel.price_label.clone(), cx));
+            rows.push(Row::kv_sub(t, sd, sel.price_label.clone(), cx));
         } else {
             let cb = cx.listener(|t, _, w, cx| t.browse_free_antseed_offers(w, cx));
             let b = (
@@ -1405,7 +1427,7 @@ impl WorkWorkbenchView {
                 false,
             );
             let d = "Filter offers in Network or browse free peer offers.";
-            rows.push(action_row("No Offer Selected Yet", d, b, cb, cx));
+            rows.push(Row::action("No Offer Selected Yet", d, b, cb, cx));
         }
 
         let unsafe_verifier = req_v && verifier.as_ref().is_some_and(|v| v.status == "unsafe_path");
@@ -1442,14 +1464,14 @@ impl WorkWorkbenchView {
             Btn::Ghost,
             false,
         );
-        rows.push(action_row(
+        rows.push(Row::action(
             "Network",
             "Keep these filters and sort order.",
             b,
             back,
             cx,
         ));
-        grouped_rows("antseed-use-group", rows, cx)
+        UiSurface::group_rows("antseed-use-group", rows, cx)
             .test_support()
             .into_any_element()
     }
@@ -1460,7 +1482,7 @@ impl WorkWorkbenchView {
         dis: bool,
         cx: &mut Cx,
     ) -> AnyElement {
-        let info = kv_sub(
+        let info = Row::kv_sub(
             "Direct P2P Seller vs. Colony",
             "Direct P2P Seller requires a public host:port; Colony serves inference with zero port forwarding.",
             "Optional",
@@ -1474,7 +1496,7 @@ impl WorkWorkbenchView {
         );
         let start = self.antseed_proposal_row(pr, hro.seller_step.clone(), dis, cx);
         let rows = [info, self.antseed_local_models_row(cx), start];
-        grouped_rows("antseed-serve-group", rows, cx).into_any_element()
+        UiSurface::group_rows("antseed-serve-group", rows, cx).into_any_element()
     }
 
     fn render_antseed_ants_tab(
@@ -1500,10 +1522,10 @@ impl WorkWorkbenchView {
         let pending = format!("{} pending", hro.pending_proposals);
         let settled = format!(
             "{} USDC claimable",
-            format_usd_micros(ledger.settlement.settled_claimable_micro_usd)
+            Format::usd_micros(ledger.settlement.settled_claimable_micro_usd)
         );
-        let r0 = kv_sub("ANTS Staking & Rewards", sub, pending, cx);
-        let r1 = kv_sub(
+        let r0 = Row::kv_sub("ANTS Staking & Rewards", sub, pending, cx);
+        let r1 = Row::kv_sub(
             "Colony Settlement Ledger",
             format!(
                 "Tracked on {} independently of UI receipts.",
@@ -1518,7 +1540,7 @@ impl WorkWorkbenchView {
             self.antseed_proposal_row(pr, None, dis, cx),
             self.antseed_proposal_row(reconcile, None, dis, cx),
         ];
-        grouped_rows("antseed-ants-group", rows, cx).into_any_element()
+        UiSurface::group_rows("antseed-ants-group", rows, cx).into_any_element()
     }
 }
 
@@ -1553,11 +1575,11 @@ fn render_colony_session_row(sess: &AntseedColonySessionRecord, cx: &App) -> Any
         } else {
             &sess.engine
         },
-        format_thousands(sess.metered_requests),
-        format_thousands(sess.free_requests),
-        format_thousands(sess.health_checks),
+        Format::thousands(sess.metered_requests),
+        Format::thousands(sess.free_requests),
+        Format::thousands(sess.health_checks),
     );
-    kv_sub(title, detail, sess.phase.clone(), cx)
+    Row::kv_sub(title, detail, sess.phase.clone(), cx)
 }
 
 #[cfg(test)]

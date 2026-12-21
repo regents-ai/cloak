@@ -4,11 +4,10 @@ use crate::router::cloud_settings_anchor;
 use crate::state::AppSession;
 use cloak_core::taskmarket::{TASKMARKET_NETWORKS, task_link_target, validate_taskmarket_path_id};
 use cloak_ui_kit::{
-    Btn::{Ghost, Primary},
+    Btn::{self, Ghost, Primary},
+    EmptyState, Format,
     NoticeTone::SecurityOrange,
-    act_btn, action_row, banner, btn, col, end_truncate, grouped_rows, human_plural,
-    middle_truncate, notice_banner, padded_notice, padded_quiet, pick, row_sub, row_wrap, v_ghost,
-    v_row_btn, wrap_bar,
+    PostureBanner, Row, UiSurface,
 };
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -141,52 +140,61 @@ impl WorkWorkbenchView {
     pub(crate) fn render_taskmarket_panel_body(&self, s: &AppSession, cx: &mut Cx) -> Div {
         let tm = &self.tm;
         let blocked = s.locked || !self.is_network_allowed(s);
-        let mut top = col();
+        let mut top = UiSurface::col();
         if let Some(q) = &tm.pending_lookup_query {
-            let title = format!("Task lookup queued · {}", middle_truncate(q, 42));
+            let title = format!("Task lookup queued · {}", Format::middle_truncate(q, 42));
             let (reason, offer_direct) = self.taskmarket_lookup_hint(s);
-            let note = banner(SecurityOrange, title, reason, cx);
-            let retry = v_ghost("tm-retry", "Retry", Self::retry_taskmarket_lookup, cx);
-            let mut bar = wrap_bar().child(retry);
+            let note = PostureBanner::new(SecurityOrange, title)
+                .body(reason)
+                .render(cx);
+            let retry = Btn::v_ghost("tm-retry", "Retry", Self::retry_taskmarket_lookup, cx);
+            let mut bar = UiSurface::bar().child(retry);
             if !s.locked && !self.is_network_allowed(s) {
                 let anchor = cloud_settings_anchor(s.offline_session_enforced);
                 let cb = cx.listener(move |v, _, w, cx| v.open_global_settings(anchor, w, cx));
-                bar = bar.child(act_btn("tm-settings", "Open Settings", Ghost, cb));
+                bar = bar.child(Btn::act("tm-settings", "Open Settings", Ghost, cb));
             } else if offer_direct {
                 let direct = Self::use_direct_and_retry_lookup;
-                bar = bar.child(v_ghost("tm-direct", "Use Direct", direct, cx));
+                bar = bar.child(Btn::v_ghost("tm-direct", "Use Direct", direct, cx));
             }
-            let dismiss = v_ghost("tm-dismiss", "Dismiss", Self::dismiss_taskmarket_lookup, cx);
+            let dismiss =
+                Btn::v_ghost("tm-dismiss", "Dismiss", Self::dismiss_taskmarket_lookup, cx);
             top = top.child(note).child(bar.child(dismiss));
         }
         if let Some(e) = &tm.highlighted_partial_error {
-            top = top.child(notice_banner(SecurityOrange, e.clone(), None, cx));
+            top = top.child(
+                PostureBanner::new(SecurityOrange, e.clone())
+                    .maybe_body(None)
+                    .render(cx),
+            );
         }
         if let Some(r) = &tm.pending_detail_retry {
             let title = format!("Full brief unavailable for {}", r.row.id);
             let cb = cx.listener(|v, _, w, cx| v.retry_pending_taskmarket_detail(w, cx));
-            let retry = act_btn("tm-detail-retry-btn", "Retry", Primary, cb);
-            let note = banner(SecurityOrange, title, r.error.clone(), cx);
-            let bar = wrap_bar().id("tm-detail-retry-banner");
+            let retry = Btn::act("tm-detail-retry-btn", "Retry", Primary, cb);
+            let note = PostureBanner::new(SecurityOrange, title)
+                .body(r.error.clone())
+                .render(cx);
+            let bar = UiSurface::bar().id("tm-detail-retry-banner");
             top = top.child(bar.child(note).child(retry));
         }
         let mut rows = Vec::new();
         let sel = self.selected_row(cx);
         if let Some(b) = sel.as_ref().and_then(|r| r.public_brief.as_ref()) {
-            let mut links = row_wrap();
+            let mut links = UiSurface::row_wrap();
             if let Some(url) = b.web_url.clone().filter(|u| task_link_target(u).is_some()) {
                 let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| cx.open_url(&url);
-                links = links.child(act_btn("tm-web", "Open on Taskmarket ↗", Ghost, open));
+                links = links.child(Btn::act("tm-web", "Open on Taskmarket ↗", Ghost, open));
             }
             let summary = b.summary_line(tm.tap_ready, tm.tap_pending);
-            rows.push(row_sub("Selected task", summary, links, cx));
+            rows.push(Row::sub("Selected task", summary, links, cx));
             if b.is_full_detail && !b.description.is_empty() {
-                let preview = end_truncate(&b.description, 420);
-                rows.push(row_sub("Untrusted task brief", preview, div(), cx));
+                let preview = Format::end_truncate(&b.description, 420);
+                rows.push(Row::sub("Untrusted task brief", preview, div(), cx));
                 if brief_expects_video(&b.description) {
                     let note = "Video deliverable — save your .mp4 in the workspace folder \
                                 (MP4 upload up to 500 MB; verify audio & duration before submitting).";
-                    rows.push(padded_quiet(note, cx));
+                    rows.push(EmptyState::padded_quiet(note, cx));
                 }
             }
         }
@@ -194,24 +202,30 @@ impl WorkWorkbenchView {
         let cb = cx.listener(|v, _, w, cx| v.launch_selected_taskmarket_draft(w, cx));
         let title = "Open Isolated Local Chat";
         let chat = ("tm-launch-isolated-draft", title, Primary, disabled);
-        rows.push(action_row("Assign to personal agent", hint, chat, cb, cx));
+        rows.push(Row::action("Assign to personal agent", hint, chat, cb, cx));
         if let Some(row) = &sel {
-            let label = pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
+            let label = Format::pick(tm.tools_loaded, "Refresh Agents", "Scan Agents");
             let scan = ("tm-scan", label, Ghost, tm.aux.busy || s.locked);
             let refresh = |v: &mut Self, cx: &mut Cx| v.refresh_taskmarket_tools(true, cx);
-            let count = human_plural(tm.detected_tools.len(), "agent", "agents");
-            rows.push(v_row_btn("Detected local agents", count, scan, refresh, cx));
+            let count = Format::plural(tm.detected_tools.len(), "agent", "agents");
+            rows.push(Row::view_action(
+                "Detected local agents",
+                count,
+                scan,
+                refresh,
+                cx,
+            ));
             let assign = |label: String, tool: Option<String>| {
                 let row = row.clone();
                 let id = format!("tm-assign-{}", tool.as_deref().unwrap_or("other"));
                 let cb = cx.listener(move |v, _, w, cx| {
                     v.assign_taskmarket_to_agent(row.clone(), tool.clone(), w, cx);
                 });
-                btn(id, label, Ghost, tm.aux.busy || disabled, cb)
+                Btn::of(id, label, Ghost, tm.aux.busy || disabled, cb)
             };
-            let mut agents = wrap_bar().px_3().py_2();
+            let mut agents = UiSurface::bar().px_3().py_2();
             for tool in &tm.detected_tools {
-                let status = pick(tool.wired, "Wired", "Connect MCP");
+                let status = Format::pick(tool.wired, "Wired", "Connect MCP");
                 let label = format!("{} · {status}", tool.name);
                 agents = agents.child(assign(label, Some(tool.id.clone())));
             }
@@ -219,10 +233,10 @@ impl WorkWorkbenchView {
             rows.push(agents.child(other).into_any_element());
             if let Some(h) = tm.handoff_for(row, s.locked) {
                 let path = h.workspace_path.to_string_lossy();
-                let mut bar = row_wrap();
+                let mut bar = UiSurface::row_wrap();
                 let copy = |label: &'static str, text: String| {
                     let cb = cx.listener(move |v, _, _, cx| v.copy_taskmarket_text(&text, cx));
-                    act_btn(label, label, Ghost, cb)
+                    Btn::act(label, label, Ghost, cb)
                 };
                 if let Some(cmd) = &h.shell_command {
                     bar = bar.child(copy("Copy Command", cmd.clone()));
@@ -231,48 +245,58 @@ impl WorkWorkbenchView {
                 bar = bar.child(copy("Copy Path", path.to_string()));
                 if !h.wired && h.tool_id.is_some() {
                     let cb = cx.listener(|v, _, w, cx| v.connect_taskmarket_agent(w, cx));
-                    bar = bar.child(act_btn("tm-connect", "Connect in Apps", Ghost, cb));
+                    bar = bar.child(Btn::act("tm-connect", "Connect in Apps", Ghost, cb));
                 }
-                let title = format!("{} · {}", h.tool_name, middle_truncate(&path, 64));
-                rows.push(row_sub(title, h.preview(), bar, cx));
+                let title = format!("{} · {}", h.tool_name, Format::middle_truncate(&path, 64));
+                rows.push(Row::sub(title, h.preview(), bar, cx));
                 let note =
                     "Cloak prepared the isolated workspace and never runs agents automatically.";
-                rows.push(padded_quiet(note, cx));
+                rows.push(EmptyState::padded_quiet(note, cx));
                 if h.requires_tap && !h.tap_ready {
                     let note = "Visa TAP verification is not active yet — complete TAP setup on Tempo before submitting.";
-                    rows.push(padded_notice(SecurityOrange, note, None, cx));
+                    rows.push(
+                        PostureBanner::new(SecurityOrange, note)
+                            .maybe_body(None)
+                            .padded(cx),
+                    );
                 }
             }
         }
-        let label = pick(self.refresh_busy, "Loading…", "Load Highlighted");
+        let label = Format::pick(self.refresh_busy, "Loading…", "Load Highlighted");
         let busy = blocked || self.refresh_busy;
         let load = ("tm-load-highlighted-btn", label, Ghost, busy);
         let count = tm.highlighted_summary();
         let fetch = Self::load_highlighted_tasks;
-        rows.push(v_row_btn("Highlighted tasks", count, load, fetch, cx));
+        rows.push(Row::view_action(
+            "Highlighted tasks",
+            count,
+            load,
+            fetch,
+            cx,
+        ));
         for (ix, hl) in tm.highlighted_rows.iter().enumerate() {
             let open = |id: String, label: &'static str, intent: TaskDetailIntent| {
                 let row = hl.clone();
                 let cb = cx.listener(move |v, _, w, cx| {
                     v.open_taskmarket_row(row.clone(), intent.clone(), w, cx)
                 });
-                act_btn(id, label, Ghost, cb)
+                Btn::act(id, label, Ghost, cb)
             };
             let inspect = open(format!("tm-hl-select-{ix}"), "Inspect", Inspect);
-            let mut bar = row_wrap().child(inspect);
+            let mut bar = UiSurface::row_wrap().child(inspect);
             if !hl.flagged_untrusted && !s.locked {
                 let chat = open(format!("tm-hl-chat-{ix}"), "Isolated Chat", IsolatedChat);
                 bar = bar.child(chat);
             }
             let value = hl.formatted_value().unwrap_or_else(|| "Open".into());
-            let sub = format!("{value} · {}", end_truncate(&hl.subtitle, 56));
-            rows.push(row_sub(end_truncate(&hl.title, 48), sub, bar, cx));
+            let sub = format!("{value} · {}", Format::end_truncate(&hl.subtitle, 56));
+            rows.push(Row::sub(Format::end_truncate(&hl.title, 48), sub, bar, cx));
         }
         let rec = ("tm-reconcile-ops", "Inspect Reconcile", Ghost, blocked);
         let review = Self::batch_reconcile_active_tab;
         let summary = "Review pending operations.";
-        rows.push(v_row_btn("Reconcile", summary, rec, review, cx));
-        top.child(grouped_rows("taskmarket-workflow-group", rows, cx))
+        rows.push(Row::view_action("Reconcile", summary, rec, review, cx));
+        top.child(UiSurface::group_rows("taskmarket-workflow-group", rows, cx))
     }
 }
 

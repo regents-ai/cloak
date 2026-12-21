@@ -35,10 +35,7 @@ use cloak_core::science::{
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, action_row, banner, btn, btn_pair, card_box, col, end_truncate,
-    format_usd_micros, grouped_rows, human_plural, kv_group, kv_sub, metrics_rows, notice_banner,
-    pick, quiet_value, row_sub, row_wrap, section_sub, v_btn, v_ghost, v_primary, v_row_btn,
-    v_toggle, wrap_bar,
+    Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PostureBanner, Row, UiSurface,
 };
 use gpui_kit::component::{Disableable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -67,7 +64,7 @@ fn ghost_row_action(
 }
 
 fn panel_header(title: &'static str, detail: impl Into<SharedString>, cx: &App) -> Div {
-    col().child(section_sub(title, detail, cx))
+    UiSurface::col().child(UiSurface::section_header(title, Some((detail).into()), cx))
 }
 
 fn snapshot_prompt<T>(
@@ -80,8 +77,10 @@ fn snapshot_prompt<T>(
     cx: &mut Cx,
 ) -> Div {
     if let LiveLoadState::Error { reason } = state {
-        let error = banner(NoticeTone::ErrorRed, error_title, reason.clone(), cx);
-        return top.child(error).child(v_ghost(
+        let error = PostureBanner::new(NoticeTone::ErrorRed, error_title)
+            .body(reason.clone())
+            .render(cx);
+        return top.child(error).child(Btn::v_ghost(
             format!("{slug}-retry-btn"),
             "Retry Load",
             load,
@@ -90,8 +89,8 @@ fn snapshot_prompt<T>(
     }
     let id = format!("{slug}-load-btn");
     let action = (id, "Load Snapshot", Btn::Primary, false);
-    let row = v_row_btn(title, detail, action, load, cx);
-    top.children(notice).child(grouped_rows(
+    let row = Row::view_action(title, detail, action, load, cx);
+    top.children(notice).child(UiSurface::group_rows(
         format!("{slug}-not-loaded"),
         first.into_iter().chain([row]),
         cx,
@@ -99,9 +98,9 @@ fn snapshot_prompt<T>(
 }
 
 fn refresh_bar(id: &'static str, load: PanelAction, cx: &mut Cx) -> Div {
-    wrap_bar()
+    UiSurface::bar()
         .gap_1p5()
-        .child(v_ghost(id, "Refresh Local", load, cx))
+        .child(Btn::v_ghost(id, "Refresh Local", load, cx))
 }
 
 fn feed_bar(
@@ -112,9 +111,9 @@ fn feed_bar(
     cx: &mut Cx,
 ) -> Div {
     let bar = refresh_bar(id, load, cx);
-    bar.child(v_toggle(toggle_id, route_label, via_tor, toggle, cx))
-        .child(v_primary(fetch_id, label, disabled, fetch, cx))
-        .child(v_ghost(check_id, check_label, check, cx))
+    bar.child(Btn::v_toggle(toggle_id, route_label, via_tor, toggle, cx))
+        .child(Btn::v_primary(fetch_id, label, disabled, fetch, cx))
+        .child(Btn::v_ghost(check_id, check_label, check, cx))
 }
 
 fn load_badge<T>(st: &LiveLoadState<T>, is_empty: fn(&T) -> bool) -> &'static str {
@@ -133,7 +132,7 @@ fn preflight_banner(note: Option<&(bool, String)>, cx: &App) -> Option<Div> {
     } else {
         NoticeTone::ErrorRed
     };
-    Some(notice_banner(t, m.clone(), None, cx))
+    Some(PostureBanner::new(t, m.clone()).maybe_body(None).render(cx))
 }
 
 fn gpu_title(reference: &str, count: u32, gpu: ArkhaiGpu) -> String {
@@ -170,7 +169,7 @@ impl WorkWorkbenchView {
         let request = move |this: &mut Self, cx: &mut Cx| {
             this.stage_antseed_owner_proposal(act, &proposal, cx);
         };
-        v_row_btn(title.to_owned(), detail, button, request, cx)
+        Row::view_action(title.to_owned(), detail, button, request, cx)
     }
 
     pub(crate) fn render_domain_panel(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
@@ -208,9 +207,9 @@ impl WorkWorkbenchView {
             .count();
         let (pv, ps) = match self.read_only_pearl_spend() {
             Some((sp, cap)) => {
-                let c = format_usd_micros(cap);
+                let c = Format::usd_micros(cap);
                 (
-                    format_usd_micros(sp.effective_today_micro_usd),
+                    Format::usd_micros(sp.effective_today_micro_usd),
                     format!("of {c} UTC cap"),
                 )
             }
@@ -266,7 +265,7 @@ impl WorkWorkbenchView {
                 .map(|(sp, key, support)| {
                     let tgt = sp.id;
                     let (card, actions) = gallery::card(
-                        card_box(format!("work-card-{}", sp.slug), cx),
+                        UiSurface::card(format!("work-card-{}", sp.slug), cx),
                         self.workspace.clone(),
                         (&pins, key),
                         sp.label,
@@ -279,20 +278,27 @@ impl WorkWorkbenchView {
                             .gap_2()
                             .min_w_0()
                             .child(super::shell::work_tab_mark(tgt, 24., cx))
-                            .child(section_sub(sp.label, sp.category.label(), cx).flex_1()),
+                            .child(
+                                UiSurface::section_header(
+                                    sp.label,
+                                    Some((sp.category.label()).into()),
+                                    cx,
+                                )
+                                .flex_1(),
+                            ),
                     )
-                    .child(quiet_value(sp.subtitle, cx))
+                    .child(UiSurface::quiet(sp.subtitle, cx))
                     .child(
-                        wrap_bar()
+                        UiSurface::bar()
                             .mt_auto()
                             .justify_between()
-                            .child(quiet_value(support, cx))
+                            .child(UiSurface::quiet(support, cx))
                             .child(actions),
                     )
                 })
                 .collect(),
         };
-        let plat_s = pick(
+        let plat_s = Format::pick(
             mac_si,
             "MLX & Darkbloom host capable",
             "Shared Work routes active",
@@ -314,21 +320,27 @@ impl WorkWorkbenchView {
         } else {
             format!("Quick Launch · {shown} of {total}")
         };
-        let summary = metrics_rows(m, cx);
+        let summary = MetricStrip::tuples(m, cx);
         let heatmap = self.render_overview_heatmap(s, cx);
-        let gallery = col()
-            .child(section_sub(title, hdr_s, cx))
+        let gallery = UiSurface::col()
+            .child(UiSurface::section_header(title, Some((hdr_s).into()), cx))
             .when(shown == 0, |el| {
-                el.child(quiet_value(
+                el.child(UiSurface::quiet(
                     "No matching integrations. Try a name or category.",
                     cx,
                 ))
             })
             .when(shown > 0, |el| el.child(quick));
         if query.is_empty() {
-            col().child(summary).child(heatmap).child(gallery)
+            UiSurface::col()
+                .child(summary)
+                .child(heatmap)
+                .child(gallery)
         } else {
-            col().child(gallery).child(heatmap).child(summary)
+            UiSurface::col()
+                .child(gallery)
+                .child(heatmap)
+                .child(summary)
         }
     }
 
@@ -345,17 +357,17 @@ impl WorkWorkbenchView {
         let mkt = self.read_only_antseed_offers(s, nav, cx);
         let via_tor = self.antseed_via_tor(s);
         let required = s.security_profile == SecurityProfile::AnonCloud;
-        let route = pick(via_tor, "Feed: Tor", "Feed: Direct HTTPS");
+        let route = Format::pick(via_tor, "Feed: Tor", "Feed: Direct HTTPS");
         let toggle = |view: &mut Self, cx: &mut Cx| {
             view.invalidate_in_flight();
             view.local.antseed_via_tor = !view.local.antseed_via_tor;
             view.local.antseed_market_note = None;
             cx.notify();
         };
-        let feed = v_toggle("antseed-feed-tor", route, via_tor, toggle, cx).disabled(required);
+        let feed = Btn::v_toggle("antseed-feed-tor", route, via_tor, toggle, cx).disabled(required);
         let dis = !self.antseed_market_allowed(s) || self.refresh_busy;
-        let label = pick(self.refresh_busy, "Loading…", "Refresh");
-        let refresh = v_primary(
+        let label = Format::pick(self.refresh_busy, "Loading…", "Refresh");
+        let refresh = Btn::v_primary(
             "antseed-refresh",
             label,
             dis,
@@ -369,26 +381,28 @@ impl WorkWorkbenchView {
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map(|t| format!("Updated {}", t.format("%Y-%m-%d %H:%M UTC")))
             .unwrap_or_else(|| "Refresh to load the latest offers.".into());
-        let mut rows = vec![row_sub("Antscan", updated, btn_pair(feed, refresh), cx)];
+        let mut rows = vec![Row::sub("Antscan", updated, Btn::pair(feed, refresh), cx)];
         let net_profile =
             !s.offline_session_enforced && s.security_profile != SecurityProfile::LocalOnly;
         if net_profile && via_tor && !s.tor_available {
-            let text = pick(
+            let text = Format::pick(
                 required,
                 "Anonymous cloud requires Tor. Start Tor in Settings.",
                 "Feed: Tor is on. Switch to Direct HTTPS or start Tor in Settings.",
             );
             let open =
                 cx.listener(|t, _, w, cx| t.open_global_settings(SettingsAnchor::Tor, w, cx));
-            let settings = act_btn("antseed-tor-settings", "Open Settings…", Btn::Ghost, open);
-            let warning = banner(NoticeTone::SecurityOrange, "Tor is off", text, cx);
+            let settings = Btn::act("antseed-tor-settings", "Open Settings…", Btn::Ghost, open);
+            let warning = PostureBanner::new(NoticeTone::SecurityOrange, "Tor is off")
+                .body(text)
+                .render(cx);
             rows.push(warning.child(settings).into_any_element());
         }
         if let Some(note) = preflight_banner(self.local.antseed_market_note.as_ref(), cx) {
             rows.push(note.into_any_element());
         }
         let qt = nav.network_query.trim();
-        let q = pick(qt.is_empty(), "(none)", qt);
+        let q = Format::pick(qt.is_empty(), "(none)", qt);
         let fo = &[(false, "All offers"), (true, "Browse free offers")];
         let set_filter = |t: &mut Self, free, cx: &mut Cx| {
             t.antseed_nav_mut().free_only = free;
@@ -401,12 +415,17 @@ impl WorkWorkbenchView {
         let sorts = AntseedOfferSort::ITEMS;
         let flt = self.panel_choices("antseed-net-filter", fo, nav.free_only, set_filter, cx);
         let srt = self.panel_choices("antseed-net-sort", sorts, nav.sort, set_sort, cx);
-        let fl = pick(nav.free_only, "Free offers only", "All offers");
-        let n = human_plural(mkt.offers.len(), "offer", "offers");
+        let fl = Format::pick(nav.free_only, "Free offers only", "All offers");
+        let n = Format::plural(mkt.offers.len(), "offer", "offers");
         let sub = format!("Filter: {fl} · Query: {q} · Showing {n}");
-        rows.push(row_sub("Offer Filter & Sort", sub, btn_pair(flt, srt), cx));
+        rows.push(Row::sub(
+            "Offer Filter & Sort",
+            sub,
+            Btn::pair(flt, srt),
+            cx,
+        ));
         if let Some(err) = mkt.error {
-            rows.push(kv_sub("Market Search Status", err, "Blocked", cx));
+            rows.push(Row::kv_sub("Market Search Status", err, "Blocked", cx));
         } else if mkt.offers.is_empty() {
             let message = if !mkt.has_cache {
                 "Select Refresh to load offers from Antscan."
@@ -415,8 +434,8 @@ impl WorkWorkbenchView {
             } else {
                 "Antscan returned no offers. Try refreshing later."
             };
-            let count = quiet_value("0 offers", cx);
-            let row = cloak_ui_kit::adaptive_row("Network Offers", Some(message.into()), count, cx)
+            let count = UiSurface::quiet("0 offers", cx);
+            let row = cloak_ui_kit::Row::custom("Network Offers", Some(message.into()), count, cx)
                 .id("antseed-market-empty")
                 .role(Role::Status)
                 .aria_label(message)
@@ -426,18 +445,19 @@ impl WorkWorkbenchView {
             let selected = nav.selected_offer.as_ref().map(|o| &o.offer_id);
             for (ix, o) in mkt.offers.into_iter().enumerate() {
                 let active = selected == Some(&o.offer_id);
-                let label = pick(active, "Selected · Use", "Use offer");
+                let label = Format::pick(active, "Selected · Use", "Use offer");
                 let det = format!("{} · {} · {}ms", o.provider_id, o.price_label, o.latency_ms);
                 let id = format!("antseed-offer-use-{ix}");
                 let ttl = format!("{} · {}", o.label, o.model_id);
                 let name = format!("{label} · {ttl} · {}", o.provider_id);
                 let cb =
                     cx.listener(move |t, _, _, cx| t.select_antseed_offer_for_use(o.clone(), cx));
-                let button = act_btn(id, label, button_style(active), cb).accessibility_label(name);
-                rows.push(row_sub(ttl, det, button, cx));
+                let button =
+                    Btn::act(id, label, button_style(active), cb).accessibility_label(name);
+                rows.push(Row::sub(ttl, det, button, cx));
             }
         }
-        grouped_rows("antseed-network-group", rows, cx).into_any_element()
+        UiSurface::group_rows("antseed-network-group", rows, cx).into_any_element()
     }
 
     fn render_malibu_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -466,14 +486,14 @@ impl WorkWorkbenchView {
             );
         };
         let (host_s, host_b) = if mac_si {
-            let c = pick(ro.cli_present, "Present", "Missing");
-            let la = pick(ro.launch_agent_present, "Installed", "Not installed");
-            let cf = pick(ro.config_present, "Saved", "None");
-            let mf = pick(ro.install_manifest_present, "Present", "None");
+            let c = Format::pick(ro.cli_present, "Present", "Missing");
+            let la = Format::pick(ro.launch_agent_present, "Installed", "Not installed");
+            let cf = Format::pick(ro.config_present, "Saved", "None");
+            let mf = Format::pick(ro.install_manifest_present, "Present", "None");
             let summary = format!("CLI: {c} · LaunchAgent: {la} · Config: {cf} · Manifest: {mf}");
             (
                 summary,
-                pick(ro.cli_present, "Host CLI found", "Capable (not installed)"),
+                Format::pick(ro.cli_present, "Host CLI found", "Capable (not installed)"),
             )
         } else {
             let (os, ar) = (caps.os, caps.arch);
@@ -491,12 +511,12 @@ impl WorkWorkbenchView {
             .clone()
             .unwrap_or_else(|| "Direct Private Cloud HTTPS allowed.".into());
         let allowed = ro.egress_allowed && self.is_network_allowed(s);
-        let eg_b = pick(allowed, "Allowed", "Paused");
+        let eg_b = Format::pick(allowed, "Allowed", "Paused");
         let pb = format!("{} {}", ro.plaintext_boundary, ro.verification_boundary);
         let ab = format!("{} {}", ro.app_attest_boundary, ro.credits_notice);
-        let np = human_plural(ro.proposals.len(), "proposal", "proposals");
+        let np = Format::plural(ro.proposals.len(), "proposal", "proposals");
         let rb = ghost_row_action("malibu-refresh-local", "Refresh Local", false);
-        let r0 = v_row_btn(
+        let r0 = Row::view_action(
             "Cloak Incognito Client Route (3-OS)",
             route_s,
             rb,
@@ -506,22 +526,22 @@ impl WorkWorkbenchView {
         let boundary = "Plaintext & Verification Boundary";
         let mut rows = vec![
             r0,
-            kv_sub("Egress Posture", eg_s, eg_b, cx),
-            kv_sub("Local MLX Host Availability", host_s, host_b, cx),
-            kv_sub(boundary, pb, "Honest disclosure", cx),
-            kv_sub("App Attest & Beta Credits", ab, np, cx),
+            Row::kv_sub("Egress Posture", eg_s, eg_b, cx),
+            Row::kv_sub("Local MLX Host Availability", host_s, host_b, cx),
+            Row::kv_sub(boundary, pb, "Honest disclosure", cx),
+            Row::kv_sub("App Attest & Beta Credits", ab, np, cx),
         ];
         if let Some(obs) = &ro.last_observed_at {
             let v = ro.last_cli_version.as_deref().unwrap_or("unknown");
             let pl = ro.last_pool_status.as_deref().unwrap_or("none");
-            rows.push(kv_sub(
+            rows.push(Row::kv_sub(
                 "Last Host Observation",
                 format!("CLI {v} · Pool {pl}"),
                 obs.clone(),
                 cx,
             ));
         }
-        top.child(grouped_rows("malibu-route-group", rows, cx))
+        top.child(UiSurface::group_rows("malibu-route-group", rows, cx))
     }
 
     fn render_taskmarket_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -549,17 +569,17 @@ impl WorkWorkbenchView {
         );
         let Some(ro) = self.local.poidh.loaded() else {
             let eg_detail = eg.reason.clone().unwrap_or_else(|| {
-                pick(
+                Format::pick(
                     eg.use_tor,
                     "Allowed over Tor SOCKS5.",
                     "Allowed over Direct HTTPS.",
                 )
                 .into()
             });
-            let eg_kv = kv_sub(
+            let eg_kv = Row::kv_sub(
                 "Feed Egress Posture",
                 eg_detail,
-                pick(eg.allowed, "Allowed", "Blocked"),
+                Format::pick(eg.allowed, "Allowed", "Blocked"),
                 cx,
             );
             return snapshot_prompt(
@@ -594,16 +614,16 @@ impl WorkWorkbenchView {
             LiveLoadState::NotLoaded => ("Not fetched yet — click Fetch Live Feed.".into(), badge),
             LiveLoadState::Error { reason } => (format!("Feed error: {reason}"), badge),
             LiveLoadState::Loaded(f) => {
-                let n = human_plural(f.items.len(), "v3 bounty", "v3 bounties");
-                let vt = pick(f.verified_via_tor, "Yes", "Direct HTTPS");
+                let n = Format::plural(f.items.len(), "v3 bounty", "v3 bounties");
+                let vt = Format::pick(f.verified_via_tor, "Yes", "Direct HTTPS");
                 (
                     format!("{n} loaded ({} scanned, via Tor: {vt}).", f.total_scanned),
                     badge,
                 )
             }
         };
-        let tor_l = pick(self.local.poidh_via_tor, "Feed: Tor", "Feed: Direct HTTPS");
-        let fl = pick(self.refresh_busy, "Loading…", "Fetch Live Feed");
+        let tor_l = Format::pick(self.local.poidh_via_tor, "Feed: Tor", "Feed: Direct HTTPS");
+        let fl = Format::pick(self.refresh_busy, "Loading…", "Fetch Live Feed");
         let f_dis = self.refresh_busy || s.locked || !eg.allowed;
         let on_tor = |t: &mut Self, cx: &mut Cx| {
             t.local.poidh_via_tor = !t.local.poidh_via_tor;
@@ -679,13 +699,13 @@ impl WorkWorkbenchView {
             (
                 "Tor Step-1 Egress Policy",
                 s1_s,
-                pick(s1.allowed && s1.use_tor, "Tor Ready", "Blocked"),
+                Format::pick(s1.allowed && s1.use_tor, "Tor Ready", "Blocked"),
             ),
         ];
-        top.child(metrics_rows(m, cx))
+        top.child(MetricStrip::tuples(m, cx))
             .child(bar)
             .children(preflight_banner(self.local.poidh_note.as_ref(), cx))
-            .child(kv_group("poidh-group", kvs, cx))
+            .child(FormPageBuilder::kv_group("poidh-group", kvs, cx))
     }
 
     fn render_arkhai_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -703,16 +723,13 @@ impl WorkWorkbenchView {
             cx,
         );
         let Some(snap) = self.arkhai.snapshot.loaded() else {
-            let bn = banner(
-                NoticeTone::Neutral,
-                "Arkhai SCM snapshot not loaded yet",
-                "Click Load Snapshot for zero-write local inspection.",
-                cx,
-            );
-            let kv = kv_sub(
+            let bn = PostureBanner::new(NoticeTone::Neutral, "Arkhai SCM snapshot not loaded yet")
+                .body("Click Load Snapshot for zero-write local inspection.")
+                .render(cx);
+            let kv = Row::kv_sub(
                 "Live Network Posture",
                 pos.block_reason.unwrap_or(pos.summary),
-                pick(pos.allowed, "Allowed", "Paused"),
+                Format::pick(pos.allowed, "Allowed", "Paused"),
                 cx,
             );
             let nl = format!(
@@ -739,7 +756,7 @@ impl WorkWorkbenchView {
         let set_lm = |t: &mut Self, lm, cx: &mut Cx| t.update_arkhai_config(None, Some(lm), cx);
         let set_net = |t: &mut Self, n, cx: &mut Cx| t.update_arkhai_config(Some(n), None, cx);
         let modes = &[(false, "Sim"), (true, "Live")];
-        let bar = wrap_bar()
+        let bar = UiSurface::bar()
             .gap_1p5()
             .child(self.panel_choices(
                 "arkhai-subtab",
@@ -749,13 +766,13 @@ impl WorkWorkbenchView {
                 cx,
             ))
             .child(self.panel_choices("arkhai-mode", modes, snap.config.live_mode, set_lm, cx))
-            .child(v_ghost(
+            .child(Btn::v_ghost(
                 "arkhai-load-snapshot",
                 "Refresh",
                 Self::load_arkhai_snapshot,
                 cx,
             ))
-            .child(v_btn(
+            .child(Btn::view(
                 "arkhai-batch-reconcile",
                 "Reconcile",
                 Btn::Ghost,
@@ -793,12 +810,20 @@ impl WorkWorkbenchView {
         let n_strip = self.panel_choices("arkhai-net", &nets, snap.config.network, set_net, cx);
         top.child(bar)
             .child(body)
-            .child(metrics_rows(m, cx))
+            .child(MetricStrip::tuples(m, cx))
             .child(n_strip)
-            .child(banner(tone, snap.honesty_notice.clone(), hb, cx))
+            .child(
+                PostureBanner::new(tone, snap.honesty_notice.clone())
+                    .body(hb)
+                    .render(cx),
+            )
             .when_some(snap.action_graph.blockers.first().cloned(), |el, blk| {
                 let t = format!("Action Graph · {}", blk.summary);
-                el.child(banner(NoticeTone::SecurityOrange, t, blk.human_action, cx))
+                el.child(
+                    PostureBanner::new(NoticeTone::SecurityOrange, t)
+                        .body(blk.human_action)
+                        .render(cx),
+                )
             })
     }
 
@@ -809,7 +834,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> AnyElement {
         let (sub, bid, blbl, rotate) = if let Some(id) = &snap.buyer_identity {
-            let principal = end_truncate(&id.principal, 34);
+            let principal = Format::end_truncate(&id.principal, 34);
             let sub = format!("{principal} · No chain wallet needed for SCM v0.5.0");
             (sub, "arkhai-rotate-id", "Rotate ID", true)
         } else {
@@ -819,23 +844,23 @@ impl WorkWorkbenchView {
         };
         let cb = cx.listener(move |t, _, _, cx| t.ensure_or_rotate_arkhai_identity(rotate, cx));
         let action = ghost_row_action(bid, blbl, s.locked);
-        let mut rows = vec![action_row("Marketplace Identity", sub, action, cb, cx)];
+        let mut rows = vec![Row::action("Marketplace Identity", sub, action, cb, cx)];
         let regs = snap.config.effective_registries();
         let book_s = match &self.arkhai.orderbook {
             LiveLoadState::NotLoaded if regs.is_empty() => DEFAULT_ARKHAI_REGISTRY_URL.into(),
-            LiveLoadState::NotLoaded => human_plural(regs.len(), "registry", "registries"),
+            LiveLoadState::NotLoaded => Format::plural(regs.len(), "registry", "registries"),
             LiveLoadState::Error { reason } => format!("Orderbook error: {reason}"),
             LiveLoadState::Loaded(b) => {
                 let n = b.catalog_entries.len().max(b.listings.len());
-                let listings = human_plural(n, "listing", "listings");
-                let sources = human_plural(b.descriptors.len().max(1), "registry", "registries");
-                let version = pick(b.protocol_version == 3, " · v3", "");
-                let di = human_plural(b.dropped_injection_count, "injection", "injections");
-                let sc = human_plural(b.scrubbed_secret_count, "secret", "secrets");
+                let listings = Format::plural(n, "listing", "listings");
+                let sources = Format::plural(b.descriptors.len().max(1), "registry", "registries");
+                let version = Format::pick(b.protocol_version == 3, " · v3", "");
+                let di = Format::plural(b.dropped_injection_count, "injection", "injections");
+                let sc = Format::plural(b.scrubbed_secret_count, "secret", "secrets");
                 format!("{listings} from {sources}{version} (dropped {di}, scrubbed {sc}).")
             }
         };
-        let fl = pick(self.refresh_busy, "Loading…", "Fetch Live Listings");
+        let fl = Format::pick(self.refresh_busy, "Loading…", "Fetch Live Listings");
         let f_dis = self.refresh_busy || s.locked || !snap.posture.allowed;
         let domains = [
             (None, "All"),
@@ -848,31 +873,31 @@ impl WorkWorkbenchView {
         let cb = cx.listener(|t, _, _, cx| {
             let raw = t.filter_query.trim();
             let https = raw.starts_with("https://");
-            let url = pick(https, raw, DEFAULT_ARKHAI_REGISTRY_URL);
+            let url = Format::pick(https, raw, DEFAULT_ARKHAI_REGISTRY_URL);
             t.add_arkhai_registry(url.to_owned(), cx);
         });
         let add_id = "arkhai-save-default-registry";
-        let add = btn(add_id, "Add Registry", Btn::Ghost, s.locked, cb);
+        let add = Btn::of(add_id, "Add Registry", Btn::Ghost, s.locked, cb);
         let fetch = Self::fetch_arkhai_live_listings;
-        let live = v_primary("arkhai-fetch-listings", fl, f_dis, fetch, cx);
-        let book_acts = row_wrap().child(strip).child(add).child(live);
-        rows.push(row_sub("Live SCM Orderbook", book_s, book_acts, cx));
+        let live = Btn::v_primary("arkhai-fetch-listings", fl, f_dis, fetch, cx);
+        let book_acts = UiSurface::row_wrap().child(strip).child(add).child(live);
+        rows.push(Row::sub("Live SCM Orderbook", book_s, book_acts, cx));
         for (rx, reg) in regs.iter().enumerate() {
             let title = reg.label.as_ref().unwrap_or(&reg.url).clone();
             let schema = reg.schema_id.as_deref().unwrap_or("any domain");
-            let pin = pick(reg.pinned_principals.is_empty(), "unpinned", "v3 pinned");
+            let pin = Format::pick(reg.pinned_principals.is_empty(), "unpinned", "v3 pinned");
             let url = reg.url.clone();
             let cb = cx.listener(move |t, _, _, cx| t.remove_arkhai_registry(&url, cx));
             let id = format!("arkhai-remove-reg-{rx}");
             let action = (id, "Remove", Btn::Ghost, s.locked);
             let detail = format!("{schema} · {pin}");
-            rows.push(action_row(title, detail, action, cb, cx));
+            rows.push(Row::action(title, detail, action, cb, cx));
         }
         let stage = |id: String, detail: String, params: ArkhaiDealStageParams, cx: &mut Cx| {
             let title = gpu_title(&params.reference, params.gpu_count, params.gpu);
             let action = (id, "Stage Deal", Btn::Ghost, s.locked);
             let cb = cx.listener(move |view, _, _, cx| view.stage_arkhai_deal(params.clone(), cx));
-            action_row(title, detail, action, cb, cx)
+            Row::action(title, detail, action, cb, cx)
         };
         if let LiveLoadState::Loaded(book) = &self.arkhai.orderbook {
             for (ix, e) in book.catalog_entries.iter().take(8).enumerate() {
@@ -882,11 +907,11 @@ impl WorkWorkbenchView {
                     _ => "Unpriced".into(),
                 };
                 let mechs = e.settlement_mechanisms.join(", ");
-                let mechs = pick(e.settlement_mechanisms.is_empty(), "unspecified", &mechs);
+                let mechs = Format::pick(e.settlement_mechanisms.is_empty(), "unspecified", &mechs);
                 if e.domain_kind == ScmDomainKind::ApiCredits {
                     let title = e.api_service_name.as_ref().unwrap_or(&e.reference).clone();
                     let detail = format!("{price} · {mechs}");
-                    rows.push(kv_sub(title, detail, "API Credits", cx));
+                    rows.push(Row::kv_sub(title, detail, "API Credits", cx));
                     continue;
                 }
                 let mode = match e.offering_mode {
@@ -914,14 +939,14 @@ impl WorkWorkbenchView {
                         Some(m) => format!("{} · {} × {m}", e.reference, e.gpu_count),
                         None => format!("{} · CPU-only", e.reference),
                     };
-                    rows.push(kv_sub(title, detail, "Browse only", cx));
+                    rows.push(Row::kv_sub(title, detail, "Browse only", cx));
                 }
             }
             if book.catalog_entries.is_empty() {
                 for (ix, it) in book.listings.iter().take(6).enumerate() {
                     let hv = format_usd_cents(it.hourly_vm_cents);
                     let fv = format_usd_cents(it.fees_cents);
-                    let alk = pick(it.alkahest_supported, "Supported", "Unverified");
+                    let alk = Format::pick(it.alkahest_supported, "Supported", "Unverified");
                     let sub = format!("{hv}/h + {fv} fees · Alkahest: {alk}");
                     let p = ArkhaiDealStageParams {
                         reference: it.reference.clone(),
@@ -935,7 +960,7 @@ impl WorkWorkbenchView {
                 }
             }
             for err in book.registry_errors.iter().take(3) {
-                rows.push(kv_sub("Registry Warning", err.clone(), "Error", cx));
+                rows.push(Row::kv_sub("Registry Warning", err.clone(), "Error", cx));
             }
         }
         let vrams = &[(24u32, "24 GB"), (80, "80 GB"), (141, "141 GB")];
@@ -958,41 +983,42 @@ impl WorkWorkbenchView {
             ("arkhai-router-private", "Private Weights", private, tgl_pw),
             ("arkhai-router-dedicated", "Dedicated VM", dedicated, tgl_vm),
         ];
-        let r_acts = row_wrap()
-            .child(self.panel_choices("arkhai-vram", vrams, vr, set_v, cx))
-            .children(
-                options.map(|(id, label, active, change)| v_toggle(id, label, active, change, cx)),
-            )
-            .child(v_primary(
-                "arkhai-run-router",
-                "Route Intent",
-                false,
-                Self::run_arkhai_route_intent,
-                cx,
-            ));
+        let r_acts =
+            UiSurface::row_wrap()
+                .child(self.panel_choices("arkhai-vram", vrams, vr, set_v, cx))
+                .children(options.map(|(id, label, active, change)| {
+                    Btn::v_toggle(id, label, active, change, cx)
+                }))
+                .child(Btn::v_primary(
+                    "arkhai-run-router",
+                    "Route Intent",
+                    false,
+                    Self::run_arkhai_route_intent,
+                    cx,
+                ));
         let q_sub = self.arkhai.extraction.as_ref().map_or_else(
             || "Paste raw quotes in the search bar or run a local $0 sample scrub.".into(),
             |ex| {
-                let n = human_plural(ex.rows.len(), "quote", "quotes");
-                let inj = pick(ex.injection_flagged, "Flagged", "Clean");
+                let n = Format::plural(ex.rows.len(), "quote", "quotes");
+                let inj = Format::pick(ex.injection_flagged, "Flagged", "Clean");
                 format!(
                     "{n} extracted · {} scrubbed · injection: {inj}",
-                    human_plural(ex.scrubbed_count, "secret", "secrets")
+                    Format::plural(ex.scrubbed_count, "secret", "secrets")
                 )
             },
         );
-        let pw = pick(private, "On", "Off");
-        let vm = pick(dedicated, "On", "Off");
+        let pw = Format::pick(private, "On", "Off");
+        let vm = Format::pick(dedicated, "On", "Off");
         let r_sub = format!("{vr} GB VRAM · {hr} h · Private weights: {pw} · Dedicated VM: {vm}");
         let ex_cb = cx.listener(|t, _, _, cx| t.run_arkhai_extract_quotes(true, cx));
         let ex_b = ghost_row_action("arkhai-extract-quotes", "Scrub & Extract", false);
-        rows.push(row_sub(
+        rows.push(Row::sub(
             "Compute Intent Router (route_compute_intent)",
             r_sub,
             r_acts,
             cx,
         ));
-        rows.push(action_row(
+        rows.push(Row::action(
             "Local Quote Scrub & Compare (extract_and_scrub_quotes)",
             q_sub,
             ex_b,
@@ -1001,7 +1027,7 @@ impl WorkWorkbenchView {
         ));
         if let Some(rec) = &self.arkhai.route {
             let t = format!("Recommended: {}", rec.headline);
-            rows.push(kv_sub(
+            rows.push(Row::kv_sub(
                 t,
                 rec.rationale.clone(),
                 format!("{} rails", rec.rails.len()),
@@ -1012,8 +1038,13 @@ impl WorkWorkbenchView {
                     .block_reason
                     .clone()
                     .unwrap_or_else(|| format!("{} · {}", c.privacy_posture, c.summary));
-                let t = format!("{}{}", c.title, pick(c.recommended, " ★", ""));
-                rows.push(kv_sub(t, d, pick(c.eligible, "Eligible", "Blocked"), cx));
+                let t = format!("{}{}", c.title, Format::pick(c.recommended, " ★", ""));
+                rows.push(Row::kv_sub(
+                    t,
+                    d,
+                    Format::pick(c.eligible, "Eligible", "Blocked"),
+                    cx,
+                ));
             }
         }
         if let Some(ex) = &self.arkhai.extraction {
@@ -1029,7 +1060,7 @@ impl WorkWorkbenchView {
                     hourly_vm_cents: rate,
                     fees_cents: fees,
                 };
-                let sub = end_truncate(&q.canonical_line, 72);
+                let sub = Format::end_truncate(&q.canonical_line, 72);
                 rows.push(stage(format!("arkhai-stage-quote-{ix}"), sub, p, cx));
             }
         }
@@ -1039,17 +1070,17 @@ impl WorkWorkbenchView {
             let b = if ro && rw {
                 "Verified R/W"
             } else {
-                pick(ro, "Verified RO", "Unpinned")
+                Format::pick(ro, "Verified RO", "Unpinned")
             };
             let t = format!("{} (chain {})", pin.name, pin.chain_id);
             let d = format!(
                 "{} · {}",
-                end_truncate(&pin.address, 44),
+                Format::end_truncate(&pin.address, 44),
                 arkhai_evidence_label(pin.evidence_state)
             );
-            rows.push(kv_sub(t, d, b, cx));
+            rows.push(Row::kv_sub(t, d, b, cx));
         }
-        grouped_rows("arkhai-market-group", rows, cx).into_any_element()
+        UiSurface::group_rows("arkhai-market-group", rows, cx).into_any_element()
     }
 
     fn render_arkhai_deals_tab(
@@ -1061,7 +1092,7 @@ impl WorkWorkbenchView {
         let mut rows = Vec::new();
         if snap.deals.is_empty() {
             let d = "Stage a deal from Market, Sell, or an Agent proposal to inspect ERC-7730 lock/reclaim.";
-            rows.push(kv_sub("No Arkhai Escrows Tracked", d, "0 deals", cx));
+            rows.push(Row::kv_sub("No Arkhai Escrows Tracked", d, "0 deals", cx));
         }
         let now = chrono::Utc::now();
         for (ix, deal) in snap.deals.iter().enumerate() {
@@ -1093,7 +1124,7 @@ impl WorkWorkbenchView {
                     _ => t.inspect_arkhai_deal_plan(&d, cx),
                 });
                 btns.push(
-                    btn(format!("arkhai-deal-{sfx}-{ix}"), l, st, dis, cb).into_any_element(),
+                    Btn::of(format!("arkhai-deal-{sfx}-{ix}"), l, st, dis, cb).into_any_element(),
                 );
             };
             if deal.stage == AlkahestStage::Demand {
@@ -1124,8 +1155,8 @@ impl WorkWorkbenchView {
             push_b("plan", "Node / Funding Plan", Btn::Ghost, false, 5);
             let st = arkhai_stage_label(deal.stage);
             let amt = format_usd_cents(deal.terms.total_cents);
-            let md = pick(deal.live_broadcast, "Live", "Sim");
-            let dl = end_truncate(&deal.terms.reclaim_deadline_utc, 20);
+            let md = Format::pick(deal.live_broadcast, "Live", "Sim");
+            let dl = Format::end_truncate(&deal.terms.reclaim_deadline_utc, 20);
             let outcome = match deal.settlement_outcome {
                 Some(AlkahestSettlementOutcome::ManualRequired) => " · Manual review (open)",
                 Some(AlkahestSettlementOutcome::Collected) => " · Collected (open)",
@@ -1136,10 +1167,10 @@ impl WorkWorkbenchView {
             };
             let net = deal.network.label();
             let sub = format!("{st} · {amt} ({md}) · {net} · deadline {dl}{outcome}");
-            rows.push(row_sub(
+            rows.push(Row::sub(
                 deal_title(&deal.terms),
                 sub,
-                row_wrap().children(btns),
+                UiSurface::row_wrap().children(btns),
                 cx,
             ));
         }
@@ -1148,8 +1179,8 @@ impl WorkWorkbenchView {
             || (snap.deals.is_empty() && snap.proposals.is_empty());
         if self.arkhai.confirming_clear_deals {
             let on_c = cx.listener(|t, _, _, cx| t.arm_clear_arkhai_deals(false, cx));
-            let can = act_btn("arkhai-clear-deals-cancel", "Cancel", Btn::Ghost, on_c);
-            let ok = v_primary(
+            let can = Btn::act("arkhai-clear-deals-cancel", "Cancel", Btn::Ghost, on_c);
+            let ok = Btn::v_primary(
                 "arkhai-clear-deals-confirm",
                 "Confirm Clear",
                 c_dis,
@@ -1158,19 +1189,19 @@ impl WorkWorkbenchView {
             );
             let sub =
                 "Removes local simulation deals/proposals. Blocked if any live tx is in flight.";
-            rows.push(row_sub(
+            rows.push(Row::sub(
                 "Confirm Clear Local Arkhai Journal",
                 sub,
-                btn_pair(can, ok),
+                Btn::pair(can, ok),
                 cx,
             ));
         } else {
             let cb = cx.listener(|t, _, _, cx| t.arm_clear_arkhai_deals(true, cx));
             let d = "Two-step confirmation required; never clears with in-flight txs.";
             let b = ghost_row_action("arkhai-clear-deals-arm", "Clear Local Deals", c_dis);
-            rows.push(action_row("Clear Local Arkhai Journal", d, b, cb, cx));
+            rows.push(Row::action("Clear Local Arkhai Journal", d, b, cb, cx));
         }
-        grouped_rows("arkhai-deals-group", rows, cx).into_any_element()
+        UiSurface::group_rows("arkhai-deals-group", rows, cx).into_any_element()
     }
 
     fn render_arkhai_sell_tab(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
@@ -1183,7 +1214,7 @@ impl WorkWorkbenchView {
             check_bounty_compute_margin("task-margin", self.arkhai.sell_bounty_cents.max(100), tot);
         let (m_sub, m_val) = match margin {
             Ok(m) => {
-                let label = pick(m.within_safe_margin, "OK", "Over 60%");
+                let label = Format::pick(m.within_safe_margin, "OK", "Over 60%");
                 (m.rationale, format!("{}% {label}", m.compute_share_pct))
             }
             Err(e) => (e.to_string(), "Invalid".into()),
@@ -1210,16 +1241,16 @@ impl WorkWorkbenchView {
             t.arkhai.sell_bounty_cents = amount;
             cx.notify();
         };
-        let o_acts = row_wrap()
+        let o_acts = UiSurface::row_wrap()
             .child(self.panel_choices("arkhai-sell-gpu", &gpus, gpu, set_gpu, cx))
             .child(self.panel_choices("arkhai-sell-hrs", hours, hrs, set_hours, cx));
-        let m_acts = row_wrap()
+        let m_acts = UiSurface::row_wrap()
             .child(self.panel_choices("arkhai-bounty", bounties, bounty, set_bounty, cx))
-            .child(quiet_value(m_val, cx));
+            .child(UiSurface::quiet(m_val, cx));
         let (rn, tn, ch) = (
             format_usd_cents(rate),
             format_usd_cents(tot),
-            end_truncate(&cap_hex, 22),
+            Format::end_truncate(&cap_hex, 22),
         );
         let (gn, mv) = (gpu.as_str(), gpu.expected_min_vram_gb());
         let calc_s = format!("1 × {gn} ({mv} GB min VRAM) · {rn}/h · {hrs} h = {tn} (cap {ch})");
@@ -1238,16 +1269,16 @@ impl WorkWorkbenchView {
         let sd = "Stages a Demand record with RFC 8785 Step A & Step B digests (no funds locked).";
         let sb = ("arkhai-sell-stage", "Stage Deal", Btn::Primary, s.locked);
         let rows = [
-            row_sub("SCM Offer & Escrow Calculator", calc_s, o_acts, cx),
-            row_sub(
+            Row::sub("SCM Offer & Escrow Calculator", calc_s, o_acts, cx),
+            Row::sub(
                 "Bounty Compute Margin Guardrail (<= 60%)",
                 m_sub,
                 m_acts,
                 cx,
             ),
-            action_row("Stage Deal From Offer Terms", sd, sb, st_cb, cx),
+            Row::action("Stage Deal From Offer Terms", sd, sb, st_cb, cx),
         ];
-        grouped_rows("arkhai-sell-group", rows, cx).into_any_element()
+        UiSurface::group_rows("arkhai-sell-group", rows, cx).into_any_element()
     }
 
     fn render_arkhai_agents_tab(
@@ -1256,36 +1287,40 @@ impl WorkWorkbenchView {
         s: &AppSession,
         cx: &mut Cx,
     ) -> AnyElement {
-        let tn = human_plural(arkhai_mcp_tool_definitions().len(), "tool", "tools");
+        let tn = Format::plural(arkhai_mcp_tool_definitions().len(), "tool", "tools");
         let ts = format!(
             "{tn} defined · Callable: {}",
             snap.action_graph.available_agent_tools.join(", ")
         );
         let pend = format!("{} pending", snap.pending_proposal_count);
-        let mut rows = vec![kv_sub("Arkhai MCP Tools & Action Graph", ts, pend, cx)];
+        let mut rows = vec![Row::kv_sub("Arkhai MCP Tools & Action Graph", ts, pend, cx)];
         for blk in &snap.action_graph.blocked_agent_tools {
             let t = format!("Blocked Tool · {}", blk.code);
             let d = format!("{} Next: {}", blk.summary, blk.human_action);
-            rows.push(kv_sub(t, d, "Gated", cx));
+            rows.push(Row::kv_sub(t, d, "Gated", cx));
         }
         if snap.proposals.is_empty() {
             let d = "Agents can propose deals via cloak_arkhai_propose_deal; owner approval always required.";
-            rows.push(kv_sub("No Agent Deal Proposals", d, "0 proposals", cx));
+            rows.push(Row::kv_sub("No Agent Deal Proposals", d, "0 proposals", cx));
         }
         for (ix, prop) in snap.proposals.iter().enumerate() {
-            let mcp = pick(prop.is_remote, "Remote MCP", "Local MCP");
+            let mcp = Format::pick(prop.is_remote, "Remote MCP", "Local MCP");
             let amt = format_usd_cents(prop.terms.total_cents);
             let (rat, dl) = (
-                end_truncate(&prop.rationale, 48),
-                end_truncate(&prop.terms.reclaim_deadline_utc, 20),
+                Format::end_truncate(&prop.rationale, 48),
+                Format::end_truncate(&prop.terms.reclaim_deadline_utc, 20),
             );
             let sub = format!(
                 "From {} ({mcp}) · {amt} · {rat} · deadline {dl}",
                 prop.caller_label
             );
             let right = match prop.status {
-                ArkhaiProposalStatus::Approved => quiet_value("Approved", cx).into_any_element(),
-                ArkhaiProposalStatus::Rejected => quiet_value("Rejected", cx).into_any_element(),
+                ArkhaiProposalStatus::Approved => {
+                    UiSurface::quiet("Approved", cx).into_any_element()
+                }
+                ArkhaiProposalStatus::Rejected => {
+                    UiSurface::quiet("Rejected", cx).into_any_element()
+                }
                 ArkhaiProposalStatus::PendingOwnerApproval => {
                     let (proposal, id) = (prop.clone(), prop.proposal_id.clone());
                     let review = cx
@@ -1293,22 +1328,22 @@ impl WorkWorkbenchView {
                     let reject = cx.listener(move |t, _, _, cx| t.reject_arkhai_proposal(&id, cx));
                     let review_id = format!("arkhai-prop-review-{ix}");
                     let reject_id = format!("arkhai-prop-reject-{ix}");
-                    btn_pair(
-                        btn(
+                    Btn::pair(
+                        Btn::of(
                             review_id,
                             "Review & Approve",
                             Btn::Primary,
                             s.locked,
                             review,
                         ),
-                        btn(reject_id, "Reject", Btn::Ghost, s.locked, reject),
+                        Btn::of(reject_id, "Reject", Btn::Ghost, s.locked, reject),
                     )
                     .into_any_element()
                 }
             };
-            rows.push(row_sub(deal_title(&prop.terms), sub, right, cx));
+            rows.push(Row::sub(deal_title(&prop.terms), sub, right, cx));
         }
-        grouped_rows("arkhai-agents-group", rows, cx).into_any_element()
+        UiSurface::group_rows("arkhai-agents-group", rows, cx).into_any_element()
     }
 
     fn render_bio_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -1319,13 +1354,15 @@ impl WorkWorkbenchView {
             "{LEGAL_OWNERSHIP_WARNING} {MOLECULE_PRIVATE_ENCRYPTED_LABEL} (not zero-knowledge). \
              Unscanned files stay Local Confidential."
         );
-        let top = col()
-            .child(banner(
-                NoticeTone::SecurityOrange,
-                RIGHTS_INTERPRETATION_NOT_COMPUTED,
-                warn,
-                cx,
-            ))
+        let top = UiSurface::col()
+            .child(
+                PostureBanner::new(
+                    NoticeTone::SecurityOrange,
+                    RIGHTS_INTERPRETATION_NOT_COMPUTED,
+                )
+                .body(warn)
+                .render(cx),
+            )
             .child(self.render_bio_molecule_viewer(s, cx));
         if s.locked || preview || (busy && self.local.bio.loaded().is_none()) {
             let label = match (s.locked, preview) {
@@ -1333,7 +1370,7 @@ impl WorkWorkbenchView {
                 (_, true) => "Load unavailable in preview",
                 _ => "Loading workspace…",
             };
-            let load = v_primary("bio-load-btn", label, true, Self::load_bio_state, cx);
+            let load = Btn::v_primary("bio-load-btn", label, true, Self::load_bio_state, cx);
             return top.child(load);
         }
         let gate = self.evaluate_bio_gate(s);
@@ -1346,11 +1383,11 @@ impl WorkWorkbenchView {
         });
         let Some(ro) = self.local.bio.loaded() else {
             let badge = if gate.allowed {
-                pick(gate.via_tor, "Allowed (Tor)", "Research Allowed")
+                Format::pick(gate.via_tor, "Allowed (Tor)", "Research Allowed")
             } else {
                 "Local Only"
             };
-            let pre_kv = kv_sub("Science Network Gate", sci_s, badge, cx);
+            let pre_kv = Row::kv_sub("Science Network Gate", sci_s, badge, cx);
             let n = notebook_template_catalog().len();
             let nl = format!("Inspect local notebooks, identities, operations, and {n} templates.");
             return snapshot_prompt(
@@ -1369,41 +1406,41 @@ impl WorkWorkbenchView {
             .filter(|i| i.configured)
             .map(|i| i.label.as_str())
             .collect();
-        let labs = human_plural(ro.local_labs_count, "local lab", "local labs");
-        let drafts = human_plural(ro.openlabs_drafts_count, "draft", "drafts");
+        let labs = Format::plural(ro.local_labs_count, "local lab", "local labs");
+        let drafts = Format::plural(ro.openlabs_drafts_count, "draft", "drafts");
         let cached = ro.cached_research_count;
         let ws_s = format!("{sci_s} · {labs}, {drafts}, {cached} cached research.");
-        let hub = pick(ro.hub_config.configured, "Yes", "No (offline local-first)");
+        let hub = Format::pick(ro.hub_config.configured, "Yes", "No (offline local-first)");
         let nb_s =
             format!("marimo {PINNED_MARIMO_VERSION} (Python {PINNED_PYTHON_VERSION}) · Hub: {hub}");
         let rb = ghost_row_action("bio-refresh-local", "Refresh Local", disabled);
-        let r0 = v_row_btn(
+        let r0 = Row::view_action(
             "Science Network Gate & Local Workspace",
             ws_s,
             rb,
             Self::load_bio_state,
             cx,
         );
-        let nb_n = human_plural(ro.notebooks.len(), "notebook", "notebooks");
+        let nb_n = Format::plural(ro.notebooks.len(), "notebook", "notebooks");
         let id_n = format!("{}/{} ready", ids.len(), ro.identities.len());
         let mut rows = vec![
             r0,
-            kv_sub("Local Notebooks & marimoHub", nb_s, nb_n, cx),
-            kv_sub("Isolated Science Identities", ids.join(", "), id_n, cx),
+            Row::kv_sub("Local Notebooks & marimoHub", nb_s, nb_n, cx),
+            Row::kv_sub("Isolated Science Identities", ids.join(", "), id_n, cx),
         ];
         if let Some(p) = &self.local.bio_preview {
-            let ex = end_truncate(&p.source_excerpt, 72);
+            let ex = Format::end_truncate(&p.source_excerpt, 72);
             let ps = format!(
                 "{} · {} · {} · {ex}",
-                human_plural(p.cell_count, "cell", "cells"),
-                human_plural(p.byte_len, "byte", "bytes"),
+                Format::plural(p.cell_count, "cell", "cells"),
+                Format::plural(p.byte_len, "byte", "bytes"),
                 p.wasm_note
             );
             let pt = format!("Template Preview (In-Memory) · {}", p.title);
-            rows.push(kv_sub(
+            rows.push(Row::kv_sub(
                 pt,
                 ps,
-                pick(p.wasm_compatible, "WASM OK", "Native Py"),
+                Format::pick(p.wasm_compatible, "WASM OK", "Native Py"),
                 cx,
             ));
         }
@@ -1413,13 +1450,13 @@ impl WorkWorkbenchView {
                 let on_s = cx.listener(move |t, _, _, cx| t.stage_bio_template_notebook(kind, cx));
                 let preview = format!("bio-preview-tpl-{}", tpl.id);
                 let stage = format!("bio-stage-tpl-{}", tpl.id);
-                let b1 = act_btn(preview, "Preview", Btn::Ghost, on_p);
-                let b2 = btn(stage, "Stage Notebook", Btn::Primary, disabled, on_s);
-                let sub = end_truncate(&tpl.subtitle, 80);
-                rows.push(row_sub(tpl.title.clone(), sub, btn_pair(b1, b2), cx));
+                let b1 = Btn::act(preview, "Preview", Btn::Ghost, on_p);
+                let b2 = Btn::of(stage, "Stage Notebook", Btn::Primary, disabled, on_s);
+                let sub = Format::end_truncate(&tpl.subtitle, 80);
+                rows.push(Row::sub(tpl.title.clone(), sub, Btn::pair(b1, b2), cx));
             }
         }
-        top.child(grouped_rows("bio-molecule-group", rows, cx))
+        top.child(UiSurface::group_rows("bio-molecule-group", rows, cx))
     }
 
     fn render_pearl_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -1463,7 +1500,7 @@ impl WorkWorkbenchView {
             PearlResidency::EnterpriseCustom,
         ]
         .map(|res| (res, res.label()));
-        let tor_l = pick(prof.via_tor, "Route: Tor", "Route: Direct HTTPS");
+        let tor_l = Format::pick(prof.via_tor, "Route: Tor", "Route: Direct HTTPS");
         let zp = "$0 Local Egress Preview";
         let mut bar = refresh_bar("pearl-refresh-local", Self::load_pearl_state, cx)
             .child(self.panel_choices(
@@ -1473,14 +1510,14 @@ impl WorkWorkbenchView {
                 Self::set_pearl_residency,
                 cx,
             ))
-            .child(v_toggle(
+            .child(Btn::v_toggle(
                 "pearl-tor-toggle",
                 tor_l,
                 prof.via_tor,
                 Self::toggle_pearl_via_tor,
                 cx,
             ))
-            .child(v_primary(
+            .child(Btn::v_primary(
                 "pearl-zero-egress-preview",
                 zp,
                 false,
@@ -1490,7 +1527,7 @@ impl WorkWorkbenchView {
         #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
         {
             let cb = cx.listener(|t, _, _, cx| t.record_pearl_preview_usage(250_000, cx));
-            bar = bar.child(btn(
+            bar = bar.child(Btn::of(
                 "pearl-add-preview-usage",
                 "+$0.25 Durable Receipt",
                 Btn::Ghost,
@@ -1498,7 +1535,7 @@ impl WorkWorkbenchView {
                 cb,
             ));
         }
-        bar = bar.child(v_btn(
+        bar = bar.child(Btn::view(
             "pearl-reset-session",
             "Reset Session",
             Btn::Ghost,
@@ -1507,7 +1544,7 @@ impl WorkWorkbenchView {
             cx,
         ));
         let clr_l = "Clear UI Receipts (Keeps Spend)";
-        bar = bar.child(v_btn(
+        bar = bar.child(Btn::view(
             "pearl-clear-ui-receipts",
             clr_l,
             Btn::Ghost,
@@ -1517,10 +1554,10 @@ impl WorkWorkbenchView {
         ));
         let agents = PEARL_CODING_AGENTS.iter().map(|&(id, label, detail)| {
             let Some(tool) = ro.detected_tools.iter().find(|t| t.id == id) else {
-                return kv_sub(label, detail, "Not detected", cx);
+                return Row::kv_sub(label, detail, "Not detected", cx);
             };
-            let status = pick(tool.wired, "Wired", "Installed");
-            kv_sub(label, format!("{detail} · {}", tool.path), status, cx)
+            let status = Format::pick(tool.wired, "Wired", "Installed");
+            Row::kv_sub(label, format!("{detail} · {}", tool.path), status, cx)
         });
         let tone = if ro.blocker_count == 0 {
             NoticeTone::InfoBlue
@@ -1533,20 +1570,20 @@ impl WorkWorkbenchView {
         );
         let rn =
             (!ro.readiness_next_step.is_empty()).then(|| ro.readiness_next_step.clone().into());
-        let cap = format_usd_micros(prof.daily_spend_cap_micro_usd);
+        let cap = Format::usd_micros(prof.daily_spend_cap_micro_usd);
         let sp_s = format!(
             "{} · Cap {cap} · {} settled turns",
             ro.spend.utc_day, ro.spend.daily_spend.settled_turns
         );
-        let k_s = pick(ro.has_api_key, "API key stored", "No API key");
-        let f_s = pick(ro.state_file_exists, "pearl_state.json", "Defaults only");
-        let sp_v = format_usd_micros(ro.spend.effective_today_micro_usd);
-        let catalog = human_plural(models, "model", "models");
+        let k_s = Format::pick(ro.has_api_key, "API key stored", "No API key");
+        let f_s = Format::pick(ro.state_file_exists, "pearl_state.json", "Defaults only");
+        let sp_v = Format::usd_micros(ro.spend.effective_today_micro_usd);
+        let catalog = Format::plural(models, "model", "models");
         let details = format!("{k_s} · {f_s} · {catalog}");
         let session_cap = if prof.session_spend_cap_micro_usd > 0 {
             format!(
                 "Cap {}",
-                format_usd_micros(prof.session_spend_cap_micro_usd)
+                Format::usd_micros(prof.session_spend_cap_micro_usd)
             )
         } else {
             "No session cap".into()
@@ -1570,28 +1607,30 @@ impl WorkWorkbenchView {
             ("UTC Daily Spend", sp_v, sp_s),
             (
                 "Session Spend",
-                format_usd_micros(ro.spend.session_effective_micro_usd),
+                Format::usd_micros(ro.spend.session_effective_micro_usd),
                 session_cap,
             ),
             count_metric("Displayed Receipts", rcpts, details),
             ("Residency", prof.residency.label().into(), ep),
             ("Telemetry", verified, tel_sub),
         ];
-        top.child(notice_banner(tone, rh, rn, cx))
+        top.child(PostureBanner::new(tone, rh).maybe_body(rn).render(cx))
             .when(prof.via_tor && !s.tor_available, |el| {
-                el.child(notice_banner(
-                    NoticeTone::SecurityOrange,
-                    "Pearl Tor routing is enabled while Tor is stopped.",
-                    Some(
+                el.child(
+                    PostureBanner::new(
+                        NoticeTone::SecurityOrange,
+                        "Pearl Tor routing is enabled while Tor is stopped.",
+                    )
+                    .maybe_body(Some(
                         "Start Tor before sending Pearl requests, or switch to Direct HTTPS."
                             .into(),
-                    ),
-                    cx,
-                ))
+                    ))
+                    .render(cx),
+                )
             })
-            .child(metrics_rows(m, cx))
+            .child(MetricStrip::tuples(m, cx))
             .child(bar)
-            .child(grouped_rows("pearl-agents-group", agents, cx))
+            .child(UiSurface::group_rows("pearl-agents-group", agents, cx))
     }
 
     fn render_imd_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
@@ -1625,13 +1664,13 @@ impl WorkWorkbenchView {
             }
             LiveLoadState::Error { reason } => format!("Fetch error: {reason}"),
             LiveLoadState::Loaded(r) => {
-                let c = pick(r.from_cache, "Yes", "Live");
+                let c = Format::pick(r.from_cache, "Yes", "Live");
                 format!("{} (as of {} · cache: {c})", r.summary, r.as_of)
             }
         };
         let f_dis = self.refresh_busy || s.locked || ro.capabilities.blocked_reason.is_some();
-        let fl = pick(self.refresh_busy, "Loading…", "Fetch Workers");
-        let tor_l = pick(self.local.imd_via_tor, "IMD: Tor", "IMD: Direct HTTPS");
+        let fl = Format::pick(self.refresh_busy, "Loading…", "Fetch Workers");
+        let tor_l = Format::pick(self.local.imd_via_tor, "IMD: Tor", "IMD: Direct HTTPS");
         let on_tor = |t: &mut Self, cx: &mut Cx| {
             t.local.imd_via_tor = !t.local.imd_via_tor;
             t.invalidate_in_flight();
@@ -1659,7 +1698,7 @@ impl WorkWorkbenchView {
             ro.journal.policy.allowed_recipients.len(),
         );
         let pol_s = format!("{rl} token cap rule(s) · {al} allowed recipient(s)");
-        let w_sub = pick(
+        let w_sub = Format::pick(
             ro.wallet_seal_present,
             "Wallet seal present",
             "No local wallet",
@@ -1675,7 +1714,7 @@ impl WorkWorkbenchView {
             (
                 "Network & Capability Gate",
                 cap_s,
-                pick(ro.capabilities.public_reads_allowed, "Ready", "Paused"),
+                Format::pick(ro.capabilities.public_reads_allowed, "Ready", "Paused"),
             ),
             (
                 "Live Swarm Readout",
@@ -1685,12 +1724,12 @@ impl WorkWorkbenchView {
             (
                 "Dedicated IMD Wallet & Permit2 Policy",
                 pol_s,
-                pick(ro.wallet_seal_present, "Wallet Sealed", "Read-Only"),
+                Format::pick(ro.wallet_seal_present, "Wallet Sealed", "Read-Only"),
             ),
         ];
-        top.child(metrics_rows(m, cx))
+        top.child(MetricStrip::tuples(m, cx))
             .child(bar)
             .children(preflight_banner(self.local.imd_note.as_ref(), cx))
-            .child(kv_group("imd-group", kvs, cx))
+            .child(FormPageBuilder::kv_group("imd-group", kvs, cx))
     }
 }

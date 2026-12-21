@@ -7,7 +7,6 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
@@ -21,10 +20,7 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
 };
 use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
-    Btn, GalleryGrid, NoticeTone, PrivacyBadgeTone, QrMatrix, act_btn, banner, card_box, col,
-    empty_state_card, gallery_search, grouped_rows, kv_row, middle_truncate, privacy_pill,
-    qr_code_card, quiet_value, row_wrap, section_heading_sm, section_heading_xs, selectable_row,
-    wrap_bar,
+    Format, NoticeTone, PostureBanner, PrivacyBadgeTone, QrCard, QrMatrix, Row, UiSurface,
 };
 use gpui_kit::component::{button::Button, h_flex, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -432,7 +428,7 @@ pub(crate) fn readout_row(
     tag: impl Into<SharedString>,
     cx: &App,
 ) -> AnyElement {
-    selectable_row(id, title, value, true, quiet_value(tag, cx), cx)
+    Row::selectable(id, title, value, true, UiSurface::quiet(tag, cx), cx)
 }
 
 pub(crate) fn plain_sel_row(
@@ -441,7 +437,7 @@ pub(crate) fn plain_sel_row(
     value: impl Into<String>,
     cx: &App,
 ) -> AnyElement {
-    selectable_row(id, title, value, true, div(), cx)
+    Row::selectable(id, title, value, true, div(), cx)
 }
 
 pub(crate) fn integration_posture_banner(
@@ -452,11 +448,11 @@ pub(crate) fn integration_posture_banner(
     action: Option<Button>,
     cx: &App,
 ) -> Div {
-    let footer = row_wrap()
-        .items_center()
-        .child(privacy_pill(badge, badge_tone, cx))
-        .when_some(action, |row, b| row.child(b));
-    banner(tone, title, detail, cx).child(footer)
+    PostureBanner::new(tone, title)
+        .body(detail)
+        .privacy_badge(badge, badge_tone)
+        .maybe_action(action.map(IntoElement::into_any_element))
+        .render(cx)
 }
 
 pub(crate) fn unavailable_integration_card(
@@ -468,30 +464,30 @@ pub(crate) fn unavailable_integration_card(
     action: Option<Button>,
     cx: &App,
 ) -> Stateful<Div> {
-    let notice = banner(
+    let notice = PostureBanner::new(
         NoticeTone::SecurityOrange,
         format!("{title} unavailable in this build"),
-        reason.to_owned(),
-        cx,
     )
+    .body(reason.to_owned())
+    .render(cx)
     .when_some(action, |b, btn| b.child(h_flex().child(btn)));
     let kv: Vec<_> = rows
         .into_iter()
-        .map(|(k, v)| kv_row(k, None, v, cx))
+        .map(|(k, v)| Row::kv(k, None, v, cx))
         .collect();
-    card_box(id, cx).child(
+    UiSurface::card(id, cx).child(
         v_flex()
             .gap_3()
             .min_w_0()
             .child(
-                col()
+                UiSurface::col()
                     .gap_1()
-                    .child(section_heading_sm(title.to_owned()))
-                    .child(quiet_value(subtitle.to_owned(), cx)),
+                    .child(UiSurface::heading_sm(title.to_owned()))
+                    .child(UiSurface::quiet(subtitle.to_owned(), cx)),
             )
             .child(notice)
             .when(!kv.is_empty(), |el| {
-                el.child(grouped_rows(format!("unavail-kv-{title}"), kv, cx))
+                el.child(UiSurface::group_rows(format!("unavail-kv-{title}"), kv, cx))
             }),
     )
 }
@@ -508,10 +504,10 @@ pub(crate) fn qr_detail_row(
         .flex_1()
         .min_w(px(160.))
         .gap_1p5()
-        .child(section_heading_xs(title))
-        .when_some(detail, |c, note| c.child(quiet_value(note, cx)))
+        .child(UiSurface::heading_xs(title))
+        .when_some(detail, |c, note| c.child(UiSurface::quiet(note, cx)))
         .when_some(url, |c, link| {
-            c.child(quiet_value(middle_truncate(link, 56), cx))
+            c.child(UiSurface::quiet(Format::middle_truncate(link, 56), cx))
         })
         .child(actions);
     h_flex()
@@ -519,130 +515,6 @@ pub(crate) fn qr_detail_row(
         .py_2()
         .gap_3()
         .flex_wrap()
-        .child(qr_code_card(id, matrix, size, cx))
+        .child(QrCard::render(id, matrix, size, cx))
         .child(info)
-}
-
-type ExtraClearCb = Rc<dyn Fn(&mut Window, &mut App)>;
-
-#[derive(IntoElement)]
-pub(crate) struct SearchableGallery {
-    ids: [&'static str; 4],
-    copy: [&'static str; 4],
-    generation: u64,
-    heading: Option<(String, Option<usize>)>,
-    trailing_note: Option<&'static str>,
-    extra: Option<(Stateful<Div>, bool, ExtraClearCb)>,
-    card_width: (f32, f32, f32),
-    cards: Vec<(String, Stateful<Div>)>,
-}
-
-impl SearchableGallery {
-    /// `ids`: `[filter_id, grid_id, empty_id, clear_id]`,
-    /// `copy`: `[placeholder, clear_label, empty_title, empty_detail]`.
-    pub(crate) fn new(
-        ids: [&'static str; 4],
-        copy: [&'static str; 4],
-        generation: u64,
-        card_width: (f32, f32, f32),
-        cards: Vec<(String, Stateful<Div>)>,
-    ) -> Self {
-        Self {
-            ids,
-            copy,
-            generation,
-            heading: None,
-            trailing_note: None,
-            extra: None,
-            card_width,
-            cards,
-        }
-    }
-    pub(crate) fn heading(mut self, title: impl Into<String>, total: Option<usize>) -> Self {
-        self.heading = Some((title.into(), total));
-        self
-    }
-    pub(crate) fn trailing(mut self, note: &'static str) -> Self {
-        self.trailing_note = Some(note);
-        self
-    }
-    pub(crate) fn extra(
-        mut self,
-        bar: Stateful<Div>,
-        active: bool,
-        on_clear: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.extra = Some((bar, active, Rc::new(on_clear)));
-        self
-    }
-}
-
-impl RenderOnce for SearchableGallery {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let [filter_id, grid_id, empty_id, clear_id] = self.ids;
-        let [placeholder, clear_label, empty_title, empty_detail] = self.copy;
-        let (filter, search) = gallery_search(filter_id, placeholder, self.generation, window, cx);
-        let query = filter.read(cx).value().trim().to_lowercase();
-        let cards: Vec<_> = self
-            .cards
-            .into_iter()
-            .filter_map(|(h, c)| (query.is_empty() || h.contains(&query)).then_some(c))
-            .collect();
-        let filtered = self.extra.as_ref().is_some_and(|e| e.1) || !query.is_empty();
-        let top = match (self.heading, self.trailing_note) {
-            (Some((h, total)), _) => {
-                let title = match total {
-                    Some(t) if filtered => format!("{h} · {} of {t}", cards.len()),
-                    Some(_) => format!("{h} · {}", cards.len()),
-                    None => h,
-                };
-                wrap_bar()
-                    .justify_between()
-                    .child(section_heading_sm(title))
-                    .child(search)
-            }
-            (None, Some(note)) => wrap_bar()
-                .justify_between()
-                .child(search)
-                .child(quiet_value(note, cx).min_w_0().max_w_full()),
-            (None, None) => wrap_bar().justify_end().child(search),
-        };
-        let mk_clear = |f: Entity<InputState>, cb: Option<ExtraClearCb>| {
-            act_btn(clear_id, clear_label, Btn::Ghost, move |_, w, cx| {
-                f.update(cx, |s, cx| s.set_value("", w, cx));
-                if let Some(cb) = cb.as_ref() {
-                    cb(w, cx);
-                }
-            })
-        };
-        let has_extra = self.extra.is_some();
-        let (extra_bar, extra_cb) = match self.extra {
-            Some((bar, _, cb)) => (
-                Some(bar.when(filtered, |r| {
-                    r.child(mk_clear(filter.clone(), Some(cb.clone())))
-                })),
-                Some(cb),
-            ),
-            None => (None, None),
-        };
-        let body: AnyElement = if cards.is_empty() {
-            let clear = (!has_extra).then(|| mk_clear(filter, extra_cb).into_any_element());
-            empty_state_card(empty_id, empty_title, empty_detail, clear, cx).into_any_element()
-        } else {
-            let (min, max, gap) = self.card_width;
-            GalleryGrid {
-                id: grid_id,
-                min,
-                max,
-                gap,
-                cards,
-            }
-            .into_any_element()
-        };
-        col()
-            .gap(px(10.))
-            .child(top)
-            .when_some(extra_bar, |el, b| el.child(b))
-            .child(body)
-    }
 }

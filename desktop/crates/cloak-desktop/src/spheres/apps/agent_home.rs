@@ -35,11 +35,8 @@ use cloak_platform::chrome::{
     WorkSubRoute,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, act_btn, adaptive_row, btn, end_truncate, format_usd_micros,
-    header_bar, human_plural, kv_sub, list_or_notice, maybe_group_rows, middle_truncate,
-    notice_banner, pick, quiet_value, row_divider, row_sub, row_wrap, section_heading_xs,
-    section_sub, settings_group, titled_card, v_btn, v_ghost, v_primary, v_scroll, v_toggle,
-    virtual_list_frame, vlist_row, wrap_bar,
+    BreakUiMode, Btn, FormPageBuilder, Format, NoticeTone, PageHeader, PostureBanner, Row,
+    UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -248,14 +245,14 @@ fn summarize_durable_job(job: &DurableJob) -> String {
         parts.push("checkpoint saved".into());
     }
     if !job.output_resource_ids.is_empty() {
-        parts.push(human_plural(
+        parts.push(Format::plural(
             job.output_resource_ids.len(),
             "output artifact",
             "output artifacts",
         ));
     }
     if !job.spend_reservation_ids.is_empty() {
-        parts.push(human_plural(
+        parts.push(Format::plural(
             job.spend_reservation_ids.len(),
             "spend reservation",
             "spend reservations",
@@ -513,7 +510,7 @@ impl WorkspaceWindow {
             VerifiedAgentHomeOp::ApproveHandoff { title, .. } => {
                 format!(
                     "Confirm it is you to approve handoff: {}",
-                    end_truncate(title, 60)
+                    Format::end_truncate(title, 60)
                 )
             }
             VerifiedAgentHomeOp::ApproveSiwaGrant { agent_name, .. } => {
@@ -733,14 +730,14 @@ impl WorkspaceWindow {
             && !ui.slot(Slot::AhAction).busy;
         let normal = break_mode == BreakUiMode::Normal;
         let group_title =
-            |title: &str, n, s: &str, p: &str| format!("{title} ({})", human_plural(n, s, p));
+            |title: &str, n, s: &str, p: &str| format!("{title} ({})", Format::plural(n, s, p));
         let store_epoch_note = snap
             .persisted_policy_epoch
             .filter(|&e| e != sess.policy_epoch)
             .map(|e| format!(" · Store Epoch {e}"))
             .unwrap_or_default();
         let drawer_open = ui.approval_binding_drawer_open;
-        let policy = adaptive_row(
+        let policy = Row::custom(
             format!(
                 "PolicyEpoch {}{store_epoch_note} · Gen {} · Accounting Rev {}",
                 sess.policy_epoch, sess.service_generation, sess.accounting_revision
@@ -748,22 +745,22 @@ impl WorkspaceWindow {
             Some(
                 format!(
                     "Posture digest: {} · Hard-blocked scopes: {} (never grantable)",
-                    middle_truncate(&posture_hash, 34),
+                    Format::middle_truncate(&posture_hash, 34),
                     CapabilityScope::HARD_BLOCKED.len()
                 )
                 .into(),
             ),
-            row_wrap()
+            UiSurface::row_wrap()
                 .gap_1()
-                .child(v_ghost(
+                .child(Btn::v_ghost(
                     "agent-home-refresh-btn",
                     "Refresh",
                     |this, cx| this.trigger_agent_home_refresh(cx),
                     cx,
                 ))
-                .child(v_ghost(
+                .child(Btn::v_ghost(
                     "agent-home-toggle-v3-drawer",
-                    pick(drawer_open, "Hide ApprovalBindingV3", "ApprovalBindingV3…"),
+                    Format::pick(drawer_open, "Hide ApprovalBindingV3", "ApprovalBindingV3…"),
                     |this, cx| {
                         this.update_apps_ui(cx, |st| {
                             st.approval_binding_drawer_open = !st.approval_binding_drawer_open
@@ -774,30 +771,30 @@ impl WorkspaceWindow {
             cx,
         );
         let now = Utc::now();
-        v_scroll("agent-home-tab-scroll")
+        UiSurface::v_scroll("agent-home-tab-scroll")
             .child(
-                settings_group("agent-home-policy-epoch-group", cx)
+                UiSurface::group_box("agent-home-policy-epoch-group", cx)
                     .child(policy)
                     .when(drawer_open, |el| {
-                        el.child(row_divider(cx)).child(
+                        el.child(UiSurface::divider(cx)).child(
                             v_flex()
                                 .id("approval-binding-v3-drawer")
                                 .px_3()
                                 .py_2()
                                 .gap_1()
-                                .child(section_heading_xs(format!(
+                                .child(UiSurface::heading_xs(format!(
                                     "ApprovalBindingV3 (schema v{}) · Canonical RFC 8785 JCS Execution Revalidation",
                                     APPROVAL_BINDING_SCHEMA_VERSION
                                 )))
-                                .child(quiet_value(
+                                .child(UiSurface::quiet(
                                     format!(
                                         "Required V3 operation IDs ({}): {}",
                                         V3_REQUIRED_OPERATION_IDS.len(),
-                                        end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
+                                        Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
                                     ),
                                     cx,
                                 ))
-                                .child(quiet_value(
+                                .child(UiSurface::quiet(
                                     "Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, \
                                      ModifySecurityPosture. Any epoch drift invalidates pending \
                                      approvals automatically.",
@@ -808,30 +805,34 @@ impl WorkspaceWindow {
             )
             .children(store_notice(&snap.policy_epoch_error, normal, cx))
             .children(store_notice(&snap.siwa_error, normal, cx))
-            .child(header_bar(
-                format!(
+            .child(
+                PageHeader::new(format!(
                     "Unified Proposals Inbox ({} across {} domains)",
-                    human_plural(filtered_len, "proposal", "proposals"),
+                    Format::plural(filtered_len, "proposal", "proposals"),
                     ALL_MCP_DOMAINS.len()
-                ),
-                Some("Virtualized feed across all 19 MCP domains · wallet proposals route to Lock #2 review.".into()),
-                ui.selected_domain_filter.is_some().then(|| {
-                    v_ghost(
+                ))
+                .compact()
+                .maybe_subtitle(Some(
+                    "Virtualized feed across all 19 MCP domains · wallet proposals route to Lock #2 review."
+                        .into(),
+                ))
+                .maybe_right(ui.selected_domain_filter.is_some().then(|| {
+                    Btn::v_ghost(
                         "agent-home-clear-domain-filter",
                         "All Domains",
                         |this, cx| this.update_apps_ui(cx, |st| st.selected_domain_filter = None),
                         cx,
                     )
                     .into_any_element()
-                }),
-                cx,
-            ))
+                }))
+                .render(cx),
+            )
             .child(
-                wrap_bar()
+                UiSurface::bar()
                     .id("agent-home-domain-filter-chips")
                     .gap_1()
                     .children(ALL_MCP_DOMAINS.iter().map(|&(dom_id, dom_label)| {
-                        v_toggle(
+                        Btn::v_toggle(
                             format!("dom-chip-{dom_id}"),
                             dom_label,
                             ui.selected_domain_filter.as_deref() == Some(dom_id),
@@ -847,13 +848,13 @@ impl WorkspaceWindow {
                     })),
             )
             .when_some(ui.draft_preview.clone(), |el, prev| el.child(render_draft_preview_card(prev, cx)))
-            .child(list_or_notice(
+            .child(VirtualList::or_empty(
                 filtered_len == 0,
-                pick(ui.selected_domain_filter.is_some(), "No proposals in this domain", "No pending proposals"),
+                Format::pick(ui.selected_domain_filter.is_some(), "No proposals in this domain", "No pending proposals"),
                 "Staged agent proposals across all 19 MCP domains appear here for owner review.",
                 cx,
                 |cx| {
-                    virtual_list_frame(
+                    VirtualList::fixed(
                         "agent-home-proposals-virtual-box",
                         260.0,
                         uniform_list(
@@ -870,60 +871,75 @@ impl WorkspaceWindow {
                     )
                 },
             ))
-            .child(section_sub(
+            .child(UiSurface::section_header(
                 group_title("Project Context Packs", packs.len(), "pack", "packs"),
-                "Scoped project packs with non-overwriting 0600 handoff artifacts.",
+                Some("Scoped project packs with non-overwriting 0600 handoff artifacts.".into()),
                 cx,
             ))
             .children(store_notice(&snap.packs_error, normal, cx))
-            .child(maybe_group_rows(
+            .child(FormPageBuilder::rows_or_empty(
                 "agent-home-context-packs",
                 "No Project Context Packs saved on disk yet.",
                 packs
                     .iter()
                     .map(|p| {
-                        kv_sub(
-                            format!("{} · {} · v{}", p.title, middle_truncate(&p.id, 18), p.version),
-                            format!("{} · {}", middle_truncate(&p.sha256, 36), p.scopes_summary),
-                            human_plural(p.handoff_count, "handoff", "handoffs"),
+                        Row::kv_sub(
+                            format!("{} · {} · v{}", p.title, Format::middle_truncate(&p.id, 18), p.version),
+                            format!("{} · {}", Format::middle_truncate(&p.sha256, 36), p.scopes_summary),
+                            Format::plural(p.handoff_count, "handoff", "handoffs"),
                             cx,
                         )
                     })
                     .collect(),
                 cx,
             ))
-            .child(header_bar(
-                group_title("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
-                Some("Cloak checks for interrupted jobs at startup.".into()),
-                None,
-                cx,
-            ))
-            .children(store_notice(&snap.jobs_error, normal, cx))
-            .when(break_mode == BreakUiMode::Normal && snap.abandoned_job_count > 0, |el| {
-                el.child(notice_banner(
-                    NoticeTone::SecurityOrange,
-                    "Some jobs from a previous session could not be marked for recovery. Restart Cloak to try again.",
-                    None,
-                    cx,
+            .child(
+                PageHeader::new(group_title(
+                    "Job Journal & Handoff Recovery",
+                    jobs.len(),
+                    "job",
+                    "jobs",
                 ))
-            })
+                .compact()
+                .maybe_subtitle(Some("Cloak checks for interrupted jobs at startup.".into()))
+                .render(cx),
+            )
+            .children(store_notice(&snap.jobs_error, normal, cx))
+            .when(
+                break_mode == BreakUiMode::Normal && snap.abandoned_job_count > 0,
+                |el| {
+                    el.child(
+                        PostureBanner::new(
+                            NoticeTone::SecurityOrange,
+                            "Some jobs from a previous session could not be marked for recovery. \
+                             Restart Cloak to try again.",
+                        )
+                        .render(cx),
+                    )
+                },
+            )
             .child(self.render_job_journal_group(&jobs, can_mutate, break_mode, cx))
-            .child(section_sub(
-                group_title("Verified Execution Receipts", receipts.len(), "receipt", "receipts"),
-                "Ed25519-signed execution receipts verified read-only from disk.",
+            .child(UiSurface::section_header(
+                group_title(
+                    "Verified Execution Receipts",
+                    receipts.len(),
+                    "receipt",
+                    "receipts",
+                ),
+                Some("Ed25519-signed execution receipts verified read-only from disk.".into()),
                 cx,
             ))
             .children(store_notice(&snap.receipts_error, normal, cx))
-            .child(maybe_group_rows(
+            .child(FormPageBuilder::rows_or_empty(
                 "agent-home-receipts",
                 "No execution receipts recorded yet.",
                 receipts
                     .iter()
                     .map(|e| {
                         let p = &e.receipt.payload;
-                        kv_sub(
-                            format!("{} · {}", middle_truncate(&p.receipt_id.to_string(), 16), p.op_id),
-                            format!("PolicyEpoch {} · {}", p.policy_epoch, pick(e.verified, "Verified", "Invalid signature")),
+                        Row::kv_sub(
+                            format!("{} · {}", Format::middle_truncate(&p.receipt_id.to_string(), 16), p.op_id),
+                            format!("PolicyEpoch {} · {}", p.policy_epoch, Format::pick(e.verified, "Verified", "Invalid signature")),
                             format_relative_age(p.recorded_at, now),
                             cx,
                         )
@@ -943,7 +959,7 @@ impl WorkspaceWindow {
         let rows: Vec<AnyElement> = jobs
             .iter()
             .map(|job| {
-                let mut right = row_wrap().gap_1().child(quiet_value(
+                let mut right = UiSurface::row_wrap().gap_1().child(UiSurface::quiet(
                     format!("{} · {}", job_state_label(job.state), job.updated_label),
                     cx,
                 ));
@@ -982,7 +998,7 @@ impl WorkspaceWindow {
                             right.child(simple_button(id, label, Btn::Ghost, op, can_mutate, cx));
                     }
                 }
-                row_sub(
+                Row::sub(
                     format!("{} · {}", job.job_id, job.op_id),
                     job.summary.clone(),
                     right,
@@ -990,7 +1006,7 @@ impl WorkspaceWindow {
                 )
             })
             .collect();
-        maybe_group_rows(
+        FormPageBuilder::rows_or_empty(
             "agent-home-job-journal",
             "Job journal is empty (read-only inspection).",
             rows,
@@ -1025,24 +1041,24 @@ fn render_draft_preview_card(
     prev: StagedHandoffPreview,
     cx: &mut Context<WorkspaceWindow>,
 ) -> impl IntoElement {
-    let binding_label = pick(
+    let binding_label = Format::pick(
         prev.proposal.approval_binding_v3.is_some(),
         "ApprovalBindingV3 attached",
         "Legacy pre-V3 draft (re-rehearse before approving)",
     );
-    titled_card(
+    UiSurface::titled_card(
         "agent-home-draft-preview",
         format!("Staged Handoff Preview: {}", prev.title),
         Some(
             format!(
                 "By {} · sha256:{} · {binding_label}",
                 prev.proposer.label,
-                middle_truncate(&prev.content_sha256, 20)
+                Format::middle_truncate(&prev.content_sha256, 20)
             )
             .into(),
         ),
         Some(
-            v_ghost(
+            Btn::v_ghost(
                 "ah-close-draft-preview",
                 "Close",
                 |this, cx| this.update_apps_ui(cx, |st| st.draft_preview = None),
@@ -1053,11 +1069,11 @@ fn render_draft_preview_card(
         cx,
     )
     .bg(cx.theme().secondary)
-    .child(quiet_value(prev.proposal.exact_effect, cx))
+    .child(UiSurface::quiet(prev.proposal.exact_effect, cx))
     .child(
         div()
             .text_xs()
-            .child(end_truncate(&prev.content, 480).to_string()),
+            .child(Format::end_truncate(&prev.content, 480).to_string()),
     )
 }
 
@@ -1068,7 +1084,7 @@ fn verified_button(
     can_mutate: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Button {
-    v_primary(
+    Btn::v_primary(
         id,
         label,
         !can_mutate,
@@ -1085,7 +1101,7 @@ fn simple_button(
     can_mutate: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Button {
-    v_btn(
+    Btn::view(
         id,
         label,
         kind,
@@ -1105,10 +1121,10 @@ fn render_proposal_row(
     let prop = &entry.row;
     let cost = prop
         .cost_micro_usd
-        .map(format_usd_micros)
+        .map(Format::usd_micros)
         .unwrap_or_else(|| "No spend".into());
     let sub = prop.stale_reason.as_deref().unwrap_or(&prop.exact_effect);
-    let mut right = h_flex().gap_1().items_center().child(quiet_value(
+    let mut right = h_flex().gap_1().items_center().child(UiSurface::quiet(
         format!("{} · {cost}", proposal_status_label(prop.status)),
         cx,
     ));
@@ -1116,7 +1132,7 @@ fn render_proposal_row(
     match entry.action.clone() {
         ProposalActionKind::Wallet => {
             if let Some(pid) = prop.wallet_proposal_id.clone() {
-                right = right.child(btn(
+                right = right.child(Btn::of(
                     format!("ah-open-wallet-{pid}"),
                     "Review",
                     Btn::Primary,
@@ -1142,7 +1158,7 @@ fn render_proposal_row(
                     missing_v3_binding,
                 } => {
                     if is_handoff {
-                        right = right.child(v_btn(
+                        right = right.child(Btn::view(
                             format!("ah-inspect-{short}"),
                             "Inspect",
                             Btn::Ghost,
@@ -1209,7 +1225,7 @@ fn render_proposal_row(
             target_id,
             label,
         } => {
-            right = right.child(act_btn(
+            right = right.child(Btn::act(
                 format!("ah-open-domain-{ix}"),
                 label,
                 Btn::Ghost,
@@ -1229,21 +1245,21 @@ fn render_proposal_row(
         ProposalActionKind::ReadOnly => {}
     }
 
-    vlist_row(
+    VirtualList::row(
         ("ah-prop-row", ix),
         58.0,
         cx.theme().border,
         format!(
             "[{}] {} ({})",
             prop.domain_title,
-            end_truncate(&prop.title, 42),
-            middle_truncate(&prop.id, 14)
+            Format::end_truncate(&prop.title, 42),
+            Format::middle_truncate(&prop.id, 14)
         ),
         Some(
             format!(
                 "{} · {}",
-                end_truncate(&prop.proposed_by, 20),
-                end_truncate(sub, 50)
+                Format::end_truncate(&prop.proposed_by, 20),
+                Format::end_truncate(sub, 50)
             )
             .into(),
         ),

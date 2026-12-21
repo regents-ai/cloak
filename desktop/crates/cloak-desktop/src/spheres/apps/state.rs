@@ -33,9 +33,7 @@ pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGa
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
 use cloak_desktop_service::{DesktopService, ExternalMcpSnapshot};
 use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{
-    NoticeTone, ensure_global_window_eviction, format_usd_micros, human_plural, pick,
-};
+use cloak_ui_kit::{Format, NoticeTone, WindowStore};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, Context, Entity, Task, Window, WindowId};
 use serde::{Serialize, de::DeserializeOwned};
@@ -681,7 +679,7 @@ impl AppsUiState {
             ("Mask off", NoticeTone::SecurityOrange)
         } else {
             (
-                pick(offline, "Protected (Local only)", "Protected"),
+                Format::pick(offline, "Protected (Local only)", "Protected"),
                 NoticeTone::LiveGreen,
             )
         }
@@ -692,7 +690,7 @@ cloak_ui_kit::impl_window_store_global!(tuple pub AppsSphereGlobal, AppsUiState)
 
 impl AppsSphereGlobal {
     pub fn ensure_window_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-        ensure_global_window_eviction::<AppsUiState, Self>(window_id, window, cx);
+        WindowStore::ensure_eviction::<AppsUiState, Self>(window_id, window, cx);
     }
 
     pub fn bind_window_lifecycle(
@@ -1077,7 +1075,7 @@ impl ConfigTarget {
         Self {
             display: display_tilde(path, home),
             symlink: storage::reject_symlink_path(path).is_err(),
-            action: pick(fs::symlink_metadata(path).is_ok(), "update", "create"),
+            action: Format::pick(fs::symlink_metadata(path).is_ok(), "update", "create"),
         }
     }
 }
@@ -1099,7 +1097,7 @@ fn describe_preflight(
             );
         }
     }
-    let backup = pick(backup_exists, "backup present", "backup saved first");
+    let backup = Format::pick(backup_exists, "backup present", "backup saved first");
     let wire_line = if wired {
         format!(
             "Unwire restores {} ({backup}) and removes the Cloak entry.",
@@ -1263,7 +1261,7 @@ pub fn format_relative_age(updated_at: DateTime<Utc>, now: DateTime<Utc>) -> Str
 }
 
 pub fn summarize_pack_scopes(pack: &ProjectContextPack) -> String {
-    let mut parts = vec![human_plural(
+    let mut parts = vec![Format::plural(
         pack.approved_folders.len(),
         "folder",
         "folders",
@@ -1272,14 +1270,14 @@ pub fn summarize_pack_scopes(pack: &ProjectContextPack) -> String {
         parts.push("output scoped".into());
     }
     if !pack.allowed_providers.is_empty() {
-        parts.push(human_plural(
+        parts.push(Format::plural(
             pack.allowed_providers.len(),
             "provider",
             "providers",
         ));
     }
     if let Some(cap) = pack.max_task_cost_micro_usd {
-        parts.push(format!("cap {}", format_usd_micros(cap)));
+        parts.push(format!("cap {}", Format::usd_micros(cap)));
     }
     parts.join(" · ")
 }
@@ -1303,7 +1301,7 @@ pub fn store_notice(error: &Option<String>, normal: bool, cx: &App) -> Option<gp
     error
         .as_ref()
         .filter(|_| normal)
-        .map(|m| cloak_ui_kit::notice_banner(NoticeTone::SecurityOrange, m.clone(), None, cx))
+        .map(|m| cloak_ui_kit::PostureBanner::new(NoticeTone::SecurityOrange, m.clone()).render(cx))
 }
 
 pub fn proposal_status_label(status: PendingProposalStatus) -> &'static str {

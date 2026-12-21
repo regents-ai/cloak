@@ -9,10 +9,7 @@ use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
-use cloak_ui_kit::{
-    LucideIcon, NoticeTone, clamped_sheet, col, lucide_icon, pick, quiet_value, row_wrap,
-    section_heading_sm, section_heading_xs, wrap_bar,
-};
+use cloak_ui_kit::{BrandMark, ConfirmSheet, Format, LucideIcon, NoticeTone, UiSurface};
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
@@ -280,7 +277,7 @@ fn finish_button(
 }
 
 fn finish_actions(phone_id: Option<&'static str>, cx: &Context<WorkspaceWindow>) -> Div {
-    row_wrap().when_some(phone_id, |row, id| {
+    UiSurface::row_wrap().when_some(phone_id, |row, id| {
         row.child(finish_button(id, "Pair Phone", Finish::PairPhone, cx))
     })
 }
@@ -291,7 +288,7 @@ fn guide_row(
     action: impl IntoElement,
     cx: &App,
 ) -> Div {
-    wrap_bar()
+    UiSurface::bar()
         .justify_between()
         .rounded(px(10.))
         .bg(cx.theme().secondary)
@@ -304,7 +301,7 @@ fn guide_row(
                 .max_w_full()
                 .gap_0p5()
                 .child(heading)
-                .child(quiet_value(description, cx)),
+                .child(UiSurface::quiet(description, cx)),
         )
         .child(action)
 }
@@ -319,8 +316,8 @@ fn choice_row(
     let heading = h_flex()
         .gap_1p5()
         .flex_wrap()
-        .child(section_heading_xs(title).text_color(cx.theme().foreground))
-        .child(quiet_value(badge, cx));
+        .child(UiSurface::heading_xs(title).text_color(cx.theme().foreground))
+        .child(UiSurface::quiet(badge, cx));
     guide_row(heading, summary, action, cx)
         .p_2p5()
         .items_start()
@@ -533,7 +530,7 @@ impl WorkspaceWindow {
             );
 
         Some(
-            wrap_bar()
+            UiSurface::bar()
                 .id("route-tour-strip")
                 .px_3()
                 .py_1p5()
@@ -592,7 +589,7 @@ impl WorkspaceWindow {
             finish_actions(show_phone.then_some("onboarding-pair-phone"), cx)
                 .children(actions.map(|(id, label, finish)| finish_button(id, label, finish, cx)))
         };
-        wrap_bar()
+        UiSurface::bar()
             .px_5()
             .py_3()
             .justify_between()
@@ -695,7 +692,10 @@ impl WorkspaceWindow {
                                     .text_color(cx.theme().foreground)
                                     .child("Welcome to Cloak"),
                             )
-                            .child(quiet_value("Local AI. Cloud power. Private money.", cx)),
+                            .child(UiSurface::quiet(
+                                "Local AI. Cloud power. Private money.",
+                                cx,
+                            )),
                     )
                     .child(
                         Button::new("onboarding-close")
@@ -705,11 +705,11 @@ impl WorkspaceWindow {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.dismiss_onboarding_modal(true, window, cx);
                             }))
-                            .child(lucide_icon(LucideIcon::X, 14.0)),
+                            .child(BrandMark::icon(LucideIcon::X, 14.0)),
                     ),
             )
             .child(
-                clamped_sheet("onboarding-modal-scroll", window)
+                ConfirmSheet::clamped_scroll("onboarding-modal-scroll", window)
                     .flex_1()
                     .min_h(px(80.))
                     .px_5()
@@ -718,8 +718,10 @@ impl WorkspaceWindow {
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .child(section_heading_sm(step_title).text_color(cx.theme().foreground))
-                            .child(quiet_value(step_sub, cx)),
+                            .child(
+                                UiSurface::heading_sm(step_title).text_color(cx.theme().foreground),
+                            )
+                            .child(UiSurface::quiet(step_sub, cx)),
                     )
                     .child(body),
             )
@@ -778,17 +780,17 @@ impl WorkspaceWindow {
                 mode_title(profile)
             )
         });
-        let tor_note = (chosen == SecurityProfile::AnonCloud).then_some(pick(
+        let tor_note = (chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
             door.cover_traffic.tor_available,
             "Tor status: SOCKS5 connected.",
             "Tor status: not running — Tor-routed cloud requests are blocked until Tor is running.",
         ));
 
-        col()
+        UiSurface::col()
             .children(MODE_CHOICES.iter().map(|choice| {
                 let profile = choice.profile;
                 let selected = chosen == profile;
-                let label = pick(selected, "Selected", "Use");
+                let label = Format::pick(selected, "Selected", "Use");
                 let button = guide_button(choice.id, label, cx, move |this, _, cx| {
                     if disabled {
                         return;
@@ -806,9 +808,13 @@ impl WorkspaceWindow {
                 choice_row(choice.title, choice.badge, choice.summary, button, cx)
                     .when(selected, |row| row.border_color(cx.theme().primary))
             }))
-            .when_some(disabled_note, |el, note| el.child(quiet_value(note, cx)))
-            .when_some(tor_note, |el, note| el.child(quiet_value(note, cx)))
-            .when_some(pending_note, |el, note| el.child(quiet_value(note, cx)))
+            .when_some(disabled_note, |el, note| {
+                el.child(UiSurface::quiet(note, cx))
+            })
+            .when_some(tor_note, |el, note| el.child(UiSurface::quiet(note, cx)))
+            .when_some(pending_note, |el, note| {
+                el.child(UiSurface::quiet(note, cx))
+            })
             .when_some(self.onboarding.mode_error.clone(), |el, err| {
                 el.child(div().text_xs().text_color(cx.theme().danger).child(err))
             })
@@ -825,24 +831,26 @@ impl WorkspaceWindow {
             .iter()
             .enumerate()
             .filter(|(_, route)| route.visible(&hidden));
-        col().gap_1p5().children(routes.map(|(index, route)| {
-            let phone_id =
-                (route.sphere == CloakSphere::Regents).then_some("onboarding-pair-phone-step2");
-            let slug = route.sphere.id().trim_start_matches("sphere-");
-            let actions = finish_actions(phone_id, cx).child(finish_button(
-                format!("onboarding-go-{slug}"),
-                format!("Go to {}", route.name),
-                Finish::Tour(index),
-                cx,
-            ));
-            choice_row(
-                format!("{} · {}", route.name, route.headline),
-                format!("{modifiers}{}", index + 1),
-                route.example_for_port(door_port),
-                actions,
-                cx,
-            )
-        }))
+        UiSurface::col()
+            .gap_1p5()
+            .children(routes.map(|(index, route)| {
+                let phone_id =
+                    (route.sphere == CloakSphere::Regents).then_some("onboarding-pair-phone-step2");
+                let slug = route.sphere.id().trim_start_matches("sphere-");
+                let actions = finish_actions(phone_id, cx).child(finish_button(
+                    format!("onboarding-go-{slug}"),
+                    format!("Go to {}", route.name),
+                    Finish::Tour(index),
+                    cx,
+                ));
+                choice_row(
+                    format!("{} · {}", route.name, route.headline),
+                    format!("{modifiers}{}", index + 1),
+                    route.example_for_port(door_port),
+                    actions,
+                    cx,
+                )
+            }))
     }
 
     fn render_onboarding_step_shortcuts(&self, cx: &mut Context<Self>) -> Div {
@@ -892,7 +900,7 @@ impl WorkspaceWindow {
                 mode_title(live_profile)
             )
         });
-        col()
+        UiSurface::col()
             .gap_1p5()
             .children(rows.into_iter().map(|(keys, title, desc)| {
                 let keycap = div()
@@ -906,11 +914,13 @@ impl WorkspaceWindow {
                     .text_xs()
                     .font_medium()
                     .child(keys);
-                guide_row(section_heading_xs(title), desc, keycap, cx)
+                guide_row(UiSurface::heading_xs(title), desc, keycap, cx)
                     .px_3()
                     .py_2()
                     .gap_3()
             }))
-            .when_some(pending_note, |el, note| el.child(quiet_value(note, cx)))
+            .when_some(pending_note, |el, note| {
+                el.child(UiSurface::quiet(note, cx))
+            })
     }
 }
