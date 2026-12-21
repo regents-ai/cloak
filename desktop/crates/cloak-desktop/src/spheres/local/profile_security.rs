@@ -52,7 +52,7 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -757,12 +757,32 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    fn ensure_pqc_probe_input_subscription(&self, cx: &mut Context<Self>) {
+        let ui_ent = local_ui_entity(&self.window_id, cx);
+        let ui = ui_ent.read(cx);
+        if ui._pqc_probe_input_sub.is_none()
+            && let Some(input) = ui.pqc_probe_host_input.clone()
+        {
+            let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && !local_ui_entity(&this.window_id, cx)
+                        .read(cx)
+                        .pqc_probe_running
+                {
+                    this.trigger_pqc_tls_probe(cx);
+                }
+            });
+            ui_ent.update(cx, |s, _| s._pqc_probe_input_sub = Some(sub));
+        }
+    }
+
     pub(crate) fn render_local_secrets_page(
         &self,
         narrow_320: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_local_session_policy_observer(cx);
+        self.ensure_pqc_probe_input_subscription(cx);
         let sess = self.session.read(cx).clone();
         let caps = self.service.platform_capabilities();
         let ui_ent = local_ui_entity(&self.window_id, cx);

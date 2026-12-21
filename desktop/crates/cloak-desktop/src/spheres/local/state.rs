@@ -277,6 +277,7 @@ local_ui_state! {
     pub _window_close_sub: Option<Subscription>,
     pub _app_quit_sub: Option<Subscription>,
     pub _session_policy_sub: Option<Subscription>,
+    pub _pqc_probe_input_sub: Option<Subscription>,
     pub active_page: LocalPage = LocalPage::AiProfile,
     pub last_synced_sub_tab: LocalSubTab = LocalSubTab::AiProfile,
     pub last_synced_deep_link: Option<String>,

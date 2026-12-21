@@ -1501,6 +1501,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.59.0",
  "zeroize",
 ]

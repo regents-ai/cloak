@@ -6,15 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use regex::Regex;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, NamedGroup, ProtocolVersion, RootCertStore, StreamOwned};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -335,30 +336,89 @@ fn openssl_ge_35(lower: &str) -> Option<bool> {
     parse_ver(lower.split("openssl").nth(1)?).map(|v| v >= (3, 5, 0))
 }
 
+fn extra_tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    dirs.extend([
+        "/opt/homebrew/bin", "/opt/homebrew/sbin", "/opt/homebrew/opt/openssl@3/bin",
+        "/opt/homebrew/opt/curl/bin", "/usr/local/bin", "/usr/local/sbin", "/usr/local/go/bin",
+    ].map(PathBuf::from));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    dirs.extend(["/usr/local/bin", "/usr/local/go/bin", "/snap/bin"].map(PathBuf::from));
+    if let Some(home) = crate::storage::user_home_dir() {
+        #[cfg(unix)]
+        dirs.extend([".cargo/bin", ".local/bin", "go/bin"].map(|p| home.join(p)));
+        #[cfg(target_os = "macos")]
+        dirs.extend([".volta/bin", ".pyenv/shims", ".asdf/shims", ".local/share/mise/shims"].map(|p| home.join(p)));
+        #[cfg(windows)]
+        dirs.extend([r".cargo\bin", r"scoop\shims"].map(|p| home.join(p)));
+    }
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("ProgramFiles").filter(|p| !p.is_empty()) {
+        let root = PathBuf::from(root);
+        dirs.extend([
+            r"Git\usr\bin", r"Git\cmd", "OpenSSH", r"OpenSSL-Win64\bin", "Tailscale",
+            r"Docker\Docker\resources\bin", "nodejs", r"Go\bin",
+        ].map(|p| root.join(p)));
+    }
+    dirs
+}
+
+fn tool_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
+    // Finder and Spotlight usually supply only the system directories.
+    if cfg!(target_os = "macos") && !dirs.iter().any(|d| d == Path::new("/opt/homebrew/bin")) {
+        dirs.splice(..0, extra_tool_dirs());
+    } else {
+        dirs.extend(extra_tool_dirs());
+    }
+    let mut seen = BTreeSet::new();
+    dirs.retain(|dir| seen.insert(dir.clone()));
+    dirs
+}
+
+fn resolve_program(program: &str) -> PathBuf {
+    if program.contains(['/', '\\']) {
+        return PathBuf::from(program);
+    }
+    for dir in tool_dirs() {
+        let path = dir.join(program);
+        if path.is_file() {
+            return path;
+        }
+        #[cfg(windows)]
+        if !program.to_ascii_lowercase().ends_with(".exe") {
+            let exe = dir.join(format!("{program}.exe"));
+            if exe.is_file() {
+                return exe;
+            }
+        }
+    }
+    PathBuf::from(program)
+}
+
 fn run_cmd(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
-        .args(args)
+    fn read_output(pipe: impl Read) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let _ = pipe.take(MAX_CMD_BYTES as u64).read_to_end(&mut buf);
+        buf
+    }
+
+    let mut cmd = Command::new(resolve_program(program));
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let oh = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = stdout {
-            let _ = r.take(MAX_CMD_BYTES as u64).read_to_end(&mut buf);
-        }
-        buf
-    });
-    let eh = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut r) = stderr {
-            let _ = r.take(MAX_CMD_BYTES as u64).read_to_end(&mut buf);
-        }
-        buf
-    });
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let oh = std::thread::spawn(move || read_output(stdout));
+    let eh = std::thread::spawn(move || read_output(stderr));
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -549,15 +609,10 @@ fn candidate_openssl_bins() -> Vec<PathBuf> {
     for p in &catalog().macos_openssl_paths {
         push(PathBuf::from(p));
     }
-    if let Ok(path_env) = std::env::var("PATH") {
-        let bin = if cfg!(windows) {
-            "openssl.exe"
-        } else {
-            "openssl"
-        };
-        for dir in std::env::split_paths(&path_env) {
-            push(dir.join(bin));
-        }
+    for dir in tool_dirs() {
+        push(dir.join("openssl"));
+        #[cfg(windows)]
+        push(dir.join("openssl.exe"));
     }
     out
 }
@@ -743,7 +798,7 @@ pub fn scan_machine() -> PqcAuditReport {
     }
     finalize_report(
         PqcAuditMode::OfflineMachine,
-        "This Mac".to_owned(),
+        if cfg!(target_os = "macos") { "This Mac" } else { "This Device" }.to_owned(),
         findings,
         not_in_use,
         notes,
@@ -940,7 +995,7 @@ pub fn scan_repo(root: &Path) -> Result<PqcAuditReport, PqcAuditError> {
     ))
 }
 
-/// Fail-closed gate for optional live TLS probes (SecurityProfile + Offline + Tor + SSRF/domain).
+/// Check network policy, Tor routing and the public domain before a live TLS probe.
 pub fn evaluate_tls_probe_gate(
     req: &PqcTlsProbeRequest,
 ) -> Result<ValidatedTlsProbeTarget, PqcAuditError> {
@@ -1127,241 +1182,189 @@ fn socks5_handshake(s: &mut (impl Read + Write), host: &str, port: u16) -> io::R
     s.read_exact(&mut vec![0u8; skip])
 }
 
-fn socks5_bridge<S: Read + Write + Send + 'static>(
-    ssl_bin: &str,
-    host: &str,
-    port: u16,
-    extra: &[&str],
-    mut tor: S,
-    clone_tor: impl FnOnce(&S) -> io::Result<S>,
-    shutdown_w: impl FnOnce(&mut S) + Send + 'static,
-) -> Result<String, PqcAuditError> {
-    socks5_handshake(&mut tor, host, port)
-        .map_err(|e| PqcAuditError::Io(format!("Tor SOCKS5 failed: {e}")))?;
-    let mut tor_w = clone_tor(&tor).map_err(|e| PqcAuditError::Io(e.to_string()))?;
-    let listener =
-        TcpListener::bind("127.0.0.1:0").map_err(|e| PqcAuditError::Io(e.to_string()))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| PqcAuditError::Io(e.to_string()))?;
-    let local_port = listener
-        .local_addr()
-        .map_err(|e| PqcAuditError::Io(e.to_string()))?
-        .port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_bg = Arc::clone(&stop);
-    let bg = std::thread::spawn(move || {
-        let deadline = Instant::now() + TLS_TIMEOUT;
-        let client = loop {
-            match listener.accept() {
-                Ok((s, _)) => break s,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if stop_bg.load(Ordering::Acquire) || Instant::now() >= deadline {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => return,
-            }
-        };
-        let _ = (
-            client.set_nonblocking(false),
-            client.set_read_timeout(Some(TLS_TIMEOUT)),
-            client.set_write_timeout(Some(TLS_TIMEOUT)),
-        );
-        let Ok(mut cr) = client.try_clone() else {
-            return;
-        };
-        let mut cw = client;
-        let h = std::thread::spawn(move || {
-            let _ = io::copy(&mut cr, &mut tor_w);
-            shutdown_w(&mut tor_w);
+fn probe_config(roots: Arc<RootCertStore>, hybrid: bool) -> Result<Arc<ClientConfig>, PqcAuditError> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    if !hybrid {
+        provider.kx_groups.retain(|g| {
+            matches!(g.name(), NamedGroup::X25519 | NamedGroup::secp256r1 | NamedGroup::secp384r1)
         });
-        let _ = io::copy(&mut tor, &mut cw);
-        let _ = cw.shutdown(Shutdown::Write);
-        let _ = h.join();
-    });
-    let connect_arg = format!("127.0.0.1:{local_port}");
-    let mut args = vec!["s_client", "-connect", &connect_arg, "-servername", host];
-    args.extend_from_slice(extra);
-    let out = run_cmd(ssl_bin, &args, TLS_TIMEOUT).unwrap_or_default();
-    stop.store(true, Ordering::Release);
-    let _ = bg.join();
-    Ok(out)
+    } else if let Some(pos) = provider.kx_groups.iter().position(|g| g.name() == NamedGroup::X25519MLKEM768) {
+        let pq = provider.kx_groups.remove(pos);
+        provider.kx_groups.insert(0, pq);
+    }
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| PqcAuditError::Io(e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
 }
 
-fn run_openssl_via_tor(
-    ssl_bin: &str,
-    proxy: &str,
-    host: &str,
-    port: u16,
-    extra: &[&str],
-) -> Result<String, PqcAuditError> {
-    let trimmed = proxy.trim();
-    if let Some(sock) = trimmed
-        .strip_prefix("unix:")
-        .or_else(|| trimmed.starts_with('/').then_some(trimmed))
-    {
-        #[cfg(unix)]
-        {
-            reject_symlink_path(Path::new(sock))
-                .map_err(|e| PqcAuditError::UnsafePath(e.to_string()))?;
-            let s = std::os::unix::net::UnixStream::connect(sock)
-                .map_err(|e| PqcAuditError::Io(e.to_string()))?;
-            let _ = (
-                s.set_read_timeout(Some(TLS_TIMEOUT)),
-                s.set_write_timeout(Some(TLS_TIMEOUT)),
-            );
-            return socks5_bridge(
-                ssl_bin,
-                host,
-                port,
-                extra,
-                s,
-                std::os::unix::net::UnixStream::try_clone,
-                |w| {
-                    let _ = w.shutdown(Shutdown::Write);
-                },
-            );
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = sock;
-            return Err(PqcAuditError::InvalidTarget(
-                "Unix Tor sockets unsupported on this OS.".to_owned(),
-            ));
+fn format_named_group(group: NamedGroup) -> String {
+    match group {
+        NamedGroup::secp256r1MLKEM768 => "SecP256r1MLKEM768".to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
+type TlsHandshake = Result<(Option<ProtocolVersion>, Option<String>), String>;
+
+fn tls_handshake<S: Read + Write>(stream: S, host: &str, cfg: Arc<ClientConfig>) -> TlsHandshake {
+    let name = ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
+    let conn = ClientConnection::new(cfg, name).map_err(|e| e.to_string())?;
+    let mut tls = StreamOwned::new(conn, stream);
+    while tls.conn.is_handshaking() {
+        match tls.conn.complete_io(&mut tls.sock) {
+            Ok((0, 0)) => return Err("connection closed during TLS handshake".to_owned()),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
         }
     }
-    let url = reqwest::Url::parse(trimmed)
-        .map_err(|_| PqcAuditError::InvalidTarget("Invalid Tor SOCKS5 URL.".to_owned()))?;
-    let p = url.port().unwrap_or(9050);
-    let host_addr = match url.host_str() {
-        Some("::1" | "[::1]") => format!("[::1]:{p}"),
-        _ => format!("127.0.0.1:{p}"),
-    };
-    let addr: SocketAddr = host_addr
-        .parse()
-        .map_err(|_| PqcAuditError::InvalidTarget("Invalid Tor loopback address.".to_owned()))?;
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(4))
-        .map_err(|e| PqcAuditError::Io(e.to_string()))?;
-    let _ = (
-        s.set_read_timeout(Some(TLS_TIMEOUT)),
-        s.set_write_timeout(Some(TLS_TIMEOUT)),
-    );
-    socks5_bridge(ssl_bin, host, port, extra, s, TcpStream::try_clone, |w| {
-        let _ = w.shutdown(Shutdown::Write);
-    })
+    let proto = tls.conn.protocol_version();
+    let group = tls.conn.negotiated_key_exchange_group().map(|g| format_named_group(g.name()));
+    tls.conn.send_close_notify();
+    let _ = tls.conn.complete_io(&mut tls.sock);
+    Ok((proto, group))
 }
 
-/// Optional opt-in live TLS endpoint probe aligned with hybrid `X25519MLKEM768` posture.
-/// Fail-closed disabled under `SecurityProfile::LocalOnly` and `Strict Offline Session`.
+// Only a TLS handshake error warrants a classical control, never a routing or connection error.
+fn probe_once(
+    target: &ValidatedTlsProbeTarget,
+    addrs: &[SocketAddr],
+    cfg: Arc<ClientConfig>,
+) -> Result<TlsHandshake, PqcAuditError> {
+    let io_err = |e: io::Error| PqcAuditError::Io(e.to_string());
+    let mut stream = if target.use_tor {
+        let proxy = target.tor_socks_proxy.as_deref().ok_or_else(|| PqcAuditError::PolicyBlocked {
+            code: "tor_not_running".to_owned(),
+            message: "Start Tor before checking a live website.".to_owned(),
+        })?.trim();
+        if proxy.starts_with("unix:") || proxy.starts_with('/') {
+            #[cfg(unix)]
+            {
+                let sock = proxy.strip_prefix("unix:").unwrap_or(proxy);
+                reject_symlink_path(Path::new(sock)).map_err(|e| PqcAuditError::UnsafePath(e.to_string()))?;
+                let mut stream = std::os::unix::net::UnixStream::connect(sock).map_err(io_err)?;
+                stream.set_read_timeout(Some(TLS_TIMEOUT)).map_err(io_err)?;
+                stream.set_write_timeout(Some(TLS_TIMEOUT)).map_err(io_err)?;
+                socks5_handshake(&mut stream, &target.host, target.port).map_err(io_err)?;
+                return Ok(tls_handshake(stream, &target.host, cfg));
+            }
+            #[cfg(not(unix))]
+            return Err(PqcAuditError::InvalidTarget("Unix Tor sockets unsupported on this OS.".to_owned()));
+        }
+        let url = reqwest::Url::parse(proxy)
+            .map_err(|_| PqcAuditError::InvalidTarget("Invalid Tor SOCKS5 URL.".to_owned()))?;
+        let ip = match url.host_str() {
+            Some("127.0.0.1") => IpAddr::from([127, 0, 0, 1]),
+            Some("::1" | "[::1]") => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+            _ => return Err(PqcAuditError::InvalidTarget("Use a loopback address for Tor.".to_owned())),
+        };
+        let addr = SocketAddr::new(ip, url.port().unwrap_or(9050));
+        TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(io_err)?
+    } else {
+        addrs.iter()
+            .take(4)
+            .find_map(|addr| TcpStream::connect_timeout(addr, TLS_TIMEOUT).ok())
+            .ok_or_else(|| PqcAuditError::Io(format!("Could not connect to {}:{}.", target.host, target.port)))?
+    };
+    stream.set_read_timeout(Some(TLS_TIMEOUT)).map_err(io_err)?;
+    stream.set_write_timeout(Some(TLS_TIMEOUT)).map_err(io_err)?;
+    if target.use_tor {
+        socks5_handshake(&mut stream, &target.host, target.port).map_err(io_err)?;
+    }
+    let result = tls_handshake(&mut stream, &target.host, cfg);
+    let _ = stream.shutdown(Shutdown::Write);
+    Ok(result)
+}
+
+fn verify_cmd(host: &str, port: u16) -> String {
+    if port == 443 {
+        format!("cloak pqc probe {host}")
+    } else {
+        format!("cloak pqc probe {host} --port {port}")
+    }
+}
+
+/// Check the negotiated key exchange without sending any application data.
 pub fn probe_tls_endpoint(req: &PqcTlsProbeRequest) -> Result<PqcTlsProbeResult, PqcAuditError> {
     let target = evaluate_tls_probe_gate(req)?;
-    let ssl_35 = candidate_openssl_bins().into_iter().find_map(|p| {
-        let s = p.to_string_lossy().into_owned();
-        let line = first_ver_line(&run_cmd(&s, &["version"], CMD_TIMEOUT)?);
-        let low = line.to_ascii_lowercase();
-        (!low.contains("libressl") && openssl_ge_35(&low) == Some(true)).then_some((s, line))
-    });
-    let Some((ssl_bin, ssl_ver)) = ssl_35 else {
-        let cmd = format!(
-            concat!(
-                "brew install openssl@3 && ",
-                "$(brew --prefix openssl@3)/bin/openssl s_client -connect {}:{} ",
-                "-servername {} -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 ",
-                "| grep -E 'New, |Negotiated TLS1.3 group|alert'"
-            ),
-            target.host, target.port, target.host
-        );
-        let summary = concat!(
-            "OpenSSL 3.5+ is required locally to probe X25519MLKEM768 ",
-            "(macOS /usr/bin/openssl is LibreSSL). Install `brew install openssl@3`."
-        )
-        .to_owned();
-        let mut finding = make_finding(
-            "tls-endpoint",
-            &format!("tls-no-ssl35-{}", target.host),
-            &format!("tls:{}:{}", target.host, target.port),
-            "OpenSSL 3.5+ not found locally",
-            PqcStatus::ManualCheck,
-        );
-        finding.summary = summary.clone();
-        finding.verify_command = cmd.clone();
-        return Ok(PqcTlsProbeResult {
-            host: target.host,
-            port: target.port,
-            status: PqcStatus::ManualCheck,
-            negotiated_tls_version: None,
-            negotiated_group: None,
-            hybrid_pq_supported: None,
-            route_label: target.route_label,
-            summary,
-            verify_command: cmd,
-            openssl_tool: None,
-            finding,
-        });
-    };
-    let probes: [&[&str]; 3] = [
-        &[],
-        &["-tls1_3", "-groups", "X25519MLKEM768"],
-        &["-tls1_3", "-groups", "X25519MLKEM768:X25519"],
-    ];
-    let mut out = Vec::with_capacity(3);
-    if target.use_tor {
-        let proxy =
-            target
-                .tor_socks_proxy
-                .as_deref()
-                .ok_or_else(|| PqcAuditError::PolicyBlocked {
-                    code: "tor_not_running".to_owned(),
-                    message: "Tor routing is required, but Tor is not running.".to_owned(),
-                })?;
-        for extra in probes {
-            out.push(run_openssl_via_tor(
-                &ssl_bin,
-                proxy,
-                &target.host,
-                target.port,
-                extra,
-            )?);
-        }
-    } else {
-        let addrs: Vec<SocketAddr> = (target.host.as_str(), target.port)
-            .to_socket_addrs()
-            .map_err(|e| PqcAuditError::Io(e.to_string()))?
-            .collect();
-        if addrs.is_empty()
-            || addrs
-                .iter()
-                .any(|a| is_private_or_loopback_host(&a.ip().to_string()))
-        {
+    let (host, port, route_label) = (&target.host, target.port, &target.route_label);
+    // Pin all direct connections to one validated DNS answer. Tor resolves the name remotely.
+    let mut addrs = Vec::<SocketAddr>::new();
+    if !target.use_tor {
+        let resolved = (host.as_str(), port).to_socket_addrs().map_err(|e| PqcAuditError::Io(e.to_string()))?;
+        addrs.extend(resolved);
+        if addrs.is_empty() || addrs.iter().any(|a| is_private_or_loopback_host(&a.ip().to_string())) {
             return Err(PqcAuditError::InvalidTarget(
                 "Domain resolved to an empty, private, or loopback IP (blocked).".to_owned(),
             ));
         }
-        let connect_arg = match addrs[0].ip() {
-            IpAddr::V4(v4) => format!("{v4}:{}", target.port),
-            IpAddr::V6(v6) => format!("[{v6}]:{}", target.port),
-        };
-        for extra in probes {
-            let mut args = vec![
-                "s_client",
-                "-connect",
-                &connect_arg,
-                "-servername",
-                &target.host,
-            ];
-            args.extend_from_slice(extra);
-            out.push(run_cmd(&ssl_bin, &args, TLS_TIMEOUT).unwrap_or_default());
-        }
     }
-    Ok(parse_tls_probe_outputs(
-        &target.host,
-        target.port,
-        &target.route_label,
-        &format!("{ssl_bin} ({ssl_ver})"),
-        &out[0],
-        &out[1],
-        &out[2],
-    ))
+    let roots = Arc::new(RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()));
+    let hybrid = probe_config(roots.clone(), true)?;
+    let (proto, group, hybrid_error) = match probe_once(&target, &addrs, hybrid)? {
+        Ok((proto, group)) => (proto, group, None),
+        Err(err) => match probe_once(&target, &addrs, probe_config(roots, false)?) {
+            Ok(Ok((proto, group))) => (proto, group, Some(err)),
+            Ok(Err(_)) | Err(PqcAuditError::Io(_)) => (None, None, Some(err)),
+            Err(e) => return Err(e),
+        },
+    };
+    let version = proto.map(|v| match v {
+        ProtocolVersion::TLSv1_3 => "TLSv1.3".to_owned(),
+        ProtocolVersion::TLSv1_2 => "TLSv1.2".to_owned(),
+        other => format!("{other:?}"),
+    });
+    let (supported, summary) = match (hybrid_error, proto, group.as_deref()) {
+        (Some(err), None, _) => {
+            let err: String = err.chars().filter(|c| !c.is_control()).take(240).collect();
+            (None, format!("TLS handshake failed for {host}:{port} ({route_label}): {err}"))
+        }
+        (Some(_), Some(_), g) => {
+            let proto_label = version.as_deref().unwrap_or("TLS");
+            let group_label = g.unwrap_or("unknown group");
+            let msg = format!(
+                "{host}:{port} rejected the hybrid X25519MLKEM768 ClientHello \
+                 and succeeded only with classical {proto_label} ({group_label})."
+            );
+            (Some(false), msg)
+        }
+        (None, Some(ProtocolVersion::TLSv1_3), Some(g)) if g.contains("MLKEM") => {
+            (Some(true), format!("{host}:{port} negotiated TLS 1.3 hybrid {g} ({route_label})."))
+        }
+        (None, Some(ProtocolVersion::TLSv1_2), _) => {
+            (Some(false), format!("{host}:{port} negotiated TLS 1.2 only — hybrid ML-KEM requires TLS 1.3."))
+        }
+        (None, Some(ProtocolVersion::TLSv1_3), Some(g)) => {
+            (Some(false), format!("{host}:{port} negotiated classical {g} instead of X25519MLKEM768."))
+        }
+        _ => (None, format!("TLS probe to {host}:{port} was inconclusive.")),
+    };
+    let status = match supported {
+        Some(true) => PqcStatus::QuantumReady,
+        Some(false) => PqcStatus::UpgradeRecommended,
+        None => PqcStatus::ManualCheck,
+    };
+    let verify_command = verify_cmd(host, port);
+    let id = format!("tls-{host}-{port}");
+    let source = format!("tls:{host}:{port}");
+    let mut finding = make_finding("tls-endpoint", &id, &source, &summary, status);
+    finding.summary = summary.clone();
+    finding.verify_command = verify_command.clone();
+    Ok(PqcTlsProbeResult {
+        host: target.host,
+        port,
+        status,
+        negotiated_tls_version: version,
+        negotiated_group: group,
+        hybrid_pq_supported: supported,
+        route_label: target.route_label,
+        summary,
+        verify_command,
+        openssl_tool: Some("built-in rustls (aws-lc-rs)".to_owned()),
+        finding,
+    })
 }

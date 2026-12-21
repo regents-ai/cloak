@@ -73,7 +73,8 @@
       "bin": "curl",
       "args": ["--version"],
       "readySummary": "curl links a post-quantum capable TLS library.",
-      "upgradeSummary": "System curl links LibreSSL/SecureTransport (classical). Install Homebrew curl or use Git over PQ SSH."
+      "upgradeSummary":
+        "curl links LibreSSL, SecureTransport, or OpenSSL < 3.5 (classical). Upgrade curl to an OpenSSL 3.5+ build or use Git over PQ SSH."
     },
     {
       "technology": "age",
@@ -400,15 +401,16 @@
       "bucket": "key-exchange",
       "urgency": "prepare_soon",
       "owner": "you",
-      "summary": "OpenSSL 3.5+ enables hybrid X25519MLKEM768 by default. macOS /usr/bin/openssl is LibreSSL and cannot negotiate or probe hybrid post-quantum TLS.",
+      "summary": "OpenSSL 3.5+ enables hybrid X25519MLKEM768 by default. Check which version your tools use.",
       "problemAlgorithm": "LibreSSL or OpenSSL < 3.5 (classical X25519 / P-256 only)",
       "solutionAlgorithm": "OpenSSL 3.5+ with hybrid X25519MLKEM768",
       "steps": [
-        "Install Homebrew OpenSSL 3.5+ alongside macOS LibreSSL: `brew install openssl@3`.",
-        "Call `$(brew --prefix openssl@3)/bin/openssl` for TLS checks and builds without replacing /usr/bin/openssl.",
-        "Upgrade container base images to Debian 13 (Trixie), Ubuntu 26.04, or a current Alpine shipping OpenSSL 3.5+."
+        "On macOS, run `brew install openssl@3` and keep the system copy of LibreSSL in place.",
+        "On Linux, use your distribution’s package manager to install OpenSSL 3.5 or later.",
+        "On Windows, install an OpenSSL 3.5+ build from a trusted provider and add its bin folder to PATH.",
+        "Run `openssl version` in the same environment as your tools and check for OpenSSL 3.5 or later."
       ],
-      "verifyCommand": "openssl version && openssl list -kem-algorithms 2>/dev/null | grep -iE 'ML-KEM|X25519MLKEM768'",
+      "verifyCommand": "openssl version",
       "quietFailures": [
         "macOS /usr/bin/openssl is LibreSSL and stays classical even on current macOS releases.",
         "Services linked against OpenSSL must restart after upgrading the library."
@@ -424,15 +426,15 @@
       "bucket": "key-exchange",
       "urgency": "prepare_soon",
       "owner": "you",
-      "summary": "macOS system /usr/bin/curl and Apple Git link LibreSSL and negotiate classical TLS. Prefer SSH with hybrid ML-KEM for Git remotes or Homebrew curl with OpenSSL 3.5+.",
-      "problemAlgorithm": "System LibreSSL / SecureTransport classical TLS",
-      "solutionAlgorithm": "Homebrew curl (OpenSSL 3.5+) or Git over post-quantum SSH",
+      "summary": "Check which TLS library curl uses. Git over HTTPS may use a different library.",
+      "problemAlgorithm": "Classical TLS with LibreSSL, SecureTransport, or OpenSSL < 3.5",
+      "solutionAlgorithm": "curl with OpenSSL 3.5+ or Git over post-quantum SSH",
       "steps": [
-        "Check which TLS library curl uses with `curl --version | head -n 1`.",
-        "Install Homebrew curl (`brew install curl`) and put its keg-only bin directory ahead of /usr/bin on PATH if scripts need hybrid HTTPS.",
+        "Run `curl --version` and look for the TLS library on the first line. In Windows PowerShell, use `curl.exe --version`.",
+        "If curl uses classical TLS, install a build linked to OpenSSL 3.5+ and check that your scripts use it.",
         "For GitHub and other Git hosts that support hybrid SSH key exchange, prefer SSH remotes after verifying OpenSSH."
       ],
-      "verifyCommand": "curl --version | head -n 1",
+      "verifyCommand": "curl --version",
       "quietFailures": [
         "Homebrew git still links macOS /usr/lib/libcurl.4.dylib (LibreSSL) by default.",
         "Passing `--curves` with only classical groups overrides hybrid defaults."
@@ -500,7 +502,7 @@
         "For repo and backup encryption, migrate to age 1.3+ (`age1pq1...`).",
         "Signing-only commit keys are lower urgency than encrypted archives (track and plan)."
       ],
-      "verifyCommand": "gpg --version | head -n 2",
+      "verifyCommand": "gpg --version",
       "quietFailures": [
         "GnuPG's LibrePGP Kyber format is not interoperable with RFC 9980 OpenPGP tools.",
         "Re-encrypting new archives does not protect old encrypted backups."
@@ -541,11 +543,11 @@
       "problemAlgorithm": "Classical WireGuard peer handshake (< 1.106)",
       "solutionAlgorithm": "Tailscale 1.106+ hybrid ML-KEM-768 peer tunnel",
       "steps": [
-        "Upgrade Tailscale on this Mac to 1.106 or later.",
+        "Upgrade Tailscale on this device to 1.106 or later.",
         "Upgrade every remote peer and CI runner on your tailnet to 1.106+ and enable auto-updates.",
         "Verify peer sessions show `hybrid-pq` with `tailscale status --verbose`."
       ],
-      "verifyCommand": "tailscale version | head -n 1",
+      "verifyCommand": "tailscale version",
       "quietFailures": [
         "One older peer causes silent classical fallback on that tunnel without a warning.",
         "Traffic exiting a subnet router or exit node is only as protected as its outer protocol."
@@ -866,18 +868,18 @@
       "bucket": "key-exchange",
       "urgency": "prepare_soon",
       "owner": "you",
-      "summary": "Tests whether a public HTTPS server negotiates TLS 1.3 hybrid X25519MLKEM768 key exchange. Disabled automatically in Local-only and Offline Session modes.",
+      "summary": "Cloak’s built-in rustls (aws-lc-rs) checks for TLS 1.3 with X25519MLKEM768. No OpenSSL installation is needed.",
       "problemAlgorithm": "Classical TLS 1.3 X25519/P-256 or TLS 1.2 only",
       "solutionAlgorithm": "TLS 1.3 with hybrid X25519MLKEM768 preferred",
       "steps": [
-        "Run the OpenSSL 3.5+ probe command below to confirm whether the server accepts X25519MLKEM768.",
-        "If the server handles multi-year sensitive data (HNDL), enable X25519MLKEM768 on your edge/CDN or upgrade your origin proxy to OpenSSL 3.5+.",
-        "If the site serves only public pages or short-lived tokens, keep TLS 1.3 clean and track platform support without rushing a proxy change."
+        "Replace example.com with a public domain. Local only and Offline Session block live checks automatically.",
+        "Run the command below. Cloak checks the certificate and key exchange without sending an HTTP request.",
+        "If the server selects classical key exchange, enable TLS 1.3 and X25519MLKEM768 on your server or CDN and check again."
       ],
-      "verifyCommand": "openssl s_client -connect example.com:443 -servername example.com -tls1_3 -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'New, |Negotiated TLS1.3 group|alert'",
+      "verifyCommand": "cloak pqc probe example.com",
       "quietFailures": [
         "Older firewalls or TLS-inspecting proxies can drop the larger ~1.2 KB hybrid ClientHello.",
-        "Running `/usr/bin/openssl` (LibreSSL) on macOS cannot negotiate X25519MLKEM768; use Homebrew `openssl@3`."
+        "A CDN may use different TLS settings for the connection to your origin server."
       ],
       "sources": [
         "https://www.rfc-editor.org/rfc/rfc10024",

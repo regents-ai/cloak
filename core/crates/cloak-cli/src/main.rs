@@ -34,6 +34,7 @@ use cloak_core::benchmarks::{
     submit_envelope, verify_envelope,
 };
 use cloak_core::job_record::{self, RecordCheck};
+use cloak_core::pqc_audit::{self, PqcAuditReport, PqcStatus, PqcTlsProbeRequest};
 use cloak_door::{
     CloudRouteSettings, CompositeUpstreamAdapter, DoorServer, DoorState, LoopbackUpstreamAdapter,
     MeshPeerConfig, MeshPeerRegistry, SenderSidecarClient, UpstreamAdapter,
@@ -93,6 +94,13 @@ enum Commands {
     Hyperv { #[command(subcommand)] action: HypervAction },
     /// Inspect local build posture & formal verification catalog, or verify an exported CloudReceiptBundle.
     Trust { #[arg(long, global = true)] json: bool, #[command(subcommand)] action: TrustAction },
+    /// Audit local SSH, TLS, and project folders for post-quantum readiness (offline by default).
+    Pqc {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: PqcAction,
+    },
     /// Report live privacy, firewall, Tor, worker-sandbox, and formal verification posture.
     Posture { #[arg(long)] config: Option<PathBuf>, #[arg(long)] json: bool },
     /// Verify a downloaded Windows/Linux Cloak installer's SHA-256 against a release feed or digest.
@@ -141,6 +149,30 @@ enum Commands {
         config: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PqcAction {
+    /// Scan this device offline (0 bytes sent).
+    Scan,
+    /// Scan a local project folder offline (0 bytes sent, symlinks refused).
+    Repo { path: PathBuf },
+    /// Show remediation guidance for a technology (or list all cookbooks).
+    Guide { technology: Option<String> },
+    /// Opt-in live TLS 1.3 X25519MLKEM768 probe (blocked automatically in Local only and Offline Session).
+    Probe {
+        host: String,
+        #[arg(long, default_value_t = 443)]
+        port: u16,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Route the check through Tor using --tor-proxy.
+        #[arg(long)]
+        via_tor: bool,
+        /// Loopback SOCKS5 URL or Unix socket path for Tor.
+        #[arg(long)]
+        tor_proxy: Option<String>,
     },
 }
 
@@ -579,6 +611,7 @@ fn main() -> ExitCode {
         Commands::Tor { action } => run_tor(action),
         Commands::Hyperv { action } => run_hyperv(action),
         Commands::Trust { json, action } => run_trust(action, json),
+        Commands::Pqc { json, action } => run_cli(|| run_pqc(action, json)),
         Commands::Posture { config, json } => run_trust_status(config, json),
         Commands::VerifyRelease(a) => run_verify_release(a),
         Commands::Service { json, action } => run_cli(|| run_service(action, json)),
@@ -615,7 +648,7 @@ fn run_capabilities(config_path: Option<PathBuf>, json_out: bool) -> CliRes {
         "supportedCommands": [
             "status", "start", "pause", "resume", "stop", "verify", "doctor",
             "serve", "scrub", "mcp-proxy", "mcp-bridge", "agents", "rag", "vault",
-            "models", "mesh", "bridge", "tor", "hyperv", "trust", "posture",
+            "models", "mesh", "bridge", "tor", "hyperv", "trust", "pqc", "posture",
             "verify-release", "service", "quickbar", "wheel", "profile", "inbox",
             "permissions", "demo", "taskmarket", "siwa", "record", "pearl", "bench",
             "home", "capabilities"
@@ -1630,6 +1663,78 @@ fn run_verify_release(args: VerifyReleaseArgs) -> ExitCode {
         eprintln!("FAILED: {} — {}", d.installer_path, d.error.as_deref().unwrap_or("verification failed"));
     });
     if doc.verified { ExitCode::SUCCESS } else { ExitCode::from(2) }
+}
+
+fn print_pqc_report(report: &PqcAuditReport) {
+    let s = &report.summary;
+    println!(
+        "{} · {} ready · {} to upgrade · {} to check · {} bytes sent",
+        report.target_label, s.quantum_ready, s.upgrade_recommended, s.manual_check, s.bytes_sent
+    );
+    for finding in &report.findings {
+        let status = match finding.status {
+            PqcStatus::UpgradeRecommended => "UPGRADE",
+            PqcStatus::ManualCheck => "CHECK",
+            PqcStatus::QuantumReady => "READY",
+        };
+        println!("[{status}] {} — {}", finding.title, finding.evidence);
+        if !finding.verify_command.is_empty() {
+            println!("  Verify with `{}`", finding.verify_command);
+        }
+    }
+}
+
+fn run_pqc(action: PqcAction, json: bool) -> CliRes {
+    match action {
+        PqcAction::Scan => Ok(emit_json_or(json, &pqc_audit::scan_machine(), print_pqc_report)),
+        PqcAction::Repo { path } => {
+            let report = pqc_audit::scan_repo(&path).map_err(|e| CliErr::fail(e.to_string()))?;
+            Ok(emit_json_or(json, &report, print_pqc_report))
+        }
+        PqcAction::Guide { technology: None } => {
+            Ok(emit_json_or(json, &pqc_audit::list_cookbooks(), |guides| {
+                for guide in guides {
+                    println!("{:<20}  {}", guide.technology, guide.title);
+                }
+            }))
+        }
+        PqcAction::Guide { technology: Some(tech) } => {
+            let guide = pqc_audit::lookup_cookbook(&tech).ok_or_else(|| {
+                CliErr::fail(format!("Unknown PQC guide '{tech}'. Run `cloak pqc guide` to list all."))
+            })?;
+            Ok(emit_json_or(json, &guide, |g| {
+                println!("{}\n{}\n{} → {}", g.title, g.summary, g.problem_algorithm, g.solution_algorithm);
+                for (i, step) in g.steps.iter().enumerate() {
+                    println!("{}. {step}", i + 1);
+                }
+                println!("Verify with `{}`", g.verify_command);
+                for warning in &g.quiet_failures {
+                    println!("Watch out — {warning}");
+                }
+                for source in &g.sources {
+                    println!("Source  {source}");
+                }
+            }))
+        }
+        PqcAction::Probe { host, port, config, via_tor, tor_proxy } => {
+            if let Some(ref path) = config && !path.exists() {
+                return Err(CliErr::fail(format!("Config file does not exist: {}", path.display())));
+            }
+            let cfg = CloakConfig::load_or_default(&config.unwrap_or_else(CloakConfig::default_path));
+            let req = PqcTlsProbeRequest {
+                host,
+                port: Some(port),
+                security_profile: cfg.security_profile(),
+                offline_session_enforced: cfg.offline_session_enforced,
+                via_tor: via_tor
+                    || tor_proxy.is_some()
+                    || cfg.security_profile() == SecurityProfile::AnonCloud,
+                tor_socks_proxy: tor_proxy,
+            };
+            let result = pqc_audit::probe_tls_endpoint(&req).map_err(|e| CliErr::fail(e.to_string()))?;
+            Ok(emit_json_or(json, &result, |r| println!("{}", r.summary)))
+        }
+    }
 }
 
 fn run_trust(action: TrustAction, json: bool) -> ExitCode {
