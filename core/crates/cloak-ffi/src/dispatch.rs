@@ -818,6 +818,22 @@ fn dispatch_agents_and_bridges(op: &str, params: Value) -> FfiResult {
             let p = ffi_params!(params; tool_id: String, home: PathBuf, backup_dir: Option<PathBuf>);
             Ok(json!({ "changed": AgentAutoWirer::unwire_context_mcp(&p.tool_id, &p.home, p.backup_dir.as_deref()).map_err(|e| FfiError::failed("agent_error", e))? }))
         }
+        "agents.read_subagent_delegation" => {
+            let p = ffi_params!(params; home: PathBuf, backup_dir: Option<PathBuf>);
+            val(AgentAutoWirer::read_subagent_delegation(&p.home, p.backup_dir.as_deref()))
+        }
+        "agents.write_subagent_delegation" => {
+            let p = ffi_params!(params; config: cloak_core::SubagentDelegationConfig, home: PathBuf, backup_dir: Option<PathBuf>);
+            let res = AgentAutoWirer::write_subagent_delegation(&p.config, &p.home, p.backup_dir.as_deref())
+                .map_err(|e| FfiError::failed("agent_error", e))?;
+            val(res)
+        }
+        "agents.restore_subagent_delegation" => {
+            let p = ffi_params!(params; home: PathBuf, backup_dir: Option<PathBuf>);
+            let res = AgentAutoWirer::restore_subagent_delegation(&p.home, p.backup_dir.as_deref())
+                .map_err(|e| FfiError::failed("agent_error", e))?;
+            val(res)
+        }
         "agents.hermes_status" => { let p = ffi_params!(params; home: PathBuf, openai_base_url: String, context_mcp_url: String, search_dirs: Option<Vec<PathBuf>>, #[serde(default = "default_true")] check_app_bundles: bool); val(cloak_core::detect_hermes_installation(&p.home, &p.openai_base_url, &p.context_mcp_url, p.search_dirs.as_deref(), p.check_app_bundles)) }
         "agents.wire_hermes" => {
             let p = ffi_params!(params; options: Option<cloak_core::HermesWireOptions>, api_key: String, base_url: String, openai_base_url: String, context_mcp_url: String, home: PathBuf, backup_dir: Option<PathBuf>, shell: Option<TargetShell>, data_dir: Option<PathBuf>, model_spec: Option<ConnectedAppModelSpec>);

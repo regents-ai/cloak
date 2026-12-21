@@ -456,8 +456,16 @@ impl MeshPeerRegistry {
         write_owner_only_atomically(&self.path, &bytes).map_err(|e| LocalServerError::MeshConfigInvalid(e.to_string())) } }
 #[derive(Debug, Clone)] pub struct CloakMeshClient { peer: MeshPeerConfig, http: Client } type HmacSha256 = Hmac<Sha256>;
 impl CloakMeshClient {
-    pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> { peer.validate()?; let http = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()
-            .connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(180)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?; Ok(Self { peer, http })
+    pub fn new(peer: MeshPeerConfig) -> Result<Self, LocalServerError> {
+        peer.validate()?;
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        Ok(Self { peer, http })
     }
     pub fn peer(&self) -> &MeshPeerConfig { &self.peer }
     /// Honest transport capability marker: `reqwest` default client does not yet install
@@ -507,8 +515,13 @@ impl LocalLoopbackClient {
         let Some(canonical) = canonicalize_loopback_to_numeric(&trimmed) else {
             return Err(LocalServerError::NonLoopbackRejected(trimmed));
         };
-        let http = Client::builder().redirect(reqwest::redirect::Policy::none())
-            .no_proxy().connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(300)).build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(600))
+            .build()
+            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         Ok(Self { base_url: canonical, http, affinity: None })
     }
     pub(crate) fn with_local_identity(mut self, identity: &str) -> Self {

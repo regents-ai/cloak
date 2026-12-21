@@ -42,11 +42,40 @@ impl ResponsesBridge {
             ("messages".into(), Value::Array(messages)),
             ("stream".into(), Value::Bool(streaming)),
         ]);
-        if let Some(max_out) = root.get("max_output_tokens").or_else(|| root.get("max_tokens")) {
+        if let Some(max_out) = root
+            .get("max_output_tokens")
+            .or_else(|| root.get("max_completion_tokens"))
+            .or_else(|| root.get("max_tokens"))
+        {
             payload.insert("max_tokens".into(), max_out.clone());
         }
-        for key in ["temperature", "top_p", "metadata", "parallel_tool_calls"] {
+        for key in [
+            "temperature",
+            "top_p",
+            "seed",
+            "stop",
+            "presence_penalty",
+            "frequency_penalty",
+            "metadata",
+            "parallel_tool_calls",
+            "reasoning_effort",
+            "response_format",
+        ] {
             if let Some(v) = root.get(key) { payload.insert(key.into(), v.clone()); }
+        }
+        if !payload.contains_key("reasoning_effort")
+            && let Some(effort) = root
+                .get("reasoning")
+                .and_then(|r| r.get("effort"))
+                .and_then(Value::as_str)
+            && !effort.trim().is_empty()
+        {
+            payload.insert("reasoning_effort".into(), Value::String(effort.trim().to_string()));
+        }
+        if !payload.contains_key("response_format")
+            && let Some(fmt) = root.get("text").and_then(|t| t.get("format")).and_then(translate_text_format)
+        {
+            payload.insert("response_format".into(), fmt);
         }
         if let Some(Value::Array(raw_tools)) = root.get("tools") && !raw_tools.is_empty()
         {
@@ -196,6 +225,15 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
             }
             return Ok(());
         }
+        "reasoning" => {
+            // Multi-turn OpenAI Responses clients replay prior `reasoning` output items without a role.
+            return Ok(());
+        }
+        "item_reference" => {
+            return Err(DoorFailure::invalid(
+                "item_reference requires provider-side storage, which Cloak disables. Pass full message items instead.",
+            ));
+        }
         "input_text" | "text" if obj.get("role").is_none() => {
             if let Some(t) = obj.get("text").and_then(Value::as_str) {
                 messages.push(json!({"role": "user", "content": t}));
@@ -238,6 +276,11 @@ fn translate_content(raw: Option<&Value>) -> Result<Value, DoorFailure> {
                     out_parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
                 } else { return Err(DoorFailure::invalid("Send each image as a base64 data URI. Cloak sends no remote URLs.")); }
             }
+            Some("refusal") => {
+                if let Some(t) = pobj.get("refusal").and_then(Value::as_str) {
+                    out_parts.push(json!({"type": "text", "text": t}));
+                }
+            }
             _ => {
                 if let Some(t) = pobj.get("text").and_then(Value::as_str) {
                     out_parts.push(json!({"type": "text", "text": t}));
@@ -262,6 +305,27 @@ fn translate_tools(raw_tools: &[Value]) -> Vec<Value> {
             build_openai_function_tool(obj, "parameters")
         })
         .collect()
+}
+
+fn translate_text_format(raw: &Value) -> Option<Value> {
+    let obj = raw.as_object()?;
+    match obj.get("type").and_then(Value::as_str)? {
+        "json_object" => Some(json!({"type": "json_object"})),
+        "json_schema" => {
+            if obj.get("json_schema").is_some_and(Value::is_object) {
+                return Some(raw.clone());
+            }
+            let mut schema_obj = Map::new();
+            for key in ["name", "description", "schema", "strict"] {
+                if let Some(v) = obj.get(key) {
+                    schema_obj.insert(key.into(), v.clone());
+                }
+            }
+            if schema_obj.is_empty() { return None; }
+            Some(json!({"type": "json_schema", "json_schema": Value::Object(schema_obj)}))
+        }
+        _ => None,
+    }
 }
 
 fn translate_tool_choice(raw: &Value) -> Option<Value> {

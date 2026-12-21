@@ -208,8 +208,74 @@ impl TargetShell {
         #[cfg(not(windows))] { Self::Unix } } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct WireOutcome { pub tool_id: String, pub tool_name: String,
     pub mode: WiringMode, pub config_path: String, pub summary: String, pub launch_hint: Option<String>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub struct ContextMcpWireOutcome { pub tool_id: String, pub tool_name: String, pub config_path: String, pub summary: String }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextMcpWireOutcome {
+    pub tool_id: String,
+    pub tool_name: String,
+    pub config_path: String,
+    pub summary: String,
+}
+
+fn default_subagent_target_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDelegationConfig {
+    pub enabled: bool,
+    pub max_concurrent_threads_per_session: Option<u32>,
+    pub default_subagent_model: Option<String>,
+    pub default_subagent_reasoning_effort: Option<String>,
+    pub interrupt_message: bool,
+    #[serde(default = "default_subagent_target_true")]
+    pub apply_codex: bool,
+    #[serde(default)]
+    pub apply_claude_code: bool,
+    #[serde(default)]
+    pub apply_pi: bool,
+}
+
+impl Default for SubagentDelegationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_concurrent_threads_per_session: Some(4),
+            default_subagent_model: Some("cloak-local".into()),
+            default_subagent_reasoning_effort: Some("medium".into()),
+            interrupt_message: true,
+            apply_codex: true,
+            apply_claude_code: false,
+            apply_pi: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDelegationStatus {
+    pub codex_path: String,
+    pub codex_configured: bool,
+    pub codex_backup_exists: bool,
+    pub claude_path: String,
+    pub claude_configured: bool,
+    pub claude_subagent_model: Option<String>,
+    pub claude_backup_exists: bool,
+    pub pi_path: String,
+    pub pi_configured: bool,
+    pub pi_cloak_wired: bool,
+    pub pi_worker_model: Option<String>,
+    pub pi_backup_exists: bool,
+    pub config: SubagentDelegationConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentDelegationOutcome {
+    pub updated_paths: Vec<String>,
+    pub summary: String,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum HarnessLaunchMode { CliTerminal, GuiFolder, CustomCommand }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -878,7 +944,221 @@ impl AgentAutoWirer { const MANAGED_START: &'static str = "# >>> cloak-managed >
         let existing = fs::read_to_string(&target)?; let start = fish_block_start(tool_id); if !existing.contains(&start) { return Ok(false); }
         let cleaned = strip_marked_block(&existing, &start, &fish_block_end(tool_id), "\n\n");
         let has_content = cleaned.lines().map(str::trim).any(|l| !l.is_empty() && l != GENERATED_HEADER); if !has_content { let _ = fs::remove_file(&target); } else {
-            storage::write_owner_only_atomically(&target, format!("{}\n", cleaned.trim_end()).as_bytes())?; } Ok(true) } }
+            storage::write_owner_only_atomically(&target, format!("{}\n", cleaned.trim_end()).as_bytes())?; } Ok(true) }
+
+    pub fn read_subagent_delegation(home: &Path, backup_dir: Option<&Path>) -> SubagentDelegationStatus {
+        let default_backups = home.join(".cloak/agent-backups");
+        let backups = backup_dir.unwrap_or(&default_backups);
+        let codex_path = home.join(".codex/config.toml");
+        let claude_path = home.join(".claude/settings.json");
+        let pi_path = home.join(".pi/agent/models.json");
+
+        let codex_raw = fs::read_to_string(&codex_path).unwrap_or_default();
+        let codex_map = parse_toml_agents_section(&codex_raw);
+        let codex_configured = CODEX_AGENT_KEYS.iter().any(|k| codex_map.contains_key(*k));
+
+        let claude_model = read_json_object(&claude_path)
+            .and_then(|root| root.get("env")?.get(CLAUDE_SUBAGENT_MODEL_KEY)?.as_str().map(str::to_string))
+            .filter(|s| !s.trim().is_empty());
+        let claude_configured = claude_model.is_some();
+
+        let pi_root = read_json_object(&pi_path);
+        let pi_cloak = pi_root
+            .as_ref()
+            .and_then(|root| root.get("providers")?.get("cloak")?.as_object());
+        let pi_cloak_wired = pi_cloak.is_some();
+        let pi_worker_model = pi_cloak
+            .and_then(|obj| obj.get("models")?.as_array())
+            .and_then(|models| {
+                models.iter().find_map(|m| {
+                    let obj = m.as_object()?;
+                    let is_marked = obj.get("cloakSubagent").and_then(Value::as_bool) == Some(true);
+                    let id = obj.get("id").and_then(Value::as_str)?;
+                    if is_marked || id == "cloak-local" {
+                        Some(id.to_string())
+                    } else {
+                        None
+                    }
+                })
+            });
+        let pi_configured = pi_worker_model.is_some();
+
+        let mut config = SubagentDelegationConfig::default();
+        if codex_configured {
+            if let Some(val) = codex_map.get("enabled").and_then(|v| parse_toml_bool(v)) {
+                config.enabled = val;
+            }
+            config.max_concurrent_threads_per_session = codex_map
+                .get("max_concurrent_threads_per_session")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|n| *n >= 1);
+            config.default_subagent_model = codex_map
+                .get("default_subagent_model")
+                .and_then(|v| parse_toml_string(v))
+                .filter(|s| !s.is_empty());
+            config.default_subagent_reasoning_effort = codex_map
+                .get("default_subagent_reasoning_effort")
+                .and_then(|v| parse_toml_string(v))
+                .filter(|s| !s.is_empty());
+            if let Some(val) = codex_map.get("interrupt_message").and_then(|v| parse_toml_bool(v)) {
+                config.interrupt_message = val;
+            }
+        } else if let Some(ref model) = claude_model {
+            config.default_subagent_model = Some(model.clone());
+        } else if let Some(ref model) = pi_worker_model {
+            config.default_subagent_model = Some(model.clone());
+        }
+
+        let codex_present = codex_path.exists() || home.join(".codex").is_dir();
+        let claude_present = claude_path.exists() || home.join(".claude").is_dir();
+        config.apply_codex = codex_configured || codex_present || (!claude_present && !pi_cloak_wired);
+        config.apply_claude_code = claude_configured || claude_present;
+        config.apply_pi = pi_configured || pi_cloak_wired;
+
+        SubagentDelegationStatus {
+            codex_path: codex_path.to_string_lossy().into_owned(),
+            codex_configured,
+            codex_backup_exists: backups.join("codex-subagents.json").exists(),
+            claude_path: claude_path.to_string_lossy().into_owned(),
+            claude_configured,
+            claude_subagent_model: claude_model,
+            claude_backup_exists: backups.join("claude-subagents.json").exists(),
+            pi_path: pi_path.to_string_lossy().into_owned(),
+            pi_configured,
+            pi_cloak_wired,
+            pi_worker_model,
+            pi_backup_exists: backups.join("pi-subagents.json").exists(),
+            config,
+        }
+    }
+
+    pub fn write_subagent_delegation(
+        config: &SubagentDelegationConfig,
+        home: &Path,
+        backup_dir: Option<&Path>,
+    ) -> Result<SubagentDelegationOutcome, AgentError> {
+        if !config.apply_codex && !config.apply_claude_code && !config.apply_pi {
+            return Err(AgentError::Policy("Select at least one coding agent target.".into()));
+        }
+        if let Some(threads) = config.max_concurrent_threads_per_session
+            && !(1..=64).contains(&threads)
+        {
+            return Err(AgentError::Policy(
+                "Max concurrent threads per session must be between 1 and 64.".into(),
+            ));
+        }
+        let model = match config.default_subagent_model.as_deref().map(str::trim) {
+            Some("") | None => None,
+            Some(m) => {
+                if m.chars().any(char::is_control) {
+                    return Err(AgentError::Policy("Worker model ID contains invalid characters.".into()));
+                }
+                Some(m.to_string())
+            }
+        };
+        let effort = match config.default_subagent_reasoning_effort.as_deref().map(str::trim) {
+            Some("") | None => None,
+            Some(raw) => {
+                let lower = raw.to_ascii_lowercase();
+                if !matches!(lower.as_str(), "minimal" | "low" | "medium" | "high" | "xhigh") {
+                    return Err(AgentError::Policy(format!(
+                        "Unsupported reasoning effort '{raw}'. Use minimal, low, medium, high, or xhigh."
+                    )));
+                }
+                Some(lower)
+            }
+        };
+
+        let default_backups = home.join(".cloak/agent-backups");
+        let backups = backup_dir.unwrap_or(&default_backups);
+        storage::make_owner_only_dir(backups)?;
+
+        let mut updated_paths = Vec::new();
+        let mut labels = Vec::new();
+
+        if config.apply_codex {
+            let target = home.join(".codex/config.toml");
+            let backup_file = backups.join("codex-subagents.json");
+            let mut desired: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+            desired.insert("enabled", Some(if config.enabled { "true" } else { "false" }.into()));
+            desired.insert(
+                "max_concurrent_threads_per_session",
+                config.max_concurrent_threads_per_session.map(|n| n.to_string()),
+            );
+            desired.insert("default_subagent_model", model.as_deref().map(toml_quote));
+            desired.insert("default_subagent_reasoning_effort", effort.as_deref().map(toml_quote));
+            desired.insert(
+                "interrupt_message",
+                Some(if config.interrupt_message { "true" } else { "false" }.into()),
+            );
+            upsert_codex_agents_toml(&target, &desired, &backup_file)?;
+            updated_paths.push(target.to_string_lossy().into_owned());
+            labels.push("Codex");
+        }
+
+        if config.apply_claude_code {
+            let target = home.join(".claude/settings.json");
+            let backup_file = backups.join("claude-subagents.json");
+            let next_model = if config.enabled { model.as_deref() } else { None };
+            upsert_claude_subagent_model(&target, next_model, &backup_file)?;
+            updated_paths.push(target.to_string_lossy().into_owned());
+            labels.push("Claude Code");
+        }
+
+        if config.apply_pi {
+            let target = home.join(".pi/agent/models.json");
+            let backup_file = backups.join("pi-subagents.json");
+            let next_model = if config.enabled { model.as_deref() } else { None };
+            upsert_pi_subagent_model(&target, next_model, &backup_file)?;
+            updated_paths.push(target.to_string_lossy().into_owned());
+            labels.push("Pi");
+        }
+
+        let summary = format!(
+            "Saved subagent delegation settings for {} (owner-only backups saved).",
+            labels.join(", ")
+        );
+        Ok(SubagentDelegationOutcome { updated_paths, summary })
+    }
+
+    pub fn restore_subagent_delegation(
+        home: &Path,
+        backup_dir: Option<&Path>,
+    ) -> Result<SubagentDelegationOutcome, AgentError> {
+        let default_backups = home.join(".cloak/agent-backups");
+        let backups = backup_dir.unwrap_or(&default_backups);
+        let mut updated_paths = Vec::new();
+        let mut labels = Vec::new();
+
+        let codex_target = home.join(".codex/config.toml");
+        let codex_backup = backups.join("codex-subagents.json");
+        if restore_codex_agents_toml(&codex_target, &codex_backup)? {
+            updated_paths.push(codex_target.to_string_lossy().into_owned());
+            labels.push("Codex");
+        }
+
+        let claude_target = home.join(".claude/settings.json");
+        let claude_backup = backups.join("claude-subagents.json");
+        if restore_claude_subagent_model(&claude_target, &claude_backup)? {
+            updated_paths.push(claude_target.to_string_lossy().into_owned());
+            labels.push("Claude Code");
+        }
+
+        let pi_target = home.join(".pi/agent/models.json");
+        let pi_backup = backups.join("pi-subagents.json");
+        if restore_pi_subagent_model(&pi_target, &pi_backup)? {
+            updated_paths.push(pi_target.to_string_lossy().into_owned());
+            labels.push("Pi");
+        }
+
+        let summary = if labels.is_empty() {
+            "No saved Cloak subagent delegation overrides were found to restore.".into()
+        } else {
+            format!("Restored previous subagent settings for {}.", labels.join(", "))
+        };
+        Ok(SubagentDelegationOutcome { updated_paths, summary })
+    }
+}
 fn connected_app_model_json(spec: Option<&ConnectedAppModelSpec>) -> Value { let Some(s) = spec else { return json!({ "id": "cloak", "name": "Cloak (Active Rail)" }); }; json!({
         "id": s.model_id, "name": format!("{} (Cloak)", s.display_name), "contextWindow": s.context_window, "maxTokens": s.max_output_tokens, "input": s.input_modalities,
         "supportsToolUse": s.supports_tool_use, "supportsJsonSchema": s.supports_json_schema, "pinnedArtifactId": s.artifact_id, "sourceRevision": s.source_revision,
@@ -1292,6 +1572,460 @@ fn remove_yaml_mcp_sequence(
     Ok(true)
 }
 
+const CLAUDE_SUBAGENT_MODEL_KEY: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
+const CODEX_AGENT_KEYS: &[&str] = &[
+    "enabled",
+    "max_concurrent_threads_per_session",
+    "default_subagent_model",
+    "default_subagent_reasoning_effort",
+    "interrupt_message",
+];
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CodexAgentsBackup {
+    existed: bool,
+    had_agents_section: bool,
+    previous_values: BTreeMap<String, Option<String>>,
+}
+
+fn toml_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn strip_toml_inline_comment(raw: &str) -> &str {
+    let mut in_dq = false;
+    let mut in_sq = false;
+    let mut esc = false;
+    for (idx, ch) in raw.char_indices() {
+        if in_dq {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_dq = false;
+            }
+            continue;
+        }
+        if in_sq {
+            if ch == '\'' {
+                in_sq = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_dq = true,
+            '\'' => in_sq = true,
+            '#' => return raw[..idx].trim(),
+            _ => {}
+        }
+    }
+    raw.trim()
+}
+
+fn parse_toml_bool(raw: &str) -> Option<bool> {
+    match strip_toml_inline_comment(raw) {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_toml_string(raw: &str) -> Option<String> {
+    let s = strip_toml_inline_comment(raw);
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut esc = false;
+        for ch in inner.chars() {
+            if esc {
+                match ch {
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return Some(s[1..s.len() - 1].to_string());
+    }
+    None
+}
+
+fn is_toml_section_header(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let clean = strip_toml_inline_comment(trimmed);
+    if clean.starts_with("[[") && clean.ends_with("]]") {
+        return Some(clean[2..clean.len() - 2].trim());
+    }
+    if clean.ends_with(']') && !clean.starts_with("[[") {
+        return Some(clean[1..clean.len() - 1].trim());
+    }
+    None
+}
+
+fn find_toml_agents_span(lines: &[String]) -> Option<(usize, usize)> {
+    let start = lines
+        .iter()
+        .position(|line| is_toml_section_header(line) == Some("agents"))?;
+    let mut end = start + 1;
+    while end < lines.len() {
+        if is_toml_section_header(&lines[end]).is_some() {
+            break;
+        }
+        end += 1;
+    }
+    while end > start + 1 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    Some((start, end))
+}
+
+fn parse_toml_kv(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+        return None;
+    }
+    let (k, v) = trimmed.split_once('=')?;
+    let key = k.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((key, strip_toml_inline_comment(v)))
+}
+
+fn parse_toml_agents_section(raw: &str) -> BTreeMap<String, String> {
+    let lines: Vec<String> = raw.lines().map(ToString::to_string).collect();
+    let Some((start, end)) = find_toml_agents_span(&lines) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for line in &lines[(start + 1)..end] {
+        if let Some((k, v)) = parse_toml_kv(line) {
+            out.insert(k.to_string(), v.to_string());
+        }
+    }
+    out
+}
+
+fn apply_codex_agents_entries(
+    existing: &str,
+    desired: &BTreeMap<&'static str, Option<String>>,
+    remove_empty_section: bool,
+) -> String {
+    let mut lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
+    if let Some((start, end)) = find_toml_agents_span(&lines) {
+        let mut seen = HashSet::new();
+        let mut updated_body: Vec<String> = Vec::new();
+        for line in &lines[(start + 1)..end] {
+            if let Some((key, _)) = parse_toml_kv(line)
+                && let Some(target_val) = desired.get(key)
+            {
+                if seen.insert(key.to_string())
+                    && let Some(val) = target_val
+                {
+                    updated_body.push(format!("{key} = {val}"));
+                }
+                continue;
+            }
+            updated_body.push(line.clone());
+        }
+        for key in CODEX_AGENT_KEYS {
+            if !seen.contains(*key)
+                && let Some(Some(val)) = desired.get(key)
+            {
+                updated_body.push(format!("{key} = {val}"));
+            }
+        }
+        let has_remaining = updated_body
+            .iter()
+            .any(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+        if remove_empty_section && !has_remaining {
+            let mut drain_end = end;
+            while drain_end < lines.len() && lines[drain_end].trim().is_empty() {
+                drain_end += 1;
+            }
+            lines.drain(start..drain_end);
+        } else {
+            lines.splice((start + 1)..end, updated_body);
+        }
+        let joined = lines.join("\n").trim_matches('\n').to_string();
+        if joined.is_empty() {
+            String::new()
+        } else {
+            format!("{joined}\n")
+        }
+    } else {
+        let mut block = Vec::new();
+        for key in CODEX_AGENT_KEYS {
+            if let Some(Some(val)) = desired.get(key) {
+                block.push(format!("{key} = {val}"));
+            }
+        }
+        if block.is_empty() {
+            let trimmed = existing.trim_matches('\n');
+            return if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("{trimmed}\n")
+            };
+        }
+        let mut out = existing.trim_end_matches('\n').to_string();
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str("[agents]\n");
+        out.push_str(&block.join("\n"));
+        out.push('\n');
+        out
+    }
+}
+
+fn upsert_codex_agents_toml(
+    target: &Path,
+    desired: &BTreeMap<&'static str, Option<String>>,
+    backup_file: &Path,
+) -> Result<(), AgentError> {
+    let existed = target.exists();
+    let existing = fs::read_to_string(target).unwrap_or_default();
+    if !backup_file.exists() {
+        let lines: Vec<String> = existing.lines().map(ToString::to_string).collect();
+        let had_agents_section = find_toml_agents_span(&lines).is_some();
+        let current = parse_toml_agents_section(&existing);
+        let previous_values = CODEX_AGENT_KEYS
+            .iter()
+            .map(|&k| (k.to_string(), current.get(k).cloned()))
+            .collect();
+        let backup = CodexAgentsBackup {
+            existed,
+            had_agents_section,
+            previous_values,
+        };
+        storage::write_owner_only_atomically(backup_file, &serde_json::to_vec(&backup)?)?;
+    }
+    let updated = apply_codex_agents_entries(&existing, desired, false);
+    storage::write_owner_only_atomically(target, updated.as_bytes())?;
+    Ok(())
+}
+
+fn restore_codex_agents_toml(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
+    let backup: Option<CodexAgentsBackup> = fs::read(backup_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    if !target.exists() {
+        if backup_file.exists() {
+            let _ = fs::remove_file(backup_file);
+        }
+        return Ok(false);
+    }
+    let existing = fs::read_to_string(target)?;
+    let current = parse_toml_agents_section(&existing);
+    if backup.is_none() && !CODEX_AGENT_KEYS.iter().any(|k| current.contains_key(*k)) {
+        return Ok(false);
+    }
+    let mut desired: BTreeMap<&'static str, Option<String>> = BTreeMap::new();
+    for &key in CODEX_AGENT_KEYS {
+        let prev = backup
+            .as_ref()
+            .and_then(|b| b.previous_values.get(key))
+            .cloned()
+            .flatten();
+        desired.insert(key, prev);
+    }
+    let remove_empty = backup.as_ref().is_none_or(|b| !b.had_agents_section);
+    let updated = apply_codex_agents_entries(&existing, &desired, remove_empty);
+    let changed = updated != existing;
+    if updated.trim().is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
+        let _ = fs::remove_file(target);
+    } else if changed {
+        storage::write_owner_only_atomically(target, updated.as_bytes())?;
+    }
+    if backup_file.exists() {
+        let _ = fs::remove_file(backup_file);
+    }
+    Ok(changed)
+}
+
+fn upsert_claude_subagent_model(
+    target: &Path,
+    model: Option<&str>,
+    backup_file: &Path,
+) -> Result<(), AgentError> {
+    let existed = target.exists();
+    let mut root = read_json_object_strict(target)?;
+    let mut env = root
+        .get("env")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if !backup_file.exists() {
+        let mut previous_values = BTreeMap::new();
+        previous_values.insert(
+            CLAUDE_SUBAGENT_MODEL_KEY.to_string(),
+            env.get(CLAUDE_SUBAGENT_MODEL_KEY).and_then(Value::as_str).map(str::to_string),
+        );
+        let backup = JsonBackup { existed, previous_values };
+        storage::write_owner_only_atomically(backup_file, &serde_json::to_vec(&backup)?)?;
+    }
+    if let Some(m) = model {
+        env.insert(CLAUDE_SUBAGENT_MODEL_KEY.into(), Value::String(m.into()));
+    } else {
+        env.remove(CLAUDE_SUBAGENT_MODEL_KEY);
+    }
+    if env.is_empty() {
+        root.remove("env");
+    } else {
+        root.insert("env".into(), Value::Object(env));
+    }
+    write_json_pretty(target, &root)
+}
+
+fn restore_claude_subagent_model(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
+    let backup: Option<JsonBackup> = fs::read(backup_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(mut root) = read_json_object(target) else {
+        if backup_file.exists() {
+            let _ = fs::remove_file(backup_file);
+        }
+        return Ok(false);
+    };
+    let mut env = root
+        .get("env")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let prev = backup
+        .as_ref()
+        .and_then(|b| b.previous_values.get(CLAUDE_SUBAGENT_MODEL_KEY))
+        .cloned()
+        .flatten();
+    let changed = match prev {
+        Some(v) => {
+            if env.get(CLAUDE_SUBAGENT_MODEL_KEY).and_then(Value::as_str) != Some(v.as_str()) {
+                env.insert(CLAUDE_SUBAGENT_MODEL_KEY.into(), Value::String(v));
+                true
+            } else {
+                false
+            }
+        }
+        None => env.remove(CLAUDE_SUBAGENT_MODEL_KEY).is_some(),
+    };
+    if changed {
+        if env.is_empty() {
+            root.remove("env");
+        } else {
+            root.insert("env".into(), Value::Object(env));
+        }
+        if root.is_empty() && backup.as_ref().is_some_and(|b| !b.existed) {
+            let _ = fs::remove_file(target);
+        } else {
+            write_json_pretty(target, &root)?;
+        }
+    }
+    if backup_file.exists() {
+        let _ = fs::remove_file(backup_file);
+    }
+    Ok(changed)
+}
+
+fn upsert_pi_subagent_model(
+    target: &Path,
+    model: Option<&str>,
+    backup_file: &Path,
+) -> Result<(), AgentError> {
+    let mut root = read_json_object_strict(target)?;
+    let Some(providers) = root.get_mut("providers").and_then(Value::as_object_mut) else {
+        return Err(AgentError::Policy(
+            "Connect Pi to Cloak first before adding a Pi subagent worker model.".into(),
+        ));
+    };
+    let Some(cloak) = providers.get_mut("cloak").and_then(Value::as_object_mut) else {
+        return Err(AgentError::Policy(
+            "Connect Pi to Cloak first before adding a Pi subagent worker model.".into(),
+        ));
+    };
+    save_text_backup_once(target, backup_file)?;
+    let mut models = cloak
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    models.retain(|m| m.get("cloakSubagent").and_then(Value::as_bool) != Some(true));
+    if let Some(id) = model {
+        let already_exists = models
+            .iter()
+            .any(|m| m.get("id").and_then(Value::as_str) == Some(id));
+        if !already_exists {
+            let label = if id == "cloak-local" {
+                "Cloak Local Worker ($0)"
+            } else if id == "cloak" {
+                "Cloak Cloud Waterfall Worker"
+            } else {
+                "Cloak Subagent Worker"
+            };
+            models.push(json!({
+                "id": id,
+                "name": label,
+                "cloakSubagent": true,
+            }));
+        }
+    }
+    cloak.insert("models".into(), Value::Array(models));
+    write_json_pretty(target, &root)
+}
+
+fn restore_pi_subagent_model(target: &Path, backup_file: &Path) -> Result<bool, AgentError> {
+    let backup: Option<TextBackup> = fs::read(backup_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let Some(mut root) = read_json_object(target) else {
+        if backup_file.exists() {
+            let _ = fs::remove_file(backup_file);
+        }
+        return Ok(false);
+    };
+    let mut changed = false;
+    if let Some(cloak) = root
+        .get_mut("providers")
+        .and_then(Value::as_object_mut)
+        .and_then(|p| p.get_mut("cloak"))
+        .and_then(Value::as_object_mut)
+        && let Some(models) = cloak.get_mut("models").and_then(Value::as_array_mut)
+    {
+        let before = models.len();
+        models.retain(|m| m.get("cloakSubagent").and_then(Value::as_bool) != Some(true));
+        if models.len() != before {
+            changed = true;
+        }
+    }
+    if changed {
+        if let Some(orig) = backup.as_ref().and_then(|b| b.previous_content.as_deref())
+            && parse_jsonc_object(orig).ok().as_ref() == Some(&root)
+        {
+            storage::write_owner_only_atomically(target, orig.as_bytes())?;
+        } else {
+            write_json_pretty(target, &root)?;
+        }
+    }
+    if backup_file.exists() {
+        let _ = fs::remove_file(backup_file);
+    }
+    Ok(changed)
+}
 #[cfg(test)]
 mod tests { use super::*;
     fn mk_tool(id: &str, name: &str, path: &str) -> DetectedCodingTool { DetectedCodingTool { id: id.into(), name: name.into(), path: path.into(), wired: false, wsl: false } }

@@ -167,7 +167,8 @@ pub use zama::{
 };
 pub use agents::{
     AgentAutoWirer, AgentError, ContextMcpWireOutcome, DetectedCodingTool, HarnessLaunchMode,
-    HarnessLaunchPlan, LocalToolDetector, PrimeModelCompat, PrimeModelProfile, TargetShell,
+    HarnessLaunchPlan, LocalToolDetector, PrimeModelCompat, PrimeModelProfile,
+    SubagentDelegationConfig, SubagentDelegationOutcome, SubagentDelegationStatus, TargetShell,
     ToolSpec, WireOutcome, WiringMode, build_harness_launch_plan,
 };
 pub use imd::{

@@ -216,9 +216,10 @@ fn extract_session_id(headers: &HeaderMap) -> Option<String> {
 }
 
 fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
+    let model = requested_model.trim();
     header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"))
-        || requested_model.eq_ignore_ascii_case("cloak-local-only")
-        || requested_model.eq_ignore_ascii_case("cloak/cloak-local-only")
+        || model.eq_ignore_ascii_case("cloak-local-only")
+        || model.eq_ignore_ascii_case("cloak/cloak-local-only")
 }
 
 struct SessionLruMap<V> { map: HashMap<SessionKey, V>, order: VecDeque<SessionKey> }
