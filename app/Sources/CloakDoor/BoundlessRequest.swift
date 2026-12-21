@@ -7,13 +7,25 @@ extension HTTPRequest {
 }
 
 extension Door {
+    /// Owner's review decision for a built-in Boundless agent (`Nanocode` or `Cloud Agent`) on
+    /// non-Base rails (Tempo / API key). Session grants stay in memory for up to 1 hour and
+    /// auto-revoke on task completion, pause, or Spend/Privacy policy changes.
+    package enum BoundlessAgentDecision: Sendable, Equatable {
+        case reject
+        case once
+        case session(tempoBudgetMicroUSD: UInt64?)
+    }
+
     /// Short-lived pass for one of Cloak's two built-in workers. Only the
     /// host sees wallet keys and provider credentials.
     struct BoundlessAgent {
-        let app: AgentApp
+        var app: AgentApp
         let project: Bool
         let current: @MainActor () -> Bool
-        let review: @MainActor (Data) async -> Bool
+        let review: @MainActor (Data, UInt64) async -> BoundlessAgentDecision
+        var sessionUntil: ContinuousClock.Instant? = nil
+        var sessionPolicy: SpendPolicy? = nil
+        var sessionPrivacy: PrivacyShieldPolicy? = nil
     }
 
     package struct AgentPass: Sendable {

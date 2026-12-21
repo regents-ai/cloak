@@ -7,19 +7,20 @@ use serde_json::Value;
 
 use crate::jcs::{parse_strict_json_no_dups, parse_uint64_decimal, sha256_prefixed_jcs};
 use crate::surplus::{
-    BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH, BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD,
-    SURPLUS_BASE_CHAIN_ID, SURPLUS_BASE_NETWORK, SURPLUS_BASE_USDC, SURPLUS_USDC_TOKEN_NAME,
-    SURPLUS_USDC_TOKEN_VERSION, SurplusEip3009Transfer, SurplusPaymentScheme, SurplusX402Terms,
-    sign_boundless_exact,
+    BOUNDLESS_X402_API_ORIGIN, BOUNDLESS_X402_CHAT_PATH, SURPLUS_BASE_CHAIN_ID,
+    SURPLUS_BASE_NETWORK, SURPLUS_BASE_USDC, SURPLUS_USDC_TOKEN_NAME, SURPLUS_USDC_TOKEN_VERSION,
+    SurplusEip3009Transfer, SurplusPaymentScheme, SurplusX402Terms, sign_boundless_exact,
 };
 use crate::vault::is_valid_evm_address;
 
 #[path = "boundless_receipt.rs"]
 mod receipt;
-pub use receipt::{Refund, Response, refund, response};
+pub use receipt::{Refund, Response, refund, refund_capped, response, response_capped};
 
 const MINIMUM: u64 = 1_000;
-const MAXIMUM: u64 = BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD;
+/// Protocol-level per-request sanity guard ($1,000). Actual per-request and
+/// session caps come from `envelope.cap_micro_usd`, `reserved_micro_usd`, and SpendPolicy.
+pub(crate) const PROTOCOL_MAX_MICRO_USD: u64 = 1_000_000_000;
 const TIMEOUT: u64 = 120;
 const CLOCK_SKEW: u64 = 60;
 const PREVIEW: bool = match option_env!("CLOAK_BOUNDLESS_PREVIEW") {
@@ -235,6 +236,7 @@ impl Envelope {
             || !valid_payer(&self.payer)
             || !matches!(self.transport.as_str(), "direct" | "tor")
             || self.cap_micro_usd < MINIMUM
+            || self.cap_micro_usd > PROTOCOL_MAX_MICRO_USD
         {
             return Err("Check the caller, wallet, connection and spending limit.".into());
         }
@@ -388,7 +390,7 @@ impl Quote {
             .as_str()
             .and_then(|s| parse_uint64_decimal(s).ok())
             .ok_or("Invalid quote amount.")?;
-        let limit = MAXIMUM
+        let limit = PROTOCOL_MAX_MICRO_USD
             .min(self.envelope.cap_micro_usd)
             .min(self.reserved_micro_usd);
         let token = if route.chain_id == SURPLUS_BASE_CHAIN_ID {

@@ -39,24 +39,84 @@ extension AgentAppPolicy.TempoAllowance {
 }
 
 struct TempoBudgetPicker: View {
+    private static let presetAmounts: [UInt64] = [1_000_000, 5_000_000, 10_000_000, 25_000_000]
+    private static let customTag: UInt64 = .max
+
     @Binding var allowance: AgentAppPolicy.TempoAllowance?
+    var isValid: Binding<Bool>? = nil
+
+    @State private var customSelected: Bool
+    @State private var customText: String
+
+    init(allowance: Binding<AgentAppPolicy.TempoAllowance?>, isValid: Binding<Bool>? = nil) {
+        self._allowance = allowance
+        self.isValid = isValid
+        if let limit = allowance.wrappedValue?.limit, !Self.presetAmounts.contains(limit) {
+            _customSelected = State(initialValue: true)
+            _customText = State(initialValue: ArcUSDC(microUnits: limit).plainUSDString)
+        } else {
+            _customSelected = State(initialValue: false)
+            _customText = State(initialValue: "")
+        }
+    }
+
+    private var parsedCustom: UInt64? {
+        let trimmed = customText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = ArcUSDC.parseUSD(trimmed), parsed.microUnits > 0 else { return nil }
+        return parsed.microUnits
+    }
+
+    private var pickerSelection: UInt64 {
+        if customSelected { return Self.customTag }
+        guard let limit = allowance?.limit else { return 0 }
+        return Self.presetAmounts.contains(limit) ? limit : Self.customTag
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Picker("Budget per app", selection: Binding(
-                get: { allowance?.limit ?? 0 },
+                get: { pickerSelection },
                 set: { amount in
-                    if amount != allowance?.limit {
-                        allowance = amount == 0 ? nil : .init(microUSD: amount)
+                    if amount == Self.customTag {
+                        customSelected = true
+                        if customText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           let existing = allowance?.limit {
+                            customText = ArcUSDC(microUnits: existing).plainUSDString
+                        }
+                        isValid?.wrappedValue = parsedCustom != nil
+                    } else {
+                        customSelected = false
+                        isValid?.wrappedValue = true
+                        if amount != allowance?.limit {
+                            allowance = amount == 0 ? nil : .init(microUSD: amount)
+                        }
                     }
                 }
             )) {
                 Text("Standard limits").tag(UInt64(0))
-                ForEach([1, 5, 10, 25], id: \.self) { amount in
-                    Text("$\(amount)").tag(UInt64(amount) * 1_000_000)
+                ForEach(Self.presetAmounts, id: \.self) { amount in
+                    Text("$\(amount / 1_000_000)").tag(amount)
                 }
+                Text("Custom…").tag(Self.customTag)
             }
             .accessibilityLabel("One-time budget per app")
+            if customSelected || pickerSelection == Self.customTag {
+                HStack(spacing: 5) {
+                    Text("$").foregroundStyle(.secondary)
+                    TextField("Custom budget (USD)", text: $customText, prompt: Text("e.g. 50.00"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospacedDigit())
+                        .frame(maxWidth: 160)
+                    Text("USD").font(.callout).foregroundStyle(.secondary)
+                }
+                if parsedCustom == nil {
+                    Text("Enter a valid USD amount greater than $0 (up to 6 decimals).")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let active = allowance, active.remaining < active.limit {
                 AdaptiveSplitRow {
                     Text("\(ArcUSDC(microUnits: active.remaining).formattedUSD) left").monospacedDigit()
@@ -68,6 +128,17 @@ struct TempoBudgetPicker: View {
             }
             Text("Covers Tempo inference only. Deposits and network fees are separate. Pending requests count. No automatic renewal.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: customText) { _, _ in
+            guard customSelected || pickerSelection == Self.customTag else { return }
+            if let micros = parsedCustom {
+                isValid?.wrappedValue = true
+                if allowance?.limit != micros {
+                    allowance = .init(microUSD: micros)
+                }
+            } else {
+                isValid?.wrappedValue = false
+            }
         }
     }
 }
@@ -97,6 +168,7 @@ struct AgentSetup: View {
     @Binding var route: Door.MacRoute
     @Binding var allowance: AgentAppPolicy.TempoAllowance?
     @Binding var tempoModel: String?
+    var tempoBudgetValid: Binding<Bool>? = nil
     @State private var model: String?
 
     private var provider: SettingsView.CloudProviderTab? {
@@ -138,7 +210,7 @@ struct AgentSetup: View {
                     } else {
                         Text("Use the app’s model or refresh Tempo in Cloud to choose one here.").foregroundStyle(.secondary)
                     }
-                    TempoBudgetPicker(allowance: $allowance)
+                    TempoBudgetPicker(allowance: $allowance, isValid: tempoBudgetValid)
                         .onChange(of: models.map(\.id)) { _, ids in
                             if let tempoModel, !ids.contains(tempoModel) { self.tempoModel = nil }
                         }

@@ -5,7 +5,9 @@ import Security
 
 /// Rust constructs and checks the exact transfer. Only the final signing call needs Keychain access.
 package enum BoundlessPayment {
-    package static let maxPerRequest: UInt64 = 50_000
+    /// Protocol-level per-request sanity guard ($1,000), matching Rust `PROTOCOL_MAX_MICRO_USD`.
+    /// User and app caps come from `SpendPolicy.perCallLimitMicroUSD` and per-app limits.
+    package static let maxPerRequest: UInt64 = 1_000_000_000
 
     package struct Envelope: Codable, Sendable {
         package let attemptId, caller, model, payer, network, transport, policyRevision: String
@@ -91,22 +93,32 @@ package enum BoundlessPayment {
         }
     }
 
-    package static func response(_ header: String, payer: String, network: String, amount: UInt64) throws -> Response {
+    package static func response(
+        _ header: String,
+        payer: String,
+        network: String,
+        amount: UInt64,
+        cap: UInt64? = nil
+    ) throws -> Response {
         struct Input: Encodable {
             let header, payer, network: String
             let amountMicroUsd: UInt64
+            let capMicroUsd: UInt64?
         }
         return try CloakFFI.invoke("boundless.response", params: Input(
-            header: header, payer: payer, network: network, amountMicroUsd: amount
+            header: header, payer: payer, network: network, amountMicroUsd: amount, capMicroUsd: cap
         ))
     }
 
-    package static func refund(_ line: String, amount: UInt64) throws -> Refund {
+    package static func refund(_ line: String, amount: UInt64, cap: UInt64? = nil) throws -> Refund {
         struct Input: Encodable {
             let line: String
             let amountMicroUsd: UInt64
+            let capMicroUsd: UInt64?
         }
-        return try CloakFFI.invoke("boundless.refund", params: Input(line: line, amountMicroUsd: amount))
+        return try CloakFFI.invoke("boundless.refund", params: Input(
+            line: line, amountMicroUsd: amount, capMicroUsd: cap
+        ))
     }
 
     @concurrent package static func address() async throws -> String? {

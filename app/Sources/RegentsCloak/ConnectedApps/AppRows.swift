@@ -176,6 +176,7 @@ struct AppPolicySheet: View {
     private let initialProjectID: UUID?
     @State private var replacement: AgentAppPolicy.TempoAllowance?
     @State private var editedAllowance = false
+    @State private var tempoBudgetValid = true
     @State private var localOnlyEdit: Bool?; @State private var leanLocalMode: Bool; @State private var thinkingBudget: Int; @State private var repetitionGuard: Bool
     @State private var selectedRoute: Door.MacRoute?; @State private var modelOverride: String; @State private var allowedAlternatives: Set<Door.MacRoute>
     @State private var dailyLimitUSD: String; @State private var monthlyLimitUSD: String; @State private var perRequestLimitUSD: String
@@ -210,7 +211,12 @@ struct AppPolicySheet: View {
     }
     private var parsedDaily: UInt64? { Self.parseLimit(dailyLimitUSD) }; private var parsedMonthly: UInt64? { Self.parseLimit(monthlyLimitUSD) }
     private var parsedPerRequest: UInt64? { Self.parseLimit(perRequestLimitUSD) }
-    private var limitsValid: Bool { Self.isValidLimit(dailyLimitUSD) && Self.isValidLimit(monthlyLimitUSD) && Self.isValidLimit(perRequestLimitUSD) }
+    private var limitsValid: Bool {
+        Self.isValidLimit(dailyLimitUSD)
+            && Self.isValidLimit(monthlyLimitUSD)
+            && Self.isValidLimit(perRequestLimitUSD)
+            && (effectiveRoute != .tempo || isLocalOnly || tempoBudgetValid)
+    }
     private var hasUnsavedChanges: Bool {
         let origAlts = Door.MacRoute.allCases.filter { app.policy.allowedAlternatives.contains($0) && effectiveRoute.allowsBackup($0) }
         return (editedAllowance && effectiveRoute == .tempo)
@@ -300,13 +306,16 @@ struct AppPolicySheet: View {
                 }
                 if effectiveRoute == .tempo && !isLocalOnly {
                     Section {
-                        TempoBudgetPicker(allowance: Binding(
-                            get: { editedAllowance ? replacement : app.policy.tempoAllowance },
-                            set: {
-                                replacement = $0
-                                editedAllowance = true
-                            }
-                        ))
+                        TempoBudgetPicker(
+                            allowance: Binding(
+                                get: { editedAllowance ? replacement : app.policy.tempoAllowance },
+                                set: {
+                                    replacement = $0
+                                    editedAllowance = true
+                                }
+                            ),
+                            isValid: $tempoBudgetValid
+                        )
                     }
                 }
                 Section("Spending Limits") {

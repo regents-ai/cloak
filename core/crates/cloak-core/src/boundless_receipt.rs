@@ -1,8 +1,11 @@
 //! Provider reports only. A transaction reference still requires separate on-chain verification.
 use serde::Serialize;
 
+use crate::surplus::BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD;
+
 use super::{
-    MAXIMUM, MINIMUM, Result, header_json, parse_uint64_decimal, route, valid_hash, valid_payer,
+    MINIMUM, PROTOCOL_MAX_MICRO_USD, Result, header_json, parse_uint64_decimal, route, valid_hash,
+    valid_payer,
 };
 
 #[derive(Serialize)]
@@ -14,6 +17,22 @@ pub struct Response {
 }
 
 pub fn response(header: &str, payer: &str, network: &str, gross: u64) -> Result<Response> {
+    response_capped(
+        header,
+        payer,
+        network,
+        gross,
+        BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD,
+    )
+}
+
+pub fn response_capped(
+    header: &str,
+    payer: &str,
+    network: &str,
+    gross: u64,
+    cap_micro_usd: u64,
+) -> Result<Response> {
     route(network)?;
     let v = header_json(header)?;
     let success = v["success"].as_bool().ok_or("Missing payment status.")?;
@@ -28,7 +47,9 @@ pub fn response(header: &str, payer: &str, network: &str, gross: u64) -> Result<
                 .ok_or("Invalid payment amount.")
         })
         .transpose()?;
-    if !(MINIMUM..=MAXIMUM).contains(&gross)
+    let cap = cap_micro_usd.min(PROTOCOL_MAX_MICRO_USD);
+    if cap < MINIMUM
+        || !(MINIMUM..=cap).contains(&gross)
         || !valid_payer(payer)
         || !valid_hash(tx)
         || v["network"] != network
@@ -90,6 +111,10 @@ fn micro_usd(text: &str) -> Option<u64> {
 }
 
 pub fn refund(line: &str, gross: u64) -> Result<Refund> {
+    refund_capped(line, gross, BOUNDLESS_X402_DEFAULT_MAX_TURN_MICRO_USD)
+}
+
+pub fn refund_capped(line: &str, gross: u64, cap_micro_usd: u64) -> Result<Refund> {
     let invalid = "Invalid Boundless refund report.";
     let line = line.strip_suffix('\n').unwrap_or(line);
     let (charged, tail) = line
@@ -101,7 +126,9 @@ pub fn refund(line: &str, gross: u64) -> Result<Refund> {
     let (amount, suffix) = tail.split_once(" USD").ok_or(invalid)?;
     let charged_micro_usd = micro_usd(charged).ok_or(invalid)?;
     let amount_micro_usd = micro_usd(amount).ok_or(invalid)?;
-    if !(MINIMUM..=MAXIMUM).contains(&gross)
+    let cap = cap_micro_usd.min(PROTOCOL_MAX_MICRO_USD);
+    if cap < MINIMUM
+        || !(MINIMUM..=cap).contains(&gross)
         || charged_micro_usd.checked_add(amount_micro_usd) != Some(gross)
         || (charged_micro_usd != 0 && charged_micro_usd < MINIMUM)
     {

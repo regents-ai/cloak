@@ -55,13 +55,16 @@ extension Chat {
             case .tempo: return settings.walletTermsAccepted && wallet.presence.address == payer
             case .base, .sepolia: return settings.walletTermsAccepted && payments.payer == payer
             }
-        } review: { [weak payments] body in
-            guard let payments else { return false }
+        } review: { [weak payments] body, estimatedMaxMicroUSD in
+            guard let payments else { return .reject }
             let name = project ? "Nanocode" : "Cloud Agent"
-            return await payments.confirm(
-                title: "Send to Boundless?",
-                text: "\(name) · \(BoundlessMode.modelTitle(target.model)) · \(target.rail.label)",
-                action: "Send", preview: String(decoding: body, as: UTF8.self))
+            return await payments.reviewAgentRun(
+                name: name,
+                model: target.model,
+                rail: target.rail,
+                body: body,
+                estimatedMaxMicroUSD: estimatedMaxMicroUSD
+            )
         }
     }
 }

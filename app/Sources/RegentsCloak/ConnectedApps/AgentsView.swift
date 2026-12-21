@@ -13,6 +13,7 @@ struct AgentsView: View {
     var inChat = false
     @State private var connectionRoute: Door.MacRoute = AppSettings.standard.boundlessRail.route
     @State private var tempoAllowance: AgentAppPolicy.TempoAllowance?
+    @State private var tempoBudgetValid = true
     @State private var tempoModel: String?
     @State private var chosenTools: Set<String> = []
     @State private var batch: Task<Void, Never>?
@@ -77,6 +78,7 @@ struct AgentsView: View {
 
     private var routeUnavailable: Bool {
         AppSettings.doorRouteRefusal(for: connectionRoute, in: .standard) != nil
+            || (connectionRoute == .tempo && !tempoBudgetValid)
     }
 
     private var effectiveApps: [AgentApp] {
@@ -111,7 +113,8 @@ struct AgentsView: View {
             Form {
                 if inChat {
                     AgentSetup(settings: settings, supervisor: supervisor, route: $connectionRoute,
-                               allowance: $tempoAllowance, tempoModel: $tempoModel)
+                               allowance: $tempoAllowance, tempoModel: $tempoModel,
+                               tempoBudgetValid: $tempoBudgetValid)
                         .disabled(batch != nil)
                 } else {
                     if let selection {
@@ -175,6 +178,7 @@ struct AgentsView: View {
         .onChange(of: connectionRoute) {
             chosenTools.removeAll()
             tempoModel = nil
+            tempoBudgetValid = true
         }
         .onDisappear { batch?.cancel() }
         .textSelection(.enabled)

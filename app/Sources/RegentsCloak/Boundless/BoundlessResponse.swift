@@ -93,13 +93,17 @@ extension BoundlessMode {
         var tail = 0
         var conflict = false
         var item: BoundlessReceipt
+        let cap: UInt64?
 
-        init(_ item: BoundlessReceipt) { self.item = item }
+        init(_ item: BoundlessReceipt, cap: UInt64?) {
+            self.item = item
+            self.cap = cap
+        }
 
         func line(_ bytes: Data, mode: BoundlessMode, call: Request) throws {
             guard let line = String(data: bytes, encoding: .utf8) else { throw Failure("Unreadable response.") }
             if line.hasPrefix(": x402 ") {
-                let report = try? BoundlessPayment.refund(line, amount: item.amount)
+                let report = try? BoundlessPayment.refund(line, amount: item.amount, cap: cap)
                 if report == nil || (item.reportedRefund != nil && item.reportedRefund != report) { conflict = true }
                 item.reportedRefund = conflict ? nil : report
                 try mode.save(item)
@@ -168,7 +172,7 @@ extension BoundlessMode {
     }
 
     func consume(_ reply: SurplusResponse, call: Request,
-                 item: inout BoundlessReceipt) async throws -> (text: String, bytes: Data) {
+                 item: inout BoundlessReceipt, cap: UInt64? = nil) async throws -> (text: String, bytes: Data) {
         guard call.stream else {
             let bytes = try await Self.data(reply, limit: 8 << 20)
             let value = try JSONDecoder().decode(Completion.self, from: bytes)
@@ -179,7 +183,7 @@ extension BoundlessMode {
             }
             return (message.content ?? "", bytes)
         }
-        let reader = Reader(item)
+        let reader = Reader(item, cap: cap)
         let task = Task { try await reader.read(reply, mode: self, call: call) }
         reader.task = task
         defer {

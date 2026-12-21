@@ -236,7 +236,21 @@ extension BoundlessMode {
                 }
                 let budget: UInt64?
                 if let app = call.app {
-                    budget = try await approveApp(app, entry: entry, preview: call.preview, estimate: estimate, limit: limit)
+                    let snap = await ledger.snapshot()
+                    let maxSession = Self.maxSessionBudgetMicroUSD(
+                        policy: policy,
+                        snapshot: snap,
+                        app: app,
+                        currentAmount: entry.amount
+                    )
+                    budget = try await approveApp(
+                        app,
+                        entry: entry,
+                        preview: call.preview,
+                        estimate: estimate,
+                        limit: limit,
+                        maxSessionBudget: maxSession
+                    )
                 } else {
                     try await reviewInChat(entry, preview: call.preview, estimate: estimate, limit: limit, tor: tor)
                     budget = nil
@@ -246,7 +260,7 @@ extension BoundlessMode {
                 try await verifyPayment(call, amount: amount, taskBudget: budget)
                 guard let budget, let app = call.app, let scope = app.scope else { return nil }
                 return TaskSession(scope: scope, name: app.appName, payer: entry.payer, payee: entry.payee,
-                                   asset: entry.asset, perCall: limit, budget: budget)
+                                   asset: entry.asset, perCall: min(limit, budget), budget: budget)
             }
             let permission = try await withThrowingTaskGroup(of: TaskSession?.self) { group in
                 group.addTask { try await prompt() }
@@ -280,13 +294,15 @@ extension BoundlessMode {
             let reply = try await client.chat(body: call.body, paymentSignature: signature)
             try check(version, network)
             if let value = reply.headers["payment-response"],
-               let report = try? BoundlessPayment.response(value, payer: address, network: network.rawValue, amount: item.amount),
+               let report = try? BoundlessPayment.response(
+                   value, payer: address, network: network.rawValue, amount: item.amount, cap: limit
+               ),
                report.success {
                 item.reportedTransaction = report.transaction
                 try save(item, to: activeJournal)
             }
             guard reply.status == 200 else { throw Failure("Boundless returned HTTP \(reply.status) after payment submission.") }
-            let answer = try await consume(reply, call: call, item: &item)
+            let answer = try await consume(reply, call: call, item: &item, cap: limit)
             try check(version, network)
             item.answered = true
             try save(item, to: activeJournal)

@@ -2,9 +2,30 @@ use std::ffi::{CStr, c_char};
 use std::panic::catch_unwind;
 
 use cloak_core::boundless::{self, Approved, Envelope, Quote};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{FfiError, FfiResult, parse_params, to_c_string, val};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResponseParams {
+    header: String,
+    payer: String,
+    network: String,
+    amount_micro_usd: u64,
+    #[serde(default)]
+    cap_micro_usd: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundParams {
+    line: String,
+    amount_micro_usd: u64,
+    #[serde(default)]
+    cap_micro_usd: Option<u64>,
+}
 
 pub(super) fn dispatch(op: &str, params: Value) -> FfiResult {
     let error = |message| FfiError::new("boundless", message);
@@ -26,15 +47,26 @@ pub(super) fn dispatch(op: &str, params: Value) -> FfiResult {
             val(true)
         }
         "boundless.response" => {
-            let p = ffi_params!(params; header: String, payer: String, network: String, amount_micro_usd: u64);
-            val(
-                boundless::response(&p.header, &p.payer, &p.network, p.amount_micro_usd)
-                    .map_err(error)?,
-            )
+            let p: ResponseParams = parse_params(params)?;
+            let out = match p.cap_micro_usd {
+                Some(cap) => boundless::response_capped(
+                    &p.header,
+                    &p.payer,
+                    &p.network,
+                    p.amount_micro_usd,
+                    cap,
+                ),
+                None => boundless::response(&p.header, &p.payer, &p.network, p.amount_micro_usd),
+            };
+            val(out.map_err(error)?)
         }
         "boundless.refund" => {
-            let p = ffi_params!(params; line: String, amount_micro_usd: u64);
-            val(boundless::refund(&p.line, p.amount_micro_usd).map_err(error)?)
+            let p: RefundParams = parse_params(params)?;
+            let out = match p.cap_micro_usd {
+                Some(cap) => boundless::refund_capped(&p.line, p.amount_micro_usd, cap),
+                None => boundless::refund(&p.line, p.amount_micro_usd),
+            };
+            val(out.map_err(error)?)
         }
         _ => Err(FfiError::new(
             "unknown_op",

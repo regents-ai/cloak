@@ -477,7 +477,8 @@ public final class Door {
 
     package func beginBoundlessAgent(
         project: Bool, model: String, route: MacRoute,
-        current: @escaping @MainActor () -> Bool, review: @escaping @MainActor (Data) async -> Bool
+        current: @escaping @MainActor () -> Bool,
+        review: @escaping @MainActor (Data, UInt64) async -> BoundlessAgentDecision
     ) -> AgentPass? {
         guard state == .open, !isPaused, current(), route.isPinnedBoundless || route == .tempo,
               !model.isEmpty, parts.routeAllowed(route) == nil else { return nil }
@@ -489,6 +490,11 @@ public final class Door {
                            fingerprint: Pass.fingerprint(pass.token), policy: policy)
         boundlessAgents[pass.id] = BoundlessAgent(app: app, project: project, current: current, review: review)
         return pass
+    }
+
+    package func isBoundlessScopeActive(_ appID: UUID) -> Bool {
+        if let agent = boundlessAgents[appID] { return agent.current() }
+        return apps.contains { $0.id == appID }
     }
 
     package func endBoundlessAgent(_ id: UUID) {
@@ -1647,7 +1653,7 @@ public final class Door {
                 }
                 let scope: BoundlessScope?
                 let job = agent?.app.id ?? request.headers["x-cloak-session-id"].flatMap(UUID.init(uuidString:))
-                if let job, agent?.project != true,
+                if let job,
                    let retryKey, (1...128).contains(retryKey.utf8.count), prepared.degradedNotice == nil {
                     scope = BoundlessScope(appID: app, job: job, model: effectiveModel, network: request.boundlessNetwork,
                                            transport: prepared.transport, rules: appRecord.policy, spending: spendPolicy,
@@ -1701,7 +1707,7 @@ public final class Door {
                      estimatedMaxMicroUSD: estMax, pricing: pricing, restoreMap: restoreMap, degradedPrivacyReason: degradedReason, way: way,
                      declaredTools: declaredTools, scanSecretsOnHeal: policy.blockSecrets,
                      strictProjectAgent: strictProjectAgent, taskID: taskID, appName: appRecord?.name,
-                     tempoAllowanceID: route == .tempo ? appRecord?.policy.tempoAllowance?.id : nil,
+                     tempoAllowanceID: route == .tempo ? (boundlessAgents[app]?.app ?? appRecord)?.policy.tempoAllowance?.id : nil,
                      boundlessRequest: boundlessRequest,
                      economyDecision: economyDecisionHeader, economyReason: economyReasonHeader)
     }
@@ -1719,7 +1725,7 @@ public final class Door {
         let appSum = snap.spendSummary(for: app), grantBudget = side == .mac ? permissionCenter.activeInferenceBudgetRemainingMicroUSD(for: app) : nil
         if let grantBudget, grantBudget == 0 { throw Failure(403, "permission_budget_exhausted", "This app reached its temporary inference spend budget in Cloak Permissions.") }
         var caps: [UInt64] = []
-        let allowance = route == .tempo ? appRecord?.policy.tempoAllowance : nil
+        var allowance = route == .tempo ? appRecord?.policy.tempoAllowance : nil
         if let allowance { caps.append(allowance.remaining) }
         if sp.enabled { caps += [sp.perCallLimitMicroUSD, globalRemD]; if let m = sp.monthlyLimitMicroUSD { caps.append(snap.remainingThisMonthMicroUSD(limit: m)) } }
         if let v = appP { caps.append(v) }; if let v = appD { caps.append(snap.corruption != nil ? 0 : appSum.remainingTodayMicroUSD(limit: v)) }
@@ -1824,9 +1830,36 @@ public final class Door {
                                provider: slug, network: netID, expectedChainID: spec?.chainID, asset: asset, maxMicroUSD: est, leavesThisMac: leaves, fundingKind: funding)
         // Review the exact capped body before reserving money. Base has its own checkout.
         if let agent, route != .boundlessX402 {
-            guard boundlessAgents[app] != nil, agent.current(), !Task.isCancelled,
-                  await agent.review(outboundBody), agent.current(), boundlessAgents[app] != nil,
-                  parts.spendPolicy() == sp, !Task.isCancelled else { throw .stopped }
+            let activeSession = agent.sessionUntil.map { .now < $0 } == true
+                && agent.sessionPolicy == sp
+                && agent.sessionPrivacy == effectivePolicy
+            if !activeSession {
+                boundlessAgents[app]?.sessionUntil = nil
+                boundlessAgents[app]?.sessionPolicy = nil
+                boundlessAgents[app]?.sessionPrivacy = nil
+                guard boundlessAgents[app] != nil, agent.current(), !Task.isCancelled else { throw .stopped }
+                let decision = await agent.review(outboundBody, est)
+                guard boundlessAgents[app] != nil, agent.current(), parts.spendPolicy() == sp,
+                      !Task.isCancelled else { throw .stopped }
+                switch decision {
+                case .reject:
+                    throw .stopped
+                case .once:
+                    break
+                case .session(let tempoBudget):
+                    if route == .tempo, let tempoBudget {
+                        guard tempoBudget >= est else {
+                            throw Failure(402, "budget_limit_exceeded", "This request exceeds the selected Tempo budget.")
+                        }
+                        let granted = AgentAppPolicy.TempoAllowance(microUSD: tempoBudget)
+                        boundlessAgents[app]?.app.policy.tempoAllowance = granted
+                        allowance = granted
+                    }
+                    boundlessAgents[app]?.sessionUntil = .now.advanced(by: .seconds(3600))
+                    boundlessAgents[app]?.sessionPolicy = sp
+                    boundlessAgents[app]?.sessionPrivacy = effectivePolicy
+                }
+            }
         }
         let holdID: UUID?
         if side == .mac {
@@ -2388,6 +2421,18 @@ public final class Door {
 
     // The ledger can suspend. Reserve against the latest persisted app policy before dispatch.
     private func reserveTempoAllowance(app: UUID, expected: UUID?, maximum: UInt64) throws(Failure) {
+        if let agent = boundlessAgents[app] {
+            let current = agent.app.policy.tempoAllowance
+            guard current?.id == expected else {
+                throw Failure(409, "budget_changed", "The Tempo budget changed. Review it in Cloak.")
+            }
+            guard let current else { return }
+            guard maximum <= current.remaining else {
+                throw Failure(402, "budget_limit_exceeded", "This request exceeds the remaining Tempo budget.")
+            }
+            boundlessAgents[app]?.app.policy.tempoAllowance?.remaining = current.remaining - maximum
+            return
+        }
         let current = apps.first { $0.id == app }?.policy.tempoAllowance
         guard current?.id == expected else {
             throw Failure(409, "budget_changed", "The Tempo budget changed. Review it in Cloak.")
@@ -2403,8 +2448,14 @@ public final class Door {
 
     // An interruption or missing voucher leaves the maximum counted. A replaced budget is independent.
     private func reconcileTempoAllowance(_ ready: Ready, charged: UInt64) {
-        guard let id = ready.tempoAllowanceID,
-              let budget = apps.first(where: { $0.id == ready.app })?.policy.tempoAllowance, budget.id == id else { return }
+        guard let id = ready.tempoAllowanceID else { return }
+        if let budget = boundlessAgents[ready.app]?.app.policy.tempoAllowance, budget.id == id {
+            let available = budget.remaining.saturatingAdd(ready.estimatedMaxMicroUSD)
+            let remaining = available > charged ? available - charged : 0
+            boundlessAgents[ready.app]?.app.policy.tempoAllowance?.remaining = min(remaining, budget.limit)
+            return
+        }
+        guard let budget = apps.first(where: { $0.id == ready.app })?.policy.tempoAllowance, budget.id == id else { return }
         let available = budget.remaining.saturatingAdd(ready.estimatedMaxMicroUSD)
         let remaining = available > charged ? available - charged : 0
         updateAppPolicy(ready.app) { $0.tempoAllowance?.remaining = min(remaining, budget.limit) }
