@@ -230,11 +230,118 @@ export const cloakIpc = {
   getPirateFaceHome: bindOpts<{ apiBase?: string | null; viaTor?: boolean }, T.PirateFaceHomeDto>("get_pirateface_home", { apiBase: null, viaTor: false }),
   lookupPirateFaceRepo: bindOpts<{ repoId: string; quant?: string | null; apiBase?: string | null; viaTor?: boolean }, T.PirateFaceLookupDto>("lookup_pirateface_repo", { quant: null, apiBase: null, viaTor: false }),
   startPirateFaceDownload: bindOpts<
-    { repoId: string; quant?: string | null; includePatterns?: string[]; licenseHint?: string | null; expectedRevision?: string | null; expectedInfohash?: string | null; expectedManifestFingerprint?: string | null; apiBase?: string | null; useP2p: boolean; transportMode?: T.DownloadTransportMode | null; allowDht?: boolean; viaTor?: boolean; explicitP2pConsent: boolean },
+    {
+      repoId: string;
+      quant?: string | null;
+      includePatterns?: string[];
+      licenseHint?: string | null;
+      expectedRevision?: string | null;
+      expectedInfohash?: string | null;
+      expectedManifestFingerprint?: string | null;
+      apiBase?: string | null;
+      useP2p: boolean;
+      transportMode?: T.DownloadTransportMode | null;
+      allowDht?: boolean;
+      viaTor?: boolean;
+      explicitP2pConsent: boolean;
+    },
     T.LiveModelShareTransferDto
-  >("start_pirateface_download", { quant: null, includePatterns: [], licenseHint: null, expectedRevision: null, expectedInfohash: null, expectedManifestFingerprint: null, apiBase: null, transportMode: null, allowDht: true, viaTor: false }),
-  startOpenFaceDownload: bindOpts<{ selection: T.OpenFaceSelectionDto; includePatterns?: string[]; useP2p: boolean; transportMode?: T.DownloadTransportMode | null; allowDht?: boolean; viaTor?: boolean; explicitP2pConsent: boolean }, T.LiveModelShareTransferDto>("start_openface_download", { includePatterns: [], transportMode: null, allowDht: true, viaTor: false }),
-  startModelShareSeed: bindOpts<{ installId: string; uploadCapBps?: number | null; allowDht?: boolean; explicitSeedConsent: boolean }, T.LiveModelShareTransferDto>("start_model_share_seed", { uploadCapBps: null, allowDht: true }),
+  >("start_pirateface_download", {
+    quant: null,
+    includePatterns: [],
+    licenseHint: null,
+    expectedRevision: null,
+    expectedInfohash: null,
+    expectedManifestFingerprint: null,
+    apiBase: null,
+    transportMode: null,
+    allowDht: false,
+    viaTor: false,
+  }),
+  getCachedNostrFaceCatalog: (): Promise<T.NostrFaceCatalogResponseDto | null> =>
+    rpc("get_cached_nostrface_catalog", undefined, () => null),
+  syncNostrFaceCatalog: bindOpts<
+    {
+      apiBase?: string | null;
+      forceRefresh?: boolean;
+      offlineOnly?: boolean;
+      viaTor?: boolean;
+    },
+    T.NostrFaceCatalogResponseDto
+  >("sync_nostrface_catalog", {
+    apiBase: null,
+    forceRefresh: false,
+    offlineOnly: false,
+    viaTor: false,
+  }),
+  browseNostrFaceRelays: bindOpts<
+    {
+      relays?: string[] | null;
+      limit?: number | null;
+      viaTor?: boolean;
+    },
+    T.NostrFaceCatalogResponseDto
+  >("browse_nostrface_relays", {
+    relays: null,
+    limit: 100,
+    viaTor: false,
+  }),
+  startNostrFaceDownload: bindOpts<
+    {
+      repoId: string;
+      includePatterns?: string[];
+      expectedRevision?: string | null;
+      expectedInfohashV2?: string | null;
+      apiBase?: string | null;
+      rawEventJson?: string | null;
+      useP2p: boolean;
+      transportMode?: T.DownloadTransportMode | null;
+      allowDht?: boolean;
+      viaTor?: boolean;
+      explicitP2pConsent: boolean;
+    },
+    T.LiveModelShareTransferDto
+  >("start_nostrface_download", {
+    includePatterns: [],
+    expectedRevision: null,
+    expectedInfohashV2: null,
+    apiBase: null,
+    rawEventJson: null,
+    transportMode: null,
+    allowDht: false,
+    viaTor: false,
+  }),
+  findNostrFaceSha256: (sha256: string): Promise<T.NostrFaceCatalogEntryDto[]> =>
+    rpc("find_nostrface_sha256", { sha256 }, () => []),
+  startOpenFaceDownload: bindOpts<
+    {
+      selection: T.OpenFaceSelectionDto;
+      includePatterns?: string[];
+      useP2p: boolean;
+      transportMode?: T.DownloadTransportMode | null;
+      allowDht?: boolean;
+      viaTor?: boolean;
+      explicitP2pConsent: boolean;
+    },
+    T.LiveModelShareTransferDto
+  >("start_openface_download", {
+    includePatterns: [],
+    transportMode: null,
+    allowDht: false,
+    viaTor: false,
+  }),
+  startModelShareSeed: bindOpts<
+    {
+      installId: string;
+      uploadCapBps?: number | null;
+      allowDht?: boolean;
+      explicitSeedConsent: boolean;
+    },
+    T.LiveModelShareTransferDto
+  >("start_model_share_seed", {
+    uploadCapBps: null,
+    allowDht: false,
+  }),
   exportModelShareHfCache: bindOpts<{ installId: string; hubDir?: string | null; preserveExistingRef?: boolean }, T.HfCacheExportResultDto>("export_model_share_hf_cache", { hubDir: null, preserveExistingRef: false }),
   scanCrossSeedDirs: bindOpts<{ dirs: string[]; minAnchorBytes?: number | null }, T.CrossSeedScanResultDto>("scan_cross_seed_dirs", { minAnchorBytes: null }),
   ingestCrossSeedMatch: bindOpts<{ infohashV2: string; matchedFiles: T.CrossSeedMatchedFileDto[] }, T.CrossSeedIngestResultDto>("ingest_cross_seed_match"),

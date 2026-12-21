@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 #[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -30,6 +31,8 @@ pub enum WorkerIpcError {
     AuthFailed(String),
     #[error("worker IPC protocol error: {0}")]
     Protocol(String),
+    #[error("Timed out waiting for BitTorrent metadata.")]
+    MagnetTimeout,
     #[error("worker stop timed out")]
     StopTimeout,
 }
@@ -39,6 +42,14 @@ pub enum WorkerIpcError {
 pub enum WorkerIpcRequest {
     Handshake { nonce: String, job_id: String },
     StartSession { nonce: String, job_id: String, spec: TransferSessionSpec },
+    ResolveMagnetMetadata {
+        nonce: String,
+        job_id: String,
+        magnet_uri: String,
+        trackers: Vec<String>,
+        allow_dht: bool,
+        timeout_secs: u64,
+    },
     Stats { nonce: String, job_id: String },
     Stop { nonce: String, job_id: String },
     /// Diagnostic break-out test run inside the confined worker: reads `read_probe_path`, overwrites
@@ -88,6 +99,7 @@ pub enum WorkerIpcResponse {
         sandbox: WorkerSandboxPosture,
     },
     SessionStarted { stats: TorrentTransferStats },
+    MagnetMetadata { torrent_bytes_b64: String, infohash_v1: String },
     Stats { stats: Option<TorrentTransferStats> },
     Stopped { elapsed_ms: u64 },
     ConfinementProbeResult {
@@ -307,7 +319,38 @@ pub async fn launch_confined_worker(cfg: WorkerLaunchConfig) -> Result<WorkerCli
     }
 }
 
+pub type ConfinedWorkerClient = WorkerClientHandle;
+
 impl WorkerClientHandle {
+    pub async fn resolve_magnet_metadata(
+        &mut self,
+        magnet_uri: String,
+        trackers: Vec<String>,
+        allow_dht: bool,
+        timeout_secs: u64,
+    ) -> Result<(Vec<u8>, String), WorkerIpcError> {
+        let request = WorkerIpcRequest::ResolveMagnetMetadata {
+            nonce: self.nonce.clone(),
+            job_id: self.job_id.clone(),
+            magnet_uri,
+            trackers,
+            allow_dht,
+            timeout_secs: timeout_secs.clamp(5, 60),
+        };
+        match self.send_request(&request).await? {
+            WorkerIpcResponse::MagnetMetadata { torrent_bytes_b64, infohash_v1 } => {
+                let bytes = STANDARD.decode(torrent_bytes_b64).map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
+                if bytes.is_empty() || bytes.len() > crate::transport::MAX_MAGNET_BYTES {
+                    return Err(WorkerIpcError::Protocol("Invalid BitTorrent metadata size.".into()));
+                }
+                Ok((bytes, infohash_v1))
+            }
+            WorkerIpcResponse::Error { code, .. } if code == "magnet_timeout" => Err(WorkerIpcError::MagnetTimeout),
+            WorkerIpcResponse::Error { message, .. } => Err(WorkerIpcError::Protocol(message)),
+            _ => Err(WorkerIpcError::Protocol("Unexpected BitTorrent metadata reply.".into())),
+        }
+    }
+
     pub fn nonce(&self) -> &str { &self.nonce }
     pub fn job_id(&self) -> &str { &self.job_id }
 
@@ -322,14 +365,18 @@ impl WorkerClientHandle {
         // while `unless_stopped` still abandons immediately on Stop or SecurityProfile revocation.
         let timeout_dur = match req {
             WorkerIpcRequest::StartSession { .. } => Duration::from_secs(30),
+            WorkerIpcRequest::ResolveMagnetMetadata { timeout_secs, .. } => Duration::from_secs((*timeout_secs).clamp(5, 60) + 10),
             _ => Duration::from_secs(10),
         };
+        // One base64-encoded metadata response plus its JSON envelope.
+        const RESPONSE_LIMIT: u64 = (crate::transport::MAX_MAGNET_BYTES.div_ceil(3) * 4 + 1024) as u64;
         #[cfg(unix)]
         let (n, resp_line) = {
             self.stdin.write_all(&line).await.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
             self.stdin.flush().await.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
             let mut resp_line = String::new();
-            let n = match tokio::time::timeout(timeout_dur, self.stdout.read_line(&mut resp_line)).await {
+            let mut reader = (&mut self.stdout).take(RESPONSE_LIMIT);
+            let n = match tokio::time::timeout(timeout_dur, reader.read_line(&mut resp_line)).await {
                 Ok(Ok(n)) => n,
                 Ok(Err(e)) => {
                     self.ipc_poisoned = true;
@@ -346,13 +393,13 @@ impl WorkerClientHandle {
         };
         #[cfg(windows)]
         let (n, resp_line) = {
-            use std::io::{BufRead as _, Write as _};
+            use std::io::{BufRead as _, Read as _, Write as _};
             let stdin = self.stdin.as_mut().ok_or_else(|| WorkerIpcError::Protocol("worker stdin closed".into()))?;
             stdin.write_all(&line).and_then(|()| stdin.flush()).map_err(|e| WorkerIpcError::Protocol(e.to_string()))?;
             let mut stdout = self.stdout.take().ok_or_else(|| WorkerIpcError::Protocol("worker stdout closed".into()))?;
             let read_task = tokio::task::spawn_blocking(move || {
                 let mut resp_line = String::new();
-                let res = stdout.read_line(&mut resp_line);
+                let res = (&mut stdout).take(RESPONSE_LIMIT).read_line(&mut resp_line);
                 (stdout, resp_line, res)
             });
             let (stdout, resp_line, read_res) = match tokio::time::timeout(timeout_dur, read_task).await {
@@ -371,8 +418,9 @@ impl WorkerClientHandle {
             self.stdout = Some(stdout);
             (read_res.map_err(|e| WorkerIpcError::Protocol(e.to_string()))?, resp_line)
         };
-        if n == 0 {
-            return Err(WorkerIpcError::Protocol("worker closed IPC".into()));
+        if n == 0 || !resp_line.ends_with('\n') {
+            self.ipc_poisoned = true;
+            return Err(WorkerIpcError::Protocol("Incomplete or oversized worker response.".into()));
         }
         serde_json::from_str(&resp_line).map_err(|e| WorkerIpcError::Protocol(e.to_string()))
     }

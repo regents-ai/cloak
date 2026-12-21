@@ -131,6 +131,33 @@ async fn serve(args: Args) -> ExitCode {
                         }, false)
                     }
                 }
+                WorkerIpcRequest::ResolveMagnetMetadata {
+                    nonce, job_id, magnet_uri, trackers, allow_dht, timeout_secs,
+                } => {
+                    use base64::{Engine as _, engine::general_purpose::STANDARD};
+                    use cloak_model_share::transport::{MAGNET_TIMEOUT, resolve_magnet_metadata_bytes};
+                    if !check_auth(&nonce, &job_id) {
+                        (WorkerIpcResponse::Error { code: "unauthorized".into(), message: "nonce/job mismatch".into() }, true)
+                    } else if let Some(job_dir) = args.staging_dir.as_deref().filter(|_| active_session.is_none()) {
+                        let timeout = std::time::Duration::from_secs(timeout_secs.clamp(5, 60));
+                        let response = match resolve_magnet_metadata_bytes(job_dir, &magnet_uri, &trackers, allow_dht, timeout).await {
+                            Ok((bytes, infohash_v1)) => WorkerIpcResponse::MagnetMetadata {
+                                torrent_bytes_b64: STANDARD.encode(bytes),
+                                infohash_v1,
+                            },
+                            Err(message) => {
+                                let code = if message == MAGNET_TIMEOUT { "magnet_timeout" } else { "transport_error" };
+                                WorkerIpcResponse::Error { code: code.into(), message }
+                            }
+                        };
+                        (response, false)
+                    } else {
+                        (WorkerIpcResponse::Error {
+                            code: "mode_mismatch".into(),
+                            message: "Metadata lookup requires an idle download worker.".into(),
+                        }, false)
+                    }
+                }
                 WorkerIpcRequest::StartSession { nonce, job_id, spec } => {
                     if !check_auth(&nonce, &job_id) {
                         (WorkerIpcResponse::Error { code: "unauthorized".into(), message: "nonce/job mismatch".into() }, true)

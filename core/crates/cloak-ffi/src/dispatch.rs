@@ -2,6 +2,7 @@
 
 mod boundless;
 mod monerium;
+mod nostrface;
 mod visa;
 
 use std::collections::{BTreeMap, HashMap};
@@ -1193,6 +1194,11 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
                 |e| map_openface_dl_err("pirateface", e),
             )
         }
+        "models.nostrface_cached_catalog"
+        | "models.nostrface_catalog"
+        | "models.nostrface_relay_browse"
+        | "models.nostrface_find_sha256"
+        | "models.nostrface_download" => nostrface::dispatch(op, params),
         "models.openface_download" => {
             let p = ffi_params!(params; #[serde(flatten)] dl: ShareDownloadCommonParams, selection: openface::OpenFaceSelection);
             let (profile, offline_session_enforced, via_tor) = resolve_share_transfer_policy(
@@ -1350,7 +1356,13 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
                     .map_err(|e| FfiError::failed("inspect_error", e))?;
                 Ok(json!({ "kind": "magnet", "magnet": magnet }))
             } else {
-                let bytes = std::fs::read(PathBuf::from(trimmed)).map_err(|e| FfiError::failed("io_error", e))?;
+                let bytes = cloak_core::storage::read_bounded_regular_file_if_present(
+                    Path::new(trimmed),
+                    cloak_model_share::MAX_METAINFO_BYTES as u64,
+                    "torrent metainfo",
+                )
+                .map_err(|e| FfiError::failed("io_error", e))?
+                .ok_or_else(|| FfiError::failed("io_error", "Torrent file not found."))?;
                 let torrent = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[])
                     .map_err(|e| FfiError::failed("inspect_error", e))?;
                 Ok(json!({ "kind": "torrent", "torrent": torrent }))

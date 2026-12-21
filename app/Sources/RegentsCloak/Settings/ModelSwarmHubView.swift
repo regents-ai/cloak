@@ -177,6 +177,36 @@ struct PirateFaceLookupDTO: Decodable, Sendable {
     var typosquatOf: String? = nil
 }
 
+struct NostrFaceCatalogDTO: Decodable, Sendable {
+    struct FileEntry: Decodable, Sendable {
+        let path: String
+        let sha256: String
+        let sizeBytes: UInt64
+    }
+    struct Event: Decodable, Identifiable, Sendable {
+        let eventId, pubkey, repoId, repoType, revision, upstreamUrl, infohashV1, infohashV2, magnetUri: String
+        let createdAt: Int64
+        let totalSizeBytes: UInt64
+        let license, typosquatOf: String?
+        let trustedOfficialIndexer, seedingEligible, hasPythonCode: Bool
+        let formats, pythonWarningFiles, pickleWarningFiles, trackers, webseeds: [String]
+        let files: [FileEntry]
+        var id: String { "\(eventId):\(repoId)" }
+    }
+    struct Entry: Decodable, Identifiable, Sendable {
+        let event: Event
+        let seeders, leechers: UInt64
+        let openfaceWitnessVerified: Bool
+        var id: String { event.id }
+    }
+    let apiBase, note: String
+    let viaTor: Bool
+    let generatedAt: Int64
+    let entries: [Entry]
+    let skippedUnverified: Int
+    let fromCache, notModified: Bool?
+}
+
 struct LocalTorrentInspectDTO: Decodable, Sendable {
     struct Tor: Decodable, Sendable {
         let name, infohashV1, rawInfoSha256, totalBytesDecimal, trustBadge: String
@@ -218,21 +248,26 @@ struct ServerlessVerifyDTO: Decodable, Sendable {
         let sizeBytes: UInt64
     }
     let kind: String
-    // Flatten fields via custom decoding for serde tagged enum `Bep44` vs `NostrNip35`.
     let repoId: String?
     let eventId: String?
-    let pointer: Pointer
+    let pointer: Pointer?
+    let nostrFace: NostrFaceCatalogDTO.Event?
     enum CodingKeys: String, CodingKey {
         case kind, repoId, eventId, witnessPointer
-        case pubkeyHex, saltHex, infohashV1, infohashV2, revision, magnetUri, trustedOfficialWitness, hasPickleFiles, hasPythonCode, seq, sizeBytes
+        case pubkeyHex, saltHex, infohashV1, infohashV2, revision, magnetUri
+        case trustedOfficialWitness, hasPickleFiles, hasPythonCode, seq, sizeBytes
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(String.self, forKey: .kind)
         repoId = try c.decodeIfPresent(String.self, forKey: .repoId)
         eventId = try c.decodeIfPresent(String.self, forKey: .eventId)
-        if let wp = try c.decodeIfPresent(Pointer.self, forKey: .witnessPointer) {
+        if kind == "nostrFace" {
+            pointer = nil
+            nostrFace = try NostrFaceCatalogDTO.Event(from: decoder)
+        } else if let wp = try c.decodeIfPresent(Pointer.self, forKey: .witnessPointer) {
             pointer = wp
+            nostrFace = nil
         } else {
             pointer = Pointer(
                 pubkeyHex: try c.decode(String.self, forKey: .pubkeyHex),
@@ -247,6 +282,7 @@ struct ServerlessVerifyDTO: Decodable, Sendable {
                 seq: try c.decode(Int64.self, forKey: .seq),
                 sizeBytes: try c.decode(UInt64.self, forKey: .sizeBytes)
             )
+            nostrFace = nil
         }
     }
 }
@@ -317,17 +353,27 @@ struct ModelSwarmHubView: View {
     enum PendingP2PDownload: Identifiable {
         case openFace(selection: OpenFaceSelection, includePatterns: [String], transport: TransportChoice)
         case pirateFace(lookup: PirateFaceLookupDTO, transport: TransportChoice)
+        case nostrFace(event: NostrFaceCatalogDTO.Event, rawEventJson: String?, transport: TransportChoice)
         var id: String {
             switch self {
             case .openFace(let s, _, let t): "of:\(s.id):\(t.wireValue)"
             case .pirateFace(let l, let t): "pf:\(l.repoId):\(l.infohash):\(t.wireValue)"
+            case .nostrFace(let e, _, let t): "nf:\(e.eventId):\(t.wireValue)"
             }
         }
         var repoId: String {
-            switch self { case .openFace(let s, _, _): s.repoId; case .pirateFace(let l, _): l.repoId }
+            switch self {
+            case .openFace(let s, _, _): s.repoId
+            case .pirateFace(let l, _): l.repoId
+            case .nostrFace(let e, _, _): e.repoId
+            }
         }
         var transport: TransportChoice {
-            switch self { case .openFace(_, _, let t): t; case .pirateFace(_, let t): t }
+            switch self {
+            case .openFace(_, _, let t): t
+            case .pirateFace(_, let t): t
+            case .nostrFace(_, _, let t): t
+            }
         }
     }
 
@@ -354,6 +400,7 @@ struct ModelSwarmHubView: View {
     @State private var statusSeq = 0
     @State private var mirrorURL = "https://openface.co"
     @State private var useTorControlPlane = false
+    @State private var allowDht = false
     @State private var offlineSnapshotOnly = true
     @State private var snapshotSyncing = false
     @State var snapshotInfo: OpenFaceSnapshotSyncDTO?
@@ -394,6 +441,11 @@ struct ModelSwarmHubView: View {
     @State private var pirateFaceError: String?
     @State var pirateFaceState = SwarmPirateFaceLookupState<PirateFaceLookupDTO>()
     @State private var startingPirateFaceRepos = Set<String>()
+    @State private var nostrFaceCatalog: NostrFaceCatalogDTO?
+    @State private var nostrFaceLoading = false
+    @State private var nostrFaceError: String?
+    @State private var nostrFaceSeq = 0
+    @State private var startingNostrFaceRepos = Set<String>()
     @State private var endangeredFeed: OpenFaceEndangeredDTO?
     @State private var endangeredLoading = false
     @State private var endangeredError: String?
@@ -417,7 +469,9 @@ struct ModelSwarmHubView: View {
     @State private var inspectInput = ""
     @State var inspectResult: LocalTorrentInspectDTO?
     @State private var sha256FindResult: Sha256FindResponseDTO?
+    @State private var nostrFaceShaHits: [NostrFaceCatalogDTO.Entry] = []
     @State private var serverlessResult: ServerlessVerifyDTO?
+    @State private var lastServerlessRawJson = ""
     @State private var sha256OnlineLoading = false
     @State private var lastInspectedSha256 = ""
     @State private var inspectError: String?
@@ -562,6 +616,7 @@ struct ModelSwarmHubView: View {
             guard isLiveFixtureMode else { return }
             loadStatus()
             syncSnapshot(forceRefresh: false, offlineOnly: true)
+            loadCachedNostrFace()
         }
         .onChange(of: currentQueryKey) { _, next in
             guard isLiveFixtureMode else { return }
@@ -588,16 +643,26 @@ struct ModelSwarmHubView: View {
             inspectSeq += 1
             inspectResult = nil
             sha256FindResult = nil
+            nostrFaceShaHits = []
             serverlessResult = nil
+            lastServerlessRawJson = ""
             inspectError = nil
             lastInspectedSha256 = ""; sha256OnlineLoading = false
         }
         .onChange(of: settings.securityProfile) { _, _ in
-            if !posture.p2pAllowed { pendingP2P = nil; pendingSeed = nil }
+            if !posture.p2pAllowed {
+                pendingP2P = nil
+                pendingSeed = nil
+                allowDht = false
+            }
             if isLiveFixtureMode { loadStatus() }
         }
         .onChange(of: settings.offlineSessionEnforced) { _, _ in
-            if !posture.p2pAllowed { pendingP2P = nil; pendingSeed = nil }
+            if !posture.p2pAllowed {
+                pendingP2P = nil
+                pendingSeed = nil
+                allowDht = false
+            }
             if isLiveFixtureMode { loadStatus() }
         }
         .task(id: "\(isLiveFixtureMode):\(ongoingTransfers.count):\(checking.count)") {
@@ -617,6 +682,8 @@ struct ModelSwarmHubView: View {
                     startOpenFaceDownload(choice, includePatterns: pats, transport: transport)
                 case .pirateFace(let lookup, let transport):
                     startPirateFaceDownload(lookup: lookup, transport: transport)
+                case .nostrFace(let ev, let rawJson, let transport):
+                    startNostrFaceDownload(event: ev, rawEventJson: rawJson, transport: transport)
                 }
                 pendingP2P = nil
             }
@@ -713,7 +780,10 @@ struct ModelSwarmHubView: View {
     private func tabBadge(for tab: HubTab) -> Int {
         switch tab {
         case .library: ongoingTransfers.count + pendingProposals.count
-        case .spotlight: (activePirateFaceHome?.spotlights.count ?? 0) + (endangeredFeed?.total ?? 0)
+        case .spotlight:
+            (activePirateFaceHome?.spotlights.count ?? 0)
+                + (nostrFaceCatalog?.entries.count ?? 0)
+                + (endangeredFeed?.total ?? 0)
         default: 0
         }
     }
@@ -781,6 +851,11 @@ struct ModelSwarmHubView: View {
                 .toggleStyle(.checkbox)
                 .controlSize(.small)
                 .disabled(offlineSnapshotOnly)
+            Toggle("Allow DHT", isOn: $allowDht)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .disabled(!posture.p2pAllowed)
+                .help("Opt in to BitTorrent Mainline DHT peer discovery for P2P downloads and seeding. Off by default.")
         }
     }
 
@@ -1271,6 +1346,64 @@ struct ModelSwarmHubView: View {
 
     private var spotlightTab: some View {
         VStack(alignment: .leading, spacing: 14) {
+            // NostrFace Decentralized Catalog (BIP-340 + BEP-52)
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        nostrFaceHeader
+                        Spacer()
+                        nostrFaceActionButtons
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        nostrFaceHeader
+                        nostrFaceActionButtons
+                    }
+                }
+                if let err = nostrFaceError { banner(err, tone: .attention) }
+                if let nf = nostrFaceCatalog {
+                    Text(verbatim: "\(nf.entries.count.formatted()) verified · \(nf.apiBase)\(nf.fromCache == true ? " (cached)" : "")")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    ForEach(nf.entries.prefix(8)) { entry in
+                        let ev = entry.event
+                        let busy = startingNostrFaceRepos.contains(ev.repoId)
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(verbatim: ev.repoId).font(.callout.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if ev.trustedOfficialIndexer { StatusPill("Official Indexer", .ready) }
+                                if entry.openfaceWitnessVerified { StatusPill("OpenFace Verified", .ready) }
+                                if ev.seedingEligible { StatusPill("Seedable", .ready) }
+                                Spacer(minLength: 4)
+                            }
+                            let sizeLabel = ByteCountFormatter.string(
+                                fromByteCount: Int64(ev.totalSizeBytes),
+                                countStyle: .file
+                            )
+                            let metaLine = "\(SwarmClientLogic.seederClarityLabel(entry.seeders)) · "
+                                + "\(sizeLabel) · \(cleanLicense(ev.license)) · rev \(ev.revision.prefix(10))"
+                            Text(metaLine)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button(busy ? "Starting…" : "Download Fast HTTPS") {
+                                    startNostrFaceDownload(event: ev, rawEventJson: nil, transport: .httpsOnly)
+                                }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                                .disabled(!posture.httpsAllowed || busy)
+                                Button("Download Hybrid P2P…") {
+                                    pendingP2P = .nostrFace(event: ev, rawEventJson: nil, transport: .autoHybrid)
+                                }
+                                .controlSize(.small)
+                                .disabled(!posture.p2pAllowed || busy || (!ev.trustedOfficialIndexer && !entry.openfaceWitnessVerified))
+                            }
+                        }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                } else {
+                    Text("Sync NostrFace or query Nostr relays directly to browse BIP-340 signed BEP-52 listings.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(12).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+
             // Pirate Face Live Spotlight
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -1675,16 +1808,56 @@ struct ModelSwarmHubView: View {
                 }
                 if let err = inspectError { banner(err, tone: .attention) }
                 if let srv = serverlessResult {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(srv.kind == "nostrNip35" ? "Verified Nostr NIP-35 Dual-Crypto Bridge" : "Verified BEP-44 Signed DHT Pointer").font(.callout.weight(.semibold))
-                            StatusPill(srv.pointer.trustedOfficialWitness ? "Official OpenFace Witness" : "Valid Unpinned Signer", srv.pointer.trustedOfficialWitness ? .ready : .attention)
-                        }
-                        if let repo = srv.repoId { Text("Repo: \(repo) · rev \(srv.pointer.revision.prefix(12))").font(.caption.monospaced()) }
-                        Text("v1: \(srv.pointer.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        Text("v2: \(srv.pointer.infohashV2)").font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        if srv.pointer.hasPickleFiles || srv.pointer.hasPythonCode {
-                            StatusPill("Caution: contains pickle or Python code", .attention)
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let nf = srv.nostrFace {
+                            HStack {
+                                Text("Verified NostrFace KIND:2003 (BIP-340)").font(.callout.weight(.semibold))
+                                StatusPill(
+                                    nf.trustedOfficialIndexer ? "Official NostrFace Indexer" : "Valid Community Signer",
+                                    nf.trustedOfficialIndexer ? .ready : .attention
+                                )
+                            }
+                            let nfSize = ByteCountFormatter.string(
+                                fromByteCount: Int64(nf.totalSizeBytes),
+                                countStyle: .file
+                            )
+                            Text("Repo: \(nf.repoId) · rev \(nf.revision.prefix(12)) · \(nfSize)")
+                                .font(.caption.monospaced())
+                            Text("v1: \(nf.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            Text("v2: \(nf.infohashV2)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            if !nf.pickleWarningFiles.isEmpty || nf.hasPythonCode {
+                                StatusPill("Caution: contains pickle or Python code", .attention)
+                            }
+                            HStack(spacing: 8) {
+                                Button("Download Fast HTTPS") {
+                                    startNostrFaceDownload(event: nf, rawEventJson: lastServerlessRawJson, transport: .httpsOnly)
+                                }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                                .disabled(!posture.httpsAllowed || startingNostrFaceRepos.contains(nf.repoId))
+                                Button("Download Hybrid P2P…") {
+                                    pendingP2P = .nostrFace(event: nf, rawEventJson: lastServerlessRawJson, transport: .autoHybrid)
+                                }
+                                .controlSize(.small)
+                                .disabled(!posture.p2pAllowed || startingNostrFaceRepos.contains(nf.repoId))
+                            }
+                        } else if let ptr = srv.pointer {
+                            let bridgeTitle = srv.kind == "nostrNip35"
+                                ? "Verified Nostr NIP-35 Dual-Crypto Bridge"
+                                : "Verified BEP-44 Signed DHT Pointer"
+                            HStack {
+                                Text(bridgeTitle)
+                                    .font(.callout.weight(.semibold))
+                                StatusPill(
+                                    ptr.trustedOfficialWitness ? "Official OpenFace Witness" : "Valid Unpinned Signer",
+                                    ptr.trustedOfficialWitness ? .ready : .attention
+                                )
+                            }
+                            if let repo = srv.repoId { Text("Repo: \(repo) · rev \(ptr.revision.prefix(12))").font(.caption.monospaced()) }
+                            Text("v1: \(ptr.infohashV1)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            Text("v2: \(ptr.infohashV2)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            if ptr.hasPickleFiles || ptr.hasPythonCode {
+                                StatusPill("Caution: contains pickle or Python code", .attention)
+                            }
                         }
                     }.padding(10).background(Color.green.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
                 }
@@ -1709,8 +1882,12 @@ struct ModelSwarmHubView: View {
                         ForEach(sha.piratefaceHits) { h in
                             Text("Pirate Face · \(h.repoId) · \(h.path)").font(.caption).fixedSize(horizontal: false, vertical: true)
                         }
-                        if sha.openfaceHits.isEmpty && sha.piratefaceHits.isEmpty {
-                            Text("No matches in local snapshot.").font(.caption).foregroundStyle(.secondary)
+                        ForEach(nostrFaceShaHits) { hit in
+                            Text("NostrFace · \(hit.event.repoId) · rev \(hit.event.revision.prefix(10)) (cached BIP-340)")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }
+                        if sha.openfaceHits.isEmpty && sha.piratefaceHits.isEmpty && nostrFaceShaHits.isEmpty {
+                            Text("No matches in local snapshot or cached NostrFace catalog.").font(.caption).foregroundStyle(.secondary)
                         }
                         if posture.canQueryControlPlane && !lastInspectedSha256.isEmpty {
                             Button(sha256OnlineLoading ? "Searching Pirate Face…" : "Also Search Pirate Face Online") {
@@ -1948,7 +2125,7 @@ struct ModelSwarmHubView: View {
         let req = Req(
             dataDir: Launch.layout.support.path, securityProfile: settings.securityProfile.rawValue,
             selection: choice, includePatterns: includePatterns, useP2p: transport.needsP2P,
-            transportMode: transport.wireValue, allowDht: true, torSocksProxy: viaTor ? Launch.supervisor.torSocket : nil,
+            transportMode: transport.wireValue, allowDht: allowDht, torSocksProxy: viaTor ? Launch.supervisor.torSocket : nil,
             viaTor: viaTor, offlineSessionEnforced: settings.offlineSessionEnforced, explicitP2pConsent: transport.needsP2P
         )
         invokeShareFFI("models.openface_download", params: req) { (res: Result<ModelShareStatusDTO.Transfer, Error>) in
@@ -2020,7 +2197,7 @@ struct ModelSwarmHubView: View {
         let req = Req(
             dataDir: Launch.layout.support.path, repoId: lookup.repoId, quant: lookup.activeQuant, licenseHint: lookup.license,
             expectedRevision: lookup.revision, expectedInfohash: lookup.infohash, expectedManifestFingerprint: lookup.manifestFingerprint,
-            includePatterns: [], useP2p: transport.needsP2P, transportMode: transport.wireValue, allowDht: true,
+            includePatterns: [], useP2p: transport.needsP2P, transportMode: transport.wireValue, allowDht: allowDht,
             torSocksProxy: effectiveTorProxy, viaTor: posture.effectiveControlPlaneTor,
             securityProfile: settings.securityProfile.rawValue, offlineSessionEnforced: settings.offlineSessionEnforced,
             explicitP2pConsent: transport.needsP2P
@@ -2030,6 +2207,137 @@ struct ModelSwarmHubView: View {
             switch res {
             case .success(let t):
                 actionMessage = "Started \(transport.rawValue) for \(t.repoId)."
+                selectedTab = .library
+                loadStatus()
+            case .failure(let err): actionError = SwarmClientLogic.friendlyError(err.localizedDescription)
+            }
+        }
+    }
+
+    private var nostrFaceHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("NostrFace Decentralized Catalog (BIP-340 + BEP-52)").font(.headline)
+            Text("Schnorr-signed KIND:2003 listings synced from nostrface.co, .onion, or directly from Nostr relays.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var nostrFaceActionButtons: some View {
+        HStack(spacing: 6) {
+            Button(nostrFaceLoading ? "Syncing…" : "Sync NostrFace") { syncNostrFace(forceRefresh: true) }
+                .controlSize(.small).disabled(nostrFaceLoading || !posture.canQueryControlPlane)
+            Button(nostrFaceLoading ? "Querying…" : "Query Nostr Relays") { browseNostrFaceRelays() }
+                .controlSize(.small).disabled(nostrFaceLoading || !posture.canQueryControlPlane)
+        }
+    }
+
+    private func loadCachedNostrFace() {
+        nostrFaceSeq += 1
+        let seq = nostrFaceSeq
+        struct Req: Encodable, Sendable { let dataDir: String }
+        struct Res: Decodable, Sendable { let catalog: NostrFaceCatalogDTO? }
+        invokeShareFFI(
+            "models.nostrface_cached_catalog",
+            params: Req(dataDir: Launch.layout.support.path),
+            priority: .utility
+        ) { (res: Result<Res, Error>) in
+            guard seq == nostrFaceSeq else { return }
+            if case .success(let out) = res, let cached = out.catalog {
+                nostrFaceCatalog = cached
+            }
+        }
+    }
+
+    private func syncNostrFace(forceRefresh: Bool) {
+        nostrFaceSeq += 1
+        let seq = nostrFaceSeq
+        nostrFaceLoading = true
+        nostrFaceError = nil
+        struct Req: Encodable, Sendable {
+            let dataDir: String
+            let torSocksProxy: String?
+            let viaTor, forceRefresh, offlineOnly: Bool
+            let securityProfile: String
+            let offlineSessionEnforced: Bool
+        }
+        let req = Req(
+            dataDir: Launch.layout.support.path, torSocksProxy: effectiveTorProxy,
+            viaTor: posture.effectiveControlPlaneTor, forceRefresh: forceRefresh, offlineOnly: false,
+            securityProfile: settings.securityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced
+        )
+        invokeShareFFI("models.nostrface_catalog", params: req) { (res: Result<NostrFaceCatalogDTO, Error>) in
+            guard seq == nostrFaceSeq else { return }
+            nostrFaceLoading = false
+            switch res {
+            case .success(let cat): nostrFaceCatalog = cat
+            case .failure(let err): nostrFaceError = SwarmClientLogic.friendlyError(err.localizedDescription)
+            }
+        }
+    }
+
+    private func browseNostrFaceRelays() {
+        nostrFaceSeq += 1
+        let seq = nostrFaceSeq
+        nostrFaceLoading = true
+        nostrFaceError = nil
+        struct Req: Encodable, Sendable {
+            let dataDir: String
+            let limit: Int
+            let torSocksProxy: String?
+            let viaTor: Bool
+            let securityProfile: String
+            let offlineSessionEnforced: Bool
+        }
+        let req = Req(
+            dataDir: Launch.layout.support.path, limit: 100, torSocksProxy: effectiveTorProxy,
+            viaTor: posture.effectiveControlPlaneTor, securityProfile: settings.securityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced
+        )
+        invokeShareFFI("models.nostrface_relay_browse", params: req) { (res: Result<NostrFaceCatalogDTO, Error>) in
+            guard seq == nostrFaceSeq else { return }
+            nostrFaceLoading = false
+            switch res {
+            case .success(let cat): nostrFaceCatalog = cat
+            case .failure(let err): nostrFaceError = SwarmClientLogic.friendlyError(err.localizedDescription)
+            }
+        }
+    }
+
+    private func startNostrFaceDownload(
+        event: NostrFaceCatalogDTO.Event,
+        rawEventJson: String?,
+        transport: TransportChoice
+    ) {
+        guard !startingNostrFaceRepos.contains(event.repoId) else { return }
+        startingNostrFaceRepos.insert(event.repoId)
+        actionError = nil
+        actionMessage = nil
+        struct Req: Encodable, Sendable {
+            let dataDir, repoId: String
+            let expectedRevision, expectedInfohashV2, rawEventJson: String?
+            let includePatterns: [String]
+            let useP2p: Bool
+            let transportMode: String
+            let allowDht: Bool
+            let torSocksProxy: String?
+            let viaTor: Bool
+            let securityProfile: String
+            let offlineSessionEnforced, explicitP2pConsent: Bool
+        }
+        let req = Req(
+            dataDir: Launch.layout.support.path, repoId: event.repoId, expectedRevision: event.revision,
+            expectedInfohashV2: event.infohashV2, rawEventJson: rawEventJson, includePatterns: [],
+            useP2p: transport.needsP2P, transportMode: transport.wireValue, allowDht: allowDht,
+            torSocksProxy: effectiveTorProxy, viaTor: posture.effectiveControlPlaneTor,
+            securityProfile: settings.securityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced, explicitP2pConsent: transport.needsP2P
+        )
+        invokeShareFFI("models.nostrface_download", params: req) { (res: Result<ModelShareStatusDTO.Transfer, Error>) in
+            startingNostrFaceRepos.remove(event.repoId)
+            switch res {
+            case .success(let t):
+                actionMessage = "Started NostrFace \(transport.rawValue) for \(t.repoId)."
                 selectedTab = .library
                 loadStatus()
             case .failure(let err): actionError = SwarmClientLogic.friendlyError(err.localizedDescription)
@@ -2113,7 +2421,12 @@ struct ModelSwarmHubView: View {
             let securityProfile: String
             let offlineSessionEnforced, explicitSeedConsent: Bool
         }
-        let req = Req(dataDir: Launch.layout.support.path, installId: inst.installId, uploadCapBps: seedingPolicy.uploadCapBps, allowDht: true, securityProfile: settings.securityProfile.rawValue, offlineSessionEnforced: settings.offlineSessionEnforced, explicitSeedConsent: true)
+        let req = Req(
+            dataDir: Launch.layout.support.path, installId: inst.installId,
+            uploadCapBps: seedingPolicy.uploadCapBps, allowDht: allowDht,
+            securityProfile: settings.securityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced, explicitSeedConsent: true
+        )
         invokeShareFFI("models.share_start_seed", params: req) { (res: Result<ModelShareStatusDTO.Transfer, Error>) in
             startingSeedIDs.remove(inst.installId)
             switch res {
@@ -2223,13 +2536,17 @@ struct ModelSwarmHubView: View {
         inspectError = nil
         inspectResult = nil
         sha256FindResult = nil
+        nostrFaceShaHits = []
         serverlessResult = nil
+        lastServerlessRawJson = ""
         if trimmed.hasPrefix("{") {
             struct Req: Encodable, Sendable { let payloadJson: String }
             invokeShareFFI("models.openface_verify_serverless", params: Req(payloadJson: trimmed)) { (res: Result<ServerlessVerifyDTO, Error>) in
                 guard seq == inspectSeq else { return }
                 switch res {
-                case .success(let v): serverlessResult = v
+                case .success(let v):
+                    serverlessResult = v
+                    lastServerlessRawJson = trimmed
                 case .failure(let err): inspectError = SwarmClientLogic.friendlyError(err.localizedDescription)
                 }
             }
@@ -2268,6 +2585,12 @@ struct ModelSwarmHubView: View {
             case .success(let v): sha256FindResult = v
             case .failure(let err): inspectError = SwarmClientLogic.friendlyError(err.localizedDescription)
             }
+        }
+        struct NfShaReq: Encodable, Sendable { let dataDir, sha256: String }
+        invokeShareFFI("models.nostrface_find_sha256", params: NfShaReq(dataDir: Launch.layout.support.path, sha256: sha256)) {
+            (res: Result<[NostrFaceCatalogDTO.Entry], Error>) in
+            guard seq == inspectSeq else { return }
+            if case .success(let hits) = res { nostrFaceShaHits = hits }
         }
     }
 

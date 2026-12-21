@@ -1364,7 +1364,13 @@ fn run_models(action: ModelsAction) -> CliRes {
                 let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).ctx("cloak models inspect-torrent")?;
                 Ok(emit_json_or(json, &mag, |m| println!("Magnet infohash_v1={} infohash_v2={:?} badge={:?} trackers={}", m.infohash_v1, m.infohash_v2, m.trust_badge, m.tracker_hints.len())))
             } else {
-                let bytes = fs::read(PathBuf::from(trimmed)).ctx("cloak models inspect-torrent")?;
+                let bytes = storage::read_bounded_regular_file_if_present(
+                    Path::new(trimmed),
+                    cloak_model_share::MAX_METAINFO_BYTES as u64,
+                    "torrent metainfo",
+                )
+                .ctx("cloak models inspect-torrent")?
+                .ok_or_else(|| CliErr::fail("Torrent file not found."))?;
                 let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).ctx("cloak models inspect-torrent")?;
                 Ok(emit_json_or(json, &tor, |t| println!("Torrent '{}' infohash_v1={} hybrid_v2={} files={} bytes={} badge={:?} installPermitted={}", t.name, t.infohash_v1, t.is_hybrid_v2, t.file_count, t.total_bytes_decimal, t.trust_badge, t.install_permitted)))
             }

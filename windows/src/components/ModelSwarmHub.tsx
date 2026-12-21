@@ -8,6 +8,8 @@ import type {
   DownloadTransportMode,
   LocalTorrentInspectDto,
   ModelShareStatusDto,
+  NostrFaceCatalogEntryDto,
+  NostrFaceCatalogResponseDto,
   OpenFaceAuditedItemDto,
   OpenFaceBrowseResponseDto,
   OpenFaceEndangeredResponseDto,
@@ -20,6 +22,7 @@ import type {
   SeedingPolicyPreset,
   ServerlessVerifyDto,
   Sha256ProvenanceResponseDto,
+  VerifiedNostrFaceEventDto,
   WeightDedupeReportDto,
 } from "../types/cloak";
 import { errText, formatBytes, formatInt } from "../lib/format";
@@ -190,11 +193,13 @@ function devFixtureBrowse(mode: BreakFixtureMode): OpenFaceBrowseResponseDto | n
 }
 
 interface PendingP2pDownload {
-  kind: "openface" | "pirateface";
+  kind: "openface" | "pirateface" | "nostrface";
   transport: DownloadTransportMode;
   selection?: OpenFaceSelectionDto;
   includePatterns: string[];
   pfLookup?: PirateFaceLookupDto;
+  nfEvent?: VerifiedNostrFaceEventDto;
+  rawEventJson?: string | null;
 }
 
 export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
@@ -205,6 +210,8 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
   const [status, setStatus] = useState<ModelShareStatusDto | null>(null);
   const [hw, setHw] = useState<{ ramBytes: number; freeDiskBytes: number | null }>({ ramBytes: 16 * 1073741824, freeDiskBytes: null });
   const [flt, setFlt] = useState({ mirrorUrl: "https://openface.co", query: "", category: "all", health: "all", sortBy: "recommended", fitsOnly: false, safeOnly: true, officialOnly: false, useTor: false, offlineOnly: true });
+  const [allowDht, setAllowDht] = useState(false);
+  const [nfCatalog, setNfCatalog] = useState<NostrFaceCatalogResponseDto | null>(null);
   const [snapshotInfo, setSnapshotInfo] = useState<OpenFaceSnapshotSyncDto | null>(null);
   const [browse, setBrowse] = useState<OpenFaceBrowseResponseDto | null>(null);
   const [browseLimit, setBrowseLimit] = useState(12);
@@ -223,7 +230,15 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
   const [dedupe, setDedupe] = useState<WeightDedupeReportDto | null>(null);
   const [confirmDedupe, setConfirmDedupe] = useState(false);
   const [cs, setCs] = useState({ roots: [] as DiscoveredModelRootDto[], customDir: "", scan: null as CrossSeedScanResultDto | null });
-  const [insp, setInsp] = useState({ input: "", torrent: null as LocalTorrentInspectDto | null, sha: null as Sha256ProvenanceResponseDto | null, serverless: null as ServerlessVerifyDto | null, lastSha: "" });
+  const [insp, setInsp] = useState({
+    input: "",
+    torrent: null as LocalTorrentInspectDto | null,
+    sha: null as Sha256ProvenanceResponseDto | null,
+    nfSha: [] as NostrFaceCatalogEntryDto[],
+    serverless: null as ServerlessVerifyDto | null,
+    rawServerless: "",
+    lastSha: "",
+  });
   const [pack, setPack] = useState({ folder: "", repoId: "", revision: "", license: "Apache-2.0" });
   const [pendingP2p, setPendingP2p] = useState<PendingP2pDownload | null>(null);
   const [pendingSeedId, setPendingSeedId] = useState<string | null>(null);
@@ -234,7 +249,7 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
 
   const op = useKeyedAsync();
   const statusSeq = useSeqGuard(), browseSeq = useSeqGuard(), previewSeq = useSeqGuard(), inspectSeq = useSeqGuard();
-  const pfLookupSeq = useSeqGuard(), policySeq = useSeqGuard(), dedupeSeq = useSeqGuard();
+  const pfLookupSeq = useSeqGuard(), nfSeq = useSeqGuard(), policySeq = useSeqGuard(), dedupeSeq = useSeqGuard();
   const autoLoadedRef = useRef(false);
   const browseRef = useRef<OpenFaceBrowseResponseDto | null>(null);
   browseRef.current = browse;
@@ -344,6 +359,13 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
   }, [refreshStatus, state.securityProfile, state.offlineSessionEnforced]);
 
   useEffect(() => {
+    const seq = nfSeq.next();
+    void cloakIpc.getCachedNostrFaceCatalog().then((cat) => {
+      if (nfSeq.isCurrent(seq) && cat) setNfCatalog(cat);
+    }, () => {});
+  }, [nfSeq]);
+
+  useEffect(() => {
     void cloakIpc.getLocalModelsEnhanced().then((e) => {
       setHw({ ramBytes: (e.catalog.memoryGb ?? 16) * 1073741824, freeDiskBytes: e.catalog.freeDiskBytes ?? null });
     }, () => {});
@@ -357,7 +379,13 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
     window.history.replaceState({}, "", url.toString());
   }, [devFixture]);
 
-  useEffect(() => { if (!posture.p2pAllowed) { setPendingP2p(null); setPendingSeedId(null); } }, [posture.p2pAllowed]);
+  useEffect(() => {
+    if (!posture.p2pAllowed) {
+      setPendingP2p(null);
+      setPendingSeedId(null);
+      setAllowDht(false);
+    }
+  }, [posture.p2pAllowed]);
   useEffect(() => { if (pendingSeedId && activeStatus?.seedBlocks?.[pendingSeedId]) setPendingSeedId(null); }, [pendingSeedId, activeStatus]);
   usePolling(devFixture === "live" && ongoing.length > 0, 1500, refreshStatus);
 
@@ -401,7 +429,7 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
       try {
         const t = await cloakIpc.startOpenFaceDownload({
           selection, includePatterns, useP2p: needsP2p, transportMode: transport,
-          allowDht: true, viaTor: posture.effectiveTor || selection.mirrorUrl.toLowerCase().includes(".onion"),
+          allowDht, viaTor: posture.effectiveTor || selection.mirrorUrl.toLowerCase().includes(".onion"),
           explicitP2pConsent: needsP2p,
         });
         setNotice(`Started ${TRANSFER_KIND[t.kind] ?? transport} download for ${t.repoId}.`);
@@ -419,9 +447,23 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
       const t = await cloakIpc.startPirateFaceDownload({
         repoId: lookup.repoId, quant: lookup.activeQuant, includePatterns: [], licenseHint: lookup.license,
         expectedRevision: lookup.revision, expectedInfohash: lookup.infohash, expectedManifestFingerprint: lookup.manifestFingerprint ?? null,
-        useP2p: needsP2p, transportMode: transport, allowDht: true, viaTor: posture.effectiveTor, explicitP2pConsent: needsP2p,
+        useP2p: needsP2p, transportMode: transport, allowDht, viaTor: posture.effectiveTor, explicitP2pConsent: needsP2p,
       });
       setNotice(`Started Pirate Face ${TRANSFER_KIND[t.kind] ?? transport} for ${t.repoId}.`);
+      setTab("library");
+      await refreshStatus();
+    });
+  };
+
+  const startNfDl = (ev: VerifiedNostrFaceEventDto, transport: DownloadTransportMode, rawEventJson?: string | null) => {
+    const needsP2p = transport !== "httpsOnly";
+    void runSwarmOp(`nf:${ev.repoId}`, async () => {
+      const t = await cloakIpc.startNostrFaceDownload({
+        repoId: ev.repoId, includePatterns: [], expectedRevision: ev.revision, expectedInfohashV2: ev.infohashV2,
+        rawEventJson: rawEventJson ?? null, useP2p: needsP2p, transportMode: transport, allowDht,
+        viaTor: posture.effectiveTor, explicitP2pConsent: needsP2p,
+      });
+      setNotice(`Started NostrFace ${TRANSFER_KIND[t.kind] ?? transport} for ${t.repoId}.`);
       setTab("library");
       await refreshStatus();
     });
@@ -454,15 +496,26 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
     const raw = insp.input.trim();
     if (!raw) return;
     const seq = inspectSeq.next();
-    setInsp((p) => ({ ...p, torrent: null, sha: null, serverless: null, lastSha: isHexSha256(raw) ? raw.toLowerCase() : "" }));
+    setInsp((p) => ({
+      ...p,
+      torrent: null,
+      sha: null,
+      nfSha: [],
+      serverless: null,
+      rawServerless: "",
+      lastSha: isHexSha256(raw) ? raw.toLowerCase() : "",
+    }));
     void op.run("inspect", async () => {
       try {
         if (raw.startsWith("{")) {
           const sv = await cloakIpc.verifyOpenFaceServerless({ payloadJson: raw });
-          if (inspectSeq.isCurrent(seq)) setInsp((p) => ({ ...p, serverless: sv }));
+          if (inspectSeq.isCurrent(seq)) setInsp((p) => ({ ...p, serverless: sv, rawServerless: raw }));
         } else if (isHexSha256(raw)) {
-          const sh = await cloakIpc.findOpenFaceSha256({ sha256: raw.toLowerCase(), includePirateface: false });
-          if (inspectSeq.isCurrent(seq)) setInsp((p) => ({ ...p, sha: sh }));
+          const [sh, nfHits] = await Promise.all([
+            cloakIpc.findOpenFaceSha256({ sha256: raw.toLowerCase(), includePirateface: false }),
+            cloakIpc.findNostrFaceSha256(raw.toLowerCase()),
+          ]);
+          if (inspectSeq.isCurrent(seq)) setInsp((p) => ({ ...p, sha: sh, nfSha: nfHits }));
         } else {
           const tr = await cloakIpc.inspectLocalTorrent(raw);
           if (inspectSeq.isCurrent(seq)) setInsp((p) => ({ ...p, torrent: tr }));
@@ -525,6 +578,18 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
               );
             })}
             <label className="inline-flex items-center gap-1 text-sec"><input type="checkbox" disabled={flt.offlineOnly} checked={flt.useTor} onChange={(e) => patchFlt({ useTor: e.target.checked })} />Via Tor</label>
+            <label
+              className="inline-flex items-center gap-1 text-sec"
+              title="Opt in to BitTorrent Mainline DHT peer discovery when P2P transfers or seeding are active. Off by default."
+            >
+              <input
+                type="checkbox"
+                disabled={!posture.p2pAllowed}
+                checked={allowDht}
+                onChange={(e) => setAllowDht(e.target.checked)}
+              />
+              Allow DHT
+            </label>
           </div>
           <div className="flex flex-wrap items-center gap-2 tabular-nums text-muted">
             <span>{ramGb} GB RAM{hw.freeDiskBytes != null ? ` · ${formatBytes(hw.freeDiskBytes)} free` : ""}</span>
@@ -667,6 +732,90 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
 
         {tab === "spotlight" && (
           <div className="space-y-3">
+            <SubtlePanel className="p-3 space-y-2">
+              <ItemRow
+                primary={<span className="font-semibold">NostrFace Decentralized Catalog (BIP-340 + BEP-52)</span>}
+                secondary="Schnorr-signed KIND:2003 listings synced from nostrface.co, .onion, or directly from Nostr relays."
+                actions={
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={op.isBusy("nfSync") || !posture.canQueryControlPlane}
+                      onClick={() => {
+                        const seq = nfSeq.next();
+                        void runSwarmOp("nfSync", async () => {
+                          const cat = await cloakIpc.syncNostrFaceCatalog({
+                            forceRefresh: true,
+                            offlineOnly: false,
+                            viaTor: posture.effectiveTor,
+                          });
+                          if (nfSeq.isCurrent(seq)) setNfCatalog(cat);
+                        });
+                      }}
+                      className="cloak-btn-secondary text-[11px]"
+                    >
+                      {op.isBusy("nfSync") ? "Syncing…" : "Sync NostrFace"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={op.isBusy("nfRelay") || !posture.canQueryControlPlane}
+                      onClick={() => {
+                        const seq = nfSeq.next();
+                        void runSwarmOp("nfRelay", async () => {
+                          const cat = await cloakIpc.browseNostrFaceRelays({ limit: 100, viaTor: posture.effectiveTor });
+                          if (nfSeq.isCurrent(seq)) setNfCatalog(cat);
+                        });
+                      }}
+                      className="cloak-btn-secondary text-[11px]"
+                    >
+                      {op.isBusy("nfRelay") ? "Querying…" : "Query Nostr Relays"}
+                    </button>
+                  </div>
+                }
+              />
+              {nfCatalog && (
+                <p className="text-[11px] text-muted tabular-nums">
+                  {formatInt(nfCatalog.entries.length)} verified · {nfCatalog.apiBase}{nfCatalog.fromCache ? " (cached)" : ""}
+                </p>
+              )}
+              {nfCatalog?.entries.slice(0, 8).map((entry) => {
+                const ev = entry.event;
+                const busy = op.isBusy(`nf:${ev.repoId}`);
+                return (
+                  <SubtlePanel key={`${ev.eventId}:${ev.repoId}`} className="p-2.5 space-y-1.5 text-[11.5px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <strong dir="auto">{ev.repoId}</strong>
+                      {ev.trustedOfficialIndexer && <StatusPill tone="green">Official Indexer</StatusPill>}
+                      {entry.openfaceWitnessVerified && <StatusPill tone="green">OpenFace Verified</StatusPill>}
+                      {ev.seedingEligible && <StatusPill tone="green">Seedable</StatusPill>}
+                    </div>
+                    <p className="text-[11px] text-muted tabular-nums">
+                      {seederClarityLabel(entry.seeders)} · {formatBytes(ev.totalSizeBytes)} ·{" "}
+                      {cleanLicense(ev.license)} · rev {ev.revision.slice(0, 10)}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={!posture.httpsAllowed || busy}
+                        onClick={() => startNfDl(ev, "httpsOnly")}
+                        className="cloak-btn-primary text-[11px]"
+                      >
+                        {busy ? "Starting…" : "Download Fast HTTPS"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!posture.p2pAllowed || busy || (!ev.trustedOfficialIndexer && !entry.openfaceWitnessVerified)}
+                        onClick={() => setPendingP2p({ kind: "nostrface", transport: "autoHybrid", includePatterns: [], nfEvent: ev })}
+                        className="cloak-btn-secondary text-[11px]"
+                      >
+                        Download Hybrid P2P…
+                      </button>
+                    </div>
+                  </SubtlePanel>
+                );
+              })}
+            </SubtlePanel>
+
             <SubtlePanel className="p-3 space-y-2">
               <ItemRow primary={<span className="font-semibold">Pirate Face Live Spotlight</span>}
                 secondary="Community seeding campaigns cross-checked against your local verified OpenFace snapshot."
@@ -845,17 +994,85 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
               <p className="font-semibold">Offline Cryptographic Verifier</p>
               <p className="text-[11.5px] text-sec">Verify a .torrent file path, magnet: URI, 64-hex file SHA-256, or serverless BEP-44 DHT / Nostr NIP-35 kind:2003 JSON record completely offline.</p>
               <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); runInspect(); }}>
-                <input aria-label="Torrent, magnet, SHA-256, or BEP-44/Nostr JSON" maxLength={65536} value={insp.input} onChange={(e) => { inspectSeq.invalidate(); setInsp({ input: e.target.value, torrent: null, sha: null, serverless: null, lastSha: "" }); }} placeholder="Paste .torrent path, magnet:, 64-hex SHA-256, or BEP-44 / Nostr JSON…" className="cloak-input font-mono-cloak min-w-0 flex-1" />
+                <input
+                  aria-label="Torrent, magnet, SHA-256, or BEP-44/Nostr JSON"
+                  maxLength={65536}
+                  value={insp.input}
+                  onChange={(e) => {
+                    inspectSeq.invalidate();
+                    setInsp({
+                      input: e.target.value,
+                      torrent: null,
+                      sha: null,
+                      nfSha: [],
+                      serverless: null,
+                      rawServerless: "",
+                      lastSha: "",
+                    });
+                  }}
+                  placeholder="Paste .torrent path, magnet:, 64-hex SHA-256, or BEP-44 / Nostr JSON…"
+                  className="cloak-input font-mono-cloak min-w-0 flex-1"
+                />
                 <button type="submit" disabled={!insp.input.trim() || op.isBusy("inspect")} className="cloak-btn-primary shrink-0">Inspect</button>
               </form>
               {insp.serverless && (
-                <SubtlePanel className="p-2.5 space-y-1 text-[11.5px]">
-                  <p className="font-semibold">{insp.serverless.kind === "nostrNip35" ? `Verified Nostr NIP-35 · ${insp.serverless.repoId}` : "Verified BEP-44 Signed DHT Pointer"}</p>
-                  {(() => {
-                    const ptr = insp.serverless.kind === "nostrNip35" ? insp.serverless.witnessPointer : insp.serverless;
+                <SubtlePanel className="p-2.5 space-y-1.5 text-[11.5px]">
+                  {insp.serverless.kind === "nostrFace" ? (() => {
+                    const nf = insp.serverless;
                     return (
                       <>
-                        <StatusPill tone={ptr.trustedOfficialWitness ? "green" : "amber"}>{ptr.trustedOfficialWitness ? "Official OpenFace Witness" : "Valid Unpinned Signer"}</StatusPill>
+                        <p className="font-semibold">Verified NostrFace KIND:2003 (BIP-340) · {nf.repoId}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          <StatusPill tone={nf.trustedOfficialIndexer ? "green" : "amber"}>
+                            {nf.trustedOfficialIndexer ? "Official NostrFace Indexer" : "Valid Community Signer"}
+                          </StatusPill>
+                          {(nf.pickleWarningFiles.length > 0 || nf.hasPythonCode) && (
+                            <StatusPill tone="amber">Caution: pickle / Python</StatusPill>
+                          )}
+                        </div>
+                        <p className="font-mono-cloak text-[11px] text-muted break-all">
+                          rev {nf.revision.slice(0, 12)} · {formatBytes(nf.totalSizeBytes)} · v1: {nf.infohashV1} · v2: {nf.infohashV2}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={!posture.httpsAllowed || op.isBusy(`nf:${nf.repoId}`)}
+                            onClick={() => startNfDl(nf, "httpsOnly", insp.rawServerless)}
+                            className="cloak-btn-primary text-[11px]"
+                          >
+                            Download Fast HTTPS
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!posture.p2pAllowed || op.isBusy(`nf:${nf.repoId}`)}
+                            onClick={() =>
+                              setPendingP2p({
+                                kind: "nostrface",
+                                transport: "autoHybrid",
+                                includePatterns: [],
+                                nfEvent: nf,
+                                rawEventJson: insp.rawServerless,
+                              })
+                            }
+                            className="cloak-btn-secondary text-[11px]"
+                          >
+                            Download Hybrid P2P…
+                          </button>
+                        </div>
+                      </>
+                    );
+                  })() : (() => {
+                    const ptr = insp.serverless.kind === "nostrNip35" ? insp.serverless.witnessPointer : insp.serverless;
+                    const title =
+                      insp.serverless.kind === "nostrNip35"
+                        ? `Verified Nostr NIP-35 · ${insp.serverless.repoId}`
+                        : "Verified BEP-44 Signed DHT Pointer";
+                    return (
+                      <>
+                        <p className="font-semibold">{title}</p>
+                        <StatusPill tone={ptr.trustedOfficialWitness ? "green" : "amber"}>
+                          {ptr.trustedOfficialWitness ? "Official OpenFace Witness" : "Valid Unpinned Signer"}
+                        </StatusPill>
                         <p className="font-mono-cloak text-[11px] text-muted break-all">v1: {ptr.infohashV1} · v2: {ptr.infohashV2}</p>
                       </>
                     );
@@ -872,7 +1089,19 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                 <SubtlePanel className="p-2.5 text-[11.5px] space-y-1">
                   {insp.sha.openfaceHits.map((h) => <p key={`${h.repoId}:${h.filePath}`}>OpenFace · <strong dir="auto">{h.repoId}</strong> · {h.filePath} ({plural(h.locallyVerifiedWitnesses, "verified signer", "verified signers")})</p>)}
                   {insp.sha.piratefaceHits.map((h) => <p key={`${h.repoId}:${h.path}`}>Pirate Face · <strong dir="auto">{h.repoId}</strong> · {h.path}</p>)}
-                  {insp.sha.openfaceHits.length === 0 && insp.sha.piratefaceHits.length === 0 && <p className="text-sec">No matches found in local snapshot.</p>}
+                  {insp.nfSha.map((h) => (
+                    <p key={`${h.event.eventId}:${h.event.repoId}`}>
+                      NostrFace · <strong dir="auto">{h.event.repoId}</strong> · rev{" "}
+                      {h.event.revision.slice(0, 10)} (cached BIP-340)
+                    </p>
+                  ))}
+                  {insp.sha.openfaceHits.length === 0
+                    && insp.sha.piratefaceHits.length === 0
+                    && insp.nfSha.length === 0 && (
+                      <p className="text-sec">
+                        No matches found in local snapshot or cached NostrFace catalog.
+                      </p>
+                    )}
                   {posture.canQueryControlPlane && insp.lastSha && (
                     <button type="button" disabled={op.isBusy("shaOnline")} onClick={() => {
                       const seq = inspectSeq.next();
@@ -980,12 +1209,27 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
       <ConfirmModal open={pendingP2p !== null} title="Join BitTorrent Swarm?" confirmLabel="Download via Confined P2P" onClose={() => setPendingP2p(null)} onConfirm={() => {
         if (pendingP2p?.kind === "openface" && pendingP2p.selection) startOpenFaceDl(pendingP2p.selection, pendingP2p.includePatterns, pendingP2p.transport);
         else if (pendingP2p?.kind === "pirateface" && pendingP2p.pfLookup) startPfDl(pendingP2p.pfLookup, pendingP2p.transport);
+        else if (pendingP2p?.kind === "nostrface" && pendingP2p.nfEvent) {
+          startNfDl(pendingP2p.nfEvent, pendingP2p.transport, pendingP2p.rawEventJson);
+        }
         setPendingP2p(null);
       }} body={<p className="text-[12.5px] text-sec">Joining a BitTorrent swarm exposes your IP address to public trackers and peers. Cloak runs the worker inside OS confinement with uploads disabled until every file passes SHA-256 verification. Seeding stays OFF afterward unless you separately enable it.</p>} />
 
       <ConfirmModal open={pendingSeedId !== null} title="Start Read-Only Seeding?" confirmLabel={`Start Seeding (${formatSpeedBps(policy.uploadCapBps)})`} onClose={() => setPendingSeedId(null)} onConfirm={() => {
-        const id = pendingSeedId; setPendingSeedId(null);
-        if (id) void runSwarmOp(`seed:${id}`, async () => { await cloakIpc.startModelShareSeed({ installId: id, uploadCapBps: policy.uploadCapBps, allowDht: true, explicitSeedConsent: true }); await refreshStatus(); setNotice("Started confined read-only seeding."); });
+        const id = pendingSeedId;
+        setPendingSeedId(null);
+        if (id) {
+          void runSwarmOp(`seed:${id}`, async () => {
+            await cloakIpc.startModelShareSeed({
+              installId: id,
+              uploadCapBps: policy.uploadCapBps,
+              allowDht,
+              explicitSeedConsent: true,
+            });
+            await refreshStatus();
+            setNotice("Started confined read-only seeding.");
+          });
+        }
       }} body={<p className="text-[12.5px] text-sec">Public BitTorrent peers can see your IP address. Uploads are capped at {formatSpeedBps(policy.uploadCapBps)} up to {formatBytes(policy.byteBudget)} or {policy.ttlHours} h.</p>} />
 
       <ConfirmModal open={confirmDedupe} title="Apply Copy-on-Write Deduplication?" confirmLabel="Reclaim Disk Space" onClose={() => setConfirmDedupe(false)} onConfirm={() => {

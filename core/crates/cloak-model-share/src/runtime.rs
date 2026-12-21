@@ -30,6 +30,10 @@ use crate::coordinator::{
 };
 use crate::fastfetch::{FastFetchProgress, FastFetchSources, download_files_fastfetch};
 use crate::mcp::{SwarmDownloadProposal, list_swarm_proposals};
+use crate::nostrface::{
+    NostrFacePackageRequest, build_nostrface_verified_package_from_parts,
+    build_nostrface_webseed_package_from_event, merged_trackers, validate_nostrface_api_url_with_tor,
+};
 use crate::openface::{
     ControlPlaneContext, OPENFACE_DEFAULT_TRACKERS, OpenFaceCatalogEntry, OpenFaceError,
     OpenFaceManifest, OpenFaceSecurityAudit, OpenFaceSelection, OpenFaceSourceRecord,
@@ -41,7 +45,8 @@ use crate::openface::{
 };
 use crate::pirateface::{PirateFacePackageRequest, fetch_pirateface_verified_package};
 use crate::sandbox::{WorkerSandboxPosture, probe_worker_sandbox_posture};
-use crate::snapshot::{SnapshotSyncResult, snapshot_local_status};
+use crate::serverless::{NOSTRFACE_OFFICIAL_PUBKEY_HEX, NostrEventRaw, VerifiedNostrFaceEvent, verify_nostrface_event_struct};
+use crate::snapshot::{SnapshotSyncResult, snapshot_local_status, verified_manifests_in_local_snapshot};
 use crate::storage_interop::{
     CrossSeedIngestResult, CrossSeedMatchedFile, stage_cross_seed_package,
 };
@@ -49,7 +54,7 @@ use crate::transport::{
     RqbitTransport, TorrentTransferStats, TransferMode, TransferSessionSpec, TransportCapabilities,
 };
 use crate::worker_ipc::{
-    WorkerClientHandle, WorkerIpcRequest, WorkerIpcResponse, WorkerLaunchConfig,
+    WorkerClientHandle, WorkerIpcError, WorkerIpcRequest, WorkerIpcResponse, WorkerLaunchConfig,
     launch_confined_worker, resolve_share_worker_binary,
 };
 
@@ -460,15 +465,91 @@ pub struct PirateFaceDownloadRequest {
     pub explicit_p2p_consent: bool,
 }
 
-struct PrepareJobContext<'a> {
-    data_dir: &'a Path,
-    id: Uuid,
-    prefix: &'static str,
-    use_p2p: bool,
-    source: ModelTransferSource,
-    profile: SecurityProfile,
-    offline_session_enforced: bool,
-    sandbox_enforced: bool,
+// Only Rust callers can pass the verifier's typed result directly. Wire input needs
+// the original signed event, since its derived inventory no longer contains the signature.
+fn signed_nostrface_event<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<VerifiedNostrFaceEvent>, D::Error> {
+    Option::<NostrEventRaw>::deserialize(deserializer)?.map(|raw| {
+        verify_nostrface_event_struct(&raw, &[NOSTRFACE_OFFICIAL_PUBKEY_HEX], Utc::now().timestamp())
+            .map_err(serde::de::Error::custom)
+    }).transpose()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NostrFaceDownloadRequest {
+    #[serde(default, deserialize_with = "signed_nostrface_event")]
+    pub preverified_event: Option<VerifiedNostrFaceEvent>,
+    pub data_dir: PathBuf,
+    pub api_base: Option<String>,
+    pub repo_id: String,
+    pub include_patterns: Vec<String>,
+    pub expected_revision: Option<String>,
+    pub expected_infohash_v2: Option<String>,
+    pub use_p2p: bool,
+    pub transport_mode: Option<DownloadTransportMode>,
+    pub allow_dht: bool,
+    pub tor_socks_proxy: Option<String>,
+    pub via_tor: bool,
+    pub profile: SecurityProfile,
+    pub offline_session_enforced: bool,
+    pub explicit_p2p_consent: bool,
+}
+
+struct MetadataStage {
+    dir: PathBuf,
+    worker: Option<WorkerClientHandle>,
+}
+
+impl MetadataStage {
+    fn create(data_dir: &Path, id: Uuid) -> Result<Self, OpenFaceError> {
+        let root = data_dir.join("model-share/staging");
+        let dir = root.join(format!("magnet-{}", id.simple()));
+        cloak_core::storage::reject_symlink_path(&root)
+            .and_then(|()| fs::create_dir_all(&root))
+            .and_then(|()| fs::create_dir(&dir))
+            .map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        let stage = Self { dir, worker: None };
+        cloak_core::storage::make_owner_only_dir(&stage.dir).map_err(|e| OpenFaceError::Io(e.to_string()))?;
+        Ok(stage)
+    }
+
+    async fn resolve(
+        &mut self,
+        job_id: &str,
+        event: &VerifiedNostrFaceEvent,
+        allow_dht: bool,
+        hybrid: bool,
+    ) -> Result<Option<Vec<u8>>, OpenFaceError> {
+        let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
+            .ok_or_else(|| OpenFaceError::Transfer("The confined download worker is unavailable.".into()))?;
+        let handle = launch_confined_worker(WorkerLaunchConfig {
+            worker_bin,
+            job_id: job_id.into(),
+            writable_staging_dir: Some(self.dir.clone()),
+            readonly_seed_dir: None,
+        }).await.map_err(|e| OpenFaceError::Transfer(e.to_string()))?;
+        let result = self.worker.insert(handle).resolve_magnet_metadata(
+            event.magnet_uri.clone(),
+            merged_trackers(event, Vec::new()),
+            allow_dht,
+            if hybrid { HYBRID_P2P_WARMUP_SECS } else { 60 },
+        ).await;
+        match result {
+            Ok((bytes, hash)) if hash.eq_ignore_ascii_case(&event.infohash_v1) => Ok(Some(bytes)),
+            Ok(_) => Err(OpenFaceError::VerificationFailed("The magnet hash differs from the listing.".into())),
+            Err(WorkerIpcError::MagnetTimeout) if hybrid => Ok(None),
+            Err(e) => Err(OpenFaceError::Transfer(e.to_string())),
+        }
+    }
+}
+
+impl Drop for MetadataStage {
+    fn drop(&mut self) {
+        drop(self.worker.take());
+        let _ = fs::remove_dir_all(&self.dir);
+    }
 }
 
 struct VerifiedDownloadStart<'a> {
@@ -499,16 +580,12 @@ struct PreparedDownloadStart {
 }
 
 impl PreparedDownloadStart {
-    fn prepare_ctx<'a>(&self, data_dir: &'a Path, prefix: &'static str) -> PrepareJobContext<'a> {
-        PrepareJobContext {
-            data_dir,
-            id: self.id,
-            prefix,
-            use_p2p: !matches!(self.effective_mode, DownloadTransportMode::HttpsOnly),
-            source: self.source,
+    fn control_plane<'a>(&self, tor_socks_proxy: Option<&'a str>, via_tor: bool) -> ControlPlaneContext<'a> {
+        ControlPlaneContext {
+            tor_socks_proxy,
+            via_tor,
             profile: self.eff_profile,
             offline_session_enforced: self.eff_offline,
-            sandbox_enforced: self.sandbox_enforced,
         }
     }
 }
@@ -1078,7 +1155,7 @@ impl ShareRuntimeManager {
         req: OpenFaceDownloadRequest,
     ) -> Result<LiveTransferStatus, OpenFaceError> {
         let tor_routed = req.via_tor || mirror_url_is_tor_onion(Some(&req.selection.mirror_url));
-        let mut s = self.begin_verified_download(VerifiedDownloadStart {
+        let s = self.begin_verified_download(VerifiedDownloadStart {
             transport_mode: req.transport_mode,
             use_p2p: req.use_p2p,
             profile: req.profile,
@@ -1101,15 +1178,9 @@ impl ShareRuntimeManager {
             req.tor_socks_proxy.as_deref(),
             tor_routed,
         );
-        let prep_ctx = s.prepare_ctx(&req.data_dir, "openface");
-        let prepared = unless_stopped(&mut s.signals.stop, lookup)
-            .await
-            .unwrap_or(Err(OpenFaceError::Stopped))
-            .and_then(|(pkg, record)| {
-                let job = self.prepare_download_job(&prep_ctx, &pkg, &s.signals.stop)?;
-                Ok((pkg, Some(record), job))
-            });
-        self.launch_prepared_download(req.data_dir, s.status, prepared, s.signals, s.effective_mode, true, req.allow_dht)
+        self.launch_prepared_download(&req.data_dir, s, "openface", req.allow_dht, async {
+            lookup.await.map(|(pkg, record)| (pkg, Some(record), true))
+        }).await
     }
 
     /// Starts a verified HTTPS or opt-in confined P2P download for a Pirate Face Spotlight / repo
@@ -1118,14 +1189,8 @@ impl ShareRuntimeManager {
         self: &Arc<Self>,
         req: PirateFaceDownloadRequest,
     ) -> Result<LiveTransferStatus, OpenFaceError> {
-        let infohash_v1 = req
-            .expected_infohash
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_default()
-            .to_string();
-        let mut s = self.begin_verified_download(VerifiedDownloadStart {
+        let infohash_v1 = req.expected_infohash.as_deref().unwrap_or_default().trim().to_owned();
+        let s = self.begin_verified_download(VerifiedDownloadStart {
             transport_mode: req.transport_mode,
             use_p2p: req.use_p2p,
             profile: req.profile,
@@ -1152,63 +1217,139 @@ impl ShareRuntimeManager {
                 expected_infohash: req.expected_infohash.as_deref(),
                 expected_manifest_fingerprint: req.expected_manifest_fingerprint.as_deref(),
             },
-            ControlPlaneContext {
-                tor_socks_proxy: req.tor_socks_proxy.as_deref(),
-                via_tor: req.via_tor,
-                profile: s.eff_profile,
-                offline_session_enforced: s.eff_offline,
-            },
+            s.control_plane(req.tor_socks_proxy.as_deref(), req.via_tor),
         );
-        let prep_ctx = s.prepare_ctx(&req.data_dir, "pirateface");
-        let mut hf_backed_out = true;
-        let prepared = unless_stopped(&mut s.signals.stop, lookup)
-            .await
+        self.launch_prepared_download(&req.data_dir, s, "pirateface", req.allow_dht, async {
+            lookup.await.map(|(pkg, hf)| (pkg, None, hf))
+        }).await
+    }
+
+    pub async fn start_nostrface_download(
+        self: &Arc<Self>,
+        req: NostrFaceDownloadRequest,
+    ) -> Result<LiveTransferStatus, OpenFaceError> {
+        let via_tor = req.via_tor || mirror_url_is_tor_onion(req.api_base.as_deref());
+        let mut s = self.begin_verified_download(VerifiedDownloadStart {
+            transport_mode: req.transport_mode,
+            use_p2p: req.use_p2p,
+            profile: req.profile,
+            offline_session_enforced: req.offline_session_enforced,
+            explicit_p2p_consent: req.explicit_p2p_consent,
+            tor_routed: via_tor,
+            dl_label: "NostrFace model download",
+            cp_label: "NostrFace catalog access",
+            repo_id: &req.repo_id,
+            infohash_v1: String::new(),
+            infohash_v2: req.expected_infohash_v2.clone(),
+            selection: None,
+            include_patterns: &req.include_patterns,
+        })?;
+        let lookup = NostrFacePackageRequest {
+            data_dir: Some(&req.data_dir),
+            api_base: req.api_base.as_deref(),
+            openface_mirror: None,
+            repo_id: &req.repo_id,
+            include_patterns: &req.include_patterns,
+            expected_revision: req.expected_revision.as_deref(),
+            expected_infohash_v2: req.expected_infohash_v2.as_deref(),
+            control_plane: s.control_plane(req.tor_socks_proxy.as_deref(), via_tor),
+        };
+        let mode = s.effective_mode;
+        let mut stage = None;
+        let prepare = async {
+            let base = validate_nostrface_api_url_with_tor(lookup.api_base, via_tor)?;
+            let listing = lookup.resolve_listing(req.preverified_event, &base).await?;
+            let event = &listing.event;
+            listing.validate_for_download()?;
+            let hf_backed = listing.https_available();
+            let manifests = verified_manifests_in_local_snapshot(&req.data_dir);
+            let bytes = match lookup.canonical_torrent(event).await {
+                Ok(bytes) => Some(bytes),
+                Err(OpenFaceError::Network(_)) if mode == DownloadTransportMode::HttpsOnly => None,
+                Err(OpenFaceError::Network(_)) => {
+                    // Apply the coordinator's P2P trust rule before any peer discovery.
+                    if !event.trusted_official_indexer && event.witness(&manifests).is_none() {
+                        return Err(OpenFaceError::PolicyDenied("This listing lacks a trusted signature for P2P.".into()));
+                    }
+                    let hybrid = mode == DownloadTransportMode::AutoHybrid && hf_backed;
+                    let stage = stage.insert(MetadataStage::create(&req.data_dir, s.id)?);
+                    stage.resolve(&s.status.id, event, req.allow_dht, hybrid).await?
+                }
+                Err(e) => return Err(e),
+            };
+            let mut pkg = match bytes {
+                Some(bytes) => build_nostrface_verified_package_from_parts(
+                    &base, event, bytes, &req.include_patterns, &manifests,
+                )?,
+                None => build_nostrface_webseed_package_from_event(&base, event, &req.include_patterns, &manifests)?,
+            };
+            listing.apply_health(&mut pkg);
+            Ok((pkg, None, hf_backed))
+        };
+        let prepared = unless_stopped(&mut s.signals.stop, prepare).await.unwrap_or(Err(OpenFaceError::Stopped));
+        if let Some(handle) = stage.as_mut().and_then(|stage| stage.worker.take())
+            && handle.stop_bounded().await.is_err()
+        {
+            let _ = s.signals.exited.send(false);
+            if self.release_handle(&s.status.id) {
+                self.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(&s.status.id);
+            }
+            return Err(OpenFaceError::Transfer(UNCONFIRMED_STOP.into()));
+        }
+        drop(stage);
+        self.launch_prepared_download(&req.data_dir, s, "nostrface", req.allow_dht, async { prepared }).await
+    }
+
+    fn prepare_verified_install_job(
+        &self,
+        data_dir: &Path,
+        prefix: &str,
+        s: &PreparedDownloadStart,
+        pkg: &OpenFaceVerifiedPackage,
+    ) -> Result<crate::coordinator::TransferJobRecord, OpenFaceError> {
+        self.with_coordinator(data_dir, |coord| {
+            if *s.signals.stop.borrow() {
+                return Err(CoordinatorError::PolicyRevoked(STOPPED_REASON.into()));
+            }
+            let (profile, offline) = self.enforce_policy_for_start(s.eff_profile, s.eff_offline, s.source, "Swarm model download")
+                .map_err(CoordinatorError::PolicyRevoked)?;
+            coord.sync_policy(profile, offline)?;
+            let badge = pkg.audited.trust_badge;
+            let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), badge, None, s.sandbox_enforced)?;
+            let available = available_volume_bytes(data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
+            let transport = if s.effective_mode == DownloadTransportMode::HttpsOnly { "https" } else { "p2p" };
+            let key = format!("{prefix}-{}-{transport}-{}", pkg.audited.infohash_v1, s.id.simple());
+            coord.start_install_job_with_id(s.id, &key, &plan, s.source, available, s.sandbox_enforced, 4 * 3600)
+        }).map_err(|e| OpenFaceError::Transfer(e.to_string()))
+    }
+
+    async fn launch_prepared_download(
+        self: &Arc<Self>,
+        data_dir: &Path,
+        mut s: PreparedDownloadStart,
+        prefix: &str,
+        allow_dht: bool,
+        lookup: impl Future<Output = Result<(OpenFaceVerifiedPackage, Option<OpenFaceSourceRecord>, bool), OpenFaceError>>,
+    ) -> Result<LiveTransferStatus, OpenFaceError> {
+        let prepared = unless_stopped(&mut s.signals.stop, lookup).await
             .unwrap_or(Err(OpenFaceError::Stopped))
-            .and_then(|(pkg, hf_backed)| {
-                hf_backed_out = hf_backed;
-                if matches!(s.effective_mode, DownloadTransportMode::HttpsOnly) && !hf_backed {
+            .and_then(|(pkg, record, hf_backed)| {
+                if s.effective_mode == DownloadTransportMode::AutoHybrid && !pkg.entry.has_torrent_blob {
+                    s.effective_mode = DownloadTransportMode::HttpsOnly;
+                    s.source = ModelTransferSource::HttpsProvisioning;
+                    s.status.kind = "download-https".into();
+                }
+                if s.effective_mode == DownloadTransportMode::HttpsOnly && !hf_backed {
                     return Err(OpenFaceError::Transfer(
-                        "This Pirate Face listing is not hosted on Hugging Face; use confined P2P download.".into(),
+                        "This listing has no HTTPS source. Choose confined P2P download.".into(),
                     ));
                 }
-                let job = self.prepare_download_job(&prep_ctx, &pkg, &s.signals.stop)?;
-                Ok((pkg, None, job))
+                let job = self.prepare_verified_install_job(data_dir, prefix, &s, &pkg)?;
+                Ok((pkg, record, job, hf_backed))
             });
-        self.launch_prepared_download(req.data_dir, s.status, prepared, s.signals, s.effective_mode, hf_backed_out, req.allow_dht)
-    }
-
-    fn prepare_download_job(
-        &self,
-        ctx: &PrepareJobContext<'_>,
-        pkg: &OpenFaceVerifiedPackage,
-        stop: &watch::Receiver<bool>,
-    ) -> Result<crate::coordinator::TransferJobRecord, OpenFaceError> {
-        self.with_coordinator(ctx.data_dir, |coord| {
-            if *stop.borrow() { return Err(CoordinatorError::PolicyRevoked(STOPPED_REASON.into())); }
-            let (ap, ao) = self
-                .enforce_policy_for_start(ctx.profile, ctx.offline_session_enforced, ctx.source, "Swarm model download")
-                .map_err(CoordinatorError::PolicyRevoked)?;
-            coord.sync_policy(ap, ao)?;
-            let plan = coord.plan_install(&pkg.artifact, &pkg.binding, Some(&pkg.rights), pkg.audited.trust_badge, None, ctx.sandbox_enforced)?;
-            let avail_bytes = available_volume_bytes(ctx.data_dir).unwrap_or(plan.required_reservation_bytes.saturating_add(1 << 30));
-            let idem = format!("{}-{}-{}-{}", ctx.prefix, pkg.audited.infohash_v1, if ctx.use_p2p { "p2p" } else { "https" }, ctx.id.simple());
-            coord.start_install_job_with_id(ctx.id, &idem, &plan, ctx.source, avail_bytes, ctx.sandbox_enforced, 4 * 3600)
-        })
-        .map_err(|e| OpenFaceError::Transfer(e.to_string()))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn launch_prepared_download(
-        self: &Arc<Self>,
-        data_dir: PathBuf,
-        mut status: LiveTransferStatus,
-        prepared: Result<(OpenFaceVerifiedPackage, Option<OpenFaceSourceRecord>, crate::coordinator::TransferJobRecord), OpenFaceError>,
-        signals: TaskSignals,
-        mode: DownloadTransportMode,
-        hf_backed: bool,
-        allow_dht: bool,
-    ) -> Result<LiveTransferStatus, OpenFaceError> {
-        let (pkg, record, job) = match prepared {
+        let data_dir = data_dir.to_owned();
+        let PreparedDownloadStart { mut status, signals, effective_mode: mode, .. } = s;
+        let (pkg, record, job, hf_backed) = match prepared {
             Ok(ready) => ready,
             Err(error) => {
                 let _ = signals.exited.send(true);
@@ -1235,6 +1376,8 @@ impl ShareRuntimeManager {
         let mgr = self.clone();
         let job_id = job.job_id.clone();
         let staging_dir = job.staging_dir.clone();
+        // Standalone Nostr events may have no health report even after a peer supplied metadata.
+        let try_peers = prefix == "nostrface" || pkg.audited.seeder_count > 0 || !hf_backed;
         tokio::spawn(async move {
             let TaskSignals { mut stop, exited } = signals;
             let mut worker = None;
@@ -1249,7 +1392,7 @@ impl ShareRuntimeManager {
                         mgr.run_p2p_download_task(&job_id, &staging_dir, &pkg, (allow_dht, None), &mut stop, &mut worker).await
                     }
                     DownloadTransportMode::AutoHybrid => {
-                        let p2p_try = if pkg.audited.seeder_count > 0 || !hf_backed {
+                        let p2p_try = if try_peers {
                             let warmup = hf_backed.then(|| Duration::from_secs(HYBRID_P2P_WARMUP_SECS));
                             mgr.run_p2p_download_task(&job_id, &staging_dir, &pkg, (allow_dht, warmup), &mut stop, &mut worker).await
                         } else {
@@ -1352,7 +1495,16 @@ impl ShareRuntimeManager {
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), String> {
         let manifest = &pkg.entry.manifest;
-        let base_url = manifest.https_base();
+        let webseeds: Vec<_> = manifest.webseeds.iter()
+            .filter_map(|raw| crate::fastfetch::validate_fastfetch_url(raw, false).ok())
+            .filter(|url| url.scheme() == "https" && url.query().is_none() && url.fragment().is_none())
+            .map(|url| url.to_string())
+            .collect();
+        let base_url = if pkg.rights.reviewer == "nostrface" && !manifest.upstream_url.starts_with("https://huggingface.co/") {
+            webseeds.first().ok_or("This listing has no usable HTTPS download source.")?.as_str()
+        } else {
+            manifest.https_base()
+        };
         let selected_paths: BTreeSet<&str> = pkg.artifact.files.iter().map(|f| f.path.as_str()).collect();
         let specs: Vec<_> = manifest
             .files
@@ -1368,7 +1520,7 @@ impl ShareRuntimeManager {
             &specs,
             FastFetchSources {
                 base_url,
-                extra_webseed_bases: &[],
+                extra_webseed_bases: &webseeds,
                 reuse_roots: &reuse,
             },
             stop,
@@ -1399,6 +1551,9 @@ impl ShareRuntimeManager {
         stop: &mut watch::Receiver<bool>,
         worker: &mut Option<WorkerClientHandle>,
     ) -> Result<(), String> {
+        if !pkg.entry.has_torrent_blob || pkg.torrent_bytes.is_empty() {
+            return Err("Canonical BitTorrent metadata is unavailable for this listing; use verified HTTPS download.".into());
+        }
         let worker_bin = resolve_share_worker_binary(std::env::current_exe().ok().as_deref())
             .ok_or_else(|| "cloak-share-worker binary not found (build core --bin cloak-share-worker)".to_string())?;
         let handle = worker.insert(launch_confined_worker(WorkerLaunchConfig {
