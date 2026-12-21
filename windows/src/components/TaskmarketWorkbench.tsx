@@ -780,11 +780,19 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
 
   const searchTasks = (overrideQuery?: string) => {
     const q = (overrideQuery ?? form.browseQuery).trim();
-    const link = H.extractTaskmarketTaskLink(q);
-    if (link) {
-      setSelectedLink(link);
+    const lookup = H.extractTaskmarketLookup(q);
+    if (lookup?.kind === "link") {
+      setSelectedLink(lookup.link);
       setSelectedTaskId(null);
       setMobileShowDetail(true);
+    } else if (lookup?.kind === "id") {
+      setSelectedLink(null);
+      setSelectedTaskId(lookup.taskId);
+      setMobileShowDetail(true);
+    } else if (lookup?.kind === "query") {
+      setSelectedLink(null);
+      setF({ browseQuery: lookup.query });
+      setSubmittedQuery(lookup.query);
     } else {
       setSelectedLink(null);
       setSubmittedQuery(q);
@@ -825,21 +833,22 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
   };
 
   const stageAndSubmitFile = async (taskId: string, file: Cloak.TaskmarketWorkspaceDeliverableDto) => {
-    const checks: unknown[] = [{ kind: "nonEmptyText" }, { kind: "fileSizeBounds", minBytes: 1, maxBytes: 10_485_760 }];
+    const checks: unknown[] = [{ kind: "fileSizeBounds", minBytes: 1, maxBytes: H.MAX_DELIVERABLE_BYTES }];
+    if (H.isTextDeliverableMime(file.mimeType)) checks.unshift({ kind: "nonEmptyText" });
     if (file.mimeType === "text/csv") checks.push({ kind: "csvNormalized", expectedHeaders: [], minRows: 1, maxRows: null });
     if (file.mimeType === "application/json") checks.push({ kind: "jsonValid" });
     const staged = await act<{
       artifactId: string;
       checkReport?: { passed: boolean };
-      leakScan?: { secretCount: number; findings: string[] };
+      leakScan?: H.LeakScanLike;
     }>(
       "stage_and_check_artifact",
       { taskId, sourcePath: file.fullPath, fileName: file.fileName, mimeType: file.mimeType, role: "final", checks, scrubMetadata: true },
       `Checked & staged ${file.fileName}`,
     );
     if (!staged) return;
-    if (staged.leakScan && staged.leakScan.secretCount > 0) {
-      return setError(`Submission blocked by Private Data Mask: ${staged.leakScan.findings.join(" · ")}`);
+    if (H.isLeakScanBlocked(staged.leakScan)) {
+      return setError(`Submission blocked by Private Data Mask: ${H.formatLeakBlockReason(staged.leakScan)}`);
     }
     if (staged.checkReport && !staged.checkReport.passed) {
       return setError(`${file.fileName} did not pass local format checks. Fix issues before submitting.`);
@@ -853,8 +862,8 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
   const pickAndSubmitDeliverable = async (taskId: string, label?: string) => {
     const p = await pickLocalFile(`Select deliverable for ${label || taskId}`);
     if (!p) return;
-    const fname = p.split(/[\\/]/).pop() || "deliverable.txt";
-    const mimeType = fname.endsWith(".csv") ? "text/csv" : fname.endsWith(".json") ? "application/json" : "text/plain";
+    const fname = p.split(/[\\/]/).pop() || "deliverable.bin";
+    const mimeType = H.guessDeliverableMime(fname);
     await stageAndSubmitFile(taskId, { relativePath: fname, fullPath: p, fileName: fname, mimeType, sizeBytes: 0, alreadyStaged: false });
   };
 
@@ -1078,7 +1087,10 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
   }) => {
     const stagedIds: string[] = [];
     if (opts.entryMarkdown?.trim()) {
-      const art = await act<{ artifactId: string; leakScan?: { secretCount: number; findings: string[] } }>(
+      const art = await act<{
+        artifactId: string;
+        leakScan?: H.LeakScanLike;
+      }>(
         "stage_inline_artifact",
         {
           taskId: opts.taskId, fileName: "entry.md", mimeType: "text/markdown",
@@ -1087,14 +1099,17 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
         "Staged entry.md",
       );
       if (!art) return;
-      if (art.leakScan && art.leakScan.secretCount > 0) {
-        setError(`entry.md blocked by Private Data Mask: ${art.leakScan.findings.join(", ")}`);
+      if (H.isLeakScanBlocked(art.leakScan)) {
+        setError(`entry.md blocked by Private Data Mask: ${H.formatLeakBlockReason(art.leakScan)}`);
         return;
       }
       stagedIds.push(art.artifactId);
     }
     if (opts.mediaBase64 && opts.mediaFileName) {
-      const art = await act<{ artifactId: string; leakScan?: { secretCount: number; findings: string[] } }>(
+      const art = await act<{
+        artifactId: string;
+        leakScan?: H.LeakScanLike;
+      }>(
         "stage_inline_artifact",
         {
           taskId: opts.taskId, fileName: opts.mediaFileName, mimeType: opts.mediaMime,
@@ -1104,7 +1119,7 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
         `Staged ${opts.mediaFileName}`,
       );
       if (!art) return;
-      if (art.leakScan && art.leakScan.secretCount > 0) {
+      if (H.isLeakScanBlocked(art.leakScan)) {
         setError(`${opts.mediaFileName} blocked by Private Data Mask.`);
         return;
       }
@@ -1422,7 +1437,8 @@ function useTaskmarketController(props: TaskmarketWorkbenchProps) {
     const expectedPolicyEpoch = cur.policyEpoch ?? snap?.policyEpoch ?? undefined;
     snapshotSeq.invalidate();
     let approved: Cloak.TaskmarketOperationDto | undefined;
-    if (cur.phase === "approved" && cur.approvedByHuman && cur.biometricVerified) {
+    const approvalExpired = Boolean(cur.approvalExpiresAt && Date.now() >= Date.parse(cur.approvalExpiresAt));
+    if (cur.phase === "approved" && cur.approvedByHuman && cur.biometricVerified && !approvalExpired) {
       approved = cur;
     } else {
       try {

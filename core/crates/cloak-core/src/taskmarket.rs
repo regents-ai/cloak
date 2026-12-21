@@ -784,6 +784,11 @@ pub fn task_terms_digest(raw: &Value) -> String {
 }
 pub struct TaskmarketJournal { path: PathBuf, operations: Vec<TaskmarketOperation> }
 impl TaskmarketJournal {
+    /// Opens the journal strictly read-only without mutating live operation phases or writing to disk.
+    pub fn open_readonly(path: PathBuf) -> Result<Self, TaskmarketError> {
+        let operations: Vec<TaskmarketOperation> = load_json_or_default(&path)?;
+        Ok(Self { path, operations })
+    }
     pub fn open(path: PathBuf) -> Result<Self, TaskmarketError> {
         let mut operations: Vec<TaskmarketOperation> = load_json_or_default(&path)?; let mut changed = false;
         for op in &mut operations {
@@ -2589,7 +2594,41 @@ pub fn shared_spend_ledger_path(data_dir: &Path) -> PathBuf {
     if cfg!(target_os = "macos") && (mac_path.exists() || data_dir.join("wallet").is_dir()) { mac_path } else { data_dir.join("spend-ledger.json") }
 }
 
+/// Taskmarket `request-upload-url` allows up to 500 MiB deliverables (e.g., 1080p `.mp4` videos).
+pub const MAX_DELIVERABLE_STAGING_BYTES: usize = 524_288_000;
+
 impl TaskmarketController {
+    /// Opens the controller strictly read-only: no directory creation, lockfile, config rewrite, or journal recovery.
+    pub fn open_readonly(data_dir: PathBuf) -> Result<Self, TaskmarketError> {
+        let ledger_path = shared_spend_ledger_path(&data_dir);
+        Self::open_readonly_with_spend_ledger(data_dir, ledger_path)
+    }
+    pub fn open_readonly_with_spend_ledger(
+        data_dir: PathBuf,
+        spend_ledger_path: PathBuf,
+    ) -> Result<Self, TaskmarketError> {
+        let dir = data_dir.join("taskmarket");
+        let mut config: TaskmarketConfig = load_json_or_default(&dir.join("config.json"))?;
+        config.align_canonical_base_url();
+        let journal = TaskmarketJournal::open_readonly(dir.join("journal.json"))?;
+        let spend_ledger = SpendLedger::open_readonly(Some(spend_ledger_path), 500);
+        let event_feed = EventFeedState::open(&dir.join("events.json"))?;
+        let artifacts: BTreeMap<String, StagedArtifact> =
+            load_json_or_default(&dir.join("artifacts.json"))?;
+        let playbook: Vec<TaskPlaybookEntry> = load_json_or_default(&dir.join("playbook.json"))?;
+        let persisted_spend_error: PersistedSpendError =
+            load_json_or_default(&dir.join(PERSIST_ERROR_FILE)).unwrap_or_default();
+        Ok(Self {
+            dir,
+            config,
+            journal,
+            spend_ledger,
+            event_feed,
+            artifacts,
+            playbook,
+            persisted_spend_error: persisted_spend_error.error,
+        })
+    }
     pub fn open(data_dir: PathBuf) -> Result<Self, TaskmarketError> {
         let ledger_path = shared_spend_ledger_path(&data_dir);
         Self::open_with_spend_ledger(data_dir, ledger_path)
@@ -3595,6 +3634,27 @@ impl TaskmarketController {
         let now = Utc::now();
         op.approved_by_human = true; op.biometric_verified = biometric_verified; op.approved_at = Some(now); op.approval_expires_at = Some(now + chrono::Duration::minutes(15)); op.error_class = None; op.phase = OpPhase::Approved; op.updated_at = now; self.journal.upsert_and_persist(op.clone())?;
         Ok(op)
+    }
+    /// Approves a `Prepared` op, or safely refreshes an already-`Approved` op whose 15-minute window
+    /// elapsed or that requires fresh biometric verification before retry execution.
+    pub fn approve_or_refresh_op_with_biometric(
+        &mut self,
+        op_id: Uuid,
+        artifact_id: Option<&str>,
+        biometric_verified: bool,
+    ) -> Result<TaskmarketOperation, TaskmarketError> {
+        if let Some(mut op) = self.journal.get(op_id).cloned()
+            && op.phase == OpPhase::Approved
+        {
+            let expired = op.approval_expires_at.is_some_and(|exp| Utc::now() >= exp);
+            let needs_bio = biometric_verified && !op.biometric_verified;
+            if !expired && !needs_bio {
+                return Ok(op);
+            }
+            op.reset_approval_to_prepared();
+            self.journal.upsert_and_persist(op)?;
+        }
+        self.approve_op_with_biometric(op_id, artifact_id, biometric_verified)
     }
     /// Bug 19 & Bug 20: Cleanly transitions cancelable ops (`Prepared | Approved | Failed |
     /// ChallengeRequested` without active unsettled payment or pending refund hold) to `OpPhase::Cancelled`.
@@ -5545,6 +5605,8 @@ struct StageArtifactCommon {
     scrub_metadata: Option<bool>,
     #[serde(default)]
     private_corpus: Vec<[String; 2]>,
+    #[serde(default)]
+    extra_private_terms: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "action", content = "params", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -5579,11 +5641,26 @@ enum SharedTaskmarketAction {
     TermsBounds { chain_id: Option<u64> },
     StageAndCheckArtifact { source_path: PathBuf, #[serde(flatten)] common: StageArtifactCommon },
     RegisterMarginBudget { task_id: String, reward_micro_usd: u64, margin_cap_bps: Option<u16>, harness_id: Option<String> },
-    AbstractTask { #[serde(default)] private_corpus: Vec<[String; 2]>, #[serde(flatten)] input: CleanRoomAbstractInput },
+    AbstractTask {
+        #[serde(default)]
+        private_corpus: Vec<[String; 2]>,
+        #[serde(default)]
+        extra_private_terms: Vec<String>,
+        #[serde(flatten)]
+        input: CleanRoomAbstractInput,
+    },
     DeabstractSubmission(CleanRoomDeabstractInput),
     ApplyReintegration { session_id: String, approved_manifest_sha256: String },
     RegisterHoldoutSuite { draft_id: Option<String>, task_id: Option<String>, pass_threshold_pct: Option<u8>, checks: Vec<HoldoutCheckItem> },
-    DraftTaskRequest { caller_label: Option<String>, #[serde(default)] private_corpus: Vec<[String; 2]>, #[serde(flatten)] input: DraftTaskRequestInput },
+    DraftTaskRequest {
+        caller_label: Option<String>,
+        #[serde(default)]
+        private_corpus: Vec<[String; 2]>,
+        #[serde(default)]
+        extra_private_terms: Vec<String>,
+        #[serde(flatten)]
+        input: DraftTaskRequestInput,
+    },
     PrepareCreateTaskFromDraft { draft_id: String, fee_ceiling_micro_usd: Option<u64>, caller_label: Option<String> },
     InspectSubmissionQuarantined { task_id: String, submission_id: String, #[serde(default)] checks: Vec<TaskCheckSpec>, caller_auth: Option<CallerAuth> },
     PrepareLoraFlywheel { category: String, base_model_id: Option<String>, model_weight_bytes: Option<u64>, host_ram_bytes: Option<u64>, resident_chat_bytes: Option<u64> },
@@ -5684,6 +5761,27 @@ pub fn dispatch_stateless_taskmarket_action(
 fn to_dispatch_val<T: Serialize>(v: T) -> Result<Value, TaskmarketDispatchError> {
     serde_json::to_value(v).map_err(|e| TaskmarketDispatchError::Core(TaskmarketError::InvalidState(e.to_string())))
 }
+fn with_extra_private_terms<T>(
+    c: &mut TaskmarketController,
+    extra: &[String],
+    allow_param: bool,
+    f: impl FnOnce(&mut TaskmarketController) -> T,
+) -> T {
+    if !allow_param || extra.is_empty() {
+        return f(c);
+    }
+    let orig_len = c.config.private_terms.len();
+    for term in extra {
+        let t = term.trim();
+        if !t.is_empty() && !c.config.private_terms.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            c.config.private_terms.push(t.to_string());
+        }
+    }
+    let out = f(c);
+    c.config.private_terms.truncate(orig_len);
+    out
+}
+
 fn resolve_dispatch_corpus(
     raw: Vec<[String; 2]>,
     fallback: &[(String, String)],
@@ -5903,26 +6001,78 @@ pub async fn dispatch_taskmarket_action(
         SharedTaskmarketAction::ActionQueue { limit, cursor, caller_auth } => { let adp = c.build_adapter(0)?; c.get_action_queue(adp.as_ref(), limit.unwrap_or(20), cursor.as_deref(), caller_auth.as_ref()).await? }
         SharedTaskmarketAction::TermsBounds { chain_id } => c.build_adapter(0)?.terms_bounds(chain_id.or(Some(c.config.chain_id))).await?,
         SharedTaskmarketAction::StageAndCheckArtifact { source_path, common } => {
-            let (_, bytes) = read_safe_mcp_staging_bytes(data_dir, &source_path, 32 * 1024 * 1024, false)?;
-            let corpus = resolve_dispatch_corpus(common.private_corpus, ctx.fallback_private_corpus, ctx.allow_param_private_corpus);
-            to_dispatch_val(c.stage_artifact_bytes_with_options(
-                &common.task_id, &bytes, &common.file_name, &common.mime_type,
-                common.role.as_deref().unwrap_or("final"), &common.checks, &corpus, common.scrub_metadata.unwrap_or(true),
-            )?)?
+            let (_, bytes) = read_safe_mcp_staging_bytes(
+                data_dir,
+                &source_path,
+                MAX_DELIVERABLE_STAGING_BYTES,
+                false,
+            )?;
+            let corpus = resolve_dispatch_corpus(
+                common.private_corpus,
+                ctx.fallback_private_corpus,
+                ctx.allow_param_private_corpus,
+            );
+            let art = with_extra_private_terms(
+                c,
+                &common.extra_private_terms,
+                ctx.allow_param_private_corpus,
+                |ctrl| {
+                    ctrl.stage_artifact_bytes_with_options(
+                        &common.task_id,
+                        &bytes,
+                        &common.file_name,
+                        &common.mime_type,
+                        common.role.as_deref().unwrap_or("final"),
+                        &common.checks,
+                        &corpus,
+                        common.scrub_metadata.unwrap_or(true),
+                    )
+                },
+            )?;
+            to_dispatch_val(art)?
         }
         SharedTaskmarketAction::RegisterMarginBudget { task_id, reward_micro_usd, margin_cap_bps, harness_id } => {
             to_dispatch_val(register_task_margin_budget(data_dir, &task_id, reward_micro_usd, margin_cap_bps.unwrap_or(c.config.worker_margin_cap_bps), harness_id.as_deref())?)?
         }
-        SharedTaskmarketAction::AbstractTask { private_corpus, input } => {
-            let corpus = resolve_dispatch_corpus(private_corpus, ctx.fallback_private_corpus, ctx.allow_param_private_corpus);
-            to_dispatch_val(c.compile_clean_room(input, data_dir, &corpus)?)?
+        SharedTaskmarketAction::AbstractTask {
+            private_corpus,
+            extra_private_terms,
+            input,
+        } => {
+            let corpus = resolve_dispatch_corpus(
+                private_corpus,
+                ctx.fallback_private_corpus,
+                ctx.allow_param_private_corpus,
+            );
+            let res = with_extra_private_terms(
+                c,
+                &extra_private_terms,
+                ctx.allow_param_private_corpus,
+                |ctrl| ctrl.compile_clean_room(input, data_dir, &corpus),
+            )?;
+            to_dispatch_val(res)?
         }
         SharedTaskmarketAction::DeabstractSubmission(input) => to_dispatch_val(c.deabstract_submission(input, false)?)?,
         SharedTaskmarketAction::ApplyReintegration { session_id, approved_manifest_sha256 } => to_dispatch_val(c.apply_clean_room_reintegration(&session_id, &approved_manifest_sha256)?)?,
         SharedTaskmarketAction::RegisterHoldoutSuite { draft_id, task_id, pass_threshold_pct, checks } => to_dispatch_val(c.register_holdout_suite(draft_id, task_id, pass_threshold_pct.unwrap_or(100), checks)?)?,
-        SharedTaskmarketAction::DraftTaskRequest { caller_label, private_corpus, input } => {
-            let corpus = resolve_dispatch_corpus(private_corpus, ctx.fallback_private_corpus, ctx.allow_param_private_corpus);
-            to_dispatch_val(c.draft_task_request(input, caller_label.as_deref(), false, data_dir, &corpus)?)?
+        SharedTaskmarketAction::DraftTaskRequest {
+            caller_label,
+            private_corpus,
+            extra_private_terms,
+            input,
+        } => {
+            let corpus = resolve_dispatch_corpus(
+                private_corpus,
+                ctx.fallback_private_corpus,
+                ctx.allow_param_private_corpus,
+            );
+            let res = with_extra_private_terms(
+                c,
+                &extra_private_terms,
+                ctx.allow_param_private_corpus,
+                |ctrl| ctrl.draft_task_request(input, caller_label.as_deref(), false, data_dir, &corpus),
+            )?;
+            to_dispatch_val(res)?
         }
         SharedTaskmarketAction::PrepareCreateTaskFromDraft { draft_id, fee_ceiling_micro_usd, caller_label } => to_dispatch_val(c.prepare_create_task_from_draft(&draft_id, fee_ceiling_micro_usd.unwrap_or(10_000), caller_label.as_deref())?)?,
         SharedTaskmarketAction::InspectSubmissionQuarantined { task_id, submission_id, checks, caller_auth } => to_dispatch_val(c.inspect_submission_quarantined(&task_id, &submission_id, &checks, None, caller_auth.as_ref()).await?)?,
@@ -6041,11 +6191,24 @@ pub async fn dispatch_taskmarket_action(
             let corpus = resolve_dispatch_corpus(
                 common.private_corpus, ctx.fallback_private_corpus, ctx.allow_param_private_corpus,
             );
-            to_dispatch_val(c.stage_artifact_bytes_with_options(
-                &common.task_id, &bytes, &common.file_name, &common.mime_type,
-                common.role.as_deref().unwrap_or("final"), &common.checks, &corpus,
-                common.scrub_metadata.unwrap_or(true),
-            )?)?
+            let art = with_extra_private_terms(
+                c,
+                &common.extra_private_terms,
+                ctx.allow_param_private_corpus,
+                |ctrl| {
+                    ctrl.stage_artifact_bytes_with_options(
+                        &common.task_id,
+                        &bytes,
+                        &common.file_name,
+                        &common.mime_type,
+                        common.role.as_deref().unwrap_or("final"),
+                        &common.checks,
+                        &corpus,
+                        common.scrub_metadata.unwrap_or(true),
+                    )
+                },
+            )?;
+            to_dispatch_val(art)?
         }
     };
     Ok(Some(out))

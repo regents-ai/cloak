@@ -177,9 +177,9 @@ struct TaskmarketMyWorkTab: View {
 
     private func stagedArtifactRow(_ art: TMArtifact) -> some View {
         let fname = TMH.nonEmpty(art.fileName) ?? art.artifactId
-        let needsAttention = !art.checkReport.passed || art.leakScan.secretCount > 0 || art.leakScan.isBinaryUnscanned
+        let needsAttention = !art.checkReport.passed || art.leakScan.isBlocked || art.leakScan.isBinaryUnscanned
         let reason: String? = store.isBusy ? "Working…"
-            : (art.leakScan.secretCount > 0 ? "Blocked by Private Data Mask — remove detected secrets and re-scan."
+            : (art.leakScan.isBlocked ? "Blocked by Private Data Mask (\(art.leakScan.blockSummary)) — remove matches and re-scan."
             : (!art.checkReport.passed ? "Fix failing acceptance checks and re-scan before submitting." : nil))
         let meta = "Task \(art.taskId) · \(CloakByteFormat.string(art.sizeBytes)) · sha256 \(TMH.shortMiddle(art.frozenSha256))"
         return VStack(alignment: .leading, spacing: 4) {
@@ -208,10 +208,9 @@ struct TaskmarketMyWorkTab: View {
                     .tmPrimaryButton().disabled(reason != nil).tip(reason ?? "Submit this staged deliverable (Touch ID confirmed).")
                 }
             }
-            if !art.leakScan.findings.isEmpty {
-                let findings = art.leakScan.findings.prefix(4).joined(separator: ", ")
-                Text(verbatim: "Leak Scan: \(findings)").font(.caption2)
-                    .foregroundStyle(art.leakScan.secretCount > 0 ? .red : .orange)
+            if !art.leakScan.findings.isEmpty || art.leakScan.hasPrivateTermHits {
+                Text(verbatim: "Leak Scan: \(art.leakScan.blockDetail)").font(.caption2)
+                    .foregroundStyle(art.leakScan.isBlocked ? .red : .orange)
             }
         }
         .tmItemCard(opacity: 0.025)
