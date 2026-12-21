@@ -75,6 +75,7 @@ mod zcash_vault; mod zcash_wallet;
 mod antseed;
 mod visa;
 mod gnosis_vpn;
+mod nostrface;
 mod yukon;
 
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
@@ -4301,11 +4302,11 @@ async fn show_model_share_install(install_id: String, app: AppHandle, runtime: S
     app.opener().reveal_item_in_dir(&view_dir).map_err(|e| { session_log::note("model", format!("could not show shared bundle {found_id}: {e:?}")); AppError::Model("Cloak couldn't open the bundle's folder. Try again.".into()) })
 }
 
-fn share_tor_routed(via_tor: Option<bool>, mirror: Option<&str>) -> bool {
+pub(crate) fn share_tor_routed(via_tor: Option<bool>, mirror: Option<&str>) -> bool {
     via_tor.unwrap_or(false) || cloak_model_share::openface::mirror_url_is_tor_onion(mirror)
 }
 
-fn share_control_ctx<'a>(
+pub(crate) fn share_control_ctx<'a>(
     cfg: &CloakConfig,
     tor_proxy: Option<&'a str>,
     via_tor: Option<bool>,
@@ -4318,7 +4319,7 @@ fn share_control_ctx<'a>(
     }
 }
 
-fn share_json<T: serde::Serialize, E: ToString>(res: Result<T, E>) -> Result<Value, AppError> {
+pub(crate) fn share_json<T: serde::Serialize, E: ToString>(res: Result<T, E>) -> Result<Value, AppError> {
     platform_io::to_json_value(res.map_err(|e| AppError::Runtime(e.to_string()))?)
 }
 
@@ -4395,7 +4396,7 @@ rt_cmds! {
         let req = cloak_model_share::runtime::PirateFaceDownloadRequest {
             data_dir: rt.data_dir.clone(), api_base, repo_id, quant, include_patterns: include_patterns.unwrap_or_default(),
             license_hint, expected_revision, expected_infohash, expected_manifest_fingerprint, use_p2p, transport_mode,
-            allow_dht: allow_dht.unwrap_or(true), tor_socks_proxy: platform_io::tor_socks5h_proxy(rt), via_tor: via_tor.unwrap_or(false),
+            allow_dht: allow_dht.unwrap_or(false), tor_socks_proxy: platform_io::tor_socks5h_proxy(rt), via_tor: via_tor.unwrap_or(false),
             profile: cfg.security_profile(), offline_session_enforced: cfg.offline_session_enforced, explicit_p2p_consent,
         };
         share_json(cloak_model_share::runtime::global_share_runtime().start_pirateface_download(req).await)
@@ -4413,7 +4414,7 @@ rt_cmds! {
         let tor_routed = share_tor_routed(via_tor, Some(&selection.mirror_url));
         let req = cloak_model_share::runtime::OpenFaceDownloadRequest {
             data_dir: rt.data_dir.clone(), selection, include_patterns: include_patterns.unwrap_or_default(), use_p2p, transport_mode,
-            allow_dht: allow_dht.unwrap_or(true), tor_socks_proxy: platform_io::tor_socks5h_proxy(rt), via_tor: tor_routed,
+            allow_dht: allow_dht.unwrap_or(false), tor_socks_proxy: platform_io::tor_socks5h_proxy(rt), via_tor: tor_routed,
             profile: cfg.security_profile(), offline_session_enforced: cfg.offline_session_enforced, explicit_p2p_consent,
         };
         share_json(cloak_model_share::runtime::global_share_runtime().start_openface_download_with_options(req).await)
@@ -4444,7 +4445,7 @@ rt_cmds! {
     start_model_share_seed(install_id: String, upload_cap_bps: Option<u64>, allow_dht: Option<bool>, explicit_seed_consent: bool) -> Value, |rt| {
         let cfg = rt.door_state.config();
         share_json(cloak_model_share::runtime::global_share_runtime().start_seed_for_install(
-            rt.data_dir.clone(), install_id, upload_cap_bps, allow_dht.unwrap_or(true),
+            rt.data_dir.clone(), install_id, upload_cap_bps, allow_dht.unwrap_or(false),
             cfg.security_profile(), cfg.offline_session_enforced, explicit_seed_consent,
         ).await)
     };
@@ -4526,22 +4527,6 @@ async fn verify_openface_serverless(
 async fn list_cross_seed_roots() -> Result<Value, AppError> {
     let res = tokio::task::spawn_blocking(cloak_model_share::storage_interop::discover_default_model_dirs).await?;
     platform_io::to_json_value(res)
-}
-
-#[tauri::command]
-async fn inspect_local_torrent(input: String) -> Result<Value, AppError> {
-    tokio::task::spawn_blocking(move || {
-        let trimmed = input.trim();
-        if trimmed.is_empty() { return Err(AppError::InvalidInput("Enter a .torrent file path or magnet: URI.".into())); }
-        if trimmed.starts_with("magnet:") {
-            let mag = cloak_model_share::inspect_magnet_uri(trimmed, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
-            Ok(json!({ "kind": "magnet", "magnet": mag }))
-        } else {
-            let bytes = fs::read(PathBuf::from(trimmed)).map_err(|e| AppError::Storage(format!("Could not read .torrent file: {e}")))?;
-            let tor = cloak_model_share::inspect_local_torrent_bytes(&bytes, &[]).map_err(|e| AppError::InvalidInput(e.to_string()))?;
-            Ok(json!({ "kind": "torrent", "torrent": tor }))
-        }
-    }).await?
 }
 
 #[tauri::command]
@@ -5868,7 +5853,12 @@ pub fn run() {
             list_vault_wallets, create_local_wallet, export_cloakvault, inspect_cloakvault, import_cloakvault, get_wallet_balances, quote_chain_bridge, execute_chain_bridge, list_bridge_transfers, refresh_bridge_transfer_status,
             list_gguf_catalog, get_local_models_enhanced, check_local_model_updates, resolve_model_matrix, refresh_model_matrix, toggle_pin_local_model, open_user_model_overrides, get_kv_cache_status, shred_kv_cache, set_kv_cache_persistent,
             list_pinned_model_artifacts, pin_model_artifact, remove_pinned_model_artifact, set_active_pinned_model_artifact, inspect_local_gguf, inspect_hf_gguf_repo, search_hf_gguf_repos, run_local_model_smoke_check, install_hf_model_artifact,
-            get_model_share_status, show_model_share_install, inspect_local_torrent, browse_openface_catalog, sync_openface_snapshot, find_openface_sha256, get_pirateface_home, lookup_pirateface_repo, start_pirateface_download, start_openface_download, start_model_share_seed, stop_model_share, export_model_share_hf_cache, list_cross_seed_roots, scan_cross_seed_dirs, ingest_cross_seed_match,
+            get_model_share_status, show_model_share_install, nostrface::inspect_local_torrent,
+            browse_openface_catalog, sync_openface_snapshot, find_openface_sha256,
+            get_pirateface_home, lookup_pirateface_repo, start_pirateface_download,
+            start_openface_download, start_model_share_seed, stop_model_share,
+            export_model_share_hf_cache, list_cross_seed_roots, scan_cross_seed_dirs,
+            ingest_cross_seed_match,
             preview_openface_file,
             get_openface_endangered_slim,
             verify_openface_serverless,
@@ -5878,6 +5868,11 @@ pub fn run() {
             export_model_share_ollama,
             pack_local_dir_for_sharing,
             resolve_swarm_proposal,
+            nostrface::get_cached_nostrface_catalog,
+            nostrface::sync_nostrface_catalog,
+            nostrface::browse_nostrface_relays,
+            nostrface::start_nostrface_download,
+            nostrface::find_nostrface_sha256,
             get_platform_isolation_posture, run_local_model_extended_eval, compare_local_model_profiles, check_local_offline_readiness, export_model_recipe_bundle, import_model_recipe_bundle, build_owned_device_scope,
             download_gguf_model, pause_gguf_download, cancel_gguf_download, download_unfiltered_adapter, delete_gguf_model, started_commands, show_gguf_model,
             get_managed_llama_status, start_managed_llama, stop_managed_llama, get_phase3_runtime_status, start_tor_daemon, stop_tor_daemon, start_zkapi_vm, stop_zkapi_vm,

@@ -23,7 +23,7 @@ use bytes::Bytes;
 use librqbit::storage::filesystem::OurFileExt;
 use librqbit::storage::{BoxStorageFactory, StorageFactory, StorageFactoryExt, TorrentStorage};
 use librqbit::{
-    AddTorrent, AddTorrentOptions, ConnectionOptions, ListenerMode, ListenerOptions, ManagedTorrent,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, ConnectionOptions, ListenerMode, ListenerOptions, ManagedTorrent,
     ManagedTorrentShared, Session, SessionOptions, TorrentMetadata, limits::LimitsConfig,
 };
 use serde::{Deserialize, Serialize};
@@ -271,6 +271,57 @@ impl TorrentStorage for ReadOnlySeedStorage {
     }
 }
 
+fn ephemeral_dht(enabled: bool) -> Option<librqbit::DhtSessionConfig> {
+    enabled.then_some(librqbit::DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None })
+}
+
+pub const MAGNET_TIMEOUT: &str = "Timed out waiting for BitTorrent metadata.";
+pub(crate) const MAX_MAGNET_BYTES: usize = 64 * 1024 * 1024;
+
+/// Runs inside the confined download worker. List-only resolution never starts a payload transfer.
+pub async fn resolve_magnet_metadata_bytes(
+    work_dir: &Path,
+    magnet_uri: &str,
+    trackers: &[String],
+    allow_dht: bool,
+    timeout: Duration,
+) -> Result<(Vec<u8>, String), String> {
+    let magnet = crate::inspect_magnet_uri(magnet_uri, &[]).map_err(|e| e.to_string())?;
+    // librqbit 9.1 uses the magnet's tr parameters for discovery, ignoring options.trackers
+    // on this path. Rebuild the link with only the caller-approved tracker set.
+    let mut magnet_uri = url::Url::parse(&format!("magnet:?xt=urn:btih:{}", magnet.infohash_v1))
+        .map_err(|e| e.to_string())?;
+    for tracker in trackers {
+        validate_public_tracker_url(tracker).map_err(|e| e.to_string())?;
+        magnet_uri.query_pairs_mut().append_pair("tr", tracker);
+    }
+    let session = Session::new_with_opts(
+        work_dir.to_path_buf(),
+        SessionOptions {
+            dht: ephemeral_dht(allow_dht),
+            fastresume: false,
+            persistence: None,
+            listen: None,
+            connect: Some(ConnectionOptions::default()),
+            disable_upload: true,
+            disable_local_service_discovery: true,
+            ..Default::default()
+        },
+    ).await.map_err(|e| e.to_string())?;
+    let options = AddTorrentOptions { list_only: true, trackers: Some(trackers.to_vec()), ..Default::default() };
+    let lookup = session.add_torrent(AddTorrent::from_url(magnet_uri.as_str()), Some(options));
+    let result = tokio::time::timeout(timeout, lookup).await;
+    session.stop().await;
+    let response = result.map_err(|_| MAGNET_TIMEOUT.to_owned())?.map_err(|e| e.to_string())?;
+    let AddTorrentResponse::ListOnly(metadata) = response else {
+        return Err("Unexpected BitTorrent metadata response.".into());
+    };
+    if metadata.torrent_bytes.is_empty() || metadata.torrent_bytes.len() > MAX_MAGNET_BYTES {
+        return Err("BitTorrent metadata is empty or exceeds 64 MiB.".into());
+    }
+    Ok((metadata.torrent_bytes.to_vec(), metadata.info_hash.as_string()))
+}
+
 pub struct RqbitTransport;
 
 impl RqbitTransport {
@@ -328,15 +379,10 @@ impl RqbitTransport {
         };
 
         let disable_trackers = spec.approved_trackers.is_empty();
-        let dht = if spec.allow_dht {
-            Some(librqbit::DhtSessionConfig { bootstrap_addrs: None, port: None, persistence: None })
-        } else {
-            None
-        };
         let session = Session::new_with_opts(
             spec.target_dir.clone(),
             SessionOptions {
-                dht,
+                dht: ephemeral_dht(spec.allow_dht),
                 disable_trackers,
                 fastresume: false,
                 persistence: None,

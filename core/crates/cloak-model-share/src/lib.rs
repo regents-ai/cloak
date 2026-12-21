@@ -8,6 +8,8 @@ pub mod fastfetch;
 #[cfg(target_os = "linux")]
 pub mod linux_confine;
 pub mod mcp;
+pub mod nostr_relay;
+pub mod nostrface;
 pub mod openface;
 pub mod orgs;
 pub mod pirateface;
@@ -39,6 +41,15 @@ pub use coordinator::{
     LeaseKind, ModelDistributionCoordinator, RuntimeState, SharingState, TransferJobPhase,
     TransferJobRecord, TxStage,
 };
+pub use nostr_relay::{
+    NOSTRFACE_DEFAULT_RELAYS, NOSTRFACE_TOR_ONION_RELAYS, fetch_nostrface_catalog_from_relays,
+    fetch_nostrface_event_from_relays, validate_nostr_relay_url,
+};
+pub use nostrface::{
+    NostrFaceCatalogEntry, NostrFaceCatalogResponse, build_nostrface_verified_package_from_parts,
+    build_nostrface_webseed_package_from_event, fetch_nostrface_catalog,
+    find_in_cached_nostrface_by_sha256, load_cached_nostrface_catalog, sync_nostrface_catalog,
+};
 pub use sandbox::{
     SandboxConfig, WorkerSandboxPosture, build_macos_seatbelt_profile, linux_posture_for_landlock_abi,
     probe_worker_sandbox_posture,
@@ -53,6 +64,6 @@ pub use tuf_trust::{
     TufTimestampMetadata, TufVerifiedTarget,
 };
 pub use worker_ipc::{
-    HostLookup, ProbeOutcome, WorkerClientHandle, WorkerIpcError, WorkerIpcRequest, WorkerIpcResponse,
-    WorkerLaunchConfig, launch_confined_worker,
+    ConfinedWorkerClient, HostLookup, ProbeOutcome, WorkerClientHandle, WorkerIpcError,
+    WorkerIpcRequest, WorkerIpcResponse, WorkerLaunchConfig, launch_confined_worker,
 };

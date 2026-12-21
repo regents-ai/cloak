@@ -1362,9 +1362,69 @@ export interface VerifiedBep44PointerDto {
   infohashV1: string; infohashV2: string; revision: string; sizeBytes: number;
   timestampUnix: number; version: number; hasPickleFiles: boolean; hasPythonCode: boolean; magnetUri: string;
 }
+export interface NostrFaceFileEntryDto {
+  path: string;
+  sizeBytes: number;
+  sha256: string;
+  piecesRoot?: string;
+}
+export interface VerifiedNostrFaceEventDto {
+  eventId: string;
+  pubkey: string;
+  trustedOfficialIndexer: boolean;
+  createdAt: number;
+  repoId: string;
+  repoType: string;
+  revision: string;
+  upstreamUrl: string;
+  license: string | null;
+  seedingEligible: boolean;
+  formats: string[];
+  totalSizeBytes: number;
+  infohashV1: string;
+  infohashV2: string;
+  oapTreeSha256?: string | null;
+  trackers: string[];
+  webseeds: string[];
+  files: NostrFaceFileEntryDto[];
+  hasPythonCode: boolean;
+  pythonWarningFiles: string[];
+  pickleWarningFiles: string[];
+  typosquatOf?: string | null;
+  magnetUri: string;
+}
+export interface NostrFaceCatalogEntryDto {
+  event: VerifiedNostrFaceEventDto;
+  seeders: number;
+  leechers: number;
+  openfaceWitnessVerified: boolean;
+}
+export interface NostrFaceCatalogResponseDto {
+  apiBase: string;
+  viaTor: boolean;
+  generatedAt: number;
+  entries: NostrFaceCatalogEntryDto[];
+  skippedUnverified: number;
+  note: string;
+  fromCache?: boolean;
+  notModified?: boolean;
+}
 export type ServerlessVerifyDto =
   | ({ kind: "bep44" } & VerifiedBep44PointerDto)
-  | { kind: "nostrNip35"; eventId: string; nostrPubkey: string; createdAt: number; repoType: string; repoId: string; subset: string; revision: string; title?: string | null; trackers: string[]; witnessPointer: VerifiedBep44PointerDto };
+  | {
+      kind: "nostrNip35";
+      eventId: string;
+      nostrPubkey: string;
+      createdAt: number;
+      repoType: string;
+      repoId: string;
+      subset: string;
+      revision: string;
+      title?: string | null;
+      trackers: string[];
+      witnessPointer: VerifiedBep44PointerDto;
+    }
+  | ({ kind: "nostrFace" } & VerifiedNostrFaceEventDto);
 export interface OpenFaceBrowseResponseDto {
   mirrorUrl: string; total: number; items: OpenFaceAuditedItemDto[]; note: string;
   nextOffset?: number; hasMore?: boolean;
