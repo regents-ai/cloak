@@ -118,10 +118,21 @@ jobs:
           tool: cargo-audit
 
       - name: Audit core/Cargo.lock
-        run: cargo audit --file core/Cargo.lock
+        # Tracked semver-major upstream pins (documented in THREAT_MODEL.md):
+        # - RUSTSEC-2026-0387: crypto-bigint 0.5.5 via k256 0.13 (needs >=0.7.6)
+        # - RUSTSEC-2026-0459: libsqlite3-sys 0.30.1 via rusqlite 0.32 (needs >=0.39.0)
+        # - RUSTSEC-2026-0293: ringbuf 0.4.8 via librqbit 9.1 (needs >=0.5.2)
+        run: |
+          cargo audit --file core/Cargo.lock \
+            --ignore RUSTSEC-2026-0387 \
+            --ignore RUSTSEC-2026-0459 \
+            --ignore RUSTSEC-2026-0293
 
       - name: Audit wallet/Cargo.lock
-        run: cargo audit --file wallet/Cargo.lock
+        # - RUSTSEC-2026-0387: crypto-bigint 0.5.5 via k256 0.13 / alloy (needs >=0.7.6)
+        run: |
+          cargo audit --file wallet/Cargo.lock \
+            --ignore RUSTSEC-2026-0387
 
       - name: Audit guest and agent-worker lockfiles (advisory)
         run: |
