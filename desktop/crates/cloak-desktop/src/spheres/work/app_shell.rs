@@ -8,7 +8,8 @@ use crate::state::{AbortSlot, AppSession, CancelTask, CloakSphere, GuardToken, s
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
-use cloak_ui_kit::{NoticeTone, PostureBanner};
+use cloak_ui_kit::{InputCap, NoticeTone, PostureBanner};
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -323,6 +324,29 @@ pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
 
 pub(crate) fn nonblank(value: Option<&str>) -> Option<String> {
     value.filter(|s| !s.trim().is_empty()).map(str::to_owned)
+}
+
+pub(crate) fn read_trimmed_opt(input: &Option<Entity<InputState>>, cx: &App) -> String {
+    input
+        .as_ref()
+        .map(|e| e.read(cx).value().trim().to_owned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn read_textarea_opt(input: &Option<Entity<TextareaState>>, cx: &App) -> String {
+    input
+        .as_ref()
+        .map(|e| e.read(cx).value().trim().to_owned())
+        .unwrap_or_default()
+}
+
+pub(crate) fn capped_field<V: 'static>(
+    w: &mut Window,
+    cx: &mut Context<V>,
+    placeholder: &'static str,
+    cap: usize,
+) -> Entity<InputState> {
+    cx.new(|cx| InputCap::capped_input(w, cx, placeholder, cap))
 }
 
 // ── Shared camelCase/snake_case JSON extraction helpers ──────────────────────

@@ -1,4 +1,5 @@
 //! Window-local Visa setup, screened work, local drafting, and owner-confirmed submissions.
+
 use super::pick;
 use super::schema::{VisaDraft, VisaLocalResult, WorkTabId, visa_local_action};
 use super::shell::app_shell::{
@@ -12,23 +13,24 @@ use cloak_core::visa::{self, Brief, Command, Command::*, Request, VisaProposal};
 use cloak_desktop_service::DesktopService;
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, CloudSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, action_group, btn, capped_input, check_row, choice_strip, col,
-    end_truncate, grouped_rows, human_plural, kv_sub, metrics_rows, middle_truncate, notice_banner,
-    quiet_value, row_sub, row_wrap, section_sub, selectable_mono, selectable_text, toggle_btn,
-    v_scroll, wrap_bar,
+    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder as Fpb,
+    Format, InputCap, MetricStrip, NoticeTone as NT, PostureBanner, Row, SectionTabs,
+    UiSurface as Ui, VirtualList,
 };
 use gpui_kit::component::{
-    Disableable as _,
+    ActiveTheme as _, Disableable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Div, Entity, Global, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, Styled as _, WeakEntity, Window, WindowId, px,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Styled as _, WeakEntity, Window, WindowId, div,
+    px,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -61,13 +63,6 @@ struct VisaInspection {
     detail: String,
 }
 
-impl VisaInspection {
-    fn needs_node(&self) -> bool {
-        use VisaRuntimeState::{NodeMissing, NodeUnverified};
-        matches!(self.state, NodeMissing | NodeUnverified)
-    }
-}
-
 #[derive(Deserialize)]
 struct VisaAccount {
     agent: String,
@@ -82,10 +77,11 @@ struct VisaAccount {
 
 impl VisaAccount {
     fn ready_to_submit(&self) -> bool {
-        matches!(
+        let dir_ok = matches!(
             self.directory.as_str(),
             "production" | "https://agenticdirectory.visa.com"
-        ) && cloak_core::vault::is_valid_evm_address(&self.wallet)
+        );
+        dir_ok && cloak_core::vault::is_valid_evm_address(&self.wallet)
     }
 }
 
@@ -100,13 +96,11 @@ struct VisaListing {
 
 impl VisaListing {
     fn free(&self) -> bool {
-        self.eligible
-            && self.deposit == Some(0)
-            && self.fee_cap == Some(0)
-            && self
-                .task
-                .due
-                .is_some_and(|t| t > chrono::Utc::now().timestamp())
+        let live = self
+            .task
+            .due
+            .is_some_and(|t| t > chrono::Utc::now().timestamp());
+        self.eligible && self.deposit == Some(0) && self.fee_cap == Some(0) && live
     }
 }
 
@@ -181,27 +175,29 @@ impl VisaSnapshot {
         self.proposals.iter().filter(|p| p.status == "pending")
     }
 
-    fn waiting(&self, draft: &VisaDraft) -> Option<Uuid> {
+    fn waiting(&self, d: &VisaDraft) -> Option<Uuid> {
         self.submissions
             .iter()
             .find(|o| {
                 o.outcome == VisaOutcome::Waiting
                     && o.matches_account
-                    && o.task == draft.task.id
-                    && o.revision == Some(draft.revision)
-                    && o.terms == draft.task.source
+                    && o.task == d.task.id
+                    && o.revision == Some(d.revision)
+                    && o.terms == d.task.source
             })
             .map(|o| o.id)
     }
 
     fn proposal_current(&self, p: &VisaProposal) -> bool {
+        let unexp = chrono::DateTime::parse_from_rfc3339(&p.expires_at)
+            .is_ok_and(|t| t > chrono::Utc::now());
+        let ok_d = self.workspace.drafts.get(&p.task_id).is_some_and(|d| {
+            p.draft_revision == d.revision && d.task.source.as_ref() == Some(&p.terms_sha256)
+        });
         p.policy_epoch == self.policy_epoch
             && self.posture_hash.as_ref() == Some(&p.posture_hash)
-            && chrono::DateTime::parse_from_rfc3339(&p.expires_at)
-                .is_ok_and(|t| t > chrono::Utc::now())
-            && self.workspace.drafts.get(&p.task_id).is_some_and(|d| {
-                p.draft_revision == d.revision && d.task.source.as_ref() == Some(&p.terms_sha256)
-            })
+            && unexp
+            && ok_d
     }
 
     fn ready(&self) -> bool {
@@ -224,40 +220,40 @@ fn is_static_visa_url(url: &str) -> bool {
     matches!(url, CONSOLE | DOCS | AGENTS | WALLET)
 }
 
-fn timestamp(value: Option<i64>) -> String {
-    value
-        .and_then(|v| chrono::DateTime::from_timestamp(v, 0))
+fn timestamp(v: Option<i64>) -> String {
+    v.and_then(|s| chrono::DateTime::from_timestamp(s, 0))
         .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_else(|| "Unknown".into())
 }
 
-fn format_ousd(micros: Option<u64>) -> String {
-    let Some(m) = micros else { return "—".into() };
-    let value = format!("{}.{:06}", m / 1_000_000, m % 1_000_000);
-    format!("{} OUSD", value.trim_end_matches('0').trim_end_matches('.'))
+fn format_plain_ousd(m: u64) -> String {
+    let v = format!("{}.{:06}", m / 1_000_000, m % 1_000_000);
+    v.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn format_plain_ousd(micros: u64) -> String {
-    let value = format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000);
-    value.trim_end_matches('0').trim_end_matches('.').to_owned()
+fn format_ousd(m: Option<u64>) -> String {
+    m.map_or_else(|| "—".into(), |v| format!("{} OUSD", format_plain_ousd(v)))
 }
 
 fn parse_ousd_micros(raw: &str) -> Option<u64> {
-    let text = raw.trim();
-    if text.is_empty() {
+    let s = raw.trim();
+    if s.is_empty() {
         return None;
     }
-    let (whole, frac) = match text.split_once('.') {
+    let (w, f) = match s.split_once('.') {
         Some((w, f)) if !w.is_empty() && !f.is_empty() && f.len() <= 6 => (w, f),
-        None => (text, ""),
+        None => (s, ""),
         _ => return None,
     };
-    if !whole.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let whole_val = whole.parse::<u64>().ok()?;
-    let frac_val = format!("{frac:0<6}").parse::<u64>().ok()?;
-    whole_val.checked_mul(1_000_000)?.checked_add(frac_val)
+    let ok = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
+    (ok(w) && ok(f))
+        .then(|| {
+            w.parse::<u64>()
+                .ok()?
+                .checked_mul(1_000_000)?
+                .checked_add(format!("{f:0<6}").parse().ok()?)
+        })
+        .flatten()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -354,19 +350,16 @@ fn online_cmd(cmd: Command) -> bool {
     )
 }
 
-fn live_online(service: &DesktopService, token: GuardToken) -> bool {
+fn live_online(service: &DesktopService, tok: GuardToken) -> bool {
     service.snapshot().is_ok_and(|s| {
         WorkPosture::from_snapshot(&s).is_online()
-            && s.service_generation == token.service_gen
-            && s.policy_epoch == token.policy_epoch
+            && s.service_generation == tok.service_gen
+            && s.policy_epoch == tok.policy_epoch
     })
 }
 
 struct VisaInputs {
-    search: Entity<InputState>,
-    filter: Entity<InputState>,
-    event_filter: Entity<InputState>,
-    payout: Entity<InputState>,
+    fields: [Entity<InputState>; 4], // 0: search, 1: filter, 2: event_filter, 3: payout
     draft: Entity<TextareaState>,
 }
 
@@ -407,24 +400,13 @@ enum Reply {
     Composed { task_id: String, prompt: String },
 }
 
+#[derive(Default)]
 struct RunArgs {
     operation: Option<Uuid>,
     proposal: Option<String>,
     replacement: Option<VisaDraft>,
     stage_paths: Option<Vec<PathBuf>>,
     payout_text: Option<String>,
-}
-
-impl RunArgs {
-    fn none() -> Self {
-        Self {
-            operation: None,
-            proposal: None,
-            replacement: None,
-            stage_paths: None,
-            payout_text: None,
-        }
-    }
 }
 
 type Cx<'a> = Context<'a, VisaPanelView>;
@@ -456,9 +438,10 @@ impl WorkWorkbenchView {
                 panel.update(cx, |v, _| v.suspend(s.locked));
             }
             let reason = pick(s.locked, "Unlock to see drafts.", "Exit preview to edit.");
-            return col()
-                .child(section_sub("Visa", "Drafts stay on this device.", cx))
-                .child(notice_banner(NoticeTone::Neutral, reason, None, cx))
+            let hdr = Ui::section_header("Visa", Some("Drafts stay on this device.".into()), cx);
+            return Ui::col()
+                .child(hdr)
+                .child(PostureBanner::new(NT::Neutral, reason).render(cx))
                 .into_any_element();
         }
         let work = cx.entity();
@@ -480,14 +463,12 @@ impl VisaPanelView {
         if let Some(ws) = work.workspace.upgrade() {
             cx.observe(&ws, |v, _, cx| v.sync(cx)).detach();
         }
-        let terms_ok = work.service.visa_terms_accepted_readonly();
-        let project_id = work.service.active_project_id_readonly();
         Self {
             work_view: owner.downgrade(),
             session: work.session.clone(),
             service: work.service.clone(),
             window_id: work.window_id.clone(),
-            project_id,
+            project_id: work.service.active_project_id_readonly(),
             last_posture: (None, BreakUiMode::Normal),
             is_visible: false,
             bound_win: None,
@@ -495,7 +476,7 @@ impl VisaPanelView {
             slot: WorkAsyncSlot::default(),
             busy: None,
             ui: VisaUi {
-                terms_ok,
+                terms_ok: work.service.visa_terms_accepted_readonly(),
                 ..VisaUi::default()
             },
         }
@@ -525,15 +506,17 @@ impl VisaPanelView {
     }
 
     fn visible(&self, cx: &App) -> bool {
-        self.work_view.upgrade().is_some_and(|work| {
-            let ws = &work.read(cx).workspace;
+        self.work_view.upgrade().is_some_and(|w| {
+            let ws = &w.read(cx).workspace;
             ws.upgrade().is_some() && work_subview_visible(ws, &self.work_view, WorkTabId::Visa, cx)
         })
     }
 
     fn guard(&self, cx: &App) -> Option<GuardToken> {
-        let s = self.session.read(cx);
-        let mode = cloak_ui_kit::break_ui_mode_for(&self.window_id, cx);
+        let (s, mode) = (
+            self.session.read(cx),
+            BreakUiHarness::mode_for(&self.window_id, cx),
+        );
         let posture = GuardToken::from_session(s, 0, None, false);
         if !self.is_visible || !self.visible(cx) || self.last_posture != (posture, mode) {
             return None;
@@ -542,48 +525,46 @@ impl VisaPanelView {
     }
 
     fn sync(&mut self, cx: &mut Cx) {
-        let s = self.session.read(cx);
-        let mode = cloak_ui_kit::break_ui_mode_for(&self.window_id, cx);
+        let (s, mode) = (
+            self.session.read(cx),
+            BreakUiHarness::mode_for(&self.window_id, cx),
+        );
         let posture = (GuardToken::from_session(s, 0, None, false), mode);
-        let visible = self.visible(cx) && !s.locked && mode == BreakUiMode::Normal;
-        let next_project = if visible {
+        let vis = self.visible(cx) && !s.locked && mode == BreakUiMode::Normal;
+        let next_p = if vis {
             self.service.active_project_id_readonly()
         } else {
             self.project_id
         };
-        let project_changed = visible && next_project != self.project_id;
-        if self.last_posture == posture && self.is_visible == visible && !project_changed {
+        let p_chg = vis && next_p != self.project_id;
+        if self.last_posture == posture && self.is_visible == vis && !p_chg {
             return;
         }
-        let reset = s.locked
-            || self
-                .last_posture
-                .0
-                .is_some_and(|p| p.service_gen != s.service_generation)
-            || project_changed;
-        let was_locked_or_init = self.last_posture.0.is_none();
+        let gen_chg = self
+            .last_posture
+            .0
+            .is_some_and(|p| p.service_gen != s.service_generation);
+        let (reset, init) = (s.locked || gen_chg || p_chg, self.last_posture.0.is_none());
         self.suspend(reset);
-        self.project_id = next_project;
-        self.last_posture = posture;
-        self.is_visible = visible;
-        if visible && (reset || was_locked_or_init) {
+        (self.project_id, self.last_posture, self.is_visible) = (next_p, posture, vis);
+        if vis && (reset || init) {
             self.ui.terms_ok = self.service.visa_terms_accepted_readonly();
         }
         if !self.online() {
             self.ui.disclosure_ok = false;
         }
-        if visible && self.bound_win.is_some() {
-            self.run(Inspect, None, None, cx);
+        if vis && self.bound_win.is_some() {
+            self.run(Inspect, cx);
         }
         cx.notify();
     }
 
     fn online(&self) -> bool {
-        !self.service.is_fixture_mode()
-            && self
-                .last_posture
-                .0
-                .is_some_and(|p| !p.offline && p.profile == SecurityProfile::PrivateCloud)
+        let cloud = self
+            .last_posture
+            .0
+            .is_some_and(|p| !p.offline && p.profile == SecurityProfile::PrivateCloud);
+        !self.service.is_fixture_mode() && cloud
     }
 
     fn connected(&self) -> bool {
@@ -600,42 +581,48 @@ impl VisaPanelView {
         let id = w.window_handle().window_id();
         if self.bound_win != Some(id) {
             self.bound_win = Some(id);
-            self._close = Some(WindowPanelRegistry::bind_close(
+            let close = WindowPanelRegistry::bind_close(
                 self.window_id.clone(),
                 id,
                 cx.weak_entity(),
                 cx,
                 Self::cancel_in_flight,
-            ));
+            );
+            self._close = Some(close);
             cx.observe_window_activation(w, |v, w, cx| {
-                if w.is_window_active()
-                    && v.is_visible
-                    && v.busy.is_none()
+                let idle = v.busy.is_none()
                     && v.ui.pending_url.is_none()
                     && v.ui.confirm.is_none()
-                    && v.ui.error.is_none()
-                    && v.ui.snapshot.as_ref().is_some_and(|s| !s.ready())
+                    && v.ui.error.is_none();
+                let unready = v.ui.snapshot.as_ref().is_some_and(|s| !s.ready());
+                if w.is_window_active()
+                    && v.is_visible
+                    && idle
+                    && unready
                     && v.ui.page == VisaPage::Overview
                 {
-                    v.run(Inspect, None, None, cx);
+                    v.run(Inspect, cx);
                 }
             })
             .detach();
         }
         self.sync(cx);
         if self.is_visible && self.ui.inputs.is_none() {
-            let search = cx.new(|cx| capped_input(w, cx, "Search public tasks", 200));
-            let filter = cx.new(|cx| capped_input(w, cx, "Filter by title", 128));
-            let event_filter = cx.new(|cx| capped_input(w, cx, "Filter activity", 128));
-            let payout = cx.new(|cx| capped_input(w, cx, "OUSD received (e.g. 5.25)", 24));
+            let specs = [
+                ("Search public tasks", 200),
+                ("Filter by title", 128),
+                ("Filter activity", 128),
+                ("OUSD received (e.g. 5.25)", 24),
+            ];
+            let fields = specs.map(|(ph, cap)| cx.new(|cx| InputCap::capped_input(w, cx, ph, cap)));
             let draft = cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .rows(4)
                     .soft_wrap(true)
                     .placeholder("Write a local draft…")
             });
-            for input in [&search, &filter, &event_filter, &payout] {
-                cx.subscribe(input, |_, _, e: &InputEvent, cx| {
+            for inp in &fields {
+                cx.subscribe(inp, |_, _, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change) {
                         cx.notify();
                     }
@@ -649,15 +636,9 @@ impl VisaPanelView {
                 }
             })
             .detach();
-            self.ui.inputs = Some(VisaInputs {
-                search,
-                filter,
-                event_filter,
-                payout,
-                draft,
-            });
+            self.ui.inputs = Some(VisaInputs { fields, draft });
             if self.ui.snapshot.is_none() && self.busy.is_none() {
-                self.run(Inspect, None, None, cx);
+                self.run(Inspect, cx);
             }
         }
     }
@@ -682,96 +663,75 @@ impl VisaPanelView {
         }
     }
 
-    fn run(
-        &mut self,
-        cmd: Command,
-        operation: Option<Uuid>,
-        proposal: Option<String>,
-        cx: &mut Cx,
-    ) {
-        self.run_args(
-            cmd,
-            RunArgs {
-                operation,
-                proposal,
-                ..RunArgs::none()
-            },
-            cx,
-        );
+    fn run(&mut self, cmd: Command, cx: &mut Cx) {
+        self.run_args(cmd, RunArgs::default(), cx);
     }
 
     fn run_args(&mut self, cmd: Command, args: RunArgs, cx: &mut Cx) {
         if self.busy.is_some() || !self.allowed(cmd) {
             return;
         }
-        let Some(token) = self.guard(cx) else { return };
-        let ui = &self.ui;
-        let Some(inputs) = &ui.inputs else { return };
-        let snapshot = ui.snapshot.as_ref();
-        let account = snapshot.and_then(|s| s.account.as_ref());
-        let draft = ui.selected.as_ref();
-        let payload = draft.filter(|_| matches!(cmd, ClearFiles | Submit | Compose | Stage));
-        let query = match cmd {
-            Find | IncludeAll => Some(inputs.search.read(cx).value().to_string()),
-            _ => None,
+        let (Some(tok), Some(inputs)) = (self.guard(cx), &self.ui.inputs) else {
+            return;
         };
-        let stage_task = if cmd == Stage {
-            payload.map(|d| d.task.clone()).or_else(|| {
-                let first_name = args
+        let (ui, snap) = (&self.ui, self.ui.snapshot.as_ref());
+        let (acct, draft) = (snap.and_then(|s| s.account.as_ref()), ui.selected.as_ref());
+        let payload = draft.filter(|_| matches!(cmd, ClearFiles | Submit | Compose | Stage));
+        let query =
+            matches!(cmd, Find | IncludeAll).then(|| inputs.fields[0].read(cx).value().to_string());
+        let stage_task = payload.map(|d| d.task.clone()).or_else(|| {
+            (cmd == Stage).then(|| {
+                let first = args
                     .stage_paths
                     .as_ref()
-                    .and_then(|p| p.first())
-                    .and_then(|p| p.file_name())
-                    .and_then(|s| s.to_str())
+                    .and_then(|p| p.first()?.file_name()?.to_str())
                     .unwrap_or("Attached files");
-                Some(Brief {
+                Brief {
                     id: Uuid::new_v4().to_string(),
-                    title: end_truncate(first_name, 56),
+                    title: Format::end_truncate(first, 56),
                     description: String::new(),
                     flagged: false,
                     reward: None,
                     source: None,
                     due: None,
                     review_seconds: None,
-                })
+                }
             })
-        } else {
-            payload.map(|d| d.task.clone())
-        };
+        });
         let req_text = match cmd {
             RecordPayout => args.payout_text,
             Stage => Some(String::new()),
             Compose => payload.map(|_| String::new()),
             _ => payload.map(|d| d.text.clone()),
         };
-        let req_revision = match cmd {
-            Stage => Some(payload.map_or(0, |d| d.revision)),
-            _ => payload.map(|d| d.revision),
+        let req_rev = if cmd == Stage {
+            Some(payload.map_or(0, |d| d.revision))
+        } else {
+            payload.map(|d| d.revision)
         };
-        let project = self.project_id;
-        let epoch = visa::epoch();
-        let compose_task_id = (cmd == Compose)
+        let (project, epoch) = (self.project_id, visa::epoch());
+        let compose_id = (cmd == Compose)
             .then(|| payload.map(|d| d.task.id.clone()))
             .flatten();
-        let request = Request {
+        let req = Request {
             project,
-            profile: token.profile,
-            offline: token.offline,
+            profile: tok.profile,
+            offline: tok.offline,
             terms: ui.terms_ok,
             command: cmd,
             epoch: Some(epoch),
-            agent: account.map(|a| a.agent.clone()),
-            wallet: account.map(|a| a.wallet.clone()),
+            agent: acct.map(|a| a.agent.clone()),
+            wallet: acct.map(|a| a.wallet.clone()),
             operation: args.operation,
             proposal_id: if cmd == Submit {
                 ui.active_proposal_id.clone()
             } else {
                 args.proposal
             },
-            expected_policy_epoch: snapshot.map(|s| s.policy_epoch),
+            expected_policy_epoch: snap.map(|s| s.policy_epoch),
             task: stage_task,
             text: req_text,
-            revision: req_revision,
+            revision: req_rev,
             files: None,
             query,
             disclosure: (cmd == Enable && ui.disclosure_ok).then_some(1),
@@ -781,72 +741,58 @@ impl VisaPanelView {
             .replacement
             .or_else(|| draft.filter(|_| local).cloned());
         let text = local.then(|| inputs.draft.read(cx).value().to_string());
-        let stage_paths = args.stage_paths;
-        let bg = cx.background_executor().clone();
-        let service = self.service.clone();
-        let generation = token.service_gen;
-        let operation = args.operation;
+        let (paths, bg, svc) = (
+            args.stage_paths,
+            cx.background_executor().clone(),
+            self.service.clone(),
+        );
+        let (sgen, op) = (tok.service_gen, args.operation);
         self.clear_review();
         self.ui.error = None;
         self.slot.gen_id = self.slot.gen_id.wrapping_add(1);
         let live = Arc::new(AtomicBool::new(true));
         let cancel = live.clone();
-        let started = spawn_guarded(
-            self,
-            cx,
-            &self.service,
-            (
-                &self.slot.abort,
-                Some(Box::new(move || cancel.store(false, Ordering::Release))),
-            ),
-            Self::guard,
-            async move {
-                if let Some(text) = text {
-                    return visa_local_action(
-                        &service,
-                        generation,
-                        project,
-                        cmd,
-                        local_draft,
-                        text,
-                    )
+        let abort = (
+            &self.slot.abort,
+            Some(Box::new(move || cancel.store(false, Ordering::Release)) as _),
+        );
+        let fut = async move {
+            if let Some(t) = text {
+                return visa_local_action(&svc, sgen, project, cmd, local_draft, t)
                     .await
                     .map(Reply::Local);
-                }
-                let mut request = request;
-                if let Some(paths) = stage_paths {
-                    let selections = bg
-                        .spawn(async move { visa::read_selections_from_paths(&paths) })
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    request.files = Some(selections);
-                }
-                let policy = || {
-                    online_cmd(cmd) && live.load(Ordering::Acquire) && live_online(&service, token)
-                };
-                if cmd == Submit {
-                    service.confirm_visa_publication(generation).await?;
-                }
-                let reply = visa::run_in(&service.data_dir(), request, policy)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let parsed: VisaSnapshot = serde_json::to_value(reply)
-                    .and_then(serde_json::from_value)
-                    .map_err(|e| e.to_string())?;
-                if cmd == Compose {
-                    let prompt = parsed
-                        .message
-                        .clone()
-                        .ok_or_else(|| "Could not prepare the brief for local Chat.".to_owned())?;
-                    let task_id = compose_task_id.unwrap_or_default();
-                    return Ok(Reply::Composed { task_id, prompt });
-                }
-                Ok(Reply::Snapshot(Box::new(parsed)))
-            },
-            move |v, result, cx| v.finish(cmd, operation, epoch, result, cx),
-        );
-        self.busy = started.then_some(cmd);
-        if !started {
+            }
+            let mut req = req;
+            if let Some(ps) = paths {
+                let sel = bg
+                    .spawn(async move { visa::read_selections_from_paths(&ps) })
+                    .await;
+                req.files = Some(sel.map_err(|e| e.to_string())?);
+            }
+            let pol = || online_cmd(cmd) && live.load(Ordering::Acquire) && live_online(&svc, tok);
+            if cmd == Submit {
+                svc.confirm_visa_publication(sgen).await?;
+            }
+            let reply = visa::run_in(&svc.data_dir(), req, pol)
+                .await
+                .map_err(|e| e.to_string())?;
+            let parsed: VisaSnapshot = serde_json::to_value(reply)
+                .and_then(serde_json::from_value)
+                .map_err(|e| e.to_string())?;
+            if cmd == Compose {
+                let msg = "Could not prepare the brief for local Chat.";
+                let prompt = parsed.message.clone().ok_or(msg)?;
+                return Ok(Reply::Composed {
+                    task_id: compose_id.unwrap_or_default(),
+                    prompt,
+                });
+            }
+            Ok(Reply::Snapshot(Box::new(parsed)))
+        };
+        let done = move |v: &mut Self, r, cx: &mut Cx| v.finish(cmd, op, epoch, r, cx);
+        let ok = spawn_guarded(self, cx, &self.service, abort, Self::guard, fut, done);
+        self.busy = ok.then_some(cmd);
+        if !ok {
             self.ui.error = Some("Session changed. Reload Visa.".into());
         }
         cx.notify();
@@ -855,19 +801,19 @@ impl VisaPanelView {
     fn finish(
         &mut self,
         cmd: Command,
-        operation: Option<Uuid>,
+        op: Option<Uuid>,
         epoch: u64,
-        result: Result<Reply, String>,
+        res: Result<Reply, String>,
         cx: &mut Cx,
     ) {
         self.busy = None;
         cx.notify();
         let ui = &mut self.ui;
-        let active = match result {
+        let active = match res {
             Err(e) => {
                 if matches!(cmd, Submit | Check) {
                     ui.page = VisaPage::Activity;
-                    self.run(Inspect, None, None, cx);
+                    self.run(Inspect, cx);
                 }
                 self.ui.error = Some(e);
                 return;
@@ -876,16 +822,13 @@ impl VisaPanelView {
                 let _ = self
                     .service
                     .workspace_open_isolated_work_thread("visa", &task_id, &prompt);
-                let win_id = self.bound_win;
-                let work_weak = self.work_view.clone();
+                let (win_id, wk) = (self.bound_win, self.work_view.clone());
                 cx.defer(move |cx| {
-                    let handle = win_id
+                    let h = win_id
                         .and_then(|id| cx.windows().into_iter().find(|h| h.window_id() == id));
-                    let ws = work_weak
-                        .upgrade()
-                        .and_then(|work| work.read(cx).workspace.upgrade());
-                    if let (Some(handle), Some(ws)) = (handle, ws) {
-                        let _ = cx.update_window(handle, |_, w, cx| {
+                    let ws = wk.upgrade().and_then(|w| w.read(cx).workspace.upgrade());
+                    if let (Some(h), Some(ws)) = (h, ws) {
+                        let _ = cx.update_window(h, |_, w, cx| {
                             ws.update(cx, |ws, cx| {
                                 if ws.should_activate_taskmarket_draft(cx) {
                                     ws.select_sphere(CloakSphere::Chat, w, cx);
@@ -895,49 +838,52 @@ impl VisaPanelView {
                     }
                 });
                 ui.notice = Some(
-                    "Opened an isolated local Chat draft with only the brief. Return here to paste and review."
+                    "Opened an isolated local Chat draft with only the brief. \
+                     Return here to paste and review."
                         .into(),
                 );
                 return;
             }
-            Ok(Reply::Local(mut result)) => {
-                ui.selected = result.drafts.values().next().cloned();
+            Ok(Reply::Local(mut r)) => {
+                ui.selected = r.drafts.values().next().cloned();
                 if cmd == Save {
                     ui.active_proposal_id = None;
                 }
                 if let Some(s) = &mut ui.snapshot {
-                    s.workspace.drafts.append(&mut result.drafts);
+                    s.workspace.drafts.append(&mut r.drafts);
                 }
                 ui.review_clean = (cmd == Review).then_some(true);
-                ui.notice = Some(result.message);
+                ui.notice = Some(r.message);
                 ui.show_choices = false;
-                result.active
+                r.active
             }
             Ok(Reply::Snapshot(mut s)) => {
                 if let Some(r) = &s.inspection {
-                    ui.details = !r.ready && (!r.can_install || r.needs_node());
+                    let node = matches!(
+                        r.state,
+                        VisaRuntimeState::NodeMissing | VisaRuntimeState::NodeUnverified
+                    );
+                    ui.details = !r.ready && (!r.can_install || node);
                     ui.show_fp = false;
                 } else {
                     s.inspection = ui.snapshot.take().and_then(|old| old.inspection);
                 }
                 if let Some(url) = s.link.take() {
-                    let operation = if cmd == Submit {
+                    let op = if cmd == Submit {
                         ui.selected.as_ref().and_then(|d| s.waiting(d))
                     } else {
-                        operation
+                        op
                     };
-                    if (cmd == Connect || operation.is_some())
+                    if (cmd == Connect || op.is_some())
                         && visa::valid_handoff_url(&url, s.account.is_some())
                     {
-                        ui.pending_url = Some((
-                            url,
-                            LinkSource::Handoff {
-                                agent: s.account.as_ref().map(|a| a.agent.clone()),
-                                operation,
-                                epoch,
-                                issued: Instant::now(),
-                            },
-                        ));
+                        let src = LinkSource::Handoff {
+                            agent: s.account.as_ref().map(|a| a.agent.clone()),
+                            operation: op,
+                            epoch,
+                            issued: Instant::now(),
+                        };
+                        ui.pending_url = Some((url, src));
                     } else {
                         ui.error =
                             Some("Visa returned an unrecognized link. Reload to continue.".into());
@@ -957,17 +903,16 @@ impl VisaPanelView {
                     ui.active_proposal_id = None;
                 }
                 if matches!(cmd, ClearFiles | Stage) {
-                    ui.selected = ui
+                    let keep = ui
                         .selected
                         .as_ref()
                         .and_then(|d| s.workspace.drafts.get(&d.task.id))
-                        .cloned()
-                        .or_else(|| {
-                            (cmd == Stage)
-                                .then(|| s.workspace.drafts.values().find(|d| !d.files.is_empty()))
-                                .flatten()
-                                .cloned()
-                        });
+                        .cloned();
+                    let fb = (cmd == Stage)
+                        .then(|| s.workspace.drafts.values().find(|d| !d.files.is_empty()))
+                        .flatten()
+                        .cloned();
+                    ui.selected = keep.or(fb);
                 }
                 if matches!(cmd, Disable | Disconnect) {
                     ui.disclosure_ok = false;
@@ -976,14 +921,14 @@ impl VisaPanelView {
                     ui.show_choices = !ui.show_choices;
                 }
                 ui.notice = s.message.take();
-                let active = s
+                let act = s
                     .submissions
                     .iter()
                     .filter(|o| o.outcome != VisaOutcome::Declined)
                     .map(|o| o.task.clone())
                     .collect();
                 ui.snapshot = Some(*s);
-                active
+                act
             }
         };
         let _ = self.work_view.update(cx, |v, cx| {
@@ -991,25 +936,21 @@ impl VisaPanelView {
             cx.notify();
         });
         if cmd == Enable {
-            let next = pick(
-                self.ui
-                    .snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.account.is_some()),
-                Refresh,
-                Connect,
-            );
-            self.run(next, None, None, cx);
+            let has_acc = self
+                .ui
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| s.account.is_some());
+            self.run(pick(has_acc, Refresh, Connect), cx);
         }
     }
 
     fn open_url(&mut self, cx: &mut Cx) {
-        let Some((url, source)) = self.ui.pending_url.take() else {
+        let (Some((url, src)), Some(tok)) = (self.ui.pending_url.take(), self.guard(cx)) else {
             return;
         };
-        let Some(token) = self.guard(cx) else { return };
-        let allowed = live_online(&self.service, token);
-        let valid = match source {
+        let allowed = live_online(&self.service, tok);
+        let valid = match src {
             LinkSource::Static => is_static_visa_url(&url),
             LinkSource::Handoff {
                 agent,
@@ -1017,23 +958,25 @@ impl VisaPanelView {
                 epoch,
                 issued,
             } => self.ui.snapshot.as_ref().is_some_and(|s| {
+                let op_ok = match operation {
+                    Some(id) => s.submissions.iter().any(|o| {
+                        o.id == id && o.matches_account && o.outcome == VisaOutcome::Waiting
+                    }),
+                    None => s.setting_up && s.account.is_none(),
+                };
                 self.ui.terms_ok
                     && s.enabled()
                     && epoch == visa::epoch()
                     && issued.elapsed().as_secs() < 90
                     && s.account.as_ref().map(|a| &a.agent) == agent.as_ref()
-                    && match operation {
-                        Some(id) => s.submissions.iter().any(|o| {
-                            o.id == id && o.matches_account && o.outcome == VisaOutcome::Waiting
-                        }),
-                        None => s.setting_up && s.account.is_none(),
-                    }
+                    && op_ok
                     && visa::valid_handoff_url(&url, s.account.is_some())
             }),
         };
         if !allowed || !valid || self.service.has_external_readonly_host() {
             self.ui.error = Some(
-                "This link expired or Visa access changed. Continue setup or check the submission again."
+                "This link expired or Visa access changed. \
+                 Continue setup or check the submission again."
                     .into(),
             );
         } else if !cfg!(test) && !self.service.is_fixture_mode() {
@@ -1047,7 +990,7 @@ impl VisaPanelView {
         self.cancel_in_flight();
         if reconcile {
             self.ui.page = VisaPage::Activity;
-            self.run(Inspect, None, None, cx);
+            self.run(Inspect, cx);
         }
     }
 
@@ -1060,7 +1003,7 @@ impl VisaPanelView {
             self.ui.payout_target = None;
             self.ui.page = page;
             if let Some(i) = &self.ui.inputs {
-                i.filter.update(cx, |f, cx| f.set_value("", w, cx));
+                i.fields[1].update(cx, |f, cx| f.set_value("", w, cx));
             }
             cx.notify();
         }
@@ -1085,6 +1028,14 @@ impl VisaPanelView {
         let Some((d, s)) = ui.selected.as_ref().zip(ui.snapshot.as_ref()) else {
             return false;
         };
+        let prop_ok = ui.active_proposal_id.as_ref().is_none_or(|id| {
+            s.pending().any(|p| {
+                &p.id == id
+                    && p.task_id == d.task.id
+                    && p.draft_revision == d.revision
+                    && s.proposal_current(p)
+            })
+        });
         ui.review_clean == Some(true)
             && !self.dirty(cx)
             && self.allowed(Submit)
@@ -1094,20 +1045,13 @@ impl VisaPanelView {
                 .results
                 .iter()
                 .any(|l| l.task == d.task && l.free())
-            && ui.active_proposal_id.as_ref().is_none_or(|id| {
-                s.pending().any(|p| {
-                    &p.id == id
-                        && p.task_id == d.task.id
-                        && p.draft_revision == d.revision
-                        && s.proposal_current(p)
-                })
-            })
+            && prop_ok
     }
 
     fn select(
         &mut self,
         draft: Option<VisaDraft>,
-        proposal: Option<String>,
+        prop: Option<String>,
         w: &mut Window,
         cx: &mut Cx,
     ) {
@@ -1118,12 +1062,14 @@ impl VisaPanelView {
         self.change_page(VisaPage::Tasks, w, cx);
         self.clear_review();
         if !dirty && let Some(i) = &self.ui.inputs {
-            let text = draft.as_ref().map(|d| d.text.clone()).unwrap_or_default();
-            i.draft.update(cx, |input, cx| input.set_value(text, w, cx));
+            let txt = draft.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+            i.draft.update(cx, |inp, cx| inp.set_value(txt, w, cx));
         }
-        self.ui.selected = draft;
-        self.ui.active_proposal_id = proposal;
-        self.ui.show_choices = false;
+        (
+            self.ui.selected,
+            self.ui.active_proposal_id,
+            self.ui.show_choices,
+        ) = (draft, prop, false);
         cx.notify();
     }
 
@@ -1131,26 +1077,27 @@ impl VisaPanelView {
         if self.busy.is_some() || !self.allowed(Stage) || self.dirty(cx) {
             return;
         }
-        let Some(token) = self.guard(cx) else { return };
-        let picker = cx.prompt_for_paths(PathPromptOptions {
+        let Some(tok) = self.guard(cx) else { return };
+        let opts = PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some("Choose files to stage for Visa draft".into()),
-        });
+        };
+        let picker = cx.prompt_for_paths(opts);
         cx.spawn_in(w, async move |weak, cx| {
-            let result = picker.await;
+            let res = picker.await;
             let _ = weak.update_in(cx, |v, _, cx| {
-                if v.guard(cx) != Some(token) {
+                if v.guard(cx) != Some(tok) {
                     return;
                 }
-                match result {
+                match res {
                     Ok(Ok(Some(paths))) if !paths.is_empty() => {
                         v.run_args(
                             Stage,
                             RunArgs {
                                 stage_paths: Some(paths),
-                                ..RunArgs::none()
+                                ..Default::default()
                             },
                             cx,
                         );
@@ -1187,23 +1134,27 @@ impl VisaPanelView {
         let _ = self.work_view.update(cx, |work, cx| {
             if let Some(ws) = work.workspace.upgrade() {
                 ws.update(cx, |ws, cx| {
-                    ws.navigate_with_return("Visa", back, dest, w, cx);
+                    ws.navigate_with_return("Visa", back, dest, w, cx)
                 });
             }
         });
     }
 
     fn boundless_balance_summary(&self, cx: &App) -> Option<String> {
-        let snap = self.service.snapshot().ok()?;
-        let locale = self.session.read(cx).display_locale;
+        let (snap, loc) = (
+            self.service.snapshot().ok()?,
+            self.session.read(cx).display_locale,
+        );
         let pos = snap.positions.iter().find(|p| {
             let id = p.account_id.to_ascii_lowercase();
             let sym = p.observed.display_symbol.as_deref().unwrap_or("");
             (id.contains("boundless") || id.contains("tempo") || id.contains("base"))
                 && matches!(sym, "USDC" | "USDC.e")
         })?;
-        let formatted = pos.observed.format_with_unit(locale).ok()?;
-        Some(format!("Boundless · {formatted}"))
+        Some(format!(
+            "Boundless · {}",
+            pos.observed.format_with_unit(loc).ok()?
+        ))
     }
 
     fn button(&self, id: &'static str, label: &str, action: VisaAction, cx: &Cx) -> Button {
@@ -1214,12 +1165,12 @@ impl VisaPanelView {
             _ => false,
         };
         let click = cx.listener(move |v, _, w, cx| v.handle(action, w, cx));
-        btn(id, label.to_owned(), Btn::Ghost, busy || blocked, click)
+        Btn::of(id, label.to_owned(), Btn::Ghost, busy || blocked, click)
     }
 
     fn handle(&mut self, action: VisaAction, w: &mut Window, cx: &mut Cx) {
         match action {
-            Run(cmd) => self.run(cmd, None, None, cx),
+            Run(cmd) => self.run(cmd, cx),
             Page(page) => {
                 self.ui.show_choices = false;
                 self.change_page(page, w, cx);
@@ -1229,41 +1180,44 @@ impl VisaPanelView {
                 self.change_page(VisaPage::Tasks, w, cx);
             }
             Settings => {
-                let offline = self.session.read(cx).offline_session_enforced;
-                let anchor = pick(
-                    offline,
+                let off = self.session.read(cx).offline_session_enforced;
+                let a = pick(
+                    off,
                     SettingsAnchor::OfflineSession,
                     SettingsAnchor::Connections,
                 );
                 let _ = self
                     .work_view
-                    .update(cx, |v, cx| v.open_global_settings(anchor, w, cx));
+                    .update(cx, |v, cx| v.open_global_settings(a, w, cx));
             }
-            Nav(target) => self.navigate_shortcut(target, w, cx),
-            Link(url) => {
-                self.ui.confirm = None;
-                self.ui.pending_url = Some((url.into(), LinkSource::Static));
+            Nav(t) => self.navigate_shortcut(t, w, cx),
+            Link(u) => {
+                (self.ui.confirm, self.ui.pending_url) =
+                    (None, Some((u.into(), LinkSource::Static)))
             }
-            Arm(confirm) => {
-                self.ui.pending_url = None;
-                self.ui.confirm = Some(confirm);
-            }
+            Arm(c) => (self.ui.pending_url, self.ui.confirm) = (None, Some(c)),
             Confirm => match self.ui.confirm.take() {
-                Some(VisaConfirm::Disconnect) => self.run(Disconnect, None, None, cx),
-                Some(VisaConfirm::ClearFiles) => self.run(ClearFiles, None, None, cx),
+                Some(VisaConfirm::Disconnect) => self.run(Disconnect, cx),
+                Some(VisaConfirm::ClearFiles) => self.run(ClearFiles, cx),
+                Some(VisaConfirm::Submit) if self.can_submit(cx) => {
+                    let op = self
+                        .ui
+                        .snapshot
+                        .as_ref()
+                        .zip(self.ui.selected.as_ref())
+                        .and_then(|(s, d)| s.waiting(d));
+                    self.run_args(
+                        Submit,
+                        RunArgs {
+                            operation: op,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }
                 Some(VisaConfirm::Submit) => {
-                    if self.can_submit(cx) {
-                        let operation = self
-                            .ui
-                            .snapshot
-                            .as_ref()
-                            .zip(self.ui.selected.as_ref())
-                            .and_then(|(s, d)| s.waiting(d));
-                        self.run(Submit, operation, None, cx);
-                    } else {
-                        self.clear_review();
-                        self.ui.error = Some("Review the current task and draft again.".into());
-                    }
+                    self.clear_review();
+                    self.ui.error = Some("Review the current task and draft again.".into());
                 }
                 None => self.open_url(cx),
             },
@@ -1271,8 +1225,8 @@ impl VisaPanelView {
             Cancel => self.clear_review(),
             Details => self.ui.details = !self.ui.details,
             Fingerprint => self.ui.show_fp = !self.ui.show_fp,
-            CopyText(text) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            CopyText(t) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(t.into()));
                 self.ui.notice = Some("Copied to clipboard.".into());
             }
             NewDraft => self.select(None, None, w, cx),
@@ -1281,452 +1235,518 @@ impl VisaPanelView {
                     && !self.dirty(cx)
                     && let Some(d) = self.ui.selected.as_ref()
                     && !self.reserved(d, cx)
-                    && let Some(current) =
+                    && let Some(cur) =
                         self.ui.snapshot.as_ref().and_then(|s| {
                             s.workspace.results.iter().find(|l| l.task.id == d.task.id)
                         })
                 {
-                    let mut updated = d.clone();
-                    updated.task = current.task.clone();
+                    let mut upd = d.clone();
+                    upd.task = cur.task.clone();
                     self.run_args(
                         Save,
                         RunArgs {
-                            replacement: Some(updated),
-                            ..RunArgs::none()
+                            replacement: Some(upd),
+                            ..Default::default()
                         },
                         cx,
                     );
                 }
             }
             AttachFiles => self.pick_stage_files(w, cx),
-            ComposeChat => self.run(Compose, None, None, cx),
+            ComposeChat => self.run(Compose, cx),
         }
         cx.notify();
     }
 
-    fn status(&self, mut body: Div, cx: &Cx) -> Div {
-        let ui = &self.ui;
-        let button = |id, label, action| self.button(id, label, action, cx);
-        if self.service.has_external_readonly_host() {
-            body = body.child(quiet_value("Read-only workspace", cx));
-        }
-        if self.service.is_fixture_mode() {
-            body = body.child(quiet_value(
-                "Offline preview. Setup and submission are unavailable.",
-                cx,
-            ));
-        } else if !self.online() {
-            body = body.child(row_sub(
-                "Local records only.",
-                "Visa connects directly, outside Tor. Choose All modes in Connections and turn off Offline Session to connect.",
-                button("visa-settings", "Open Settings", Settings),
-                cx,
-            ));
-        }
-        if let Some(cmd) = self.busy {
-            let label = match cmd {
-                Install => "Installing verified Node.js & Visa CLI 5.0.1…",
-                Inspect => "Checking Visa CLI…",
-                _ => "Updating Visa…",
-            };
-            let stop =
-                (online_cmd(cmd) && cmd != Enable).then(|| button("visa-stop", "Stop", Stop));
-            body = body.child(wrap_bar().child(quiet_value(label, cx)).children(stop));
-        }
-        if let Some(error) = &ui.error {
-            body = body
-                .child(notice_banner(NoticeTone::ErrorRed, error.clone(), None, cx))
-                .child(button("visa-reload", "Reload", Run(Inspect)));
-        }
-        if let Some(note) = &ui.notice {
-            body = body.child(notice_banner(NoticeTone::InfoBlue, note.clone(), None, cx));
-        }
-        let text = match (&ui.pending_url, ui.confirm) {
-            (Some((url, LinkSource::Static)), _) => url.clone(),
-            (Some((_, LinkSource::Handoff { operation, .. })), _) => {
-                if operation.is_some() {
-                    "Review this submission at app.visacli.sh. Return to Activity and check its status."
-                        .into()
-                } else {
-                    "Enter card details only at app.visacli.sh. Then return and choose Continue setup."
-                        .into()
-                }
-            }
-            (_, Some(VisaConfirm::Disconnect)) => {
-                "Disconnect this account and clear saved searches?".into()
-            }
-            (_, Some(VisaConfirm::ClearFiles)) => {
-                "Remove saved attachment copies from this draft?".into()
-            }
-            (_, Some(VisaConfirm::Submit)) => {
-                let Some((d, s)) = ui.selected.as_ref().zip(ui.snapshot.as_ref()) else {
-                    return body;
-                };
-                let Some(account) = &s.account else {
-                    return body;
-                };
-                let action = pick(
-                    s.waiting(d).is_some(),
-                    "Continue the original submission",
-                    "Submit publicly",
-                );
-                let mut summary = format!(
-                    "{action} · {} · Task {} · Version {}\nAgent {} · Wallet {}\n0 OUSD limit. Work may become public.",
-                    d.task.title, d.task.id, d.revision, account.agent, account.wallet
-                );
-                for file in &d.files {
-                    summary.push_str("\nAttachment · ");
-                    summary.push_str(file["name"].as_str().unwrap_or("Saved file"));
-                }
-                summary
-            }
-            _ => return body,
-        };
-        let label = pick(ui.pending_url.is_some(), "Open Visa", "Confirm");
-        body.child(selectable_text("visa-confirm-text", text, cx))
-            .child(
-                row_wrap()
-                    .child(button("visa-confirm", label, Confirm).primary())
-                    .child(button("visa-cancel", "Cancel", Cancel)),
-            )
-    }
-
-    fn workflow_bridge(&self, cx: &Cx) -> Div {
-        let button = |id, label, action| self.button(id, label, action, cx);
-        let summary = self
-            .boundless_balance_summary(cx)
-            .unwrap_or_else(|| "Quick links to Cloud, Apps, and Taskmarket".into());
-        let links = row_wrap()
-            .child(button(
-                "visa-bridge-boundless",
-                "Boundless Wallet",
-                Nav(VisaNavTarget::Boundless),
-            ))
-            .child(button(
-                "visa-bridge-apps",
-                "Connected Apps",
-                Nav(VisaNavTarget::Apps),
-            ))
-            .child(button(
-                "visa-bridge-mcp",
-                "Copy Visa MCP Prompt",
-                CopyText(MCP_PROMPT),
-            ))
-            .child(button(
-                "visa-bridge-taskmarket",
-                "Taskmarket",
-                Nav(VisaNavTarget::Taskmarket),
-            ));
-        col().child(row_sub("Desktop Wallet & Local Agents", summary, links, cx))
-    }
-
-    fn overview(&self, s: &VisaSnapshot, cx: &Cx) -> Div {
-        let ui = &self.ui;
-        let button = |id, label, action| self.button(id, label, action, cx);
-        let (online, connected) = (self.online(), self.connected());
-        let r = s.inspection.as_ref();
-        let detail = r.map_or("Check the local installation.", |r| r.detail.as_str());
-        let (label, action) = next_step(s, online, ui.terms_ok);
-        let mut body = col();
-        if s.pending().next().is_some() {
-            let open = button(
-                "visa-proposals",
-                "Review proposals",
-                Page(VisaPage::Activity),
-            );
-            body = body.child(row_sub(
-                "Agent proposals",
-                "Review before submitting.",
-                open,
-                cx,
-            ));
-        }
-        let manage = |id| button(id, "Manage card & agents ↗", Link(AGENTS));
-        if let Some(a) = s.account.as_ref().filter(|_| connected) {
-            if !s.ready() {
-                let fix = button("visa-fix", label, action);
-                body = body.child(row_sub("Check Visa CLI", detail.to_owned(), fix, cx));
-            }
-            let metrics = [
-                ("Last known balance", format_ousd(a.balance), "Wallet"),
-                ("Last known allowance", format_ousd(a.allowance), "Agent"),
-            ];
-            let actions = [
-                button("visa-work", "Find work", Page(VisaPage::Tasks)).primary(),
-                button("visa-refresh", "Refresh", Run(Refresh)),
-                button("visa-wallet", "View Visa wallet ↗", Link(WALLET)),
-                manage("visa-agents"),
-                button("visa-drafts", "My drafts", Drafts),
-            ];
-            body = body
-                .child(metrics_rows(metrics, cx))
-                .child(row_wrap().children(actions));
-        } else {
-            let next = row_wrap().children(
-                (online || !s.ready()).then(|| button("visa-next", label, action).primary()),
-            );
-            body = body.child(row_sub("Visa CLI Work", detail.to_owned(), next, cx));
-            let mut actions = row_wrap();
-            if online {
-                actions = actions
-                    .child(button("visa-console", "Open Visa Console ↗", Link(CONSOLE)))
-                    .child(button("visa-docs", "Read the docs ↗", Link(DOCS)));
-            }
-            let browse = match s.workspace.drafts.len() {
-                0 => "Browse drafts".to_owned(),
-                n => format!("Open drafts ({n})"),
-            };
-            body = body.child(actions.child(self.button("visa-drafts", &browse, Drafts, cx)));
-            if s.ready() && online && (!ui.terms_ok || !s.enabled()) {
-                body = body.child(self.consent(s.enabled(), cx));
-            }
-            let step = |title, status| row_sub(title, status, row_wrap(), cx);
-            let installed = pick(s.ready(), "Done", "Next");
-            let verify = s.ready() && online && s.account.is_none();
-            let agent = pick(
-                s.account.is_some(),
-                "Saved",
-                pick(verify, "Next", "Waiting"),
-            );
-            let earn = pick(s.account.is_some(), "Next", "Waiting");
-            let steps = [
-                step("1. Install Visa CLI", installed),
-                step("2. Connect your Visa agent", agent),
-                step("3. Find tasks", earn),
-            ];
-            body = body.child(action_group("visa-start", "Get started", None, steps, cx));
-        }
-        body = body.child(self.workflow_bridge(cx));
-        if let Some(a) = &s.account {
-            let mut rows = Vec::new();
-            if !connected {
-                let balance = format_ousd(a.balance);
-                let allowance = format_ousd(a.allowance);
-                rows.push(kv_sub("Last known balance", "Wallet", balance, cx));
-                rows.push(kv_sub("Last known agent allowance", "Agent", allowance, cx));
-            }
-            let agent = middle_truncate(&a.agent, 18);
-            let wallet = if a.wallet.is_empty() {
-                "Unverified".to_owned()
-            } else {
-                middle_truncate(&a.wallet, 18)
-            };
-            let note = format!(
-                "Last checked {}. Visa agents can share a wallet.",
-                timestamp(a.refreshed)
-            );
-            rows.push(kv_sub("Agent", a.name.clone(), agent, cx));
-            rows.push(kv_sub("Wallet", "Visa", wallet, cx));
-            rows.push(quiet_value(note, cx).into_any_element());
-            if !a.ready_to_submit() {
-                rows.push(
-                    quiet_value(
-                        "Refresh to verify the Visa directory and wallet before submitting.",
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-            let title = pick(connected, "Account & wallet", "Saved account");
-            body = body.child(action_group("visa-account", title, None, rows, cx));
-        }
-        body = body
-            .child(quiet_value(
-                "Check card verification in Visa. Purchases are off in Cloak.",
-                cx,
-            ))
-            .child(self.technical(r, cx));
-        if s.enabled || s.account.is_some() || s.setting_up {
-            let mut access = row_wrap();
-            if s.enabled {
-                if online {
-                    access = access.child(manage("visa-access-agents"));
-                }
-                access = access.child(button("visa-disable", "Disable in Cloak", Run(Disable)));
-            }
-            let arm = Arm(VisaConfirm::Disconnect);
-            access = access.child(button("visa-disconnect", "Disconnect…", arm));
-            body = body.child(row_sub("Access", "On this device", access, cx));
-        }
-        body
-    }
-
-    fn consent(&self, enabled: bool, cx: &Cx) -> Div {
-        let disabled = self.busy.is_some() || self.service.has_external_readonly_host();
-        let terms = ("visa-terms", "I agree", self.ui.terms_ok, disabled);
-        let on_terms = cx.listener(|v, checked: &bool, _, cx| {
-            match v.service.set_visa_terms_accepted(*checked) {
-                Ok(saved) => {
-                    v.ui.terms_ok = saved;
-                    v.ui.error = None;
-                }
-                Err(err) => v.ui.error = Some(err),
-            }
-            v.clear_review();
-            cx.notify();
-        });
-        let copy = "I accept the terms for free (0 OUSD) submissions. Card details stay with Visa.";
-        let mut rows = col().child(check_row("Wallet & Visa terms", copy, terms, on_terms, cx));
-        if !enabled {
-            let spec = (
-                "visa-disclosure",
-                "I understand",
-                self.ui.disclosure_ok,
-                disabled,
-            );
-            let on_change = cx.listener(|v, checked: &bool, _, cx| {
-                v.ui.disclosure_ok = *checked;
-                v.clear_review();
-                cx.notify();
-            });
-            let copy = "Visa connects without Tor. Submissions and OUSD transfers are public.";
-            rows = rows.child(check_row("Direct connection", copy, spec, on_change, cx));
-        }
-        rows
-    }
-
-    fn technical(&self, inspection: Option<&VisaInspection>, cx: &Cx) -> Div {
-        const INSTALL: &str = r#"npm install -g --prefix "$HOME/.local/share/cloak/visa-cli" --ignore-scripts @visa/cli@5.0.1"#;
-        let button = |id, label, action| self.button(id, label, action, cx);
-        let show = |open| pick(open, "Hide", "Show");
-        let toggle = button("visa-details", show(self.ui.details), Details);
-        let mut body = col().child(row_sub("Setup & technical details", "Visa CLI", toggle, cx));
-        if !self.ui.details {
-            return body;
-        }
-        if let Some(r) = inspection {
-            let version = r.version.as_deref().unwrap_or("—");
-            let value = format!("Found {version} · Expected {}", r.expected_version);
-            body = body.child(row_sub(
-                "Visa CLI version",
-                value,
-                button("visa-inspect", "Check again", Run(Inspect)),
-                cx,
-            ));
-            let node_status = if r.ready {
-                "Verified Node.js runtime"
-            } else if r.can_install {
-                "Auto-installed with verified SHA-256 on Install Visa CLI"
-            } else {
-                "macOS & Linux only"
-            };
-            body = body.child(kv_sub(
-                "Node.js runtime",
-                "Pinned v26.15.1 LTS",
-                node_status,
-                cx,
-            ));
-            if let Some(fp) = &r.fingerprint {
-                let toggle = button("visa-fp", show(self.ui.show_fp), Fingerprint);
-                body = body.child(row_sub("Fingerprint", "SHA-256", toggle, cx));
-                if self.ui.show_fp {
-                    body = body.child(selectable_mono("visa-hash", fp.clone(), cx));
-                }
-            }
-        }
-        let isolated = std::env::var_os("CLOAK_VISA_CLI_PREFIX").is_some_and(|p| !p.is_empty());
-        if isolated {
-            body = body.child(quiet_value(
-                "Use the installer in Overview for this build’s private Visa CLI folder.",
-                cx,
-            ));
-        }
-        for (id, title, text) in [
-            ("visa-install", "Manual install", INSTALL),
-            ("visa-prompt", "Coding-agent prompt", MCP_PROMPT),
-        ] {
-            if isolated && id == "visa-install" {
-                continue;
-            }
-            body = body
-                .child(
-                    wrap_bar()
-                        .child(title)
-                        .child(button(id, "Copy", CopyText(text))),
-                )
-                .child(selectable_mono(format!("{id}-text"), text, cx));
-        }
-        body
-    }
-
-    fn open_draft(
-        disabled: bool,
+    fn draft_btn(
+        &self,
         id: (&'static str, usize),
-        label: &'static str,
+        lbl: &'static str,
         task: &str,
-        proposal: Option<String>,
+        prop: Option<String>,
         cx: &Cx,
     ) -> Button {
-        let key = task.to_owned();
-        let click = cx.listener(move |v, _, w, cx| {
+        let (key, dis) = (task.to_owned(), self.busy.is_some() || self.dirty(cx));
+        let cb = cx.listener(move |v, _, w, cx| {
             let Some(s) = &v.ui.snapshot else { return };
             let work = &s.workspace;
-            let saved = work.drafts.get(&key).cloned();
-            let draft = saved.or_else(|| {
-                let listing = work.results.iter().find(|l| l.task.id == key)?;
+            let draft = work.drafts.get(&key).cloned().or_else(|| {
+                let l = work.results.iter().find(|l| l.task.id == key)?;
                 Some(VisaDraft {
-                    task: listing.task.clone(),
+                    task: l.task.clone(),
                     revision: 0,
                     text: String::new(),
                     files: Vec::new(),
                 })
             });
             if let Some(d) = draft {
-                v.select(Some(d), proposal.clone(), w, cx);
+                v.select(Some(d), prop.clone(), w, cx);
             }
         });
-        btn(id, label, Btn::Ghost, disabled, click)
+        Btn::of(id, lbl, Btn::Ghost, dis, cb)
     }
 
-    fn tasks(&self, s: &VisaSnapshot, i: &VisaInputs, cx: &Cx) -> Div {
+    fn draft_list(
+        &self,
+        ids: (&'static str, &'static str, &'static str),
+        items: Vec<(usize, String, String, String, &'static str)>,
+        (row_h, max_h): (f32, f32),
+        (et, em): (&'static str, &'static str),
+        cx: &Cx,
+    ) -> AnyElement {
+        let (len, rc) = (items.len(), Rc::new(items));
+        let empty = EmptyState::new(ids.0, et, em);
+        VirtualList::uniform_or_empty(
+            ids.0,
+            cx.entity(),
+            (len, row_h, max_h),
+            None,
+            empty,
+            move |v, ix, _, cx| {
+                let (orig, t, sub, id, lbl) = &rc[ix];
+                let b = v.draft_btn((ids.2, *orig), lbl, id, None, cx);
+                VirtualList::row(
+                    (ids.1, *orig),
+                    row_h,
+                    cx.theme().border,
+                    t.clone(),
+                    Some(sub.clone().into()),
+                    b,
+                    cx,
+                )
+                .into_any_element()
+            },
+            cx,
+        )
+    }
+
+    fn status(&self, mut page: Fpb, cx: &Cx) -> Fpb {
         let ui = &self.ui;
-        let work = &s.workspace;
-        let button = |id, label, action| self.button(id, label, action, cx);
-        let mut body = col();
-        if self.online() {
-            let mut search = wrap_bar()
-                .child(Input::new(&i.search).disabled(self.busy.is_some() || !self.allowed(Find)))
-                .child(button("visa-find", "Find tasks", Run(Find)));
-            if work.alternative
-                && work.results.is_empty()
-                && work.query == i.search.read(cx).value().trim()
-            {
-                search = search.child(button("visa-all", "Include all", Run(IncludeAll)));
+        let btn = |id, l, a| self.button(id, l, a, cx);
+        if self.service.has_external_readonly_host() {
+            page = page.standalone(Ui::quiet("Read-only workspace", cx), cx);
+        }
+        if self.service.is_fixture_mode() {
+            let msg = "Offline preview. Setup and submission are unavailable.";
+            page = page.standalone(Ui::quiet(msg, cx), cx);
+        } else if !self.online() {
+            let copy = "Visa connects directly, outside Tor. Choose All modes in Connections \
+                        and turn off Offline Session to connect.";
+            let act = btn("visa-settings", "Open Settings", Settings);
+            page = page.bare_section("visa-offline-note", cx).sub(
+                "Local records only.",
+                copy,
+                act,
+                cx,
+            );
+        }
+        if let Some(cmd) = self.busy {
+            let lbl = match cmd {
+                Install => "Installing verified Node.js & Visa CLI 5.0.1…",
+                Inspect => "Checking Visa CLI…",
+                _ => "Updating Visa…",
+            };
+            let bar = ActionBar::new("visa-busy-bar")
+                .leading(Ui::quiet(lbl, cx))
+                .when(online_cmd(cmd) && cmd != Enable, |b| {
+                    b.secondary(btn("visa-stop", "Stop", Stop))
+                });
+            page = page.action_bar(bar, cx);
+        }
+        if let Some(err) = &ui.error {
+            let b = PostureBanner::new(NT::ErrorRed, err.clone())
+                .action(btn("visa-reload", "Reload", Run(Inspect)))
+                .render(cx);
+            page = page.standalone(b, cx);
+        }
+        if let Some(note) = &ui.notice {
+            page = page.banner(NT::InfoBlue, note.clone(), None, cx);
+        }
+        let info: Option<(&'static str, String)> = match (&ui.pending_url, ui.confirm) {
+            (Some((u, LinkSource::Static)), _) => Some(("Open external Visa link?", u.clone())),
+            (Some((_, LinkSource::Handoff { operation, .. })), _) => {
+                let m = pick(
+                    operation.is_some(),
+                    "Review this submission at app.visacli.sh. Return to Activity and check its status.",
+                    "Enter card details only at app.visacli.sh. Then return and choose Continue setup.",
+                );
+                Some(("Continue in browser at app.visacli.sh?", m.into()))
             }
-            body = body.child(search);
-            if !self.connected() {
-                body = body.child(quiet_value("Connect in Overview to find tasks.", cx));
+            (_, Some(VisaConfirm::Disconnect)) => Some((
+                "Disconnect Visa?",
+                "Disconnect this account and clear saved searches?".into(),
+            )),
+            (_, Some(VisaConfirm::ClearFiles)) => Some((
+                "Remove saved files?",
+                "Remove saved attachment copies from this draft?".into(),
+            )),
+            (_, Some(VisaConfirm::Submit)) => {
+                let Some((d, s)) = ui.selected.as_ref().zip(ui.snapshot.as_ref()) else {
+                    return page;
+                };
+                let Some(a) = &s.account else { return page };
+                let act = pick(
+                    s.waiting(d).is_some(),
+                    "Continue the original submission",
+                    "Submit publicly",
+                );
+                let mut sum = format!(
+                    "{act} · {} · Task {} · Version {}\nAgent {} · Wallet {}\n0 OUSD limit. Work may become public.",
+                    d.task.title, d.task.id, d.revision, a.agent, a.wallet
+                );
+                for f in &d.files {
+                    sum += "\nAttachment · ";
+                    sum += f["name"].as_str().unwrap_or("Saved file");
+                }
+                Some(("Confirm submission", sum))
+            }
+            _ => None,
+        };
+        if let Some((title, text)) = info {
+            let lbl = pick(ui.pending_url.is_some(), "Open Visa", "Confirm");
+            let dis = self.busy.is_some() || self.service.has_external_readonly_host();
+            let cancel = (
+                "visa-cancel",
+                "Cancel",
+                cx.listener(|v, _, w, cx| v.handle(Cancel, w, cx)),
+            );
+            let ok = (
+                "visa-confirm",
+                lbl,
+                Btn::Primary,
+                dis,
+                cx.listener(|v, _, w, cx| v.handle(Confirm, w, cx)),
+            );
+            let sheet = ConfirmSheet::inline(
+                "visa-confirm-sheet",
+                NT::SecurityOrange,
+                title,
+                None,
+                cancel,
+                ok,
+                cx,
+            );
+            page = page
+                .standalone(Ui::selectable_text("visa-confirm-text", text, cx), cx)
+                .standalone(sheet, cx);
+        }
+        page
+    }
+
+    fn overview(&self, mut page: Fpb, s: &VisaSnapshot, cx: &Cx) -> Fpb {
+        let (ui, online, conn) = (&self.ui, self.online(), self.connected());
+        let btn = |id, l, a| self.button(id, l, a, cx);
+        let r = s.inspection.as_ref();
+        let det = r.map_or("Check the local installation.", |r| r.detail.as_str());
+        let (nlbl, nact) = next_step(s, online, ui.terms_ok);
+        if s.pending().next().is_some() {
+            let open = btn(
+                "visa-proposals",
+                "Review proposals",
+                Page(VisaPage::Activity),
+            );
+            page = page.bare_section("visa-prop-banner", cx).sub(
+                "Agent proposals",
+                "Review before submitting.",
+                open,
+                cx,
+            );
+        }
+        if let Some(a) = s.account.as_ref().filter(|_| conn) {
+            if !s.ready() {
+                let fix = btn("visa-fix", nlbl, nact);
+                page = page.bare_section("visa-fix-sec", cx).sub(
+                    "Check Visa CLI",
+                    det.to_owned(),
+                    fix,
+                    cx,
+                );
+            }
+            let ms = [
+                ("Last known balance", format_ousd(a.balance), "Wallet"),
+                ("Last known allowance", format_ousd(a.allowance), "Agent"),
+            ];
+            let sec = [
+                ("visa-refresh", "Refresh", Run(Refresh)),
+                ("visa-wallet", "View Visa wallet ↗", Link(WALLET)),
+                ("visa-agents", "Manage card & agents ↗", Link(AGENTS)),
+                ("visa-drafts", "My drafts", Drafts),
+            ]
+            .map(|(id, l, a)| btn(id, l, a).into_any_element());
+            let lead = btn("visa-work", "Find work", Page(VisaPage::Tasks)).primary();
+            let bar = ActionBar::new("visa-conn-bar")
+                .leading(lead)
+                .secondaries(sec);
+            page = page
+                .standalone(MetricStrip::tuples(ms, cx), cx)
+                .action_bar(bar, cx);
+        } else {
+            let next = (online || !s.ready())
+                .then(|| btn("visa-next", nlbl, nact).primary().into_any_element());
+            let browse = match s.workspace.drafts.len() {
+                0 => "Browse drafts".to_owned(),
+                n => format!("Open drafts ({n})"),
+            };
+            let mut bar = ActionBar::new("visa-setup-bar").maybe_primary(next);
+            if online {
+                bar = bar
+                    .secondary(btn("visa-console", "Open Visa Console ↗", Link(CONSOLE)))
+                    .secondary(btn("visa-docs", "Read the docs ↗", Link(DOCS)));
+            }
+            bar = bar.secondary(self.button("visa-drafts", &browse, Drafts, cx));
+            page = page
+                .bare_section("visa-intro", cx)
+                .sub("Visa CLI Work", det.to_owned(), div(), cx)
+                .action_bar(bar, cx);
+            if s.ready() && online && (!ui.terms_ok || !s.enabled()) {
+                page = self.consent(page, s.enabled(), cx);
+            }
+            let verify = s.ready() && online && s.account.is_none();
+            let s2 = pick(
+                s.account.is_some(),
+                "Saved",
+                pick(verify, "Next", "Waiting"),
+            );
+            let steps = [
+                ("1. Install Visa CLI", pick(s.ready(), "Done", "Next")),
+                ("2. Connect your Visa agent", s2),
+                (
+                    "3. Find tasks",
+                    pick(s.account.is_some(), "Next", "Waiting"),
+                ),
+            ];
+            page = page
+                .section("visa-start", "Get started", cx)
+                .rows(steps.map(|(t, st)| Row::sub(t, st, div(), cx)));
+        }
+        let bsum = self
+            .boundless_balance_summary(cx)
+            .unwrap_or_else(|| "Quick links to Cloud, Apps, and Taskmarket".into());
+        let bridges = [
+            (
+                "visa-bridge-boundless",
+                "Boundless Wallet",
+                Nav(VisaNavTarget::Boundless),
+            ),
+            (
+                "visa-bridge-apps",
+                "Connected Apps",
+                Nav(VisaNavTarget::Apps),
+            ),
+            (
+                "visa-bridge-mcp",
+                "Copy Visa MCP Prompt",
+                CopyText(MCP_PROMPT),
+            ),
+            (
+                "visa-bridge-taskmarket",
+                "Taskmarket",
+                Nav(VisaNavTarget::Taskmarket),
+            ),
+        ]
+        .map(|(id, l, a)| btn(id, l, a));
+        let bridge = Ui::row_wrap().children(bridges);
+        page = page.bare_section("visa-bridge", cx).sub(
+            "Desktop Wallet & Local Agents",
+            bsum,
+            bridge,
+            cx,
+        );
+        if let Some(a) = &s.account {
+            let ag = Format::middle_truncate(&a.agent, 18);
+            let wal = if a.wallet.is_empty() {
+                "Unverified".into()
+            } else {
+                Format::middle_truncate(&a.wallet, 18)
+            };
+            let note = format!(
+                "Last checked {}. Visa agents can share a wallet.",
+                timestamp(a.refreshed)
+            );
+            page = page.section(
+                "visa-account",
+                pick(conn, "Account & wallet", "Saved account"),
+                cx,
+            );
+            if !conn {
+                page = page
+                    .kv("Last known balance", "Wallet", format_ousd(a.balance), cx)
+                    .kv(
+                        "Last known agent allowance",
+                        "Agent",
+                        format_ousd(a.allowance),
+                        cx,
+                    );
+            }
+            page = page
+                .kv("Agent", a.name.clone(), ag, cx)
+                .kv("Wallet", "Visa", wal, cx)
+                .row(EmptyState::padded_quiet(note, cx));
+            if !a.ready_to_submit() {
+                let m = "Refresh to verify the Visa directory and wallet before submitting.";
+                page = page.row(EmptyState::padded_quiet(m, cx));
             }
         }
-        if let Some(searched) = work.searched {
-            let query = if work.query.is_empty() {
+        let card_note = "Check card verification in Visa. Purchases are off in Cloak.";
+        page = self.technical(page.standalone(Ui::quiet(card_note, cx), cx), r, cx);
+        if s.enabled || s.account.is_some() || s.setting_up {
+            let mut acc = Ui::row_wrap();
+            if s.enabled {
+                if online {
+                    acc = acc.child(btn(
+                        "visa-access-agents",
+                        "Manage card & agents ↗",
+                        Link(AGENTS),
+                    ));
+                }
+                acc = acc.child(btn("visa-disable", "Disable in Cloak", Run(Disable)));
+            }
+            acc = acc.child(btn(
+                "visa-disconnect",
+                "Disconnect…",
+                Arm(VisaConfirm::Disconnect),
+            ));
+            page = page
+                .bare_section("visa-access", cx)
+                .sub("Access", "On this device", acc, cx);
+        }
+        page
+    }
+
+    fn consent(&self, mut page: Fpb, enabled: bool, cx: &Cx) -> Fpb {
+        let dis = self.busy.is_some() || self.service.has_external_readonly_host();
+        let on_t = cx.listener(|v, c: &bool, _, cx| {
+            match v.service.set_visa_terms_accepted(*c) {
+                Ok(saved) => (v.ui.terms_ok, v.ui.error) = (saved, None),
+                Err(e) => v.ui.error = Some(e),
+            }
+            v.clear_review();
+            cx.notify();
+        });
+        let copy = "I accept the terms for free (0 OUSD) submissions. Card details stay with Visa.";
+        let sp = ("visa-terms", "I agree", self.ui.terms_ok, dis);
+        page =
+            page.bare_section("visa-consent", cx)
+                .check("Wallet & Visa terms", copy, sp, on_t, cx);
+        if !enabled {
+            let on_d = cx.listener(|v, c: &bool, _, cx| {
+                v.ui.disclosure_ok = *c;
+                v.clear_review();
+                cx.notify();
+            });
+            let dc = "Visa connects without Tor. Submissions and OUSD transfers are public.";
+            let sp = (
+                "visa-disclosure",
+                "I understand",
+                self.ui.disclosure_ok,
+                dis,
+            );
+            page = page.check("Direct connection", dc, sp, on_d, cx);
+        }
+        page
+    }
+
+    fn technical(&self, mut page: Fpb, r: Option<&VisaInspection>, cx: &Cx) -> Fpb {
+        const INSTALL: &str = r#"npm install -g --prefix "$HOME/.local/share/cloak/visa-cli" --ignore-scripts @visa/cli@5.0.1"#;
+        let btn = |id, l, a| self.button(id, l, a, cx);
+        let show = |o| pick(o, "Hide", "Show");
+        let tog = btn("visa-details", show(self.ui.details), Details);
+        page = page.bare_section("visa-tech", cx).sub(
+            "Setup & technical details",
+            "Visa CLI",
+            tog,
+            cx,
+        );
+        if !self.ui.details {
+            return page;
+        }
+        if let Some(r) = r {
+            let ver = format!(
+                "Found {} · Expected {}",
+                r.version.as_deref().unwrap_or("—"),
+                r.expected_version
+            );
+            let nst = if r.ready {
+                "Verified Node.js runtime"
+            } else if r.can_install {
+                "Auto-installed with verified SHA-256 on Install Visa CLI"
+            } else {
+                "macOS & Linux only"
+            };
+            let chk = btn("visa-inspect", "Check again", Run(Inspect));
+            page = page.sub("Visa CLI version", ver, chk, cx).kv(
+                "Node.js runtime",
+                "Pinned v26.15.1 LTS",
+                nst,
+                cx,
+            );
+            if let Some(fp) = &r.fingerprint {
+                let fb = btn("visa-fp", show(self.ui.show_fp), Fingerprint);
+                page = page.sub("Fingerprint", "SHA-256", fb, cx);
+                if self.ui.show_fp {
+                    page = page.selectable("visa-hash", "SHA-256", fp.clone(), true, div(), cx);
+                }
+            }
+        }
+        let isolated = std::env::var_os("CLOAK_VISA_CLI_PREFIX").is_some_and(|p| !p.is_empty());
+        if isolated {
+            let m = "Use the installer in Overview for this build’s private Visa CLI folder.";
+            page = page.row(EmptyState::padded_quiet(m, cx));
+        }
+        for (id, title, text) in [
+            ("visa-install", "Manual install", INSTALL),
+            ("visa-prompt", "Coding-agent prompt", MCP_PROMPT),
+        ] {
+            if !(isolated && id == "visa-install") {
+                let cp = btn(id, "Copy", CopyText(text));
+                page = page.selectable(format!("{id}-text"), title, text, true, cp, cx);
+            }
+        }
+        page
+    }
+
+    fn tasks(&self, mut page: Fpb, s: &VisaSnapshot, i: &VisaInputs, cx: &Cx) -> Fpb {
+        let (ui, work, busy) = (&self.ui, &s.workspace, self.busy.is_some());
+        let btn = |id, l, a| self.button(id, l, a, cx);
+        if self.online() {
+            let sinp = Ui::flex_input(
+                "visa-search-inp",
+                180.,
+                &i.fields[0],
+                busy || !self.allowed(Find),
+            );
+            let mut sbar = Ui::bar()
+                .child(sinp)
+                .child(btn("visa-find", "Find tasks", Run(Find)));
+            if work.alternative
+                && work.results.is_empty()
+                && work.query == i.fields[0].read(cx).value().trim()
+            {
+                sbar = sbar.child(btn("visa-all", "Include all", Run(IncludeAll)));
+            }
+            page = page.standalone(sbar, cx);
+            if !self.connected() {
+                page = page.standalone(Ui::quiet("Connect in Overview to find tasks.", cx), cx);
+            }
+        }
+        if let Some(ts) = work.searched {
+            let q = if work.query.is_empty() {
                 "All topics"
             } else {
                 &work.query
             };
-            let scope = pick(
+            let sc = pick(
                 work.unrestricted,
                 "All tasks · Draft only",
                 "Verified search",
             );
-            let count = human_plural(work.results.len(), "result", "results");
-            let partial = pick(work.partial, " · Partial results", "");
-            body = body.child(quiet_value(
-                format!(
-                    "Last search · {query} · {scope} · {count}{partial} · {}",
-                    timestamp(Some(searched))
-                ),
-                cx,
-            ));
-        }
-        let mut rows = Vec::new();
-        let count = self
-            .work_view
-            .upgrade()
-            .map_or(0, |w| w.read(cx).visa_active_tempo_tasks.len());
-        if count > 0 {
-            let tempo = human_plural(count, "reserved task", "reserved tasks");
-            rows.push(kv_sub("Tempo", "Existing Visa submissions", tempo, cx));
+            let cnt = Format::plural(work.results.len(), "result", "results");
+            let part = pick(work.partial, " · Partial results", "");
+            let note = format!(
+                "Last search · {q} · {sc} · {cnt}{part} · {}",
+                timestamp(Some(ts))
+            );
+            page = page.standalone(Ui::quiet(note, cx), cx);
         }
         let saved = ui.selected.as_ref();
         let files = saved.map_or(&[][..], |d| d.files.as_slice());
@@ -1736,101 +1756,93 @@ impl VisaPanelView {
         let changed = listing.zip(saved).is_some_and(|(l, d)| l.task != d.task);
         let text = i.draft.read(cx).value();
         let dirty = &*text != saved.map_or("", |d| d.text.as_str());
-        let busy = self.busy.is_some();
-        let open = |id, label, task| Self::open_draft(busy || dirty, id, label, task, None, cx);
-        let name = match saved {
-            Some(d) if d.revision > 0 => format!("{} · Version {}", d.task.title, d.revision),
-            Some(d) => d.task.title.clone(),
-            None => "New draft".to_owned(),
-        };
-        let mut actions = row_wrap();
+        let mut actions = Ui::row_wrap();
         if let Some(d) = saved.filter(|d| d.task.source.is_some() || listing.is_some()) {
-            let task = listing.map_or(&d.task, |l| &l.task);
-            let label = pick(changed, "Updated task", "Task");
-            body = body
-                .child(quiet_value(
-                    format!(
-                        "{label} · {} · Reward {} · Due {}",
-                        task.id,
-                        format_ousd(task.reward),
-                        timestamp(task.due)
-                    ),
-                    cx,
-                ))
-                .child(
-                    v_scroll("visa-brief-scroll")
-                        .max_h(px(180.))
-                        .child(selectable_text(
-                            "visa-brief",
-                            format!("{}\n{}", task.title, task.description),
-                            cx,
-                        )),
-                );
+            let t = listing.map_or(&d.task, |l| &l.task);
+            let hdr = format!(
+                "{} · {} · Reward {} · Due {}",
+                pick(changed, "Updated task", "Task"),
+                t.id,
+                format_ousd(t.reward),
+                timestamp(t.due)
+            );
+            let body =
+                Ui::selectable_text("visa-brief", format!("{}\n{}", t.title, t.description), cx);
+            let sc = Ui::v_scroll("visa-brief-scroll")
+                .max_h(px(180.))
+                .child(body);
+            page = page.standalone(Ui::quiet(hdr, cx), cx).standalone(sc, cx);
             if changed && !reserved && files.is_empty() {
+                let dis = busy || dirty || !self.allowed(Save) || text.trim().is_empty();
                 actions = actions.child(
-                    button("visa-update-brief", "Save with updated task", UpdateBrief)
-                        .disabled(busy || dirty || !self.allowed(Save) || text.trim().is_empty()),
+                    btn("visa-update-brief", "Save with updated task", UpdateBrief).disabled(dis),
                 );
             }
         }
+        let tcnt = self
+            .work_view
+            .upgrade()
+            .map_or(0, |w| w.read(cx).visa_active_tempo_tasks.len());
+        page = page.bare_section("visa-runtime-group", cx);
+        if tcnt > 0 {
+            let v = Format::plural(tcnt, "reserved task", "reserved tasks");
+            page = page.kv("Tempo", "Existing Visa submissions", v, cx);
+        }
         if files.is_empty() {
-            let disabled = busy || !self.allowed(Save) || reserved;
-            rows.push(
-                Textarea::new(&i.draft)
-                    .h(px(112.))
-                    .disabled(disabled)
-                    .into_any_element(),
-            );
-            let no_save = disabled || !dirty || text.trim().is_empty() || text.len() > 64 * 1024;
-            let save = button("visa-save", "Save draft", Run(Save)).disabled(no_save);
+            let dis = busy || !self.allowed(Save) || reserved;
+            page = page.row(Textarea::new(&i.draft).h(px(112.)).disabled(dis));
+            let no_save = dis || !dirty || text.trim().is_empty() || text.len() > 64 * 1024;
+            let save = btn("visa-save", "Save draft", Run(Save)).disabled(no_save);
             actions = actions.child(if dirty { save.primary() } else { save });
             if !reserved && text.is_empty() && !dirty && self.allowed(Stage) {
-                actions = actions.child(button("visa-attach", "Attach files…", AttachFiles));
+                actions = actions.child(btn("visa-attach", "Attach files…", AttachFiles));
             }
         } else {
-            rows.push(
-                quiet_value(
-                    "Review checks saved files for changes and flags. Check the originals before sharing. Contents are hidden here.",
-                    cx,
-                )
-                .into_any_element(),
-            );
-            for file in files {
-                let title = file["name"].as_str().unwrap_or("Saved file").to_owned();
-                let size = file["size"]
+            let msg = "Review checks saved files for changes and flags. \
+                       Check the originals before sharing. Contents are hidden here.";
+            page = page.row(EmptyState::padded_quiet(msg, cx));
+            for f in files {
+                let nm = f["name"].as_str().unwrap_or("Saved file").to_owned();
+                let sz = f["size"]
                     .as_u64()
-                    .map(|n| format!("{n} bytes"))
-                    .unwrap_or_else(|| "Size unknown".to_owned());
-                rows.push(kv_sub(title, "Saved attachment", size, cx));
+                    .map_or_else(|| "Size unknown".into(), |n| format!("{n} bytes"));
+                page = page.kv(nm, "Saved attachment", sz, cx);
             }
             if !reserved {
-                actions = actions.child(button(
+                actions = actions.child(btn(
                     "visa-remove",
                     "Remove copies",
                     Arm(VisaConfirm::ClearFiles),
                 ));
             }
         }
-        let no_review = busy
+        let no_rev = busy
             || dirty
             || saved
                 .is_none_or(|d| d.revision == 0 || (files.is_empty() && text.trim().is_empty()));
-        let review = button("visa-review", "Review", Run(Review)).disabled(no_review);
-        let reopen = button("visa-reopen", "Saved drafts", Run(State)).disabled(busy || dirty);
-        actions = actions.child(review).child(reopen);
+        actions = actions
+            .child(btn("visa-review", "Review", Run(Review)).disabled(no_rev))
+            .child(btn("visa-reopen", "Saved drafts", Run(State)).disabled(busy || dirty));
         if saved.is_some_and(|d| !d.task.flagged) && !reserved && ui.review_clean.is_none() {
             actions = actions
-                .child(button("visa-compose", "Draft in local Chat", ComposeChat).disabled(busy));
+                .child(btn("visa-compose", "Draft in local Chat", ComposeChat).disabled(busy));
         }
         if saved.is_some() && self.allowed(Save) {
-            let label = pick(dirty, "Edit as copy", "New draft");
-            actions = actions.child(button("visa-new", label, NewDraft));
+            actions = actions.child(btn(
+                "visa-new",
+                pick(dirty, "Edit as copy", "New draft"),
+                NewDraft,
+            ));
         }
         if self.can_submit(cx) && ui.confirm.is_none() {
-            let label = pick(waiting, "Continue (0 OUSD)", "Submit (0 OUSD)");
-            actions =
-                actions.child(button("visa-submit", label, Arm(VisaConfirm::Submit)).primary());
+            let lbl = pick(waiting, "Continue (0 OUSD)", "Submit (0 OUSD)");
+            actions = actions.child(btn("visa-submit", lbl, Arm(VisaConfirm::Submit)).primary());
         }
+        let name = match saved {
+            Some(d) if d.revision > 0 => format!("{} · Version {}", d.task.title, d.revision),
+            Some(d) => d.task.title.clone(),
+            None => "New draft".into(),
+        };
         let hint = match saved {
             _ if self.can_submit(cx) => {
                 "Check the reviewed work and task details before confirming."
@@ -1865,371 +1877,357 @@ impl VisaPanelView {
             }
             _ => "Save and review locally before submitting.",
         };
-        rows.push(row_sub(name, hint, actions, cx));
-        body = body.child(grouped_rows("visa-runtime-group", rows, cx));
-        let filter_drafts = ui.show_choices && work.drafts.len() > 5;
-        let filter_results = work.results.len() > 5;
-        if filter_drafts || filter_results || !work.results.is_empty() {
-            let mut bar = wrap_bar();
-            if filter_drafts || filter_results {
-                bar = bar.child(Input::new(&i.filter));
+        page = page.sub(name, hint, actions, cx);
+        let (flt_d, flt_r) = (
+            ui.show_choices && work.drafts.len() > 5,
+            work.results.len() > 5,
+        );
+        if flt_d || flt_r || !work.results.is_empty() {
+            let mut bar = Ui::bar();
+            if flt_d || flt_r {
+                bar = bar.child(Ui::flex_input("visa-filter-inp", 160., &i.fields[1], false));
             }
             if !work.results.is_empty() {
-                bar = bar.child(toggle_btn(
+                let cb = cx.listener(|v, _, _, cx| {
+                    v.ui.free_only = !v.ui.free_only;
+                    cx.notify();
+                });
+                bar = bar.child(Btn::toggle(
                     "visa-free-only",
                     "Free to submit only",
                     ui.free_only,
-                    cx.listener(|v, _, _, cx| {
-                        v.ui.free_only = !v.ui.free_only;
-                        cx.notify();
-                    }),
+                    cb,
                 ));
             }
-            body = body.child(bar);
+            page = page.standalone(bar, cx);
         }
-        let query = i.filter.read(cx).value().to_lowercase();
+        let q = i.fields[1].read(cx).value().to_lowercase();
         if ui.show_choices {
-            let mut drafts = Vec::new();
-            for (index, d) in work.drafts.values().enumerate() {
-                if !filter_drafts || d.task.title.to_lowercase().contains(&query) {
-                    let open = open(("visa-open", index), "Reopen", &d.task.id);
-                    drafts.push(row_sub(
-                        end_truncate(&d.task.title, 60),
-                        format!(
-                            "Version {} · {}",
-                            d.revision,
-                            middle_truncate(&d.task.id, 20)
-                        ),
-                        open,
-                        cx,
-                    ));
-                }
-            }
-            body = body.child(list(
-                "visa-saved",
-                drafts,
-                true,
-                320.,
-                "No matching records.",
-                cx,
-            ));
+            let items: Vec<_> = work
+                .drafts
+                .values()
+                .enumerate()
+                .filter(|(_, d)| !flt_d || d.task.title.to_lowercase().contains(&q))
+                .map(|(ix, d)| {
+                    let sub = format!(
+                        "Version {} · {}",
+                        d.revision,
+                        Format::middle_truncate(&d.task.id, 20)
+                    );
+                    (
+                        ix,
+                        Format::end_truncate(&d.task.title, 60),
+                        sub,
+                        d.task.id.clone(),
+                        "Reopen",
+                    )
+                })
+                .collect();
+            let ids = ("visa-saved", "visa-saved-row", "visa-open");
+            let empty = ("No saved drafts", "No matching records.");
+            page = page.standalone(self.draft_list(ids, items, (52., 320.), empty, cx), cx);
         }
         if !work.results.is_empty() {
-            let mut results = Vec::new();
-            for (index, l) in work.results.iter().enumerate() {
-                if ui.free_only && !l.free() {
-                    continue;
-                }
-                if filter_results && !l.task.title.to_lowercase().contains(&query) {
-                    continue;
-                }
-                let d = work.drafts.get(&l.task.id);
-                let label = pick(d.is_some(), "Open", "Draft");
-                let open = open(("visa-task", index), label, &l.task.id);
-                let note = pick(l.free(), "Free to submit (0 OUSD)", "View only");
-                let reward = format_ousd(l.task.reward);
-                results.push(row_sub(
-                    end_truncate(&l.task.title, 80),
-                    format!(
-                        "{reward} · {note} · Due {} · {}",
+            let items: Vec<_> = work
+                .results
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| {
+                    (!ui.free_only || l.free())
+                        && (!flt_r || l.task.title.to_lowercase().contains(&q))
+                })
+                .map(|(ix, l)| {
+                    let lbl = pick(work.drafts.contains_key(&l.task.id), "Open", "Draft");
+                    let note = pick(l.free(), "Free to submit (0 OUSD)", "View only");
+                    let sub = format!(
+                        "{} · {note} · Due {} · {}",
+                        format_ousd(l.task.reward),
                         timestamp(l.task.due),
-                        middle_truncate(&l.task.id, 20)
-                    ),
-                    open,
-                    cx,
-                ));
-            }
-            let empty_msg = pick(
+                        Format::middle_truncate(&l.task.id, 20)
+                    );
+                    (
+                        ix,
+                        Format::end_truncate(&l.task.title, 80),
+                        sub,
+                        l.task.id.clone(),
+                        lbl,
+                    )
+                })
+                .collect();
+            let msg = pick(
                 ui.free_only,
                 "No free tasks match. Change the filter or refresh Tasks.",
                 "No matching search results.",
             );
-            body = body.child(list(
-                "visa-listings",
-                results,
-                filter_results,
-                360.,
-                empty_msg,
+            let ids = ("visa-listings", "visa-listing-row", "visa-task");
+            page = page.standalone(
+                self.draft_list(ids, items, (56., 360.), ("No tasks", msg), cx),
                 cx,
-            ));
+            );
         }
-        body
+        page
     }
 
-    fn activity(&self, s: &VisaSnapshot, inputs: &VisaInputs, cx: &Cx) -> Div {
-        let mut body = col();
-        let mut proposals = Vec::new();
-        let editing = self.busy.is_some() || self.dirty(cx);
-        let no_dismiss = self.busy.is_some() || !self.allowed(DismissProposal);
-        for (index, p) in s.pending().enumerate() {
-            let mut actions = row_wrap();
-            let current = s.proposal_current(p);
-            if current {
-                let open = Self::open_draft(
-                    editing,
-                    ("visa-proposal", index),
-                    "Open",
-                    &p.task_id,
-                    Some(p.id.clone()),
-                    cx,
-                );
-                actions = actions.child(open);
-            }
-            let id = p.id.clone();
-            actions = actions.child(btn(
-                ("visa-dismiss", index),
-                "Dismiss",
-                Btn::Ghost,
-                no_dismiss,
-                cx.listener(move |v, _, _, cx| v.run(DismissProposal, None, Some(id.clone()), cx)),
-            ));
-            let reason = end_truncate(&p.rationale, 120);
-            let effect = end_truncate(&p.exact_effect, 120);
-            proposals.push(row_sub(
-                p.task_title.clone(),
-                if current {
-                    format!("{reason} · {effect} · 0 OUSD")
+    fn activity(&self, mut page: Fpb, s: &VisaSnapshot, inputs: &VisaInputs, cx: &Cx) -> Fpb {
+        let no_dis = self.busy.is_some() || !self.allowed(DismissProposal);
+        let props: Vec<_> = s
+            .pending()
+            .enumerate()
+            .map(|(ix, p)| {
+                let cur = s.proposal_current(p);
+                let mut acts = Ui::row_wrap();
+                if cur {
+                    let b = self.draft_btn(
+                        ("visa-proposal", ix),
+                        "Open",
+                        &p.task_id,
+                        Some(p.id.clone()),
+                        cx,
+                    );
+                    acts = acts.child(b);
+                }
+                let id = p.id.clone();
+                let cb = cx.listener(move |v, _, _, cx| {
+                    v.run_args(
+                        DismissProposal,
+                        RunArgs {
+                            proposal: Some(id.clone()),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                });
+                acts = acts.child(Btn::of(
+                    ("visa-dismiss", ix),
+                    "Dismiss",
+                    Btn::Ghost,
+                    no_dis,
+                    cb,
+                ));
+                let sub = if cur {
+                    let (r, e) = (
+                        Format::end_truncate(&p.rationale, 120),
+                        Format::end_truncate(&p.exact_effect, 120),
+                    );
+                    format!("{r} · {e} · 0 OUSD")
                 } else {
-                    "Expired or changed. Request a new proposal.".to_owned()
-                },
-                actions,
-                cx,
-            ));
-        }
-        if !proposals.is_empty() {
-            body = body.child(action_group(
-                "visa-pending",
-                "Agent proposals",
-                None,
-                proposals,
-                cx,
-            ));
+                    "Expired or changed. Request a new proposal.".into()
+                };
+                Row::sub(p.task_title.clone(), sub, acts, cx)
+            })
+            .collect();
+        if !props.is_empty() {
+            page = page
+                .section("visa-pending", "Agent proposals", cx)
+                .rows(props);
         }
         if !s.submissions.is_empty() {
-            let disabled = self.busy.is_some() || !self.allowed(Check);
-            let payout_allowed = self.busy.is_none() && self.allowed(RecordPayout);
+            let chk_dis = self.busy.is_some() || !self.allowed(Check);
+            let pay_ok = self.busy.is_none() && self.allowed(RecordPayout);
             let mut rows = Vec::new();
-            for (index, submission) in s.submissions.iter().enumerate() {
-                let id = submission.id;
-                let recorded = s.workspace.recorded_payouts.get(&id).copied();
-                let label = match submission.outcome {
-                    VisaOutcome::Submitted => match recorded {
-                        Some(m) => format!("Submitted · Recorded payout {}", format_ousd(Some(m))),
-                        None => "Submitted · Payout unconfirmed".to_owned(),
-                    },
-                    VisaOutcome::Declined => "Declined".to_owned(),
-                    _ if !submission.matches_account => {
-                        "Reconnect the original agent to check status.".to_owned()
+            for (ix, sub) in s.submissions.iter().enumerate() {
+                let (id, rec) = (sub.id, s.workspace.recorded_payouts.get(&sub.id).copied());
+                let lbl = match sub.outcome {
+                    VisaOutcome::Submitted => rec.map_or_else(
+                        || "Submitted · Payout unconfirmed".into(),
+                        |m| format!("Submitted · Recorded payout {}", format_ousd(Some(m))),
+                    ),
+                    VisaOutcome::Declined => "Declined".into(),
+                    _ if !sub.matches_account => {
+                        "Reconnect the original agent to check status.".into()
                     }
                     VisaOutcome::Waiting => {
-                        "Waiting for owner · Check status after visiting Visa.".to_owned()
+                        "Waiting for owner · Check status after visiting Visa.".into()
                     }
-                    VisaOutcome::Unknown => {
-                        "Outcome unknown · Check before trying again.".to_owned()
-                    }
+                    VisaOutcome::Unknown => "Outcome unknown · Check before trying again.".into(),
                 };
-                let mut actions = row_wrap();
-                if submission.matches_account
-                    && matches!(
-                        submission.outcome,
-                        VisaOutcome::Waiting | VisaOutcome::Unknown
-                    )
+                let mut acts = Ui::row_wrap();
+                if sub.matches_account
+                    && matches!(sub.outcome, VisaOutcome::Waiting | VisaOutcome::Unknown)
                 {
-                    actions = actions.child(btn(
-                        ("visa-check", index),
+                    let cb = cx.listener(move |v, _, _, cx| {
+                        v.run_args(
+                            Check,
+                            RunArgs {
+                                operation: Some(id),
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    });
+                    acts = acts.child(Btn::of(
+                        ("visa-check", ix),
                         "Check status",
                         Btn::Ghost,
-                        disabled,
-                        cx.listener(move |v, _, _, cx| v.run(Check, Some(id), None, cx)),
+                        chk_dis,
+                        cb,
                     ));
                     if s.workspace
                         .drafts
-                        .get(&submission.task)
+                        .get(&sub.task)
                         .is_some_and(|d| s.waiting(d) == Some(id))
                     {
-                        actions = actions.child(Self::open_draft(
-                            editing,
-                            ("visa-continue", index),
+                        let b = self.draft_btn(
+                            ("visa-continue", ix),
                             "Review draft",
-                            &submission.task,
+                            &sub.task,
                             None,
                             cx,
-                        ));
+                        );
+                        acts = acts.child(b);
                     }
                 }
-                if submission.outcome == VisaOutcome::Submitted {
-                    let is_editing = self.ui.payout_target == Some(id);
-                    if !is_editing {
-                        let lbl = pick(recorded.is_some(), "Edit payout", "Record payout");
-                        actions = actions.child(btn(
-                            ("visa-payout-open", index),
-                            lbl,
-                            Btn::Ghost,
-                            !payout_allowed,
-                            cx.listener(move |v, _, w, cx| {
-                                v.ui.payout_target = Some(id);
-                                let initial = recorded.map(format_plain_ousd).unwrap_or_default();
-                                if let Some(inp) = &v.ui.inputs {
-                                    inp.payout.update(cx, |p, cx| p.set_value(initial, w, cx));
-                                }
-                                cx.notify();
-                            }),
-                        ));
-                    }
+                if sub.outcome == VisaOutcome::Submitted && self.ui.payout_target != Some(id) {
+                    let cb = cx.listener(move |v, _, w, cx| {
+                        v.ui.payout_target = Some(id);
+                        let init = rec.map(format_plain_ousd).unwrap_or_default();
+                        if let Some(inp) = &v.ui.inputs {
+                            inp.fields[3].update(cx, |p, cx| p.set_value(init, w, cx));
+                        }
+                        cx.notify();
+                    });
+                    let pl = pick(rec.is_some(), "Edit payout", "Record payout");
+                    acts = acts.child(Btn::of(
+                        ("visa-payout-open", ix),
+                        pl,
+                        Btn::Ghost,
+                        !pay_ok,
+                        cb,
+                    ));
                 }
-                rows.push(row_sub(submission.title.clone(), label, actions, cx));
-                if submission.outcome == VisaOutcome::Submitted && self.ui.payout_target == Some(id)
-                {
-                    let raw = inputs.payout.read(cx).value().to_string();
+                rows.push(Row::sub(sub.title.clone(), lbl, acts, cx));
+                if sub.outcome == VisaOutcome::Submitted && self.ui.payout_target == Some(id) {
+                    let raw = inputs.fields[3].read(cx).value().to_string();
                     let parsed = parse_ousd_micros(&raw);
-                    let mut editor = wrap_bar()
-                        .child(Input::new(&inputs.payout).disabled(!payout_allowed))
-                        .child(btn(
-                            ("visa-payout-save", index),
+                    let scb = cx.listener(move |v, _, _, cx| {
+                        let m =
+                            v.ui.inputs
+                                .as_ref()
+                                .and_then(|i| parse_ousd_micros(&i.fields[3].read(cx).value()));
+                        if let Some(m) = m {
+                            let a = RunArgs {
+                                operation: Some(id),
+                                payout_text: Some(m.to_string()),
+                                ..Default::default()
+                            };
+                            v.run_args(RecordPayout, a, cx);
+                        }
+                    });
+                    let sdis = !pay_ok || parsed.is_none() || parsed == rec;
+                    let mut ed = Ui::bar()
+                        .child(Input::new(&inputs.fields[3]).disabled(!pay_ok))
+                        .child(Btn::primary(
+                            ("visa-payout-save", ix),
                             "Save amount",
-                            Btn::Primary,
-                            !payout_allowed || parsed.is_none() || parsed == recorded,
-                            cx.listener(move |v, _, _, cx| {
-                                let Some(micros) = v.ui.inputs.as_ref().and_then(|inp| {
-                                    parse_ousd_micros(&inp.payout.read(cx).value())
-                                }) else {
-                                    return;
-                                };
-                                v.run_args(
-                                    RecordPayout,
-                                    RunArgs {
-                                        operation: Some(id),
-                                        payout_text: Some(micros.to_string()),
-                                        ..RunArgs::none()
-                                    },
-                                    cx,
-                                );
-                            }),
+                            sdis,
+                            scb,
                         ));
-                    if recorded.is_some() {
-                        editor = editor.child(btn(
-                            ("visa-payout-clear", index),
+                    if rec.is_some() {
+                        let ccb = cx.listener(move |v, _, _, cx| {
+                            v.run_args(
+                                RecordPayout,
+                                RunArgs {
+                                    operation: Some(id),
+                                    ..Default::default()
+                                },
+                                cx,
+                            );
+                        });
+                        ed = ed.child(Btn::of(
+                            ("visa-payout-clear", ix),
                             "Clear",
                             Btn::Ghost,
-                            !payout_allowed,
-                            cx.listener(move |v, _, _, cx| {
-                                v.run_args(
-                                    RecordPayout,
-                                    RunArgs {
-                                        operation: Some(id),
-                                        payout_text: None,
-                                        ..RunArgs::none()
-                                    },
-                                    cx,
-                                );
-                            }),
+                            !pay_ok,
+                            ccb,
                         ));
                     }
-                    editor = editor.child(btn(
-                        ("visa-payout-cancel", index),
-                        "Cancel",
-                        Btn::Ghost,
-                        false,
-                        cx.listener(|v, _, _, cx| {
-                            v.ui.payout_target = None;
-                            cx.notify();
-                        }),
-                    ));
-                    let note = if !raw.trim().is_empty() && parsed.is_none() {
-                        "Enter a nonnegative amount with up to six decimal places."
-                    } else {
-                        "Enter the payout you checked in Visa. This local note doesn’t move money."
-                    };
-                    rows.push(row_sub("Payout note (OUSD)", note, editor, cx));
+                    let can = cx.listener(|v, _, _, cx| {
+                        v.ui.payout_target = None;
+                        cx.notify();
+                    });
+                    ed = ed.child(Btn::ghost(("visa-payout-cancel", ix), "Cancel", can));
+                    let note = pick(
+                        !raw.trim().is_empty() && parsed.is_none(),
+                        "Enter a nonnegative amount with up to six decimal places.",
+                        "Enter the payout you checked in Visa. This local note doesn’t move money.",
+                    );
+                    rows.push(Row::sub("Payout note (OUSD)", note, ed, cx));
                 }
             }
-            body = body.child(action_group(
-                "visa-submissions",
-                "Submissions",
-                None,
-                rows,
-                cx,
-            ));
+            page = page
+                .section("visa-submissions", "Submissions", cx)
+                .rows(rows);
         }
         if s.activity.is_empty() {
-            return body.child(quiet_value("No local activity yet.", cx));
+            return page.standalone(Ui::quiet("No local activity yet.", cx), cx);
         }
         let long = s.activity.len() > 5;
         if long {
-            body = body.child(Input::new(&inputs.event_filter));
+            page = page.standalone(Input::new(&inputs.fields[2]), cx);
         }
-        let query = inputs.event_filter.read(cx).value().to_lowercase();
-        let events = s
+        let q = inputs.fields[2].read(cx).value().to_lowercase();
+        let evs: Vec<_> = s
             .activity
             .iter()
-            .filter(|e| !long || e.title.to_lowercase().contains(&query))
-            .map(|e| {
-                let time = timestamp(Some(e.time));
-                kv_sub(e.title.clone(), "Local activity", time, cx)
-            })
+            .filter(|e| !long || e.title.to_lowercase().contains(&q))
+            .map(|e| (e.title.clone(), timestamp(Some(e.time))))
             .collect();
-        body.child(list(
+        let (len, rc) = (evs.len(), Rc::new(evs));
+        let empty = EmptyState::new(
             "visa-events",
-            events,
-            long,
-            320.,
+            "No matching activity",
             "No matching records.",
+        );
+        let list = VirtualList::uniform_or_empty(
+            "visa-events",
+            cx.entity(),
+            (len, 48., 320.),
+            None,
+            empty,
+            move |_, ix, _, cx| {
+                let (t, ts) = &rc[ix];
+                let r = Ui::quiet(ts.clone(), cx);
+                VirtualList::row(
+                    ("visa-event-row", ix),
+                    48.,
+                    cx.theme().border,
+                    t.clone(),
+                    Some("Local activity".into()),
+                    r,
+                    cx,
+                )
+                .into_any_element()
+            },
             cx,
-        ))
-    }
-}
-
-fn list(
-    id: &'static str,
-    rows: Vec<AnyElement>,
-    scroll: bool,
-    height: f32,
-    empty_msg: &'static str,
-    cx: &App,
-) -> AnyElement {
-    if rows.is_empty() {
-        return quiet_value(empty_msg, cx).into_any_element();
-    }
-    let group = grouped_rows(id, rows, cx);
-    if scroll {
-        v_scroll(format!("{id}-scroll"))
-            .max_h(px(height))
-            .child(group.flex_shrink_0())
-            .into_any_element()
-    } else {
-        group.into_any_element()
+        );
+        page.standalone(list, cx)
     }
 }
 
 impl Render for VisaPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.ensure_mounted(w, cx);
-        let mut body = col().min_w_0();
         if !self.is_visible {
-            return body;
+            return Ui::col().min_w_0();
         }
-        let pages = choice_strip(
+        let pages = SectionTabs::choices(
             "visa-page",
             VisaPage::ITEMS,
             self.ui.page,
             cx.processor(Self::change_page),
         );
-        body = self.status(body.child(pages), cx);
+        let mut page = self.status(Fpb::new("visa-panel").standalone(pages, cx), cx);
         if let Some((s, i)) = self.ui.snapshot.as_ref().zip(self.ui.inputs.as_ref()) {
-            body = body.child(match self.ui.page {
-                VisaPage::Overview => self.overview(s, cx),
-                VisaPage::Tasks => self.tasks(s, i, cx),
-                VisaPage::Activity => self.activity(s, i, cx),
-            });
+            page = match self.ui.page {
+                VisaPage::Overview => self.overview(page, s, cx),
+                VisaPage::Tasks => self.tasks(page, s, i, cx),
+                VisaPage::Activity => self.activity(page, s, i, cx),
+            };
         } else if self.busy.is_none() && self.ui.error.is_none() {
-            body = body.child(self.button(
-                "visa-check-install",
-                "Check installation",
-                Run(Inspect),
-                cx,
-            ));
+            let b = self.button("visa-check-install", "Check installation", Run(Inspect), cx);
+            page = page.standalone(b, cx);
         }
-        body
+        Ui::col().min_w_0().child(page.finish(cx))
     }
 }
 

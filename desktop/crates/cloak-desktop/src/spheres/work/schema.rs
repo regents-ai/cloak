@@ -23,15 +23,6 @@ use cloak_core::visa::{self, Brief, Command, VisaProposal};
 use cloak_desktop_service::DesktopService;
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, NoticeTone};
-const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
-const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
-const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
-const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
-const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
-const WORST_MARKUP: &str = cloak_ui_kit::BreakUiHarness::WORST_MARKUP;
-const WORST_MULTILINE: &str = cloak_ui_kit::BreakUiHarness::WORST_MULTILINE;
-const WORST_SHORT_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SHORT_NAME;
-const WORST_SUFFIX_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SUFFIX_NAME;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1847,6 +1838,7 @@ pub fn build_work_rows(tab: WorkTabId, mode: BreakUiMode) -> Vec<WorkItemRow> {
 }
 
 fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
+    use BreakUiHarness as B;
     let mut fs = tab.spec().facets_pipe.split('|').skip(1);
     let (f1, f2, s) = (
         fs.next().unwrap_or("All"),
@@ -1860,8 +1852,11 @@ fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
     };
     vec![
         WorkItemRow {
-            title: format!("{WORST_NAME} · Verification (Phase 2C+2D)"),
-            subtitle: format!("{WORST_EMAIL} · https://registry.arkhai.io/escrows/0x91e4"),
+            title: format!("{} · Verification (Phase 2C+2D)", B::WORST_NAME),
+            subtitle: format!(
+                "{} · https://registry.arkhai.io/escrows/0x91e4",
+                B::WORST_EMAIL
+            ),
             identifier: "0x91e4f2b8c04d3a7f6100a9e2b3c4d5e6f7a8b9c0ff112233".into(),
             facet: f1.into(),
             status_label: "Awaiting Approval".into(),
@@ -1871,14 +1866,14 @@ fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
             supports_isolated_draft: tab == WorkTabId::Taskmarket,
             proposal_operation_id: Some(format!("{s}.worst_case_review.v3")),
             detail_notes: vec![
-                note("Literal Escaping", BreakUiHarness::WORST_MARKUP),
-                note("Multiline", BreakUiHarness::WORST_MULTILINE),
-                note("Suffix", BreakUiHarness::WORST_SUFFIX_NAME),
+                note("Literal Escaping", B::WORST_MARKUP),
+                note("Multiline", B::WORST_MULTILINE),
+                note("Suffix", B::WORST_SUFFIX_NAME),
             ],
             ..WorkItemRow::base(tab, first_id)
         },
         WorkItemRow {
-            title: BreakUiHarness::WORST_SHORT_NAME.into(),
+            title: B::WORST_SHORT_NAME.into(),
             identifier: "id-1".into(),
             facet: f2.into(),
             status_label: "1 item".into(),
@@ -1887,7 +1882,12 @@ fn worst_case_rows(tab: WorkTabId) -> Vec<WorkItemRow> {
             ..WorkItemRow::base(tab, format!("{s}-wc-2"))
         },
         WorkItemRow {
-            title: format!("{WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE} · {WORST_CJK_RTL}"),
+            title: format!(
+                "{} · {} · {}",
+                B::WORST_ZWJ_EMOJI,
+                B::WORST_VIETNAMESE,
+                B::WORST_CJK_RTL
+            ),
             subtitle: "12D3KooWR8f4mK9xQ2vP7nL3LongPeerId@qwen3-235b".into(),
             identifier: "peer:non-latin:rtl-03".into(),
             facet: f1.into(),

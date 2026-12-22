@@ -29,6 +29,7 @@ use super::taskmarket::{
 };
 use crate::spheres::local::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::shared_integration::default_struct;
 use crate::state::{
     AbortSlot, AppSession, CancelTask, CloakSphere, GuardToken, HostReadOnlyStore, spawn_guarded,
 };
@@ -74,9 +75,7 @@ use cloak_core::taskmarket::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_platform::chrome::CloakDestination;
-#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-use cloak_ui_kit::pipe_parse;
-use cloak_ui_kit::{BreakUiMode, capped_input, end_truncate, format_usd_micros, human_plural};
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap};
 use gpui_kit::component::{
     VirtualListScrollHandle,
     input::{InputEvent, InputState},
@@ -338,7 +337,7 @@ impl TaskmarketUiState {
             .map(|n| format!("{} ({} · {})", n.display_name, n.chain_id, n.token_symbol))
             .collect::<Vec<_>>()
             .join(" · ");
-        let count = human_plural(self.highlighted_rows.len(), "listing", "listings");
+        let count = Format::plural(self.highlighted_rows.len(), "listing", "listings");
         format!("{count} loaded · {networks}")
     }
 
@@ -403,7 +402,7 @@ impl TaskmarketUiState {
 impl TaskmarketAgentHandoff {
     pub(super) fn preview(&self) -> String {
         if let Some(command) = &self.shell_command {
-            return end_truncate(command, 160);
+            return Format::end_truncate(command, 160);
         }
         if self.is_gui {
             return format!(
@@ -415,52 +414,28 @@ impl TaskmarketAgentHandoff {
     }
 }
 
-pub(crate) struct LocalPanelsState {
-    pub antseed_via_tor: bool,
-    pub antseed_require_verifier: bool,
-    pub antseed_market_note: Option<(bool, String)>,
-    pub antseed_verifier_note: Option<(bool, String)>,
-    pub antseed_confirming_repair: Option<String>,
-    pub antseed_cockpit: AntseedCockpitState,
-    pub bio: LiveLoadState<BioLocalReadout>,
-    pub bio_slot: WorkAsyncSlot,
-    bio_refresh_pending: bool,
-    pub bio_preview: Option<BioTemplatePreview>,
-    pub bio_viewer: BioViewerState,
-    pub bio_panel: BioPanelState,
-    pub pearl: LiveLoadState<PearlLocalReadout>,
-    pub pearl_wb: PearlWorkbenchState,
-    pub poidh: LiveLoadState<PoidhLocalReadout>,
-    pub poidh_slot: WorkAsyncSlot,
-    pub poidh_feed: LiveLoadState<PoidhFeedResult>,
-    pub poidh_via_tor: bool,
-    pub poidh_note: Option<(bool, String)>,
-    pub malibu: LiveLoadState<MalibuLocalReadout>,
-}
-impl Default for LocalPanelsState {
-    fn default() -> Self {
-        Self {
-            antseed_via_tor: false,
-            antseed_require_verifier: false,
-            antseed_market_note: None,
-            antseed_verifier_note: None,
-            antseed_confirming_repair: None,
-            antseed_cockpit: AntseedCockpitState::default(),
-            bio: LiveLoadState::NotLoaded,
-            bio_slot: WorkAsyncSlot::default(),
-            bio_refresh_pending: false,
-            bio_preview: None,
-            bio_viewer: BioViewerState::default(),
-            bio_panel: BioPanelState::default(),
-            pearl: LiveLoadState::NotLoaded,
-            pearl_wb: PearlWorkbenchState::default(),
-            poidh: LiveLoadState::NotLoaded,
-            poidh_slot: WorkAsyncSlot::default(),
-            poidh_feed: LiveLoadState::NotLoaded,
-            poidh_via_tor: true,
-            poidh_note: None,
-            malibu: LiveLoadState::NotLoaded,
-        }
+default_struct! {
+    pub(crate) struct LocalPanelsState {
+        pub antseed_via_tor: bool,
+        pub antseed_require_verifier: bool,
+        pub antseed_market_note: Option<(bool, String)>,
+        pub antseed_verifier_note: Option<(bool, String)>,
+        pub antseed_confirming_repair: Option<String>,
+        pub antseed_cockpit: AntseedCockpitState,
+        pub bio: LiveLoadState<BioLocalReadout>,
+        pub bio_slot: WorkAsyncSlot,
+        bio_refresh_pending: bool,
+        pub bio_preview: Option<BioTemplatePreview>,
+        pub bio_viewer: BioViewerState,
+        pub bio_panel: BioPanelState,
+        pub pearl: LiveLoadState<PearlLocalReadout>,
+        pub pearl_wb: PearlWorkbenchState,
+        pub poidh: LiveLoadState<PoidhLocalReadout>,
+        pub poidh_slot: WorkAsyncSlot,
+        pub poidh_feed: LiveLoadState<PoidhFeedResult>,
+        pub poidh_via_tor: bool = true,
+        pub poidh_note: Option<(bool, String)>,
+        pub malibu: LiveLoadState<MalibuLocalReadout>,
     }
 }
 
@@ -883,7 +858,7 @@ async fn execute_taskmarket_op(
             if let Some(rows) = &out.rows
                 && lookup.is_none()
             {
-                let n = human_plural(rows.len(), "task", "tasks");
+                let n = Format::plural(rows.len(), "task", "tasks");
                 out.notice = Some(match (refresh, rows.is_empty()) {
                     (true, true) => "Taskmarket synced: no open listings matched.".into(),
                     (true, false) => format!("Taskmarket synced: {n} loaded."),
@@ -951,7 +926,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> Self {
         let init_sess = session.read(cx).clone();
-        let init_mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
+        let init_mode = BreakUiHarness::mode_for(&window_id, cx);
         let rows_by_tab = WorkTabId::ALL
             .iter()
             .map(|&t| (t, build_work_rows(t, init_mode)))
@@ -1237,7 +1212,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        cloak_ui_kit::break_ui_mode_for(&self.window_id, cx)
+        BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &mut App) {
@@ -1421,7 +1396,7 @@ impl WorkWorkbenchView {
         }
         if self.search_input.is_none() {
             let ph = self.search_placeholder();
-            let inp = cx.new(|cx| capped_input(w, cx, ph, 2048));
+            let inp = cx.new(|cx| InputCap::capped_input(w, cx, ph, 2048));
             let sub = cx.subscribe_in(&inp, w, |this, state, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
@@ -3062,7 +3037,7 @@ impl WorkWorkbenchView {
         } else {
             format!(
                 "{} awaiting reconciliation in {lbl}.",
-                human_plural(p, "operation", "operations")
+                Format::plural(p, "operation", "operations")
             )
         };
         self.succeed(msg, cx);
@@ -3183,8 +3158,8 @@ impl WorkWorkbenchView {
         self.run_bio_task(
             |job| {
                 let ro = job.read_workspace()?;
-                let nb = human_plural(ro.notebooks.len(), "notebook", "notebooks");
-                let ops = human_plural(ro.snapshot.operations.len(), "science op", "science ops");
+                let nb = Format::plural(ro.notebooks.len(), "notebook", "notebooks");
+                let ops = Format::plural(ro.snapshot.operations.len(), "science op", "science ops");
                 Ok((ro, format!("Loaded {nb} and {ops}.")))
             },
             |v, result, cx| {
@@ -3264,7 +3239,7 @@ impl WorkWorkbenchView {
             let door = format!("http://127.0.0.1:{port}");
             let tools =
                 LocalToolDetector::detect_installed(home, &door, &format!("{door}/v1"), None, true);
-            let n = human_plural(persisted.recent_receipts.len(), "receipt", "receipts");
+            let n = Format::plural(persisted.recent_receipts.len(), "receipt", "receipts");
             let mut ro = PearlLocalReadout {
                 persisted,
                 spend,
@@ -3378,7 +3353,7 @@ impl WorkWorkbenchView {
                 let s = pearl_reset_session_spend(dir, chrono::Utc::now());
                 Ok(format!(
                     "Reset Pearl session spend (in-flight {}; durable UTC daily spend preserved).",
-                    format_usd_micros(s.in_flight_reserved_micro_usd)
+                    Format::usd_micros(s.in_flight_reserved_micro_usd)
                 ))
             },
             cx,
@@ -3409,7 +3384,7 @@ impl WorkWorkbenchView {
             record_pearl_receipt_durable(dir, rcpt, 0, chrono::Utc::now())?;
             Ok(format!(
                 "Recorded {} into durable Pearl UTC daily spend ledger.",
-                format_usd_micros(micro_usd)
+                Format::usd_micros(micro_usd)
             ))
         };
         let lk = "Unlock Cloak before recording Pearl preview usage.";
@@ -3427,8 +3402,8 @@ impl WorkWorkbenchView {
                 read_json_or_default(dir, "poidh/drafts.json", 1)?;
             ops.reverse();
             drafts.reverse();
-            let on = human_plural(ops.len(), "op", "ops");
-            let dn = human_plural(drafts.len(), "draft", "drafts");
+            let on = Format::plural(ops.len(), "op", "ops");
+            let dn = Format::plural(drafts.len(), "draft", "drafts");
             let ro = PoidhLocalReadout {
                 registry: poidh_v3_contract_registry(),
                 pinning,
@@ -3534,7 +3509,7 @@ impl WorkWorkbenchView {
             let value = fetch_poidh_bounties_feed(&filter, &policy)
                 .await
                 .map_err(|error| error.to_string())?;
-            let count = human_plural(value.items.len(), "v3 bounty", "v3 bounties");
+            let count = Format::plural(value.items.len(), "v3 bounty", "v3 bounties");
             Ok((value, format!("Loaded {count} from poidh.xyz.")))
         };
         let assign = |view: &mut Self, state| view.local.poidh_feed = state;
@@ -3566,7 +3541,7 @@ impl WorkWorkbenchView {
                 obj(&desc, "disclosures"),
                 obj(&host, "localHost"),
             );
-            let n = human_plural(j.proposals.len(), "host proposal", "host proposals");
+            let n = Format::plural(j.proposals.len(), "host proposal", "host proposals");
             let ro = MalibuLocalReadout {
                 api_base: text_or(&desc, "apiBase", "https://api.malibu.tech/v1"),
                 default_model: text_or(&desc, "defaultModel", "glm-5.3-flash-uncensored"),
@@ -4045,7 +4020,7 @@ fn parse_antseed_offer((ix, val): (usize, &Value)) -> AntseedOfferSelection {
             (0, true, "Free ($0.00)".into())
         } else {
             let usd = |price| {
-                let mut label = format_usd_micros(price);
+                let mut label = Format::usd_micros(price);
                 if (100..10_000).contains(&price) && label.ends_with('0') {
                     label.pop();
                 }
@@ -4121,9 +4096,9 @@ fn antseed_preview_offers(mode: BreakUiMode) -> Vec<AntseedOfferSelection> {
         latency_ms: p[6].parse().unwrap_or(0),
         is_free: p[7] == "1",
     };
-    let mut out = pipe_parse(BASE, 8, mk);
+    let mut out = Format::pipe_parse(BASE, 8, mk);
     if mode == BreakUiMode::WorstCase {
-        out.extend(pipe_parse(WORST, 8, mk));
+        out.extend(Format::pipe_parse(WORST, 8, mk));
     }
     out
 }

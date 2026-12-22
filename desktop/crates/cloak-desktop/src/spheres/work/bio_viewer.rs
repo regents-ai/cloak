@@ -21,7 +21,7 @@ use crate::state::{AppSession, GuardToken};
 use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
-    SectionTabs, StatusPill, UiSurface, pick, v_btn,
+    SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -2248,9 +2248,9 @@ impl WorkWorkbenchView {
                                     1,
                                     model_ix + 1 >= model_count,
                                 ))
-                                .child(v_btn(
+                                .child(Btn::view(
                                     "bio-viewer-play-btn",
-                                    pick(v.playing, "Pause", "Play"),
+                                    Format::pick(v.playing, "Pause", "Play"),
                                     if v.playing { Btn::Primary } else { Btn::Ghost },
                                     actions_disabled,
                                     Self::toggle_bio_playback,
