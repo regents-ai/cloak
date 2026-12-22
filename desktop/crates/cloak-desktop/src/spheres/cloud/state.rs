@@ -17,8 +17,8 @@ use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
-use cloak_desktop_service::{BoundlessRailKind, ServiceSnapshot, TurnNearProof};
-use cloak_ui_kit::WindowStore;
+use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
+use cloak_ui_kit::{TierStrategy, WindowStore};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -289,11 +289,13 @@ default_struct! {
     pub oauth_status: HashMap<CloudProviderKey, StampedNote>,
     pub og_mode: OpenGradientTab = OpenGradientTab::PrivateOhttp,
     pub og_settlement_private: bool = true,
-    pub boundless_rail: BoundlessRailKind = BoundlessRailKind::Tempo,
-    pub boundless_custom_cap_input: Option<Entity<InputState>>,
-    pub boundless_session_scope_nanocode: bool,
-    pub boundless_session_notice: Option<StampedNote>,
-    pub boundless_plans_modal_open: bool,
+    pub waterfall_tier_strategies: [TierStrategy; 4] = [
+        TierStrategy::Priority,
+        TierStrategy::Priority,
+        TierStrategy::WeightedRoundRobin,
+        TierStrategy::FailoverOnly,
+    ],
+    pub waterfall_expanded: bool = true,
     pub surplus_require_zdr: bool = true,
     pub surplus_permit2_cap_micro_usd: u64 = 25_000_000,
     pub openrouter_require_zdr: bool = true,
@@ -362,15 +364,12 @@ impl CloudUiState {
         match route.as_deref() {
             Some("boundless_x402" | "boundless-x402") => {
                 self.select_boundless_method(BoundlessMethod::Base);
-                self.boundless_rail = BoundlessRailKind::BaseX402;
             }
             Some("tempo" | "mpp") => {
                 self.select_boundless_method(BoundlessMethod::Tempo);
-                self.boundless_rail = BoundlessRailKind::Tempo;
             }
             Some("boundless_key" | "boundless-key") => {
                 self.select_boundless_method(BoundlessMethod::ApiKey);
-                self.boundless_rail = BoundlessRailKind::ApiKey;
             }
             Some("orbio_incognito") => self.orbio_mode = OrbioModeTab::Incognito,
             Some("orbio_gateway") => self.orbio_mode = OrbioModeTab::Gateway,
@@ -606,14 +605,11 @@ impl CloudUiState {
         ) = Default::default();
         (
             self.near_proof_inspector_open,
-            self.boundless_plans_modal_open,
             self.hydrated_from_config,
             self.last_observed_locked,
             self.bridge_journal_loaded,
             self.bridge_pending_burns_count,
-        ) = (false, false, false, Some(true), false, 0);
-        self.boundless_custom_cap_input = None;
-        self.boundless_session_notice = None;
+        ) = (false, false, Some(true), false, 0);
     }
 
     fn has_stale_entries(&self, stamp: CloudPostureStamp) -> bool {
@@ -621,7 +617,6 @@ impl CloudUiState {
             &self.orbio_auth_url,
             &self.bridge_status_note,
             &self.malibu_agent_route_note,
-            &self.boundless_session_notice,
             &self.status_notice,
         ];
         self.provider_health
@@ -740,7 +735,6 @@ impl CloudUiState {
             &mut self.orbio_auth_url,
             &mut self.bridge_status_note,
             &mut self.malibu_agent_route_note,
-            &mut self.boundless_session_notice,
             &mut self.status_notice,
         ] {
             slot.take_if(|n| stamp.invalidates(n.stamp));
