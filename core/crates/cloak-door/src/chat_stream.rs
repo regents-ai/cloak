@@ -39,22 +39,19 @@ impl VeniceCost {
         };
         (num.is_finite() && num >= 0.0).then_some(num)
     }
-
     pub fn from_value(cost: &Value) -> Option<Self> {
         let (usd, diem) = (Self::parse_non_negative(cost.get("usd")), Self::parse_non_negative(cost.get("diem")));
         (usd.is_some() || diem.is_some()).then_some(Self { usd, diem })
     }
-
     pub fn from_completion_json(bytes: &[u8]) -> Option<Self> {
         Self::from_value(serde_json::from_slice::<Value>(bytes).ok()?.get("cost")?)
     }
-
     pub fn has_reported_component(&self) -> bool { self.usd.is_some() || self.diem.is_some() }
     pub fn diem_micro_units(&self) -> Option<u64> { self.diem.filter(|&d| d > 0.0).map(|d| (d * 1_000_000.0).round() as u64) }
     pub fn usd_micro_units(&self) -> Option<u64> { self.usd.filter(|&u| u > 0.0).map(|u| (u * 1_000_000.0).round() as u64) }
-
     pub fn total_compute_micro_usd(&self) -> Option<u64> {
-        self.has_reported_component().then(|| self.diem_micro_units().unwrap_or(0).saturating_add(self.usd_micro_units().unwrap_or(0)))
+        self.has_reported_component()
+            .then(|| self.diem_micro_units().unwrap_or(0).saturating_add(self.usd_micro_units().unwrap_or(0)))
     }
 }
 
@@ -71,15 +68,10 @@ pub struct StreamToolCall {
 /// Validate the entire batch before exposing any call to a connected app.
 fn validate_calls(calls: &[StreamToolCall], finish: Option<&str>) -> Result<(), ChatStreamError> {
     if calls.is_empty() {
-        return if matches!(finish, Some("stop" | "length" | "content_filter") | None) {
-            Ok(())
-        } else {
-            Err(ChatStreamError::Unfinished)
-        };
+        return matches!(finish, Some("stop" | "length" | "content_filter") | None)
+            .then_some(()).ok_or(ChatStreamError::Unfinished);
     }
-    if !matches!(finish, Some("tool_calls" | "function_call" | "stop")) {
-        return Err(ChatStreamError::Unfinished);
-    }
+    if !matches!(finish, Some("tool_calls" | "function_call" | "stop")) { return Err(ChatStreamError::Unfinished); }
     let mut ids = std::collections::HashSet::new();
     for call in calls {
         let id = call.id.as_deref().filter(|s| !s.trim().is_empty()).ok_or(ChatStreamError::Unfinished)?;
@@ -94,44 +86,40 @@ fn validate_calls(calls: &[StreamToolCall], finish: Option<&str>) -> Result<(), 
 
 pub(crate) fn complete_calls(choice: &Value) -> Result<Vec<StreamToolCall>, crate::DoorFailure> {
     let invalid = crate::DoorFailure::invalid_upstream;
-    if !choice["message"].is_object() || choice.get("index").is_some_and(|v| v.as_u64() != Some(0)) {
-        return Err(invalid());
-    }
-    let mut calls = Vec::new();
+    if !choice["message"].is_object() || choice.get("index").is_some_and(|v| v.as_u64() != Some(0)) { return Err(invalid()); }
     let items = match choice.pointer("/message/tool_calls") {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(items)) => items.as_slice(),
         _ => return Err(invalid()),
     };
+    let mut calls = Vec::with_capacity(items.len());
     for (position, item) in items.iter().enumerate() {
         let index = call_index(item, position).map_err(|_| invalid())?;
-        if calls.iter().any(|call: &StreamToolCall| call.index == index) { return Err(invalid()); }
+        if calls.iter().any(|c: &StreamToolCall| c.index == index) { return Err(invalid()); }
+        let kind = match item.get("type") {
+            Some(k) => k.as_str().ok_or_else(invalid)?.to_owned(),
+            None => "function".into(),
+        };
         calls.push(StreamToolCall {
             index,
             id: Some(item["id"].as_str().ok_or_else(invalid)?.to_owned()),
-            kind: match item.get("type") {
-                Some(kind) => kind.as_str().ok_or_else(invalid)?.to_owned(),
-                None => "function".into(),
-            },
+            kind,
             name: item["function"]["name"].as_str().ok_or_else(invalid)?.to_owned(),
             arguments: item["function"]["arguments"].as_str().ok_or_else(invalid)?.to_owned(),
         });
     }
-    if !calls.is_empty() && choice["message"]["refusal"].as_str().is_some_and(|s| !s.trim().is_empty()) {
-        return Err(invalid());
-    }
+    if !calls.is_empty() && choice["message"]["refusal"].as_str().is_some_and(|s| !s.trim().is_empty()) { return Err(invalid()); }
     validate_calls(&calls, choice["finish_reason"].as_str()).map_err(|_| invalid())?;
-    calls.sort_by_key(|call| call.index);
+    calls.sort_by_key(|c| c.index);
     Ok(calls)
 }
 
 fn call_index(item: &Value, position: usize) -> Result<usize, ChatStreamError> {
     let index = match item.get("index") {
-        Some(value) => value.as_u64().ok_or(ChatStreamError::Unreadable)?,
+        Some(v) => v.as_u64().ok_or(ChatStreamError::Unreadable)?,
         None => position as u64,
     };
-    if index > MAX_STREAM_TOOL_CALL_INDEX as u64 { return Err(ChatStreamError::Unreadable); }
-    Ok(index as usize)
+    (index <= MAX_STREAM_TOOL_CALL_INDEX as u64).then_some(index as usize).ok_or(ChatStreamError::Unreadable)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,20 +136,13 @@ pub struct StreamedReply {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ChatStreamError {
-    #[error("a piece of the reply could not be read")]
-    Unreadable,
-    #[error("the provider ended the reply: {0}")]
-    Failed(String),
-    #[error("the provider blocked the reply with content_filter")]
-    ContentFiltered,
-    #[error("the provider returned an empty reply")]
-    EmptyReply,
-    #[error("the model reached its limit before returning text")]
-    ThinkingLimit,
-    #[error("the reply broke off before it finished")]
-    Unfinished,
-    #[error("the reply came from a different model")]
-    OtherModel,
+    #[error("a piece of the reply could not be read")] Unreadable,
+    #[error("the provider ended the reply: {0}")] Failed(String),
+    #[error("the provider blocked the reply with content_filter")] ContentFiltered,
+    #[error("the provider returned an empty reply")] EmptyReply,
+    #[error("the model reached its limit before returning text")] ThinkingLimit,
+    #[error("the reply broke off before it finished")] Unfinished,
+    #[error("the reply came from a different model")] OtherModel,
 }
 
 // Some compatible servers omit the model. A declared identity must match the
@@ -201,9 +182,7 @@ fn is_empty_json(v: Option<&Value>, allow_str: bool, allow_arr: bool) -> bool {
 }
 
 fn is_inert_post_finish_choice(choice: &Value, prev_finish: &str) -> bool {
-    if choice.get("delta").is_some_and(|v| !v.is_object() && !v.is_null()) {
-        return false;
-    }
+    if choice.get("delta").is_some_and(|v| !v.is_object() && !v.is_null()) { return false; }
     let finish_ok = match choice.get("finish_reason") {
         None | Some(Value::Null) => true,
         Some(Value::String(r)) => r == prev_finish,
@@ -213,10 +192,9 @@ fn is_inert_post_finish_choice(choice: &Value, prev_finish: &str) -> bool {
         Some(Value::Object(m)) => m.get("text").or_else(|| m.get("content")).and_then(Value::as_str).is_none_or(str::is_empty),
         other => is_empty_json(other, true, false),
     };
-    finish_ok
+    finish_ok && reasoning_ok
         && is_empty_json(choice.pointer("/delta/content"), true, true)
         && is_empty_json(choice.pointer("/delta/reasoning_content"), true, false)
-        && reasoning_ok
         && is_empty_json(choice.pointer("/delta/refusal"), true, false)
         && is_empty_json(choice.pointer("/delta/tool_calls"), false, true)
         && choice.pointer("/delta/function_call").is_none_or(Value::is_null)
@@ -238,11 +216,7 @@ pub fn local_completion_text(bytes: &[u8], model: &str, text_only: bool) -> Resu
     if finish == "content_filter" || msg["refusal"].as_str().is_some_and(|s| !s.trim().is_empty()) {
         if text_only || !calls.is_empty() { return Err(ChatStreamError::ContentFiltered); }
     } else if text_only && text.trim().is_empty() {
-        return Err(if finish == "length" {
-            ChatStreamError::ThinkingLimit
-        } else {
-            ChatStreamError::EmptyReply
-        });
+        return Err(if finish == "length" { ChatStreamError::ThinkingLimit } else { ChatStreamError::EmptyReply });
     } else if !text_only && text.trim().is_empty() && calls.is_empty() && finish != "length" {
         return Err(ChatStreamError::EmptyReply);
     }
@@ -260,62 +234,39 @@ impl Pieces for reqwest::Response {
 }
 
 pub(crate) async fn read_chat_stream(
-    body: impl Pieces,
-    model: Option<&str>,
-    on_text: impl FnMut(&str),
+    body: impl Pieces, model: Option<&str>, on_text: impl FnMut(&str),
 ) -> Result<StreamedReply, ChatStreamError> {
     read_reply(body, model, on_text, false).await
 }
 
 pub(crate) async fn read_reply(
-    mut body: impl Pieces,
-    model: Option<&str>,
-    mut on_text: impl FnMut(&str),
-    text_only: bool,
+    mut body: impl Pieces, model: Option<&str>, mut on_text: impl FnMut(&str), text_only: bool,
 ) -> Result<StreamedReply, ChatStreamError> {
-    let mut stream = ChatStream::new(model.map(str::to_string));
+    let mut s = ChatStream::new(model.map(str::to_string));
     while let Some(bytes) = body.next_piece().await? {
-        let piece = stream.push(&bytes)?;
-        if text_only && !stream.tool_calls.is_empty() {
+        let piece = s.push(&bytes)?;
+        if text_only && !s.tool_calls.is_empty() {
             return Err(ChatStreamError::Failed("unexpected tool call in a text reply".into()));
         }
         if !piece.is_empty() { on_text(&piece); }
-        if stream.done { break; }
+        if s.done { break; }
     }
-    if !stream.done { return Err(ChatStreamError::Unfinished); }
-    if text_only && stream.text.trim().is_empty() {
-        return Err(if stream.finish.as_deref() == Some("length") {
-            ChatStreamError::ThinkingLimit
-        } else { ChatStreamError::EmptyReply });
+    if !s.done { return Err(ChatStreamError::Unfinished); }
+    if text_only && s.text.trim().is_empty() {
+        return Err(if s.finish.as_deref() == Some("length") { ChatStreamError::ThinkingLimit } else { ChatStreamError::EmptyReply });
     }
     Ok(StreamedReply {
-        text: stream.text,
-        reasoning_text: stream.reasoning_text,
-        tool_calls: stream.tool_calls,
-        finish_reason: stream.finish,
-        tokens: stream.tokens,
-        normalized_usage: stream.normalized_usage,
-        cost: stream.cost,
-        upstream_id: stream.upstream_id,
+        text: s.text, reasoning_text: s.reasoning_text, tool_calls: s.tool_calls, finish_reason: s.finish,
+        tokens: s.tokens, normalized_usage: s.normalized_usage, cost: s.cost, upstream_id: s.upstream_id,
     })
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct ChatStream {
-    model: Option<String>,
-    observed_model: Option<String>,
-    upstream_id: Option<String>,
-    seen_chunk: bool,
-    line: Vec<u8>,
-    data: Vec<String>,
-    text: String,
-    reasoning_text: String,
-    tool_calls: Vec<StreamToolCall>,
-    finish: Option<String>,
-    tokens: Option<Tokens>,
-    normalized_usage: Option<NormalizedTokenUsage>,
-    cost: Option<VeniceCost>,
-    done: bool,
+    model: Option<String>, observed_model: Option<String>, upstream_id: Option<String>, seen_chunk: bool,
+    line: Vec<u8>, data: Vec<String>, text: String, reasoning_text: String, tool_calls: Vec<StreamToolCall>,
+    finish: Option<String>, tokens: Option<Tokens>, normalized_usage: Option<NormalizedTokenUsage>,
+    cost: Option<VeniceCost>, done: bool,
 }
 
 impl ChatStream {
@@ -369,44 +320,38 @@ impl ChatStream {
         if self.upstream_id.is_none() && let Some(id) = chunk.get("id").and_then(Value::as_str) {
             self.upstream_id = Some(id.to_string());
         }
-        if let Some(named) = chunk.get("model").and_then(Value::as_str) {
-            self.observed_model = Some(named.to_string());
-        }
+        if let Some(named) = chunk.get("model").and_then(Value::as_str) { self.observed_model = Some(named.to_string()); }
         let mut piece = String::new();
         let choices = chunk.get("choices").and_then(Value::as_array);
         if choices.is_some_and(|items| items.len() > 1) { return Err(ChatStreamError::Unreadable); }
         for choice in choices.into_iter().flatten() {
-            if choice.get("index").is_some_and(|i| i.as_u64() != Some(0)) {
-                return Err(ChatStreamError::Unreadable);
-            }
+            if choice.get("index").is_some_and(|i| i.as_u64() != Some(0)) { return Err(ChatStreamError::Unreadable); }
             if let Some(prev_finish) = self.finish.as_deref() {
-                if !is_inert_post_finish_choice(choice, prev_finish) {
-                    return Err(ChatStreamError::Unreadable);
-                }
+                if !is_inert_post_finish_choice(choice, prev_finish) { return Err(ChatStreamError::Unreadable); }
                 continue;
             }
             if !choice["delta"]["function_call"].is_null() { return Err(ChatStreamError::Unreadable); }
             if choice["delta"]["refusal"].as_str().is_some_and(|s| !s.is_empty()) { return Err(ChatStreamError::ContentFiltered); }
-            if let Some(content) = choice.pointer("/delta/content") {
-                match content {
-                    Value::String(s) => piece.push_str(s),
-                    Value::Array(_) => piece.push_str(&visible_text(content)),
-                    _ => {}
-                }
+            if let Some(c) = choice.pointer("/delta/content") {
+                match c { Value::String(s) => piece.push_str(s), Value::Array(_) => piece.push_str(&visible_text(c)), _ => {} }
             }
-            let reasoning_piece = choice.pointer("/delta/reasoning_content").and_then(Value::as_str)
+            let reasoning = choice.pointer("/delta/reasoning_content").and_then(Value::as_str)
                 .or_else(|| match choice.pointer("/delta/reasoning") {
                     Some(Value::String(s)) => Some(s.as_str()),
                     Some(Value::Object(m)) => m.get("text").or_else(|| m.get("content")).and_then(Value::as_str),
                     _ => None,
                 })
                 .or_else(|| choice.pointer("/delta/reasoning_text").and_then(Value::as_str));
-            if let Some(r) = reasoning_piece {
-                self.reasoning_text.push_str(r);
-            }
+            if let Some(r) = reasoning { self.reasoning_text.push_str(r); }
             if let Some(raw) = choice.pointer("/delta/tool_calls").filter(|v| !v.is_null()) {
-                let calls = raw.as_array().ok_or(ChatStreamError::Unreadable)?;
-                for (position, tc) in calls.iter().enumerate() {
+                fn opt_str(v: Option<&Value>) -> Result<Option<&str>, ChatStreamError> {
+                    match v {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(Value::String(s)) => Ok(Some(s.as_str())),
+                        Some(_) => Err(ChatStreamError::Unreadable),
+                    }
+                }
+                for (position, tc) in raw.as_array().ok_or(ChatStreamError::Unreadable)?.iter().enumerate() {
                     if !tc.is_object() || tc.get("function").is_some_and(|v| !v.is_object()) {
                         return Err(ChatStreamError::Unreadable);
                     }
@@ -420,13 +365,6 @@ impl ChatStream {
                             &mut self.tool_calls[i]
                         }
                     };
-                    fn opt_str(v: Option<&Value>) -> Result<Option<&str>, ChatStreamError> {
-                        match v {
-                            None | Some(Value::Null) => Ok(None),
-                            Some(Value::String(s)) => Ok(Some(s.as_str())),
-                            Some(_) => Err(ChatStreamError::Unreadable),
-                        }
-                    }
                     if let Some(id) = opt_str(tc.get("id"))? && !id.is_empty() {
                         match slot.id.as_deref() {
                             None => slot.id = Some(id.to_owned()),

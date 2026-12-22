@@ -1,48 +1,25 @@
 //! Orbio Gateway (`https://api.orbio.so/api/v1`) and Orbio Incognito Door adapters.
-
-use axum::http::StatusCode;
 use cloak_core::orbio::{
     DEFAULT_ORBIO_PHALA_MODEL, ORBIO_API_V1_BASE, OrbioServingProvider,
-    policy::validate_incognito_openai_compat_request, qualified_incognito_model_id,
-    split_incognito_model_id,
+    policy::validate_incognito_openai_compat_request, qualified_incognito_model_id, split_incognito_model_id,
 };
 use serde_json::Value;
+use crate::error::DoorFailure;
 
-use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
+super::simple_compat_hooks!(OrbioGatewayHooks, "orbio_gateway", ORBIO_API_V1_BASE);
 
-#[derive(Debug, Clone, Default)]
-pub struct OrbioGatewayHooks;
-
-impl OpenAiCompatHooks for OrbioGatewayHooks {
-    fn provider_id(&self) -> &'static str { "orbio_gateway" }
-    fn base_url(&self) -> String { ORBIO_API_V1_BASE.into() }
-}
-
-/// Fail-closed Cloak Incognito capability check for `orbio_incognito`: rejects streaming,
-/// tools, vision/audio, structured outputs, and multi-role messages with HTTP `422`
-/// BEFORE dispatch. Never silently downgrades to `orbio_gateway`.
-pub fn parse_incognito_door_request(
-    openai_body: &[u8],
-) -> Result<(OrbioServingProvider, String, String, Option<u32>), DoorFailure> {
+pub fn parse_incognito_door_request(openai_body: &[u8]) -> Result<(OrbioServingProvider, String, String, Option<u32>), DoorFailure> {
     let body: Value = serde_json::from_slice(openai_body)
         .map_err(|_| DoorFailure::unreadable_request("Orbio Incognito body must be valid JSON"))?;
-    let (prompt, max_tokens) = validate_incognito_openai_compat_request(&body).map_err(|e| {
-        DoorFailure::new(StatusCode::UNPROCESSABLE_ENTITY, e.code(), e.to_string())
-    })?;
+    let (prompt, max_tokens) = validate_incognito_openai_compat_request(&body)
+        .map_err(|e| DoorFailure::unprocessable(e.code(), e.to_string()))?;
     let default_model = qualified_incognito_model_id(OrbioServingProvider::Phala, DEFAULT_ORBIO_PHALA_MODEL);
-    let raw_model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "cloak-local")
-        .unwrap_or(default_model.as_str());
+    let raw_model = body.get("model").and_then(Value::as_str).map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "cloak-local").unwrap_or(default_model.as_str());
     let (provider, model) = split_incognito_model(raw_model);
     Ok((provider, model, prompt, max_tokens))
 }
-
-pub fn split_incognito_model(raw: &str) -> (OrbioServingProvider, String) {
-    split_incognito_model_id(raw)
-}
+pub fn split_incognito_model(raw: &str) -> (OrbioServingProvider, String) { split_incognito_model_id(raw) }
 
 #[cfg(test)]
 mod tests {

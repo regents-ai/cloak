@@ -1,38 +1,33 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap}; use std::fs; use std::path::{Path, PathBuf}; use std::sync::{Mutex, OnceLock}; use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use cloak_core::{SecurityProfile, storage::{default_data_dir, write_owner_only_atomically}}; use hmac::{Hmac, Mac}; use reqwest::Client; use serde::{Deserialize, Serialize};
 use serde_json::Value; use sha2::Sha256; use thiserror::Error; use url::{Host, Url}; use crate::chat_stream::{ChatStreamError, local_completion_text, read_reply};
+fn parse_plain_http_url(raw_url: &str) -> Option<Url> {
+    let url = Url::parse(raw_url.trim()).ok()?;
+    (url.scheme() == "http" && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none())
+        .then_some(url)
+}
+
 /// Strictly validates that `raw_url` is plain HTTP targeting ONLY loopback
 /// (`127.0.0.1`, `localhost`, or `[::1]`) with no credentials/userinfo, query, or fragment.
-/// Fail-closed: rejects HTTPS, remote IPs, RFC1918 LAN IPs, and malformed URLs.
+/// Rejects HTTPS, remote IPs, RFC1918 LAN IPs, and malformed URLs.
 pub fn is_loopback_url(raw_url: &str) -> bool {
-    let Ok(url) = Url::parse(raw_url.trim()) else { return false; };
-    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some()
-        || url.query().is_some() || url.fragment().is_some()
-    {
-        return false;
-    }
-    match url.host() {
+    parse_plain_http_url(raw_url).is_some_and(|url| match url.host() {
         Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    }
+    })
 }
 
 /// Strictly validates that `raw_url` targets a numeric loopback IP (`127.0.0.1` or `[::1]`)
 /// with plain HTTP and zero userinfo, query, or fragment (eliminates `localhost` DNS rebinding).
 pub fn is_numeric_loopback_url(raw_url: &str) -> bool {
-    let Ok(url) = Url::parse(raw_url.trim()) else { return false; };
-    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some()
-        || url.query().is_some() || url.fragment().is_some()
-    {
-        return false;
-    }
-    match url.host() {
+    parse_plain_http_url(raw_url).is_some_and(|url| match url.host() {
         Some(Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
         Some(Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
         _ => false,
-    }
+    })
 }
 
 /// Rewrites validated loopback URLs (`localhost`, `127.x.x.x`, `[::1]`) to a canonical numeric
@@ -40,21 +35,15 @@ pub fn is_numeric_loopback_url(raw_url: &str) -> bool {
 pub fn canonicalize_loopback_to_numeric(raw_url: &str) -> Option<String> {
     if !is_loopback_url(raw_url) { return None; }
     let mut url = Url::parse(raw_url.trim()).ok()?;
-    if matches!(url.host(), Some(Host::Domain(_))) {
-        url.set_host(Some("127.0.0.1")).ok()?;
-    }
+    if matches!(url.host(), Some(Host::Domain(_))) { url.set_host(Some("127.0.0.1")).ok()?; }
     Some(url.as_str().trim_end_matches('/').to_string())
 }
 
 /// Parses a `major.minor.patch` semver tuple from server version strings like `"v26.12.4"`.
 pub fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {
-    let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let core = clean.split(['-', '+', ' ']).next()?;
+    let core = raw.trim().trim_start_matches(['v', 'V']).split(['-', '+', ' ']).next()?;
     let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next().unwrap_or("0").parse().ok()?))
 }
 
 /// Minimum `oMLX` release with Muse Glimmer inline MP4 video (`#6713`), per-request LoRA
@@ -62,77 +51,50 @@ pub fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {
 pub const OMLX_MIN_V088: (u32, u32, u32) = (0, 8, 8);
 
 /// Model types that support native inline MP4 video in `oMLX >= 0.8.8` (`omlx/utils/video.py`).
-pub const OMLX_NATIVE_VIDEO_MODEL_TYPES: &[&str] =
-    &["muse_glimmer", "qwen4_moe", "qwen3_5", "qwen3_5_moe"];
+pub const OMLX_NATIVE_VIDEO_MODEL_TYPES: &[&str] = &["muse_glimmer", "qwen4_moe", "qwen3_5", "qwen3_5_moe"];
 
 /// Returns `true` when `version` parses as `oMLX >= 0.8.8`.
 pub fn omlx_supports_v088(version: Option<&str>) -> bool {
-    version
-        .and_then(parse_semver_triple)
-        .is_some_and(|triple| triple >= OMLX_MIN_V088)
+    version.and_then(parse_semver_triple).is_some_and(|triple| triple >= OMLX_MIN_V088)
 }
 
 /// Returns `true` when an `oMLX` `/v1/models` `model_type` supports native inline video input.
 pub fn is_omlx_native_video_model_type(model_type: &str) -> bool {
-    let low = model_type.trim().to_ascii_lowercase();
-    OMLX_NATIVE_VIDEO_MODEL_TYPES.contains(&low.as_str())
+    OMLX_NATIVE_VIDEO_MODEL_TYPES.contains(&model_type.trim().to_ascii_lowercase().as_str())
 }
 
 /// Applies `oMLX` `/v1/models` (`model_type`, `max_model_len`, `:adapter` profiles) metadata
 /// to upgrade `TargetEvidence` accurately without over-claiming capabilities on older builds.
-pub fn apply_omlx_models_metadata(
-    evidence: &mut [TargetEvidence],
-    root: &Value,
-    version: Option<&str>,
-) {
-    let Some(items) = root.get("data").and_then(Value::as_array) else {
-        return;
-    };
+pub fn apply_omlx_models_metadata(evidence: &mut [TargetEvidence], root: &Value, version: Option<&str>) {
+    let Some(items) = root.get("data").and_then(Value::as_array) else { return; };
     let is_088 = omlx_supports_v088(version);
     for item in items {
-        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
-            continue;
-        };
-        let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else {
-            continue;
-        };
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else { continue; };
+        let Some(ev) = evidence.iter_mut().find(|t| t.exact_model_id == id) else { continue; };
         let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
         let mut declared = false;
         if let Some(mt) = item.get("model_type").and_then(Value::as_str) {
             let low = mt.trim().to_ascii_lowercase();
             declared = true;
-            if is_088 && is_omlx_native_video_model_type(&low) {
-                caps.insert("chat".into());
-                caps.insert("vision".into());
-                caps.insert("video".into());
-            } else if matches!(
-                low.as_str(),
-                "decision" | "hindsight" | "clef" | "openjev" | "d1" | "systemone"
-            ) {
-                caps.insert("decision".into());
-            } else if low == "vlm" {
-                caps.insert("chat".into());
-                caps.insert("vision".into());
-            } else if low == "embedding" || low == "embeddings" {
-                caps.insert("embeddings".into());
-            } else if low == "reranker" || low == "rerank" {
-                caps.insert("rerank".into());
-            }
+            let extra: &[&str] = if is_088 && is_omlx_native_video_model_type(&low) {
+                &["chat", "vision", "video"]
+            } else {
+                match low.as_str() {
+                    "decision" | "hindsight" | "clef" | "openjev" | "d1" | "systemone" => &["decision"],
+                    "vlm" => &["chat", "vision"],
+                    "embedding" | "embeddings" => &["embeddings"],
+                    "reranker" | "rerank" => &["rerank"],
+                    _ => &[],
+                }
+            };
+            caps.extend(extra.iter().map(|s| (*s).into()));
         }
-        if is_088 && id.contains(':') && !id.ends_with(':') {
-            caps.insert("lora_profile".into());
-        }
-        if let Some(ctx) = item
-            .get("max_model_len")
-            .and_then(Value::as_u64)
-            .filter(|&n| n > 0)
-        {
+        if is_088 && id.contains(':') && !id.ends_with(':') { caps.insert("lora_profile".into()); }
+        if let Some(ctx) = item.get("max_model_len").and_then(Value::as_u64).filter(|&n| n > 0) {
             ev.serving_context_limit = Some(ctx.min(u32::MAX as u64) as u32);
         }
         if declared {
-            if caps.is_empty() {
-                caps.insert("chat".into());
-            }
+            if caps.is_empty() { caps.insert("chat".into()); }
             ev.advertised_capabilities = caps.into_iter().collect();
             ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
         } else if !caps.is_empty() {
@@ -141,30 +103,24 @@ pub fn apply_omlx_models_metadata(
     }
 }
 
-/// Fail-closed capability guard for external loopback runtimes before dispatch.
+/// Capability guard for external loopback runtimes before dispatch.
 /// Enforces text-only / no-`response_format` / no-tools on preview `mlx-exl3`.
 pub fn check_external_capability_guard(kind: &str, body: &Value) -> Result<(), LocalServerError> {
     if !kind.eq_ignore_ascii_case("mlx-exl3") { return Ok(()); }
     let req = extract_execution_requirements(body, "/v1/chat/completions", true);
-    if req.required_input_modalities.iter().any(|m| *m != InputModality::Text) {
-        return Err(LocalServerError::ClientError {
-            status: 422,
-            message: "mlx-exl3 preview supports text-only inputs; image/audio attachments are not supported.".into(),
-        });
+    let msg = if req.required_input_modalities.iter().any(|m| *m != InputModality::Text) {
+        Some("mlx-exl3 preview supports text-only inputs; image/audio attachments are not supported.")
+    } else if req.structured_output_mode != RequirementMode::None {
+        Some("mlx-exl3 preview does not support response_format / JSON schema constraints.")
+    } else if req.tool_mode != RequirementMode::None {
+        Some("mlx-exl3 preview does not support tool calling; choose a qualified tool-capable model.")
+    } else {
+        None
+    };
+    match msg {
+        Some(m) => Err(LocalServerError::ClientError { status: 422, message: m.into() }),
+        None => Ok(()),
     }
-    if req.structured_output_mode != RequirementMode::None {
-        return Err(LocalServerError::ClientError {
-            status: 422,
-            message: "mlx-exl3 preview does not support response_format / JSON schema constraints.".into(),
-        });
-    }
-    if req.tool_mode != RequirementMode::None {
-        return Err(LocalServerError::ClientError {
-            status: 422,
-            message: "mlx-exl3 preview does not support tool calling; choose a qualified tool-capable model.".into(),
-        });
-    }
-    Ok(())
 }
 
 /// Rejects silent model substitution or missing model echo under strict model-ID verification.
@@ -510,18 +466,12 @@ impl CloakMeshClient {
 #[derive(Debug, Clone)] pub struct LocalLoopbackClient { base_url: String, http: Client, affinity: Option<String>, }
 impl LocalLoopbackClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, LocalServerError> {
-        let raw = base_url.into();
-        let trimmed = raw.trim().trim_end_matches('/').to_string();
-        let Some(canonical) = canonicalize_loopback_to_numeric(&trimmed) else {
-            return Err(LocalServerError::NonLoopbackRejected(trimmed));
-        };
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(600))
-            .build()
-            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        let trimmed = base_url.into().trim().trim_end_matches('/').to_string();
+        let canonical = canonicalize_loopback_to_numeric(&trimmed)
+            .ok_or(LocalServerError::NonLoopbackRejected(trimmed))?;
+        let http = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy()
+            .connect_timeout(Duration::from_secs(5)).read_timeout(Duration::from_secs(600))
+            .build().map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
         Ok(Self { base_url: canonical, http, affinity: None })
     }
     pub(crate) fn with_local_identity(mut self, identity: &str) -> Self {
@@ -533,28 +483,23 @@ impl LocalLoopbackClient {
         self
     }
     pub fn base_url(&self) -> &str { &self.base_url }
-    pub async fn fetch_models(&self) -> Result<Vec<u8>, LocalServerError> { if !is_loopback_url(&self.base_url) {
-            return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone())); } let endpoint = format!("{}/v1/models", self.base_url); let resp = self.http.get(&endpoint)
-            .send().await.map_err(|e| LocalServerError::Unreachable(e.to_string()))?; if !resp.status().is_success() {
-            return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); } resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
+    fn checked_url(&self, path: &str) -> Result<String, LocalServerError> {
+        is_loopback_url(&self.base_url)
+            .then(|| format!("{}{path}", self.base_url))
+            .ok_or_else(|| LocalServerError::NonLoopbackRejected(self.base_url.clone()))
+    }
+    pub async fn fetch_models(&self) -> Result<Vec<u8>, LocalServerError> {
+        let resp = self.http.get(self.checked_url("/v1/models")?).send().await
+            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        if !resp.status().is_success() { return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); }
+        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
     }
     /// Bounded loopback probe of `oMLX`'s `GET /api/status` (returns `None` on non-200 / auth).
     pub async fn fetch_omlx_status(&self) -> Option<Value> {
-        if !is_loopback_url(&self.base_url) {
-            return None;
-        }
-        let resp = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.http.get(format!("{}/api/status", self.base_url)).send(),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let bytes = read_response_bounded(resp, MAX_HEALTH_PROBE_BYTES).await;
-        serde_json::from_slice(&bytes).ok()
+        let url = self.checked_url("/api/status").ok()?;
+        let resp = tokio::time::timeout(Duration::from_secs(2), self.http.get(url).send()).await.ok()?.ok()?;
+        if !resp.status().is_success() { return None; }
+        serde_json::from_slice(&read_response_bounded(resp, MAX_HEALTH_PROBE_BYTES).await).ok()
     }
     pub async fn chat_completions(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
         let model = request_model(body)?;
@@ -563,10 +508,12 @@ impl LocalLoopbackClient {
         Ok(raw.to_vec())
     }
     pub async fn embeddings(&self, body: &[u8]) -> Result<Vec<u8>, LocalServerError> {
-        if !is_loopback_url(&self.base_url) { return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone())); }
-        let resp = self.http.post(format!("{}/v1/embeddings", self.base_url)).header("Content-Type", "application/json").body(body.to_vec()).send().await
-            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?; if !resp.status().is_success() { return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); }
-        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string())) }
+        let resp = self.http.post(self.checked_url("/v1/embeddings")?)
+            .header("Content-Type", "application/json").body(body.to_vec()).send().await
+            .map_err(|e| LocalServerError::Unreachable(e.to_string()))?;
+        if !resp.status().is_success() { return Err(LocalServerError::InvalidStatus(resp.status().as_u16())); }
+        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| LocalServerError::Unreachable(e.to_string()))
+    }
     /// Asks for a streamed reply (`body` sets `"stream": true`), hands each
     /// piece of its text to `on_text` as it arrives, and returns the whole text.
     /// Dropping the future closes the connection, which ends the reply.
@@ -581,27 +528,32 @@ impl LocalLoopbackClient {
         }
         Ok(read_reply(resp, Some(&model), on_text, true).await?.text)
     }
-    pub(crate) async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> { if !is_loopback_url(&self.base_url) {
-            return Err(LocalServerError::NonLoopbackRejected(self.base_url.clone())); } let endpoint = format!("{}/v1/chat/completions", self.base_url);
-        let mut request = self.http.post(&endpoint).header("Content-Type", "application/json");
+    pub(crate) async fn post_chat(&self, body: &[u8]) -> Result<reqwest::Response, LocalServerError> {
+        let mut request = self.http.post(self.checked_url("/v1/chat/completions")?)
+            .header("Content-Type", "application/json");
         if let Some(token) = &self.affinity
             && let Ok(model) = request_model(body)
             && let Some(props) = cached_basalt_props(&self.http, &self.base_url).await
-            && !props.is_sleeping
-            && props.model_alias == model
+            && !props.is_sleeping && props.model_alias == model
         {
             request = request.header("X-Session-Id", token).header("X-Session-Conversations", "1");
         }
         let resp = request.body(body.to_vec()).send().await.map_err(|e| {
-            if e.is_connect() {
-                LocalServerError::NotConnected
-            } else {
-                LocalServerError::Unreachable(e.to_string())
-            }
+            if e.is_connect() { LocalServerError::NotConnected } else { LocalServerError::Unreachable(e.to_string()) }
         })?;
-        if !resp.status().is_success() { let status = resp.status().as_u16(); if (400..500).contains(&status) { let text = resp.text().await.unwrap_or_default();
-                let message = extract_local_error_message(&text).unwrap_or_else(|| format!("Local server rejected the request (HTTP {status})."));
-                return Err(LocalServerError::ClientError { status, message }); } return Err(LocalServerError::InvalidStatus(status)); } Ok(resp) } }
+        if !resp.status().is_success() {
+            let status = resp.status().as_u16();
+            if (400..500).contains(&status) {
+                let text = resp.text().await.unwrap_or_default();
+                let message = extract_local_error_message(&text)
+                    .unwrap_or_else(|| format!("Local server rejected the request (HTTP {status})."));
+                return Err(LocalServerError::ClientError { status, message });
+            }
+            return Err(LocalServerError::InvalidStatus(status));
+        }
+        Ok(resp)
+    }
+}
 fn request_model(body: &[u8]) -> Result<String, ChatStreamError> {
     #[derive(Deserialize)]
     struct Request { model: String }
@@ -617,13 +569,9 @@ pub(crate) fn is_event_stream(resp: &reqwest::Response) -> bool {
 }
 
 #[derive(Debug, Clone)]
-struct BasaltPropsCache {
-    model_alias: String,
-    is_sleeping: bool,
-}
+struct BasaltPropsCache { model_alias: String, is_sleeping: bool }
 
 const BASALT_PROPS_TTL: Duration = Duration::from_secs(30);
-
 type BasaltPropsMap = HashMap<String, (Instant, Option<BasaltPropsCache>)>;
 
 fn basalt_props_cache() -> &'static Mutex<BasaltPropsMap> {
@@ -650,37 +598,37 @@ fn cache_basalt_props(base_url: &str, entry: Option<BasaltPropsCache>) {
 
 async fn cached_basalt_props(http: &Client, base_url: &str) -> Option<BasaltPropsCache> {
     if let Ok(map) = basalt_props_cache().lock()
-        && let Some((ts, cached)) = map.get(base_url)
-        && ts.elapsed() < BASALT_PROPS_TTL
+        && let Some((ts, cached)) = map.get(base_url) && ts.elapsed() < BASALT_PROPS_TTL
     {
         return cached.clone();
     }
-    let fetched = tokio::time::timeout(Duration::from_millis(500), server_metadata(http, base_url, "props"))
-        .await
-        .ok()
-        .flatten();
+    let fetched = tokio::time::timeout(Duration::from_millis(500), server_metadata(http, base_url, "props")).await.ok().flatten();
     let parsed = fetched.as_ref().and_then(basalt_props_from_value);
     cache_basalt_props(base_url, parsed.clone());
     parsed
 }
 
-fn extract_local_error_message(body: &str) -> Option<String> { let trimmed = body.trim(); if trimmed.is_empty() { return None; }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) { if let Some(msg) = v.get("error").and_then(|e| e.get("message").or(Some(e))).and_then(Value::as_str)
-            && !msg.trim().is_empty() { return Some(msg.trim().chars().take(400).collect()); }
-        if let Some(msg) = v.get("message").and_then(Value::as_str) && !msg.trim().is_empty() { return Some(msg.trim().chars().take(400).collect()); } }
-    Some(trimmed.chars().take(400).collect()) }
+fn extract_local_error_message(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() { return None; }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        let found = v.get("error").and_then(|e| e.get("message").or(Some(e)))
+            .or_else(|| v.get("message")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        if let Some(msg) = found { return Some(msg.chars().take(400).collect()); }
+    }
+    Some(trimmed.chars().take(400).collect())
+}
+
 const GENERIC_SERVER: &str = "Local server";
+const MAX_HEALTH_PROBE_BYTES: usize = 64 * 1024;
 
 async fn server_metadata(http: &Client, base: &str, path: &str) -> Option<Value> {
     http.get(format!("{base}/{path}")).send().await.ok()?.error_for_status().ok()?.json().await.ok()
 }
 
 fn cuda_basalt(props: &Value) -> bool {
-    props["basalt"]["capabilities"].is_array() && props["model_alias"].is_string()
-        && props["is_sleeping"].is_boolean()
+    props["basalt"]["capabilities"].is_array() && props["model_alias"].is_string() && props["is_sleeping"].is_boolean()
 }
-
-const MAX_HEALTH_PROBE_BYTES: usize = 64 * 1024;
 
 async fn read_response_bounded(mut resp: reqwest::Response, max_bytes: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -702,24 +650,18 @@ pub struct HealthProbeInfo {
 async fn probe_server_health(http: &Client, base: &str) -> HealthProbeInfo {
     let Ok(resp) = http.get(format!("{base}/health")).send().await else { return HealthProbeInfo::default(); };
     let code = resp.status().as_u16();
-    let header_ver = resp.headers().get("x-mlx-serve-version")
-        .or_else(|| resp.headers().get("server"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let header_ver = resp.headers().get("x-mlx-serve-version").or_else(|| resp.headers().get("server"))
+        .and_then(|v| v.to_str().ok()).map(str::to_string);
     let bytes = read_response_bounded(resp, MAX_HEALTH_PROBE_BYTES).await;
     let body_json = serde_json::from_slice::<Value>(&bytes).ok();
-    let text_low = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-    let status = if code == 200 {
-        Some("ready".into())
-    } else if code == 503 && text_low.contains("loading") {
-        Some("loading".into())
-    } else if code == 503 && text_low.contains("warming") {
-        Some("warming".into())
-    } else if code == 503 {
-        Some("unavailable".into())
-    } else {
-        None
-    };
+    let low = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    let status = match code {
+        200 => Some("ready"),
+        503 if low.contains("loading") => Some("loading"),
+        503 if low.contains("warming") => Some("warming"),
+        503 => Some("unavailable"),
+        _ => None,
+    }.map(str::to_string);
     let version = body_json.as_ref()
         .and_then(|v| v.get("version").or_else(|| v.get("server_version")).and_then(Value::as_str).map(str::to_string))
         .or_else(|| header_ver.as_deref().and_then(|h| h.split('/').nth(1)).map(str::to_string));
@@ -745,14 +687,7 @@ async fn identify_server(http: &Client, base: &str, hint: &'static str, models: 
             ("Basalt", None)
         }
         "llamacpp" | "llama.cpp" | "llama-server" => ("llama-server", server_metadata(http, base, "props").await),
-        "tensorfold" => ("TensorFold", None),
-        "mlx-serve" | "mlx_serve" => ("mlx-serve", None),
-        "omlx" => ("oMLX", None),
-        "mlx-exl3" | "mlx_exl3" | "exl3" => ("mlx-exl3", None),
-        "executorch" | "muse-inference" | "muse_inference" => ("muse-inference", None),
-        "vllm" => ("vLLM", None),
-        "sglang" => ("SGLang", None),
-        _ => (hint, None),
+        _ => (classify_server_tag(&owner).unwrap_or(hint), None),
     }
 }
 
@@ -770,92 +705,66 @@ pub fn classify_server_tag(raw: &str) -> Option<&'static str> {
 }
 
 pub fn identify_from_health(health: &HealthProbeInfo) -> Option<&'static str> {
-    let json = health.body_json.as_ref()?;
-    let tag = json.get("server").or_else(|| json.get("engine")).and_then(Value::as_str)?;
+    let tag = health.body_json.as_ref()?.get("server").or_else(|| health.body_json.as_ref()?.get("engine"))?.as_str()?;
     classify_server_tag(tag)
 }
 
 pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo) -> (Option<String>, Vec<String>) {
     let mut caveats = vec!["External · Unverified".to_string()];
-    let mut version = health.version.clone().or_else(|| {
-        root.get("server_version").or_else(|| root.get("version")).and_then(Value::as_str).map(str::to_string)
-    });
-    if version.is_none()
-        && let Some(rows) = root.get("data").and_then(Value::as_array)
-    {
-        version = rows.iter().find_map(|r| r.get("server_version").and_then(Value::as_str).map(str::to_string));
-    }
+    let rows = root.get("data").and_then(Value::as_array);
+    let version = health.version.clone()
+        .or_else(|| root.get("server_version").or_else(|| root.get("version")).and_then(Value::as_str).map(str::to_string))
+        .or_else(|| rows.and_then(|r| r.iter().find_map(|x| x.get("server_version").and_then(Value::as_str).map(str::to_string))));
+    let hjson = health.body_json.as_ref();
+    let hbool = |k| hjson.and_then(|v| v.get(k)).and_then(Value::as_bool);
     match kind {
         "mlx-serve" => {
             if matches!(health.status.as_deref(), Some("warming" | "loading")) {
                 caveats.push("Warming model (HTTP 503) — wait for /health 200".into());
             }
-            if let Some(ver) = version.as_deref()
-                && let Some(triple) = parse_semver_triple(ver)
-                && triple < (26, 12, 4)
-            {
+            if let Some(ver) = version.as_deref() && parse_semver_triple(ver).is_some_and(|t| t < (26, 12, 4)) {
                 caveats.push(format!("Upgrade mlx-serve {ver} to v26.12.4+ (fixes #1752 >32K KV prefix bug)"));
             }
-            let hjson = health.body_json.as_ref();
-            let has_int8_experts = hjson.and_then(|v| v.get("int8_experts")).and_then(Value::as_bool) == Some(true)
-                || root.get("data").and_then(Value::as_array).is_some_and(|rows| {
-                    rows.iter().any(|r| r.get("int8_experts").and_then(Value::as_bool) == Some(true))
-                });
-            if has_int8_experts { caveats.push("Lossy INT8+Experts mode active".into()); }
-            if hjson.and_then(|v| v.get("recall")).and_then(Value::as_bool) == Some(true) {
-                caveats.push("Disk recall persistence enabled".into());
+            if hbool("int8_experts") == Some(true)
+                || rows.is_some_and(|rs| rs.iter().any(|r| r.get("int8_experts").and_then(Value::as_bool) == Some(true)))
+            {
+                caveats.push("Lossy INT8+Experts mode active".into());
             }
-            if hjson.and_then(|v| v.get("strict_model_ids")).and_then(Value::as_bool) == Some(false) {
-                caveats.push("Non-strict model IDs (may substitute default model)".into());
-            }
+            if hbool("recall") == Some(true) { caveats.push("Disk recall persistence enabled".into()); }
+            if hbool("strict_model_ids") == Some(false) { caveats.push("Non-strict model IDs (may substitute default model)".into()); }
         }
         "oMLX" => {
-            let hjson = health.body_json.as_ref();
-            let disk_cache = hjson
-                .and_then(|v| v.get("disk_cache").or_else(|| v.pointer("/prefix_cache/disk_cache")))
+            let disk_cache = hjson.and_then(|v| v.get("disk_cache").or_else(|| v.pointer("/prefix_cache/disk_cache")))
                 .and_then(Value::as_bool)
                 .or_else(|| root.get("disk_cache").and_then(Value::as_bool))
                 .or_else(|| {
-                    hjson
-                        .and_then(|v| v.get("kv_cache_mode").or_else(|| v.pointer("/prefix_cache/mode")))
+                    hjson.and_then(|v| v.get("kv_cache_mode").or_else(|| v.pointer("/prefix_cache/mode")))
                         .and_then(Value::as_str)
-                        .and_then(|mode| match mode.trim().to_ascii_lowercase().as_str() {
+                        .and_then(|m| match m.trim().to_ascii_lowercase().as_str() {
                             "ram_only" | "ram" | "memory" | "none" => Some(false),
                             "disk" | "hybrid" | "ssd" => Some(true),
                             _ => None,
                         })
                 });
-            match disk_cache {
-                Some(false) => caveats.push("RAM-Only KV".into()),
-                Some(true) => caveats.push("Disk KV spill enabled — disable disk prefix cache for private prompts".into()),
-                None => caveats.push("Prefix cache posture unverified".into()),
-            }
-            if let Some(ver) = version.as_deref()
-                && let Some(triple) = parse_semver_triple(ver)
-            {
+            caveats.push(match disk_cache {
+                Some(false) => "RAM-Only KV",
+                Some(true) => "Disk KV spill enabled — disable disk prefix cache for private prompts",
+                None => "Prefix cache posture unverified",
+            }.into());
+            if let Some(ver) = version.as_deref() && let Some(triple) = parse_semver_triple(ver) {
                 if triple >= OMLX_MIN_V088 {
-                    caveats.push("oMLX 0.8.8+ · Per-request LoRA (model:adapter)".into());
-                    caveats.push(
-                        "Local Video (Muse Glimmer / Qwen4 / Qwen3.5 · inline MP4, no mixed media)"
-                            .into(),
-                    );
-                    caveats.push("/v1/systemone prefix cache reuse".into());
-                    let has_nemochonk = root
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .is_some_and(|rows| {
-                            rows.iter().any(|r| {
-                                let id = r.get("id").and_then(Value::as_str).unwrap_or("");
-                                let mt = r.get("model_type").and_then(Value::as_str).unwrap_or("");
-                                id.to_ascii_lowercase().contains("nemochonk")
-                                    || mt.to_ascii_lowercase().contains("mistral_large5")
-                            })
-                        });
+                    caveats.extend([
+                        "oMLX 0.8.8+ · Per-request LoRA (model:adapter)".into(),
+                        "Local Video (Muse Glimmer / Qwen4 / Qwen3.5 · inline MP4, no mixed media)".into(),
+                        "/v1/systemone prefix cache reuse".into(),
+                    ]);
+                    let has_nemochonk = rows.is_some_and(|rs| rs.iter().any(|r| {
+                        let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+                        let mt = r.get("model_type").and_then(Value::as_str).unwrap_or("");
+                        id.to_ascii_lowercase().contains("nemochonk") || mt.to_ascii_lowercase().contains("mistral_large5")
+                    }));
                     if has_nemochonk {
-                        caveats.push(
-                            "NemoChonk Flash -30 GB · Nano 64 GB offload · MCP hyphens fixed"
-                                .into(),
-                        );
+                        caveats.push("NemoChonk Flash -30 GB · Nano 64 GB offload · MCP hyphens fixed".into());
                     }
                 } else {
                     caveats.push(format!(
@@ -865,14 +774,14 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
                 }
             }
         }
-        "mlx-exl3" => {
-            caveats.push("Preview · EXL3 Greedy Verifier (not exact distribution)".into());
-            caveats.push("Text-Only (no tools or response_format)".into());
-        }
-        "muse-inference" => {
-            caveats.push("ExecuTorch · Local Video + Vision (MP4 ≤20 MiB with vision export)".into());
-            caveats.push("DFlash2 · PNG/JPEG/MP4 only (no WebP)".into());
-        }
+        "mlx-exl3" => caveats.extend([
+            "Preview · EXL3 Greedy Verifier (not exact distribution)".into(),
+            "Text-Only (no tools or response_format)".into(),
+        ]),
+        "muse-inference" => caveats.extend([
+            "ExecuTorch · Local Video + Vision (MP4 ≤20 MiB with vision export)".into(),
+            "DFlash2 · PNG/JPEG/MP4 only (no WebP)".into(),
+        ]),
         _ => {}
     }
     (version, caveats)
@@ -881,83 +790,48 @@ pub fn qualify_server_caveats(kind: &str, root: &Value, health: &HealthProbeInfo
 /// Translates `muse-inference` video/vision 4xx responses into actionable on-device remedies.
 pub fn format_muse_inference_error(raw: &str) -> Option<String> {
     let low = raw.to_ascii_lowercase();
-    if low.contains("20 mib") || low.contains("20mb") || low.contains("combined") && low.contains("media") {
-        return Some(
-            "Video/image attachments exceeded muse-inference's 20 MiB combined media cap. Trim or compress the MP4 clip and retry."
-                .into(),
-        );
-    }
-    if low.contains("resized") && low.contains("pixel") || low.contains("trim or split") {
-        return Some(
-            "Clip exceeded muse-inference's resized-pixel budget (2 FPS, up to 600 sampled \
-             frames). Trim or split the MP4 clip into shorter segments."
-                .into(),
-        );
-    }
-    if low.contains("decode") && low.contains("pixel") || low.contains("reduce frame rate") {
-        return Some(
-            "Video exceeded muse-inference's source-decode limit (max 18,000 source frames / \
-             8 GiB decoded pixels). Reduce resolution or frame rate."
-                .into(),
-        );
-    }
-    if (low.contains("video_url") || low.contains("image_url") || low.contains("vision"))
-        && (low.contains("not enabled")
-            || low.contains("unsupported")
-            || low.contains("text-only")
-            || low.contains("pos_embed"))
+    let msg = if low.contains("20 mib") || low.contains("20mb") || low.contains("combined") && low.contains("media") {
+        "Video/image attachments exceeded muse-inference's 20 MiB combined media cap. Trim or compress the MP4 clip and retry."
+    } else if low.contains("resized") && low.contains("pixel") || low.contains("trim or split") {
+        "Clip exceeded muse-inference's resized-pixel budget (2 FPS, up to 600 sampled \
+         frames). Trim or split the MP4 clip into shorter segments."
+    } else if low.contains("decode") && low.contains("pixel") || low.contains("reduce frame rate") {
+        "Video exceeded muse-inference's source-decode limit (max 18,000 source frames / \
+         8 GiB decoded pixels). Reduce resolution or frame rate."
+    } else if (low.contains("video_url") || low.contains("image_url") || low.contains("vision"))
+        && ["not enabled", "unsupported", "text-only", "pos_embed"].iter().any(|k| low.contains(k))
     {
-        return Some(
-            "The running muse-inference export does not have vision/video enabled. Start a \
-             vision export (`metal-int4-text-vision` or `cuda-int4-text-vision` with \
-             `pos_embed.bin`)."
-                .into(),
-        );
-    }
-    if low.contains("webp") {
-        return Some(
-            "muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos."
-                .into(),
-        );
-    }
-    None
+        "The running muse-inference export does not have vision/video enabled. Start a \
+         vision export (`metal-int4-text-vision` or `cuda-int4-text-vision` with \
+         `pos_embed.bin`)."
+    } else if low.contains("webp") {
+        "muse-inference accepts PNG and JPEG images (not WebP) plus MP4 videos."
+    } else {
+        return None;
+    };
+    Some(msg.into())
 }
 
 /// Translates `oMLX v0.8.8+` video, LoRA adapter, and `oQ` quantization errors into clear remedies.
 pub fn format_omlx_error(raw: &str) -> Option<String> {
     let low = raw.to_ascii_lowercase();
-    if low.contains("mixed") && low.contains("video")
+    let msg = if low.contains("mixed") && low.contains("video")
         || (low.contains("video") && low.contains("image") && low.contains("unsupported"))
     {
-        return Some(
-            "oMLX 0.8.8 does not support mixing video with image or audio attachments in the \
-             same request. Send the MP4 clip alone or split into separate turns."
-                .into(),
-        );
-    }
-    if low.contains("busy with oq quantization") {
-        return Some(
-            "oMLX is busy running oQ quantization (HTTP 503). Retry once quantization completes."
-                .into(),
-        );
-    }
-    if low.contains("adapter")
-        && (low.contains("unknown") || low.contains("not found") || low.contains("invalid"))
-    {
-        return Some(
-            "oMLX could not find the requested LoRA adapter profile (`model:adapter`). Verify \
-             the adapter name in oMLX Model Settings."
-                .into(),
-        );
-    }
-    if low.contains("video") && (low.contains("not support") || low.contains("unsupported")) {
-        return Some(
-            "This oMLX model does not support native inline video. Use Muse Glimmer 1.5, Qwen4, \
-             or Qwen3.5/3.6/3.8 on oMLX 0.8.8+."
-                .into(),
-        );
-    }
-    None
+        "oMLX 0.8.8 does not support mixing video with image or audio attachments in the \
+         same request. Send the MP4 clip alone or split into separate turns."
+    } else if low.contains("busy with oq quantization") {
+        "oMLX is busy running oQ quantization (HTTP 503). Retry once quantization completes."
+    } else if low.contains("adapter") && ["unknown", "not found", "invalid"].iter().any(|k| low.contains(k)) {
+        "oMLX could not find the requested LoRA adapter profile (`model:adapter`). Verify \
+         the adapter name in oMLX Model Settings."
+    } else if low.contains("video") && (low.contains("not support") || low.contains("unsupported")) {
+        "This oMLX model does not support native inline video. Use Muse Glimmer 1.5, Qwen4, \
+         or Qwen3.5/3.6/3.8 on oMLX 0.8.8+."
+    } else {
+        return None;
+    };
+    Some(msg.into())
 }
 
 /// Probes standard loopback OpenAI-compatible local AI servers (`127.0.0.1` only).
@@ -967,122 +841,76 @@ pub async fn discover_loopback_servers(timeout: Duration) -> Vec<DiscoveredLocal
 
 /// Probes standard loopback servers (including `mlx-serve` on `127.0.0.1:11234`) plus up to
 /// 8 user-configured numeric loopback endpoints (`oMLX`, `mlx-exl3`, etc.), deduplicated by URL.
-pub async fn discover_loopback_servers_with_custom(
-    timeout: Duration,
-    custom_endpoints: &[String],
-) -> Vec<DiscoveredLocalServer> {
-    let mut targets: Vec<(&'static str, String)> = vec![
-        ("Ollama", "http://127.0.0.1:11434".into()),
-        ("LM Studio", "http://127.0.0.1:1234".into()),
-        (GENERIC_SERVER, "http://127.0.0.1:8080".into()),
-        ("Splash", "http://127.0.0.1:8000".into()),
-        ("SGLang", "http://127.0.0.1:30000".into()),
-        ("Jan", "http://127.0.0.1:1337".into()),
-        ("mlx-serve", "http://127.0.0.1:11234".into()),
-    ];
+pub async fn discover_loopback_servers_with_custom(timeout: Duration, custom_endpoints: &[String]) -> Vec<DiscoveredLocalServer> {
+    let mut targets: Vec<(&'static str, String)> = [
+        ("Ollama", "http://127.0.0.1:11434"), ("LM Studio", "http://127.0.0.1:1234"),
+        (GENERIC_SERVER, "http://127.0.0.1:8080"), ("Splash", "http://127.0.0.1:8000"),
+        ("SGLang", "http://127.0.0.1:30000"), ("Jan", "http://127.0.0.1:1337"),
+        ("mlx-serve", "http://127.0.0.1:11234"),
+    ].into_iter().map(|(k, u)| (k, u.into())).collect();
     let mut seen_urls: BTreeSet<String> = targets.iter().map(|(_, u)| u.clone()).collect();
-    for raw in custom_endpoints.iter().take(8) {
-        if let Some(canon) = canonicalize_loopback_to_numeric(raw)
-            && seen_urls.insert(canon.clone())
-        {
-            targets.push((GENERIC_SERVER, canon));
-        }
+    for canon in custom_endpoints.iter().take(8).filter_map(|r| canonicalize_loopback_to_numeric(r)) {
+        if seen_urls.insert(canon.clone()) { targets.push((GENERIC_SERVER, canon)); }
     }
-    let Ok(client) = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(timeout).build() else { return Vec::new(); };
+    let Ok(client) = Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy().timeout(timeout).build() else {
+        return Vec::new();
+    };
     let mut handles = Vec::with_capacity(targets.len());
     for (hint, base) in targets {
         let http = client.clone();
         handles.push(tokio::spawn(async move {
-            let endpoint = format!("{base}/v1/models");
-            let resp = http.get(&endpoint).send().await.ok()?;
+            let resp = http.get(format!("{base}/v1/models")).send().await.ok()?;
             if !resp.status().is_success() { return None; }
-            let bytes = read_response_bounded(resp, 2 * 1024 * 1024).await;
-            let root = serde_json::from_slice::<Value>(&bytes).ok()?;
+            let root = serde_json::from_slice::<Value>(&read_response_bounded(resp, 2 * 1024 * 1024).await).ok()?;
             let (mut kind, props) = identify_server(&http, &base, hint, &root).await;
             let mut health = if kind == GENERIC_SERVER || matches!(kind, "mlx-serve" | "oMLX" | "mlx-exl3" | "muse-inference") {
                 probe_server_health(&http, &base).await
-            } else {
-                HealthProbeInfo::default()
-            };
-            if kind == "oMLX"
-                && health.version.is_none()
+            } else { HealthProbeInfo::default() };
+            if kind == "oMLX" && health.version.is_none()
                 && let Some(status) = server_metadata(&http, &base, "api/status").await
             {
-                health.version = status
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                health.version = status.get("version").and_then(Value::as_str).map(str::to_string);
             }
-            if kind == GENERIC_SERVER
-                && let Some(from_health) = identify_from_health(&health)
-            {
-                kind = from_health;
-            }
+            if kind == GENERIC_SERVER && let Some(from_health) = identify_from_health(&health) { kind = from_health; }
             let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let mut target_evidence = parse_target_evidence_from_models_list(kind, &base, &root, now_unix, 300);
             if target_evidence.is_empty() { return None; }
             match kind {
-                "LM Studio" => {
-                    if let Ok(r) = http.get(format!("{base}/api/v0/models")).send().await
-                        && r.status().is_success()
-                        && let Ok(v) = r.json::<Value>().await
+                "LM Studio" => if let Some(v) = server_metadata(&http, &base, "api/v0/models").await {
+                    apply_lm_studio_v0_metadata(&mut target_evidence, &v);
+                },
+                "llama-server" | "Basalt CUDA" => if let Some(props) = props {
+                    apply_llama_server_props_metadata(&mut target_evidence, &props);
+                },
+                "Ollama" => for ev in target_evidence.iter_mut().take(12) {
+                    let body = serde_json::json!({ "name": ev.exact_model_id });
+                    if let Ok(r) = http.post(format!("{base}/api/show")).json(&body).send().await
+                        && r.status().is_success() && let Ok(v) = r.json::<Value>().await
                     {
-                        apply_lm_studio_v0_metadata(&mut target_evidence, &v);
+                        apply_ollama_show_metadata(ev, &v);
                     }
-                }
-                "llama-server" | "Basalt CUDA" => {
-                    if let Some(props) = props { apply_llama_server_props_metadata(&mut target_evidence, &props); }
-                }
-                "Ollama" => {
-                    for ev in target_evidence.iter_mut().take(12) {
-                        let req_body = serde_json::json!({ "name": ev.exact_model_id });
-                        if let Ok(r) = http.post(format!("{base}/api/show")).json(&req_body).send().await
-                            && r.status().is_success()
-                            && let Ok(v) = r.json::<Value>().await
-                        {
-                            apply_ollama_show_metadata(ev, &v);
-                        }
-                    }
-                }
-                "mlx-exl3" => {
-                    for ev in &mut target_evidence {
-                        ev.advertised_capabilities = vec!["chat".into()];
-                        ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
-                    }
-                }
-                "oMLX" => {
-                    apply_omlx_models_metadata(
-                        &mut target_evidence,
-                        &root,
-                        health.version.as_deref(),
-                    );
-                }
-                "muse-inference" => {
-                    for ev in &mut target_evidence {
-                        let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
-                        caps.insert("chat".into());
-                        caps.insert("vision".into());
-                        caps.insert("video".into());
-                        caps.insert("tools".into());
-                        ev.advertised_capabilities = caps.into_iter().collect();
-                    }
-                }
+                },
+                "mlx-exl3" => for ev in &mut target_evidence {
+                    ev.advertised_capabilities = vec!["chat".into()];
+                    ev.source = ev.source.max(EvidenceSource::ProviderDeclared);
+                },
+                "oMLX" => apply_omlx_models_metadata(&mut target_evidence, &root, health.version.as_deref()),
+                "muse-inference" => for ev in &mut target_evidence {
+                    let mut caps: BTreeSet<String> = ev.advertised_capabilities.iter().cloned().collect();
+                    caps.extend(["chat", "vision", "video", "tools"].into_iter().map(str::to_string));
+                    ev.advertised_capabilities = caps.into_iter().collect();
+                },
                 _ => {}
             }
             let (server_version, caveat_badges) = qualify_server_caveats(kind, &root, &health);
             let models: Vec<String> = target_evidence.iter().map(|t| t.exact_model_id.clone()).collect();
-            let model_capabilities: BTreeMap<String, Vec<String>> = target_evidence.iter().map(|t| (t.exact_model_id.clone(), t.advertised_capabilities.clone())).collect();
+            let model_capabilities: BTreeMap<String, Vec<String>> = target_evidence.iter()
+                .map(|t| (t.exact_model_id.clone(), t.advertised_capabilities.clone())).collect();
             Some(DiscoveredLocalServer {
-                kind: kind.to_string(),
-                base_url: base,
-                models,
-                model_capabilities,
+                kind: kind.to_string(), base_url: base, models, model_capabilities,
                 execution_locality: ExecutionLocality::ExternalLoopbackUnverified,
                 locality_note: external_loopback_locality_note(kind),
-                target_evidence,
-                health_status: health.status,
-                server_version,
-                caveat_badges,
+                target_evidence, health_status: health.status, server_version, caveat_badges,
             })
         }));
     }
@@ -1090,34 +918,20 @@ pub async fn discover_loopback_servers_with_custom(
     for handle in handles { if let Ok(Some(item)) = handle.await { discovered.push(item); } }
     discovered
 }
+
 pub fn classify_discovered_model_capabilities(model_id: &str) -> Vec<String> {
     let low = model_id.to_ascii_lowercase();
-    let is_decision = [
-        "decision",
-        "systemone",
-        "jev",
-        "nemotron-3.5-decision",
-        "nemotronfordecision",
-        "hs-decide",
-        "hindsight",
-        "clef",
-        "openjev",
-    ]
-        .iter()
-        .any(|k| low.contains(k));
+    let has_any = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
     let mut caps: Vec<String> = [
-        (["embed", "bge-", "nomic", "e5-"].iter().any(|k| low.contains(k)), "embeddings"),
-        (is_decision, "decision"),
+        (has_any(&["embed", "bge-", "nomic", "e5-"]), "embeddings"),
+        (has_any(&[
+            "decision", "systemone", "jev", "nemotron-3.5-decision",
+            "nemotronfordecision", "hs-decide", "hindsight", "clef", "openjev",
+        ]), "decision"),
         (low.contains("rerank"), "rerank"),
-        (["vl", "vision", "inkling", "glimmer_1_5", "glimmer-1.5", "muse-glimmer"].iter().any(|k| low.contains(k)), "vision"),
-    ]
-    .into_iter()
-    .filter(|(on, _)| *on)
-    .map(|(_, c)| c.into())
-    .collect();
-    if caps.is_empty() || caps == ["vision"] {
-        caps.push("chat".into());
-    }
+        (has_any(&["vl", "vision", "inkling", "glimmer_1_5", "glimmer-1.5", "muse-glimmer"]), "vision"),
+    ].into_iter().filter(|&(on, _)| on).map(|(_, c)| c.into()).collect();
+    if caps.is_empty() || caps == ["vision"] { caps.push("chat".into()); }
     caps
 }
 #[cfg(test)]

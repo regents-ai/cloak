@@ -18,18 +18,25 @@ pub struct DoorFailure {
 
 impl DoorFailure {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            code,
-            message: message.into(),
-            retry_after: None,
-            detail: String::new(),
-        }
+        Self { status, code, message: message.into(), retry_after: None, detail: String::new() }
     }
-
-    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = detail.into();
-        self
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self { self.detail = detail.into(); self }
+    pub(crate) fn bad_request(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::BAD_REQUEST, code, msg) }
+    pub(crate) fn forbidden(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::FORBIDDEN, code, msg) }
+    pub(crate) fn not_found(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::NOT_FOUND, code, msg) }
+    pub(crate) fn conflict(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::CONFLICT, code, msg) }
+    pub(crate) fn unprocessable(code: &'static str, msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::UNPROCESSABLE_ENTITY, code, msg)
+    }
+    pub(crate) fn bad_gateway(code: &'static str, msg: impl Into<String>) -> Self { Self::new(StatusCode::BAD_GATEWAY, code, msg) }
+    pub(crate) fn unavailable(code: &'static str, msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, msg)
+    }
+    pub(crate) fn internal(code: &'static str, msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, code, msg)
+    }
+    pub(crate) fn from_u16(status: u16, fallback: StatusCode, code: &'static str, msg: impl Into<String>) -> Self {
+        Self::new(StatusCode::from_u16(status).unwrap_or(fallback), code, msg)
     }
 
     pub(crate) fn with_retry_after(mut self, value: &str) -> Self {
@@ -47,20 +54,13 @@ impl DoorFailure {
     }
 
     pub(crate) fn boundless_unavailable() -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "boundless_x402_unavailable",
-            "Select Boundless Base in Cloak and request a text chat.")
+        Self::unavailable("boundless_x402_unavailable", "Select Boundless Base in Cloak and request a text chat.")
     }
-
-    pub fn invalid(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "invalid_request_error", message)
-    }
-
+    pub fn invalid(message: impl Into<String>) -> Self { Self::bad_request("invalid_request_error", message) }
     /// A request Cloak could not read or write out before sending it.
     pub fn unreadable_request(detail: impl Into<String>) -> Self {
-        Self::invalid("Cloak couldn't read this request, so nothing was sent. Try again.")
-            .with_detail(detail)
+        Self::invalid("Cloak couldn't read this request, so nothing was sent. Try again.").with_detail(detail)
     }
-
     pub fn unauthorized() -> Self {
         Self::new(
             StatusCode::UNAUTHORIZED,
@@ -68,75 +68,39 @@ impl DoorFailure {
             "Use the pass Cloak showed when this app was added, as Authorization: Bearer or x-api-key.",
         )
     }
-
     pub fn browser_origin_denied() -> Self {
-        Self::new(
-            StatusCode::FORBIDDEN,
-            "browser_origin_denied",
-            "Cloak does not answer web pages. Connect from an app on this device.",
-        )
+        Self::forbidden("browser_origin_denied", "Cloak does not answer web pages. Connect from an app on this device.")
     }
-
-    pub fn security_profile_blocked(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::FORBIDDEN, "security_profile_blocked", message)
-    }
-
+    pub fn security_profile_blocked(message: impl Into<String>) -> Self { Self::forbidden("security_profile_blocked", message) }
     pub fn connected_apps_paused() -> Self {
-        Self::new(
-            StatusCode::SERVICE_UNAVAILABLE,
+        Self::unavailable(
             "connected_apps_paused",
             "Connected apps are paused in Cloak. Resume connected apps to allow new requests.",
         )
     }
-
     pub fn app_paused(app_name: &str) -> Self {
-        Self::new(
-            StatusCode::SERVICE_UNAVAILABLE,
+        Self::unavailable(
             "app_paused",
-            format!(
-                "Connected app ‘{app_name}’ is paused in Cloak. Resume it in Connected Apps to allow new requests."
-            ),
+            format!("Connected app ‘{app_name}’ is paused in Cloak. Resume it in Connected Apps to allow new requests."),
         )
     }
-
     pub fn request_too_large() -> Self {
-        Self::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "request_too_large",
-            "The request is over 8 MiB.",
-        )
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, "request_too_large", "The request is over 8 MiB.")
     }
-
     pub fn unsupported_media_type() -> Self {
-        Self::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "unsupported_media_type",
-            "Send JSON with Content-Type: application/json.",
-        )
+        Self::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", "Send JSON with Content-Type: application/json.")
     }
-
-    pub fn secret_blocked(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, "secret_blocked", message)
-    }
-
+    pub fn secret_blocked(message: impl Into<String>) -> Self { Self::bad_request("secret_blocked", message) }
     pub fn payment_required(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::PAYMENT_REQUIRED, code, message)
     }
-
-    pub fn cancelled(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "request_cancelled", message)
-    }
-
+    pub fn cancelled(message: impl Into<String>) -> Self { Self::unavailable("request_cancelled", message) }
     pub fn invalid_upstream() -> Self {
-        Self::new(
-            StatusCode::BAD_GATEWAY,
-            "invalid_upstream_response",
-            "Cloak couldn't read the provider's answer. Try again.",
-        )
+        Self::bad_gateway("invalid_upstream_response", "Cloak couldn't read the provider's answer. Try again.")
     }
 
     pub fn into_http_response(self, anthropic: bool) -> Response {
-        let body = if anthropic {
+        let payload = if anthropic {
             let error_type = match self.status.as_u16() {
                 401 => "authentication_error",
                 403 => "permission_error",
@@ -146,52 +110,21 @@ impl DoorFailure {
                 500..=599 => "api_error",
                 _ => "invalid_request_error",
             };
-            serde_json::to_vec(&json!({
-                "type": "error",
-                "error": {
-                    "type": error_type,
-                    "cloak_code": self.code,
-                    "message": self.message,
-                }
-            }))
-            .unwrap_or_default()
+            json!({"type": "error", "error": {"type": error_type, "cloak_code": self.code, "message": self.message}})
         } else {
-            serde_json::to_vec(&json!({
-                "error": {
-                    "message": self.message,
-                    "type": self.code,
-                    "code": self.code,
-                    "param": null,
-                }
-            }))
-            .unwrap_or_default()
+            json!({"error": {"message": self.message, "type": self.code, "code": self.code, "param": null}})
         };
-
-        let mut resp = (self.status, body).into_response();
+        let mut resp = (self.status, serde_json::to_vec(&payload).unwrap_or_default()).into_response();
         let headers = resp.headers_mut();
-        if let Some(value) = self.retry_after {
-            headers.insert(header::RETRY_AFTER, value);
-        }
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+        if let Some(value) = self.retry_after { headers.insert(header::RETRY_AFTER, value); }
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        headers.insert(
-            header::X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        );
-        if let Ok(code_hdr) = HeaderValue::from_str(self.code) {
-            headers.insert(
-                header::HeaderName::from_static("x-cloak-error-code"),
-                code_hdr,
-            );
+        headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        if let Ok(v) = HeaderValue::from_str(self.code) {
+            headers.insert(header::HeaderName::from_static("x-cloak-error-code"), v);
         }
         if self.status == StatusCode::UNAUTHORIZED {
-            headers.insert(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer"),
-            );
+            headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
         resp
     }

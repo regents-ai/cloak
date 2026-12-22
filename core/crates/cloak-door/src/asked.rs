@@ -5,7 +5,6 @@ use axum::http::StatusCode;
 use cloak_core::sha256;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
-
 use crate::cloud::cloak_stopped;
 use crate::error::DoorFailure;
 use crate::rewrite::{MAX_CHARACTERS, RewriteStop, characters, grouped};
@@ -22,17 +21,8 @@ pub(crate) struct Asked {
     messages: Vec<Message>,
 }
 
-struct Message {
-    value: Value,
-    digest: [u8; 32],
-    user: bool,
-    draft: Option<Draft>,
-}
-
-struct Draft {
-    indices: Option<Vec<usize>>,
-    texts: Vec<String>,
-}
+struct Message { value: Value, digest: [u8; 32], user: bool, draft: Option<Draft> }
+struct Draft { indices: Option<Vec<usize>>, texts: Vec<String> }
 
 impl Asked {
     pub fn read(bytes: &[u8]) -> Result<Self, DoorFailure> {
@@ -41,9 +31,7 @@ impl Asked {
             Some(Value::Array(items)) if !items.is_empty() => items,
             _ => return Err(DoorFailure::invalid("messages must be a nonempty array.")),
         };
-        if items.len() > MAX_MESSAGES {
-            return Err(DoorFailure::invalid("At most 4,096 messages go in one request."));
-        }
+        if items.len() > MAX_MESSAGES { return Err(DoorFailure::invalid("At most 4,096 messages go in one request.")); }
         match values.get("n") {
             None | Some(Value::Null) => {}
             Some(Value::Number(n)) if n.as_u64() == Some(1) => {}
@@ -55,9 +43,7 @@ impl Asked {
         let messages = items.into_iter().map(|value| {
             let role = value.get("role").and_then(Value::as_str).filter(|r| !r.is_empty())
                 .ok_or_else(|| DoorFailure::invalid("Each message needs a role."))?;
-            if !ROLES.contains(&role) {
-                return Err(DoorFailure::invalid(format!("The role {role} is not one the provider takes.")));
-            }
+            if !ROLES.contains(&role) { return Err(DoorFailure::invalid(format!("The role {role} is not one the provider takes."))); }
             let user = role == "user";
             let draft = if user { select(&value)? } else { None };
             let digest = sha256(&serde_json::to_vec(&value).unwrap_or_default());
@@ -65,10 +51,7 @@ impl Asked {
         }).collect::<Result<_, _>>()?;
         Ok(Self { model, streaming, messages })
     }
-
-    pub fn drafts(&self) -> usize {
-        self.messages.iter().filter(|m| m.draft.is_some()).count()
-    }
+    pub fn drafts(&self) -> usize { self.messages.iter().filter(|m| m.draft.is_some()).count() }
 }
 
 fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
@@ -89,7 +72,9 @@ fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
                         _ => return Err(DoorFailure::invalid("Each text part needs its text.")),
                     },
                     Some("image_url") => {
-                        if !part.get("image_url").and_then(|i| i.get("url")).and_then(Value::as_str).is_some_and(|u| u.starts_with("data:")) {
+                        if !part.get("image_url").and_then(|i| i.get("url")).and_then(Value::as_str)
+                            .is_some_and(|u| u.starts_with("data:"))
+                        {
                             return Err(DoorFailure::invalid("Send each image in the request, as a data: URL. Cloak sends no links."));
                         }
                     }
@@ -101,7 +86,9 @@ fn select(message: &Value) -> Result<Option<Draft>, DoorFailure> {
                         }
                     }
                     Some("input_audio") => {}
-                    _ => return Err(DoorFailure::invalid("Each part must be text, an image, audio or a file. Others can't be reworded, so nothing was sent.")),
+                    _ => return Err(DoorFailure::invalid(
+                        "Each part must be text, an image, audio or a file. Others can't be reworded, so nothing was sent.",
+                    )),
                 }
             }
             if texts.is_empty() { return Ok(None); }
@@ -119,32 +106,23 @@ impl Draft {
         let content = msg.get_mut("content")?;
         match &self.indices {
             None => *content = Value::String(reworded.into_iter().next()?),
-            Some(indices) => {
-                for (&i, text) in indices.iter().zip(reworded) {
-                    *content.get_mut(i)?.get_mut("text")? = Value::String(text);
-                }
-            }
+            Some(indices) => for (&i, text) in indices.iter().zip(reworded) {
+                *content.get_mut(i)?.get_mut("text")? = Value::String(text);
+            },
         }
         Some(msg)
     }
 }
 
 #[derive(Default)]
-pub(crate) struct Memory {
-    identity: Option<String>,
-    transcript: Vec<Entry>,
-}
-
+pub(crate) struct Memory { identity: Option<String>, transcript: Vec<Entry> }
 struct Entry { digest: [u8; 32], user: Option<Value> }
 
 impl Memory {
     pub async fn rewrite(&mut self, asked: &Asked, reword: &Reworder) -> Result<(String, Vec<Value>), DoorFailure> {
         let continues = self.transcript.len() <= asked.messages.len()
             && self.transcript.iter().zip(&asked.messages).all(|(e, m)| e.digest == m.digest);
-        let identity = match &self.identity {
-            Some(id) if continues => id.clone(),
-            _ => fresh_64_hex_identity(),
-        };
+        let identity = self.identity.as_ref().filter(|_| continues).cloned().unwrap_or_else(fresh_64_hex_identity);
         let (mut messages, mut transcript, mut size) = (Vec::new(), Vec::new(), 0);
         for (index, message) in asked.messages.iter().enumerate() {
             if !message.user {
@@ -157,17 +135,13 @@ impl Memory {
                 (Some(r), _) => r,
                 (None, Some(draft)) => {
                     let count = characters(&draft.texts);
-                    if count > MAX_CHARACTERS {
-                        return Err(too_long(count));
-                    }
+                    if count > MAX_CHARACTERS { return Err(too_long(count)); }
                     draft.message(&message.value, reword(draft.texts.clone()).await?).ok_or(RewriteStop::Refused)?
                 }
                 (None, None) => message.value.clone(),
             };
             size += serde_json::to_vec(&user).unwrap_or_default().len();
-            if size > MAX_TRANSCRIPT {
-                return Err(DoorFailure::invalid("The conversation is over 8 MiB as reworded."));
-            }
+            if size > MAX_TRANSCRIPT { return Err(DoorFailure::invalid("The conversation is over 8 MiB as reworded.")); }
             messages.push(user.clone());
             transcript.push(Entry { digest: message.digest, user: Some(user) });
         }
@@ -175,9 +149,7 @@ impl Memory {
         self.transcript = transcript;
         Ok((identity, messages))
     }
-
     pub fn rotate_identity(&mut self) { self.identity = None; }
-
     pub fn reworded(&self) -> Option<String> {
         let user = self.transcript.iter().rev().find_map(|e| e.user.as_ref())?;
         match user.get("content")? {
@@ -185,9 +157,7 @@ impl Memory {
             Value::Array(parts) => {
                 let texts: Vec<&str> = parts.iter()
                     .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|p| p.get("text")?.as_str())
-                    .filter(|t| !t.trim().is_empty())
-                    .collect();
+                    .filter_map(|p| p.get("text")?.as_str()).filter(|t| !t.trim().is_empty()).collect();
                 (!texts.is_empty()).then(|| texts.join("\n"))
             }
             _ => None,
@@ -196,44 +166,50 @@ impl Memory {
 }
 
 fn too_long(characters: usize) -> DoorFailure {
-    DoorFailure::new(StatusCode::PAYLOAD_TOO_LARGE, "input_too_long",
-        format!("This message is {} characters long, over the limit of {} characters. Shorten it and try again.",
-                grouped(characters), grouped(MAX_CHARACTERS)))
+    DoorFailure::new(
+        StatusCode::PAYLOAD_TOO_LARGE, "input_too_long",
+        format!(
+            "This message is {} characters long, over the limit of {} characters. Shorten it and try again.",
+            grouped(characters), grouped(MAX_CHARACTERS),
+        ),
+    )
 }
 
 impl From<RewriteStop> for DoorFailure {
     fn from(stop: RewriteStop) -> Self {
         match stop {
             RewriteStop::TooLong(c) => too_long(c),
-            RewriteStop::TimedOut => Self::new(StatusCode::GATEWAY_TIMEOUT, "rewrite_timed_out", "Rewording on this PC took too long, so nothing was sent."),
-            RewriteStop::Refused => Self::new(StatusCode::BAD_GATEWAY, "rewrite_failed", "Rewording on this PC gave no usable text, so nothing was sent."),
+            RewriteStop::TimedOut => Self::new(
+                StatusCode::GATEWAY_TIMEOUT, "rewrite_timed_out", "Rewording on this PC took too long, so nothing was sent.",
+            ),
+            RewriteStop::Refused => Self::bad_gateway("rewrite_failed", "Rewording on this PC gave no usable text, so nothing was sent."),
             RewriteStop::Cancelled | RewriteStop::Stopped => cloak_stopped(),
         }
     }
 }
 
-pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>, DoorFailure> {
+fn patch_json_obj(body: &[u8], f: impl FnOnce(&mut Map<String, Value>)) -> Result<Vec<u8>, DoorFailure> {
     let Ok(Value::Object(mut m)) = serde_json::from_slice::<Value>(body) else {
         return Err(DoorFailure::invalid("The body must be a JSON object."));
     };
-    m.insert("messages".into(), Value::Array(messages));
+    f(&mut m);
     Ok(serde_json::to_vec(&m).unwrap_or_default())
+}
+
+pub(crate) fn with_messages(body: &[u8], messages: Vec<Value>) -> Result<Vec<u8>, DoorFailure> {
+    patch_json_obj(body, |m| { m.insert("messages".into(), Value::Array(messages)); })
 }
 
 pub(crate) fn outbound(body: &[u8], model: &str) -> Result<Vec<u8>, DoorFailure> {
-    let Ok(Value::Object(mut m)) = serde_json::from_slice::<Value>(body) else {
-        return Err(DoorFailure::invalid("The body must be a JSON object."));
-    };
-    m.insert("model".into(), Value::String(model.into()));
-    m.insert("stream".into(), Value::Bool(false));
-    m.remove("stream_options");
-    Ok(serde_json::to_vec(&m).unwrap_or_default())
+    patch_json_obj(body, |m| {
+        m.insert("model".into(), Value::String(model.into()));
+        m.insert("stream".into(), Value::Bool(false));
+        m.remove("stream_options");
+    })
 }
 
 pub fn answer(completion: Vec<u8>, streaming: bool) -> Result<(&'static str, Vec<u8>), DoorFailure> {
-    let Ok(Value::Object(mut chunk)) = serde_json::from_slice::<Value>(&completion) else {
-        return Err(DoorFailure::invalid_upstream());
-    };
+    let Ok(Value::Object(mut chunk)) = serde_json::from_slice::<Value>(&completion) else { return Err(DoorFailure::invalid_upstream()); };
     let Some([choice]) = chunk.get("choices").and_then(Value::as_array).map(Vec::as_slice) else {
         return Err(DoorFailure::invalid_upstream());
     };
@@ -283,9 +259,7 @@ pub(crate) struct ParsedOpenAiCompletion {
 impl ParsedOpenAiCompletion {
     pub fn parse(completion: &[u8]) -> Result<Self, DoorFailure> {
         let root = serde_json::from_slice::<Value>(completion).map_err(|_| DoorFailure::invalid_upstream())?;
-        let Some([first]) = root["choices"].as_array().map(Vec::as_slice) else {
-            return Err(DoorFailure::invalid_upstream());
-        };
+        let Some([first]) = root["choices"].as_array().map(Vec::as_slice) else { return Err(DoorFailure::invalid_upstream()); };
         let message = first.get("message").and_then(Value::as_object).ok_or_else(DoorFailure::invalid_upstream)?;
         let raw_id = root.get("id").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         let created_at = root.get("created").and_then(Value::as_u64)
@@ -317,8 +291,7 @@ pub(crate) fn push_sse_event(buf: &mut Vec<u8>, event: &str, payload: Value) -> 
 }
 
 pub(crate) fn flatten_single_text_part(parts: Vec<Value>) -> Value {
-    if parts.len() == 1
-        && parts[0].get("type").and_then(Value::as_str) == Some("text")
+    if parts.len() == 1 && parts[0].get("type").and_then(Value::as_str) == Some("text")
         && let Some(text) = parts[0].get("text").and_then(Value::as_str)
     {
         return Value::String(text.to_string());
@@ -330,12 +303,7 @@ pub(crate) fn build_openai_function_tool(obj: &Map<String, Value>, schema_key: &
     let name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
     let mut func = Map::from_iter([
         ("name".into(), Value::String(name.into())),
-        (
-            "parameters".into(),
-            obj.get(schema_key)
-                .cloned()
-                .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-        ),
+        ("parameters".into(), obj.get(schema_key).cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}}))),
     ]);
     if let Some(desc) = obj.get("description").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         func.insert("description".into(), Value::String(desc.into()));

@@ -1,17 +1,6 @@
 //! AkashML (`https://api.akashml.com/v1`) direct host provider adapter.
-//! Preserves honest `TransientWithErrorLogException { days: 30 }` & `VerificationStatus::None`.
-
-use crate::openai_compat::OpenAiCompatHooks;
-
 pub const AKASHML_API_BASE: &str = "https://api.akashml.com/v1";
-
-#[derive(Debug, Clone, Default)]
-pub struct AkashMlHooks;
-
-impl OpenAiCompatHooks for AkashMlHooks {
-    fn provider_id(&self) -> &'static str { "akashml" }
-    fn base_url(&self) -> String { AKASHML_API_BASE.into() }
-}
+super::simple_compat_hooks!(AkashMlHooks, "akashml", AKASHML_API_BASE);
 
 #[cfg(test)]
 mod tests {

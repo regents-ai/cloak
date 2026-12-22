@@ -21,19 +21,16 @@ impl ResponsesBridge {
         let (root, model, streaming) = parse_bridge_request_object(bytes)?;
         let input = root.get("input").ok_or_else(|| DoorFailure::invalid("input is required."))?;
         let mut messages: Vec<Value> = Vec::new();
-        if let Some(instr) = root.get("instructions").and_then(Value::as_str) && !instr.trim().is_empty()
-        {
+        if let Some(instr) = root.get("instructions").and_then(Value::as_str) && !instr.trim().is_empty() {
             messages.push(json!({"role": "system", "content": instr}));
         }
         match input {
-            Value::String(s) => {
-                if s.is_empty() { return Err(DoorFailure::invalid("input must not be empty.")); }
-                messages.push(json!({"role": "user", "content": s}));
-            }
-            Value::Array(items) => {
-                if items.is_empty() { return Err(DoorFailure::invalid("input must be a nonempty array or string.")); }
+            Value::String(s) if !s.is_empty() => messages.push(json!({"role": "user", "content": s})),
+            Value::String(_) => return Err(DoorFailure::invalid("input must not be empty.")),
+            Value::Array(items) if !items.is_empty() => {
                 for item in items { translate_input_item(item, &mut messages)?; }
             }
+            Value::Array(_) => return Err(DoorFailure::invalid("input must be a nonempty array or string.")),
             _ => return Err(DoorFailure::invalid("input must be a string or an array of items.")),
         }
         if messages.is_empty() { return Err(DoorFailure::invalid("input must contain at least one message.")); }
@@ -42,32 +39,17 @@ impl ResponsesBridge {
             ("messages".into(), Value::Array(messages)),
             ("stream".into(), Value::Bool(streaming)),
         ]);
-        if let Some(max_out) = root
-            .get("max_output_tokens")
-            .or_else(|| root.get("max_completion_tokens"))
-            .or_else(|| root.get("max_tokens"))
-        {
+        if let Some(max_out) = ["max_output_tokens", "max_completion_tokens", "max_tokens"].into_iter().find_map(|k| root.get(k)) {
             payload.insert("max_tokens".into(), max_out.clone());
         }
         for key in [
-            "temperature",
-            "top_p",
-            "seed",
-            "stop",
-            "presence_penalty",
-            "frequency_penalty",
-            "metadata",
-            "parallel_tool_calls",
-            "reasoning_effort",
-            "response_format",
+            "temperature", "top_p", "seed", "stop", "presence_penalty", "frequency_penalty",
+            "metadata", "parallel_tool_calls", "reasoning_effort", "response_format",
         ] {
             if let Some(v) = root.get(key) { payload.insert(key.into(), v.clone()); }
         }
         if !payload.contains_key("reasoning_effort")
-            && let Some(effort) = root
-                .get("reasoning")
-                .and_then(|r| r.get("effort"))
-                .and_then(Value::as_str)
+            && let Some(effort) = root.get("reasoning").and_then(|r| r.get("effort")).and_then(Value::as_str)
             && !effort.trim().is_empty()
         {
             payload.insert("reasoning_effort".into(), Value::String(effort.trim().to_string()));
@@ -77,8 +59,7 @@ impl ResponsesBridge {
         {
             payload.insert("response_format".into(), fmt);
         }
-        if let Some(Value::Array(raw_tools)) = root.get("tools") && !raw_tools.is_empty()
-        {
+        if let Some(Value::Array(raw_tools)) = root.get("tools") && !raw_tools.is_empty() {
             let translated = translate_tools(raw_tools);
             if !translated.is_empty() { payload.insert("tools".into(), Value::Array(translated)); }
         }
@@ -87,17 +68,12 @@ impl ResponsesBridge {
             .map_err(|_| DoorFailure::invalid("Could not encode translated responses request."))?;
         Ok(TranslatedResponses { openai_bytes, requested_model: model, streaming })
     }
-    pub fn translate_response(
-        completion: &[u8],
-        requested_model: &str,
-        streaming: bool,
-    ) -> Result<(&'static str, Vec<u8>), DoorFailure> {
+    pub fn translate_response(completion: &[u8], requested_model: &str, streaming: bool) -> Result<(&'static str, Vec<u8>), DoorFailure> {
         let c = ParsedOpenAiCompletion::parse(completion)?;
         let resp_id = if c.raw_id.starts_with("resp_") { c.raw_id } else { format!("resp_{}", c.raw_id.replace("chatcmpl-", "")) };
         let (created_at, text, refusal) = (c.created_at, c.text, c.refusal.as_deref());
-        let mut output_items: Vec<Value> = Vec::new();
         let msg_id = format!("msg_{}", &Uuid::new_v4().simple().to_string()[..16]);
-        let mut tool_calls_out: Vec<(String, String, String, String)> = Vec::new();
+        let mut tool_calls_out = Vec::with_capacity(c.tool_calls.len());
         for call in c.tool_calls {
             let call_id = call.id.ok_or_else(DoorFailure::invalid_upstream)?;
             let item_id = format!("fc_{}_{}", call.index, &Uuid::new_v4().simple().to_string()[..12]);
@@ -114,26 +90,23 @@ impl ResponsesBridge {
             Some(reason) => json!({"type": "refusal", "refusal": reason}),
             None => json!({"type": "output_text", "text": text, "annotations": []}),
         };
+        let mut output_items: Vec<Value> = Vec::new();
         if include_msg {
-            output_items.push(json!({
-                "id": msg_id, "type": "message", "status": status, "role": "assistant",
-                "content": [part]
-            }));
+            output_items.push(json!({"id": msg_id, "type": "message", "status": status, "role": "assistant", "content": [part]}));
         }
         for (item_id, call_id, name, args) in &tool_calls_out {
             output_items.push(json!({
-                "id": item_id, "type": "function_call", "status": status,
-                "call_id": call_id, "name": name, "arguments": args
+                "id": item_id, "type": "function_call", "status": status, "call_id": call_id, "name": name, "arguments": args
             }));
         }
-        let usage_json = json!({
+        let usage = json!({
             "input_tokens": c.input_tokens, "output_tokens": c.output_tokens,
             "total_tokens": c.input_tokens.saturating_add(c.output_tokens)
         });
         let full_response = json!({
             "id": resp_id, "object": "response", "created_at": created_at, "status": status,
-            "incomplete_details": incomplete.map(|reason| json!({"reason": reason})),
-            "model": requested_model, "output": output_items, "output_text": text, "usage": usage_json
+            "incomplete_details": incomplete.map(|r| json!({"reason": r})),
+            "model": requested_model, "output": output_items, "output_text": text, "usage": usage
         });
         if !streaming {
             return Ok(("application/json", serde_json::to_vec(&full_response).map_err(|_| DoorFailure::invalid_upstream())?));
@@ -144,8 +117,7 @@ impl ResponsesBridge {
             push_sse_event(&mut sse, event, body)
         };
         let in_progress = json!({
-            "id": resp_id, "object": "response", "created_at": created_at,
-            "status": "in_progress", "model": requested_model, "output": []
+            "id": resp_id, "object": "response", "created_at": created_at, "status": "in_progress", "model": requested_model, "output": []
         });
         emit("response.created", json!({"response": in_progress}))?;
         emit("response.in_progress", json!({"response": in_progress}))?;
@@ -155,17 +127,17 @@ impl ResponsesBridge {
                 "output_index": out_idx,
                 "item": {"id": msg_id, "type": "message", "status": "in_progress", "role": "assistant", "content": []}
             }))?;
-            let (field, delta_event, done_event, value) = match refusal {
-                Some(reason) => ("refusal", "response.refusal.delta", "response.refusal.done", reason),
+            let (field, delta_ev, done_ev, value) = match refusal {
+                Some(r) => ("refusal", "response.refusal.delta", "response.refusal.done", r),
                 None => ("text", "response.output_text.delta", "response.output_text.done", text.as_str()),
             };
             let mut initial = part.clone();
             initial[field] = json!("");
             emit("response.content_part.added", json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, "part": initial}))?;
             if !value.is_empty() {
-                emit(delta_event, json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, "delta": value}))?;
+                emit(delta_ev, json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, "delta": value}))?;
             }
-            emit(done_event, json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, (field): value}))?;
+            emit(done_ev, json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, (field): value}))?;
             emit("response.content_part.done", json!({"item_id": msg_id, "output_index": out_idx, "content_index": 0, "part": part}))?;
             emit("response.output_item.done", json!({"output_index": out_idx, "item": output_items[out_idx]}))?;
             out_idx += 1;
@@ -182,25 +154,20 @@ impl ResponsesBridge {
             emit("response.output_item.done", json!({"output_index": out_idx, "item": output_items[out_idx]}))?;
             out_idx += 1;
         }
-        let terminal = if incomplete.is_some() { "response.incomplete" } else { "response.completed" };
-        emit(terminal, json!({"response": full_response}))?;
+        emit(if incomplete.is_some() { "response.incomplete" } else { "response.completed" }, json!({"response": full_response}))?;
         Ok(("text/event-stream", sse))
     }
 }
 
 fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), DoorFailure> {
-    if let Some(s) = item.as_str() {
-        messages.push(json!({"role": "user", "content": s}));
-        return Ok(());
-    }
+    if let Some(s) = item.as_str() { messages.push(json!({"role": "user", "content": s})); return Ok(()); }
     let obj = item.as_object().ok_or_else(|| DoorFailure::invalid("Each input item must be an object or string."))?;
-    let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    match item_type {
+    let req_str = |k: &str, msg: &str| {
+        obj.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid(msg))
+    };
+    match obj.get("type").and_then(Value::as_str).unwrap_or("") {
         "function_call_output" => {
-            let call_id = obj
-                .get("call_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call_output requires call_id."))?;
+            let call_id = req_str("call_id", "function_call_output requires call_id.")?;
             let content = match obj.get("output") {
                 Some(Value::String(s)) => s.clone(),
                 Some(other) => serde_json::to_string(other).unwrap_or_default(),
@@ -210,14 +177,12 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
             return Ok(());
         }
         "function_call" => {
-            let call_id = obj.get("call_id").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires call_id."))?;
-            let name = obj.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid("function_call requires name."))?;
+            let call_id = req_str("call_id", "function_call requires call_id.")?;
+            let name = req_str("name", "function_call requires name.")?;
             let arguments = obj.get("arguments").and_then(Value::as_str).unwrap_or("{}");
             let tc = json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}});
             // CDR-6: Merge consecutive parallel `function_call` items into one assistant message's `tool_calls`.
-            if let Some(Value::Object(prev)) = messages.last_mut()
-                && prev.get("role").and_then(Value::as_str) == Some("assistant")
-            {
+            if let Some(Value::Object(prev)) = messages.last_mut() && prev.get("role").and_then(Value::as_str) == Some("assistant") {
                 if let Some(Value::Array(arr)) = prev.get_mut("tool_calls") { arr.push(tc); }
                 else { prev.insert("tool_calls".into(), Value::Array(vec![tc])); }
             } else {
@@ -225,15 +190,11 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
             }
             return Ok(());
         }
-        "reasoning" => {
-            // Multi-turn OpenAI Responses clients replay prior `reasoning` output items without a role.
-            return Ok(());
-        }
-        "item_reference" => {
-            return Err(DoorFailure::invalid(
-                "item_reference requires provider-side storage, which Cloak disables. Pass full message items instead.",
-            ));
-        }
+        // Multi-turn OpenAI Responses clients replay prior `reasoning` output items without a role.
+        "reasoning" => return Ok(()),
+        "item_reference" => return Err(DoorFailure::invalid(
+            "item_reference requires provider-side storage, which Cloak disables. Pass full message items instead.",
+        )),
         "input_text" | "text" if obj.get("role").is_none() => {
             if let Some(t) = obj.get("text").and_then(Value::as_str) {
                 messages.push(json!({"role": "user", "content": t}));
@@ -242,18 +203,14 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
         }
         _ => {}
     }
-    let role = obj
-        .get("role")
-        .and_then(Value::as_str)
-        .filter(|r| !r.is_empty()).ok_or_else(|| DoorFailure::invalid("Each input message item requires a role."))?;
+    let role = req_str("role", "Each input message item requires a role.")?;
     if !matches!(role, "user" | "assistant" | "system" | "developer") {
         return Err(DoorFailure::invalid(format!("Unsupported input role: {role}.")));
     }
-    let content = translate_content(obj.get("content"))?;
     // Normalize OpenAI Responses `developer` messages to `system` so local Jinja
     // chat templates (Inkling 2 Mini, Qwen, vMLX) accept Pi system prompts cleanly.
     let wire_role = if role == "developer" { "system" } else { role };
-    messages.push(json!({"role": wire_role, "content": content}));
+    messages.push(json!({"role": wire_role, "content": translate_content(obj.get("content"))?}));
     Ok(())
 }
 
@@ -261,50 +218,32 @@ fn translate_content(raw: Option<&Value>) -> Result<Value, DoorFailure> {
     let Some(val) = raw else { return Ok(Value::String(String::new())); };
     if let Some(s) = val.as_str() { return Ok(Value::String(s.to_string())); }
     let Some(parts) = val.as_array() else { return Err(DoorFailure::invalid("Message content must be a string or array.")); };
-    let mut out_parts: Vec<Value> = Vec::new();
-    for part in parts {
-        let Some(pobj) = part.as_object() else { continue };
+    let mut out_parts = Vec::new();
+    for pobj in parts.iter().filter_map(Value::as_object) {
         match pobj.get("type").and_then(Value::as_str) {
-            Some("input_text" | "output_text" | "text") => {
-                if let Some(t) = pobj.get("text").and_then(Value::as_str) {
-                    out_parts.push(json!({"type": "text", "text": t}));
-                }
-            }
             Some("input_image") => {
-                if let Some(url) = pobj.get("image_url").and_then(Value::as_str) && url.starts_with("data:")
-                {
+                if let Some(url) = pobj.get("image_url").and_then(Value::as_str) && url.starts_with("data:") {
                     out_parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
                 } else { return Err(DoorFailure::invalid("Send each image as a base64 data URI. Cloak sends no remote URLs.")); }
             }
-            Some("refusal") => {
-                if let Some(t) = pobj.get("refusal").and_then(Value::as_str) {
-                    out_parts.push(json!({"type": "text", "text": t}));
-                }
-            }
-            _ => {
-                if let Some(t) = pobj.get("text").and_then(Value::as_str) {
-                    out_parts.push(json!({"type": "text", "text": t}));
-                }
-            }
+            Some("refusal") => if let Some(t) = pobj.get("refusal").and_then(Value::as_str) {
+                out_parts.push(json!({"type": "text", "text": t}));
+            },
+            _ => if let Some(t) = pobj.get("text").and_then(Value::as_str) {
+                out_parts.push(json!({"type": "text", "text": t}));
+            },
         }
     }
     Ok(flatten_single_text_part(out_parts))
 }
 
 fn translate_tools(raw_tools: &[Value]) -> Vec<Value> {
-    raw_tools
-        .iter()
-        .filter_map(|tool| {
-            let obj = tool.as_object()?;
-            if obj.get("type").and_then(Value::as_str) != Some("function") {
-                return None;
-            }
-            if obj.get("function").is_some_and(Value::is_object) {
-                return Some(tool.clone());
-            }
-            build_openai_function_tool(obj, "parameters")
-        })
-        .collect()
+    raw_tools.iter().filter_map(|tool| {
+        let obj = tool.as_object()?;
+        if obj.get("type").and_then(Value::as_str) != Some("function") { return None; }
+        if obj.get("function").is_some_and(Value::is_object) { return Some(tool.clone()); }
+        build_openai_function_tool(obj, "parameters")
+    }).collect()
 }
 
 fn translate_text_format(raw: &Value) -> Option<Value> {
@@ -312,17 +251,10 @@ fn translate_text_format(raw: &Value) -> Option<Value> {
     match obj.get("type").and_then(Value::as_str)? {
         "json_object" => Some(json!({"type": "json_object"})),
         "json_schema" => {
-            if obj.get("json_schema").is_some_and(Value::is_object) {
-                return Some(raw.clone());
-            }
-            let mut schema_obj = Map::new();
-            for key in ["name", "description", "schema", "strict"] {
-                if let Some(v) = obj.get(key) {
-                    schema_obj.insert(key.into(), v.clone());
-                }
-            }
-            if schema_obj.is_empty() { return None; }
-            Some(json!({"type": "json_schema", "json_schema": Value::Object(schema_obj)}))
+            if obj.get("json_schema").is_some_and(Value::is_object) { return Some(raw.clone()); }
+            let schema_obj: Map<String, Value> = ["name", "description", "schema", "strict"].into_iter()
+                .filter_map(|k| obj.get(k).map(|v| (k.into(), v.clone()))).collect();
+            (!schema_obj.is_empty()).then(|| json!({"type": "json_schema", "json_schema": Value::Object(schema_obj)}))
         }
         _ => None,
     }
@@ -331,12 +263,10 @@ fn translate_text_format(raw: &Value) -> Option<Value> {
 fn translate_tool_choice(raw: &Value) -> Option<Value> {
     if let Some(s) = raw.as_str() { return matches!(s, "auto" | "none" | "required").then(|| Value::String(s.into())); }
     let obj = raw.as_object()?;
-    if obj.get("type").and_then(Value::as_str) == Some("function") {
-        if obj.get("function").is_some_and(Value::is_object) { return Some(raw.clone()); }
-        let name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
-        return Some(json!({"type": "function", "function": {"name": name}}));
-    }
-    None
+    if obj.get("type").and_then(Value::as_str) != Some("function") { return None; }
+    if obj.get("function").is_some_and(Value::is_object) { return Some(raw.clone()); }
+    let name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
+    Some(json!({"type": "function", "function": {"name": name}}))
 }
 
 #[cfg(test)]
