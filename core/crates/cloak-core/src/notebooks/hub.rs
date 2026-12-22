@@ -211,7 +211,7 @@ pub fn evaluate_hub_sync_precondition(
     fn clean(s: Option<&str>) -> Option<&str> { s.map(str::trim).filter(|v| !v.is_empty()) }
     let base_clean = clean(base_remote_etag);
     if let Some(live) = clean(live_remote_etag) {
-        if base_clean.map_or(true, |b| b != live) && local_dirty {
+        if base_clean.is_none_or(|b| b != live) && local_dirty {
             return HubSyncPrecondition::ConflictDiffRequired {
                 local_document_revision, base_etag: base_clean.map(str::to_string), live_remote_etag: live.to_string(),
                 choices: vec![HubConflictChoice::KeepLocal, HubConflictChoice::KeepRemote, HubConflictChoice::ManualMerge],

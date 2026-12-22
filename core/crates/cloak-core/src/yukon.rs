@@ -548,7 +548,8 @@ pub fn rank_leaderboard(track_id: Uuid, key: &str, submissions: &[YukonReceipt])
         ("scalar", "-") => false,
         _ => return mk(vec![], Some("No comparable scalar ranking for this track. Check Yukon for official standings."), vec![], pareto),
     };
-    let (mut best, mut frontier_entries): (HashMap<Uuid, ((bool, &str, &str), Uuid)>, Vec<_>) = (HashMap::new(), Vec::new());
+    let mut best = HashMap::new();
+    let mut frontier_entries = Vec::new();
     for row in submissions {
         if row.benchmark_id != track_id || row.evaluation_id != Some(eval_id) || row.status.as_deref() != Some("accepted") { continue; }
         let Some(solver) = row.solver_account_id else { continue };
