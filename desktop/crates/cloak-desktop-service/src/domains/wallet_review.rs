@@ -3313,6 +3313,7 @@ pub mod seal_backend {
     use super::custody_bridge::probe_private_funds_tor_socks;
     use super::is_regular_non_symlink;
     use super::private_funds_policy::SealBackupGate;
+    use crate::domains::runtime_packs::select_private_runtime_pack_root;
     use crate::domains::types::ServiceSnapshot;
     use crate::service::DesktopService;
 
@@ -3791,17 +3792,15 @@ pub mod seal_backend {
         } else {
             "seal"
         };
-        if let Some(mp) = std::env::current_exe()
-            .ok()
-            .and_then(|e| locate_bundled_manifest(Some(&e)))
+        let exe = std::env::current_exe().ok();
+        if let Some(mp) = locate_bundled_manifest(exe.as_deref())
+            && let Some(root) = select_private_runtime_pack_root(dir, exe.as_deref(), SEAL_PACK_ID)
         {
-            for sub in ["runtime-packs/anon_funds_seal", "packs/anon_funds_seal"] {
-                let c = dir.join(sub).join(name);
-                if is_regular_non_symlink(&c) && verify_sidecar_against_manifest(&c, &mp).is_ok() {
-                    let sha = sha256_file_hex(&c)
-                        .map_err(|e| format!("Could not hash {SEAL_PACK_ID} binary: {e}"))?;
-                    return verify_bin(&c.to_string_lossy(), &sha, SealBinarySource::RuntimePack);
-                }
+            let c = root.join(name);
+            if is_regular_non_symlink(&c) && verify_sidecar_against_manifest(&c, &mp).is_ok() {
+                let sha = sha256_file_hex(&c)
+                    .map_err(|e| format!("Could not hash {SEAL_PACK_ID} binary: {e}"))?;
+                return verify_bin(&c.to_string_lossy(), &sha, SealBinarySource::RuntimePack);
             }
         }
         fn trim_opt(o: &Option<String>) -> Option<&str> {

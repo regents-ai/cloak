@@ -717,6 +717,14 @@ impl WorkspaceWindow {
             );
             (curr, sc)
         });
+        let pack_ready = self.is_runtime_pack_ready("anon_funds_aztec", sess, cx);
+        let pack_row =
+            self.render_inline_runtime_pack_row("anon_funds_aztec", "aztec-pack", sess, cx);
+        let pack_notice = crate::runtime_packs::RuntimePacksGlobal::notice(&self.window_id, cx)
+            .map(|msg| {
+                self.render_runtime_pack_notice_banner("aztec-pack-notice-dismiss", msg, cx)
+                    .into_any_element()
+            });
         let cx: &Context<Self> = cx;
         let snap = a.snapshot.as_ref();
         let (busy, hidden) = (a.busy_gen.is_some(), st.privacy_shield_hidden);
@@ -727,7 +735,7 @@ impl WorkspaceWindow {
             Net::Testnet => tor_ok,
             Net::Mainnet => false,
         };
-        let helper_ok = snap.is_some_and(|s| s.helper_staged) || st.preview.aztec_pack_installed;
+        let helper_ok = snap.is_some_and(|s| s.helper_staged) || pack_ready;
         let acct_open = snap.is_some_and(|s| s.account_open);
         let has_w = snap.is_some_and(|s| s.has_wallet);
         let needs_rec = snap.is_some_and(|s| s.needs_reconcile);
@@ -779,23 +787,20 @@ impl WorkspaceWindow {
                 ));
             }
         }
-        let p_lbls = ("Pack Verified", "Verify Prover Pack");
-        let p_flgs = (helper_ok, Btn::Ghost, !panel.policy.network_allowed);
-        let p_chk = |t: &Self| t.verify_pack("anon_funds_aztec");
-        let p_set = |s: &mut PrivateFundsUiState, ok| s.preview.aztec_pack_installed = ok;
-        let pack_btn = self.verify_button("aztec-check-pack", p_lbls, p_flgs, p_chk, p_set, cx);
-        let (h_l, t_l) = (
-            pick(helper_ok, "Staged", "Missing"),
-            pick(sess.tor_available, "Connected", "Offline"),
-        );
+        let h_l = if helper_ok {
+            "Staged"
+        } else if snap.is_some() {
+            "Missing"
+        } else {
+            "Not checked"
+        };
+        let t_l = pick(sess.tor_available, "Connected", "Offline");
         let net_sub = format!("Active: {} · Helper {h_l} · Tor {t_l}", a.network.label());
-        let net_r = UiSurface::bar().child(net_bar).child(pack_btn);
-        top.push(Row::sub(
-            "Network & Prover Pack (anon_funds_aztec)",
-            net_sub,
-            net_r,
-            cx,
-        ));
+        top.push(Row::sub("Network", net_sub, net_bar, cx));
+        if let Some(banner) = pack_notice {
+            top.push(banner);
+        }
+        top.push(pack_row);
 
         let (sec_id, rows) = match a.tab {
             AztecWorkspaceTab::Overview => {

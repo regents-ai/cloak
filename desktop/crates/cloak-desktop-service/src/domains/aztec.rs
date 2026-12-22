@@ -49,6 +49,8 @@ use uuid::Uuid;
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::agent_home::resolve_live_policy_for_mutation;
 #[cfg(feature = "pack-private-crypto")]
+use crate::domains::runtime_packs::select_private_runtime_pack_root;
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::types::{PresenceEvidence, ServiceError};
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::confined_worker::{
@@ -236,30 +238,25 @@ impl Drop for AztecRuntimeSlot {
 
 #[cfg(feature = "pack-private-crypto")]
 fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
-    let bin = if cfg!(windows) {
-        "cloak-aztec-helper.exe"
-    } else {
-        "cloak-aztec-helper"
-    };
+    let bin = format!("cloak-aztec-helper{}", std::env::consts::EXE_SUFFIX);
     #[cfg(debug_assertions)]
     if let Ok(env_path) = std::env::var("CLOAK_AZTEC_HELPER_BIN") {
         let p = PathBuf::from(env_path.trim());
-        if p.is_file() && reject_symlink_path(&p).is_ok() {
+        if is_regular_non_symlink(&p) {
             return Some(p);
         }
     }
-    let mut cands = vec![
-        data_dir.join("runtime-packs/anon_funds_aztec").join(bin),
-        data_dir.join("packs/anon_funds_aztec").join(bin),
-        data_dir.join("binaries").join(bin),
-    ];
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+    let exe = std::env::current_exe().ok();
+    if let Some(root) =
+        select_private_runtime_pack_root(data_dir, exe.as_deref(), "anon_funds_aztec")
     {
-        cands.push(dir.join(bin));
-        cands.push(dir.join("../Resources/anon_funds_aztec").join(bin));
+        return Some(root.join(&bin));
     }
-    cands.into_iter().find(|p| is_regular_non_symlink(p))
+    let mut legacy = vec![data_dir.join("binaries").join(&bin)];
+    if let Some(dir) = exe.as_deref().and_then(Path::parent) {
+        legacy.push(dir.join(&bin));
+    }
+    legacy.into_iter().find(|p| is_regular_non_symlink(p))
 }
 
 #[cfg(feature = "pack-private-crypto")]

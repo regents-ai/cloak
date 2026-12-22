@@ -2807,17 +2807,6 @@ impl WorkspaceWindow {
     }
 
     #[cfg(feature = "pack-private-crypto")]
-    pub(super) fn verify_pack(&self, pack_id: &str) -> Result<String, String> {
-        if self.service.verify_private_runtime_pack(pack_id) {
-            Ok(format!("Verified {pack_id} pack manifest on disk."))
-        } else {
-            Err(format!(
-                "Couldn’t verify {pack_id}. Check the installation and retry."
-            ))
-        }
-    }
-
-    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn verify_sidecar(
         &self,
         env: &str,

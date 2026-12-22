@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Apple silicon builds list the published Linux guest, Privacy Pools and Orbio downloads. Private verifies the same installation it will launch, and Privacy Pools can install its full archive.
 - Stop returns an unsent local question and its files to the draft or Waiting. A newer draft stays intact, and Cloak keeps any response that already started.
 - Chat shortcuts respect preview mode. Settings shows the installed Cloak version, and local Muse Glimmer uses the selected reasoning level throughout tool calls.
 - Use native window and chat menus, inspect peer handoffs separately from approvals, and try masking locally. Model sources and wallet and Antseed status now reflect the selected items.

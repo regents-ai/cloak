@@ -615,8 +615,6 @@ default_struct! {
     #[derive(Clone)]
     pub struct PreviewRailsState {
         pub seal_backup_gate: SealBackupGate = SealBackupGate::NotExported,
-        #[cfg(feature = "pack-private-crypto")]
-        pub aztec_pack_installed: bool,
         pub zama_wrapper_valid: bool,
         pub zama_wrapper_revoked: bool,
         pub zama_interrupted_reconcile_count: usize,

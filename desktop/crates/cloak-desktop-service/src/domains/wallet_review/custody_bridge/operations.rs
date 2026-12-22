@@ -1598,19 +1598,20 @@ impl DesktopService {
         .iter()
         .all(|(env, stem)| sidecar_ok(env, stem, &["gnosis-vpn", "binaries", ""]));
         let gnosis_daemon_running = probe_gnosis_vpn_daemon_socket(&data_dir);
-        let seal_bin_ok = sidecar_ok(
-            "CLOAK_SEAL_BIN",
-            "seal",
-            &[
-                "runtime-packs/anon_funds_seal",
-                "packs/anon_funds_seal",
-                "seal-sepolia",
-                "seal-sepolia-dev",
+        let seal_bin_ok = self.verify_private_runtime_pack("anon_funds_seal")
+            || sidecar_ok(
+                "CLOAK_SEAL_BIN",
                 "seal",
-                "binaries",
-                "",
-            ],
-        );
+                &[
+                    "runtime-packs/anon_funds_seal",
+                    "packs/anon_funds_seal",
+                    "seal-sepolia",
+                    "seal-sepolia-dev",
+                    "seal",
+                    "binaries",
+                    "",
+                ],
+            );
         let seal_bkp_ok = has_verified_seal_backup(&data_dir);
         let tacit_ok = sidecar_ok(
             "CLOAK_TACIT_PROVER_BIN",
@@ -1618,11 +1619,17 @@ impl DesktopService {
             &["tacit", "binaries", ""],
         );
         let tacit_view = starfish_journal::build_journal_view(&data_dir, Utc::now()).ok();
-        let aztec_ok = sidecar_ok(
-            "CLOAK_AZTEC_HELPER_BIN",
-            "cloak-aztec-helper",
-            &["packs/anon_funds_aztec", "binaries", ""],
-        );
+        let aztec_ok = self.verify_private_runtime_pack("anon_funds_aztec")
+            || sidecar_ok(
+                "CLOAK_AZTEC_HELPER_BIN",
+                "cloak-aztec-helper",
+                &[
+                    "runtime-packs/anon_funds_aztec",
+                    "packs/anon_funds_aztec",
+                    "binaries",
+                    "",
+                ],
+            );
 
         let conn_of = |connected: bool, staged: bool| match (connected, staged) {
             (true, _) => Conn::ConnectedSynced,
@@ -1691,10 +1698,7 @@ impl DesktopService {
         } else {
             "Install anon_funds_aztec runtime pack to unlock Aztec & zk.money.".into()
         };
-        let zama_worker_staged = data_dir
-            .join("packs/anon_funds_zama/worker/src/worker.mjs")
-            .is_file()
-            || std::env::var_os("CLOAK_ZAMA_WORKER_MJS").is_some();
+        let zama_worker_staged = self.verify_private_runtime_pack("anon_funds_zama");
         let zama_live = self
             .zama_runtime
             .lock()

@@ -1,0 +1,72 @@
+{
+  "runtimePacks": [
+    {
+      "id": "linux_vm",
+      "title": "Sealed Linux MicroVM",
+      "summary": "NIC-less Linux VM for Tor-routed zkAPI, Token Inference over Tor, and Sealed Agent Box.",
+      "archive_url": "https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak-Runtime-linux-vm-3f2435f2.tar.gz",
+      "archive_size": 140498711,
+      "archive_sha256": "3f2435f277411983b65e7d20a97125c75ae7da16e5760cedad3771619d1f713a",
+      "parts": [
+        "kernel",
+        "initrd"
+      ]
+    },
+    {
+      "id": "anon_funds_ppv2",
+      "title": "Privacy Pools v2 Runtime",
+      "summary": "Sandboxed Node.js runtime and Privacy Pools v2 SDK worker for local proving and bulk ASP sync.",
+      "archive_url": "https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak-Runtime-anon-funds-ppv2-15a9ca04.tar.gz",
+      "archive_size": 95948624,
+      "archive_sha256": "15a9ca04c692643373f667bc230abcf64eb4fe3bfa0c232ae053bbbc0329aff0",
+      "parts": [
+        "ppv2_node",
+        "ppv2_worker"
+      ]
+    },
+    {
+      "id": "orbio_incognito",
+      "title": "Orbio Incognito Runtime",
+      "summary": "Sandboxed zero-network Node.js runtime and @orbiodotso/incognito worker for attested private text.",
+      "archive_url": "https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak-Runtime-orbio-incognito-b946e485.tar.gz",
+      "archive_size": 45804844,
+      "archive_sha256": "b946e4853b18479ba46bec3c1a58033184e74d613fa760fd3a545781168efb61",
+      "parts": [
+        "orbio_node",
+        "orbio_worker"
+      ]
+    }
+  ],
+  "pins": [
+    {
+      "part": "kernel",
+      "path": "guest/Image",
+      "sha256": "9c37ace54ef7e1919411fd912e9f34d6982ddd7f4c8ef3c8aee56f4c4d70db67"
+    },
+    {
+      "part": "initrd",
+      "path": "guest/initrd.gz",
+      "sha256": "8fb4b1911dc26a529ada5780e94320d70e6066d3adcdd938c2d744322fe90b64"
+    },
+    {
+      "part": "ppv2_node",
+      "path": "anon_funds_ppv2/node",
+      "sha256": "f4f90f632f629e1aca1283879d7a96be9b01438d0a9add68b971784fb7e4740e"
+    },
+    {
+      "part": "ppv2_worker",
+      "path": "anon_funds_ppv2/worker/src/worker.mjs",
+      "sha256": "6d9ff6332c3e42c80b593f1a111abcfbbb237edf012586b005964a9d28f003c4"
+    },
+    {
+      "part": "orbio_node",
+      "path": "orbio_incognito/node",
+      "sha256": "b660547a0bb27f10c48a0e371dea5bb70ed03eb4742d50b123aea61f0f10ad7f"
+    },
+    {
+      "part": "orbio_worker",
+      "path": "orbio_incognito/worker/src/worker.mjs",
+      "sha256": "4ffa49c8c64ee18079a8c23a30b71ea4289dc7411b0c3618899defc79f16db44"
+    }
+  ]
+}

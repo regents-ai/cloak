@@ -460,6 +460,10 @@ impl WorkspaceWindow {
             |t: &mut Self, tab, cx: &mut Context<Self>| t.pf_update(cx, |s| s.zama.tab = tab);
         let tab_bar =
             SectionTabs::view_choices("zama-tab", ZamaWorkspaceTab::ALL, z.tab, set_tab, cx);
+        let pack_row =
+            self.render_inline_runtime_pack_row("anon_funds_zama", "zama-pack", sess, cx);
+        let pack_notice = crate::runtime_packs::RuntimePacksGlobal::notice(&self.window_id, cx)
+            .map(|msg| self.render_runtime_pack_notice_banner("zama-pack-notice-dismiss", msg, cx));
         let cx: &Context<Self> = cx;
         let snap = z.snapshot.as_ref();
         let (busy, hidden) = (z.busy_gen.is_some(), st.privacy_shield_hidden);
@@ -510,14 +514,6 @@ impl WorkspaceWindow {
         };
 
         let wrap_sub = format_wrapper_status_subtitle(verified);
-        let flgs = (
-            snap.is_some_and(|s| s.worker_staged),
-            Btn::Ghost,
-            !panel.policy.network_allowed,
-        );
-        let lbls = ("Pack Verified", "Verify Runtime Pack");
-        let chk = |t: &Self| t.verify_pack("anon_funds_zama");
-        let pack_btn = self.verify_button("zama-check-pack", lbls, flgs, chk, |_, _| {}, cx);
         let v_lbl = pick(busy, "Checking…", "Verify Wrapper Onchain");
         let ver_btn = pri("zama-verify-onchain", v_lbl, busy || !allowed, C::Verify);
 
@@ -831,18 +827,20 @@ impl WorkspaceWindow {
         let anon_b = "Zama encrypts balances and amounts, while addresses and transactions \
                       stay public on Sepolia. Switch to All modes (with Tor) to run live \
                       Zama operations.";
-        let w_ttl = "Zama Sepolia Runtime Pack & Onchain Wrapper Verification";
+        let w_ttl = "Onchain Wrapper Verification";
         FormPageBuilder::new("zama-panel")
             .gap(12.)
             .banner(NoticeTone::SecurityOrange, title, Some(body.into()), cx)
             .bare_section("zama-lifecycle-group", cx)
             .row(runtime_row)
+            .when_some(pack_notice, |p, banner| p.row(banner))
+            .row(pack_row)
             .when(sess.security_profile == SecurityProfile::AnonCloud, |p| {
                 let b =
                     PostureBanner::new(NoticeTone::SecurityOrange, "Blocked in Anonymous Cloud");
                 p.row(b.body(anon_b).render(cx))
             })
-            .sub(w_ttl, wrap_sub, Btn::pair(pack_btn, ver_btn), cx)
+            .sub(w_ttl, wrap_sub, ver_btn, cx)
             .standalone(tab_bar, cx)
             .bare_section(sec_id, cx)
             .rows(rows)

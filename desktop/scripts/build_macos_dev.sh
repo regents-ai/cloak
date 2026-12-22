@@ -860,8 +860,12 @@ fi
 
 # Pin SHA-256 digests AFTER helper/sidecar signing (codesign rewrites Mach-O headers)
 # and BEFORE sealing the outer .app bundle.
-if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-packs-macos.json" ]; then
-  RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos.json"
+if [ -z "$RUNTIME_PACKS_MANIFEST" ]; then
+  if [ -f "$ROOT/desktop/packaging/runtime-packs-macos.json" ]; then
+    RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos.json"
+  elif [ "$(uname -m)" = arm64 ] && [ -z "${CLOAK_RUNTIME_PACK_FRAGMENTS_DIR:-}" ]; then
+    RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos-arm64.json"
+  fi
 fi
 python3 - "$STAGE_APP/Contents" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
 import hashlib, json, os, plistlib, sys

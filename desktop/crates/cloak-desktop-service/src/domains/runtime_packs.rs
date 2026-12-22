@@ -11,6 +11,7 @@ mod manifest;
 mod offline;
 
 pub use install::{remove_runtime_pack_files, run_pack_remove, run_pack_verify_or_install};
+pub(crate) use manifest::select_private_runtime_pack_root;
 pub use manifest::{is_safe_rel_path, pack_supported_on_host};
 pub use offline::{DATASETS, Dataset, DatasetDisk, DatasetFile};
 
@@ -21,7 +22,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub(crate) const MAX_PACK_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
-pub(crate) const MAX_PACK_SCAN_ENTRIES: usize = 4096;
+// The signed Privacy Pools package includes its Node dependencies (21,219 entries in build 1766).
+fn pack_entry_limit(id: &str) -> usize {
+    if id == "anon_funds_ppv2" {
+        24_576
+    } else {
+        4_096
+    }
+}
 pub const RELEASES_FALLBACK_URL: &str = "https://github.com/regents-ai/cloak/releases";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

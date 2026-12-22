@@ -1,8 +1,8 @@
 //! Runtime pack manifest parsing, host compatibility matching, and read-only disk inspection.
 
 use super::{
-    MAX_PACK_ARCHIVE_BYTES, MAX_PACK_SCAN_ENTRIES, PackCardMeta, PackDiskStatus,
-    RELEASES_FALLBACK_URL, RuntimePackSpec, find_spec,
+    MAX_PACK_ARCHIVE_BYTES, PackCardMeta, PackDiskStatus, RELEASES_FALLBACK_URL, RuntimePackSpec,
+    find_spec, pack_entry_limit,
 };
 use crate::domains::host_fs_ops::{format_bytes_compact as format_bytes, safe_regular_file_size};
 use crate::domains::workspace_agent::execution_guest::manifest::{
@@ -138,40 +138,71 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+fn private_runtime_pack_parts(pack_id: &str) -> Option<(String, Option<&'static str>)> {
+    let (binary, worker) = match pack_id {
+        "anon_funds_ppv2" | "anon_funds_zama" => ("node", Some("worker/src/worker.mjs")),
+        "anon_funds_zcash" => ("cloak-zcash-wallet", None),
+        "anon_funds_aztec" => ("cloak-aztec-helper", None),
+        "anon_funds_seal" => ("seal", None),
+        _ => return None,
+    };
+    Some((format!("{binary}{}", std::env::consts::EXE_SUFFIX), worker))
+}
+
+/// Candidate directories for a directory-based runtime pack across current
+/// (`runtime-packs/<id>`), legacy (`packs/<id>`), and bundled app layouts.
+fn private_runtime_pack_roots(data_dir: &Path, exe: Option<&Path>, pack_id: &str) -> Vec<PathBuf> {
+    let mut bases = vec![data_dir.join("runtime-packs"), data_dir.join("packs")];
+    if let Some(dir) = exe.and_then(Path::parent) {
+        if let Some(parent) = dir.parent() {
+            bases.push(parent.join("Resources"));
+            bases.push(parent.join("lib/Regents Cloak"));
+            bases.push(parent.join("lib/regents-cloak"));
+        }
+        bases.push(dir.to_owned());
+    }
+    bases.into_iter().map(|base| base.join(pack_id)).collect()
+}
+
+/// Selects the single highest-precedence installation root whose required files
+/// exist as non-empty regular non-symlink files (cheap metadata check, no hashing).
+pub(crate) fn select_private_runtime_pack_root(
+    data_dir: &Path,
+    exe: Option<&Path>,
+    pack_id: &str,
+) -> Option<PathBuf> {
+    let (binary, worker) = private_runtime_pack_parts(pack_id)?;
+    private_runtime_pack_roots(data_dir, exe, pack_id)
+        .into_iter()
+        .find(|root| {
+            let present =
+                |name: &str| safe_regular_file_size(&root.join(name)).is_some_and(|len| len > 0);
+            present(&binary) && worker.is_none_or(present)
+        })
+}
+
 impl crate::DesktopService {
-    /// Check the installed helper and any worker script against the bundled pins.
-    /// A single installation must supply all required parts, including in legacy layouts.
+    /// Verify the single active installation root (same candidate chosen at launch)
+    /// against the bundled SHA-256 manifest pins.
     pub fn verify_private_runtime_pack(&self, pack_id: &str) -> bool {
         let exe = std::env::current_exe().ok();
         let Some(manifest) = locate_bundled_manifest(exe.as_deref()) else {
             return false;
         };
-        let (binary, worker) = match pack_id {
-            "anon_funds_ppv2" | "anon_funds_zama" => ("node", Some("worker/src/worker.mjs")),
-            "anon_funds_zcash" => ("cloak-zcash-wallet", None),
-            "anon_funds_aztec" => ("cloak-aztec-helper", None),
-            "anon_funds_seal" => ("seal", None),
-            _ => return false,
+        let Some((binary, worker)) = private_runtime_pack_parts(pack_id) else {
+            return false;
         };
-        let binary = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
-        let data = self.data_dir();
-        let bundled = exe
-            .as_deref()
-            .and_then(Path::parent)
-            .into_iter()
-            .flat_map(|dir| [dir.join("../Resources"), dir.to_owned()]);
-        [data.join("runtime-packs"), data.join("packs")]
-            .into_iter()
-            .chain(bundled)
-            .any(|dir| {
-                let root = dir.join(pack_id);
-                let verified = |name: &str| {
-                    let path = root.join(name);
-                    safe_regular_file_size(&path).is_some_and(|len| len > 0)
-                        && verify_sidecar_against_manifest(&path, &manifest).is_ok()
-                };
-                verified(&binary) && worker.is_none_or(verified)
-            })
+        let Some(root) =
+            select_private_runtime_pack_root(&self.data_dir(), exe.as_deref(), pack_id)
+        else {
+            return false;
+        };
+        let verified = |name: &str| {
+            let path = root.join(name);
+            safe_regular_file_size(&path).is_some_and(|len| len > 0)
+                && verify_sidecar_against_manifest(&path, &manifest).is_ok()
+        };
+        verified(&binary) && worker.is_none_or(verified)
     }
 }
 
@@ -200,7 +231,7 @@ pub(super) fn perm_denied(e: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, e.to_string())
 }
 
-pub(super) fn walk_pack_tree(root: &Path, strict_symlinks: bool) -> io::Result<u64> {
+pub(super) fn walk_pack_tree(root: &Path, pack_id: &str, strict_symlinks: bool) -> io::Result<u64> {
     reject_symlink_path(root).map_err(perm_denied)?;
     if !root.is_dir() {
         return Ok(0);
@@ -215,7 +246,7 @@ pub(super) fn walk_pack_tree(root: &Path, strict_symlinks: bool) -> io::Result<u
         };
         for entry in rd {
             visited += 1;
-            if visited > MAX_PACK_SCAN_ENTRIES {
+            if visited > pack_entry_limit(pack_id) {
                 return if strict_symlinks {
                     Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -374,10 +405,25 @@ pub(super) fn scan_pack_disk_parts(
     let bundle_dir = manifest_pair
         .and_then(|(p, _)| p.parent())
         .filter(|d| *d != data_dir);
+    let exe = std::env::current_exe().ok();
+    // A partial install must never borrow a missing worker from another copy.
+    let private_root = private_runtime_pack_parts(pack_id).map(|_| {
+        select_private_runtime_pack_root(data_dir, exe.as_deref(), pack_id)
+            .unwrap_or_else(|| pack_root(data_dir, pack_id).join(pack_id))
+    });
+    let private_base = private_root.as_deref().and_then(Path::parent);
     let parts = resolve_pack_part_specs(pack_id, manifest_pair.map(|(_, m)| m));
     let total_parts = parts.len();
     let mut mismatched_kernel_name = false;
-    let locate = |rel: &str| locate_existing_part_file(data_dir, bundle_dir, pack_id, rel);
+    let locate = |rel: &str| {
+        if let Some(base) = private_base {
+            is_safe_rel_path(rel)
+                .then(|| base.join(rel))
+                .and_then(|p| safe_regular_file_size(&p).map(|sz| (p, sz)))
+        } else {
+            locate_existing_part_file(data_dir, bundle_dir, pack_id, rel)
+        }
+    };
     let mut present_files = Vec::with_capacity(total_parts);
     for (part, rel, sha) in parts {
         if let Some((path, sz)) = locate(&rel) {
@@ -395,7 +441,8 @@ pub(super) fn scan_pack_disk_parts(
         }
     }
     let dir_bytes = if is_directory_pack(pack_id) {
-        walk_pack_tree(&data_dir.join("runtime-packs").join(pack_id), false).unwrap_or(0)
+        let dir = private_root.unwrap_or_else(|| data_dir.join("runtime-packs").join(pack_id));
+        walk_pack_tree(&dir, pack_id, false).unwrap_or(0)
     } else {
         0
     };

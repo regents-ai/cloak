@@ -54,6 +54,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 #[cfg(feature = "pack-private-crypto")]
+use crate::domains::runtime_packs::select_private_runtime_pack_root;
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::types::{PresenceEvidence, ServiceError};
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::confined_worker::{
@@ -63,7 +65,7 @@ use crate::domains::wallet_review::confined_worker::{
 };
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::custody_bridge::{ZeroizingText, probe_private_funds_tor_socks};
-#[cfg(feature = "pack-private-crypto")]
+#[cfg(all(feature = "pack-private-crypto", debug_assertions))]
 use crate::domains::wallet_review::is_regular_non_symlink;
 use crate::service::DesktopService;
 
@@ -164,13 +166,12 @@ impl Drop for ZamaRuntimeSlot {
 
 #[cfg(feature = "pack-private-crypto")]
 fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let node_name = if cfg!(windows) { "node.exe" } else { "node" };
-    for sub in ["runtime-packs/anon_funds_zama", "packs/anon_funds_zama"] {
-        let base = data_dir.join(sub);
-        let (node, worker) = (base.join(node_name), base.join("worker/src/worker.mjs"));
-        if is_regular_non_symlink(&node) && is_regular_non_symlink(&worker) {
-            return Some((node, worker));
-        }
+    let node_name = format!("node{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().ok();
+    if let Some(base) =
+        select_private_runtime_pack_root(data_dir, exe.as_deref(), "anon_funds_zama")
+    {
+        return Some((base.join(&node_name), base.join("worker/src/worker.mjs")));
     }
     #[cfg(debug_assertions)]
     if let (Ok(n), Ok(w)) = (

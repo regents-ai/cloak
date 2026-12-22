@@ -7,8 +7,8 @@ use super::manifest::{
     scan_pack_disk_parts, validate_pack_https_url, walk_pack_tree,
 };
 use super::{
-    MAX_PACK_ARCHIVE_BYTES, MAX_PACK_SCAN_ENTRIES, PackDiskStatus, PackPolicy, RuntimePackSpec,
-    check_pack_download_policy, inspect_single_pack_readonly, pack_err,
+    MAX_PACK_ARCHIVE_BYTES, PackDiskStatus, PackPolicy, RuntimePackSpec,
+    check_pack_download_policy, inspect_single_pack_readonly, pack_entry_limit, pack_err,
 };
 use crate::domains::host_fs_ops::{
     TempPathGuard, format_bytes_compact as format_bytes, remove_path_best_effort,
@@ -156,13 +156,14 @@ fn run_tar_checked(args: &[&OsStr], cancel: &Arc<AtomicBool>) -> Result<String, 
 
 fn tar_nonempty_lines(
     flag: &str,
+    pack_id: &str,
     part_path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Vec<String>, String> {
     let raw = run_tar_checked(&[OsStr::new(flag), part_path.as_os_str()], cancel)?;
     let mut lines = Vec::new();
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if lines.len() >= MAX_PACK_SCAN_ENTRIES {
+        if lines.len() >= pack_entry_limit(pack_id) {
             return Err("Archive exceeds maximum entry safety limit.".into());
         }
         lines.push(line.to_owned());
@@ -171,10 +172,11 @@ fn tar_nonempty_lines(
 }
 
 fn validate_tar_archive_before_extract(
+    pack_id: &str,
     part_path: &Path,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    for trimmed in tar_nonempty_lines("-tvzf", part_path, cancel)? {
+    for trimmed in tar_nonempty_lines("-tvzf", pack_id, part_path, cancel)? {
         if !matches!(trimmed.as_bytes().first(), Some(b'-' | b'd')) {
             return Err(format!(
                 "Archive contains disallowed non-regular entry: {}",
@@ -182,7 +184,7 @@ fn validate_tar_archive_before_extract(
             ));
         }
     }
-    for entry in tar_nonempty_lines("-tzf", part_path, cancel)? {
+    for entry in tar_nonempty_lines("-tzf", pack_id, part_path, cancel)? {
         let has_drive = entry
             .split(['/', '\\'])
             .next()
@@ -240,7 +242,7 @@ fn install_verified_staging_files(
     pack_id: &str,
     required_pins: &[RuntimeManifestPin],
 ) -> io::Result<()> {
-    walk_pack_tree(staging_dir, true)?;
+    walk_pack_tree(staging_dir, pack_id, true)?;
     if is_directory_pack(pack_id) {
         let src = staging_dir.join(pack_id);
         if !src.is_dir() {
@@ -660,7 +662,7 @@ fn extract_verify_and_install_blocking(
             "Archive SHA-256 verification failed for '{title}' — discarded unverified download."
         ));
     }
-    validate_tar_archive_before_extract(part_path, cancel)?;
+    validate_tar_archive_before_extract(pack.id, part_path, cancel)?;
     reject_symlink_path(staging_dir).map_err(|e| e.to_string())?;
     make_owner_only_dir(staging_dir)
         .map_err(|e| format!("Could not create staging directory: {e}"))?;
@@ -681,7 +683,7 @@ fn extract_verify_and_install_blocking(
             format!("Could not extract verified archive for '{title}': {e}")
         }
     })?;
-    walk_pack_tree(staging_dir, true)
+    walk_pack_tree(staging_dir, pack.id, true)
         .map_err(|e| format!("Refused unsafe extracted archive for '{title}': {e}"))?;
 
     let mut first_part_prefix = String::new();
