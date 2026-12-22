@@ -41,6 +41,7 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ),
     ("gray", &["https://api.gray.ai", "https://gray.ai"]),
     ("dolphin", &["https://lighthouse.dphn.ai", "https://api.dphn.ai"]),
+    ("fireworks", &["https://api.fireworks.ai", "https://us.api.fireworks.ai"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -49,7 +50,7 @@ pub enum ProviderId {
     Local, Near, Venice, Tempo, Surplus, BoundlessX402, BoundlessKey, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OrbioIncognito, OrbioGateway,
-    OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin,
+    OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin, Fireworks,
     #[serde(untagged)] Custom(String),
 }
 
@@ -70,6 +71,7 @@ impl ProviderId {
             Self::Blackthorn => "blackthorn",
             Self::Gray => "gray",
             Self::Dolphin => "dolphin",
+            Self::Fireworks => "fireworks",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -92,6 +94,7 @@ impl ProviderId {
             DoorRoute::Blackthorn => Self::Blackthorn,
             DoorRoute::Gray => Self::Gray,
             DoorRoute::Dolphin => Self::Dolphin,
+            DoorRoute::Fireworks => Self::Fireworks,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -113,6 +116,7 @@ impl ProviderId {
             Self::Blackthorn => DoorRoute::Blackthorn,
             Self::Gray => DoorRoute::Gray,
             Self::Dolphin => DoorRoute::Dolphin,
+            Self::Fireworks => DoorRoute::Fireworks,
             Self::Custom(_) => return None,
         })
     }
@@ -134,6 +138,7 @@ impl ProviderId {
             "blackthorn" | "arcium" | "arcium_blackthorn" => Self::Blackthorn,
             "gray" | "gray_ai" | "grayai" | "megaeth_gray" => Self::Gray,
             "dolphin" | "dphn" | "dolphin_network" | "dolphin_ai" => Self::Dolphin,
+            "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai" => Self::Fireworks,
             other => Self::Custom(other.to_string()),
         }
     }
@@ -269,6 +274,7 @@ pub struct RuntimePrivacyContext {
     pub gray_trusted_hosts: bool,
     pub blackthorn_direct_cvm: bool,
     pub blackthorn_tor: bool,
+    pub fireworks_us_only: bool,
 }
 impl Default for RuntimePrivacyContext {
     fn default() -> Self {
@@ -288,6 +294,7 @@ impl Default for RuntimePrivacyContext {
             gray_trusted_hosts: true,
             blackthorn_direct_cvm: true,
             blackthorn_tor: false,
+            fireworks_us_only: false,
         }
     }
 }
@@ -381,6 +388,8 @@ impl ProviderRegistry {
                     Some("grayTrustedHosts") => ctx.gray_trusted_hosts, Some("notGrayTrustedHosts") => !ctx.gray_trusted_hosts,
                     Some("blackthornDirectCvm") => ctx.blackthorn_direct_cvm,
                     Some("notBlackthornDirectCvm") => !ctx.blackthorn_direct_cvm,
+                    Some("fireworksUsOnly") => ctx.fireworks_us_only,
+                    Some("notFireworksUsOnly") => !ctx.fireworks_us_only,
                     _ => m.runnable_by_default,
                 };
                 if spec.provider_id == "chutes" && m.id == "https" && ctx.chutes_e2ee_enabled { runnable = false; }

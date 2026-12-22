@@ -338,6 +338,8 @@ default_struct! {
     pub gray_exclude_relay_changes: bool,
     pub gray_via_tor: bool,
     pub gray_pin_ref: Option<String>,
+    pub fireworks_residency: cloak_core::FireworksResidency =
+        cloak_core::FireworksResidency::Global,
 
     pub selected_item_id: Option<String>,
     pub status_notice: Option<StampedNote>,
@@ -387,6 +389,7 @@ impl CloudUiState {
             Some("sn53") => Provider(Key::Engy),
             Some("akash" | "akash_ml") => Provider(Key::AkashMl),
             Some("dphn" | "dolphin_network" | "dolphin-network") => Provider(Key::Dolphin),
+            Some("fireworks-ai" | "fireworks_ai" | "fireworksai") => Provider(Key::Fireworks),
             Some("antseed_buyer") => Provider(Key::Antseed),
             Some("arcium") => Provider(Key::Blackthorn),
             Some(
@@ -426,6 +429,7 @@ impl CloudUiState {
             blackthorn_direct_cvm: self.blackthorn_connection_mode
                 == cloak_core::BlackthornConnectionMode::DirectCvm,
             blackthorn_tor: self.blackthorn_via_tor,
+            fireworks_us_only: self.fireworks_residency == cloak_core::FireworksResidency::UsOnly,
         }
     }
 
@@ -527,6 +531,7 @@ impl CloudUiState {
         self.gray_exclude_relay_changes = rs.gray_exclude_relay_changes;
         self.gray_via_tor = rs.gray_via_tor;
         self.gray_pin_ref.clone_from(&rs.gray_pin_ref);
+        self.fireworks_residency = rs.fireworks_residency;
         self.hydrated_from_config = true;
     }
 

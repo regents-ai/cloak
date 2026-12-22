@@ -842,6 +842,20 @@ async fn probe_provider_health_inner(
             };
             return Ok(ctx.ok(summary, Some(detail)));
         }
+        CloudProviderKey::Fireworks => {
+            return match super::fireworks::probe_fireworks_live(
+                ctx.via_tor,
+                ctx.tor_proxy.clone(),
+                &ctx.base_url,
+                api_key.as_deref().map(String::as_str),
+                via,
+            )
+            .await
+            {
+                Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
+                Err((summary, detail)) => Err(ctx.fail(summary, detail)),
+            };
+        }
         _ => {}
     }
 
@@ -923,6 +937,9 @@ impl ProviderPanel<'_> {
                     cloak_core::blackthorn_bridge_base_url(self.ui.blackthorn_loopback_port)
                 }
             };
+        }
+        if self.schema.key == CloudProviderKey::Fireworks {
+            return self.ui.fireworks_residency.base_url().into();
         }
         self.definition
             .map(|d| d.base_url.clone())
@@ -2312,6 +2329,13 @@ impl WorkspaceWindow {
                 ("Dolphin public pool & pricing", "Check pool & pricing")
             }
             CloudProviderKey::Dolphin => ("Dolphin key & live pool", "Check key & pool"),
+            CloudProviderKey::Fireworks if saved_mask.is_none() => {
+                ("Fireworks Serverless ZDR", "Check endpoint")
+            }
+            CloudProviderKey::Fireworks => (
+                "Fireworks key & live serverless models",
+                "Check key & models",
+            ),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
         let probe_sub = match state {
@@ -2334,6 +2358,13 @@ impl WorkspaceWindow {
             Readiness::Ready if key == CloudProviderKey::Dolphin && saved_mask.is_none() => {
                 "Check live GPU pool capacity and pricing before adding an API key from app.dphn.ai."
                     .into()
+            }
+            Readiness::Ready if key == CloudProviderKey::Fireworks && saved_mask.is_none() => {
+                format!(
+                    "Add your Fireworks API key (fw_...) from app.fireworks.ai to check live \
+                     serverless models on {}.",
+                    ui.fireworks_residency.host()
+                )
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
                 let via = Format::pick(
@@ -2598,7 +2629,9 @@ impl WorkspaceWindow {
                     "key" => "API key",
                     _ => "Pay per request",
                 },
-                CloudProviderKey::Blackthorn | CloudProviderKey::Gray => {
+                CloudProviderKey::Blackthorn
+                | CloudProviderKey::Gray
+                | CloudProviderKey::Fireworks => {
                     Format::pick(mode.runnable, "Configured", "Not selected")
                 }
                 _ => Format::pick(mode.runnable, "Active", "Unavailable / Toggle off"),
@@ -2754,6 +2787,7 @@ impl WorkspaceWindow {
                     ),
                 ],
             ),
+            K::Fireworks => return self.render_fireworks_panel(ui, cx),
             K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
                 let (gid, title, sub, val) = match key {
                     K::Phala => (

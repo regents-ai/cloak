@@ -819,6 +819,8 @@ fn normalize_provider_id(raw: &str) -> String {
         "akashml".into()
     } else if lower.contains("dolphin") || lower.contains("dphn") {
         "dolphin".into()
+    } else if lower.contains("fireworks") {
+        "fireworks".into()
     } else if lower.contains("malibu") {
         "malibu".into()
     } else if lower.contains("chutes") {
@@ -839,6 +841,7 @@ fn display_provider_name(provider_id: &str) -> String {
         "deepinfra" => "DeepInfra",
         "akashml" => "AkashML",
         "dolphin" => "Dolphin",
+        "fireworks" => "Fireworks",
         "malibu" => "Malibu",
         "chutes" => "Chutes (SN64)",
         "phala" => "Phala",

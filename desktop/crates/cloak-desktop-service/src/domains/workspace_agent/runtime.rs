@@ -1860,6 +1860,7 @@ fn prepare_cloud_provider(
             | DoorRoute::DeepInfra
             | DoorRoute::AkashMl
             | DoorRoute::Dolphin
+            | DoorRoute::Fireworks
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

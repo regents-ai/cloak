@@ -6,10 +6,10 @@ use cloak_core::{CloakConfig, ConnectedAppPolicy, DoorRoute, SecurityProfile, Sm
 use serde::{Deserialize, Serialize};
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const EXTENDED_ROUTES: [DoorRoute; 11] = [
+const EXTENDED_ROUTES: [DoorRoute; 12] = [
     DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
-    DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Dolphin, DoorRoute::Malibu,
-    DoorRoute::Gray, DoorRoute::Chutes, DoorRoute::Phala,
+    DoorRoute::Fireworks, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Dolphin,
+    DoorRoute::Malibu, DoorRoute::Gray, DoorRoute::Chutes, DoorRoute::Phala,
 ];
 
 const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
@@ -97,13 +97,14 @@ pub fn classify_routing_outcome(
         "unauthorized", "invalid_api_key", "forbidden", "permission_denied", "permission_budget_exhausted",
         "security_profile_blocked", "browser_origin_denied", "auth_failed", "private_cloud_off", "app_paused",
         "connected_apps_paused", "secret_blocked", "pearl_unauthorized", "pearl_not_configured", "pearl_profile_blocked",
+        "fireworks_unauthorized", "fireworks_forbidden", "fireworks_account_precondition",
     ]) || tok(&["401", "403"]) {
         return mk(RoutingOutcomeKind::AuthOrAuthorizationFailure, 0, false, false, false, false);
     }
     if has(&[
         "insufficient_funds", "funding_required", "no_funds", "no_deposit", "no_wallet",
         "surplus_wallet_required", "surplus_cap_exceeded", "payment_required", "balance_depleted",
-        "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
+        "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded", "fireworks_insufficient_credits",
     ]) || tok(&["402"]) {
         // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
         return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, can_fallback, false, false);
@@ -112,7 +113,8 @@ pub fn classify_routing_outcome(
         "context_length_exceeded", "context_overflow", "unsupported_capability", "unsupported_operation",
         "unsupported_media_type", "model_not_found", "invalid_request_error", "request_too_large",
         "vision_unsupported", "tools_unsupported", "structured_output_unsupported", "pearl_model_not_found",
-        "pearl_bad_request", "pearl_residency_mismatch",
+        "pearl_bad_request", "pearl_residency_mismatch", "fireworks_store_blocked",
+        "fireworks_third_party_model_blocked", "fireworks_residency_mismatch", "fireworks_model_unavailable",
     ]) || tok(&["400", "404", "413", "422"]) {
         return mk(RoutingOutcomeKind::UnsupportedCapabilityOrContext, 0, false, false, false, false);
     }

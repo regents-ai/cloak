@@ -49,6 +49,7 @@ pub mod diagnostics;
 pub mod dolphin;
 pub mod encrypted_kv_cache;
 pub mod external_mcp;
+pub mod fireworks;
 pub mod firewall;
 pub mod firewall_demo;
 pub mod gguf;
@@ -312,6 +313,12 @@ pub use dolphin::{
     DOLPHIN_API_BASE, DOLPHIN_DEFAULT_MODEL, DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL,
     DolphinModelMetric, DolphinPoolStats, format_dolphin_pool_detail, parse_dolphin_models_metrics,
     parse_dolphin_pool_stats,
+};
+pub use fireworks::{
+    FIREWORKS_CONSOLE_URL, FIREWORKS_DEFAULT_MODEL, FIREWORKS_DEFAULT_US_MODEL,
+    FIREWORKS_GLOBAL_API_BASE, FIREWORKS_TRUST_CENTER_URL, FIREWORKS_US_API_BASE,
+    FIREWORKS_ZDR_POLICY_URL, FireworksResidency, is_fireworks_first_party_model,
+    resolve_fireworks_model_for_residency,
 };
 pub use gray::{
     GRAY_ACTIVITY_CONSOLE_URL, GRAY_ANTHROPIC_BASE, GRAY_API_BASE, GRAY_API_ORIGIN,

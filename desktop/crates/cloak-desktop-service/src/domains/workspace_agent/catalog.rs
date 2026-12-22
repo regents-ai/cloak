@@ -428,6 +428,16 @@ route_catalog! {
         | "Decentralized GPU pool via Lighthouse; hardware faults fall back to OpenRouter ZDR."
         | ["Standard"]
         | [("dolphin:deepseek-ai/DeepSeek-V4.1-Flash", "DeepSeek V4.1 Flash (Dolphin)", 1_048, 100, 450)];
+    "fireworks" / "Private Cloud" => "Fireworks" | "Audited Serverless ZDR" | "api.fireworks.ai"
+        | "Default serverless ZDR assessed by Trail of Bits; third-party Nexus models blocked."
+        | ["ZDR"]
+        | [
+            ("fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017", "DeepSeek V4.1 Flash 1017 (Fireworks)", 262, 300, 1_200),
+            ("fireworks:accounts/fireworks/models/kimi-k3p1-pro", "Kimi K3.1 Pro (Fireworks)", 262, 2_000, 10_000),
+            ("fireworks:accounts/fireworks/models/glm-5p3", "GLM 5.3 (Fireworks)", 131, 1_400, 4_400),
+            ("fireworks:accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash (Fireworks)", 131, 150, 500),
+            ("fireworks:accounts/fireworks/models/qwen4-max", "Qwen 4 Max (Fireworks)", 262, 1_500, 4_500),
+        ];
     "chutes" / "Private Cloud" => "Chutes (SN64)" | "Standard HTTPS" | "llm.chutes.ai"
         | "Standard HTTPS active; gateway sees routing & billing metadata."
         | ["Standard"]

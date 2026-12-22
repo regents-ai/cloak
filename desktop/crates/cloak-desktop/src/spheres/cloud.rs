@@ -7,6 +7,7 @@ mod boundless;
 pub(crate) use boundless::BoundlessUi;
 mod break_ui;
 mod detail;
+mod fireworks;
 mod openrouter_credits;
 pub(crate) use openrouter_credits::OpenRouterCreditsUi;
 mod overview;
@@ -71,6 +72,7 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
         CloudProviderKey::DeepInfra => BrandLogo::DeepInfra,
         CloudProviderKey::AkashMl => BrandLogo::AkashMl,
         CloudProviderKey::Dolphin => BrandLogo::Dolphin,
+        CloudProviderKey::Fireworks => BrandLogo::Fireworks,
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
@@ -99,7 +101,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus],
+            &[OpenGradient, Venice, Surplus, Fireworks],
         ),
         (
             "Direct & Gateway",

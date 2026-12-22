@@ -783,6 +783,53 @@
           }
         }
       }
+    },
+    {
+      "id": "fireworks",
+      "displayName": "Fireworks",
+      "doorRoute": "fireworks",
+      "protocol": "openAiCompat",
+      "baseUrl": "https://api.fireworks.ai/inference/v1",
+      "allowedOrigins": ["https://api.fireworks.ai", "https://us.api.fireworks.ai"],
+      "allowedPathPrefixes": [
+        "/inference/v1/models",
+        "/inference/v1/chat/completions"
+      ],
+      "authType": "bearerApiKey",
+      "optionalHeaders": ["x-prompt-cache-isolation-key"],
+      "modelDiscovery": "liveOpenAiModels",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "supportsLiveModels": true,
+      "capabilities": {
+        "streaming": true,
+        "tools": true,
+        "structuredOutputs": true,
+        "vision": true,
+        "promptCaching": true,
+        "zdrParameter": false,
+        "regionFilter": true,
+        "proofParameter": false,
+        "upstreamCancellation": false
+      },
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": { "macos": true, "linux": true, "windows": true },
+      "privacyMatrix": {
+        "executionLocation": "directCloudHost",
+        "accountLinkage": "accountApiKey",
+        "retentionPolicy": {
+          "kind": "zeroRetentionContract",
+          "policySource": "https://fireworks.ai/blog/what-zero-data-retention-means-at-fireworks (Default serverless ZDR independently assessed by Trail of Bits against 7 ZDR commitments; account-isolated volatile prompt cache up to 24h; legal and abuse-prevention exceptions apply)",
+          "checkedAt": "2026-12-22"
+        },
+        "plaintextAccess": "servingHostOnly",
+        "verificationStatus": "none",
+        "paymentVisibility": {
+          "accountBilled": {
+            "meteringDelayNote": "Prepaid Fireworks USD credits at app.fireworks.ai (HTTP 402 when depleted; HTTP 412 if monthly budget cap reached); Cloak enforces local spend caps."
+          }
+        }
+      }
     }
   ],
   "models": [
@@ -1115,6 +1162,81 @@
       "tools": true,
       "reasoning": true,
       "pricing": { "inputUsdPerMtok": 0.10, "outputUsdPerMtok": 0.45, "cachedInputUsdPerMtok": 0.006 }
+    },
+    {
+      "stableId": "fireworks:accounts/fireworks/models/deepseek-v4p1-flash-1017",
+      "upstreamModelId": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+      "providerId": "fireworks",
+      "servingProvider": "fireworks_serverless",
+      "gateway": null,
+      "hostClass": null,
+      "displayName": "DeepSeek V4.1 Flash 1017 (Fireworks)",
+      "contextWindow": 262144,
+      "maxOutput": 16384,
+      "modalities": ["text", "image"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.30, "outputUsdPerMtok": 1.20, "cachedInputUsdPerMtok": 0.006 }
+    },
+    {
+      "stableId": "fireworks:accounts/fireworks/models/kimi-k3p1-pro",
+      "upstreamModelId": "accounts/fireworks/models/kimi-k3p1-pro",
+      "providerId": "fireworks",
+      "servingProvider": "fireworks_serverless",
+      "gateway": null,
+      "hostClass": null,
+      "displayName": "Kimi K3.1 Pro (Fireworks)",
+      "contextWindow": 262144,
+      "maxOutput": 16384,
+      "modalities": ["text", "image"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 2.00, "outputUsdPerMtok": 10.00, "cachedInputUsdPerMtok": 0.20 }
+    },
+    {
+      "stableId": "fireworks:accounts/fireworks/models/glm-5p3",
+      "upstreamModelId": "accounts/fireworks/models/glm-5p3",
+      "providerId": "fireworks",
+      "servingProvider": "fireworks_serverless",
+      "gateway": null,
+      "hostClass": null,
+      "displayName": "GLM 5.3 (Fireworks)",
+      "contextWindow": 131072,
+      "maxOutput": 16384,
+      "modalities": ["text"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 1.40, "outputUsdPerMtok": 4.40, "cachedInputUsdPerMtok": 0.26 }
+    },
+    {
+      "stableId": "fireworks:accounts/fireworks/models/glm-5p3-flash",
+      "upstreamModelId": "accounts/fireworks/models/glm-5p3-flash",
+      "providerId": "fireworks",
+      "servingProvider": "fireworks_serverless",
+      "gateway": null,
+      "hostClass": null,
+      "displayName": "GLM 5.3 Flash (Fireworks)",
+      "contextWindow": 131072,
+      "maxOutput": 16384,
+      "modalities": ["text"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 0.15, "outputUsdPerMtok": 0.50, "cachedInputUsdPerMtok": 0.03 }
+    },
+    {
+      "stableId": "fireworks:accounts/fireworks/models/qwen4-max",
+      "upstreamModelId": "accounts/fireworks/models/qwen4-max",
+      "providerId": "fireworks",
+      "servingProvider": "fireworks_serverless",
+      "gateway": null,
+      "hostClass": null,
+      "displayName": "Qwen 4 Max (Fireworks)",
+      "contextWindow": 262144,
+      "maxOutput": 16384,
+      "modalities": ["text"],
+      "tools": true,
+      "reasoning": true,
+      "pricing": { "inputUsdPerMtok": 1.50, "outputUsdPerMtok": 4.50, "cachedInputUsdPerMtok": 0.075 }
     }
   ],
   "privacyTaxonomy": {
@@ -1332,6 +1454,34 @@
             "runnableByDefault": true,
             "nonPrivacyBadge": "Server-Side Logprobs Validation (Unverified)",
             "caveat": "Lighthouse routes plaintext prompts to decentralized GPU workers and falls back to OpenRouter ZDR on hardware faults. Keep Privacy Shield enabled."
+          }
+        ]
+      },
+      {
+        "providerId": "fireworks",
+        "catalogIds": ["fireworks"],
+        "modes": [
+          {
+            "id": "serverless-zdr",
+            "label": "Global Serverless (Audited ZDR)",
+            "baseEnforcedTags": ["zdr"],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "toggleGate": "notFireworksUsOnly",
+            "runnableByDefault": true,
+            "nonPrivacyBadge": "Trail of Bits ZDR Assessment",
+            "caveat": "Default ZDR on Fireworks serverless inference (assessed by Trail of Bits); Fireworks still sees plaintext over TLS, keeps an account-isolated RAM prompt cache up to 24h, and links requests to your API key. Third-party Nexus models are blocked."
+          },
+          {
+            "id": "us-only-zdr",
+            "label": "US-only Serverless (Audited ZDR)",
+            "baseEnforcedTags": ["zdr"],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "toggleGate": "fireworksUsOnly",
+            "runnableByDefault": false,
+            "nonPrivacyBadge": "US-only · Trail of Bits ZDR Assessment",
+            "caveat": "Pins requests to us.api.fireworks.ai and US serverless routers with no global fallback. Fireworks still sees plaintext over TLS, keeps an account-isolated RAM prompt cache up to 24h, and links requests to your API key. Third-party Nexus models are blocked."
           }
         ]
       }

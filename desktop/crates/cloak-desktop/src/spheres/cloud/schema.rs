@@ -40,6 +40,7 @@ pub enum CloudProviderKey {
     Blackthorn,
     Gray,
     Dolphin,
+    Fireworks,
 }
 
 const PROVIDER_META: &[(&str, &str, &str)] = &[
@@ -135,6 +136,11 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
         "Dolphin",
         "Decentralized Lighthouse GPU pool with server-side logprobs checks and OpenRouter ZDR fallback.",
     ),
+    (
+        "fireworks",
+        "Fireworks",
+        "Serverless open-weight inference with Trail of Bits ZDR assessment; third-party Nexus models blocked.",
+    ),
 ];
 
 impl CloudProviderKey {
@@ -159,6 +165,7 @@ impl CloudProviderKey {
         Self::Blackthorn,
         Self::Gray,
         Self::Dolphin,
+        Self::Fireworks,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -223,6 +230,7 @@ impl CloudProviderKey {
             Self::Blackthorn => &[DoorRoute::Blackthorn],
             Self::Gray => &[DoorRoute::Gray],
             Self::Dolphin => &[DoorRoute::Dolphin],
+            Self::Fireworks => &[DoorRoute::Fireworks],
         }
     }
 

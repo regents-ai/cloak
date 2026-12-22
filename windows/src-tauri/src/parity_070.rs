@@ -152,6 +152,15 @@ impl Parity070State {
                 Some("Lighthouse GPU pool; hardware faults fall back to OpenRouter ZDR".into()),
                 false,
             ),
+            DoorRoute::Fireworks => (
+                "Fireworks prepaid USD credits",
+                Some(if cfg.fireworks_residency == cloak_core::FireworksResidency::UsOnly {
+                    "US-only serverless ZDR (us.api.fireworks.ai; Trail of Bits assessed; third-party Nexus models blocked)"
+                } else {
+                    "Global serverless ZDR (api.fireworks.ai; Trail of Bits assessed; third-party Nexus models blocked)"
+                }.into()),
+                false,
+            ),
             DoorRoute::Malibu => ("Malibu API key (1M free tokens/day)", Some("Apple Silicon pool; hosts see plaintext, no compute integrity proofs".into()), false),
             DoorRoute::Gray => (
                 "Gray.ai gCREDIT (MegaETH)",

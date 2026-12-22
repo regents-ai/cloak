@@ -187,6 +187,7 @@ pub fn build_turn_usage(route: DoorRoute, venice_pays: VenicePays, venice_cost: 
         | DoorRoute::DeepInfra
         | DoorRoute::AkashMl
         | DoorRoute::Dolphin
+        | DoorRoute::Fireworks
         | DoorRoute::Malibu
         | DoorRoute::Chutes
         | DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway =>

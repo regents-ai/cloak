@@ -24,6 +24,7 @@ pub(super) fn provider_card_copy(
             (!schema.platform_supported).then_some("Requires macOS Apple Silicon Sealed VM"),
         ),
         CloudProviderKey::Near => ("Hardware-attested TEE · E2EE v4", None),
+        CloudProviderKey::Fireworks => ("Audited Serverless ZDR · Trail of Bits", None),
         CloudProviderKey::Dolphin => ("Lighthouse GPUs · OpenRouter ZDR fallback", None),
         CloudProviderKey::Phala => ("Hardware-attested TEE · ZDR", None),
         CloudProviderKey::Orbio => ("Attested Incognito TEE & Gateway", None),

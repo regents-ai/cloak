@@ -332,6 +332,7 @@ pub struct CloakConfig {
     #[serde(default)] pub gray_exclude_relay_changes: bool,
     #[serde(default)] pub gray_via_tor: bool,
     #[serde(default)] pub gray_pin_ref: Option<String>,
+    #[serde(default)] pub fireworks_residency: crate::fireworks::FireworksResidency,
     #[serde(default)] pub offline_session_enforced: bool,
     #[serde(default)] pub paranoid_mode_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub paranoid_saved_posture: Option<ParanoidSavedPosture>,
@@ -474,6 +475,7 @@ impl Default for CloakConfig {
             blackthorn_port: default_blackthorn_port(), blackthorn_tor: false, blackthorn_require_attestation: true,
             gray_routing_mode: crate::gray::GrayRoutingMode::Standard, gray_trusted_hosts: true,
             gray_exclude_relay_changes: false, gray_via_tor: false, gray_pin_ref: None,
+            fireworks_residency: crate::fireworks::FireworksResidency::Global,
             offline_session_enforced: false, paranoid_mode_enabled: false, paranoid_saved_posture: None,
             config_load_error: None, quarantined_config_path: None,
         }
