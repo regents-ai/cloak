@@ -763,6 +763,69 @@ fn control_text(resp: &control::Response) -> String {
 fn run_serve(args: ServeArgs) -> CliRes {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().ctx("cloak serve: failed to start async runtime")?;
     let mut cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
+    let configured_port = cfg.door_port;
+    let ignored_overrides = args.route.is_some() || args.profile.is_some() || args.local_url.is_some();
+
+    // Detect and attach to an already-running Cloak profile service before opening live
+    // spend-ledger / connected-apps writers, preventing conflicting DoorState instances.
+    if let Ok(resp) = control::send(control::Command::Status) {
+        let probe_port = rt.block_on(async {
+            if cloak_door::verify_door_connection(args.port, None).await.ok {
+                return args.port;
+            }
+            if configured_port != args.port
+                && cloak_door::verify_door_connection(configured_port, None).await.ok
+            {
+                return configured_port;
+            }
+            configured_port
+        });
+        eprintln!(
+            "Attached to running Cloak profile service ({}) on http://127.0.0.1:{probe_port} \
+             (OpenAI: http://127.0.0.1:{probe_port}/v1) — reusing live state.",
+            resp.status.state.title()
+        );
+        if resp.status.state == control::State::Paused {
+            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+        }
+        if ignored_overrides {
+            eprintln!(
+                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
+                 is owned by the running Cloak service."
+            );
+        }
+        if args.print_key {
+            eprintln!(
+                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
+                 or Connected Apps)."
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Even when the desktop control socket is absent (e.g. another standalone `cloak serve` is
+    // already running), attach cleanly to a live Cloak Door listener on `args.port` rather than
+    // spawning a second DoorState over the same spend-ledger and connected-apps files.
+    let existing_door = rt.block_on(cloak_door::verify_door_connection(args.port, None));
+    if existing_door.ok {
+        eprintln!(
+            "Attached to running Cloak Incognito on http://127.0.0.1:{} \
+             (OpenAI: http://127.0.0.1:{}/v1) — reusing live Door instance.",
+            args.port, args.port
+        );
+        if ignored_overrides {
+            eprintln!(
+                "Note: --route/--profile/--local-url apply only when starting a standalone Door."
+            );
+        }
+        if args.print_key {
+            eprintln!(
+                "Note: Existing Door already manages its own keys (use `cloak agents wire` or Connected Apps)."
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
     cfg.door_port = args.port;
     if let Some(ref raw) = args.route {
         cfg.default_route = DoorRoute::from_cli_slug(raw).ok_or_else(|| {

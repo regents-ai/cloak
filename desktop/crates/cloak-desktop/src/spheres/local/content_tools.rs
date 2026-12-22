@@ -4,14 +4,12 @@ use crate::spheres::local::library::ensure_library_rag_observers;
 use crate::spheres::local::state::{LocalUiState, local_ui_entity};
 use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::storage::reject_symlink_path;
 use cloak_ui_kit::{
     Btn, ConfirmSheet, NoticeTone, PostureBanner, ThemeTokens, UiSurface, WindowStore,
 };
 use gpui_kit::component::{ActiveTheme as _, button::Button, input::InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub(super) type ClickCb = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -33,29 +31,8 @@ pub(super) fn read_input_trimmed(slot: &Option<Entity<InputState>>, cx: &App) ->
     read_input_raw(slot, cx).trim().to_owned()
 }
 
-pub(super) fn is_regular_non_symlink(path: &Path) -> bool {
-    reject_symlink_path(path).is_ok()
-        && fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.is_file())
-}
-
-#[cfg(windows)]
 pub(crate) fn reject_windows_reparse_points(path: &Path, err_msg: &str) -> Result<(), String> {
-    use std::os::windows::fs::MetadataExt as _;
-    let mut acc = PathBuf::new();
-    for comp in path.components() {
-        acc.push(comp.as_os_str());
-        if matches!(comp, std::path::Component::Normal(_))
-            && fs::symlink_metadata(&acc).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
-        {
-            return Err(err_msg.to_owned());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub(crate) fn reject_windows_reparse_points(_path: &Path, _err_msg: &str) -> Result<(), String> {
-    Ok(())
+    cloak_desktop_service::domains::host_fs_ops::reject_windows_reparse_points(path, err_msg)
 }
 
 pub(super) fn bordered_alert_card(

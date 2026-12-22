@@ -1,15 +1,17 @@
-//! 3-OS-unified UI controller for managed Meta `muse-inference` (ExecuTorch) local
+//! 3-OS-unified pure GPUI controller for managed Meta `muse-inference` (ExecuTorch) local
 //! text/vision/video decoding.
 //!
-//! Zero raw `#[cfg(target_os)]` or `cfg!(target_os)` in this UI module: all platform capability
-//! gating flows through `cloak_platform::PlatformCapabilities::muse_inference_backend` and all
-//! process confinement lives in `cloak_desktop_service::domains::muse_inference`.
+//! Zero raw `#[cfg(target_os)]`, `std::net`, `std::fs`, or `Child` handles in this UI module:
+//! all platform capability gating flows through `cloak_platform::PlatformCapabilities` and all
+//! process confinement / loopback polling live in `cloak_desktop_service::domains::local_runtime`.
 
 use super::*;
-use crate::state::CloakSphere;
+use cloak_desktop_service::domains::local_runtime::mlx::spawn_managed_muse_process;
+use cloak_desktop_service::domains::local_runtime::{
+    ManagedLocalProcessHandle, discover_loopback_model_id, probe_loopback_health,
+};
 use cloak_desktop_service::{
     MuseInferenceDetectionReport, MuseInferenceLaunchOptions, detect_muse_inference_readonly,
-    spawn_managed_muse_inference,
 };
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{Btn, Format, InputCap, NoticeTone, Row, StatusPill, UiSurface};
@@ -17,20 +19,6 @@ use cloak_ui_kit::{Btn, Format, InputCap, NoticeTone, Row, StatusPill, UiSurface
 const MUSE_START_TIMEOUT: Duration = Duration::from_secs(120);
 const MUSE_POLL_INTERVAL: Duration = Duration::from_millis(400);
 const MUSE_HEALTH_INTERVAL: Duration = Duration::from_secs(5);
-
-pub(crate) struct ManagedMuseHandle {
-    cancel: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
-    _job: Option<ProcessJobObject>,
-    tmp_dir: Option<PathBuf>,
-}
-
-impl Drop for ManagedMuseHandle {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Release);
-        terminate_child_async(&self.child, self.tmp_dir.take());
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum ManagedMusePhase {
@@ -62,7 +50,7 @@ pub(crate) struct MuseBackendState {
     pub detection: MuseInferenceDetectionReport,
     pub disable_dflash: bool,
     pub phase: ManagedMusePhase,
-    pub handle: Option<ManagedMuseHandle>,
+    pub handle: Option<ManagedLocalProcessHandle>,
     pub error: Option<String>,
 }
 
@@ -139,33 +127,7 @@ impl MuseBackendState {
     }
 }
 
-fn discover_muse_served_model_id(port: u16, cancel: &AtomicBool) -> String {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    LoopbackProbe::managed(addr, cancel)
-        .json("/v1/models", MAX_HEALTH_BODY_BYTES)
-        .and_then(|root| {
-            root["data"]
-                .as_array()?
-                .iter()
-                .find_map(model_id)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| "glimmer_1_5".to_owned())
-}
-
 impl WorkspaceWindow {
-    fn is_local_servers_visible_for_muse(&self, cx: &App) -> bool {
-        self.active_sphere == CloakSphere::Local
-            && cx
-                .try_global::<crate::spheres::local::state::LocalWorkspaceGlobal>()
-                .and_then(|g| g.windows.get(&self.window_id))
-                .is_some_and(|e| {
-                    let s = e.read(cx);
-                    s.active_page == crate::spheres::local::registry::LocalPage::Models
-                        && s.studio_tab == StudioToolTab::LocalServers
-                })
-    }
-
     pub(in crate::spheres::local::engines) fn trigger_muse_detection(
         &self,
         cx: &mut Context<Self>,
@@ -225,8 +187,8 @@ impl WorkspaceWindow {
             .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
             .unwrap_or_else(|| "glimmer_1_5 (default export)".to_owned());
         let data_dir = self.service.data_dir();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let (handle, poll) = ManagedLocalProcessHandle::pending();
+        let cancel = poll.cancel_flag();
         let run = ent.update(cx, |s, cx| {
             s.engines.muse.stop();
             s.engines.muse.runtime_gen = s.engines.muse.runtime_gen.saturating_add(1);
@@ -236,12 +198,7 @@ impl WorkspaceWindow {
                 model_label: model_label.clone(),
                 stage: "Launching confined muse-inference server…".into(),
             };
-            s.engines.muse.handle = Some(ManagedMuseHandle {
-                cancel: Arc::clone(&cancel),
-                child: Arc::clone(&child_slot),
-                _job: None,
-                tmp_dir: None,
-            });
+            s.engines.muse.handle = Some(handle);
             cx.notify();
             s.engines.capture_run(&ent, |e| e.muse.runtime_gen)
         });
@@ -260,33 +217,29 @@ impl WorkspaceWindow {
                 });
                 let _ = weak_self.update(cx, |_, cx| cx.notify());
             };
-            let spawn_res = cx
-                .background_executor()
-                .spawn(async move {
-                    if cancel_spawn.load(Ordering::Acquire) {
-                        return Err("Cancelled before launch.".into());
-                    }
-                    spawn_managed_muse_inference(&bin, &opts, &data_dir)
-                })
-                .await;
-            let spawned = match spawn_res {
-                Ok(s) => s,
+            let spawn_res =
+                cx.background_executor()
+                    .spawn(async move {
+                        spawn_managed_muse_process(&bin, &opts, &data_dir, &cancel_spawn)
+                    })
+                    .await;
+            let (proc, meta) = match spawn_res {
+                Ok(pair) => pair,
                 Err(err) => return fail_muse(err, cx),
             };
-            let (pid, port, base_url, tmp_dir, export_has_vision, final_label) = (
-                spawned.child.id(),
-                spawned.port,
-                spawned.base_url,
-                spawned.tmp_dir,
-                spawned.export_has_vision,
-                spawned.model_label,
+            let (pid, port, base_url, export_has_vision, final_label) = (
+                meta.pid,
+                meta.port,
+                meta.base_url,
+                meta.export_has_vision,
+                meta.model_label,
             );
-            let job = ProcessJobObject::attach_pid(pid).ok();
-            *child_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(spawned.child);
+            let mut proc_opt = Some(proc);
             let installed = run.install(&weak_self, expected_svc_gen, &cancel, cx, |engines| {
                 let handle = engines.muse.handle.as_mut()?;
-                handle._job = job;
-                handle.tmp_dir = Some(tmp_dir.clone());
+                if let Some(p) = proc_opt.take() {
+                    handle.attach(p);
+                }
                 engines.muse.phase = ManagedMusePhase::Starting {
                     port,
                     model_label: final_label.clone(),
@@ -295,34 +248,24 @@ impl WorkspaceWindow {
                 Some(())
             });
             if !installed {
-                terminate_child_async(&child_slot, Some(tmp_dir));
+                // Dropping `proc_opt` automatically kills the child and cleans its temp dir.
                 return;
             }
             let _ = weak_self.update(cx, |_, cx| cx.notify());
 
-            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let deadline = Instant::now() + MUSE_START_TIMEOUT;
             let poll_child = |check_health: bool, cx: &AsyncApp| {
-                let (child, cancel) = (Arc::clone(&child_slot), Arc::clone(&cancel));
-                cx.background_executor().spawn(async move {
-                    let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(exit) = guard.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
-                        *guard = None;
-                        return (Some(exit.to_string()), None);
-                    }
-                    drop(guard);
-                    let health =
-                        check_health.then(|| LoopbackProbe::managed(addr, &cancel).health());
-                    (None, health)
-                })
+                let p = poll.clone();
+                cx.background_executor()
+                    .spawn(async move { p.poll_child_and_health(port, check_health) })
             };
             let mut ready = false;
             while Instant::now() < deadline {
-                if cancel.load(Ordering::Acquire) {
+                if poll.is_cancelled() {
                     return;
                 }
                 let (exited, health) = poll_child(true, cx).await;
-                if cancel.load(Ordering::Acquire) {
+                if poll.is_cancelled() {
                     return;
                 }
                 if let Some(code) = exited {
@@ -336,9 +279,11 @@ impl WorkspaceWindow {
                 }
                 if health.unwrap_or_default().status.as_deref() == Some("ready") {
                     let cn = Arc::clone(&cancel);
-                    let served = cx
+                    let (served, _) = cx
                         .background_executor()
-                        .spawn(async move { discover_muse_served_model_id(port, &cn) })
+                        .spawn(async move {
+                            discover_loopback_model_id(port, "glimmer_1_5", false, &cn)
+                        })
                         .await;
                     let ts = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
                     run.update(cx, |engines| {
@@ -365,22 +310,18 @@ impl WorkspaceWindow {
                     cx,
                 );
             }
-            loop {
-                cx.background_executor().timer(MUSE_HEALTH_INTERVAL).await;
-                if cancel.load(Ordering::Acquire) || !run.active(cx, |e| e.muse.handle.is_some()) {
-                    return;
-                }
-                let visible = weak_self
-                    .read_with(cx, |this, cx| this.is_local_servers_visible_for_muse(cx))
-                    .unwrap_or(false);
-                let (exited, health) = poll_child(visible, cx).await;
-                if let Some(code) = exited {
-                    return fail_muse(format!("muse-inference exited unexpectedly ({code})."), cx);
-                }
-                if let Some(h) = health {
-                    run.update(cx, |e| e.muse.record_health(h));
-                    let _ = weak_self.update(cx, |_, cx| cx.notify());
-                }
+            if let Some(code) = Self::poll_managed_health_loop(
+                &weak_self,
+                &poll,
+                port,
+                MUSE_HEALTH_INTERVAL,
+                &run,
+                (|e| e.muse.handle.is_some(), |e, h| e.muse.record_health(h)),
+                cx,
+            )
+            .await
+            {
+                fail_muse(format!("muse-inference exited unexpectedly ({code})."), cx);
             }
         })
         .detach();
@@ -399,12 +340,12 @@ impl WorkspaceWindow {
         else {
             return;
         };
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
+        let port = *port;
         self.spawn_engine_probe(
             expected_svc_gen,
-            Arc::clone(&handle.cancel),
+            handle.cancel_flag(),
             engines.capture_run(&ent, |e| e.muse.runtime_gen),
-            move |_, cancel| LoopbackProbe::managed(addr, cancel).health(),
+            move |_, cancel| probe_loopback_health(port, cancel),
             |engines, probe| engines.muse.record_health(probe),
             cx,
         );
@@ -595,29 +536,11 @@ impl WorkspaceWindow {
                 !is_running,
                 move |this, cx| {
                     this.update_local_ui(cx, |s| s.engines.muse.stop());
-                    if let Some(stopped_url) = stop_clear_url.clone()
-                        && local_ui_entity(&this.window_id, cx)
-                            .read(cx)
-                            .engines
-                            .config
-                            .approved_server_url
-                            .as_deref()
-                            == Some(stopped_url.as_str())
-                    {
-                        this.mutate_engines_config_async(
-                            move |config| {
-                                if config.approved_server_url.as_deref()
-                                    == Some(stopped_url.as_str())
-                                {
-                                    config.approved_server_url = None;
-                                    config.approved_server_kind = None;
-                                    config.routing_enabled = false;
-                                }
-                                Ok("Stopped managed muse-inference and cleared its ephemeral route.".into())
-                            },
-                            cx,
-                        );
-                    }
+                    this.clear_approved_route_if_matching(
+                        stop_clear_url.clone(),
+                        "Stopped managed muse-inference and cleared its ephemeral route.",
+                        cx,
+                    );
                 },
                 cx,
             ))
