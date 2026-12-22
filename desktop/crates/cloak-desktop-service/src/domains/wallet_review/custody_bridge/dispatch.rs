@@ -3,10 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::FileTypeExt as _;
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use chrono::Utc;
@@ -1692,26 +1688,4 @@ pub(super) fn has_verified_seal_backup(data_dir: &Path) -> bool {
                     u32::from_str_radix(&r.mode_octal, 8).is_ok_and(|m| (m & 0o077) == 0)
                 })
         })
-}
-
-pub(super) fn probe_gnosis_vpn_daemon_socket(data_dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        [
-            data_dir.join("gnosis-vpn/gnosis_vpn.sock"),
-            "/var/run/gnosis_vpn.sock".into(),
-        ]
-        .iter()
-        .any(|p| {
-            reject_symlink_path(p).is_ok()
-                && fs::symlink_metadata(p)
-                    .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_socket())
-                && UnixStream::connect(p).is_ok()
-        })
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = data_dir;
-        false
-    }
 }

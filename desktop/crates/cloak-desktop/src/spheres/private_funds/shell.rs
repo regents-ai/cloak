@@ -727,6 +727,9 @@ impl WorkspaceWindow {
             PrivateFundsRailId::Overview | PrivateFundsRailId::PqaiEthereum
         ) {
             active_rail.spec().summary.into()
+        } else if active_rail == PrivateFundsRailId::GnosisVpn {
+            "Install and pin gnosis_vpn-ctl above, then start your worker to list HOPR exit nodes."
+                .into()
         } else if st.wallet_sidecar_ready() {
             "Sync this rail or record a review to see entries here.".into()
         } else {

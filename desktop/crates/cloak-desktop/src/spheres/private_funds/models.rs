@@ -436,6 +436,9 @@ fn live_honest_rows(
     hidden: bool,
     outcomes: &[ClearSignActivityRecord],
 ) -> Vec<PrivateListRow> {
+    if rail == PrivateFundsRailId::GnosisVpn {
+        return super::gnosis_vpn::gnosis_vpn_exit_rows(st, hidden);
+    }
     let key = format!("{rail:?}");
     let mut rows: Vec<_> = outcomes
         .iter()

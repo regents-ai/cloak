@@ -744,6 +744,7 @@ default_struct! {
         pub(super) aztec: super::aztec::AztecUiState,
         #[cfg(feature = "pack-private-crypto")]
         pub(super) zama: super::zama::ZamaUiState,
+        pub(super) gnosis_vpn: super::gnosis_vpn::GnosisVpnPanelState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
         pub pending_input_sync: Option<PrivateFundsRailId>,
@@ -868,6 +869,7 @@ impl PrivateFundsUiState {
             self.aztec.cancel_in_flight();
             self.zama.cancel_in_flight();
         }
+        self.gnosis_vpn.cancel_in_flight();
         self.discard_pool_review_inner(preserve_receipt);
         (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
@@ -1208,6 +1210,7 @@ impl PrivateFundsUiState {
             self.aztec.teardown(hard_disconnect);
             self.zama.teardown(hard_disconnect);
         }
+        self.gnosis_vpn.teardown(hard_disconnect);
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations_inner(preserve_recovery);

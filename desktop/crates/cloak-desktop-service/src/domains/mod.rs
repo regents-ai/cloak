@@ -12,6 +12,7 @@ pub mod context_backend;
 pub mod door_gateway;
 pub mod external_mcp;
 pub mod frontier_local_models;
+pub mod gnosis_vpn;
 pub mod host_fs_ops;
 pub mod host_projection;
 pub mod imd;

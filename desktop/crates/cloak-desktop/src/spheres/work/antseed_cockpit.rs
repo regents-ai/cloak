@@ -359,6 +359,25 @@ impl WorkWorkbenchView {
                 if let Some(c) = rt.colony.last_payout_code.clone() {
                     t.local.antseed_cockpit.last_payout_code = Some(c);
                 }
+                if t.local
+                    .antseed_cockpit
+                    .action_note
+                    .as_ref()
+                    .is_some_and(|(_, m)| m.starts_with("Checking Node.js"))
+                {
+                    let checked = chrono::Utc::now().format("%H:%M:%S UTC");
+                    let ok = rt.cli.node_meets_minimum && rt.cli.cli_meets_minimum;
+                    let msg = if ok {
+                        format!(
+                            "Checked at {checked} — Node.js {} and @antseed/cli {} are ready.",
+                            rt.cli.node_version.as_deref().unwrap_or("ok"),
+                            rt.cli.cli_version.as_deref().unwrap_or("ok")
+                        )
+                    } else {
+                        format!("Checked at {checked} — {}", rt.cli.install_hint)
+                    };
+                    t.local.antseed_cockpit.action_note = Some((ok, msg));
+                }
                 t.local.antseed_cockpit.runtime = LiveLoadState::Loaded(rt);
                 t.local.antseed_cockpit.runtime_checked_at = Some(Instant::now());
             },
@@ -754,6 +773,22 @@ impl WorkWorkbenchView {
                 cx.write_to_clipboard(ClipboardItem::new_string(code));
                 self.local.antseed_cockpit.action_note =
                     Some((true, "Copied antseed-link payout code to clipboard.".into()));
+                cx.notify();
+            }
+            AntCmd::CopyCliInstall(cmd) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                self.local.antseed_cockpit.action_note =
+                    Some((true, format!("Copied `{cmd}` to clipboard.")));
+                cx.notify();
+            }
+            AntCmd::RefreshRuntime => {
+                let live = self.session.read(cx).clone();
+                let checked = chrono::Utc::now().format("%H:%M:%S UTC");
+                self.local.antseed_cockpit.action_note = Some((
+                    true,
+                    format!("Checking Node.js and @antseed/cli installation ({checked})…"),
+                ));
+                self.refresh_antseed_runtime_async(&live, true, true, cx);
                 cx.notify();
             }
         }
