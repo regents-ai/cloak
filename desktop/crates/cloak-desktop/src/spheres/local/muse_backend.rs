@@ -12,10 +12,7 @@ use cloak_desktop_service::{
     spawn_managed_muse_inference,
 };
 use cloak_platform::PlatformCapabilities;
-use cloak_ui_kit::{
-    action_row, btn, grouped_rows, input_bar, kv_sub, pick, quiet_value, row_sub, row_wrap,
-    status_pill,
-};
+use cloak_ui_kit::{Btn, Format, InputCap, NoticeTone, Row, StatusPill, UiSurface};
 
 const MUSE_START_TIMEOUT: Duration = Duration::from_secs(120);
 const MUSE_POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -87,17 +84,18 @@ impl Default for MuseBackendState {
 
 impl MuseBackendState {
     pub(crate) fn init_input(window: &mut Window, cx: &mut App) -> Option<Entity<InputState>> {
-        if !PlatformCapabilities::current().supports_muse_inference() {
-            return None;
-        }
-        Some(cx.new(|cx| {
-            cloak_ui_kit::capped_input(
-                window,
-                cx,
-                "Optional .pte / .ptn export folder (leave blank for pulled glimmer_1_5)",
-                4_096,
-            )
-        }))
+        PlatformCapabilities::current()
+            .supports_muse_inference()
+            .then(|| {
+                cx.new(|cx| {
+                    InputCap::capped_input(
+                        window,
+                        cx,
+                        "Optional .pte / .ptn export folder (leave blank for pulled glimmer_1_5)",
+                        4_096,
+                    )
+                })
+            })
     }
 
     pub(crate) fn runtime_gen(&self) -> u64 {
@@ -143,8 +141,7 @@ impl MuseBackendState {
 
 fn discover_muse_served_model_id(port: u16, cancel: &AtomicBool) -> String {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let probe = LoopbackProbe::managed(addr, cancel);
-    probe
+    LoopbackProbe::managed(addr, cancel)
         .json("/v1/models", MAX_HEALTH_BODY_BYTES)
         .and_then(|root| {
             root["data"]
@@ -208,21 +205,19 @@ impl WorkspaceWindow {
             return;
         }
         let engines = &ent.read(cx).engines;
-        let disable_dflash = engines.muse.disable_dflash;
-        let bin = engines.muse.detection.binary.clone();
+        let (disable_dflash, bin) = (
+            engines.muse.disable_dflash,
+            engines.muse.detection.binary.clone(),
+        );
         let model_raw = read_input_trimmed(&engines.inputs.muse_model_path, cx);
-        let report_error = |message: String, cx: &mut Context<Self>| {
-            ent.update(cx, |s, cx| {
-                s.engines.muse.error = Some(message);
+        let Some(bin) = bin else {
+            return ent.update(cx, |s, cx| {
+                s.engines.muse.error = Some(
+                    "muse-inference CLI is not installed yet. Install it and click Detect Runtime."
+                        .into(),
+                );
                 cx.notify();
             });
-        };
-        let Some(bin) = bin else {
-            return report_error(
-                "muse-inference CLI is not installed yet. Install it and click Detect Runtime."
-                    .into(),
-                cx,
-            );
         };
         let model_path = (!model_raw.is_empty()).then(|| expand_tilde(&model_raw));
         let model_label = model_path
@@ -278,12 +273,14 @@ impl WorkspaceWindow {
                 Ok(s) => s,
                 Err(err) => return fail_muse(err, cx),
             };
-            let pid = spawned.child.id();
-            let port = spawned.port;
-            let base_url = spawned.base_url;
-            let tmp_dir = spawned.tmp_dir;
-            let export_has_vision = spawned.export_has_vision;
-            let final_label = spawned.model_label;
+            let (pid, port, base_url, tmp_dir, export_has_vision, final_label) = (
+                spawned.child.id(),
+                spawned.port,
+                spawned.base_url,
+                spawned.tmp_dir,
+                spawned.export_has_vision,
+                spawned.model_label,
+            );
             let job = ProcessJobObject::attach_pid(pid).ok();
             *child_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(spawned.child);
             let installed = run.install(&weak_self, expected_svc_gen, &cancel, cx, |engines| {
@@ -306,8 +303,7 @@ impl WorkspaceWindow {
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let deadline = Instant::now() + MUSE_START_TIMEOUT;
             let poll_child = |check_health: bool, cx: &AsyncApp| {
-                let child = Arc::clone(&child_slot);
-                let cancel = Arc::clone(&cancel);
+                let (child, cancel) = (Arc::clone(&child_slot), Arc::clone(&cancel));
                 cx.background_executor().spawn(async move {
                     let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(exit) = guard.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
@@ -326,20 +322,19 @@ impl WorkspaceWindow {
                     return;
                 }
                 let (exited, health) = poll_child(true, cx).await;
-                let health = health.unwrap_or_default();
                 if cancel.load(Ordering::Acquire) {
                     return;
                 }
                 if let Some(code) = exited {
-                    fail_muse(
+                    return fail_muse(
                         format!(
-                            "muse-inference exited before becoming ready ({code}). Verify your macOS 26.2+ / GPU driver and pulled export."
+                            "muse-inference exited before becoming ready ({code}). \
+                             Verify your macOS 26.2+ / GPU driver and pulled export."
                         ),
                         cx,
                     );
-                    return;
                 }
-                if health.status.as_deref() == Some("ready") {
+                if health.unwrap_or_default().status.as_deref() == Some("ready") {
                     let cn = Arc::clone(&cancel);
                     let served = cx
                         .background_executor()
@@ -370,7 +365,6 @@ impl WorkspaceWindow {
                     cx,
                 );
             }
-
             loop {
                 cx.background_executor().timer(MUSE_HEALTH_INTERVAL).await;
                 if cancel.load(Ordering::Acquire) || !run.active(cx, |e| e.muse.handle.is_some()) {
@@ -381,8 +375,7 @@ impl WorkspaceWindow {
                     .unwrap_or(false);
                 let (exited, health) = poll_child(visible, cx).await;
                 if let Some(code) = exited {
-                    fail_muse(format!("muse-inference exited unexpectedly ({code})."), cx);
-                    return;
+                    return fail_muse(format!("muse-inference exited unexpectedly ({code})."), cx);
                 }
                 if let Some(h) = health {
                     run.update(cx, |e| e.muse.record_health(h));
@@ -426,27 +419,36 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let caps = PlatformCapabilities::current();
         if !caps.supports_muse_inference() {
-            let rows = vec![kv_sub(
-                "Managed Local Video Runtime (muse-inference · ExecuTorch)",
-                caps.muse_inference_install_hint(),
-                "macOS arm64 & Linux x86_64",
+            return UiSurface::group_rows(
+                "studio-muse-managed-group",
+                [Row::kv_sub(
+                    "Managed Local Video Runtime (muse-inference · ExecuTorch)",
+                    caps.muse_inference_install_hint(),
+                    "macOS arm64 & Linux x86_64",
+                    cx,
+                )],
                 cx,
-            )];
-            return grouped_rows("studio-muse-managed-group", rows, cx).into_any_element();
+            )
+            .into_any_element();
         }
 
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let live = (break_mode == BreakUiMode::Normal).then_some(&ui.engines);
+        let has_live = live.is_some();
         let probing = live.is_some_and(|s| s.muse.probing);
         let det = live.map(|s| s.muse.detection.clone()).unwrap_or_default();
         let disable_dflash = ui.engines.muse.disable_dflash;
+        let muse_probed = ui.engines.muse.probed;
+        let muse_err = live.and_then(|s| s.muse.error.clone());
         let phase = live.map(|s| s.muse.phase.clone()).unwrap_or_default();
         let model_inp = ui.engines.inputs.muse_model_path.clone();
+        let approved_url = ui.engines.config.approved_server_url.clone();
+        let routing_enabled = ui.engines.config.routing_enabled;
         let is_running = matches!(
             phase,
             ManagedMusePhase::Starting { .. } | ManagedMusePhase::Running { .. }
         );
-        let controls_disabled = locked || fixture || live.is_none();
+        let controls_disabled = locked || fixture || !has_live;
         let can_start = !controls_disabled && !is_running && det.binary.is_some();
 
         let (status_badge, status_tone, status_detail) = match &phase {
@@ -454,7 +456,8 @@ impl WorkspaceWindow {
                 "Stopped",
                 NoticeTone::Neutral,
                 format!(
-                    "{} Strictly bound to 127.0.0.1 with offline env (zero cloud upload). Stops automatically on Lock or close.",
+                    "{} Strictly bound to 127.0.0.1 with offline env (zero cloud upload). \
+                     Stops automatically on Lock or close.",
                     caps.muse_inference_video_pipeline_label()
                 ),
             ),
@@ -480,7 +483,7 @@ impl WorkspaceWindow {
                     None => "default export",
                 };
                 (
-                    pick(health == "ready", "Running", "Degraded"),
+                    Format::pick(health == "ready", "Running", "Degraded"),
                     if health == "ready" {
                         NoticeTone::LiveGreen
                     } else {
@@ -495,42 +498,45 @@ impl WorkspaceWindow {
             ManagedMusePhase::Failed(msg) => ("Failed", NoticeTone::ErrorRed, msg.clone()),
         };
 
+        let install_sub = if fixture && break_mode == BreakUiMode::Normal {
+            "Offline fixture mode active — host runtime detection is skipped.".into()
+        } else if let Some(ref b) = det.binary {
+            format!("Installed · {} · {}", b.source_label, b.path.display())
+        } else if muse_probed && break_mode == BreakUiMode::Normal {
+            det.install_hint.clone()
+        } else {
+            "Not checked yet (click Detect Runtime).".into()
+        };
+
         let mut rows: Vec<AnyElement> = vec![
-            action_row(
+            Row::view_action(
                 "Managed Local Video & Vision Runtime (muse-inference · ExecuTorch)",
                 status_detail,
                 (
                     "muse-runtime-detect-btn",
-                    pick(probing, "Detecting…", "Detect Runtime"),
+                    Format::pick(probing, "Detecting…", "Detect Runtime"),
                     Btn::Ghost,
                     probing || controls_disabled,
                 ),
-                cx.listener(|this, _, _, cx| this.trigger_muse_detection(cx)),
+                |this, cx| this.trigger_muse_detection(cx),
                 cx,
             ),
-            row_sub(
+            Row::sub(
                 "Installation & Speculative Decoding",
-                if fixture && break_mode == BreakUiMode::Normal {
-                    "Offline fixture mode active — host runtime detection is skipped.".into()
-                } else if let Some(ref b) = det.binary {
-                    format!("Installed · {} · {}", b.source_label, b.path.display())
-                } else if ui.engines.muse.probed && break_mode == BreakUiMode::Normal {
-                    det.install_hint.clone()
-                } else {
-                    "Not checked yet (click Detect Runtime).".into()
-                },
-                row_wrap()
-                    .child(status_pill(status_badge, status_tone, cx))
-                    .child(btn(
+                install_sub,
+                UiSurface::row_wrap()
+                    .child(StatusPill::label(status_badge, status_tone, cx))
+                    .child(Btn::view(
                         "muse-dflash-toggle",
-                        pick(disable_dflash, "DFlash2: Off", "DFlash2: On"),
+                        Format::pick(disable_dflash, "DFlash2: Off", "DFlash2: On"),
                         choice_kind(!disable_dflash),
-                        locked || is_running || live.is_none(),
-                        cx.listener(|this, _, _, cx| {
+                        locked || is_running || !has_live,
+                        |this, cx| {
                             this.update_local_ui(cx, |s| {
                                 s.engines.muse.disable_dflash = !s.engines.muse.disable_dflash;
                             });
-                        }),
+                        },
+                        cx,
                     )),
                 cx,
             ),
@@ -538,7 +544,7 @@ impl WorkspaceWindow {
 
         if !det.skipped_symlinks.is_empty() {
             rows.push(
-                quiet_value(
+                UiSurface::quiet(
                     format!(
                         "Skipped untrusted symlinked muse-inference paths: {}",
                         det.skipped_symlinks.join(", ")
@@ -552,7 +558,7 @@ impl WorkspaceWindow {
             "muse-runtime-err",
             NoticeTone::ErrorRed,
             "muse-inference Error",
-            live.and_then(|s| s.muse.error.clone()),
+            muse_err,
             cx,
         ));
 
@@ -563,68 +569,70 @@ impl WorkspaceWindow {
         let stop_clear_url = running_url.clone();
         let is_routed = running_url
             .as_deref()
-            .is_some_and(|u| ui.engines.config.approved_server_url.as_deref() == Some(u))
-            && ui.engines.config.routing_enabled;
+            .is_some_and(|u| approved_url.as_deref() == Some(u))
+            && routing_enabled;
 
-        let controls = row_wrap()
+        let controls = UiSurface::row_wrap()
             .child(Self::path_button(
                 "muse-model-browse-btn",
                 "Export Folder…",
                 EnginePath::Muse,
-                locked || is_running || live.is_none(),
+                locked || is_running || !has_live,
                 cx,
             ))
-            .child(btn(
+            .child(Btn::view(
                 "muse-runtime-start-btn",
                 "Start",
                 Btn::Primary,
                 !can_start,
-                cx.listener(|this, _, _, cx| this.start_managed_muse_runtime(cx)),
+                |this, cx| this.start_managed_muse_runtime(cx),
+                cx,
             ))
-            .child(btn(
+            .child(Btn::view(
                 "muse-runtime-stop-btn",
                 "Stop",
                 Btn::Danger,
                 !is_running,
-                cx.listener(move |this, _, _, cx| {
+                move |this, cx| {
                     this.update_local_ui(cx, |s| s.engines.muse.stop());
-                    if let Some(stopped_url) = stop_clear_url.clone() {
-                        let matches_approved = local_ui_entity(&this.window_id, cx)
+                    if let Some(stopped_url) = stop_clear_url.clone()
+                        && local_ui_entity(&this.window_id, cx)
                             .read(cx)
                             .engines
                             .config
                             .approved_server_url
                             .as_deref()
-                            == Some(stopped_url.as_str());
-                        if matches_approved {
-                            this.mutate_engines_config_async(
-                                move |config| {
-                                    if config.approved_server_url.as_deref()
-                                        == Some(stopped_url.as_str())
-                                    {
-                                        config.approved_server_url = None;
-                                        config.approved_server_kind = None;
-                                        config.routing_enabled = false;
-                                    }
-                                    Ok("Stopped managed muse-inference and cleared its ephemeral route.".into())
-                                },
-                                cx,
-                            );
-                        }
+                            == Some(stopped_url.as_str())
+                    {
+                        this.mutate_engines_config_async(
+                            move |config| {
+                                if config.approved_server_url.as_deref()
+                                    == Some(stopped_url.as_str())
+                                {
+                                    config.approved_server_url = None;
+                                    config.approved_server_kind = None;
+                                    config.routing_enabled = false;
+                                }
+                                Ok("Stopped managed muse-inference and cleared its ephemeral route.".into())
+                            },
+                            cx,
+                        );
                     }
-                }),
+                },
+                cx,
             ))
             .when_some(running_url, |bar, url| {
-                bar.child(btn(
+                bar.child(Btn::view(
                     "muse-runtime-health-btn",
                     "Check Health",
                     Btn::Ghost,
                     controls_disabled,
-                    cx.listener(|this, _, _, cx| this.check_managed_muse_health_now(cx)),
+                    |this, cx| this.check_managed_muse_health_now(cx),
+                    cx,
                 ))
                 .child(Self::config_button(
                     "muse-runtime-route-btn",
-                    pick(is_routed, "Active for Local Video", "Use for Local Video"),
+                    Format::pick(is_routed, "Active for Local Video", "Use for Local Video"),
                     choice_kind(!is_routed),
                     is_routed || controls_disabled,
                     move |config| {
@@ -642,8 +650,9 @@ impl WorkspaceWindow {
                 ))
             });
         rows.push(
-            input_bar("muse-model-path-input", model_inp.as_ref(), controls).into_any_element(),
+            UiSurface::input_bar("muse-model-path-input", model_inp.as_ref(), controls)
+                .into_any_element(),
         );
-        grouped_rows("studio-muse-managed-group", rows, cx).into_any_element()
+        UiSurface::group_rows("studio-muse-managed-group", rows, cx).into_any_element()
     }
 }
