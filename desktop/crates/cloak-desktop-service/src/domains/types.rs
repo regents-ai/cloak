@@ -137,8 +137,6 @@ impl PresenceEvidence {
         }
     }
 
-    /// Unverified marker (used for zero-effect Decline actions or explicit denials).
-    /// External crates cannot construct or mutate a verified `PresenceEvidence`.
     pub fn unverified(auth_generation: u64, reason: impl Into<String>) -> Self {
         Self {
             owner_principal_id: Uuid::nil(),
@@ -153,28 +151,28 @@ impl PresenceEvidence {
     }
 
     pub(crate) fn from_platform_payload(
-        expected_principal_id: Uuid,
-        expected_device_id: &str,
-        expected_nonce: &str,
+        principal: Uuid,
+        device: &str,
+        nonce: &str,
         lock_epoch: u64,
-        payload: cloak_platform::PresenceEvidencePayload,
+        p: cloak_platform::PresenceEvidencePayload,
     ) -> Self {
-        let verified = payload.verified
-            && payload.mechanism != cloak_platform::PresenceMechanism::Unavailable
-            && !expected_principal_id.is_nil()
-            && !expected_device_id.trim().is_empty()
-            && !expected_nonce.trim().is_empty()
-            && payload.owner_principal_id == expected_principal_id.to_string()
-            && payload.device_id == expected_device_id
-            && payload.nonce == expected_nonce;
+        let verified = p.verified
+            && p.mechanism != cloak_platform::PresenceMechanism::Unavailable
+            && !principal.is_nil()
+            && !device.trim().is_empty()
+            && !nonce.trim().is_empty()
+            && p.owner_principal_id == principal.to_string()
+            && p.device_id == device
+            && p.nonce == nonce;
         Self {
-            owner_principal_id: expected_principal_id,
-            device_id: payload.device_id,
-            auth_generation: payload.auth_generation,
+            owner_principal_id: principal,
+            device_id: p.device_id,
+            auth_generation: p.auth_generation,
             lock_epoch,
-            nonce: payload.nonce,
+            nonce: p.nonce,
             verified,
-            reason: payload.reason,
+            reason: p.reason,
             simulated: false,
         }
     }
@@ -182,44 +180,39 @@ impl PresenceEvidence {
     pub fn owner_principal_id(&self) -> Uuid {
         self.owner_principal_id
     }
-
     pub fn device_id(&self) -> &str {
         &self.device_id
     }
-
     pub fn auth_generation(&self) -> u64 {
         self.auth_generation
     }
-
     pub fn is_verified(&self) -> bool {
         self.verified
     }
-
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
     }
 
     pub(crate) fn is_authorized_for(
         &self,
-        expected_principal_id: Uuid,
-        expected_device_id: &str,
-        live_generation: u64,
-        live_lock_epoch: u64,
+        principal: Uuid,
+        device: &str,
+        live_gen: u64,
+        live_epoch: u64,
         fixture_mode: bool,
     ) -> bool {
-        if !self.verified || self.auth_generation != live_generation {
-            return false;
-        }
-        if self.device_id.trim().is_empty() || self.owner_principal_id.is_nil() {
-            return false;
-        }
-        if self.simulated {
-            return fixture_mode;
-        }
-        self.owner_principal_id == expected_principal_id
-            && self.device_id == expected_device_id
-            && self.lock_epoch == live_lock_epoch
-            && !self.nonce.trim().is_empty()
+        self.verified
+            && self.auth_generation == live_gen
+            && !self.device_id.trim().is_empty()
+            && !self.owner_principal_id.is_nil()
+            && if self.simulated {
+                fixture_mode
+            } else {
+                self.owner_principal_id == principal
+                    && self.device_id == device
+                    && self.lock_epoch == live_epoch
+                    && !self.nonce.trim().is_empty()
+            }
     }
 }
 
@@ -309,8 +302,6 @@ pub struct ServiceSnapshot {
     pub recent_audit: Vec<RedactedEventSummary>,
 }
 
-/// Scope binding every saved-chat persistence acknowledgment to a single service generation,
-/// workspace root, thread ID, and thread generation so stale or cross-workspace acks are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveAckScope {
@@ -320,9 +311,6 @@ pub struct SaveAckScope {
     pub thread_gen: u64,
 }
 
-/// Result of attempting to persist a saved-chat snapshot revision (`snapshot_seq`).
-/// Delivered in-order (never coalesced) so an older acknowledgment (e.g. `41`) never clears a
-/// newer failure or hides a pending snapshot (`43`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSaveAck {
@@ -396,10 +384,7 @@ pub enum ServiceEventKind {
 }
 
 impl ServiceEventKind {
-    /// Returns `true` for durable ledger-backed events whose sequence advances the subscriber
-    /// cursor. Coalesced UI wake events (`ProgressCoalesced`, `WorkspaceUpdated`) carry a shared
-    /// snapshot cursor and MUST NOT pollute durable sequence tracking.
-    pub fn is_durable(&self) -> bool {
+    fn is_durable(&self) -> bool {
         !matches!(
             self,
             Self::ProgressCoalesced { .. }
@@ -420,15 +405,12 @@ pub struct ServiceEvent {
     pub kind: ServiceEventKind,
 }
 
-/// Lock-free drain outcome separating queue drain from snapshot resync so callers
-/// drop `EventSubscriber` locks BEFORE acquiring `DesktopService` locks (no AB-BA deadlock).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrainOutcome {
     Events(Vec<ServiceEvent>),
     ResyncNeeded { last_delivered_seq: u64 },
 }
 
-/// Bounded cursor-ordered event subscriber with separate coalesced progress & resnapshot fallback.
 #[derive(Debug)]
 pub struct EventSubscriber {
     capacity: usize,
@@ -456,55 +438,40 @@ impl EventSubscriber {
         }
     }
 
-    /// Event-driven wakeup channel signaled (non-blocking, coalesced) whenever an event arrives.
     pub fn wakeup_receiver(&self) -> smol::channel::Receiver<()> {
         self.wakeup_rx.clone()
     }
-
-    /// Re-signals the bounded wakeup channel (used for backoff retry after a transient resync error).
     pub fn rearm_wakeup(&self) {
         let _ = self.wakeup_tx.try_send(());
     }
-
-    /// Highest durable ledger sequence delivered to this subscriber.
     pub fn last_delivered_seq(&self) -> u64 {
         self.last_delivered_seq
     }
 
-    pub(crate) fn push_event(&mut self, event: ServiceEvent) {
+    pub(crate) fn push_event(&mut self, mut ev: ServiceEvent) {
         use ServiceEventKind::{ProgressCoalesced, WorkspaceUpdated};
-
-        let mut event = event;
-        match &mut event.kind {
-            ProgressCoalesced { .. } => self.coalesced_progress = Some(event),
+        match &mut ev.kind {
+            ProgressCoalesced { .. } => self.coalesced_progress = Some(ev),
             WorkspaceUpdated { thread_id, .. } => {
-                // Keep the latest sequence, but refresh all views if multiple threads changed.
-                let previous = self.coalesced_workspace.as_ref().map(|ev| &ev.kind);
-                if let Some(WorkspaceUpdated { thread_id: old, .. }) = previous
+                if let Some(WorkspaceUpdated { thread_id: old, .. }) =
+                    self.coalesced_workspace.as_ref().map(|e| &e.kind)
                     && old != thread_id
                 {
                     *thread_id = None;
                 }
-                self.coalesced_workspace = Some(event);
+                self.coalesced_workspace = Some(ev);
             }
             _ => {
                 if self.queue.len() >= self.capacity {
                     self.queue.pop_front();
                     self.overflowed = true;
                 }
-                self.queue.push_back(event);
+                self.queue.push_back(ev);
             }
         }
         self.rearm_wakeup();
     }
 
-    pub fn needs_resync(&self) -> bool {
-        self.overflowed
-    }
-
-    /// Drains queued events without invoking any external callback while holding the subscriber lock.
-    /// When `DrainOutcome::ResyncNeeded` is returned, `overflowed` stays `true` until the caller
-    /// successfully builds a snapshot and commits [`Self::apply_snapshot_resync`].
     pub fn drain_events(&mut self) -> DrainOutcome {
         if self.overflowed {
             return DrainOutcome::ResyncNeeded {
@@ -512,24 +479,19 @@ impl EventSubscriber {
             };
         }
         let mut out: Vec<ServiceEvent> = self.queue.drain(..).collect();
-        for ev in &out {
-            if ev.kind.is_durable() {
-                self.last_delivered_seq = self.last_delivered_seq.max(ev.seq);
-            }
+        for ev in out.iter().filter(|e| e.kind.is_durable()) {
+            self.last_delivered_seq = self.last_delivered_seq.max(ev.seq);
         }
         out.extend(self.coalesced_progress.take());
         out.extend(self.coalesced_workspace.take());
         DrainOutcome::Events(out)
     }
 
-    /// Commits a successful snapshot resync at `snap_seq`: clears `overflowed`, advances durable
-    /// `last_delivered_seq`, prunes durable events `<= snap_seq` while retaining durable events
-    /// `> snap_seq` and independent coalesced UI wakes, and re-signals wakeup if work remains.
     pub fn apply_snapshot_resync(&mut self, snap_seq: u64) {
         self.overflowed = false;
         self.last_delivered_seq = self.last_delivered_seq.max(snap_seq);
         self.queue
-            .retain(|ev| ev.seq > snap_seq || !ev.kind.is_durable());
+            .retain(|e| e.seq > snap_seq || !e.kind.is_durable());
         if !self.queue.is_empty()
             || self.coalesced_progress.is_some()
             || self.coalesced_workspace.is_some()
@@ -538,13 +500,6 @@ impl EventSubscriber {
         }
     }
 
-    /// Records the cursor sequence delivered by a snapshot resync (alias for [`Self::apply_snapshot_resync`]).
-    pub fn note_resync_seq(&mut self, seq: u64) {
-        self.apply_snapshot_resync(seq);
-    }
-
-    /// Legacy single-threaded drain helper kept for existing test compatibility.
-    /// Concurrent callers MUST use [`Self::drain_events`] or `DesktopService::drain_subscriber`.
     pub fn drain(&mut self, snapshot_fn: impl FnOnce() -> ServiceSnapshot) -> Vec<ServiceEvent> {
         if let DrainOutcome::Events(events) = self.drain_events() {
             return events;
@@ -571,8 +526,6 @@ pub const DOOR_GATEWAY_POLICY_VERSION: u32 = 1;
 pub const MIN_DOOR_PORT: u16 = 1024;
 pub const MAX_DOOR_PORT: u16 = u16::MAX;
 
-/// Shared persistent policy file at `<data_dir>/door-gateway-policy.json` (shared with Wave 8B).
-/// Always merged field-by-field so sibling keys remain untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DoorGatewayPolicy {
@@ -597,7 +550,6 @@ impl Default for DoorGatewayPolicy {
     }
 }
 
-/// Field-scoped mutation request for `DesktopService::door_gateway_apply_config`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoorGatewayConfig {
@@ -660,8 +612,6 @@ pub struct DoorRewriteSnapshot {
     pub detail: String,
 }
 
-/// Live snapshot of the persistent `CloakDoor` (`127.0.0.1`) gateway, Paranoid Mode,
-/// Tor cover traffic, and local prompt rewriter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoorGatewaySnapshot {

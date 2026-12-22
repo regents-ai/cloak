@@ -100,14 +100,6 @@ impl BoundlessRailKind {
         }
     }
 
-    pub const fn unit_label(self) -> &'static str {
-        match self {
-            Self::Tempo => "USDC.e",
-            Self::BaseX402 => "USDC",
-            Self::ApiKey => "USD",
-        }
-    }
-
     pub const fn presets_micro_usd(self) -> &'static [u64] {
         match self {
             Self::Tempo => BOUNDLESS_TEMPO_PRESET_CAPS,
@@ -626,17 +618,7 @@ impl DesktopService {
     pub fn boundless_snapshot(&self) -> BoundlessServiceSnapshot {
         let (policy, spend_snap) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
-        let (
-            ws_root,
-            ro,
-            policy_epoch,
-            service_gen,
-            apps_paused,
-            tor_available,
-            active,
-            passes,
-            receipts,
-        ) = {
+        let (ws_root, ro, tor_available, active, passes, receipts) = {
             let g = self.lock_inner();
             let now = Instant::now();
             let live_session = g
@@ -659,30 +641,23 @@ impl DesktopService {
             (
                 g.workspace_agent.workspace_root.clone(),
                 g.readonly_host_dir.clone(),
-                g.meta.policy_epoch,
-                g.meta.service_generation,
-                g.meta.apps_paused,
                 g.meta.tor_available,
                 live_session,
                 g.boundless.active_passes.len(),
-                g.boundless
-                    .recent_receipts
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
+                g.boundless.recent_receipts.iter().cloned().collect(),
             )
         };
-        let _ = (policy_epoch, service_gen, apps_paused);
         let cfg = load_readonly_config(&ws_root, ro.as_deref());
-        let wallet = load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
-            .ok()
-            .flatten();
+        let payer_address =
+            load_provider_wallet_readonly(WalletKind::Tempo, &ws_root, ro.as_deref())
+                .ok()
+                .flatten()
+                .map(|(addr, _)| addr);
         let api_key_ready =
             load_provider_api_key_readonly("boundless_key", &ws_root, ro.as_deref())
                 .ok()
                 .flatten()
                 .is_some();
-        let payer_address = wallet.as_ref().map(|(addr, _)| addr.clone());
         let wallet_ready = payer_address.is_some();
 
         BoundlessServiceSnapshot {
@@ -879,6 +854,75 @@ impl DesktopService {
         }
     }
 
+    fn resolve_boundless_rail_session(
+        g: &ServiceInner,
+        spend: (&str, u64),
+        rail: BoundlessRailKind,
+        model: &str,
+        transport: &str,
+        payer: Option<&str>,
+        nanocode: bool,
+    ) -> Result<(Option<Uuid>, u64), String> {
+        let (spend_fp, per_call) = spend;
+        if nanocode {
+            if g.meta.locked {
+                return Err("Unlock Cloak before running Nanocode on Boundless.".into());
+            }
+            if g.meta.offline_session_enforced {
+                return Err(
+                    "Nanocode on Boundless is paused while Offline Session is active.".into(),
+                );
+            }
+            if g.meta.apps_paused {
+                return Err("Resume Connected Apps before running Nanocode on Boundless.".into());
+            }
+            if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
+                return Err(
+                    "Switch Allowed connections to Private Cloud to run Nanocode on Boundless."
+                        .into(),
+                );
+            }
+        } else if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
+            return Err("Boundless is unavailable in the current posture.".into());
+        }
+        let now = Instant::now();
+        let session = g.boundless.active_session.as_ref().filter(|s| {
+            s.is_live(
+                now,
+                g.meta.policy_epoch,
+                g.meta.service_generation,
+                spend_fp,
+                g.meta.apps_paused,
+            ) && s.matches_request(rail, model, transport, payer)
+        });
+        match (rail, session) {
+            (BoundlessRailKind::BaseX402 | BoundlessRailKind::Tempo, Some(s)) => {
+                let rem = s.remaining_micro_usd().unwrap_or(u64::MAX);
+                Ok((
+                    Some(s.session_id),
+                    per_call.min(s.per_call_cap_micro_usd).min(rem),
+                ))
+            }
+            (BoundlessRailKind::BaseX402, None) if nanocode => Err(
+                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
+                 composer or in Cloud → Boundless before running Nanocode on Base x402."
+                    .into(),
+            ),
+            (BoundlessRailKind::BaseX402, None) => Err(
+                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
+                 composer or in Cloud → Boundless before paying on Base."
+                    .into(),
+            ),
+            (BoundlessRailKind::Tempo, None) if nanocode => Err(
+                "Authorize a 1-hour Tempo session (standard limits or custom USD cap) above the \
+                 composer or in Cloud → Boundless before running Nanocode on Tempo."
+                    .into(),
+            ),
+            (BoundlessRailKind::Tempo, None) => Ok((None, per_call)),
+            (BoundlessRailKind::ApiKey, maybe_s) => Ok((maybe_s.map(|s| s.session_id), per_call)),
+        }
+    }
+
     /// Strictly side-effect-free pre-check verifying that Nanocode can mint a scoped
     /// `AgentPass` on this Boundless rail right now (called before allocating a thread turn).
     pub(crate) fn precheck_boundless_agent_session(
@@ -891,52 +935,17 @@ impl DesktopService {
         let (policy, _) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
-        let now = Instant::now();
         let g = self.lock_inner();
-        if g.meta.locked {
-            return Err("Unlock Cloak before running Nanocode on Boundless.".into());
-        }
-        if g.meta.offline_session_enforced {
-            return Err("Nanocode on Boundless is paused while Offline Session is active.".into());
-        }
-        if g.meta.apps_paused {
-            return Err("Resume Connected Apps before running Nanocode on Boundless.".into());
-        }
-        if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
-            return Err(
-                "Switch Allowed connections to Private Cloud to run Nanocode on Boundless.".into(),
-            );
-        }
-        let session = g.boundless.active_session.as_ref().filter(|s| {
-            s.is_live(
-                now,
-                g.meta.policy_epoch,
-                g.meta.service_generation,
-                &spend_fp,
-                g.meta.apps_paused,
-            ) && s.matches_request(rail, model, transport, payer)
-        });
-        match (rail, session) {
-            (BoundlessRailKind::BaseX402, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(s.per_call_cap_micro_usd);
-                Ok(per_call.min(s.per_call_cap_micro_usd).min(rem))
-            }
-            (BoundlessRailKind::BaseX402, None) => Err(
-                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
-                 composer or in Cloud → Boundless before running Nanocode on Base x402."
-                    .into(),
-            ),
-            (BoundlessRailKind::Tempo, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(per_call);
-                Ok(per_call.min(s.per_call_cap_micro_usd).min(rem))
-            }
-            (BoundlessRailKind::Tempo, None) => Err(
-                "Authorize a 1-hour Tempo session (standard limits or custom USD cap) above the \
-                 composer or in Cloud → Boundless before running Nanocode on Tempo."
-                    .into(),
-            ),
-            (BoundlessRailKind::ApiKey, _) => Ok(per_call),
-        }
+        Self::resolve_boundless_rail_session(
+            &g,
+            (&spend_fp, per_call),
+            rail,
+            model,
+            transport,
+            payer,
+            true,
+        )
+        .map(|(_, cap)| cap)
     }
 
     /// Mints a scoped, ephemeral `AgentPass` for a single Nanocode run on a Boundless rail.
@@ -954,64 +963,16 @@ impl DesktopService {
         let (policy, _) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
-        let now = Instant::now();
         let mut g = self.lock_inner();
-        if g.meta.locked {
-            return Err("Unlock Cloak before running Nanocode on Boundless.".into());
-        }
-        if g.meta.offline_session_enforced {
-            return Err("Nanocode on Boundless is paused while Offline Session is active.".into());
-        }
-        if g.meta.apps_paused {
-            return Err("Resume Connected Apps before running Nanocode on Boundless.".into());
-        }
-        if !wire_to_profile(&g.meta.security_profile).allows_token_inference() {
-            return Err(
-                "Switch Allowed connections to Private Cloud to run Nanocode on Boundless.".into(),
-            );
-        }
-        let session = g.boundless.active_session.as_ref().filter(|s| {
-            s.is_live(
-                now,
-                g.meta.policy_epoch,
-                g.meta.service_generation,
-                &spend_fp,
-                g.meta.apps_paused,
-            ) && s.matches_request(rail, model, transport, payer)
-        });
-
-        let (session_id, effective_cap) = match (rail, session) {
-            (BoundlessRailKind::BaseX402, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(s.per_call_cap_micro_usd);
-                (
-                    Some(s.session_id),
-                    per_call.min(s.per_call_cap_micro_usd).min(rem),
-                )
-            }
-            (BoundlessRailKind::BaseX402, None) => {
-                return Err(
-                    "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
-                     composer or in Cloud → Boundless before running Nanocode on Base x402."
-                        .into(),
-                );
-            }
-            (BoundlessRailKind::Tempo, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(per_call);
-                (
-                    Some(s.session_id),
-                    per_call.min(s.per_call_cap_micro_usd).min(rem),
-                )
-            }
-            (BoundlessRailKind::Tempo, None) => {
-                return Err(
-                    "Authorize a 1-hour Tempo session (standard limits or custom USD cap) above \
-                     the composer or in Cloud → Boundless before running Nanocode on Tempo."
-                        .into(),
-                );
-            }
-            (BoundlessRailKind::ApiKey, maybe_s) => (maybe_s.map(|s| s.session_id), per_call),
-        };
-
+        let (session_id, effective_cap) = Self::resolve_boundless_rail_session(
+            &g,
+            (&spend_fp, per_call),
+            rail,
+            model,
+            transport,
+            payer,
+            true,
+        )?;
         let pass_id = Uuid::new_v4();
         let (policy_epoch, service_generation) = (g.meta.policy_epoch, g.meta.service_generation);
         g.boundless.active_passes.insert(
@@ -1105,43 +1066,16 @@ impl DesktopService {
         let (policy, _) = self.live_spend_policy_and_snapshot();
         let spend_fp = spend_policy_fingerprint(&policy);
         let per_call = effective_boundless_per_call_cap_micro_usd(&policy);
-        let now = Instant::now();
         let g = self.lock_inner();
-        if g.meta.locked || g.meta.offline_session_enforced || g.meta.apps_paused {
-            return Err("Boundless is unavailable in the current posture.".into());
-        }
-        let session = g.boundless.active_session.as_ref().filter(|s| {
-            s.is_live(
-                now,
-                g.meta.policy_epoch,
-                g.meta.service_generation,
-                &spend_fp,
-                g.meta.apps_paused,
-            ) && s.matches_request(rail, model, transport, payer)
-        });
-        match (rail, session) {
-            (BoundlessRailKind::BaseX402, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(per_call);
-                Ok((
-                    Some(s.session_id),
-                    per_call.min(s.per_call_cap_micro_usd).min(rem),
-                ))
-            }
-            (BoundlessRailKind::BaseX402, None) => Err(
-                "Authorize a 1-hour Base x402 session (preset or custom USD cap) above the \
-                 composer or in Cloud → Boundless before paying on Base."
-                    .into(),
-            ),
-            (BoundlessRailKind::Tempo, Some(s)) => {
-                let rem = s.remaining_micro_usd().unwrap_or(per_call);
-                Ok((
-                    Some(s.session_id),
-                    per_call.min(s.per_call_cap_micro_usd).min(rem),
-                ))
-            }
-            (BoundlessRailKind::Tempo, None) => Ok((None, per_call)),
-            (BoundlessRailKind::ApiKey, maybe_s) => Ok((maybe_s.map(|s| s.session_id), per_call)),
-        }
+        Self::resolve_boundless_rail_session(
+            &g,
+            (&spend_fp, per_call),
+            rail,
+            model,
+            transport,
+            payer,
+            false,
+        )
     }
 
     /// Atomically checks and deducts an upfront micro-USD amount against an active 1-hour
@@ -1504,6 +1438,37 @@ impl DesktopService {
         Ok(self.cloud_routing_snapshot())
     }
 
+    fn mutate_connected_apps_file<R: Default>(
+        &self,
+        err_prefix: &str,
+        mutate: impl FnOnce(&mut Vec<cloak_core::state::ConnectedAppRecord>) -> (bool, R),
+    ) -> Result<R, ServiceError> {
+        let path = self.data_dir().join("connected-apps.json");
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(R::default());
+        }
+        crate::domains::agent_home::reject_store_and_lock_symlink(&path, "connected-apps.json")
+            .map_err(ServiceError::ExecutionBlocked)?;
+        cloak_core::storage::with_file_lock::<R, std::io::Error>(&path, || {
+            cloak_core::storage::reject_symlink_path(&path)?;
+            let mut apps: Vec<cloak_core::state::ConnectedAppRecord> =
+                cloak_core::app_platform::read_bounded_json(
+                    &path,
+                    cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
+                )?
+                .unwrap_or_default();
+            let (changed, out) = mutate(&mut apps);
+            if changed {
+                let mut bytes = serde_json::to_vec_pretty(&apps)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                bytes.push(b'\n');
+                cloak_core::storage::write_owner_only_atomically(&path, &bytes)?;
+            }
+            Ok(out)
+        })
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("{err_prefix}: {e}")))
+    }
+
     /// Sets or clears a per-app daily spend cap across all connected cloud coding apps.
     pub fn cloud_routing_apply_allowance(
         &self,
@@ -1514,40 +1479,18 @@ impl DesktopService {
                 "Unlock Cloak before updating spending caps.".into(),
             ));
         }
-        let path = self.data_dir().join("connected-apps.json");
-        if std::fs::symlink_metadata(&path).is_err() {
-            return Ok(0);
-        }
-        crate::domains::agent_home::reject_store_and_lock_symlink(&path, "connected-apps.json")
-            .map_err(ServiceError::ExecutionBlocked)?;
-        let updated = cloak_core::storage::with_file_lock::<usize, std::io::Error>(&path, || {
-            cloak_core::storage::reject_symlink_path(&path)?;
-            let mut apps: Vec<cloak_core::state::ConnectedAppRecord> =
-                cloak_core::app_platform::read_bounded_json(
-                    &path,
-                    cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
-                )?
-                .unwrap_or_default();
+        let updated = self.mutate_connected_apps_file("Could not update allowances", |apps| {
             let mut count = 0usize;
-            for app in &mut apps {
+            for app in apps.iter_mut() {
                 if app.policy.route != Some(DoorRoute::Local) {
                     app.policy.daily_limit_micro_usd = daily_limit_micro_usd;
                     count += 1;
                 }
             }
-            if count > 0 {
-                let mut bytes = serde_json::to_vec_pretty(&apps)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                bytes.push(b'\n');
-                cloak_core::storage::write_owner_only_atomically(&path, &bytes)?;
-            }
-            Ok(count)
-        })
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not update allowances: {e}")))?;
-        {
-            let mut g = self.lock_inner();
-            broadcast_workspace_update(&mut g, None);
-        }
+            (count > 0, count)
+        })?;
+        let mut g = self.lock_inner();
+        broadcast_workspace_update(&mut g, None);
         Ok(updated)
     }
 
@@ -1557,23 +1500,10 @@ impl DesktopService {
         target_route: DoorRoute,
         restore_names: &[String],
     ) -> Result<Vec<String>, ServiceError> {
-        let path = self.data_dir().join("connected-apps.json");
-        if std::fs::symlink_metadata(&path).is_err() {
-            return Ok(Vec::new());
-        }
-        crate::domains::agent_home::reject_store_and_lock_symlink(&path, "connected-apps.json")
-            .map_err(ServiceError::ExecutionBlocked)?;
-        cloak_core::storage::with_file_lock::<Vec<String>, std::io::Error>(&path, || {
-            cloak_core::storage::reject_symlink_path(&path)?;
-            let mut apps: Vec<cloak_core::state::ConnectedAppRecord> =
-                cloak_core::app_platform::read_bounded_json(
-                    &path,
-                    cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
-                )?
-                .unwrap_or_default();
+        self.mutate_connected_apps_file("Could not update connected apps", |apps| {
             let mut touched = Vec::new();
             let mut changed = false;
-            for app in &mut apps {
+            for app in apps.iter_mut() {
                 if enable {
                     let is_cloud = app.policy.route.is_some_and(|r| r != DoorRoute::Local);
                     let was_suspended = restore_names.iter().any(|n| n == &app.name);
@@ -1605,16 +1535,7 @@ impl DesktopService {
                     touched.push(app.name.clone());
                 }
             }
-            if changed {
-                let mut bytes = serde_json::to_vec_pretty(&apps)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                bytes.push(b'\n');
-                cloak_core::storage::write_owner_only_atomically(&path, &bytes)?;
-            }
-            Ok(touched)
-        })
-        .map_err(|e| {
-            ServiceError::ExecutionBlocked(format!("Could not update connected apps: {e}"))
+            (changed, touched)
         })
     }
 }

@@ -12,25 +12,24 @@ use cloak_core::imd::eip712::{
     IMD_CANONICAL_PAY_TO, IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, parse_u256_be, u256_to_decimal,
 };
 use cloak_core::imd::journal::{
-    ImdJournalError, ImdJournalState, ImdOperationJournal, ImdTokenSpendPolicy, OrderPaymentTrack,
+    ImdJournalError, ImdJournalState, ImdOperationJournal as Journal, ImdTokenSpendPolicy,
+    OrderPaymentTrack,
 };
 use cloak_core::imd::models::{
     ImdCapabilityMatrix, ImdRoute, ImdWatchEntry, MIN_VALID_UNIX_SECS, parse_imd_lookup,
 };
 use cloak_core::imd::paid_flow::{
-    ApprovedSubmitContext, ApprovedSubmitParams, ImdOrderStatusSummary, ImdPaidController,
-    ImdPaidFlowError, ImdPreparedQuote, ImdProposalStore, ImdRemotePreflightResult,
-    ImdRequestProposal, PreflightCheckParams, QuoteRequestParams, ReqwestImdPaidTransport,
+    self as pf, ImdOrderStatusSummary, ImdPaidController as Paid, ImdPaidFlowError,
+    ImdPreparedQuote, ImdProposalStore as Proposals, ImdRemotePreflightResult, ImdRequestProposal,
+    ReqwestImdPaidTransport,
 };
 use cloak_core::imd::wallet::{
-    IMD_WALLET_AAD, ImdLocalWalletStatus, ImdOnChainWalletStatus, ImdPermit2ApproveParams,
-    ImdPermit2TxReceipt, ImdWalletCustody, ImdWalletError, ReqwestImdEvmRpcTransport,
-    fetch_mainnet_imd_status, send_bounded_imd_permit2_approve,
+    self as iw, IMD_WALLET_AAD, ImdLocalWalletStatus, ImdOnChainWalletStatus, ImdPermit2TxReceipt,
+    ImdWalletCustody as Custody, ImdWalletError, ReqwestImdEvmRpcTransport,
 };
 use cloak_core::imd::{
-    CachedImdSnapshot, ImdActionGraph, ImdActionGraphNode, ImdController, ImdDraftCheckReply,
-    ImdInspectReply, ImdMcpContext, ImdPolicyInput, REMOTE_MCP_IMD_PROPOSE_TOOLS,
-    REMOTE_MCP_IMD_READ_TOOLS, dispatch_imd_mcp_tool,
+    CachedImdSnapshot, ImdActionGraph, ImdActionGraphNode, ImdController as Ctrl,
+    ImdDraftCheckReply, ImdInspectReply, ImdPolicyInput,
 };
 use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::security_profile::SecurityProfile;
@@ -124,25 +123,22 @@ pub struct ImdSubmitQuoteInput {
 
 pub fn imd_decimal_to_atomic_string(raw: &str, decimals: u8) -> Option<String> {
     let clean = raw.replace(|c: char| c == ',' || c.is_whitespace(), "");
-    let (whole, fraction) = clean.split_once('.').unwrap_or((&clean, ""));
+    let (w, f) = clean.split_once('.').unwrap_or((&clean, ""));
     let scale = usize::from(decimals);
-    if (whole.is_empty() && fraction.is_empty())
-        || fraction.len() > scale
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let atomic = format!("{whole}{fraction:0<scale$}");
-    Some(u256_to_decimal(&parse_u256_be(&atomic).ok()?))
+    let ok = !(w.is_empty() && f.is_empty())
+        && f.len() <= scale
+        && w.bytes().chain(f.bytes()).all(|b| b.is_ascii_digit());
+    ok.then(|| parse_u256_be(&format!("{w}{f:0<scale$}")).ok())
+        .flatten()
+        .map(|v| u256_to_decimal(&v))
 }
 
 pub fn imd_compare_atomic(lhs: &str, rhs: &str) -> Ordering {
-    let lhs = lhs.trim().trim_start_matches('0');
-    let rhs = rhs.trim().trim_start_matches('0');
-    lhs.len().cmp(&rhs.len()).then_with(|| lhs.cmp(rhs))
+    let (l, r) = (
+        lhs.trim().trim_start_matches('0'),
+        rhs.trim().trim_start_matches('0'),
+    );
+    l.len().cmp(&r.len()).then_with(|| l.cmp(r))
 }
 
 pub fn imd_format_atomic_display(
@@ -152,140 +148,151 @@ pub fn imd_format_atomic_display(
     grouped: bool,
 ) -> String {
     let digits = atomic.trim();
-    let mut display = String::new();
+    let mut out = String::new();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        display.push_str(atomic);
+        out.push_str(atomic);
     } else {
         let scale = usize::from(decimals);
         let width = scale + 1;
-        let digits = digits.trim_start_matches('0');
-        let padded = format!("{digits:0>width$}");
-        let (whole, fraction) = padded.split_at(padded.len() - scale);
-        for (index, digit) in whole.char_indices() {
-            if grouped && index > 0 && (whole.len() - index).is_multiple_of(3) {
-                display.push(',');
+        let padded = format!("{:0>width$}", digits.trim_start_matches('0'));
+        let (whole, frac_raw) = padded.split_at(padded.len() - scale);
+        for (i, d) in whole.char_indices() {
+            if grouped && i > 0 && (whole.len() - i).is_multiple_of(3) {
+                out.push(',');
             }
-            display.push(digit);
+            out.push(d);
         }
-        let fraction = fraction[..fraction.len().min(6)].trim_end_matches('0');
-        if !fraction.is_empty() {
-            display.push('.');
-            display.push_str(fraction);
+        let frac = frac_raw[..frac_raw.len().min(6)].trim_end_matches('0');
+        if !frac.is_empty() {
+            out.push('.');
+            out.push_str(frac);
         }
     }
     if !symbol.is_empty() {
-        display.push(' ');
-        display.push_str(symbol);
+        out.push(' ');
+        out.push_str(symbol);
     }
-    display
+    out
 }
 
 pub fn imd_parse_watch_batch(raw: &str) -> Option<Vec<ImdRoute>> {
-    let tokens = raw
-        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-        .filter(|s| !s.is_empty());
     let mut routes = Vec::new();
-    for (index, token) in tokens.enumerate() {
-        if index >= 50 {
-            return None;
-        }
-        let route @ (ImdRoute::Wallet(_) | ImdRoute::Worker(_)) = parse_imd_lookup(token)? else {
+    for (i, tok) in raw
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .enumerate()
+    {
+        let r @ (ImdRoute::Wallet(_) | ImdRoute::Worker(_)) =
+            (i < 50).then(|| parse_imd_lookup(tok)).flatten()?
+        else {
             return None;
         };
-        if !routes.contains(&route) {
-            routes.push(route);
+        if !routes.contains(&r) {
+            routes.push(r);
         }
     }
     (!routes.is_empty()).then_some(routes)
 }
 
-fn rate_limited(seconds: u64, until: &str) -> ServiceError {
+fn rate_limited(s: u64, u: &str) -> ServiceError {
     ServiceError::Runtime(format!(
-        "IMD paused requests. Retry after {seconds}s (until {until})."
+        "IMD paused requests. Retry after {s}s (until {u})."
     ))
 }
 
 impl From<ImdClientError> for ServiceError {
-    fn from(error: ImdClientError) -> Self {
-        match error {
+    fn from(e: ImdClientError) -> Self {
+        match e {
             ImdClientError::RateLimited {
-                retry_after_secs,
-                retry_after_rfc3339,
-            } => rate_limited(retry_after_secs, &retry_after_rfc3339),
+                retry_after_secs: s,
+                retry_after_rfc3339: u,
+            } => rate_limited(s, &u),
             ImdClientError::Blocked(_) | ImdClientError::PolicyChanged => {
-                Self::ExecutionBlocked(error.to_string())
+                Self::ExecutionBlocked(e.to_string())
             }
-            _ => Self::Runtime(error.to_string()),
+            _ => Self::Runtime(e.to_string()),
         }
     }
 }
 
 impl From<ImdJournalError> for ServiceError {
-    fn from(error: ImdJournalError) -> Self {
-        match error {
-            ImdJournalError::Storage(_) => Self::Runtime(error.to_string()),
-            _ => Self::ExecutionBlocked(error.to_string()),
+    fn from(e: ImdJournalError) -> Self {
+        match e {
+            ImdJournalError::Storage(_) => Self::Runtime(e.to_string()),
+            _ => Self::ExecutionBlocked(e.to_string()),
         }
     }
 }
 
 impl From<ImdWalletError> for ServiceError {
-    fn from(error: ImdWalletError) -> Self {
-        match error {
-            ImdWalletError::Journal(e) => e.into(),
-            ImdWalletError::Rpc(_) | ImdWalletError::Storage(_) => Self::Runtime(error.to_string()),
-            _ => Self::ExecutionBlocked(error.to_string()),
+    fn from(e: ImdWalletError) -> Self {
+        match e {
+            ImdWalletError::Journal(j) => j.into(),
+            ImdWalletError::Rpc(_) | ImdWalletError::Storage(_) => Self::Runtime(e.to_string()),
+            _ => Self::ExecutionBlocked(e.to_string()),
         }
     }
 }
 
 impl From<ImdPaidFlowError> for ServiceError {
-    fn from(error: ImdPaidFlowError) -> Self {
-        match error {
-            ImdPaidFlowError::RateLimited {
-                retry_after_secs,
-                retry_after_rfc3339,
-            } => rate_limited(retry_after_secs, &retry_after_rfc3339),
-            ImdPaidFlowError::Wallet(e) => e.into(),
-            ImdPaidFlowError::Journal(e) => e.into(),
-            ImdPaidFlowError::MissingBearerSecret(_) => Self::ExecutionBlocked(
+    fn from(e: ImdPaidFlowError) -> Self {
+        use ImdPaidFlowError as E;
+        match e {
+            E::RateLimited {
+                retry_after_secs: s,
+                retry_after_rfc3339: u,
+            } => rate_limited(s, &u),
+            E::Wallet(w) => w.into(),
+            E::Journal(j) => j.into(),
+            E::MissingBearerSecret(_) => Self::ExecutionBlocked(
                 "The saved IMD order credential is unavailable on this device.".into(),
             ),
-            ImdPaidFlowError::Http { .. }
-            | ImdPaidFlowError::Incompatible(_)
-            | ImdPaidFlowError::Unreachable(_)
-            | ImdPaidFlowError::Storage(_) => Self::Runtime(error.to_string()),
-            _ => Self::ExecutionBlocked(error.to_string()),
+            E::Http { .. } | E::Incompatible(_) | E::Unreachable(_) | E::Storage(_) => {
+                Self::Runtime(e.to_string())
+            }
+            _ => Self::ExecutionBlocked(e.to_string()),
         }
     }
 }
 
 const PRIVATE_JSON_LIMIT: u64 = 1_048_576;
 const MARKDOWN_LIMIT: u64 = 131_072;
+const LIBRARY_FILES: &[&str] = &[
+    "local-rag.sqlite3",
+    "local-rag.sqlite3-wal",
+    "local-rag.sqlite3-shm",
+    "local-rag.sqlite3-journal",
+];
+const MEMORY_FILES: &[&str] = &[
+    "memory/USER.md",
+    "memory/MEMORY.md",
+    "local-memory/USER.md",
+    "local-memory/MEMORY.md",
+];
+
+fn paths_safe(dir: &Path, names: &[&str]) -> bool {
+    names
+        .iter()
+        .all(|n| reject_symlink_path(&dir.join(n)).is_ok())
+}
 
 fn read_json<T: DeserializeOwned + Default>(
     path: &Path,
     limit: u64,
     label: &str,
 ) -> Result<T, String> {
-    // The bounded reader rejects symlinks on every component and verifies the opened file.
-    match read_bounded_regular_file_if_present(path, limit, label) {
-        Ok(None) => Ok(T::default()),
-        Ok(Some(bytes)) => {
-            serde_json::from_slice(&bytes).map_err(|e| format!("Could not read {label}. {e}"))
-        }
-        Err(e) => Err(format!("Could not read {label}. {e}")),
+    let err = |e: &dyn std::fmt::Display| format!("Could not read {label}. {e}");
+    match read_bounded_regular_file_if_present(path, limit, label).map_err(|e| err(&e))? {
+        None => Ok(T::default()),
+        Some(b) => serde_json::from_slice(&b).map_err(|e| err(&e)),
     }
 }
 
-fn append_terms(terms: &mut Vec<String>, value: &Value) {
-    match value {
-        Value::String(raw) => terms.extend(PrivacyShieldPolicy::parse_private_terms(raw)),
-        Value::Array(items) => {
-            for raw in items.iter().filter_map(Value::as_str) {
-                terms.extend(PrivacyShieldPolicy::parse_private_terms(raw));
-            }
-        }
+fn append_terms(terms: &mut Vec<String>, v: &Value) {
+    let mut add = |s: &str| terms.extend(PrivacyShieldPolicy::parse_private_terms(s));
+    match v {
+        Value::String(s) => add(s),
+        Value::Array(a) => a.iter().filter_map(Value::as_str).for_each(add),
         _ => {}
     }
 }
@@ -299,25 +306,21 @@ fn collect_project_context(
         let Ok(root) = read_json::<Value>(&dir.join(file), PRIVATE_JSON_LIMIT, file) else {
             continue;
         };
-        for key in ["privateWords", "private_words"] {
-            append_terms(terms, &root[key]);
+        for k in ["privateWords", "private_words"] {
+            append_terms(terms, &root[k]);
         }
-        let Some(projects) = root.as_array().or_else(|| root["projects"].as_array()) else {
+        let Some(projs) = root.as_array().or_else(|| root["projects"].as_array()) else {
             continue;
         };
-        for project in projects {
-            for key in ["privateTerms", "private_terms"] {
-                append_terms(terms, &project[key]);
+        for p in projs {
+            for k in ["privateTerms", "private_terms"] {
+                append_terms(terms, &p[k]);
             }
-            let name = project["name"].as_str().unwrap_or("Untitled");
-            for key in ["localNotes", "local_notes"] {
-                if let Some(note) = project[key]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+            let name = p["name"].as_str().unwrap_or("Untitled");
+            for k in ["localNotes", "local_notes"] {
+                if let Some(note) = p[k].as_str().map(str::trim).filter(|s| !s.is_empty()) {
                     docs.entry(format!("Project note: {name}"))
-                        .and_modify(|text| text.push('\n'))
+                        .and_modify(|t| t.push('\n'))
                         .or_default()
                         .push_str(note);
                 }
@@ -326,66 +329,47 @@ fn collect_project_context(
     }
 }
 
-fn add_markdown(dir: &Path, relative: &str, label: String, docs: &mut BTreeMap<String, String>) {
-    if let Ok(Some(bytes)) =
-        read_bounded_regular_file_if_present(&dir.join(relative), MARKDOWN_LIMIT, relative)
-        && let Ok(body) = String::from_utf8(bytes)
+fn add_markdown(dir: &Path, rel: &str, label: String, docs: &mut BTreeMap<String, String>) {
+    if let Ok(Some(b)) = read_bounded_regular_file_if_present(&dir.join(rel), MARKDOWN_LIMIT, rel)
+        && let Ok(body) = String::from_utf8(b)
         && !body.trim().is_empty()
     {
         docs.insert(label, body);
     }
 }
 
-fn safe_library_paths(dir: &Path) -> bool {
-    [
-        "local-rag.sqlite3",
-        "local-rag.sqlite3-wal",
-        "local-rag.sqlite3-shm",
-        "local-rag.sqlite3-journal",
-    ]
-    .iter()
-    .all(|name| reject_symlink_path(&dir.join(name)).is_ok())
-}
-
-// The core index opener initializes its schema and changes permissions. A host attached
-// read-only must only be searched, even when its library is the sole available index.
 fn read_library_hits(path: &Path, probe: &str) -> rusqlite::Result<Vec<(String, String)>> {
     use rusqlite::{Connection, OpenFlags};
 
-    let query = extract_overlap_probe_query(probe);
-    if query.is_empty() {
+    let q = extract_overlap_probe_query(probe);
+    if q.is_empty() {
         return Ok(Vec::new());
     }
-    let terms = query
+    let terms = q
         .split_whitespace()
-        .map(|term| format!("\"{term}\""))
+        .map(|t| format!("\"{t}\""))
         .collect::<Vec<_>>()
         .join(" OR ");
-    // SQLite's NOFOLLOW also rejects the two macOS system links allowed by core.
     #[cfg(target_os = "macos")]
     let path = match path.strip_prefix("/") {
-        Ok(rest) if rest.starts_with("tmp") || rest.starts_with("var") => {
-            Path::new("/private").join(rest)
-        }
+        Ok(r) if r.starts_with("tmp") || r.starts_with("var") => Path::new("/private").join(r),
         _ => path.to_owned(),
     };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let db = if path.with_file_name("local-rag.sqlite3-wal").is_file() {
-        // A live library may have committed entries in the write-ahead log.
         Connection::open_with_flags(path, flags)?
     } else {
-        // A closed WAL database otherwise creates empty -wal and -shm files even on a read.
-        let filename = path
+        let s = path
             .to_str()
             .ok_or_else(|| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
-        let escaped = filename
+        let esc = s
             .replace('%', "%25")
             .replace('?', "%3f")
             .replace('#', "%23");
         Connection::open_with_flags(
-            format!("file:{escaped}?immutable=1"),
+            format!("file:{esc}?immutable=1"),
             flags | OpenFlags::SQLITE_OPEN_URI,
         )?
     };
@@ -394,9 +378,8 @@ fn read_library_hits(path: &Path, probe: &str) -> rusqlite::Result<Vec<(String, 
          FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
          WHERE chunks_fts MATCH ?1 ORDER BY bm25(chunks_fts, 2.5, 2.0, 1.5, 1.5, 1.0) LIMIT 12",
     )?;
-    stmt.query_map([terms], |row| {
-        let path: String = row.get(0)?;
-        Ok((format!("Library: {path}"), row.get(1)?))
+    stmt.query_map([terms], |r| {
+        Ok((format!("Library: {}", r.get::<_, String>(0)?), r.get(1)?))
     })?
     .collect()
 }
@@ -404,76 +387,57 @@ fn read_library_hits(path: &Path, probe: &str) -> rusqlite::Result<Vec<(String, 
 fn collect_imd_private_context(
     data_dir: &Path,
     readonly_host_dir: Option<&Path>,
-    probe_text: &str,
+    probe: &str,
 ) -> (Vec<String>, Vec<(String, String)>) {
-    let mut terms = Vec::new();
-    let mut docs = BTreeMap::new();
-    let host = readonly_host_dir.filter(|dir| *dir != data_dir);
+    let (mut terms, mut docs) = (Vec::new(), BTreeMap::new());
+    let host = readonly_host_dir.filter(|d| *d != data_dir);
     for dir in std::iter::once(data_dir).chain(host) {
         collect_project_context(dir, &mut terms, &mut docs);
-        for file in ["USER.md", "MEMORY.md"] {
+        for f in ["USER.md", "MEMORY.md"] {
             if dir == data_dir {
-                add_markdown(dir, file, format!("Local {file}"), &mut docs);
+                add_markdown(dir, f, format!("Local {f}"), &mut docs);
             } else {
-                add_markdown(dir, file, format!("Host {file}"), &mut docs);
-                let rel = format!("memory/{file}");
+                add_markdown(dir, f, format!("Host {f}"), &mut docs);
+                let rel = format!("memory/{f}");
                 add_markdown(dir, &rel, format!("Host {rel}"), &mut docs);
             }
         }
     }
     let mut seen = BTreeSet::new();
-    terms.retain(|term| seen.insert(term.to_lowercase()));
+    terms.retain(|t| seen.insert(t.to_lowercase()));
 
-    // The shared collector opens these paths itself. Never let it follow a redirected
-    // memory file or library. Keep the remaining verified documents available.
-    let memory_files = [
-        "memory/USER.md",
-        "memory/MEMORY.md",
-        "local-memory/USER.md",
-        "local-memory/MEMORY.md",
-    ];
-    let memory_safe = |dir: &Path| {
-        memory_files
-            .iter()
-            .all(|name| reject_symlink_path(&dir.join(name)).is_ok())
-    };
-    let local_library = data_dir.join("local-rag.sqlite3");
-    let library_safe = safe_library_paths(data_dir);
-    let mut corpus = if memory_safe(data_dir) && library_safe {
-        let extra_docs: Vec<_> = docs.into_iter().collect();
-        collect_private_corpus_from_data_dir(data_dir, probe_text, &extra_docs)
+    let local_lib = data_dir.join("local-rag.sqlite3");
+    let lib_safe = paths_safe(data_dir, LIBRARY_FILES);
+    let mut corpus = if paths_safe(data_dir, MEMORY_FILES) && lib_safe {
+        let extra: Vec<_> = docs.into_iter().collect();
+        collect_private_corpus_from_data_dir(data_dir, probe, &extra)
     } else {
-        for file in memory_files {
-            add_markdown(data_dir, file, file.into(), &mut docs);
+        for &f in MEMORY_FILES {
+            add_markdown(data_dir, f, f.into(), &mut docs);
         }
-        if library_safe
-            && local_library.is_file()
-            && let Ok(hits) = read_library_hits(&local_library, probe_text)
+        if lib_safe
+            && local_lib.is_file()
+            && let Ok(hits) = read_library_hits(&local_lib, probe)
         {
             docs.extend(hits);
         }
         docs.into_iter().collect()
     };
     if let Some(host) = host
-        && !local_library.is_file()
-        && safe_library_paths(host)
+        && !local_lib.is_file()
+        && paths_safe(host, LIBRARY_FILES)
         && host.join("local-rag.sqlite3").is_file()
     {
-        let mut labels: BTreeSet<_> = corpus.iter().map(|(label, _)| label.clone()).collect();
-        let mut extra = if memory_safe(host) {
-            // An empty probe asks core for memory only, without opening the writable index.
+        let mut labels: BTreeSet<_> = corpus.iter().map(|(l, _)| l.clone()).collect();
+        let mut extra = if paths_safe(host, MEMORY_FILES) {
             collect_private_corpus_from_data_dir(host, "", &[])
         } else {
             Vec::new()
         };
-        if let Ok(hits) = read_library_hits(&host.join("local-rag.sqlite3"), probe_text) {
+        if let Ok(hits) = read_library_hits(&host.join("local-rag.sqlite3"), probe) {
             extra.extend(hits);
         }
-        corpus.extend(
-            extra
-                .into_iter()
-                .filter(|(label, _)| labels.insert(label.clone())),
-        );
+        corpus.extend(extra.into_iter().filter(|(l, _)| labels.insert(l.clone())));
     }
     (terms, corpus)
 }
@@ -493,35 +457,28 @@ fn quarantine_items(root: &Path) -> Vec<(String, u64)> {
         if reject_symlink_path(dir).is_err() {
             return;
         }
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = path.symlink_metadata() else {
+        let Ok(rd) = fs::read_dir(dir) else { return };
+        for p in rd.flatten().map(|e| e.path()) {
+            let Ok(m) = p.symlink_metadata() else {
                 continue;
             };
-            if dir == root && meta.is_dir() {
-                // Core places each deliverable one level below quarantine, under its job ID.
-                scan(root, &path, items);
-            } else if meta.is_file()
-                && let Ok(relative) = path.strip_prefix(root)
+            if dir == root && m.is_dir() {
+                scan(root, &p, items);
+            } else if m.is_file()
+                && let Ok(rel) = p.strip_prefix(root)
             {
-                items.insert(relative.to_string_lossy().into_owned(), meta.len());
+                items.insert(rel.to_string_lossy().into_owned(), m.len());
                 if items.len() > 64 {
                     items.pop_last();
                 }
             }
         }
     }
-
     let mut items = BTreeMap::new();
     scan(root, root, &mut items);
     items.into_iter().collect()
 }
 
-// Wallet custody's normal status read takes a writable lock and can reseal the wallet.
-// Read legacy local envelopes in memory, just as the read-only chat importer does.
 fn read_wallet_bytes(store: &SecretStore, sealed: &[u8]) -> Result<Vec<u8>, ImdWalletError> {
     #[cfg(not(windows))]
     {
@@ -531,31 +488,28 @@ fn read_wallet_bytes(store: &SecretStore, sealed: &[u8]) -> Result<Vec<u8>, ImdW
         };
         use cloak_core::storage::SecretBacking;
 
-        let key_path = store.legacy_local_key_path();
-        reject_symlink_path(&key_path)?;
-        if key_path.try_exists()? {
-            // Even a keyring lookup can retire a matching legacy key on disk.
+        let kp = store.legacy_local_key_path();
+        reject_symlink_path(&kp)?;
+        if kp.try_exists()? {
             if SecretStore::envelope_backing(sealed) != Some(SecretBacking::LocalKeyFile) {
                 return Err(ImdWalletError::Storage(
                     "Cannot verify the wallet while legacy key migration is pending.".into(),
                 ));
             }
-            let invalid = || ImdWalletError::CorruptedWallet("Invalid sealed wallet.".into());
-            let nonce = sealed.get(8..20).ok_or_else(invalid)?;
-            let mut key = read_bounded_regular_file_if_present(&key_path, 32, "local key")?
-                .ok_or_else(invalid)?;
+            let bad = || ImdWalletError::CorruptedWallet("Invalid sealed wallet.".into());
+            let nonce = sealed.get(8..20).ok_or_else(bad)?;
+            let mut key =
+                read_bounded_regular_file_if_present(&kp, 32, "local key")?.ok_or_else(bad)?;
             let cipher = ChaCha20Poly1305::new_from_slice(&key);
             wipe_bytes(&mut key);
+            let payload = Payload {
+                msg: &sealed[20..],
+                aad: IMD_WALLET_AAD,
+            };
             return cipher
-                .map_err(|_| invalid())?
-                .decrypt(
-                    Nonce::from_slice(nonce),
-                    Payload {
-                        msg: &sealed[20..],
-                        aad: IMD_WALLET_AAD,
-                    },
-                )
-                .map_err(|_| invalid());
+                .map_err(|_| bad())?
+                .decrypt(Nonce::from_slice(nonce), payload)
+                .map_err(|_| bad());
         }
     }
     store
@@ -563,9 +517,9 @@ fn read_wallet_bytes(store: &SecretStore, sealed: &[u8]) -> Result<Vec<u8>, ImdW
         .map_err(|e| ImdWalletError::CorruptedWallet(e.to_string()))
 }
 
-fn read_wallet_status(data_dir: &Path) -> Result<ImdLocalWalletStatus, ImdWalletError> {
-    let store = SecretStore::new(data_dir);
-    let path = ImdWalletCustody::wallet_seal_path(data_dir);
+fn read_wallet_status(dir: &Path) -> Result<ImdLocalWalletStatus, ImdWalletError> {
+    let store = SecretStore::new(dir);
+    let path = Custody::wallet_seal_path(dir);
     let Some(sealed) = read_bounded_regular_file_if_present(&path, 64 * 1024, "IMD wallet")? else {
         return Ok(ImdLocalWalletStatus {
             configured: false,
@@ -574,23 +528,22 @@ fn read_wallet_status(data_dir: &Path) -> Result<ImdLocalWalletStatus, ImdWallet
         });
     };
     let bytes = read_wallet_bytes(&store, &sealed)?;
-    let invalid = || ImdWalletError::CorruptedWallet("Invalid wallet key.".into());
+    let bad = || ImdWalletError::CorruptedWallet("Invalid wallet key.".into());
     let key = String::from_utf8(bytes).map_err(|e| {
         wipe_bytes(&mut e.into_bytes());
-        invalid()
+        bad()
     })?;
-    let text = key.trim();
-    let hex = text
+    let t = key.trim();
+    let hex = t
         .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))
-        .unwrap_or(text);
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         wipe_bytes(&mut key.into_bytes());
-        return Err(invalid());
+        return Err(bad());
     }
-    // The signer takes ownership of the string and wipes it on drop.
-    let signer = EvmSecp256k1Signer::from_private_key_hex(key).map_err(|_| invalid())?;
-    let backing = SecretStore::envelope_backing(&sealed).ok_or_else(invalid)?;
+    let signer = EvmSecp256k1Signer::from_private_key_hex(key).map_err(|_| bad())?;
+    let backing = SecretStore::envelope_backing(&sealed).ok_or_else(bad)?;
     Ok(ImdLocalWalletStatus {
         configured: true,
         address: Some(signer.payer_address().to_owned()),
@@ -598,47 +551,52 @@ fn read_wallet_status(data_dir: &Path) -> Result<ImdLocalWalletStatus, ImdWallet
     })
 }
 
-// Core's graph builder reopens the wallet and runs watchlist recovery. Derive its five
-// actions from a single set of read-only results, including when a store is damaged.
+fn gnode(
+    action: &str,
+    status: &str,
+    reason: &str,
+    next: &str,
+    tool: Option<&str>,
+) -> ImdActionGraphNode {
+    ImdActionGraphNode {
+        action: action.into(),
+        status: status.into(),
+        reason: reason.into(),
+        next_step: next.into(),
+        mcp_tool: tool.map(str::to_owned),
+    }
+}
+
 fn snapshot_graph(
-    capabilities: &ImdCapabilityMatrix,
+    caps: &ImdCapabilityMatrix,
     watches: &[ImdWatchEntry],
-    watch_error: bool,
+    watch_err: bool,
     wallet: Option<&ImdLocalWalletStatus>,
     policy: Option<&ImdTokenSpendPolicy>,
     proposals: &[ImdRequestProposal],
-    uncertain_order_count: usize,
+    uncertain: usize,
 ) -> ImdActionGraph {
-    let network_ready = capabilities.public_reads_allowed;
-    let network_status = if network_ready { "ready" } else { "cachedOnly" };
-    let network_reason = capabilities
+    let net_ok = caps.public_reads_allowed;
+    let net_st = if net_ok { "ready" } else { "cachedOnly" };
+    let net_rsn = caps
         .blocked_reason
         .as_deref()
         .unwrap_or("Public IMD reads are enabled.");
-    let local_wallet_configured = wallet.is_some_and(|w| w.configured);
-    let spend_policy_configured =
+    let has_wallet = wallet.is_some_and(|w| w.configured);
+    let has_policy =
         policy.is_some_and(|p| !p.rules.is_empty() && !p.allowed_recipients.is_empty());
-    let watched_wallets_count = watches.iter().filter(|w| w.kind == "wallet").count();
-    let watched_seats_count = watches.iter().filter(|w| w.kind == "seat").count();
-    let node = |action: &str, status: &str, reason: &str, next_step: &str, tool: Option<&str>| {
-        ImdActionGraphNode {
-            action: action.into(),
-            status: status.into(),
-            reason: reason.into(),
-            next_step: next_step.into(),
-            mcp_tool: tool.map(str::to_owned),
-        }
-    };
-    let watch = if watch_error {
-        node(
+    let wallets = watches.iter().filter(|w| w.kind == "wallet").count();
+    let seats = watches.iter().filter(|w| w.kind == "seat").count();
+    let watch_node = if watch_err {
+        gnode(
             "watch_portfolio",
             "blocked",
             "The IMD watchlist or cache could not be read.",
             "Check the saved files before editing your watchlist.",
             None,
         )
-    } else if watched_wallets_count + watched_seats_count == 0 {
-        node(
+    } else if wallets + seats == 0 {
+        gnode(
             "watch_portfolio",
             "needsSetup",
             "You have no watched wallets or seats.",
@@ -646,96 +604,104 @@ fn snapshot_graph(
             Some("cloak_imd_get_worker"),
         )
     } else {
-        node(
+        let nxt = if net_ok {
+            "Inspect a watched wallet or seat."
+        } else {
+            net_rsn
+        };
+        gnode(
             "watch_portfolio",
-            network_status,
+            net_st,
             "Your watchlist is available.",
-            if network_ready {
-                "Inspect a watched wallet or seat."
-            } else {
-                network_reason
-            },
+            nxt,
             Some("cloak_imd_get_worker"),
         )
     };
-    let (status, reason, next_step, tool) = if wallet.is_none() || policy.is_none() {
-        (
+    let paid_node = if wallet.is_none() || policy.is_none() {
+        gnode(
+            "human_paid_checkout",
             "blocked",
             "The IMD wallet or payment history could not be read.",
             "Check wallet access and your backup.",
             None,
         )
-    } else if !local_wallet_configured {
-        (
+    } else if !has_wallet {
+        gnode(
+            "human_paid_checkout",
             "needsSetup",
             "You need a requester wallet.",
             "Create an IMD wallet and fund it with IMD and ETH.",
             None,
         )
-    } else if uncertain_order_count > 0 {
-        (
+    } else if uncertain > 0 {
+        gnode(
+            "human_paid_checkout",
             "blocked",
             "A payment still needs confirmation.",
             "Reconcile the order before paying again.",
             Some("cloak_imd_reconcile_order"),
         )
-    } else if !spend_policy_configured {
-        (
+    } else if !has_policy {
+        gnode(
+            "human_paid_checkout",
             "needsSetup",
             "Spending limits are missing.",
             "Set a recipient and spending limits.",
             None,
         )
-    } else if !network_ready {
-        (
+    } else if !net_ok {
+        gnode(
+            "human_paid_checkout",
             "blocked",
-            network_reason,
+            net_rsn,
             "Check your connection settings.",
             None,
         )
     } else {
-        (
+        gnode(
+            "human_paid_checkout",
             "ready",
             "Your wallet and spending limits are set.",
             "Review the quote and approve the payment.",
             Some("cloak_imd_propose_request"),
         )
     };
+    let swarm_next = if net_ok {
+        "Browse workers and recent activity."
+    } else {
+        "View saved snapshots."
+    };
     ImdActionGraph {
-        network_ready,
-        local_wallet_configured,
+        network_ready: net_ok,
+        local_wallet_configured: has_wallet,
         wallet_corrupted: wallet.is_none(),
-        spend_policy_configured,
+        spend_policy_configured: has_policy,
         journal_corrupted: policy.is_none(),
-        watched_wallets_count,
-        watched_seats_count,
+        watched_wallets_count: wallets,
+        watched_seats_count: seats,
         pending_proposal_count: proposals.iter().filter(|p| !p.state.is_terminal()).count(),
-        uncertain_order_count,
+        uncertain_order_count: uncertain,
         canonical_pay_to: IMD_CANONICAL_PAY_TO.into(),
         ownership_boundary:
             "You can hire workers without a seat. Keep seat NFTs in your external wallet.".into(),
         actions: vec![
-            watch,
-            node(
+            watch_node,
+            gnode(
                 "inspect_public_swarm",
-                network_status,
-                network_reason,
-                if network_ready {
-                    "Browse workers and recent activity."
-                } else {
-                    "View saved snapshots."
-                },
+                net_st,
+                net_rsn,
+                swarm_next,
                 Some("cloak_imd_list_workers"),
             ),
-            node(
+            gnode(
                 "draft_and_propose_request",
                 "ready",
                 "You can check drafts locally without a wallet.",
                 "Check your brief before proposing a request.",
                 Some("cloak_imd_propose_request"),
             ),
-            node("human_paid_checkout", status, reason, next_step, tool),
-            node(
+            paid_node,
+            gnode(
                 "owner_seat_controls",
                 "externalOnly",
                 "Seat controls stay with your external wallet.",
@@ -746,53 +712,59 @@ fn snapshot_graph(
     }
 }
 
-struct LiveImdContext {
-    data_dir: PathBuf,
-    readonly_host_dir: Option<PathBuf>,
-    policy_input: ImdPolicyInput,
-    service_generation: u64,
-    policy_epoch: u64,
+fn unix_now_u64() -> u64 {
+    u64::try_from(Utc::now().timestamp()).unwrap_or(0)
 }
 
-impl LiveImdContext {
-    fn private_context(
-        &self,
-        brief: &str,
-        url: Option<&str>,
-    ) -> (Vec<String>, Vec<(String, String)>) {
+fn split_res<T, E: ToString>(r: Result<T, E>) -> (Option<T>, Option<String>) {
+    match r {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e.to_string())),
+    }
+}
+
+struct ImdCtx {
+    dir: PathBuf,
+    host: Option<PathBuf>,
+    pi: ImdPolicyInput,
+    svc_gen: u64,
+    epoch: u64,
+}
+
+impl ImdCtx {
+    fn private_ctx(&self, brief: &str, url: Option<&str>) -> (Vec<String>, Vec<(String, String)>) {
         let probe = format!("{brief}\n{}", url.unwrap_or_default());
-        collect_imd_private_context(&self.data_dir, self.readonly_host_dir.as_deref(), &probe)
+        collect_imd_private_context(&self.dir, self.host.as_deref(), &probe)
     }
 
-    fn allowed_policy(&self) -> Result<ImdNetworkPolicy, ServiceError> {
-        let net = self.policy_input.to_network_policy();
+    fn allowed(&self) -> Result<ImdNetworkPolicy, ServiceError> {
+        let net = self.pi.to_network_policy();
         net.check_allowed()?;
         Ok(net)
     }
 
-    fn paid_transport(&self) -> Result<ReqwestImdPaidTransport, ServiceError> {
-        let policy = &self.policy_input;
-        Ok(ReqwestImdPaidTransport::new(
-            policy.via_tor,
-            policy.tor_socks_proxy.clone(),
+    fn paid_tx(&self) -> Result<(ImdNetworkPolicy, ReqwestImdPaidTransport), ServiceError> {
+        Ok((
+            self.allowed()?,
+            ReqwestImdPaidTransport::new(self.pi.via_tor, self.pi.tor_socks_proxy.clone())?,
+        ))
+    }
+
+    fn rpc(&self, url: Option<&str>) -> Result<ReqwestImdEvmRpcTransport, ServiceError> {
+        Ok(ReqwestImdEvmRpcTransport::new(
+            IMD_MAINNET_CHAIN_ID,
+            url,
+            self.pi.via_tor,
+            self.pi.tor_socks_proxy.clone(),
         )?)
     }
 
-    fn rpc_transport(
-        &self,
-        rpc_url: Option<&str>,
-    ) -> Result<ReqwestImdEvmRpcTransport, ServiceError> {
-        let policy = &self.policy_input;
-        Ok(ReqwestImdEvmRpcTransport::new(
-            IMD_MAINNET_CHAIN_ID,
-            rpc_url,
-            policy.via_tor,
-            policy.tor_socks_proxy.clone(),
-        )?)
+    fn store(&self) -> SecretStore {
+        SecretStore::new(&self.dir)
     }
 
     fn payer(&self, store: &SecretStore) -> Result<String, ServiceError> {
-        ImdWalletCustody::wallet_status(&self.data_dir, store)?
+        Custody::wallet_status(&self.dir, store)?
             .address
             .ok_or_else(|| ImdWalletError::WalletNotConfigured.into())
     }
@@ -802,9 +774,9 @@ impl LiveImdContext {
         store: &SecretStore,
         payer: &str,
     ) -> Result<WalletSigningKey, ServiceError> {
-        let (address, key) = ImdWalletCustody::load_signing_key(&self.data_dir, store)?
+        let (addr, key) = Custody::load_signing_key(&self.dir, store)?
             .ok_or(ImdWalletError::WalletNotConfigured)?;
-        if !address.eq_ignore_ascii_case(payer.trim()) {
+        if !addr.eq_ignore_ascii_case(payer.trim()) {
             return Err(ServiceError::ExecutionBlocked(
                 "The IMD wallet does not match the reviewed payer.".into(),
             ));
@@ -814,62 +786,51 @@ impl LiveImdContext {
 }
 
 impl DesktopService {
-    fn live_imd_context(
-        &self,
-        via_tor: bool,
-        require_unlocked: bool,
-    ) -> Result<LiveImdContext, ServiceError> {
-        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    fn live_imd_ctx(&self, via_tor: bool, require_unlocked: bool) -> Result<ImdCtx, ServiceError> {
+        let g = self.lock_inner();
         if require_unlocked {
             g.require_wallet_unlocked()?;
         }
-        let data_dir = g
+        let dir = g
             .db_path
             .parent()
             .unwrap_or(&g.workspace_agent.workspace_root)
             .to_path_buf();
-        let readonly_host_dir = g.readonly_host_dir.clone();
-        let security_profile = if g.meta.locked {
+        let host = g.readonly_host_dir.clone();
+        let locked = g.meta.locked;
+        let profile = if locked {
             SecurityProfile::LocalOnly
         } else {
             wire_to_profile(&g.meta.security_profile)
         };
-        let offline_session_enforced = g.meta.locked || g.meta.offline_session_enforced;
-        let tor_available = !g.meta.locked && g.meta.tor_available;
-        let service_generation = g.meta.service_generation;
-        let policy_epoch = g.meta.policy_epoch;
+        let offline = locked || g.meta.offline_session_enforced;
+        let tor_avail = !locked && g.meta.tor_available;
+        let (svc_gen, epoch) = (g.meta.service_generation, g.meta.policy_epoch);
         drop(g);
-
-        let tor_socks_proxy =
-            discover_live_tor_proxy(&data_dir, readonly_host_dir.as_deref(), tor_available);
-        Ok(LiveImdContext {
-            data_dir,
-            readonly_host_dir,
-            policy_input: ImdPolicyInput {
-                security_profile,
-                offline_session_enforced,
+        let tor_socks_proxy = discover_live_tor_proxy(&dir, host.as_deref(), tor_avail);
+        Ok(ImdCtx {
+            dir,
+            host,
+            pi: ImdPolicyInput {
+                security_profile: profile,
+                offline_session_enforced: offline,
                 via_tor,
                 tor_socks_proxy,
             },
-            service_generation,
-            policy_epoch,
+            svc_gen,
+            epoch,
         })
     }
 
-    fn live_imd_network_policy(
+    fn live_imd_policy(
         &self,
         via_tor: bool,
     ) -> impl Fn() -> ImdNetworkPolicy + Send + Sync + 'static {
-        let service = self.clone();
-        // A lock and unlock between checks may restore the same connection settings.
-        let (generation, epoch) = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (g.meta.service_generation, g.meta.policy_epoch)
-        };
-        move || match service.live_imd_context(via_tor, true) {
-            Ok(ctx) if (ctx.service_generation, ctx.policy_epoch) == (generation, epoch) => {
-                ctx.policy_input.to_network_policy()
-            }
+        let svc = self.clone();
+        let (svc_gen, epoch) =
+            self.with_inner(|g| (g.meta.service_generation, g.meta.policy_epoch));
+        move || match svc.live_imd_ctx(via_tor, true) {
+            Ok(c) if (c.svc_gen, c.epoch) == (svc_gen, epoch) => c.pi.to_network_policy(),
             _ => ImdNetworkPolicy {
                 profile: SecurityProfile::LocalOnly,
                 offline: true,
@@ -879,23 +840,23 @@ impl DesktopService {
         }
     }
 
-    fn verify_and_consume_imd_presence(
+    fn verify_imd_presence(
         &self,
-        presence: &PresenceEvidence,
-        expected_gen: u64,
-        expected_epoch: u64,
+        p: &PresenceEvidence,
+        exp_gen: u64,
+        exp_ep: u64,
     ) -> Result<(), ServiceError> {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.lock_inner();
         g.require_wallet_unlocked()?;
-        if g.meta.service_generation != expected_gen || g.meta.policy_epoch != expected_epoch {
+        if g.meta.service_generation != exp_gen || g.meta.policy_epoch != exp_ep {
             return Err(ServiceError::StaleRevisionOrGeneration {
-                expected_rev: expected_epoch,
+                expected_rev: exp_ep,
                 got_rev: g.meta.policy_epoch,
-                expected_gen,
+                expected_gen: exp_gen,
                 got_gen: g.meta.service_generation,
             });
         }
-        if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
+        if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, p, true) {
             return Err(ServiceError::PresenceFailed(
                 "Verify your identity again to approve this IMD action.".into(),
             ));
@@ -905,63 +866,52 @@ impl DesktopService {
 
     /// Reads local state without recovery, lock files, wallet migration or quote expiry.
     pub fn imd_local_snapshot(&self, via_tor: bool) -> Result<ImdServiceSnapshot, ServiceError> {
-        let ctx = self.live_imd_context(via_tor, false)?;
-        let dir = &ctx.data_dir;
-        let imd = dir.join("imd");
-        let watchlist = read_json::<Vec<ImdWatchEntry>>(
+        let c = self.live_imd_ctx(via_tor, false)?;
+        let imd = c.dir.join("imd");
+        let (wl, wl_err) = split_res(read_json::<Vec<ImdWatchEntry>>(
             &imd.join("watchlist.json"),
             PRIVATE_JSON_LIMIT,
             "IMD watchlist",
-        );
-        let cache = read_json::<CacheFile>(&imd.join("cache.json"), 64 * 1024 * 1024, "IMD cache");
-        let watchlist_load_error = watchlist
-            .as_ref()
-            .err()
-            .or_else(|| cache.as_ref().err())
-            .cloned();
-        let watchlist = watchlist.unwrap_or_default();
-        let cached_pages = cache.unwrap_or_default().pages;
-
-        let wallet = read_wallet_status(dir);
-        let wallet_load_error = wallet.as_ref().err().map(ToString::to_string);
-        let wallet_status = wallet.ok();
-
-        // Both core JSON store loaders write backups on decode errors.
-        let journal = read_json::<ImdJournalState>(
-            &ImdOperationJournal::journal_path(dir),
+        ));
+        let (cache, cache_err) = split_res(read_json::<CacheFile>(
+            &imd.join("cache.json"),
+            64 * 1024 * 1024,
+            "IMD cache",
+        ));
+        let watchlist_load_error = wl_err.or(cache_err);
+        let (watchlist, cached_pages) = (wl.unwrap_or_default(), cache.unwrap_or_default().pages);
+        let (wallet_status, wallet_load_error) = split_res(read_wallet_status(&c.dir));
+        let (journal, journal_load_error) = split_res(read_json::<ImdJournalState>(
+            &Journal::journal_path(&c.dir),
             16 * 1024 * 1024,
             "IMD payment journal",
-        );
-        let journal_load_error = journal.as_ref().err().cloned();
-        let (policy, orders) = match journal {
-            Ok(state) => (
-                Some(state.policy),
-                state
-                    .entries
+        ));
+        let (policy, orders) = journal.map_or((None, Vec::new()), |st| {
+            (
+                Some(st.policy),
+                st.entries
                     .iter()
-                    .map(ImdPaidController::sanitized_order_summary)
-                    .collect::<Vec<_>>(),
-            ),
-            Err(_) => (None, Vec::new()),
-        };
-        let uncertain_order_count = orders
+                    .map(Paid::sanitized_order_summary)
+                    .collect(),
+            )
+        });
+        let uncertain = orders
             .iter()
-            .filter(|order| {
+            .filter(|o| {
                 matches!(
-                    order.payment_track,
+                    o.payment_track,
                     OrderPaymentTrack::SignedPending | OrderPaymentTrack::Uncertain { .. }
                 )
             })
             .count();
-        let proposals = read_json::<ProposalFile>(
-            &ImdProposalStore::proposals_path(dir),
+        let (props, proposals_load_error) = split_res(read_json::<ProposalFile>(
+            &Proposals::proposals_path(&c.dir),
             4 * 1024 * 1024,
             "IMD proposals",
-        );
-        let proposals_load_error = proposals.as_ref().err().cloned();
-        let proposals = proposals.unwrap_or_default().proposals;
-        let network = ctx.policy_input.to_network_policy();
-        let capabilities = network.capabilities(None, &[]);
+        ));
+        let proposals = props.unwrap_or_default().proposals;
+        let net = c.pi.to_network_policy();
+        let capabilities = net.capabilities(None, &[]);
         let action_graph = snapshot_graph(
             &capabilities,
             &watchlist,
@@ -969,7 +919,7 @@ impl DesktopService {
             wallet_status.as_ref(),
             policy.as_ref(),
             &proposals,
-            uncertain_order_count,
+            uncertain,
         );
         Ok(ImdServiceSnapshot {
             watchlist,
@@ -980,26 +930,25 @@ impl DesktopService {
             wallet_load_error,
             policy,
             orders,
-            has_uncertain_orders: uncertain_order_count > 0,
+            has_uncertain_orders: uncertain > 0,
             journal_load_error,
             proposals,
             proposals_load_error,
             capabilities,
             action_graph,
-            tor_endpoint_ready: network.tor_ready,
-            service_generation: ctx.service_generation,
-            policy_epoch: ctx.policy_epoch,
+            tor_endpoint_ready: net.tor_ready,
+            service_generation: c.svc_gen,
+            policy_epoch: c.epoch,
         })
     }
 
     pub fn imd_add_watch_target(
         &self,
-        raw_input: &str,
+        raw: &str,
         label: Option<&str>,
     ) -> Result<Vec<ImdWatchEntry>, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        ImdController::add_watch_target(&ctx.data_dir, raw_input, label)
-            .map_err(ServiceError::ExecutionBlocked)
+        let c = self.live_imd_ctx(false, true)?;
+        Ctrl::add_watch_target(&c.dir, raw, label).map_err(ServiceError::ExecutionBlocked)
     }
 
     pub fn imd_remove_watch_target(
@@ -1007,87 +956,70 @@ impl DesktopService {
         kind: &str,
         value: &str,
     ) -> Result<Vec<ImdWatchEntry>, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        ImdController::remove_watch_target(&ctx.data_dir, kind, value)
-            .map_err(ServiceError::Runtime)
+        let c = self.live_imd_ctx(false, true)?;
+        Ctrl::remove_watch_target(&c.dir, kind, value).map_err(ServiceError::Runtime)
     }
 
     pub fn imd_check_draft_disclosure(
         &self,
         output_kind: &str,
         brief: &str,
-        public_source_url: Option<&str>,
+        url: Option<&str>,
     ) -> Result<ImdDraftCheckReply, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        let (terms, corpus) = ctx.private_context(brief, public_source_url);
-        ImdController::check_draft_disclosure(
-            output_kind,
-            brief,
-            public_source_url,
-            &terms,
-            &corpus,
-        )
-        .map_err(ServiceError::ExecutionBlocked)
+        let c = self.live_imd_ctx(false, true)?;
+        let (terms, corpus) = c.private_ctx(brief, url);
+        Ctrl::check_draft_disclosure(output_kind, brief, url, &terms, &corpus)
+            .map_err(ServiceError::ExecutionBlocked)
     }
 
     pub async fn imd_inspect_route(
         &self,
         route: ImdRoute,
         via_tor: bool,
-        request_id: Option<String>,
+        req_id: Option<String>,
     ) -> Result<ImdInspectReply, ServiceError> {
-        let ctx = self.live_imd_context(via_tor, true)?;
-        Ok(ImdController::inspect_or_cached_live(
-            &ctx.data_dir,
-            &route,
-            &ctx.policy_input,
-            self.live_imd_network_policy(via_tor),
-            request_id.as_deref(),
-        )
-        .await?)
+        let c = self.live_imd_ctx(via_tor, true)?;
+        let live = self.live_imd_policy(via_tor);
+        Ok(Ctrl::inspect_or_cached_live(&c.dir, &route, &c.pi, live, req_id.as_deref()).await?)
     }
 
     pub fn imd_create_wallet(&self) -> Result<ImdLocalWalletStatus, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        Ok(ImdWalletCustody::create_dedicated_wallet(
-            &ctx.data_dir,
-            &SecretStore::new(&ctx.data_dir),
-        )?)
+        let c = self.live_imd_ctx(false, true)?;
+        Ok(Custody::create_dedicated_wallet(&c.dir, &c.store())?)
     }
 
     pub fn imd_save_spend_policy(
         &self,
         input: ImdSpendPolicyInput,
     ) -> Result<ImdTokenSpendPolicy, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        let recipient = input.recipient.trim();
-        if recipient.is_empty() {
+        let c = self.live_imd_ctx(false, true)?;
+        let rcpt = input.recipient.trim();
+        if rcpt.is_empty() {
             return Err(ServiceError::ExecutionBlocked(
                 "Enter the IMD recipient address.".into(),
             ));
         }
-        let mut policy = ImdTokenSpendPolicy::with_mainnet_imd_caps(
-            recipient,
+        let mut pol = ImdTokenSpendPolicy::with_mainnet_imd_caps(
+            rcpt,
             &input.per_request_cap_atomic,
             &input.cumulative_cap_atomic,
         )?;
-        policy.mainnet_opt_in_required = input.mainnet_opt_in_required;
-        Ok(ImdOperationJournal::set_policy(&ctx.data_dir, policy)?.policy)
+        pol.mainnet_opt_in_required = input.mainnet_opt_in_required;
+        Ok(Journal::set_policy(&c.dir, pol)?.policy)
     }
 
     pub async fn imd_fetch_onchain_status(
         &self,
         via_tor: bool,
-        rpc_url_override: Option<String>,
+        rpc_url: Option<String>,
     ) -> Result<ImdOnChainWalletStatus, ServiceError> {
-        let ctx = self.live_imd_context(via_tor, true)?;
-        let net = ctx.allowed_policy()?;
-        let payer = ctx.payer(&SecretStore::new(&ctx.data_dir))?;
-        let rpc = ctx.rpc_transport(rpc_url_override.as_deref())?;
-        Ok(
-            fetch_mainnet_imd_status(&rpc, &payer, &net, self.live_imd_network_policy(via_tor))
-                .await?,
-        )
+        let c = self.live_imd_ctx(via_tor, true)?;
+        let (net, payer, rpc) = (
+            c.allowed()?,
+            c.payer(&c.store())?,
+            c.rpc(rpc_url.as_deref())?,
+        );
+        Ok(iw::fetch_mainnet_imd_status(&rpc, &payer, &net, self.live_imd_policy(via_tor)).await?)
     }
 
     pub async fn imd_approve_permit2(
@@ -1095,54 +1027,50 @@ impl DesktopService {
         input: ImdPermit2Input,
         presence: &PresenceEvidence,
     ) -> Result<ImdPermit2TxReceipt, ServiceError> {
-        let live = self.live_imd_network_policy(input.via_tor);
-        self.verify_and_consume_imd_presence(
+        let live = self.live_imd_policy(input.via_tor);
+        self.verify_imd_presence(
             presence,
             input.expected_service_generation,
             input.expected_policy_epoch,
         )?;
-        let ctx = self.live_imd_context(input.via_tor, true)?;
-        let net = ctx.allowed_policy()?;
-        let rpc = ctx.rpc_transport(input.rpc_url_override.as_deref())?;
-        let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-        let _ = ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs);
-        let key = ctx.signing_key(&SecretStore::new(&ctx.data_dir), &input.expected_payer)?;
-        let params = ImdPermit2ApproveParams {
+        let c = self.live_imd_ctx(input.via_tor, true)?;
+        let (net, rpc) = (c.allowed()?, c.rpc(input.rpc_url_override.as_deref())?);
+        let _ = Journal::expire_stale_quoted_entries(&c.dir, unix_now_u64());
+        let key = c.signing_key(&c.store(), &input.expected_payer)?;
+        let params = iw::ImdPermit2ApproveParams {
             chain_id: IMD_MAINNET_CHAIN_ID,
             token_address: IMD_MAINNET_TOKEN.into(),
             expected_payer: input.expected_payer,
             amount_atomic: input.amount_atomic,
             mainnet_opt_in: input.mainnet_opt_in,
         };
-        Ok(
-            send_bounded_imd_permit2_approve(&ctx.data_dir, &rpc, &key, &params, &net, live)
-                .await?,
-        )
+        Ok(iw::send_bounded_imd_permit2_approve(&c.dir, &rpc, &key, &params, &net, live).await?)
     }
 
     pub async fn imd_run_remote_preflight(
         &self,
-        input: ImdPreflightInput,
+        i: ImdPreflightInput,
     ) -> Result<ImdRemotePreflightResult, ServiceError> {
-        let ctx = self.live_imd_context(input.via_tor, true)?;
-        let net = ctx.allowed_policy()?;
-        let (terms, corpus) = ctx.private_context(&input.brief, input.public_source_url.as_deref());
-        let transport = ctx.paid_transport()?;
-        let params = PreflightCheckParams {
-            output_kind: &input.output_kind,
-            brief: &input.brief,
-            public_source_url: input.public_source_url.as_deref(),
-            draft_check_token: &input.draft_check_token,
-            requested_goal_steps: input.requested_goal_steps,
+        let c = self.live_imd_ctx(i.via_tor, true)?;
+        let ((net, tx), (terms, corpus)) = (
+            c.paid_tx()?,
+            c.private_ctx(&i.brief, i.public_source_url.as_deref()),
+        );
+        let params = pf::PreflightCheckParams {
+            output_kind: &i.output_kind,
+            brief: &i.brief,
+            public_source_url: i.public_source_url.as_deref(),
+            draft_check_token: &i.draft_check_token,
+            requested_goal_steps: i.requested_goal_steps,
             allow_purchased_child_jobs: false,
             private_terms: &terms,
             private_corpus: &corpus,
         };
-        Ok(ImdPaidController::check_request_preflight(
-            &transport,
+        Ok(Paid::check_request_preflight(
+            &tx,
             &params,
             &net,
-            self.live_imd_network_policy(input.via_tor),
+            self.live_imd_policy(i.via_tor),
             Utc::now(),
         )
         .await?)
@@ -1150,32 +1078,29 @@ impl DesktopService {
 
     pub async fn imd_request_paid_quote(
         &self,
-        input: ImdQuoteInput,
+        i: ImdQuoteInput,
     ) -> Result<ImdPreparedQuote, ServiceError> {
-        let ctx = self.live_imd_context(input.via_tor, true)?;
-        let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-        ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs)?;
-        let store = SecretStore::new(&ctx.data_dir);
-        let payer = ctx.payer(&store)?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
-        let params = QuoteRequestParams {
-            output_kind: &input.output_kind,
-            brief: &input.brief,
-            public_source_url: input.public_source_url.as_deref(),
-            normalized_input_hash: &input.normalized_input_hash,
+        let c = self.live_imd_ctx(i.via_tor, true)?;
+        Journal::expire_stale_quoted_entries(&c.dir, unix_now_u64())?;
+        let store = c.store();
+        let (payer, (net, tx)) = (c.payer(&store)?, c.paid_tx()?);
+        let params = pf::QuoteRequestParams {
+            output_kind: &i.output_kind,
+            brief: &i.brief,
+            public_source_url: i.public_source_url.as_deref(),
+            normalized_input_hash: &i.normalized_input_hash,
             payer_address: &payer,
-            requested_goal_steps: input.requested_goal_steps,
+            requested_goal_steps: i.requested_goal_steps,
             allow_purchased_child_jobs: false,
-            mainnet_opt_in: input.mainnet_opt_in,
+            mainnet_opt_in: i.mainnet_opt_in,
         };
-        Ok(ImdPaidController::request_quote(
-            &ctx.data_dir,
+        Ok(Paid::request_quote(
+            &c.dir,
             &store,
-            &transport,
+            &tx,
             &params,
             &net,
-            self.live_imd_network_policy(input.via_tor),
+            self.live_imd_policy(i.via_tor),
             Utc::now(),
         )
         .await?)
@@ -1183,44 +1108,44 @@ impl DesktopService {
 
     pub async fn imd_submit_approved_quote(
         &self,
-        input: ImdSubmitQuoteInput,
+        i: ImdSubmitQuoteInput,
         presence: &PresenceEvidence,
     ) -> Result<ImdOrderStatusSummary, ServiceError> {
-        let live = self.live_imd_network_policy(input.via_tor);
-        self.verify_and_consume_imd_presence(
+        let live = self.live_imd_policy(i.via_tor);
+        self.verify_imd_presence(
             presence,
-            input.expected_service_generation,
-            input.expected_policy_epoch,
+            i.expected_service_generation,
+            i.expected_policy_epoch,
         )?;
-        let expires_at = input.prepared.review.expires_at;
-        let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
-        if expires_at < MIN_VALID_UNIX_SECS as u64 || expires_at <= now_secs {
+        let (now, exp) = (unix_now_u64(), i.prepared.review.expires_at);
+        if exp < MIN_VALID_UNIX_SECS as u64 || exp <= now {
             return Err(ImdPaidFlowError::QuoteExpired.into());
         }
-        let ctx = self.live_imd_context(input.via_tor, true)?;
-        ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs)?;
-        let net = ctx.allowed_policy()?;
-        let store = SecretStore::new(&ctx.data_dir);
-        let key = ctx.signing_key(&store, &input.prepared.review.payer)?;
-        let http = ctx.paid_transport()?;
-        let rpc = ctx.rpc_transport(input.rpc_url_override.as_deref())?;
-        let submit = ApprovedSubmitContext {
-            data_dir: &ctx.data_dir,
+        let c = self.live_imd_ctx(i.via_tor, true)?;
+        Journal::expire_stale_quoted_entries(&c.dir, now)?;
+        let ((net, http), store) = (c.paid_tx()?, c.store());
+        let (key, rpc) = (
+            c.signing_key(&store, &i.prepared.review.payer)?,
+            c.rpc(i.rpc_url_override.as_deref())?,
+        );
+        let ctx = pf::ApprovedSubmitContext {
+            data_dir: &c.dir,
             secret_store: &store,
             http_transport: &http,
             rpc_transport: &rpc,
             wallet_key: &key,
             initial_policy: &net,
         };
-        let params = ApprovedSubmitParams {
-            prepared: &input.prepared,
-            expected_reviewed_payload_hash: &input.expected_reviewed_payload_hash,
-            mainnet_opt_in: input.mainnet_opt_in,
-            proposal_id: input.proposal_id.as_deref(),
+        let params = pf::ApprovedSubmitParams {
+            prepared: &i.prepared,
+            expected_reviewed_payload_hash: &i.expected_reviewed_payload_hash,
+            mainnet_opt_in: i.mainnet_opt_in,
+            proposal_id: i.proposal_id.as_deref(),
             now: Utc::now(),
         };
-        let entry = ImdPaidController::submit_approved_quote(&submit, &params, live).await?;
-        Ok(ImdPaidController::sanitized_order_summary(&entry))
+        Ok(Paid::sanitized_order_summary(
+            &Paid::submit_approved_quote(&ctx, &params, live).await?,
+        ))
     }
 
     pub fn imd_dismiss_proposal(
@@ -1228,97 +1153,43 @@ impl DesktopService {
         proposal_id: &str,
         reason: &str,
     ) -> Result<Vec<ImdRequestProposal>, ServiceError> {
-        let ctx = self.live_imd_context(false, true)?;
-        ImdProposalStore::dismiss(&ctx.data_dir, proposal_id, reason)?;
-        Ok(ImdProposalStore::load_all(&ctx.data_dir)?)
+        let c = self.live_imd_ctx(false, true)?;
+        Proposals::dismiss(&c.dir, proposal_id, reason)?;
+        Ok(Proposals::load_all(&c.dir)?)
     }
 
     pub async fn imd_reconcile_order(
         &self,
-        operation_id: &str,
+        op_id: &str,
         via_tor: bool,
     ) -> Result<ImdOrderStatusSummary, ServiceError> {
-        let ctx = self.live_imd_context(via_tor, true)?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
-        let entry = ImdPaidController::reconcile_operation_remote(
-            &ctx.data_dir,
-            &SecretStore::new(&ctx.data_dir),
-            &transport,
-            operation_id,
+        let c = self.live_imd_ctx(via_tor, true)?;
+        let (net, tx) = c.paid_tx()?;
+        let live = self.live_imd_policy(via_tor);
+        let entry = Paid::reconcile_operation_remote(
+            &c.dir,
+            &c.store(),
+            &tx,
+            op_id,
             &net,
-            self.live_imd_network_policy(via_tor),
+            live,
             Utc::now(),
         )
         .await?;
-        Ok(ImdPaidController::sanitized_order_summary(&entry))
+        Ok(Paid::sanitized_order_summary(&entry))
     }
 
     pub async fn imd_recover_orders_by_payer(&self, via_tor: bool) -> Result<usize, ServiceError> {
-        let ctx = self.live_imd_context(via_tor, true)?;
-        let payer = ctx.payer(&SecretStore::new(&ctx.data_dir))?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
-        Ok(ImdPaidController::recover_orders_by_payer_remote(
-            &ctx.data_dir,
-            &transport,
+        let c = self.live_imd_ctx(via_tor, true)?;
+        let (payer, (net, tx)) = (c.payer(&c.store())?, c.paid_tx()?);
+        Ok(Paid::recover_orders_by_payer_remote(
+            &c.dir,
+            &tx,
             &payer,
             &net,
-            self.live_imd_network_policy(via_tor),
+            self.live_imd_policy(via_tor),
             Utc::now(),
         )
         .await?)
-    }
-
-    pub async fn imd_dispatch_mcp_tool(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        via_tor: bool,
-        is_remote: bool,
-    ) -> Result<Value, (u16, &'static str, String)> {
-        let ctx = self
-            .live_imd_context(via_tor, true)
-            .map_err(|e| (403u16, "locked", e.to_string()))?;
-        if is_remote
-            && !REMOTE_MCP_IMD_READ_TOOLS.contains(&tool_name)
-            && !REMOTE_MCP_IMD_PROPOSE_TOOLS.contains(&tool_name)
-        {
-            return Err((
-                403,
-                "remote_tool_forbidden",
-                "Remote agents can only read IMD data and propose requests.".into(),
-            ));
-        }
-        let (terms, corpus) = ctx.private_context(
-            args["brief"].as_str().unwrap_or_default(),
-            args["publicSourceUrl"].as_str(),
-        );
-        let policy = &ctx.policy_input;
-        let mcp = ImdMcpContext {
-            data_dir: &ctx.data_dir,
-            security_profile: policy.security_profile,
-            offline: policy.offline_session_enforced,
-            via_tor,
-            tor_proxy: policy.tor_socks_proxy.as_deref(),
-            private_terms: &terms,
-            private_corpus: &corpus,
-        };
-        // Core MCP takes a fixed context. Revalidate it when the tool resumes after I/O.
-        let mut dispatch = std::pin::pin!(dispatch_imd_mcp_tool(tool_name, args, &mcp));
-        std::future::poll_fn(|cx| {
-            let current = self
-                .live_imd_context(via_tor, true)
-                .map_err(|e| (403u16, "locked", e.to_string()))?;
-            if current.service_generation != ctx.service_generation
-                || current.policy_epoch != ctx.policy_epoch
-                || current.policy_input != ctx.policy_input
-            {
-                let error = ImdClientError::PolicyChanged;
-                return std::task::Poll::Ready(Err((403, error.code(), error.to_string())));
-            }
-            dispatch.as_mut().poll(cx)
-        })
-        .await
     }
 }

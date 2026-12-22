@@ -163,6 +163,19 @@ impl MutableDoorState {
         self.bound_port = None;
         self.server.take()
     }
+
+    fn set_posture(
+        &mut self,
+        profile: SecurityProfile,
+        mode: FirewallRewriteMode,
+        cover: bool,
+        rewrite: bool,
+    ) {
+        self.security_profile = profile;
+        self.rewrite_mode = mode;
+        self.policy.cover_traffic = cover;
+        self.policy.rewrite_enabled = rewrite;
+    }
 }
 
 /// Lock ordering (strictly outer -> inner):
@@ -451,11 +464,29 @@ fn load_paranoid_state(data_dir: &Path) -> (Option<ParanoidPersistedState>, Opti
     )
 }
 
+fn append_opt_err(dst: &mut Option<String>, next: String) {
+    *dst = Some(match dst.take() {
+        Some(prev) => format!("{prev} {next}"),
+        None => next,
+    });
+}
+
+fn with_locked_gateway_file<T>(
+    path: &Path,
+    name: &str,
+    op: impl FnOnce() -> io::Result<T>,
+) -> Result<T, String> {
+    reject_symlink_path(path).map_err(|e| format!("Refused {name}: {e}"))?;
+    with_file_lock(path, || {
+        reject_symlink_path(path)?;
+        op()
+    })
+    .map_err(|e| e.to_string())
+}
+
 fn persist_paranoid_state(data_dir: &Path, state: &ParanoidPersistedState) -> Result<(), String> {
     let path = paranoid_state_path(data_dir);
-    reject_symlink_path(&path).map_err(|e| format!("Refused {PARANOID_STATE_FILE}: {e}"))?;
-    with_file_lock(&path, || {
-        reject_symlink_path(&path)?;
+    with_locked_gateway_file(&path, PARANOID_STATE_FILE, || {
         let mut bytes = serde_json::to_vec_pretty(state)
             .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
         bytes.push(b'\n');
@@ -470,8 +501,7 @@ fn clear_paranoid_state(data_dir: &Path) -> Result<(), String> {
     if fs::symlink_metadata(&path).is_err() {
         return Ok(());
     }
-    with_file_lock(&path, || {
-        reject_symlink_path(&path)?;
+    with_locked_gateway_file(&path, PARANOID_STATE_FILE, || {
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -488,9 +518,7 @@ fn persist_policy_fields(
     patch: PolicyFieldPatch,
 ) -> Result<DoorGatewayPolicy, String> {
     let path = policy_path(data_dir);
-    reject_symlink_path(&path).map_err(|e| format!("Refused {DOOR_GATEWAY_POLICY_FILE}: {e}"))?;
-    with_file_lock(&path, || {
-        reject_symlink_path(&path)?;
+    with_locked_gateway_file(&path, DOOR_GATEWAY_POLICY_FILE, || {
         let mut obj: Map<String, Value> = match read_bounded_regular_file_if_present(
             &path,
             POLICY_MAX_BYTES,
@@ -551,7 +579,6 @@ fn persist_policy_fields(
         })?;
         Ok(parsed)
     })
-    .map_err(|e| e.to_string())
 }
 
 /// Only explicit desktop choices override the imported Cloak configuration.
@@ -575,19 +602,22 @@ fn config_dirs<'a>(data_dir: &'a Path, host: Option<&'a Path>) -> impl Iterator<
     std::iter::once(data_dir).chain(host.filter(|dir| *dir != data_dir))
 }
 
+fn read_bounded_json_opt<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Option<T> {
+    let bytes = read_bounded_regular_file_if_present(path, max_bytes, label).ok()??;
+    serde_json::from_slice(&bytes).ok()
+}
+
 pub(crate) fn load_readonly_cloak_config(
     data_dir: &Path,
     readonly_host_dir: Option<&Path>,
 ) -> CloakConfig {
     let mut cfg = config_dirs(data_dir, readonly_host_dir)
         .find_map(|dir| {
-            let data = read_bounded_regular_file_if_present(
-                &dir.join("config.json"),
-                2 * 1024 * 1024,
-                "config.json",
-            )
-            .ok()??;
-            serde_json::from_slice::<CloakConfig>(&data).ok()
+            read_bounded_json_opt::<CloakConfig>(&dir.join("config.json"), 2 << 20, "config.json")
         })
         .unwrap_or_default();
     #[derive(Deserialize)]
@@ -595,32 +625,29 @@ pub(crate) fn load_readonly_cloak_config(
     struct Settings {
         model_preferences: Option<ModelPreferences>,
     }
-    if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
-        &data_dir.join("settings-prefs.json"),
-        4 * 1024 * 1024,
-        "settings-prefs.json",
-    ) && let Ok(Settings {
+    if let Some(Settings {
         model_preferences: Some(models),
-    }) = serde_json::from_slice(&bytes)
-    {
+    }) = read_bounded_json_opt(
+        &data_dir.join("settings-prefs.json"),
+        4 << 20,
+        "settings-prefs.json",
+    ) {
         models.apply(&mut cfg);
     }
-    if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+    if let Some(pearl) = read_bounded_json_opt::<PearlPersistedState>(
         &pearl_state_path(data_dir),
-        4 * 1024 * 1024,
+        4 << 20,
         "pearl_state.json",
-    ) && let Ok(pearl) = serde_json::from_slice::<PearlPersistedState>(&bytes)
-    {
+    ) {
         cfg.pearl_residency = pearl.profile.residency;
         cfg.pearl_custom_base_url = pearl.profile.custom_base_url;
         cfg.pearl_tor = pearl.profile.via_tor;
     }
-    if let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+    if let Some(state) = read_bounded_json_opt::<cloak_core::BlackthornPersistedState>(
         &cloak_core::blackthorn::blackthorn_state_path(data_dir),
-        4 * 1024 * 1024,
+        4 << 20,
         "blackthorn.json",
-    ) && let Ok(state) = serde_json::from_slice::<cloak_core::BlackthornPersistedState>(&bytes)
-    {
+    ) {
         if let Ok(port) = cloak_core::validate_blackthorn_port(state.config.bridge_port) {
             cfg.blackthorn_port = port;
         }
@@ -921,10 +948,7 @@ impl DoorGatewayRuntime {
         let (mut policy, mut policy_error) = load_policy_readonly(&data_dir);
         let (persisted_paranoid, paranoid_err) = load_paranoid_state(&data_dir);
         if let Some(err) = paranoid_err {
-            policy_error = Some(match policy_error {
-                Some(prev) => format!("{prev} {err}"),
-                None => err,
-            });
+            append_opt_err(&mut policy_error, err);
         }
         let mut cfg = load_readonly_cloak_config(&data_dir, readonly_host_dir.as_deref());
         let configured_port = cfg.door_port.clamp(MIN_DOOR_PORT, MAX_DOOR_PORT);
@@ -1160,21 +1184,27 @@ impl DoorGatewayRuntime {
         if stop_rx.has_changed().unwrap_or(true) || self.rewriter_suspended() {
             return Err(RewriteStop::Stopped.into());
         }
-        if !probe.model_installed {
+        let rewriter_err = |code, message| {
             let mut err = DoorFailure::from(RewriteStop::Stopped);
-            err.code = "rewording_model_missing";
-            err.message = format!(
-                "Prompt rewriting is on, but {} is not installed yet, so nothing was sent. Download it in Local Models, then try again.",
-                probe.model_label
-            );
-            return Err(err);
+            err.code = code;
+            err.message = message;
+            err
+        };
+        if !probe.model_installed {
+            return Err(rewriter_err(
+                "rewording_model_missing",
+                format!(
+                    "Prompt rewriting is on, but {} is not installed yet, so nothing was sent. \
+                     Download it in Local Models, then try again.",
+                    probe.model_label
+                ),
+            ));
         }
         if !probe.binary_available {
-            let mut err = DoorFailure::from(RewriteStop::Stopped);
-            err.code = "rewording_worker_missing";
-            err.message = "Prompt rewriting is on, but llama-server is not available on this device, so nothing was sent."
-                .into();
-            return Err(err);
+            return Err(rewriter_err(
+                "rewording_worker_missing",
+                "Prompt rewriting is on, but llama-server is not available on this device, so nothing was sent.".into(),
+            ));
         }
         let chars = rewrite::characters(&texts);
         let deadline = rewrite::deadline(chars);
@@ -1549,6 +1579,11 @@ impl DoorGatewayRuntime {
         }
     }
 
+    fn bump_server_gens(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.server_gen.fetch_add(1, Ordering::SeqCst);
+    }
+
     // The caller holds policy_io_lock through error reporting.
     fn save_policy_patch(&self, patch: PolicyFieldPatch) -> Result<(), String> {
         let saved = persist_policy_fields(&self.data_dir, patch)?;
@@ -1730,34 +1765,27 @@ impl DoorGatewayRuntime {
             shutdown_server(prev).await;
         }
 
-        if !want_running {
+        if !want_running
+            || already_bound_same
+            || !(MIN_DOOR_PORT..=MAX_DOOR_PORT).contains(&target_port)
+        {
             let mut st = lock_unpoison(&self.state);
             if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = false;
-                st.bound_port = None;
-                if !st.can_run() {
+                if !want_running {
+                    st.running = false;
+                    st.bound_port = None;
+                    if !st.can_run() {
+                        st.bind_error = None;
+                    }
+                } else if already_bound_same {
+                    st.running = true;
+                    st.bound_port = Some(target_port);
                     st.bind_error = None;
+                } else {
+                    st.running = false;
+                    st.bound_port = None;
+                    st.bind_error = Some(invalid_port_message());
                 }
-            }
-            return;
-        }
-
-        if already_bound_same {
-            let mut st = lock_unpoison(&self.state);
-            if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = true;
-                st.bound_port = Some(target_port);
-                st.bind_error = None;
-            }
-            return;
-        }
-
-        if !(MIN_DOOR_PORT..=MAX_DOOR_PORT).contains(&target_port) {
-            let mut st = lock_unpoison(&self.state);
-            if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = false;
-                st.bound_port = None;
-                st.bind_error = Some(invalid_port_message());
             }
             return;
         }
@@ -2485,30 +2513,6 @@ impl DesktopService {
         self.door_rt().door_state.config().spend_policy.clone()
     }
 
-    /// One-time production startup bootstrap called by the desktop shell when not in
-    /// `fixture-pilot`, headless smoke/bench, unit test, or external `read-only-host` mode.
-    pub fn door_gateway_bootstrap(
-        &self,
-        port: u16,
-        spend_guard_enabled: bool,
-        daily_cap_micro_usd: u64,
-        monthly_cap_micro_usd: u64,
-        per_call_cap_micro_usd: u64,
-        rewrite_mode: FirewallRewriteMode,
-    ) -> DoorGatewaySnapshot {
-        if let Some(start) = self.prepare_door_gateway_bootstrap(
-            port,
-            spend_guard_enabled,
-            daily_cap_micro_usd,
-            monthly_cap_micro_usd,
-            per_call_cap_micro_usd,
-            rewrite_mode,
-        ) {
-            start();
-        }
-        self.door_gateway_snapshot()
-    }
-
     /// Install saved limits before the first window can edit them. Only the probes
     /// and listener startup belong on the background executor.
     pub fn prepare_door_gateway_bootstrap(
@@ -2698,6 +2702,7 @@ impl DesktopService {
                     ..Default::default()
                 });
             });
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
             if cfg == DoorGatewayConfig::default() {
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 rt.notify_ui();
@@ -2710,12 +2715,11 @@ impl DesktopService {
             if st.suspended_by_lock
                 && (cfg.enabled == Some(true) || cfg.paused == Some(false) || cfg.restart)
             {
-                st.action_error = Some(
-                    "CloakDoor is suspended while the session is locked. Unlock first.".to_owned(),
-                );
                 drop(st);
-                rt.notify_ui();
-                return self.door_gateway_snapshot();
+                return self.door_action_error(
+                    &rt,
+                    "CloakDoor is suspended while the session is locked. Unlock first.",
+                );
             }
             st.action_error = None;
             let paused_changed = cfg.paused.filter(|&paused| paused != st.paused);
@@ -2756,20 +2760,6 @@ impl DesktopService {
             return self.door_gateway_snapshot();
         }
 
-        if cfg.spend_guard_enabled.is_some() || cfg.daily_cap_micro_usd.is_some() {
-            rt.door_state.update_config(|c| {
-                if let Some(on) = cfg.spend_guard_enabled {
-                    c.spend_policy.enabled = on;
-                    c.firewall_snapshot.spend_guard_enabled = on;
-                }
-                if let Some(cap) = cfg.daily_cap_micro_usd {
-                    c.spend_policy.daily_limit_micro_usd = cap;
-                }
-            });
-            let mut g = self.lock_inner();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-        }
-
         if cfg.enabled == Some(false) || desired_rewrite_mode == Some(FirewallRewriteMode::Off) {
             rt.stop_rewriter_worker();
         }
@@ -2784,51 +2774,29 @@ impl DesktopService {
         self.door_gateway_snapshot()
     }
 
-    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
-    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
-        let rt = self.door_rt();
-        rt.door_state.update_config(|c| {
-            c.default_route = route;
-        });
+    fn finish_route_config_change(&self, rt: &Arc<DoorGatewayRuntime>) -> DoorGatewaySnapshot {
         rt.refresh_probes();
         rt.sync_door_config_and_readiness();
         rt.reconcile_managed_tor_async();
         rt.notify_ui();
         self.door_gateway_snapshot()
+    }
+
+    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
+    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
+        let rt = self.door_rt();
+        rt.door_state.update_config(|c| c.default_route = route);
+        self.finish_route_config_change(&rt)
     }
 
     /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)
     /// and reconciles managed Tor + invalidates active Boundless sessions on transport change.
     pub fn door_gateway_set_token_tor(&self, enabled: bool) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
-        rt.door_state.update_config(|c| {
-            c.firewall_snapshot.token_tor = enabled;
-        });
-        {
-            let mut g = self.lock_inner();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-        }
-        rt.refresh_probes();
-        rt.sync_door_config_and_readiness();
-        rt.reconcile_managed_tor_async();
-        rt.notify_ui();
-        self.door_gateway_snapshot()
-    }
-
-    /// Updates Privacy Shield firewall toggles and performs a field-scoped atomic merge into
-    /// `<data_dir>/door-gateway-policy.json` (shared with Wave 8B).
-    pub fn door_gateway_set_firewall(
-        &self,
-        block_secrets: bool,
-        mask_entities: bool,
-        neural_pii_enabled: bool,
-    ) -> DoorGatewaySnapshot {
-        self.door_gateway_apply_config(DoorGatewayConfig {
-            block_secrets: Some(block_secrets),
-            mask_entities: Some(mask_entities),
-            neural_pii_enabled: Some(neural_pii_enabled),
-            ..DoorGatewayConfig::default()
-        })
+        rt.door_state
+            .update_config(|c| c.firewall_snapshot.token_tor = enabled);
+        crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+        self.finish_route_config_change(&rt)
     }
 
     /// Reopens `credentials.enc` off-lock and swaps it into `CloakDoor`'s shared
@@ -2950,10 +2918,12 @@ impl DesktopService {
                 let prev_cfg = rt.door_state.config();
                 let applied = rt.door_state.update_config(enable);
                 st.saved_save_history = Some(cur_save_history);
-                st.security_profile = SecurityProfile::AnonCloud;
-                st.rewrite_mode = FirewallRewriteMode::Review;
-                st.policy.cover_traffic = true;
-                st.policy.rewrite_enabled = true;
+                st.set_posture(
+                    SecurityProfile::AnonCloud,
+                    FirewallRewriteMode::Review,
+                    true,
+                    true,
+                );
                 st.action_error = None;
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 (prev_cfg, applied.default_route)
@@ -2980,10 +2950,12 @@ impl DesktopService {
                     fw.boundless_attribution = before.boundless_attribution;
                 });
                 st.saved_save_history = None;
-                st.security_profile = cur_profile;
-                st.rewrite_mode = prev_rewrite_mode;
-                st.policy.cover_traffic = prev_cover;
-                st.policy.rewrite_enabled = prev_rewrite_enabled;
+                st.set_posture(
+                    cur_profile,
+                    prev_rewrite_mode,
+                    prev_cover,
+                    prev_rewrite_enabled,
+                );
                 st.action_error = Some(err.to_string());
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 drop(st);
@@ -3010,8 +2982,7 @@ impl DesktopService {
                 .config()
                 .paranoid_saved_posture
                 .as_ref()
-                .map(|p| p.security_profile)
-                .unwrap_or(SecurityProfile::LocalOnly);
+                .map_or(SecurityProfile::LocalOnly, |p| p.security_profile);
             let restored_cfg = rt.door_state.update_config(|c| {
                 c.set_paranoid_mode(false);
             });
@@ -3020,10 +2991,12 @@ impl DesktopService {
             let restored_rewrite_enabled = restored_mode != FirewallRewriteMode::Off;
             let restored_history = {
                 let mut st = lock_unpoison(&rt.state);
-                st.security_profile = saved_profile;
-                st.rewrite_mode = restored_mode;
-                st.policy.cover_traffic = restored_cover;
-                st.policy.rewrite_enabled = restored_rewrite_enabled;
+                st.set_posture(
+                    saved_profile,
+                    restored_mode,
+                    restored_cover,
+                    restored_rewrite_enabled,
+                );
                 st.action_error = None;
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 st.saved_save_history.take()
@@ -3031,18 +3004,9 @@ impl DesktopService {
             {
                 let _io = lock_unpoison(&rt.policy_io_lock);
                 let patch = PolicyFieldPatch::privacy(restored_cover, restored_rewrite_enabled);
-                let mut next_err = match persist_policy_fields(&rt.data_dir, patch) {
-                    Ok(saved) => {
-                        lock_unpoison(&rt.state).policy = saved;
-                        None
-                    }
-                    Err(err) => Some(err),
-                };
+                let mut next_err = rt.save_policy_patch(patch).err();
                 if let Err(err) = clear_paranoid_state(&rt.data_dir) {
-                    next_err = Some(match next_err {
-                        Some(prev) => format!("{prev} {err}"),
-                        None => err,
-                    });
+                    append_opt_err(&mut next_err, err);
                 }
                 lock_unpoison(&rt.state).policy_error = next_err;
             }
@@ -3109,8 +3073,7 @@ impl DesktopService {
                     st.suspended_by_lock = true;
                     st.suspend_reason = st.enabled.then(|| reason.to_owned());
                     st.bind_error = None;
-                    rt.generation.fetch_add(1, Ordering::SeqCst);
-                    rt.server_gen.fetch_add(1, Ordering::SeqCst);
+                    rt.bump_server_gens();
                 }
                 rt.context_backend.cancel_pending_prompt();
                 rt.suspend_listener(true);
@@ -3120,8 +3083,7 @@ impl DesktopService {
                     let mut st = lock_unpoison(&rt.state);
                     st.paused = paused;
                     st.action_error = None;
-                    rt.generation.fetch_add(1, Ordering::SeqCst);
-                    rt.server_gen.fetch_add(1, Ordering::SeqCst);
+                    rt.bump_server_gens();
                 }
                 if paused {
                     rt.suspend_listener(false);
@@ -3144,8 +3106,7 @@ impl DesktopService {
                 {
                     let mut st = lock_unpoison(&rt.state);
                     st.offline = offline;
-                    rt.generation.fetch_add(1, Ordering::SeqCst);
-                    rt.server_gen.fetch_add(1, Ordering::SeqCst);
+                    rt.bump_server_gens();
                 }
                 if offline {
                     rt.context_backend.cancel_pending_prompt();
@@ -3175,8 +3136,7 @@ impl DesktopService {
                     st.suspend_reason = None;
                     if was_suspended {
                         st.action_error = None;
-                        rt.generation.fetch_add(1, Ordering::SeqCst);
-                        rt.server_gen.fetch_add(1, Ordering::SeqCst);
+                        rt.bump_server_gens();
                     }
                     was_suspended && st.can_run()
                 };

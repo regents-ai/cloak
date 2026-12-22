@@ -342,17 +342,6 @@ route_catalog! {
         | "Strict /zdr route with x-si-require: data.zdr."
         | ["ZDR"]
         | [("surplus:claude-sonnet-4.5:zdr", "Claude Sonnet 4.5 (:zdr)", 200, 3_000, 15_000)];
-    "boundless_x402" / "Private Cloud" => "Boundless · Base" | "USDC per request"
-        | "api.inference.boundless.network"
-        | "Review the message and price before payment."
-        | ["Standard"]
-        | { supports_tools: false }
-        | [];
-    "boundless_key" / "Private Cloud" => "Boundless · API key" | "Prepaid Account Credits"
-        | "api.inference.boundless.network"
-        | "Uses prepaid Boundless credits; Boundless can link requests to your account."
-        | ["Standard"]
-        | [];
     "tempo" / "Private Cloud" => "Boundless (Tempo MPP)" | "Accountless Wallet"
         | "api.boundless.computer"
         | "Accountless pay-per-prompt in USDC.e; supports 1-hour custom caps and Nanocode tool loops."

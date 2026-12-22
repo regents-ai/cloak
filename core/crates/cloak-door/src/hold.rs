@@ -2,7 +2,6 @@
 
 use cloak_core::DoorRoute;
 use serde_json::Value;
-
 use crate::chat_stream::VeniceCost;
 use crate::error::DoorFailure;
 
@@ -21,31 +20,24 @@ pub(crate) struct Pricing {
 }
 
 fn parse_rate_val(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_str()?.parse().ok())
-        .or_else(|| v.get("usd").and_then(|u| u.as_f64().or_else(|| u.as_str()?.parse().ok())))
+    let num = |x: &Value| x.as_f64().or_else(|| x.as_str()?.parse().ok());
+    num(v).or_else(|| num(v.get("usd")?))
 }
 
 impl Pricing {
     pub fn in_list(list: &[u8], model: &str) -> Option<Self> {
         let root: Value = serde_json::from_slice(list).ok()?;
-        let entry = root.get("data")?.as_array()?.iter()
-            .find(|m| m.get("id").and_then(Value::as_str) == Some(model))?;
-        let protocol_cap_micro_usd = entry.get("oaRequestLimitMicroUsd")
-            .and_then(|c| c.as_u64().or_else(|| c.as_str()?.parse().ok()));
+        let entry = root.get("data")?.as_array()?.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(model))?;
+        let protocol_cap_micro_usd = entry.get("oaRequestLimitMicroUsd").and_then(|c| c.as_u64().or_else(|| c.as_str()?.parse().ok()));
         let sources = [entry.get("pricing"), entry.get("model_spec").and_then(|s| s.get("pricing"))];
         let rate = |key: &str| {
             sources.into_iter().flatten().find_map(|p| parse_rate_val(p.get(key)?)).filter(|v| v.is_finite() && *v >= 0.0)
         };
         let input = rate("input").or_else(|| rate("prompt").map(|p| p * 1_000_000.0));
         let output = rate("output").or_else(|| rate("completion").map(|c| c * 1_000_000.0));
-        (protocol_cap_micro_usd.is_some() || input.is_some() || output.is_some()).then_some(Self {
-            protocol_cap_micro_usd,
-            input_per_million_usd: input,
-            output_per_million_usd: output,
-        })
+        (protocol_cap_micro_usd.is_some() || input.is_some() || output.is_some())
+            .then_some(Self { protocol_cap_micro_usd, input_per_million_usd: input, output_per_million_usd: output })
     }
-
     /// An estimate for display only. Only the provider's exact offer can be signed.
     pub(crate) fn boundless_estimate(self, input_bytes: usize, output_limit: u64, upfront: u64) -> Option<u64> {
         let input = input_bytes.div_ceil(4) as f64 * self.input_per_million_usd?;
@@ -66,28 +58,24 @@ pub(crate) fn plan(body: Vec<u8>, pricing: Option<Pricing>, cap: Option<u64>) ->
     let (input_rate, output_rate) = (Pricing::input_rate(pricing), Pricing::output_rate(pricing));
     let input_cost = safe_micro_usd(((body.len() as u64).saturating_add(2) / 3).max(1), input_rate);
     let floor = MIN_HOLD_MICRO_USD.max(pricing.and_then(|p| p.protocol_cap_micro_usd).unwrap_or(0));
-
+    let total_for = |out_toks: u64| floor.max(input_cost.saturating_add(safe_micro_usd(out_toks, output_rate)));
     let Ok(Value::Object(mut root)) = serde_json::from_slice::<Value>(&body) else {
-        return (body, floor.max(input_cost.saturating_add(safe_micro_usd(DEFAULT_UNBOUNDED_OUTPUT_TOKENS, output_rate))));
+        return (body, total_for(DEFAULT_UNBOUNDED_OUTPUT_TOKENS));
     };
     let asked = |k: &str| root.get(k).and_then(Value::as_i64);
     if let Some(max_out) = asked("max_completion_tokens").or_else(|| asked("max_tokens")).filter(|t| *t > 0) {
-        return (body, floor.max(input_cost.saturating_add(safe_micro_usd(max_out as u64, output_rate))));
+        return (body, total_for(max_out as u64));
     }
-    let Some(cap) = cap else {
-        return (body, floor.max(input_cost.saturating_add(safe_micro_usd(DEFAULT_UNBOUNDED_OUTPUT_TOKENS, output_rate))));
-    };
+    let Some(cap) = cap else { return (body, total_for(DEFAULT_UNBOUNDED_OUTPUT_TOKENS)); };
     if input_cost < cap {
         let affordable = ((cap - input_cost) as f64 / output_rate.max(0.01)).floor();
         let tokens = if affordable >= MAX_CAPPED_OUTPUT_TOKENS as f64 { MAX_CAPPED_OUTPUT_TOKENS } else { affordable.max(0.0) as u64 };
         if tokens >= MIN_ALLOWED_OUTPUT_TOKENS {
             root.insert("max_tokens".into(), Value::from(tokens));
-            let capped = serde_json::to_vec(&root).unwrap_or(body);
-            return (capped, floor.max(input_cost.saturating_add(safe_micro_usd(tokens, output_rate))));
+            return (serde_json::to_vec(&root).unwrap_or(body), total_for(tokens));
         }
     }
-    let needed = input_cost.saturating_add(safe_micro_usd(MIN_ALLOWED_OUTPUT_TOKENS, output_rate));
-    (body, floor.max(needed).max(cap.saturating_add(1)))
+    (body, total_for(MIN_ALLOWED_OUTPUT_TOKENS).max(cap.saturating_add(1)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,15 +91,13 @@ pub(crate) fn charge_detailed(completion: &[u8], pricing: Option<Pricing>, route
         && let Some(compute_micro_usd) = r.total_compute_micro_usd()
     {
         return ChargeOutcome::Reported {
-            compute_micro_usd,
-            diem_micro_usd: r.diem_micro_units(),
-            usd_micro_usd: r.usd_micro_units(),
+            compute_micro_usd, diem_micro_usd: r.diem_micro_units(), usd_micro_usd: r.usd_micro_units(),
         };
     }
     let Some(usage) = serde_json::from_slice::<Value>(completion).ok().and_then(|v| v.get("usage").cloned()) else {
         return ChargeOutcome::Unknown;
     };
-    let count = |a: &str, b: &str| usage.get(a).and_then(Value::as_i64).or_else(|| usage.get(b).and_then(Value::as_i64)).unwrap_or(0);
+    let count = |a: &str, b: &str| usage.get(a).or_else(|| usage.get(b)).and_then(Value::as_i64).unwrap_or(0);
     let (input, output) = (count("prompt_tokens", "input_tokens"), count("completion_tokens", "output_tokens"));
     if input <= 0 && output <= 0 { return ChargeOutcome::Unknown; }
     let cost = input as f64 * Pricing::input_rate(pricing) + output as f64 * Pricing::output_rate(pricing);
@@ -126,42 +112,44 @@ pub(crate) fn charge(completion: &[u8], pricing: Option<Pricing>, hold: u64) -> 
     }
 }
 
-pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
-    if failure.code == "surplus_upstream_uncertain" { return false; }
-    matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
-        || matches!(failure.code,
-            "venice_unavailable" | "cloak_stopped" | "sender_sidecar_unavailable" | "sender_unreachable"
-            | "sender_no_turn" | "sender_spawn_failed" | "sender_boot_failed" | "zkapi_requires_sealed_vm"
-            | "zkapi_unreachable" | "pay_frame_too_large" | "prime_unavailable" | "provider_unavailable"
-            | "provider_unreachable" | "engy_no_eligible_worker" | "chutes_attestation_failed"
-            | "chutes_e2ee_not_configured" | "disallowed_provider_origin" | "redirect_refused"
-            | "capability_unsupported" | "surplus_payment_uncertain" | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
-            | "boundless_x402_paused" | "boundless_x402_invalid_offer"
-            | "boundless_x402_unavailable" | "boundless_x402_refused"
-            | "near_sidecar_missing" | "near_sidecar_spawn_failed" | "tor_not_running" | "near_not_sent"
-            | "phala_not_sent" | "phala_no_verified_host"
-            | "invalid_identity" | "orbio_tor_not_qualified" | "orbio_worker_unavailable"
-            | "orbio_trust_policy_outdated" | "orbio_broker_blocked" | "orbio_incognito_unavailable"
-            | "orbio_gateway_unavailable" | "orbio_profile_blocked" | "orbio_scope_required" | "orbio_not_connected"
-            | "opengradient_not_configured" | "opengradient_tor_not_qualified" | "opengradient_wallet_missing"
-            | "opengradient_payment_pending" | "opengradient_payment_error" | "opengradient_disallowed_url"
-            | "opengradient_unsupported_request" | "opengradient_registry_error"
+fn is_uncharged_common_code(code: &str) -> bool {
+    matches!(
+        code,
+        "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin" | "redirect_refused"
+            | "chutes_attestation_failed" | "chutes_e2ee_not_configured" | "invalid_identity" | "tor_not_running"
+            | "sender_sidecar_unavailable" | "sender_unreachable"
             | "pearl_not_configured" | "pearl_residency_mismatch" | "pearl_profile_blocked"
             | "pearl_redirect_refused" | "pearl_unauthorized" | "pearl_credit_exhausted"
             | "pearl_model_not_found" | "pearl_bad_request" | "pearl_rate_limited"
-            | "pearl_spend_cap_exceeded" | "pearl_tor_required" | "pearl_schema_invalid")
+            | "pearl_spend_cap_exceeded" | "pearl_tor_required" | "pearl_schema_invalid"
+    )
+}
+
+pub(crate) fn nothing_charged(failure: &DoorFailure) -> bool {
+    if failure.code == "surplus_upstream_uncertain" { return false; }
+    matches!(failure.status.as_u16(), 400..=404 | 422 | 429)
+        || is_uncharged_common_code(failure.code)
+        || matches!(
+            failure.code,
+            "venice_unavailable" | "cloak_stopped" | "sender_no_turn" | "sender_spawn_failed" | "sender_boot_failed"
+                | "zkapi_requires_sealed_vm" | "zkapi_unreachable" | "pay_frame_too_large" | "prime_unavailable"
+                | "engy_no_eligible_worker" | "capability_unsupported" | "surplus_payment_uncertain"
+                | "surplus_guard_persist_failed" | "surplus_sign_failed" | "surplus_encode_failed"
+                | "boundless_x402_paused" | "boundless_x402_invalid_offer" | "boundless_x402_unavailable"
+                | "boundless_x402_refused" | "near_sidecar_missing" | "near_sidecar_spawn_failed"
+                | "near_not_sent" | "phala_not_sent" | "phala_no_verified_host" | "orbio_tor_not_qualified"
+                | "orbio_worker_unavailable" | "orbio_trust_policy_outdated" | "orbio_broker_blocked"
+                | "orbio_incognito_unavailable" | "orbio_gateway_unavailable" | "orbio_profile_blocked"
+                | "orbio_scope_required" | "orbio_not_connected" | "opengradient_not_configured"
+                | "opengradient_tor_not_qualified" | "opengradient_wallet_missing" | "opengradient_payment_pending"
+                | "opengradient_payment_error" | "opengradient_disallowed_url" | "opengradient_unsupported_request"
+                | "opengradient_registry_error"
+        )
 }
 
 pub(crate) fn is_uncharged_stream_error_code(code: &str) -> bool {
-    matches!(code,
-        "provider_unauthorized" | "insufficient_funds" | "model_not_found" | "rate_limited"
-        | "provider_unavailable" | "provider_unreachable" | "disallowed_provider_origin"
-        | "redirect_refused" | "chutes_attestation_failed" | "chutes_e2ee_not_configured"
-        | "invalid_identity" | "tor_not_running" | "sender_sidecar_unavailable" | "sender_unreachable"
-        | "pearl_not_configured" | "pearl_residency_mismatch" | "pearl_profile_blocked"
-        | "pearl_redirect_refused" | "pearl_unauthorized" | "pearl_credit_exhausted"
-        | "pearl_model_not_found" | "pearl_bad_request" | "pearl_rate_limited"
-        | "pearl_spend_cap_exceeded" | "pearl_tor_required" | "pearl_schema_invalid")
+    is_uncharged_common_code(code)
+        || matches!(code, "provider_unauthorized" | "insufficient_funds" | "model_not_found" | "rate_limited")
 }
 
 #[cfg(test)]

@@ -3,18 +3,14 @@
 //! and native pure-Rust Colony lifecycle coordination for `DesktopService`.
 
 use std::collections::VecDeque;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use cloak_core::antseed_mcp::{
-    AntseedCliDetection, AntseedOperationalHealthSnapshot, AntseedVerifierStatus,
-    inspect_antseed_verifier_drift, mark_antseed_proposal_status, record_work_provider_activity,
-    repair_antseed_verifier_pinned, resolve_antseed_cli_and_node, write_antseed_runtime_health,
-};
+use cloak_core::antseed_mcp as am;
 use cloak_core::approval_contract::{
     APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage, ExecutionRevalidationInput,
     verify_approval_binding_for_execution,
@@ -60,8 +56,8 @@ impl ManagedAntseedProcess {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if !self.is_alive() {
-                if let Some(ref job) = self.job {
-                    job.disarm();
+                if let Some(ref j) = self.job {
+                    j.disarm();
                 }
                 return;
             }
@@ -69,39 +65,62 @@ impl ManagedAntseedProcess {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if let Some(ref job) = self.job {
-            job.terminate_all();
+        if let Some(ref j) = self.job {
+            j.terminate_all();
         }
     }
 }
 
+struct ManagedSlot {
+    proc: Option<ManagedAntseedProcess>,
+    state: String,
+}
+
+impl ManagedSlot {
+    fn new() -> Self {
+        Self {
+            proc: None,
+            state: "off".into(),
+        }
+    }
+    fn reap(&mut self) -> Option<bool> {
+        let p = self.proc.as_mut()?;
+        if p.is_alive() {
+            return Some(p.require_verifier);
+        }
+        (self.proc, self.state) = (None, "off".into());
+        None
+    }
+    fn stop(&mut self) {
+        if let Some(mut old) = self.proc.take() {
+            old.stop_gracefully();
+        }
+        self.state = "off".into();
+    }
+    fn start(
+        &mut self,
+        cli: &Path,
+        args: &[&str],
+        logs: Arc<Mutex<VecDeque<String>>>,
+    ) -> Result<(), String> {
+        self.stop();
+        self.proc = Some(spawn_antseed_process(cli, args, logs)?);
+        self.state = "on".into();
+        Ok(())
+    }
+}
+
 struct AntseedSupervisorInner {
-    buyer: Option<ManagedAntseedProcess>,
-    seller: Option<ManagedAntseedProcess>,
-    buyer_state: String,
-    seller_state: String,
+    buyer: ManagedSlot,
+    seller: ManagedSlot,
     last_error: Option<String>,
     logs: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl AntseedSupervisorInner {
-    fn live_buyer_verification(&mut self) -> Option<bool> {
-        let buyer = self.buyer.as_mut()?;
-        if buyer.is_alive() {
-            return Some(buyer.require_verifier);
-        }
-        self.buyer = None;
-        self.buyer_state = "off".into();
-        None
-    }
-
     fn start_buyer(&mut self, cli: &Path, require_verifier: bool) -> Result<(), String> {
-        if let Some(mut old) = self.buyer.take() {
-            old.stop_gracefully();
-        }
-        self.buyer_state = "off".into();
+        self.buyer.stop();
         let args: &[&str] = if require_verifier {
-            // A child can still be alive while it fails to bind an external buyer's port.
             if std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 8377)).is_err() {
                 return Err(
                     "Port 8377 is unavailable. Stop any external buyer and try again.".into(),
@@ -111,8 +130,7 @@ impl AntseedSupervisorInner {
         } else {
             &["buyer", "start"]
         };
-        self.buyer = Some(spawn_antseed_process(cli, args, Arc::clone(&self.logs))?);
-        self.buyer_state = "on".into();
+        self.buyer.start(cli, args, Arc::clone(&self.logs))?;
         self.last_error = None;
         Ok(())
     }
@@ -127,10 +145,8 @@ impl AntseedRuntimeSlot {
     pub(crate) fn new(data_dir: PathBuf) -> Self {
         Self {
             sup: Arc::new(Mutex::new(AntseedSupervisorInner {
-                buyer: None,
-                seller: None,
-                buyer_state: "off".into(),
-                seller_state: "off".into(),
+                buyer: ManagedSlot::new(),
+                seller: ManagedSlot::new(),
                 last_error: None,
                 logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
             })),
@@ -142,8 +158,8 @@ impl AntseedRuntimeSlot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntseedRuntimeStatus {
-    pub cli: AntseedCliDetection,
-    pub verifier: AntseedVerifierStatus,
+    pub cli: am::AntseedCliDetection,
+    pub verifier: am::AntseedVerifierStatus,
     pub buyer_state: String,
     pub buyer_owned: bool,
     pub buyer_require_verifier: bool,
@@ -157,7 +173,7 @@ pub struct AntseedRuntimeStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AntseedVerifierRepairOutcome {
-    pub status: AntseedVerifierStatus,
+    pub status: am::AntseedVerifierStatus,
     pub buyer_restarted: bool,
     pub summary: String,
 }
@@ -194,12 +210,29 @@ pub struct AntseedActionOutcome {
     pub payout_code: Option<String>,
 }
 
-fn push_log(logs: &Arc<Mutex<VecDeque<String>>>, line: String) {
-    let mut g = logs.lock().unwrap_or_else(|e| e.into_inner());
-    if g.len() >= MAX_LOG_LINES {
-        g.pop_front();
-    }
-    g.push_back(line);
+fn cli_cmd(cli_path: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(cli_path);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn pipe_logs(name: &str, reader: impl Read + Send + 'static, logs: Arc<Mutex<VecDeque<String>>>) {
+    let _ = std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            for line in BufReader::new(reader).lines().map_while(Result::ok) {
+                if !line.trim().is_empty() {
+                    let mut g = logs.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() >= MAX_LOG_LINES {
+                        g.pop_front();
+                    }
+                    g.push_back(line.chars().take(240).collect());
+                }
+            }
+        });
 }
 
 fn spawn_antseed_process(
@@ -207,38 +240,15 @@ fn spawn_antseed_process(
     args: &[&str],
     logs: Arc<Mutex<VecDeque<String>>>,
 ) -> Result<ManagedAntseedProcess, String> {
-    let mut cmd = Command::new(cli_path);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = spawn_managed_child(cmd)
+    let mut child = spawn_managed_child(cli_cmd(cli_path, args))
         .map_err(|e| format!("Could not launch `{}`: {e}", cli_path.display()))?;
     let pid = child.id();
     let job = ProcessJobObject::attach_pid(pid).ok();
-    if let Some(stdout) = child.stdout.take() {
-        let l = Arc::clone(&logs);
-        let _ = std::thread::Builder::new()
-            .name("antseed-stdout".into())
-            .spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if !line.trim().is_empty() {
-                        push_log(&l, line.chars().take(240).collect());
-                    }
-                }
-            });
+    if let Some(s) = child.stdout.take() {
+        pipe_logs("antseed-stdout", s, Arc::clone(&logs));
     }
-    if let Some(stderr) = child.stderr.take() {
-        let l = Arc::clone(&logs);
-        let _ = std::thread::Builder::new()
-            .name("antseed-stderr".into())
-            .spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    if !line.trim().is_empty() {
-                        push_log(&l, line.chars().take(240).collect());
-                    }
-                }
-            });
+    if let Some(s) = child.stderr.take() {
+        pipe_logs("antseed-stderr", s, logs);
     }
     Ok(ManagedAntseedProcess {
         pid,
@@ -253,12 +263,7 @@ fn run_antseed_cli_bounded(
     args: &[&str],
     timeout_secs: u64,
 ) -> Result<String, String> {
-    let mut cmd = Command::new(cli_path);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = spawn_managed_child(cmd)
+    let mut child = spawn_managed_child(cli_cmd(cli_path, args))
         .map_err(|e| format!("Failed to invoke `{}`: {e}", cli_path.display()))?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
@@ -267,8 +272,10 @@ fn run_antseed_cli_bounded(
                 let out = child
                     .wait_with_output()
                     .map_err(|e| format!("Failed reading CLI output: {e}"))?;
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                let (stdout, stderr) = (
+                    String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                    String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                );
                 if out.status.success() {
                     return Ok(if stdout.is_empty() { stderr } else { stdout });
                 }
@@ -279,9 +286,7 @@ fn run_antseed_cli_bounded(
                     detail.chars().take(300).collect()
                 });
             }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(60));
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(60)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -294,69 +299,75 @@ fn run_antseed_cli_bounded(
     }
 }
 
-struct AntseedEffectSpec<'a> {
-    op_id: &'a str,
-    stage: ApprovalStage,
-    destination: &'a str,
-    reason: &'a str,
-    max_cost_micro_usd: u64,
-    currency: &'a str,
-}
-
 fn home_dir_fallback(data_dir: &Path) -> PathBuf {
     cloak_core::storage::user_home_dir().unwrap_or_else(|| data_dir.to_path_buf())
 }
 
+fn json_str_any(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| v.get(*k)).map(|v| {
+        v.as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| v.to_string())
+    })
+}
+
 impl DesktopService {
     fn antseed_slot(&self) -> (Arc<Mutex<AntseedSupervisorInner>>, ColonyWorkerController) {
-        let g = self.inner.lock().expect("service lock");
+        let g = self.lock_inner();
         (Arc::clone(&g.antseed.sup), g.antseed.colony.clone())
     }
 
-    fn require_private_cloud_unlocked(&self, action_label: &str) -> Result<(PathBuf, u64), String> {
-        let g = self.inner.lock().expect("service lock");
+    fn require_private_cloud_unlocked(&self, action: &str) -> Result<(PathBuf, u64), String> {
+        let g = self.lock_inner();
         if g.meta.locked {
-            return Err(format!("Unlock Cloak before {action_label}."));
+            return Err(format!("Unlock Cloak before {action}."));
         }
         if g.meta.offline_session_enforced {
             return Err(format!(
-                "Offline Session is active. Disable Offline Session before {action_label}."
+                "Offline Session is active. Disable Offline Session before {action}."
             ));
         }
-        let prof = wire_to_profile(&g.meta.security_profile);
-        if prof != SecurityProfile::PrivateCloud {
-            return Err(format!(
-                "Choose Private Cloud in Settings before {action_label}."
-            ));
+        if wire_to_profile(&g.meta.security_profile) != SecurityProfile::PrivateCloud {
+            return Err(format!("Choose Private Cloud in Settings before {action}."));
         }
-        let dir = g
-            .db_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
+        let dir = g.db_path.parent().map_or_else(
+            || g.workspace_agent.workspace_root.clone(),
+            Path::to_path_buf,
+        );
         Ok((dir, g.meta.service_generation))
     }
 
-    /// Reaps any exited owned children and synchronizes `<data_dir>/antseed/runtime-health.json`.
+    fn record_antseed_outcome(
+        &self,
+        dir: &Path,
+        pid: Option<&str>,
+        ok: bool,
+        ev: &str,
+        detail: &str,
+    ) {
+        if let Some(pid) = pid {
+            let _ =
+                am::mark_antseed_proposal_status(dir, pid, if ok { "approved" } else { "failed" });
+        }
+        let _ = self
+            .lock_inner()
+            .ledger
+            .record_audit("antseed", 0, ev, detail);
+        let _ = self.antseed_sync_runtime_health(false);
+    }
+
     pub fn antseed_sync_runtime_health(&self, probe_host: bool) -> AntseedRuntimeStatus {
         let (sup, colony) = self.antseed_slot();
-        let data_dir = self.data_dir();
-        let home = home_dir_fallback(&data_dir);
-        let cli = resolve_antseed_cli_and_node(&home);
+        let dir = self.data_dir();
+        let home = home_dir_fallback(&dir);
+        let cli = am::resolve_antseed_cli_and_node(&home);
         let verifier =
-            inspect_antseed_verifier_drift(cli.cli_path.as_deref().map(Path::new), &home);
-        let col_snap = colony.snapshot(probe_host);
-
-        let (buyer_state, buyer_owned, buyer_req_v, seller_state, seller_owned, last_error, logs) = {
+            am::inspect_antseed_verifier_drift(cli.cli_path.as_deref().map(Path::new), &home);
+        let col = colony.snapshot(probe_host);
+        let (buyer_state, bver, seller_state, seller_owned, last_error, recent_logs) = {
             let mut s = sup.lock().expect("antseed sup lock");
-            let buyer_verification = s.live_buyer_verification();
-            if let Some(proc) = s.seller.as_mut()
-                && !proc.is_alive()
-            {
-                s.seller = None;
-                s.seller_state = "off".into();
-            }
-            let recent: Vec<String> = s
+            let (bver, slive) = (s.buyer.reap(), s.seller.reap().is_some());
+            let logs = s
                 .logs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -364,188 +375,150 @@ impl DesktopService {
                 .cloned()
                 .collect();
             (
-                s.buyer_state.clone(),
-                buyer_verification.is_some(),
-                buyer_verification.unwrap_or(false),
-                s.seller_state.clone(),
-                s.seller.is_some(),
+                s.buyer.state.clone(),
+                bver,
+                s.seller.state.clone(),
+                slive,
                 s.last_error.clone(),
-                recent,
+                logs,
             )
         };
-
-        let (local_models_count, downloaded_count) = {
-            let g = self.inner.lock().expect("service lock");
-            let lm = &g.readonly_host_snapshot.local_models;
-            let installed = lm.iter().filter(|m| m.installed).count() as u32;
-            let running =
-                u32::from(!col_snap.plan.local_base_url.trim().is_empty() && installed > 0);
-            (running.max(u32::from(installed > 0)), installed)
-        };
-
-        let yield_state = if col_snap.phase == "sharing" || seller_state == "on" {
+        let dl = self
+            .lock_inner()
+            .readonly_host_snapshot
+            .local_models
+            .iter()
+            .filter(|m| m.installed)
+            .count() as u32;
+        let yield_state = if col.phase == "sharing" || seller_state == "on" {
             "active"
-        } else if col_snap.phase == "paused" {
+        } else if col.phase == "paused" {
             "paused"
         } else {
             "inactive"
         };
-
-        let health = AntseedOperationalHealthSnapshot {
+        let health = am::AntseedOperationalHealthSnapshot {
             tool_installed: cli.cli_installed && cli.cli_meets_minimum,
             tool_version: cli.cli_version.clone(),
             native_colony_ready: self.platform_capabilities().os == "macos",
             buyer_state: buyer_state.clone(),
             seller_state: seller_state.clone(),
-            colony_phase: col_snap.phase.clone(),
+            colony_phase: col.phase.clone(),
             peer_count: None,
             available_model_ids: Vec::new(),
-            local_model_count: local_models_count,
-            downloaded_cloak_model_count: downloaded_count,
-            colony_memory_lease_bytes: col_snap.memory_lease_bytes,
-            host_on_battery: col_snap.host_on_battery,
-            host_high_thermal: col_snap.host_high_thermal,
-            colony_plan_ready: col_snap.plan_ready,
-            external_colony_running: col_snap.external_colony_running,
-            colony_free_limit_needed: col_snap.free_limit_needed,
+            local_model_count: u32::from(dl > 0),
+            downloaded_cloak_model_count: dl,
+            colony_memory_lease_bytes: col.memory_lease_bytes,
+            host_on_battery: col.host_on_battery,
+            host_high_thermal: col.host_high_thermal,
+            colony_plan_ready: col.plan_ready,
+            external_colony_running: col.external_colony_running,
+            colony_free_limit_needed: col.free_limit_needed,
             serving_yield_state: yield_state.into(),
-            active_device_reservation: col_snap.memory_lease_id.is_some(),
+            active_device_reservation: col.memory_lease_id.is_some(),
             last_observed_at: Some(Utc::now().to_rfc3339()),
         };
-        let _ = write_antseed_runtime_health(&data_dir, &health);
-
+        let _ = am::write_antseed_runtime_health(&dir, &health);
         AntseedRuntimeStatus {
             cli,
             verifier,
             buyer_state,
-            buyer_owned,
-            buyer_require_verifier: buyer_req_v,
+            buyer_owned: bver.is_some(),
+            buyer_require_verifier: bver.unwrap_or(false),
             seller_state,
             seller_owned,
-            colony: col_snap,
+            colony: col,
             last_error,
-            recent_logs: logs,
+            recent_logs,
         }
     }
 
-    /// Unconditional teardown called on `LocalOnly`, `AnonCloud`, `OfflineSession`, lock, sleep,
-    /// or exit. Stops owned buyer/seller and drain-stops Colony before releasing its memory lease.
+    fn release_colony_lease_cb(&self) -> impl Fn(u64) + Send + Sync + 'static {
+        let inner = Arc::downgrade(&self.inner);
+        move |lid| {
+            if let Some(arc) = inner.upgrade()
+                && let Ok(g) = arc.lock()
+            {
+                let _ = g
+                    .governor
+                    .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
+            }
+        }
+    }
+
     pub fn antseed_enforce_policy_teardown(&self, reason: &str) {
         let (sup, colony) = self.antseed_slot();
         {
             let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut b) = s.buyer.take() {
-                b.stop_gracefully();
-            }
-            if let Some(mut sel) = s.seller.take() {
-                sel.stop_gracefully();
-            }
-            s.buyer_state = "off".into();
-            s.seller_state = "off".into();
+            s.buyer.stop();
+            s.seller.stop();
         }
-        let rt = self.runtime_bridge().handle();
         let snap = colony.snapshot(false);
         if snap.memory_lease_id.is_some() || !matches!(snap.phase.as_str(), "idle" | "stopped") {
-            let inner = Arc::clone(&self.inner);
-            let _ = colony.stop_and_confirm(&rt, reason, snap.memory_lease_id, move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                }
-            });
+            let _ = colony.stop_and_confirm(
+                &self.runtime_bridge().handle(),
+                reason,
+                snap.memory_lease_id,
+                self.release_colony_lease_cb(),
+            );
         }
         let _ = self.antseed_sync_runtime_health(false);
     }
 
-    /// Preempts an active Colony background lease when foreground local AI needs unified memory.
-    /// Returns `true` ONLY when Colony confirmed drain-stop and released the matching lease token.
-    pub fn antseed_preempt_colony_for_foreground(&self, expected_lease_id: u64) -> bool {
-        let (_, colony) = self.antseed_slot();
-        let rt = self.runtime_bridge().handle();
-        let inner = Arc::clone(&self.inner);
-        let ok = colony.stop_and_confirm(
-            &rt,
-            "Paused Colony serving so foreground local AI can use unified memory.",
-            Some(expected_lease_id),
-            move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                }
-            },
-        );
-        let _ = self.antseed_sync_runtime_health(false);
-        ok
-    }
-
-    /// Imports a Colony Join `.command` file or pasted CLI flags (pure-data, never executes shell).
     pub fn antseed_colony_import_join(&self, raw_text: &str) -> Result<ColonyPlan, String> {
-        let (_, colony) = self.antseed_slot();
-        let plan = colony.import_join_text(raw_text)?;
+        let plan = self.antseed_slot().1.import_join_text(raw_text)?;
         let _ = self.antseed_sync_runtime_health(false);
         Ok(plan)
     }
 
-    /// Saves updated Colony plan fields (pool, service, pin, local model, free/hr) cleanly.
     pub fn antseed_colony_save_plan(&self, plan: ColonyPlan) -> Result<ColonyPlan, String> {
-        let (_, colony) = self.antseed_slot();
-        let saved = colony.save_plan(plan)?;
+        let saved = self.antseed_slot().1.save_plan(plan)?;
         let _ = self.antseed_sync_runtime_health(false);
         Ok(saved)
     }
 
-    /// Authorizes an exact-effect Antseed action via OS owner presence (`Touch ID` / `Windows Hello`
-    /// / `Polkit`) and revalidates `ApprovalBindingV3` immediately before execution.
     fn authorize_antseed_effect(
         &self,
-        spec: &AntseedEffectSpec<'_>,
+        op_id: &str,
+        stage: ApprovalStage,
+        dest: &str,
+        reason: &str,
+        currency: &str,
         args_val: &Value,
     ) -> Result<ApprovalBindingV3, String> {
-        let (data_dir, expected_gen) = self.require_private_cloud_unlocked(spec.reason)?;
+        let (dir, exp_gen) = self.require_private_cloud_unlocked(reason)?;
         let now = Utc::now();
-        let pre_posture = {
-            let g = self.inner.lock().expect("service lock");
-            live_posture_from_meta(&g.meta)
-        };
-        let pre_policy = resolve_live_policy_for_mutation(&data_dir, pre_posture, now)?;
-        let args_sha = sha256_prefixed_jcs(args_val).map_err(|e| format!("JCS hash error: {e}"))?;
-        let nonce = Uuid::new_v4().to_string();
+        let pre = resolve_live_policy_for_mutation(
+            &dir,
+            live_posture_from_meta(&self.lock_inner().meta),
+            now,
+        )?;
+        let sha = sha256_prefixed_jcs(args_val).map_err(|e| format!("JCS hash error: {e}"))?;
         let binding = ApprovalBindingV3 {
             schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
             approval_id: Uuid::new_v4(),
-            operation_kind: spec.op_id.to_owned(),
-            stage: spec.stage,
-            destination: spec.destination.to_owned(),
-            artifact_or_args_sha256: args_sha.clone(),
-            max_cost_micro_usd: spec.max_cost_micro_usd,
-            currency: spec.currency.to_owned(),
+            operation_kind: op_id.to_owned(),
+            stage,
+            destination: dest.to_owned(),
+            artifact_or_args_sha256: sha.clone(),
+            max_cost_micro_usd: 0,
+            currency: currency.to_owned(),
             expires_at_rfc3339: (now + chrono::Duration::minutes(5)).to_rfc3339(),
-            policy_epoch: pre_policy.policy_epoch,
-            posture_hash: pre_policy.posture_hash.clone(),
-            challenge_nonce: nonce,
+            policy_epoch: pre.policy_epoch,
+            posture_hash: pre.posture_hash.clone(),
+            challenge_nonce: Uuid::new_v4().to_string(),
             approving_principal_id: self.owner_principal_id,
             approving_device_id: self.device_id.clone(),
         };
-
-        let evidence = self
-            .request_owner_presence(spec.reason, expected_gen)
+        let ev = self
+            .request_owner_presence(reason, exp_gen)
             .map_err(|e| format!("Owner confirmation cancelled or failed: {e}"))?;
-
         let post_posture = {
-            let mut g = self.inner.lock().expect("service lock");
-            let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
-            if !consumed
+            let mut g = self.lock_inner();
+            if ev.simulated
                 || g.meta.locked
-                || g.meta.service_generation != expected_gen
-                || !evidence.is_authorized_for(
-                    self.owner_principal_id,
-                    &self.device_id,
-                    g.meta.service_generation,
-                    g.presence_lock_epoch,
-                    g.fixture_mode,
-                )
+                || g.meta.service_generation != exp_gen
+                || !g.is_presence_authorized(self.owner_principal_id, &self.device_id, &ev, true)
             {
                 return Err(
                     "Session or security posture changed during owner confirmation.".into(),
@@ -553,17 +526,17 @@ impl DesktopService {
             }
             live_posture_from_meta(&g.meta)
         };
-        let live_policy = resolve_live_policy_for_mutation(&data_dir, post_posture, Utc::now())?;
+        let live = resolve_live_policy_for_mutation(&dir, post_posture, Utc::now())?;
         verify_approval_binding_for_execution(
             &binding,
             &ExecutionRevalidationInput {
-                live_policy: &live_policy,
-                expected_operation_kind: spec.op_id,
-                expected_stage: spec.stage,
-                expected_destination: spec.destination,
-                live_artifact_or_args_sha256: &args_sha,
-                actual_cost_micro_usd: spec.max_cost_micro_usd,
-                expected_currency: spec.currency,
+                live_policy: &live,
+                expected_operation_kind: op_id,
+                expected_stage: stage,
+                expected_destination: dest,
+                live_artifact_or_args_sha256: &sha,
+                actual_cost_micro_usd: 0,
+                expected_currency: currency,
                 now: Utc::now(),
             },
         )
@@ -571,70 +544,49 @@ impl DesktopService {
         Ok(binding)
     }
 
-    /// P1: OS-owner-presence + `ApprovalBindingV3`-verified pinned verifier repair, with
-    /// automatic stop & restart of an owned Antseed buyer using `--require-verifier`.
     pub fn antseed_repair_verifier_authenticated(
         &self,
         pinned_version: &str,
         proposal_id: Option<&str>,
     ) -> Result<AntseedVerifierRepairOutcome, String> {
-        let pin = pinned_version.trim();
-        let data_dir = self.data_dir();
-        let home = home_dir_fallback(&data_dir);
-        let dest = format!("npm:@antseed/antseed-verifier@{pin}");
-        let args_val = json!({
-            "package": "@antseed/antseed-verifier",
-            "version": pin,
-            "pluginsDir": home.join(".antseed").join("plugins").display().to_string(),
-        });
-        let reason =
-            format!("Prepare pinned @antseed/antseed-verifier@{pin} with --ignore-scripts");
+        let (pin, dir) = (pinned_version.trim(), self.data_dir());
+        let home = home_dir_fallback(&dir);
         let binding = self.authorize_antseed_effect(
-            &AntseedEffectSpec {
-                op_id: "antseed.verifier_repair",
-                stage: ApprovalStage::Execute,
-                destination: &dest,
-                reason: &reason,
-                max_cost_micro_usd: 0,
-                currency: "USD",
-            },
-            &args_val,
+            "antseed.verifier_repair",
+            ApprovalStage::Execute,
+            &format!("npm:@antseed/antseed-verifier@{pin}"),
+            &format!("Prepare pinned @antseed/antseed-verifier@{pin} with --ignore-scripts"),
+            "USD",
+            &json!({
+                "package": "@antseed/antseed-verifier",
+                "version": pin,
+                "pluginsDir": home.join(".antseed/plugins").display().to_string(),
+            }),
         )?;
-
-        let status = repair_antseed_verifier_pinned(None, &home, pin, Duration::from_secs(120))?;
-
-        let (sup, _) = self.antseed_slot();
+        let status =
+            am::repair_antseed_verifier_pinned(None, &home, pin, Duration::from_secs(120))?;
         let mut buyer_restarted = false;
-        let cli = resolve_antseed_cli_and_node(&home);
-        if let Some(cli_path) = cli.cli_path.as_deref().map(Path::new) {
+        let cli = am::resolve_antseed_cli_and_node(&home);
+        if let Some(p) = cli.cli_path.as_deref().map(Path::new) {
+            let (sup, _) = self.antseed_slot();
             let mut s = sup.lock().expect("antseed sup lock");
-            if s.live_buyer_verification().is_some() {
-                match s.start_buyer(cli_path, true) {
+            if s.buyer.reap().is_some() {
+                match s.start_buyer(p, true) {
                     Ok(()) => buyer_restarted = true,
-                    Err(e) => {
-                        s.buyer_state = "failed".into();
-                        s.last_error = Some(e);
-                    }
+                    Err(e) => (s.buyer.state, s.last_error) = ("failed".into(), Some(e)),
                 }
             }
         }
-
-        if let Some(pid) = proposal_id {
-            let _ = mark_antseed_proposal_status(&data_dir, pid, "approved");
-        }
-        {
-            let mut g = self.inner.lock().expect("service lock");
-            let _ = g.ledger.record_audit(
-                "antseed",
-                0,
-                "antseed_verifier_repaired",
-                &format!(
-                    "Prepared @antseed/antseed-verifier@{pin} (approval {}, buyer_restarted={buyer_restarted}).",
-                    binding.approval_id
-                ),
-            );
-        }
-        let _ = self.antseed_sync_runtime_health(false);
+        self.record_antseed_outcome(
+            &dir,
+            proposal_id,
+            true,
+            "antseed_verifier_repaired",
+            &format!(
+                "Prepared @antseed/antseed-verifier@{pin} (approval {}, buyer_restarted={buyer_restarted}).",
+                binding.approval_id
+            ),
+        );
         let summary = if buyer_restarted {
             format!(
                 "Verified @antseed/antseed-verifier@{pin} and restarted owned Antseed buyer with --require-verifier."
@@ -651,7 +603,6 @@ impl DesktopService {
         })
     }
 
-    /// P1: Inline Try / Ask against `127.0.0.1:8377/v1/chat/completions` via strict loopback.
     pub fn antseed_try_ask(
         &self,
         model: &str,
@@ -659,11 +610,15 @@ impl DesktopService {
         require_verifier: bool,
     ) -> Result<AntseedTryAskOutcome, String> {
         let _ = self.require_private_cloud_unlocked("testing the local Antseed buyer")?;
-        let rt = self.runtime_bridge().handle();
         if require_verifier {
-            let (sup, _) = self.antseed_slot();
-            let mut s = sup.lock().expect("antseed sup lock");
-            match s.live_buyer_verification() {
+            match self
+                .antseed_slot()
+                .0
+                .lock()
+                .expect("antseed sup lock")
+                .buyer
+                .reap()
+            {
                 Some(true) => {}
                 Some(false) => {
                     return Err("Restart the buyer with verification before asking.".into());
@@ -671,80 +626,58 @@ impl DesktopService {
                 None => return Err("Start a managed buyer with verification before asking.".into()),
             }
         }
-        Ok(rt.block_on(try_ask_antseed_buyer(
-            model,
-            prompt,
-            Duration::from_secs(45),
-        )))
+        Ok(self
+            .runtime_bridge()
+            .handle()
+            .block_on(try_ask_antseed_buyer(
+                model,
+                prompt,
+                Duration::from_secs(45),
+            )))
     }
 
-    /// P1: Strictly Plane-B desktop-only read of Base wallet identity, USDC balance, deposit
-    /// status, and ANTS status (blocked when locked, never exposed to Plane-A MCP agents).
     pub fn antseed_read_desktop_wallet_status(&self) -> AntseedDesktopWalletSnapshot {
-        let locked = self.inner.lock().expect("service lock").meta.locked;
-        if locked {
-            return AntseedDesktopWalletSnapshot {
-                error: Some("Unlock Cloak to inspect Base wallet & ANTS status.".into()),
-                ..Default::default()
-            };
+        let err_snap = |msg: String| AntseedDesktopWalletSnapshot {
+            error: Some(msg),
+            ..Default::default()
+        };
+        if self.lock_inner().meta.locked {
+            return err_snap("Unlock Cloak to inspect Base wallet & ANTS status.".into());
         }
-        let data_dir = self.data_dir();
-        let home = home_dir_fallback(&data_dir);
-        let cli = resolve_antseed_cli_and_node(&home);
+        let cli = am::resolve_antseed_cli_and_node(&home_dir_fallback(&self.data_dir()));
         let Some(cli_path) = cli.cli_path.as_deref().map(Path::new) else {
-            return AntseedDesktopWalletSnapshot {
-                cli_ready: false,
-                error: Some(cli.install_hint),
-                ..Default::default()
-            };
+            return err_snap(cli.install_hint);
         };
         let mut snap = AntseedDesktopWalletSnapshot {
             cli_ready: cli.cli_meets_minimum && cli.node_meets_minimum,
             ..Default::default()
         };
-        if let Ok(out) =
-            run_antseed_cli_bounded(cli_path, &["buyer", "identity", "list", "--json"], 8)
-            && let Ok(val) = serde_json::from_str::<Value>(&out)
-        {
-            snap.wallet_address = val
+        let cli_json = |args: &[&str]| {
+            run_antseed_cli_bounded(cli_path, args, 8)
+                .ok()
+                .and_then(|o| serde_json::from_str::<Value>(&o).ok())
+        };
+        if let Some(v) = cli_json(&["buyer", "identity", "list", "--json"]) {
+            snap.wallet_address = v
                 .pointer("/0/address")
-                .or_else(|| val.pointer("/identities/0/address"))
-                .or_else(|| val.get("address"))
+                .or_else(|| v.pointer("/identities/0/address"))
+                .or_else(|| v.get("address"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
         }
-        if let Ok(out) = run_antseed_cli_bounded(cli_path, &["buyer", "balance", "--json"], 8)
-            && let Ok(val) = serde_json::from_str::<Value>(&out)
-        {
-            snap.usdc_balance = val
-                .get("usdc")
-                .or_else(|| val.get("usdcFormatted"))
-                .or_else(|| val.get("balance"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| Some(v.to_string()))
-                });
-            snap.eth_gas_balance =
-                val.get("eth")
-                    .or_else(|| val.get("ethFormatted"))
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(str::to_owned)
-                            .or_else(|| Some(v.to_string()))
-                    });
+        if let Some(v) = cli_json(&["buyer", "balance", "--json"]) {
+            snap.usdc_balance = json_str_any(&v, &["usdc", "usdcFormatted", "balance"]);
+            snap.eth_gas_balance = json_str_any(&v, &["eth", "ethFormatted"]);
         }
-        let rt = self.runtime_bridge().handle();
-        if let Some(dep) = rt.block_on(fetch_buyer_deposit_status(Duration::from_secs(3))) {
-            let avail = dep
-                .get("available")
-                .or_else(|| dep.get("balance"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| Some(v.to_string()))
-                });
-            let auth = dep.get("authorized").and_then(Value::as_bool);
+        if let Some(dep) = self
+            .runtime_bridge()
+            .handle()
+            .block_on(fetch_buyer_deposit_status(Duration::from_secs(3)))
+        {
+            let (avail, auth) = (
+                json_str_any(&dep, &["available", "balance"]),
+                dep.get("authorized").and_then(Value::as_bool),
+            );
             snap.deposit_summary = Some(match (avail, auth) {
                 (Some(a), Some(true)) => format!("Deposit {a} · Authorized"),
                 (Some(a), Some(false)) => format!("Deposit {a} · Not authorized yet"),
@@ -757,201 +690,153 @@ impl DesktopService {
             snap.ants_summary = serde_json::from_str::<Value>(&out)
                 .ok()
                 .map(|v| {
-                    let staked = v
-                        .get("staked")
-                        .or_else(|| v.get("stakedFormatted"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("0");
-                    let claimable = v
-                        .get("claimable")
-                        .or_else(|| v.get("rewards"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("0");
-                    format!("Staked: {staked} ANTS · Claimable: {claimable}")
+                    let s = json_str_any(&v, &["staked", "stakedFormatted"])
+                        .unwrap_or_else(|| "0".into());
+                    let c =
+                        json_str_any(&v, &["claimable", "rewards"]).unwrap_or_else(|| "0".into());
+                    format!("Staked: {s} ANTS · Claimable: {c}")
                 })
                 .or_else(|| Some(out.chars().take(120).collect()));
         }
         snap
     }
 
-    /// P0/P1: Executes an owner-approved Antseed Buyer, Seller, Colony, or Wallet/ANTS action
-    /// gated behind OS owner presence + `ApprovalBindingV3` execution-time revalidation.
     pub fn antseed_execute_owner_action(
         &self,
         req: AntseedActionRequest,
     ) -> Result<AntseedActionOutcome, String> {
-        let data_dir = self.data_dir();
-        let home = home_dir_fallback(&data_dir);
+        let dir = self.data_dir();
+        let home = home_dir_fallback(&dir);
         let act = req.action.as_str();
-        let dest = req
-            .destination
-            .clone()
-            .unwrap_or_else(|| "antseed://base/8453".into());
+        let outcome = |summary: String| AntseedActionOutcome {
+            action: act.into(),
+            summary,
+            ..Default::default()
+        };
+        let fast: Option<Result<String, String>> = match act {
+            "buyer_stop" | "seller_stop" => {
+                let (sup, _) = self.antseed_slot();
+                let mut s = sup.lock().expect("antseed sup lock");
+                let lbl = if act == "buyer_stop" {
+                    s.buyer.stop();
+                    "buyer"
+                } else {
+                    s.seller.stop();
+                    "seller"
+                };
+                Some(Ok(format!("Stopped owned Antseed {lbl}.")))
+            }
+            "colony_stop" => {
+                let ok = self.antseed_slot().1.stop_and_confirm(
+                    &self.runtime_bridge().handle(),
+                    "Stopped by owner.",
+                    None,
+                    self.release_colony_lease_cb(),
+                );
+                Some(Ok(if ok {
+                    "Stopped Antseed Colony worker and released MemoryGovernor lease.".into()
+                } else {
+                    "Colony stop unconfirmed; memory lease retained until worker exits.".into()
+                }))
+            }
+            "colony_pause" => Some(self.antseed_slot().1.pause().map(|_| {
+                if let Some(ref pid) = req.proposal_id {
+                    let _ = am::mark_antseed_proposal_status(&dir, pid, "approved");
+                }
+                "Paused Antseed Colony serving.".into()
+            })),
+            _ => None,
+        };
+        if let Some(res) = fast {
+            let msg = res?;
+            let _ = self.antseed_sync_runtime_health(false);
+            return Ok(outcome(msg));
+        }
+
         let stage = match act {
             "buyer_withdraw" | "stake" | "extend" | "max_lock" | "claim_rewards" | "withdraw"
             | "authorize_self" | "colony_link_payout" => ApprovalStage::ClaimOrFund,
             _ => ApprovalStage::Execute,
         };
-        let reason = format!("Confirm Antseed action: {act}");
-        let args_val = json!({
-            "action": act,
-            "requireVerifier": req.require_verifier,
-            "amountUsdc": req.amount_usdc,
-            "payoutWallet": req.payout_wallet,
-        });
-
-        // Stopping or pausing is always permitted cleanly without blocking on posture.
-        if act == "buyer_stop" {
-            let (sup, _) = self.antseed_slot();
-            let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut b) = s.buyer.take() {
-                b.stop_gracefully();
-            }
-            s.buyer_state = "off".into();
-            drop(s);
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Stopped owned Antseed buyer.".into(),
-                ..Default::default()
-            });
-        }
-        if act == "seller_stop" {
-            let (sup, _) = self.antseed_slot();
-            let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut sel) = s.seller.take() {
-                sel.stop_gracefully();
-            }
-            s.seller_state = "off".into();
-            drop(s);
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Stopped owned Antseed seller.".into(),
-                ..Default::default()
-            });
-        }
-        if act == "colony_stop" {
-            let (_, colony) = self.antseed_slot();
-            let rt = self.runtime_bridge().handle();
-            let inner = Arc::clone(&self.inner);
-            let ok = colony.stop_and_confirm(&rt, "Stopped by owner.", None, move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                }
-            });
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: if ok {
-                    "Stopped Antseed Colony worker and released MemoryGovernor lease.".into()
-                } else {
-                    "Colony stop unconfirmed; memory lease retained until worker exits.".into()
-                },
-                ..Default::default()
-            });
-        }
-        if act == "colony_pause" {
-            let (_, colony) = self.antseed_slot();
-            let _ = colony.pause()?;
-            if let Some(ref pid) = req.proposal_id {
-                let _ = mark_antseed_proposal_status(&data_dir, pid, "approved");
-            }
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Paused Antseed Colony serving.".into(),
-                ..Default::default()
-            });
-        }
-
-        // All start, signing, and value-moving actions require OS owner presence + ApprovalBindingV3.
-        let op_id = format!("antseed.{act}");
         let binding = self.authorize_antseed_effect(
-            &AntseedEffectSpec {
-                op_id: &op_id,
-                stage,
-                destination: &dest,
-                reason: &reason,
-                max_cost_micro_usd: 0,
-                currency: "USDC",
-            },
-            &args_val,
+            &format!("antseed.{act}"),
+            stage,
+            req.destination.as_deref().unwrap_or("antseed://base/8453"),
+            &format!("Confirm Antseed action: {act}"),
+            "USDC",
+            &json!({
+                "action": act,
+                "requireVerifier": req.require_verifier,
+                "amountUsdc": req.amount_usdc,
+                "payoutWallet": req.payout_wallet,
+            }),
         )?;
 
-        let result: Result<AntseedActionOutcome, String> = match act {
-            "buyer_start" => (|| {
-                let cli = resolve_antseed_cli_and_node(&home);
-                let cli_path = cli
-                    .cli_path
-                    .as_deref()
-                    .map(Path::new)
-                    .ok_or_else(|| cli.install_hint.clone())?;
-                if !cli.node_meets_minimum || !cli.cli_meets_minimum {
-                    return Err(cli.install_hint);
-                }
+        let require_cli = |check_ver: bool| -> Result<PathBuf, String> {
+            let cli = am::resolve_antseed_cli_and_node(&home);
+            let p = cli
+                .cli_path
+                .as_deref()
+                .map(PathBuf::from)
+                .ok_or_else(|| cli.install_hint.clone())?;
+            if check_ver && (!cli.node_meets_minimum || !cli.cli_meets_minimum) {
+                return Err(cli.install_hint);
+            }
+            Ok(p)
+        };
+        const CLI_ACTIONS: &[(&str, [&str; 2])] = &[
+            ("authorize_self", ["buyer", "authorize"]),
+            ("buyer_withdraw", ["buyer", "withdraw"]),
+            ("seller_register", ["seller", "register"]),
+            ("stake", ["ants", "stake"]),
+            ("extend", ["ants", "extend"]),
+            ("max_lock", ["ants", "max-lock"]),
+            ("claim_rewards", ["ants", "claim"]),
+            ("withdraw", ["ants", "withdraw"]),
+        ];
+
+        let result: Result<AntseedActionOutcome, String> = (|| match act {
+            "buyer_start" => {
+                let p = require_cli(true)?;
                 if req.require_verifier {
-                    let ver = inspect_antseed_verifier_drift(Some(cli_path), &home);
-                    if ver.status != "aligned" {
-                        return Err(ver.detail.unwrap_or_else(|| {
+                    let v = am::inspect_antseed_verifier_drift(Some(&p), &home);
+                    if v.status != "aligned" {
+                        return Err(v.detail.unwrap_or_else(|| {
                             "Prepare the pinned @antseed/antseed-verifier before starting with --require-verifier.".into()
                         }));
                     }
                 }
+                self.antseed_slot()
+                    .0
+                    .lock()
+                    .expect("antseed sup lock")
+                    .start_buyer(&p, req.require_verifier)?;
+                Ok(outcome(if req.require_verifier {
+                    "Started Antseed buyer with --require-verifier on 127.0.0.1:8377.".into()
+                } else {
+                    "Started Antseed buyer on 127.0.0.1:8377.".into()
+                }))
+            }
+            "seller_start" => {
+                let p = require_cli(true)?;
                 let (sup, _) = self.antseed_slot();
                 let mut s = sup.lock().expect("antseed sup lock");
-                s.start_buyer(cli_path, req.require_verifier)?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: if req.require_verifier {
-                        "Started Antseed buyer with --require-verifier on 127.0.0.1:8377.".into()
-                    } else {
-                        "Started Antseed buyer on 127.0.0.1:8377.".into()
-                    },
-                    ..Default::default()
-                })
-            })(),
-            "seller_start" => (|| {
-                let cli = resolve_antseed_cli_and_node(&home);
-                let cli_path = cli
-                    .cli_path
-                    .as_deref()
-                    .map(Path::new)
-                    .ok_or_else(|| cli.install_hint.clone())?;
-                if !cli.node_meets_minimum || !cli.cli_meets_minimum {
-                    return Err(cli.install_hint);
-                }
-                let (sup, _) = self.antseed_slot();
-                let mut s = sup.lock().expect("antseed sup lock");
-                if let Some(mut old) = s.seller.take() {
-                    old.stop_gracefully();
-                }
                 let logs = Arc::clone(&s.logs);
-                let proc = spawn_antseed_process(cli_path, &["seller", "start"], logs)?;
-                s.seller = Some(proc);
-                s.seller_state = "on".into();
+                s.seller.start(&p, &["seller", "start"], logs)?;
                 s.last_error = None;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: "Started Antseed direct P2P seller.".into(),
-                    ..Default::default()
-                })
-            })(),
-            "colony_start_paid" | "colony_start" => (|| {
-                let (_, colony) = self.antseed_slot();
-                let rt = self.runtime_bridge().handle();
-                let os = self.platform_capabilities().os;
-                let inner_acq = Arc::clone(&self.inner);
-                let inner_rel = Arc::downgrade(&self.inner);
-                let snap = colony.start(
-                    &rt,
-                    os,
+                Ok(outcome("Started Antseed direct P2P seller.".into()))
+            }
+            "colony_start_paid" | "colony_start" => {
+                let inner = Arc::clone(&self.inner);
+                let snap = self.antseed_slot().1.start(
+                    &self.runtime_bridge().handle(),
+                    self.platform_capabilities().os,
                     None,
                     move |bytes| {
-                        let g = inner_acq.lock().expect("service lock");
-                        g.governor
+                        inner
+                            .lock()
+                            .expect("service lock")
+                            .governor
                             .try_acquire_work_lease(
                                 WorkLeaseKind::Antseed,
                                 LeasePriority::BackgroundWork,
@@ -964,71 +849,44 @@ impl DesktopService {
                                 format!("MemoryGovernor denied Colony serving lease: {}", d.reason)
                             })
                     },
-                    move |lid| {
-                        if let Some(arc) = inner_rel.upgrade()
-                            && let Ok(g) = arc.lock()
-                        {
-                            let _ = g
-                                .governor
-                                .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                        }
-                    },
+                    self.release_colony_lease_cb(),
                 )?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: format!(
-                        "Started built-in Colony worker ({}) with MemoryGovernor work lease.",
-                        snap.plan.service
-                    ),
-                    ..Default::default()
-                })
-            })(),
-            "colony_resume" => (|| {
-                let (_, colony) = self.antseed_slot();
-                let snap = colony.resume()?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: format!("Resumed built-in Colony worker ({}).", snap.plan.service),
-                    ..Default::default()
-                })
-            })(),
-            "colony_link_payout" => (|| {
-                let wallet = req
+                Ok(outcome(format!(
+                    "Started built-in Colony worker ({}) with MemoryGovernor work lease.",
+                    snap.plan.service
+                )))
+            }
+            "colony_resume" => {
+                let snap = self.antseed_slot().1.resume()?;
+                Ok(outcome(format!(
+                    "Resumed built-in Colony worker ({}).",
+                    snap.plan.service
+                )))
+            }
+            "colony_link_payout" => {
+                let w = req
                     .payout_wallet
                     .as_deref()
                     .filter(|w| !w.trim().is_empty())
-                    .ok_or_else(|| {
-                        "Enter a valid 0x Base payout wallet address first.".to_owned()
-                    })?;
-                let (_, colony) = self.antseed_slot();
-                let rt = self.runtime_bridge().handle();
-                let code = colony.sign_payout_link_code(&rt, wallet)?;
+                    .ok_or("Enter a valid 0x Base payout wallet address first.")?;
+                let code = self
+                    .antseed_slot()
+                    .1
+                    .sign_payout_link_code(&self.runtime_bridge().handle(), w)?;
                 Ok(AntseedActionOutcome {
                     action: act.into(),
                     summary: "Signed antseed-link payout code for verified pool contract.".into(),
-                    detail: Some(format!("Payout wallet {wallet}")),
+                    detail: Some(format!("Payout wallet {w}")),
                     payout_code: Some(code),
                 })
-            })(),
-            "authorize_self" | "buyer_withdraw" | "seller_register" | "stake" | "extend"
-            | "max_lock" | "claim_rewards" | "withdraw" => (|| {
-                let cli = resolve_antseed_cli_and_node(&home);
-                let cli_path = cli
-                    .cli_path
-                    .as_deref()
-                    .map(Path::new)
-                    .ok_or_else(|| cli.install_hint.clone())?;
-                let mut cli_args: Vec<String> = match act {
-                    "authorize_self" => vec!["buyer".into(), "authorize".into()],
-                    "buyer_withdraw" => vec!["buyer".into(), "withdraw".into()],
-                    "seller_register" => vec!["seller".into(), "register".into()],
-                    "stake" => vec!["ants".into(), "stake".into()],
-                    "extend" => vec!["ants".into(), "extend".into()],
-                    "max_lock" => vec!["ants".into(), "max-lock".into()],
-                    "claim_rewards" => vec!["ants".into(), "claim".into()],
-                    "withdraw" => vec!["ants".into(), "withdraw".into()],
-                    _ => unreachable!(),
-                };
+            }
+            _ => {
+                let (_, base) = CLI_ACTIONS
+                    .iter()
+                    .find(|(k, _)| *k == act)
+                    .ok_or_else(|| format!("Unsupported Antseed execution action: {act}"))?;
+                let p = require_cli(false)?;
+                let mut refs: Vec<&str> = base.to_vec();
                 if let Some(amt) = req
                     .amount_usdc
                     .as_deref()
@@ -1038,57 +896,26 @@ impl DesktopService {
                     if !amt.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
                         return Err("Amount must be a plain decimal number.".into());
                     }
-                    cli_args.push("--amount".into());
-                    cli_args.push(amt.to_owned());
+                    refs.extend(["--amount", amt]);
                 }
-                let refs: Vec<&str> = cli_args.iter().map(String::as_str).collect();
-                let output = run_antseed_cli_bounded(cli_path, &refs, CLI_CMD_TIMEOUT_SECS)?;
+                let out = run_antseed_cli_bounded(&p, &refs, CLI_CMD_TIMEOUT_SECS)?;
                 Ok(AntseedActionOutcome {
                     action: act.into(),
                     summary: format!("Executed `antseed {}` with owner approval.", refs.join(" ")),
-                    detail: (!output.is_empty()).then_some(output),
+                    detail: (!out.is_empty()).then_some(out),
                     payout_code: None,
                 })
-            })(),
-            other => Err(format!("Unsupported Antseed execution action: {other}")),
-        };
+            }
+        })();
 
-        if let Some(ref pid) = req.proposal_id {
-            let next_st = if result.is_ok() { "approved" } else { "failed" };
-            let _ = mark_antseed_proposal_status(&data_dir, pid, next_st);
-        }
-        {
-            let mut g = self.inner.lock().expect("service lock");
-            let status_txt = if result.is_ok() { "ok" } else { "err" };
-            let _ = g.ledger.record_audit(
-                "antseed",
-                0,
-                "antseed_owner_action",
-                &format!(
-                    "Antseed {act} ({status_txt}, approval {}).",
-                    binding.approval_id
-                ),
-            );
-        }
-        let _ = self.antseed_sync_runtime_health(false);
+        let st = if result.is_ok() { "ok" } else { "err" };
+        self.record_antseed_outcome(
+            &dir,
+            req.proposal_id.as_deref(),
+            result.is_ok(),
+            "antseed_owner_action",
+            &format!("Antseed {act} ({st}, approval {}).", binding.approval_id),
+        );
         result
-    }
-
-    /// P2: Records genuine observed serving activity for Darkbloom or Malibu into the shared
-    /// `Work -> Overview` heatmap store (strictly non-zero deltas; never called on idle reads).
-    pub fn record_work_provider_serving_activity(
-        &self,
-        provider: &str,
-        events_delta: u32,
-        serving_minutes_delta: u32,
-    ) -> Result<(), String> {
-        let data_dir = self.data_dir();
-        record_work_provider_activity(
-            &data_dir,
-            provider,
-            events_delta,
-            serving_minutes_delta,
-            Utc::now(),
-        )
     }
 }

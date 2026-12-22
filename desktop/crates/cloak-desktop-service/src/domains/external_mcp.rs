@@ -233,12 +233,10 @@ impl ExternalMcpRuntime {
         }
     }
 
-    fn mark_all_disconnected(&self, remote_only: bool, remote_ids: &BTreeSet<String>) {
+    fn mark_all_disconnected(&self) {
         if let Ok(mut g) = self.status.lock() {
-            for (id, st) in g.iter_mut() {
-                if !remote_only || remote_ids.contains(id) {
-                    st.connected = false;
-                }
+            for st in g.values_mut() {
+                st.connected = false;
             }
         }
     }
@@ -530,32 +528,40 @@ impl DesktopService {
         Ok(self.external_mcp_snapshot())
     }
 
+    fn mutate_external_mcp_server(
+        &self,
+        server_id: &str,
+        teardown_after: bool,
+        mutate: impl FnOnce(&mut ExternalMcpServerConfig),
+    ) -> Result<ExternalMcpSnapshot, ServiceError> {
+        let (posture, _) = self.external_mcp_posture();
+        ensure_unlocked_for_edit(posture)?;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        mutate_external_mcp_configs(&self.data_dir(), |list| {
+            let Some(srv) = list.iter_mut().find(|s| s.id == server_id) else {
+                return Err(cloak_core::ExternalMcpError::InvalidConfig(format!(
+                    "External MCP server '{server_id}' was not found."
+                )));
+            };
+            mutate(srv);
+            srv.updated_at = now;
+            Ok((true, ()))
+        })
+        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+        if teardown_after {
+            self.teardown_single_server_sync(server_id, false);
+        }
+        self.notify_workspace_updated(None);
+        Ok(self.external_mcp_snapshot())
+    }
+
     /// Enables or disables an external MCP server; disabling immediately tears down live sessions.
     pub fn external_mcp_set_enabled(
         &self,
         server_id: &str,
         enabled: bool,
     ) -> Result<ExternalMcpSnapshot, ServiceError> {
-        let (posture, _) = self.external_mcp_posture();
-        ensure_unlocked_for_edit(posture)?;
-        let data_dir = self.data_dir();
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        mutate_external_mcp_configs(&data_dir, |list| {
-            let Some(srv) = list.iter_mut().find(|s| s.id == server_id) else {
-                return Err(cloak_core::ExternalMcpError::InvalidConfig(format!(
-                    "External MCP server '{server_id}' was not found."
-                )));
-            };
-            srv.enabled = enabled;
-            srv.updated_at = now;
-            Ok((true, ()))
-        })
-        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        if !enabled {
-            self.teardown_single_server_sync(server_id, false);
-        }
-        self.notify_workspace_updated(None);
-        Ok(self.external_mcp_snapshot())
+        self.mutate_external_mcp_server(server_id, !enabled, |srv| srv.enabled = enabled)
     }
 
     /// Updates the per-server approval policy (`ReadOnly` / `AskEachTime` / `AutoAllow`).
@@ -564,23 +570,7 @@ impl DesktopService {
         server_id: &str,
         policy: ExternalMcpPolicyMode,
     ) -> Result<ExternalMcpSnapshot, ServiceError> {
-        let (posture, _) = self.external_mcp_posture();
-        ensure_unlocked_for_edit(posture)?;
-        let data_dir = self.data_dir();
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        mutate_external_mcp_configs(&data_dir, |list| {
-            let Some(srv) = list.iter_mut().find(|s| s.id == server_id) else {
-                return Err(cloak_core::ExternalMcpError::InvalidConfig(format!(
-                    "External MCP server '{server_id}' was not found."
-                )));
-            };
-            srv.policy = policy;
-            srv.updated_at = now;
-            Ok((true, ()))
-        })
-        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        self.notify_workspace_updated(None);
-        Ok(self.external_mcp_snapshot())
+        self.mutate_external_mcp_server(server_id, false, |srv| srv.policy = policy)
     }
 
     /// Enables or disables one specific tool on an external MCP server.
@@ -590,27 +580,72 @@ impl DesktopService {
         tool_name: &str,
         enabled: bool,
     ) -> Result<ExternalMcpSnapshot, ServiceError> {
-        let (posture, _) = self.external_mcp_posture();
-        ensure_unlocked_for_edit(posture)?;
-        let data_dir = self.data_dir();
-        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-        mutate_external_mcp_configs(&data_dir, |list| {
-            let Some(srv) = list.iter_mut().find(|s| s.id == server_id) else {
-                return Err(cloak_core::ExternalMcpError::InvalidConfig(format!(
-                    "External MCP server '{server_id}' was not found."
-                )));
-            };
+        self.mutate_external_mcp_server(server_id, false, |srv| {
             if enabled {
                 srv.disabled_tools.remove(tool_name);
             } else {
                 srv.disabled_tools.insert(tool_name.to_owned());
             }
-            srv.updated_at = now;
-            Ok((true, ()))
         })
-        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        self.notify_workspace_updated(None);
-        Ok(self.external_mcp_snapshot())
+    }
+
+    async fn connect_external_mcp_session(
+        &self,
+        rt: &ExternalMcpRuntime,
+        data_dir: &Path,
+        cfg: &ExternalMcpServerConfig,
+        posture: ExternalMcpPosture,
+        tor_available: bool,
+        strict_list_tools: bool,
+    ) -> Result<
+        (
+            Arc<tokio::sync::Mutex<ExternalMcpClient>>,
+            Vec<ExternalMcpToolInfo>,
+        ),
+        ServiceError,
+    > {
+        let server_id = cfg.id.as_str();
+        let secrets = load_external_mcp_secrets_readonly(data_dir, server_id)
+            .map_err(|e| ServiceError::Runtime(e.to_string()))?;
+        let tor_proxy = cfg
+            .is_remote()
+            .then(|| self.discover_managed_tor_endpoint(tor_available))
+            .flatten();
+        let connect_gen = rt.op_gen.load(Ordering::Acquire);
+        let mut client =
+            ExternalMcpClient::connect(cfg, &secrets, posture, tor_proxy, external_mcp_timeout())
+                .await
+                .map_err(|err| {
+                    rt.set_error(server_id, err.to_string());
+                    ServiceError::Runtime(err.to_string())
+                })?;
+        let tools = match client.list_tools().await {
+            Ok(t) => t,
+            Err(err) if strict_list_tools => {
+                client.shutdown().await;
+                rt.set_error(server_id, err.to_string());
+                return Err(ServiceError::Runtime(err.to_string()));
+            }
+            Err(_) => Vec::new(),
+        };
+        // Monotonic teardown fence: discard newly spawned process if lock/posture changed mid-connect.
+        if rt.op_gen.load(Ordering::Acquire) != connect_gen {
+            client.shutdown().await;
+            return Err(ServiceError::ExecutionBlocked(
+                "Security posture changed while connecting; MCP session was closed.".into(),
+            ));
+        }
+        let arc = Arc::new(tokio::sync::Mutex::new(client));
+        let prev = rt
+            .sessions
+            .lock()
+            .await
+            .insert(server_id.to_owned(), (cfg.is_remote(), Arc::clone(&arc)));
+        if let Some((_, old)) = prev {
+            old.lock().await.shutdown().await;
+        }
+        rt.set_connected(server_id, tools.clone());
+        Ok((arc, tools))
     }
 
     /// Connects (or reconnects) to `server_id`, refreshes `tools/list`, and persists cached tools.
@@ -658,57 +693,9 @@ impl DesktopService {
             rt.set_error(server_id, reason.clone());
             return Err(ServiceError::ExecutionBlocked(reason));
         }
-        let secrets = load_external_mcp_secrets_readonly(&data_dir, server_id)
-            .map_err(|e| ServiceError::Runtime(e.to_string()))?;
-        let tor_proxy = cfg
-            .is_remote()
-            .then(|| self.discover_managed_tor_endpoint(tor_available))
-            .flatten();
-
-        let connect_gen = rt.op_gen.load(Ordering::Acquire);
-        let mut client = match ExternalMcpClient::connect(
-            &cfg,
-            &secrets,
-            posture,
-            tor_proxy,
-            external_mcp_timeout(),
-        )
-        .await
-        {
-            Ok(c) => c,
-            Err(err) => {
-                rt.set_error(server_id, err.to_string());
-                return Err(ServiceError::Runtime(err.to_string()));
-            }
-        };
-        let tools = match client.list_tools().await {
-            Ok(t) => t,
-            Err(err) => {
-                client.shutdown().await;
-                rt.set_error(server_id, err.to_string());
-                return Err(ServiceError::Runtime(err.to_string()));
-            }
-        };
-
-        // Monotonic teardown fence: discard newly spawned process if lock/posture changed mid-connect.
-        if rt.op_gen.load(Ordering::Acquire) != connect_gen {
-            client.shutdown().await;
-            return Err(ServiceError::ExecutionBlocked(
-                "Security posture changed while connecting; MCP session was closed.".into(),
-            ));
-        }
-
-        let prev = {
-            let mut sessions = rt.sessions.lock().await;
-            sessions.insert(
-                server_id.to_owned(),
-                (cfg.is_remote(), Arc::new(tokio::sync::Mutex::new(client))),
-            )
-        };
-        if let Some((_, old)) = prev {
-            old.lock().await.shutdown().await;
-        }
-        rt.set_connected(server_id, tools.clone());
+        let (_, tools) = self
+            .connect_external_mcp_session(&rt, &data_dir, &cfg, posture, tor_available, true)
+            .await?;
 
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let _ = mutate_external_mcp_configs(&data_dir, |list| {
@@ -721,35 +708,6 @@ impl DesktopService {
         });
         self.notify_workspace_updated(None);
         Ok(self.external_mcp_snapshot())
-    }
-
-    /// Executes one firewalled tool call on `server_id` (blocking wrapper for sync callers).
-    pub fn external_mcp_call_tool(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: Value,
-        approved_by_owner: bool,
-    ) -> Result<ExternalMcpCallResult, ServiceError> {
-        let svc = self.clone();
-        let sid = server_id.to_owned();
-        let tname = tool_name.to_owned();
-        self.runtime_bridge().handle().block_on(async move {
-            svc.external_mcp_call_tool_async(&sid, &tname, arguments, approved_by_owner)
-                .await
-        })
-    }
-
-    /// Executes one firewalled tool call on `server_id` asynchronously.
-    pub async fn external_mcp_call_tool_async(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: Value,
-        approved_by_owner: bool,
-    ) -> Result<ExternalMcpCallResult, ServiceError> {
-        self.call_mcp_tool(server_id, tool_name, arguments, approved_by_owner, None)
-            .await
     }
 
     async fn call_mcp_tool(
@@ -827,42 +785,16 @@ impl DesktopService {
         let client_arc = match session {
             Some(arc) => arc,
             None => {
-                let secrets = load_external_mcp_secrets_readonly(&data_dir, server_id)
-                    .map_err(|e| ServiceError::Runtime(e.to_string()))?;
-                let tor_proxy = cfg
-                    .is_remote()
-                    .then(|| self.discover_managed_tor_endpoint(tor_available))
-                    .flatten();
-                let connect_gen = rt.op_gen.load(Ordering::Acquire);
-                let mut client = ExternalMcpClient::connect(
+                self.connect_external_mcp_session(
+                    &rt,
+                    &data_dir,
                     &cfg,
-                    &secrets,
                     posture,
-                    tor_proxy,
-                    external_mcp_timeout(),
+                    tor_available,
+                    false,
                 )
-                .await
-                .map_err(|e| {
-                    rt.set_error(server_id, e.to_string());
-                    ServiceError::Runtime(e.to_string())
-                })?;
-                let tools = client.list_tools().await.unwrap_or_default();
-                if rt.op_gen.load(Ordering::Acquire) != connect_gen {
-                    client.shutdown().await;
-                    return Err(ServiceError::ExecutionBlocked(
-                        "Security posture changed while connecting; MCP session was closed.".into(),
-                    ));
-                }
-                let arc = Arc::new(tokio::sync::Mutex::new(client));
-                let prev = {
-                    let mut sessions = rt.sessions.lock().await;
-                    sessions.insert(server_id.to_owned(), (cfg.is_remote(), Arc::clone(&arc)))
-                };
-                if let Some((_, old)) = prev {
-                    old.lock().await.shutdown().await;
-                }
-                rt.set_connected(server_id, tools);
-                arc
+                .await?
+                .0
             }
         };
 
@@ -916,52 +848,26 @@ impl DesktopService {
 
     /// Unconditionally terminates ALL live external MCP sessions (lock / Offline / LocalOnly / Paranoid).
     pub fn external_mcp_teardown_all(&self) {
-        self.external_mcp_teardown_matching(false);
-    }
-
-    /// Terminates only remote/networked external MCP sessions while preserving local stdio sessions.
-    pub fn external_mcp_teardown_remote(&self) {
-        self.external_mcp_teardown_matching(true);
-    }
-
-    fn external_mcp_teardown_matching(&self, remote_only: bool) {
         SERVICE_EXTERNAL_MCP_SLOTS.prune();
         let Some(rt) = SERVICE_EXTERNAL_MCP_SLOTS.get(self) else {
             return;
         };
         rt.op_gen.fetch_add(1, Ordering::AcqRel);
         let rt_bg = Arc::clone(&rt);
-        let handle = self.runtime_bridge().handle();
-        let task = async move {
-            let (drained, remote_ids): (Vec<SessionEntry>, BTreeSet<String>) = {
+        self.run_mcp_teardown(async move {
+            let drained: Vec<SessionEntry> = {
                 let mut sessions = rt_bg.sessions.lock().await;
-                if !remote_only {
-                    (
-                        std::mem::take(&mut *sessions).into_values().collect(),
-                        BTreeSet::new(),
-                    )
-                } else {
-                    let mut removed = Vec::new();
-                    let mut ids = BTreeSet::new();
-                    let keys: Vec<String> = sessions
-                        .iter()
-                        .filter(|(_, (is_remote, _))| *is_remote)
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    for k in keys {
-                        if let Some(entry) = sessions.remove(&k) {
-                            ids.insert(k);
-                            removed.push(entry);
-                        }
-                    }
-                    (removed, ids)
-                }
+                std::mem::take(&mut *sessions).into_values().collect()
             };
-            rt_bg.mark_all_disconnected(remote_only, &remote_ids);
+            rt_bg.mark_all_disconnected();
             for (_, client) in drained {
                 client.lock().await.shutdown().await;
             }
-        };
+        });
+    }
+
+    fn run_mcp_teardown(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let handle = self.runtime_bridge().handle();
         if tokio::runtime::Handle::try_current().is_ok() {
             drop(handle.spawn(task));
         } else {
@@ -1073,23 +979,6 @@ impl DesktopService {
     /// Returns all currently enabled, posture-allowed external MCP tools for `ProjectAgent`.
     pub fn workspace_external_mcp_tools(&self) -> Vec<ExternalMcpAgentTool> {
         self.workspace_external_mcp_tools_for_profile(Some(WorkerProfile::ProjectAgent))
-    }
-
-    /// Formats enabled, posture-allowed external MCP tools as OpenAI function-calling `tools` JSON,
-    /// gated strictly by `WorkerProfile`.
-    pub fn workspace_external_mcp_openai_tools_for_profile(
-        &self,
-        profile: Option<WorkerProfile>,
-    ) -> Vec<Value> {
-        self.workspace_external_mcp_tools_for_profile(profile)
-            .iter()
-            .map(ExternalMcpAgentTool::openai_schema)
-            .collect()
-    }
-
-    /// Formats enabled, posture-allowed external MCP tools for `ProjectAgent`.
-    pub fn workspace_external_mcp_openai_tools(&self) -> Vec<Value> {
-        self.workspace_external_mcp_openai_tools_for_profile(Some(WorkerProfile::ProjectAgent))
     }
 
     /// Executes a namespaced external MCP tool (`mcp__<server_id>__<tool_name>`) for `workspace_agent`,
@@ -1209,18 +1098,11 @@ impl DesktopService {
         rt.clear_server_status(server_id, remove_status);
         let rt_bg = Arc::clone(&rt);
         let sid = server_id.to_owned();
-        let handle = self.runtime_bridge().handle();
-        let task = async move {
-            let removed = rt_bg.sessions.lock().await.remove(&sid);
-            if let Some((_, client)) = removed {
+        self.run_mcp_teardown(async move {
+            if let Some((_, client)) = rt_bg.sessions.lock().await.remove(&sid) {
                 client.lock().await.shutdown().await;
             }
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            drop(handle.spawn(task));
-        } else {
-            handle.block_on(task);
-        }
+        });
     }
 
     async fn teardown_single_server_async(

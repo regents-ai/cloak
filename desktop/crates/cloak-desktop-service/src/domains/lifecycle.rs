@@ -141,21 +141,11 @@ impl DesktopService {
         Ok(())
     }
 
-    /// Publishes high-rate coalesced progress while rejecting stale generations.
-    pub fn publish_progress(&self, proposal_id: &str, percent: u8, generation: u64) -> bool {
-        let mut g = self.inner.lock().expect("service lock");
-        if generation < g.meta.service_generation {
-            return false;
-        }
-        g.broadcast_current(ServiceEventKind::ProgressCoalesced {
-            proposal_id: proposal_id.to_owned(),
-            percent: percent.min(100),
-            generation,
-        });
-        true
-    }
-
-    pub(super) fn presence_authorized(&self, inner: &ServiceInner, evidence: &PresenceEvidence) -> bool {
+    pub(super) fn presence_authorized(
+        &self,
+        inner: &ServiceInner,
+        evidence: &PresenceEvidence,
+    ) -> bool {
         evidence.is_authorized_for(
             self.owner_principal_id,
             &self.device_id,
@@ -284,8 +274,13 @@ impl DesktopService {
         rx
     }
 
-    /// Use the same one-use system confirmation as other owner-reviewed actions.
-    pub async fn confirm_visa_publication(&self, generation: u64) -> Result<(), String> {
+    async fn confirm_owner_action(
+        &self,
+        prompt: String,
+        generation: u64,
+        incomplete_msg: &'static str,
+        changed_msg: &'static str,
+    ) -> Result<(), String> {
         // Finish consuming the one-use evidence even if the window closes during the OS prompt.
         let handle = OffRuntimeServiceHandle::new(self.clone());
         self.runtime_bridge()
@@ -293,11 +288,8 @@ impl DesktopService {
             .spawn_blocking(move || {
                 let service = handle.get();
                 let evidence = service
-                    .request_owner_presence(
-                        "Publish the reviewed Visa task submission with a 0 OUSD limit.",
-                        generation,
-                    )
-                    .map_err(|_| "Owner confirmation did not complete. Nothing was submitted.")?;
+                    .request_owner_presence(&prompt, generation)
+                    .map_err(|_| incomplete_msg)?;
                 let mut g = service.inner.lock().expect("service lock");
                 let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
                 if consumed
@@ -307,37 +299,33 @@ impl DesktopService {
                 {
                     Ok(())
                 } else {
-                    Err("Session changed. Review the submission again.".to_owned())
+                    Err(changed_msg.to_owned())
                 }
             })
             .await
             .map_err(|_| "Owner confirmation was interrupted.")?
     }
 
+    /// Use the same one-use system confirmation as other owner-reviewed actions.
+    pub async fn confirm_visa_publication(&self, generation: u64) -> Result<(), String> {
+        self.confirm_owner_action(
+            "Publish the reviewed Visa task submission with a 0 OUSD limit.".to_owned(),
+            generation,
+            "Owner confirmation did not complete. Nothing was submitted.",
+            "Session changed. Review the submission again.",
+        )
+        .await
+    }
+
     /// One-use OS Owner Presence check for confined SEAL actions (Touch ID / Windows Hello / Polkit).
     pub async fn confirm_seal_action(&self, prompt: String, generation: u64) -> Result<(), String> {
-        let handle = OffRuntimeServiceHandle::new(self.clone());
-        self.runtime_bridge()
-            .handle()
-            .spawn_blocking(move || {
-                let service = handle.get();
-                let evidence = service
-                    .request_owner_presence(&prompt, generation)
-                    .map_err(|_| "Owner confirmation did not complete. Nothing was executed.")?;
-                let mut g = service.inner.lock().expect("service lock");
-                let consumed = g.pending_presence_nonces.remove(&evidence.nonce);
-                if consumed
-                    && !g.meta.locked
-                    && !g.fixture_mode
-                    && service.presence_authorized(&g, &evidence)
-                {
-                    Ok(())
-                } else {
-                    Err("Session changed. Start the SEAL action again.".to_owned())
-                }
-            })
-            .await
-            .map_err(|_| "Owner confirmation was interrupted.")?
+        self.confirm_owner_action(
+            prompt,
+            generation,
+            "Owner confirmation did not complete. Nothing was executed.",
+            "Session changed. Start the SEAL action again.",
+        )
+        .await
     }
 
     /// Retry only the save. A newer Resume must never be undone by an old Retry.
@@ -357,17 +345,22 @@ impl DesktopService {
         Ok(())
     }
 
-    /// Side-effect-free read of persisted self-custodial wallet terms acceptance.
-    pub fn visa_terms_accepted_readonly(&self) -> bool {
+    fn readonly_cloak_config_if_unlocked(&self) -> Option<CloakConfig> {
         let dir = self.data_dir();
         let ro = {
             let g = self.inner.lock().expect("service lock");
             if g.meta.locked || g.fixture_mode {
-                return false;
+                return None;
             }
             g.readonly_host_dir.clone()
         };
-        load_readonly_cloak_config(&dir, ro.as_deref()).wallet_terms_accepted()
+        Some(load_readonly_cloak_config(&dir, ro.as_deref()))
+    }
+
+    /// Side-effect-free read of persisted self-custodial wallet terms acceptance.
+    pub fn visa_terms_accepted_readonly(&self) -> bool {
+        self.readonly_cloak_config_if_unlocked()
+            .is_some_and(|c| c.wallet_terms_accepted())
     }
 
     /// Field-scoped persistence for wallet terms acceptance (never across an await).
@@ -405,15 +398,8 @@ impl DesktopService {
 
     /// Side-effect-free read of the active project profile ID (`None` = personal workspace).
     pub fn active_project_id_readonly(&self) -> Option<uuid::Uuid> {
-        let dir = self.data_dir();
-        let ro = {
-            let g = self.inner.lock().expect("service lock");
-            if g.meta.locked || g.fixture_mode {
-                return None;
-            }
-            g.readonly_host_dir.clone()
-        };
-        load_readonly_cloak_config(&dir, ro.as_deref()).active_project_id
+        self.readonly_cloak_config_if_unlocked()
+            .and_then(|c| c.active_project_id)
     }
 
     /// §6 Lifecycle handler preserving exact hard-lock vs. soft-deactivation vs. OS-auth semantics.
@@ -669,40 +655,42 @@ impl DesktopService {
                 g.abort_monerium_loopback();
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 let reason = match event {
-                    LifecycleEvent::PreparingForExit => {
-                        door_action = Some(DoorLifecycleAction::HardSuspend(
-                            "Connected Apps stopped. Unlock Cloak to resume.",
-                        ));
-                        custody_teardown_reason = Some("application exit");
-                        "Locked to stop background work".to_owned()
-                    }
-                    LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep => {
-                        door_action = Some(DoorLifecycleAction::HardSuspend(
-                            "CloakDoor stopped on system sleep. Unlock to restart.",
-                        ));
-                        custody_teardown_reason = Some("system sleep");
-                        "Locked when system went to sleep".to_owned()
-                    }
-                    LifecycleEvent::SessionLock => {
-                        door_action = Some(DoorLifecycleAction::HardSuspend(
-                            "CloakDoor stopped on OS session lock. Unlock to restart.",
-                        ));
-                        custody_teardown_reason = Some("OS session lock");
-                        "Locked on OS session lock".to_owned()
-                    }
-                    LifecycleEvent::UserSwitch => {
-                        door_action = Some(DoorLifecycleAction::HardSuspend(
-                            "CloakDoor stopped on OS user switch. Unlock to restart.",
-                        ));
-                        custody_teardown_reason = Some("OS user switch");
-                        "Locked on OS user switch".to_owned()
-                    }
-                    LifecycleEvent::EmergencyLockdown => {
-                        door_action = Some(DoorLifecycleAction::HardSuspend(
-                            "CloakDoor stopped by Emergency Lockdown. Unlock to restart.",
-                        ));
-                        custody_teardown_reason = Some("emergency lockdown");
-                        "Locked by Emergency Lockdown".to_owned()
+                    LifecycleEvent::PreparingForExit
+                    | LifecycleEvent::SystemSleep
+                    | LifecycleEvent::ScreenSleep
+                    | LifecycleEvent::SessionLock
+                    | LifecycleEvent::UserSwitch
+                    | LifecycleEvent::EmergencyLockdown => {
+                        let (door_msg, custody_msg, lock_msg) = match event {
+                            LifecycleEvent::PreparingForExit => (
+                                "Connected Apps stopped. Unlock Cloak to resume.",
+                                "application exit",
+                                "Locked to stop background work",
+                            ),
+                            LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep => (
+                                "CloakDoor stopped on system sleep. Unlock to restart.",
+                                "system sleep",
+                                "Locked when system went to sleep",
+                            ),
+                            LifecycleEvent::SessionLock => (
+                                "CloakDoor stopped on OS session lock. Unlock to restart.",
+                                "OS session lock",
+                                "Locked on OS session lock",
+                            ),
+                            LifecycleEvent::UserSwitch => (
+                                "CloakDoor stopped on OS user switch. Unlock to restart.",
+                                "OS user switch",
+                                "Locked on OS user switch",
+                            ),
+                            _ => (
+                                "CloakDoor stopped by Emergency Lockdown. Unlock to restart.",
+                                "emergency lockdown",
+                                "Locked by Emergency Lockdown",
+                            ),
+                        };
+                        door_action = Some(DoorLifecycleAction::HardSuspend(door_msg));
+                        custody_teardown_reason = Some(custody_msg);
+                        lock_msg.to_owned()
                     }
                     LifecycleEvent::OfflineEnforced(true) => {
                         g.meta.offline_session_enforced = true;
@@ -879,18 +867,6 @@ impl DesktopService {
         };
         g.active_prover = Some(handle.clone());
         Ok(handle)
-    }
-
-    /// Marks a prover stop as pending; NEVER releases memory on timeout until matching quiescence ack!
-    pub fn request_prover_stop(&self, lease_id: u64) -> bool {
-        let mut g = self.inner.lock().expect("service lock");
-        if let Some(active) = g.active_prover.as_mut()
-            && active.lease_id == lease_id
-        {
-            active.stop_pending = true;
-            return true;
-        }
-        false
     }
 
     /// Acknowledges prover quiescence for `lease_id`; ignores delayed/stale acks after a newer job starts!

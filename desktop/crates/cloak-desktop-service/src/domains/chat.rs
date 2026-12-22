@@ -38,29 +38,4 @@ impl DesktopService {
         }
         g.chat.clone()
     }
-
-    pub fn append_chat_user_message(&self, text: &str) -> ChatReplayState {
-        let mut g = self.inner.lock().expect("service lock");
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return g.chat.clone();
-        }
-        for msg in &mut g.chat.messages {
-            msg.streaming = false;
-        }
-        let next_id = g.chat.messages.last().map_or(1, |m| m.id + 1);
-        g.chat.messages.push(ChatMessage {
-            id: next_id,
-            role: "user".into(),
-            content: trimmed.to_owned(),
-            streaming: false,
-        });
-        g.chat.messages.push(ChatMessage {
-            id: next_id + 1,
-            role: "assistant".into(),
-            content: format!("Offline fixture reply to \"{trimmed}\": "),
-            streaming: true,
-        });
-        g.chat.clone()
-    }
 }

@@ -5,6 +5,7 @@ use cloak_core::security_profile::SecurityProfile;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::domains::agent_home::live_posture_from_meta;
 use crate::domains::types::ServiceError;
 use crate::host_readonly::{
     DeepLinkAction, OAuthCallbackParams, ReadOnlyHostSnapshot, TrayMenuAction,
@@ -14,17 +15,17 @@ use crate::host_readonly::{
 use crate::service::{DesktopService, profile_to_wire, wire_to_profile};
 
 impl DesktopService {
-    /// Attaches a host Cloak directory strictly READ-ONLY (zero writes to `host_dir`),
-    /// syncing pause and profile parity into the live snapshot.
+    /// Attaches a host Cloak directory strictly READ-ONLY (zero writes to `host_dir`).
     pub fn attach_readonly_host_dir(
         &self,
         host_dir: &Path,
     ) -> Result<ReadOnlyHostSnapshot, ServiceError> {
         let snap = inspect_readonly_host_dir(Some(host_dir));
         {
-            let mut g = self.inner.lock().expect("service lock");
-            g.readonly_host_dir = Some(host_dir.to_path_buf());
-            g.workspace_agent.readonly_host_dir = Some(host_dir.to_path_buf());
+            let mut g = self.lock_inner();
+            let dir = Some(host_dir.to_path_buf());
+            g.readonly_host_dir = dir.clone();
+            g.workspace_agent.readonly_host_dir = dir;
             g.workspace_agent.local_models_refresh_gen =
                 g.workspace_agent.local_models_refresh_gen.saturating_add(1);
             if snap.config_found
@@ -32,12 +33,12 @@ impl DesktopService {
                 && !g.meta.locked
                 && !g.door_gateway.is_paranoid_enabled()
             {
-                let mut next_meta = g.meta.clone();
-                next_meta.security_profile = profile_to_wire(snap.security_profile).to_owned();
-                next_meta.apps_paused = snap.door_paused;
-                next_meta.offline_session_enforced = snap.offline_session_enforced;
-                g.ledger.save_meta(&next_meta)?;
-                g.meta = next_meta;
+                let mut next = g.meta.clone();
+                next.security_profile = profile_to_wire(snap.security_profile).to_owned();
+                next.apps_paused = snap.door_paused;
+                next.offline_session_enforced = snap.offline_session_enforced;
+                g.ledger.save_meta(&next)?;
+                g.meta = next;
             }
             g.ledger_was_fresh = false;
             g.readonly_host_snapshot = snap.clone();
@@ -47,38 +48,32 @@ impl DesktopService {
     }
 
     pub fn readonly_host_snapshot(&self) -> ReadOnlyHostSnapshot {
-        let g = self.inner.lock().expect("service lock");
+        let g = self.lock_inner();
         let mut snap = g.readonly_host_snapshot.clone();
-        let active_profile = wire_to_profile(&g.meta.security_profile);
-        let effective = if g.meta.offline_session_enforced {
-            SecurityProfile::LocalOnly
-        } else {
-            active_profile
-        };
-        snap.security_profile = active_profile;
-        snap.effective_profile = effective;
-        snap.offline_session_enforced = g.meta.offline_session_enforced;
-        snap.door_paused = g.meta.apps_paused;
+        let live = live_posture_from_meta(&g.meta);
+        snap.security_profile = wire_to_profile(&g.meta.security_profile);
+        snap.effective_profile = live.effective_profile;
+        snap.offline_session_enforced = live.offline;
+        snap.door_paused = live.apps_paused;
         snap.update_channel = evaluate_update_channel(
-            effective,
-            g.meta.offline_session_enforced,
+            live.effective_profile,
+            live.offline,
             snap.update_channel.auto_check_enabled,
         );
         snap
     }
 
     pub fn handle_deep_link(&self, raw_url: &str) -> Result<DeepLinkAction, ServiceError> {
-        let (action, oauth_params) = parse_deep_link_with_oauth_params(raw_url)?;
-        let mut g = self.inner.lock().expect("service lock");
-        if let Some(params) = oauth_params {
+        let (action, oauth) = parse_deep_link_with_oauth_params(raw_url)?;
+        let mut g = self.lock_inner();
+        if let Some(p) = oauth {
             if g.meta.locked || g.meta.offline_session_enforced {
                 return Err(ServiceError::ExecutionBlocked(
                     "Unlock Cloak and disable Offline Session before handling OAuth callbacks."
                         .into(),
                 ));
             }
-            g.pending_oauth_callbacks
-                .insert(params.provider().to_owned(), params);
+            g.pending_oauth_callbacks.insert(p.provider().to_owned(), p);
         }
         let summary = match &action {
             DeepLinkAction::OpenSphere { sphere, sub_route } => format!(
@@ -95,95 +90,67 @@ impl DesktopService {
         Ok(action)
     }
 
-    /// One-shot in-memory consumption of PKCE OAuth callback parameters for `provider`
-    /// (`orbio`, `monerium`, `openrouter`). Never persisted, never logged, cleared on lock/offline.
+    /// One-shot in-memory consumption of PKCE OAuth callback parameters; cleared on lock/offline.
     pub fn take_pending_oauth_callback(&self, provider: &str) -> Option<OAuthCallbackParams> {
-        let mut g = self.inner.lock().expect("service lock");
-        if g.meta.locked || g.meta.offline_session_enforced {
-            return None;
-        }
-        g.pending_oauth_callbacks
-            .remove(&provider.to_ascii_lowercase())
+        let mut g = self.lock_inner();
+        (!g.meta.locked && !g.meta.offline_session_enforced)
+            .then(|| {
+                g.pending_oauth_callbacks
+                    .remove(&provider.to_ascii_lowercase())
+            })
+            .flatten()
     }
 
     pub fn tray_status_projection(&self) -> Result<TrayStatusProjection, ServiceError> {
-        let g = self.inner.lock().expect("service lock");
-        let proposals = g.ledger.list_proposals()?;
-        let pending_inbox_count = proposals
+        let g = self.lock_inner();
+        let pending_inbox_count = g
+            .ledger
+            .list_proposals()?
             .iter()
             .filter(|p| p.review_state == "awaiting_review")
             .count();
-        let profile = wire_to_profile(&g.meta.security_profile);
-        let effective = if g.meta.offline_session_enforced {
-            SecurityProfile::LocalOnly
-        } else {
-            profile
-        };
-        let profile_label = if g.meta.offline_session_enforced {
-            "Offline"
-        } else {
-            match effective {
-                SecurityProfile::LocalOnly => "Local only",
-                SecurityProfile::AnonCloud => "Anonymous cloud",
-                SecurityProfile::PrivateCloud => "Private cloud",
-            }
+        let live = live_posture_from_meta(&g.meta);
+        let profile_label = match live.effective_profile {
+            _ if live.offline => "Offline",
+            SecurityProfile::LocalOnly => "Local only",
+            SecurityProfile::AnonCloud => "Anonymous cloud",
+            SecurityProfile::PrivateCloud => "Private cloud",
         }
         .to_owned();
-        let mut installed_ids: BTreeSet<String> = g
-            .readonly_host_snapshot
+        let snap = &g.readonly_host_snapshot;
+        let mut ids: BTreeSet<String> = snap
             .local_models
             .iter()
             .filter(|m| m.installed)
             .map(|m| m.id.clone())
             .collect();
-        let service_models_dir = g
-            .db_path
-            .parent()
-            .map(|p| p.join("models"))
-            .unwrap_or_else(|| g.workspace_agent.workspace_root.join("models"));
-        if service_models_dir.is_dir()
-            && let Ok(statuses) = scan_installed_models(&service_models_dir, None)
+        let svc_dir = g.db_path.parent().map_or_else(
+            || g.workspace_agent.workspace_root.join("models"),
+            |p| p.join("models"),
+        );
+        if svc_dir.is_dir()
+            && let Ok(st) = scan_installed_models(&svc_dir, None)
         {
-            for st in statuses {
-                if st.installed {
-                    installed_ids.insert(st.spec.id);
-                }
-            }
+            ids.extend(st.into_iter().filter(|s| s.installed).map(|s| s.spec.id));
         }
-        let installed_model_count = installed_ids.len();
-        let installed_pack_count = g
-            .readonly_host_snapshot
-            .offline_packs
-            .iter()
-            .filter(|p| p.installed_files > 0)
-            .count();
         let upd = evaluate_update_channel(
-            effective,
-            g.meta.offline_session_enforced,
-            g.readonly_host_snapshot.update_channel.auto_check_enabled,
+            live.effective_profile,
+            live.offline,
+            snap.update_channel.auto_check_enabled,
         );
         Ok(TrayStatusProjection {
             profile_label,
-            apps_paused: g.meta.apps_paused,
+            apps_paused: live.apps_paused,
             locked: g.meta.locked,
             pending_inbox_count,
-            installed_model_count,
-            installed_pack_count,
+            installed_model_count: ids.len(),
+            installed_pack_count: snap
+                .offline_packs
+                .iter()
+                .filter(|p| p.installed_files > 0)
+                .count(),
             update_check_allowed: upd.check_allowed,
-            available_actions: vec![
-                TrayMenuAction::ShowChat,
-                TrayMenuAction::ShowLocal,
-                TrayMenuAction::ShowCloud,
-                TrayMenuAction::ShowApps,
-                TrayMenuAction::ShowPrivateFunds,
-                TrayMenuAction::ShowWork,
-                TrayMenuAction::ShowRegents,
-                TrayMenuAction::ShowSettings,
-                TrayMenuAction::TogglePause,
-                TrayMenuAction::LockNow,
-                TrayMenuAction::CheckUpdates,
-                TrayMenuAction::Quit,
-            ],
+            available_actions: TrayMenuAction::ALL.to_vec(),
         })
     }
 }

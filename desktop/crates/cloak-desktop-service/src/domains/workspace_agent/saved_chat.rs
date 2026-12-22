@@ -1526,6 +1526,17 @@ pub(super) fn request_sidecar(g: &mut ServiceInner, id: &str) {
     }
 }
 
+fn clear_committed_partial_turn(wa: &mut WorkspaceAgentState, id: &str) {
+    if wa
+        .thread_by_id(id)
+        .and_then(|t| t.save.partial_turn.as_ref())
+        .is_some_and(|pt| pt.completed && is_partial_committed_in_gate_store(wa, id, pt))
+        && let Some(t) = wa.thread_mut_by_id(id)
+    {
+        t.save.partial_turn = None;
+    }
+}
+
 impl DesktopService {
     // A slot belongs to one synchronous writer. Condvar::wait atomically releases ServiceInner;
     // neither readers nor writers of other chats wait for this thread's disk operation.
@@ -1576,17 +1587,8 @@ impl DesktopService {
                 g = self.lock_inner();
                 let wa = &mut g.workspace_agent;
                 wa.gate_store.commit_writer(io);
-                if result.is_ok()
-                    && kind == GateRecordKind::Event
-                    && wa
-                        .thread_by_id(id)
-                        .and_then(|t| t.save.partial_turn.as_ref())
-                        .is_some_and(|pt| {
-                            pt.completed && is_partial_committed_in_gate_store(wa, id, pt)
-                        })
-                    && let Some(t) = wa.thread_mut_by_id(id)
-                {
-                    t.save.partial_turn = None;
+                if result.is_ok() && kind == GateRecordKind::Event {
+                    clear_committed_partial_turn(wa, id);
                 }
                 wa.commit_gate_event(id, result);
             } else if std::mem::take(&mut pending.sidecar)
@@ -1641,15 +1643,7 @@ impl DesktopService {
             && wa.gate_store.session_error(id).is_some()
         {
             g = self.save_chat(g, id, |g| g.workspace_agent.persist_thread_snapshot(id));
-            let wa = &mut g.workspace_agent;
-            if wa
-                .thread_by_id(id)
-                .and_then(|t| t.save.partial_turn.as_ref())
-                .is_some_and(|pt| pt.completed && is_partial_committed_in_gate_store(wa, id, pt))
-                && let Some(t) = wa.thread_mut_by_id(id)
-            {
-                t.save.partial_turn = None;
-            }
+            clear_committed_partial_turn(&mut g.workspace_agent, id);
         }
         self.save_sidecar(g, id)
     }
@@ -2593,11 +2587,7 @@ impl DesktopService {
 
         wa.reconciled_intent_ops.remove(thread_id);
         crate::domains::preferences::clear_chat_notes_for_thread(&mut g, thread_id);
-        let trace_data_dir = g
-            .db_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| g.workspace_agent.workspace_root.clone());
+        let trace_data_dir = super::active_data_dir(&g);
         remove_exported_near_trace_if_present(&trace_data_dir, thread_id);
         let wa = &mut g.workspace_agent;
         wa.before_paranoid.remove(thread_id);
@@ -2622,9 +2612,7 @@ impl DesktopService {
         let displaced = wa.take_agent_session(thread_id);
         let snap = finish_ws_update(&mut g, None);
         drop(g);
-        if let Some(svc) = displaced {
-            self.dispose_agent_sessions(vec![svc], false);
-        }
+        self.dispose_opt_agent_session(displaced);
         Ok(snap)
     }
 
@@ -2644,14 +2632,10 @@ impl DesktopService {
             .threads
             .iter()
             .filter(|t| {
-                let route = t
-                    .locked_route
-                    .as_ref()
-                    .map_or(t.selected_route_id.as_str(), |r| r.route_id.as_str());
                 t.saved
                     && t.gate_store_seq > 0
                     && t.mode == ChatMode::Ask
-                    && route == "near"
+                    && t.effective_route_id() == "near"
                     && is_valid_trace_thread_id(&t.id)
                     && !t.save.has_pending_save(
                         t.saved,
