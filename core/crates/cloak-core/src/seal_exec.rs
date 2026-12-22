@@ -32,11 +32,11 @@ use crate::credentials::{
 };
 use crate::seal::{
     MAX_BACKUP_BYTES, MAX_CLI_OUTPUT_BYTES, SealAction, SealBackupReceipt, SealBalanceSnapshot,
-    SealError, SealProverMemoryStatus, build_cli_invocation,
-    build_loopback_rpc_seatbelt_profile, canonical_sepolia_config_json, canonicalize_seatbelt_path,
-    check_prover_memory_with_reserved, ensure, err, parse_balance_envelope, parse_cli_envelope,
-    redact_seal_secrets, reject_http_redirect_status, validate_encrypted_backup_bytes,
-    validate_safe_path, write_atomic_owner_file, write_encrypted_backup_atomic,
+    SealError, SealProverMemoryStatus, build_cli_invocation, build_loopback_rpc_seatbelt_profile,
+    canonical_sepolia_config_json, canonicalize_seatbelt_path, check_prover_memory_with_reserved,
+    ensure, err, parse_balance_envelope, parse_cli_envelope, redact_seal_secrets,
+    reject_http_redirect_status, validate_encrypted_backup_bytes, validate_safe_path,
+    write_atomic_owner_file, write_encrypted_backup_atomic,
 };
 use crate::security_profile::SecurityProfile;
 use crate::storage::{
@@ -101,12 +101,14 @@ fn map_sealed_wallet_err(e: SealedWalletError) -> SealError {
                 "SEAL Sepolia signer already exists; refusing to overwrite.",
             )
         }
-        SealedWalletError::Corrupted(m) => {
-            SealError::new("seal_signer_corrupted", format!("SEAL signer unreadable: {m}"))
-        }
-        SealedWalletError::InvalidKey(m) => {
-            SealError::new("seal_invalid_signer_key", format!("Invalid SEAL signer key: {m}"))
-        }
+        SealedWalletError::Corrupted(m) => SealError::new(
+            "seal_signer_corrupted",
+            format!("SEAL signer unreadable: {m}"),
+        ),
+        SealedWalletError::InvalidKey(m) => SealError::new(
+            "seal_invalid_signer_key",
+            format!("Invalid SEAL signer key: {m}"),
+        ),
         SealedWalletError::Storage(m) => {
             SealError::new("seal_io_error", format!("SEAL signer storage error: {m}"))
         }
@@ -126,11 +128,10 @@ pub fn seal_signer_status(data_dir: &Path, work_dir: &Path) -> Result<SealSigner
             backing: store.backing_status(),
         });
     };
-    let pt = Zeroizing::new(
-        store
-            .unprotect(&bytes, SEAL_SIGNER_AAD)
-            .map_err(map_err("seal_signer_corrupted", "Cannot unlock SEAL signer"))?,
-    );
+    let pt = Zeroizing::new(store.unprotect(&bytes, SEAL_SIGNER_AAD).map_err(map_err(
+        "seal_signer_corrupted",
+        "Cannot unlock SEAL signer",
+    ))?);
     let text = Zeroizing::new(
         String::from_utf8(pt.to_vec())
             .map_err(map_err("seal_signer_corrupted", "Malformed SEAL signer"))?,
@@ -220,10 +221,8 @@ pub fn seal_confinement_summary() -> String {
             (Some(abi), false) if abi >= 4 => format!(
                 "Linux Landlock v{abi} (FS + loopback RPC port only; install bubblewrap for namespaces)"
             ),
-            _ => {
-                "Linux Landlock ABI v4+ (kernel >= 6.7) required for confined loopback-only SEAL"
-                    .into()
-            }
+            _ => "Linux Landlock ABI v4+ (kernel >= 6.7) required for confined loopback-only SEAL"
+                .into(),
         }
     }
     #[cfg(windows)]
@@ -434,8 +433,9 @@ fn seal_cancelled() -> SealError {
 
 fn open_nofollow(path: &str, dir: bool) -> Result<File, SealError> {
     #[cfg(windows)]
-    crate::storage::reject_symlink_path(Path::new(path))
-        .map_err(|_| SealError::new("seal_symlink_rejected", "Refused symlink or reparse point."))?;
+    crate::storage::reject_symlink_path(Path::new(path)).map_err(|_| {
+        SealError::new("seal_symlink_rejected", "Refused symlink or reparse point.")
+    })?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -1117,7 +1117,10 @@ pub async fn execute_confined(mut req: SealExecuteRequest) -> Result<SealExecute
     let _ = sweep_stale_ephemeral_files(&work_dir, Duration::from_secs(600));
     let config_path = work_dir.join("testnet-config.json");
     write_atomic_owner_file(&config_path, canonical_sepolia_config_json()?.as_bytes())?;
-    let db_path = state_dir.join(format!("seal-wallet-{}.json", crate::seal::pins().deployment_id));
+    let db_path = state_dir.join(format!(
+        "seal-wallet-{}.json",
+        crate::seal::pins().deployment_id
+    ));
 
     let (_verified, staged_bin_guard) = verify_or_stage_binary(
         &req.binary_path,
@@ -1647,7 +1650,9 @@ fn build_seal_linux_landlock_fd(
     };
     let mut builder = Ruleset::default();
     if include_fs {
-        builder = builder.handle_access(AccessFs::from_all(ABI::V5)).map_err(map_ll)?;
+        builder = builder
+            .handle_access(AccessFs::from_all(ABI::V5))
+            .map_err(map_ll)?;
     }
     let mut created = builder
         .handle_access(AccessNet::from_all(ABI::V5))
@@ -1707,7 +1712,8 @@ async fn run_sandboxed_process(
     let bwrap = caps
         .bwrap_path
         .filter(|_| caps.unprivileged_userns_allowed != Some(false));
-    let ruleset_fd = build_seal_linux_landlock_fd(work_dir, state_dir, bridge_port, bwrap.is_none())?;
+    let ruleset_fd =
+        build_seal_linux_landlock_fd(work_dir, state_dir, bridge_port, bwrap.is_none())?;
     let mut cmd = if let Some(bwrap_bin) = bwrap {
         let mut bargs: Vec<String> = vec![
             "--unshare-pid".into(),
@@ -1771,6 +1777,7 @@ async fn run_sandboxed_process(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    let parent_pid = unsafe { libc::getpid() };
     unsafe {
         cmd.pre_exec(move || {
             let _ = libc::prctl(
@@ -1781,6 +1788,19 @@ async fn run_sandboxed_process(
                 0 as libc::c_ulong,
             );
             if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent_pid {
+                libc::_exit(128 + libc::SIGTERM);
+            }
+            if libc::prctl(
                 libc::PR_SET_NO_NEW_PRIVS,
                 1 as libc::c_ulong,
                 0 as libc::c_ulong,
@@ -1790,7 +1810,12 @@ async fn run_sandboxed_process(
             {
                 return Err(std::io::Error::last_os_error());
             }
-            if libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd.as_raw_fd(), 0u32) != 0 {
+            if libc::syscall(
+                libc::SYS_landlock_restrict_self,
+                ruleset_fd.as_raw_fd(),
+                0u32,
+            ) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -1851,7 +1876,10 @@ async fn run_sandboxed_process(
     })?;
     let Some(pid) = child.id() else {
         let _ = child.kill().await;
-        return err("seal_launch_failed", "Windows SEAL worker exited before Job Object attach.");
+        return err(
+            "seal_launch_failed",
+            "Windows SEAL worker exited before Job Object attach.",
+        );
     };
     if let Err(e) = job.assign_pid(pid) {
         let _ = child.kill().await;

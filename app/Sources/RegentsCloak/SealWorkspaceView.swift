@@ -92,8 +92,11 @@ struct SealWorkspaceView: View {
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     } trailing: {
-                        Button("Turn On Tor") { session.enableTorAndStart() }
+                        Button(session.torBootstrapping ? "Starting Tor…" : "Turn On Tor") {
+                            session.enableTorAndStart()
+                        }
                             .controlSize(.small)
+                            .disabled(session.torBootstrapping)
                             .fixedSize()
                     }
                 } else if !effPosture.isAllowed {
