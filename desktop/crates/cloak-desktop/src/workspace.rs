@@ -12,9 +12,7 @@ use crate::state::{
     PreferencesStore, ReviewSession,
 };
 use crate::window_frame::{MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic};
-use crate::window_menu::{
-    CloseWindow, NewLocalChat, ShowSettings, ToggleChatSidebar, TogglePopOutChat,
-};
+use crate::window_menu::{CloseWindow, FindInPage, TogglePopOutChat};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
@@ -2670,7 +2668,7 @@ impl WorkspaceWindow {
         true
     }
 
-    fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
         !self.session.read(cx).locked
             && self.active_context_prompt.is_none()
             && !self.onboarding.modal_open
@@ -2775,7 +2773,15 @@ impl WorkspaceWindow {
             let closed = (self.active_sphere == CloakSphere::Cloud
                 && self.close_cloud_providers_menu(cx))
                 || (self.help_open && {
-                    self.close_help_guide(window, cx);
+                    let input = self.help_search_input.read(cx);
+                    if input.is_composing() {
+                        return;
+                    }
+                    if input.value().is_empty() {
+                        self.close_help_guide(window, cx);
+                    } else {
+                        self.set_help_search_query("", window, cx);
+                    }
                     true
                 })
                 || (self.active_review.is_some() && {
@@ -3363,27 +3369,11 @@ impl Render for WorkspaceWindow {
             });
         div()
             .id("cloak-desktop-root")
-            .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
-                if this.can_use_workspace_menu(window, cx) {
-                    this.select_sphere(CloakSphere::Settings, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NewLocalChat, window, cx| {
-                if this.can_use_workspace_menu(window, cx) {
-                    this.dispatch_shell_command(
-                        cloak_platform::chrome::ShellCommand::NewLocalChat,
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleChatSidebar, window, cx| {
-                if this.can_use_workspace_menu(window, cx) {
-                    if this.active_sphere != CloakSphere::Chat || this.help_open {
-                        this.select_sphere(CloakSphere::Chat, window, cx);
-                    } else {
-                        this.toggle_chat_sidebar(cx);
-                    }
+            .on_action(cx.listener(|this, _: &FindInPage, window, cx| {
+                if this.help_open && this.can_use_workspace_menu(window, cx) {
+                    window.focus(&this.help_search_input.focus_handle(cx), cx);
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePopOutChat, window, cx| {

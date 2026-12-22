@@ -792,6 +792,15 @@ impl WorkspaceWindow {
 
         let root = div()
             .id("settings-sphere-surface")
+            .on_action(
+                cx.listener(|this, _: &crate::window_menu::FindInPage, w, cx| {
+                    if !w.has_active_dialog(cx)
+                        && let Some(a) = this.settings_entry(cx).0.inputs.clone()
+                    {
+                        w.focus(&a[SettingsInputField::Search.idx()].focus_handle(cx), cx);
+                    }
+                }),
+            )
             .track_focus(&focus)
             .size_full()
             .bg(cx.theme().background)
@@ -808,7 +817,7 @@ impl WorkspaceWindow {
                     cx.stop_propagation();
                 }
             }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if this.is_settings_recording_shortcut(cx) {
                     cx.stop_propagation();
                     return;
@@ -821,11 +830,6 @@ impl WorkspaceWindow {
                 }
                 match k.key.as_str() {
                     "[" | "]" => this.update_settings_ui(cx, |s| s.step_history(k.key == "]")),
-                    "f" => {
-                        if let Some(a) = this.settings_entry(cx).0.inputs.clone() {
-                            window.focus(&a[SettingsInputField::Search.idx()].focus_handle(cx), cx);
-                        }
-                    }
                     _ => return,
                 }
                 cx.stop_propagation();

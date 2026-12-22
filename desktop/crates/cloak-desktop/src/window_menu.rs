@@ -1,8 +1,10 @@
 //! Native application menus and standard shortcuts. Workspace actions run in the focused window.
 use crate::request_quit;
-use crate::workspace::{dispatch_tray_action_on_app, pick_live_workspace_target};
+use crate::state::CloakSphere;
+use crate::workspace::{WorkspaceWindow, dispatch_tray_action_on_app, pick_live_workspace_target};
 use cloak_desktop_service::DesktopService;
 use cloak_platform::TrayAction;
+use cloak_platform::chrome::ShellCommand;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
@@ -12,6 +14,7 @@ gpui_kit::actions!(
         CloseWindow,
         QuitCloak,
         ShowSettings,
+        FindInPage,
         HideApp,
         HideOtherApps,
         ShowAllApps,
@@ -30,9 +33,13 @@ fn on_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     }
 }
 
-// The focused workspace handles these actions first. A secondary window can
-// return them to that same command path once its own dispatch has finished.
-fn forward_to_workspace(action: impl Action, reopen: TrayAction, cx: &mut App) {
+// A native menu action can originate in any window. Run it once on the
+// workspace after the focused window has finished handling the event.
+fn on_workspace(
+    cx: &mut App,
+    reopen: TrayAction,
+    run: impl FnOnce(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
+) {
     let source = cx.active_window();
     cx.defer(move |cx| {
         if let Some(from) = source
@@ -42,17 +49,21 @@ fn forward_to_workspace(action: impl Action, reopen: TrayAction, cx: &mut App) {
         {
             return;
         }
-        let Some((handle, _)) = pick_live_workspace_target(cx) else {
+        let Some((handle, owner)) = pick_live_workspace_target(cx) else {
             dispatch_tray_action_on_app(reopen, cx);
             return;
         };
-        if Some(handle) != source {
-            cx.activate(true);
-            let _ = cx.update_window(handle, |_, window, cx| {
-                window.activate_window();
-                window.dispatch_action(Box::new(action), cx);
+        let _ = cx.update_window(handle, |_, w, cx| {
+            let _ = owner.update(cx, |ws, cx| {
+                if ws.can_use_workspace_menu(w, cx) {
+                    if Some(handle) != source {
+                        cx.activate(true);
+                        w.activate_window();
+                    }
+                    run(ws, w, cx);
+                }
             });
-        }
+        });
     });
 }
 
@@ -70,6 +81,7 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
         sc("secondary-w", Box::new(CloseWindow)),
         sc("secondary-q", Box::new(QuitCloak)),
         sc("secondary-n", Box::new(NewLocalChat)),
+        sc("secondary-f", Box::new(FindInPage)),
     ];
     let mut app_items = vec![Item::action("Settings…", ShowSettings), Item::separator()];
     if is_macos {
@@ -98,13 +110,23 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
         cx.defer(|cx| dispatch_tray_action_on_app(TrayAction::OpenCloak, cx));
     });
     cx.on_action(|_: &ShowSettings, cx| {
-        forward_to_workspace(ShowSettings, TrayAction::OpenSettings, cx)
+        on_workspace(cx, TrayAction::OpenSettings, |ws, w, cx| {
+            ws.select_sphere(CloakSphere::Settings, w, cx);
+        })
     });
     cx.on_action(|_: &NewLocalChat, cx| {
-        forward_to_workspace(NewLocalChat, TrayAction::OpenChat, cx)
+        on_workspace(cx, TrayAction::OpenChat, |ws, w, cx| {
+            ws.dispatch_shell_command(ShellCommand::NewLocalChat, w, cx);
+        })
     });
     cx.on_action(|_: &ToggleChatSidebar, cx| {
-        forward_to_workspace(ToggleChatSidebar, TrayAction::OpenChat, cx)
+        on_workspace(cx, TrayAction::OpenChat, |ws, w, cx| {
+            if ws.active_sphere == CloakSphere::Chat && !ws.help_open {
+                ws.toggle_chat_sidebar(cx);
+            } else {
+                ws.select_sphere(CloakSphere::Chat, w, cx);
+            }
+        })
     });
     cx.set_menus([
         Menu::new("Cloak").items(app_items),
@@ -121,6 +143,8 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
             Item::os_action("Copy", edit::Copy, OsAction::Copy),
             Item::os_action("Paste", edit::Paste, OsAction::Paste),
             Item::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
+            Item::separator(),
+            Item::action("Find…", FindInPage),
         ]),
         Menu::new("Chat").items([
             Item::action("Toggle Sidebar", ToggleChatSidebar),

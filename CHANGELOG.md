@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Find conversations, Settings and Help from Edit or the keyboard. Escape clears a Help search first.
 - Keep another window’s saved App backups intact when a settings change is interrupted.
 - Record shortcuts in the active Settings window, protect common menu keys and keep New Chat accessible from other windows. Locked drafts have a way back to Cloak.
 - Set backup providers for unpinned Connected Apps in Cloud. Priority and weighted order follow the saved tiers and provider cooldowns. Pinned apps keep their chosen provider and model.

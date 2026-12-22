@@ -838,7 +838,10 @@ impl SettingsUiState {
         };
         spec.modifiers = spec.normalized_modifiers();
         if let Err(e) = spec.validate() {
-            self.l.shortcut_error = Some(e.to_string());
+            self.l.shortcut_error = Some(match e {
+                cloak_platform::PlatformError::InvalidInput(message) => message,
+                other => other.to_string(),
+            });
             return false;
         }
         let chord = spec.canonical_chord();
@@ -1730,6 +1733,18 @@ pub(crate) fn handle_native_hotkey_while_recording(aid: &str, cx: &mut App) -> b
     }) else {
         return false;
     };
+    let focused = cx.active_window().is_some_and(|handle| {
+        cx.update_window(handle, |_, w, cx| {
+            use gpui_kit::component::WindowExt as _;
+            !w.has_active_dialog(cx)
+                && SettingsGlobal::win(cx, &wid).is_some_and(|s| s.focus_handle.is_focused(w))
+        })
+        .unwrap_or(false)
+    });
+    if !focused {
+        SettingsGlobal::with_win(cx, &wid, |s| s.recording_shortcut_id = None);
+        return false;
+    }
     let notify = cx.update_global::<SettingsGlobal, _>(|g, _| {
         let mut notify = notify;
         let hit = g

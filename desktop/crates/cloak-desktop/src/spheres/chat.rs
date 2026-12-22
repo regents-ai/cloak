@@ -638,8 +638,21 @@ impl RenderOnce for ChatSphereSurface {
                 mk_wb((left, right)).flex_1().min_h_0().into_any_element(),
             )
         };
+        let find_ui = ui.clone();
         let body = v_flex()
             .id("chat-sphere-surface")
+            .on_action(move |_: &crate::window_menu::FindInPage, w, cx| {
+                let focus = find_ui.update(cx, |u, cx| {
+                    u.sidebar_open = true;
+                    if compact {
+                        u.details_open = false;
+                        u.s.compact_controls_open = false;
+                    }
+                    cx.notify();
+                    u.search_input.focus_handle(cx)
+                });
+                w.focus(&focus, cx);
+            })
             .track_focus(&self.parent.read(cx).window_focus)
             .on_key_down(move |ev: &KeyDownEvent, w, cx| {
                 let k = &ev.keystroke;

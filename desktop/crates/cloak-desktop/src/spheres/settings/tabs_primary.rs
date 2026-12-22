@@ -1661,7 +1661,7 @@ impl WorkspaceWindow {
         );
 
         if let Some(m) = error {
-            p.banner(NoticeTone::SecurityOrange, "Shortcut Refused", m);
+            p.banner(NoticeTone::SecurityOrange, "Shortcut unavailable", m);
         }
         p.sec(
             "settings-group-global-shortcuts",
