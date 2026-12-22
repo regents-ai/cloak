@@ -26,7 +26,10 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_platform::chrome::PrivateFundsSubRoute;
 use cloak_ui_kit::BreakUiMode;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{
+    VirtualListScrollHandle,
+    input::{InputEvent, InputState},
+};
 use gpui_kit::*;
 use wallet_clear_sign_core::{
     U256, eip55_checksum, parse_checked_decimal, parse_eip55_or_hex_address,
@@ -298,6 +301,129 @@ pub fn parse_nonzero_evm_addr(raw: &str) -> Result<String, String> {
         .ok_or_else(|| "Zero EVM address is blocked.".into())
 }
 
+pub(super) fn is_known_mainnet(chain_id: u64) -> bool {
+    matches!(
+        chain_id,
+        1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
+    )
+}
+
+pub(super) fn replace_secret(dst: &mut String, mut val: String, cap: usize) {
+    wipe_secret_string(dst);
+    *dst = val.chars().take(cap).collect();
+    wipe_secret_string(&mut val);
+}
+
+pub(super) struct InputBinder<'a, 'b> {
+    window: &'a mut Window,
+    cx: &'b mut App,
+    wid: String,
+    weak: WeakEntity<WorkspaceWindow>,
+    subs: Vec<Subscription>,
+}
+
+impl<'a, 'b> InputBinder<'a, 'b> {
+    pub(super) fn new(
+        window: &'a mut Window,
+        cx: &'b mut App,
+        wid: String,
+        weak: WeakEntity<WorkspaceWindow>,
+    ) -> Self {
+        Self {
+            window,
+            cx,
+            wid,
+            weak,
+            subs: Vec::new(),
+        }
+    }
+
+    pub(super) fn field(
+        &mut self,
+        ph: &'static str,
+        init: &str,
+        cap: usize,
+        masked: bool,
+        on_change: fn(&mut PrivateFundsUiState, String),
+    ) -> Entity<InputState> {
+        let ent = self.cx.new(|cx| {
+            let mut st =
+                cloak_ui_kit::InputCap::capped_input(self.window, cx, ph, cap).masked(masked);
+            if !init.is_empty() {
+                st.set_value(init.to_owned(), self.window, cx);
+            }
+            st
+        });
+        let (w, weak) = (self.wid.clone(), self.weak.clone());
+        let sub = self.cx.subscribe(&ent, move |st, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let v = st.read(cx).value().to_string();
+                update_window_state(cx, &w, |s| on_change(s, v));
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        });
+        self.subs.push(sub);
+        ent
+    }
+
+    pub(super) fn text(
+        &mut self,
+        ph: &'static str,
+        init: &str,
+        cap: usize,
+        on_change: fn(&mut PrivateFundsUiState, String),
+    ) -> Entity<InputState> {
+        self.field(ph, init, cap, false, on_change)
+    }
+
+    pub(super) fn secret(
+        &mut self,
+        ph: &'static str,
+        init: &str,
+        cap: usize,
+        on_change: fn(&mut PrivateFundsUiState, String),
+    ) -> Entity<InputState> {
+        self.field(ph, init, cap, true, on_change)
+    }
+
+    pub(super) fn focus_handle(&self) -> FocusHandle {
+        self.cx.focus_handle()
+    }
+
+    pub(super) fn finish(self) -> Vec<Subscription> {
+        self.subs
+    }
+}
+
+pub(super) fn ensure_rail_inputs(
+    window: &mut Window,
+    cx: &mut Context<WorkspaceWindow>,
+    window_id: &str,
+    init: impl FnOnce(&mut PrivateFundsUiState, InputBinder<'_, '_>) -> Option<Vec<Subscription>>,
+) {
+    ensure_window_eviction(window_id, window, cx);
+    let weak = cx.weak_entity();
+    cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, cx| {
+        let st = reg.0.entry_mut(window_id);
+        let binder = InputBinder::new(window, cx, window_id.to_owned(), weak);
+        if let Some(subs) = init(st, binder) {
+            reg.0.extend_subscriptions(window_id, subs);
+        }
+    });
+}
+
+pub(super) fn sync_input_pairs(
+    window: &mut Window,
+    cx: &mut Context<WorkspaceWindow>,
+    pairs: impl IntoIterator<Item = (Entity<InputState>, String)>,
+) {
+    for (inp, val) in pairs {
+        if inp.read(cx).value().as_str() != val {
+            inp.update(cx, |i, cx| i.set_value(val, window, cx));
+        }
+    }
+}
+
 fn regular_file(path: &Path) -> Option<fs::Metadata> {
     fs::symlink_metadata(path)
         .ok()
@@ -555,8 +681,8 @@ default_struct! {
         pub custom_allowance_token_draft: String,
         pub custom_allowance_spender_draft: String,
         pub inputs: Option<SharedInputs>,
-        pub rail_list_scroll: UniformListScrollHandle,
-        pub modal_allowance_scroll: UniformListScrollHandle,
+        pub rail_list_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
+        pub modal_allowance_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
         pub hw: HardwareState,
         pub allow: AllowanceState,
         pub ens_resolve_gen: Option<u64>,
@@ -593,7 +719,7 @@ impl PrivateFundsUiState {
         if self.overview_tab != tab {
             self.overview_tab = tab;
             self.activity = ActivityView::default();
-            self.rail_list_scroll = UniformListScrollHandle::new();
+            self.rail_list_scroll = VirtualListScrollHandle::new();
             self.clear_overview_drafts();
             self.invalidate_clear_sign("Review the new request.");
         }
@@ -1151,104 +1277,19 @@ impl PrivateFundsUiState {
         self.pending_input_sync = Some(self.active_rail);
     }
 
-    fn create_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut App,
-        wid: String,
-        weak_win: WeakEntity<WorkspaceWindow>,
-    ) -> Vec<Subscription> {
-        let mut mk = |ph: &'static str, val: &str, limit, masked| {
-            cx.new(|cx| {
-                let mut st =
-                    cloak_ui_kit::InputCap::capped_input(window, cx, ph, limit).masked(masked);
-                if !val.is_empty() {
-                    st.set_value(val.to_owned(), window, cx);
-                }
-                st
-            })
-        };
+    fn create_inputs(&mut self, mut b: InputBinder<'_, '_>) -> Vec<Subscription> {
         let inputs = SharedInputs {
-            filter: mk(
+            filter: b.text(
                 "Filter rows, hashes, or exits…",
                 &self.filter_query,
                 256,
-                false,
+                |s, v| {
+                    s.activity.page = 0;
+                    s.rail_list_scroll = VirtualListScrollHandle::new();
+                    s.filter_query = v.chars().take(120).collect();
+                },
             ),
-            amount: mk("Exact amount (e.g. 25.00)", &self.amount_draft, 64, false),
-            recipient: mk(
-                "0x address or .eth name…",
-                &self.recipient_draft,
-                256,
-                false,
-            ),
-            memo: mk("Memo / param (0x or text)…", &self.memo_draft, 256, false),
-            safe_addr: mk(
-                "Safe v1.4.1 address (0x…)",
-                &self.safe_address_draft,
-                128,
-                false,
-            ),
-            safe_passkey_signer: mk(
-                "SafeWebAuthnSigner contract (0x…)",
-                &self.safe_passkey_signer_draft,
-                128,
-                false,
-            ),
-            custom_token: mk(
-                "Custom ERC-20 token (0x…)",
-                &self.custom_allowance_token_draft,
-                128,
-                false,
-            ),
-            custom_spender: mk(
-                "Custom spender (0x…)",
-                &self.custom_allowance_spender_draft,
-                128,
-                false,
-            ),
-            seed_import: mk(
-                "12-word EVM or 24-word Zcash seed phrase…",
-                &self.recovery.import_draft,
-                512,
-                true,
-            ),
-            vault_passphrase: mk(
-                "Backup passphrase (>= 12 chars)…",
-                &self.recovery.passphrase_draft,
-                256,
-                true,
-            ),
-            vault_path: mk(
-                "Path to .cloakvault backup file…",
-                &self.recovery.restore_path_draft,
-                4_096,
-                false,
-            ),
-            surface_focus: cx.focus_handle(),
-        };
-        let mut sub = |ent: &Entity<InputState>, f: fn(&mut Self, String)| {
-            let (w, weak) = (wid.clone(), weak_win.clone());
-            cx.subscribe(ent, move |st, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let v = st.read(cx).value().to_string();
-                    update_window_state(cx, &w, |s| f(s, v));
-                    let _ = weak.update(cx, |_, cx| cx.notify());
-                }
-            })
-        };
-        fn replace_secret(dst: &mut String, mut v: String, cap: usize) {
-            wipe_secret_string(dst);
-            *dst = v.chars().take(cap).collect();
-            wipe_secret_string(&mut v);
-        }
-        let subs = vec![
-            sub(&inputs.filter, |s, v| {
-                s.activity.page = 0;
-                s.rail_list_scroll = UniformListScrollHandle::new();
-                s.filter_query = v.chars().take(120).collect();
-            }),
-            sub(&inputs.amount, |s, v| {
+            amount: b.text("Exact amount (e.g. 25.00)", &self.amount_draft, 64, |s, v| {
                 if s.active_rail == PrivateFundsRailId::PrivacyPoolsV2 && s.amount_draft == v {
                     return;
                 }
@@ -1257,50 +1298,81 @@ impl PrivateFundsUiState {
                     "Amount edited — re-stage clear-sign preview before confirming.",
                 );
             }),
-            sub(&inputs.recipient, |s, v| {
-                s.recipient_draft = v;
-                s.preview.railgun_self_link_warning = None;
-                s.ppv2.ens_resolved = None;
-                s.ens_resolve_gen = None;
-                s.invalidate_clear_sign(
-                    "Recipient edited — re-stage clear-sign preview before confirming.",
-                );
-            }),
-            sub(&inputs.memo, |s, v| {
+            recipient: b.text(
+                "0x address or .eth name…",
+                &self.recipient_draft,
+                256,
+                |s, v| {
+                    s.recipient_draft = v;
+                    s.preview.railgun_self_link_warning = None;
+                    s.ppv2.ens_resolved = None;
+                    s.ens_resolve_gen = None;
+                    s.invalidate_clear_sign(
+                        "Recipient edited — re-stage clear-sign preview before confirming.",
+                    );
+                },
+            ),
+            memo: b.text("Memo / param (0x or text)…", &self.memo_draft, 256, |s, v| {
                 s.memo_draft = v;
                 s.invalidate_clear_sign("Param edited — re-stage clear-sign preview before confirming.");
             }),
-            sub(&inputs.safe_addr, |s, v| {
-                s.safe_address_draft = v;
-                s.safe_live_state = None;
-                s.invalidate_clear_sign(
-                    "Safe address edited — re-stage clear-sign preview before confirming.",
-                );
-            }),
-            sub(&inputs.safe_passkey_signer, |s, v| {
-                s.safe_passkey_signer_draft = v;
-                s.invalidate_clear_sign(
-                    "Safe passkey signer edited — re-stage clear-sign preview before confirming.",
-                );
-            }),
-            sub(&inputs.custom_token, |s, v| {
-                s.custom_allowance_token_draft = v;
-            }),
-            sub(&inputs.custom_spender, |s, v| {
-                s.custom_allowance_spender_draft = v;
-            }),
-            sub(&inputs.seed_import, |s, v| {
-                replace_secret(&mut s.recovery.import_draft, v, 512)
-            }),
-            sub(&inputs.vault_passphrase, |s, v| {
-                replace_secret(&mut s.recovery.passphrase_draft, v, 256)
-            }),
-            sub(&inputs.vault_path, |s, v| {
-                s.recovery.restore_path_draft = v.chars().take(512).collect()
-            }),
-        ];
+            safe_addr: b.text(
+                "Safe v1.4.1 address (0x…)",
+                &self.safe_address_draft,
+                128,
+                |s, v| {
+                    s.safe_address_draft = v;
+                    s.safe_live_state = None;
+                    s.invalidate_clear_sign(
+                        "Safe address edited — re-stage clear-sign preview before confirming.",
+                    );
+                },
+            ),
+            safe_passkey_signer: b.text(
+                "SafeWebAuthnSigner contract (0x…)",
+                &self.safe_passkey_signer_draft,
+                128,
+                |s, v| {
+                    s.safe_passkey_signer_draft = v;
+                    s.invalidate_clear_sign(
+                        "Safe passkey signer edited — re-stage clear-sign preview before confirming.",
+                    );
+                },
+            ),
+            custom_token: b.text(
+                "Custom ERC-20 token (0x…)",
+                &self.custom_allowance_token_draft,
+                128,
+                |s, v| s.custom_allowance_token_draft = v,
+            ),
+            custom_spender: b.text(
+                "Custom spender (0x…)",
+                &self.custom_allowance_spender_draft,
+                128,
+                |s, v| s.custom_allowance_spender_draft = v,
+            ),
+            seed_import: b.secret(
+                "12-word EVM or 24-word Zcash seed phrase…",
+                &self.recovery.import_draft,
+                512,
+                |s, v| replace_secret(&mut s.recovery.import_draft, v, 512),
+            ),
+            vault_passphrase: b.secret(
+                "Backup passphrase (>= 12 chars)…",
+                &self.recovery.passphrase_draft,
+                256,
+                |s, v| replace_secret(&mut s.recovery.passphrase_draft, v, 256),
+            ),
+            vault_path: b.text(
+                "Path to .cloakvault backup file…",
+                &self.recovery.restore_path_draft,
+                4_096,
+                |s, v| s.recovery.restore_path_draft = v.chars().take(512).collect(),
+            ),
+            surface_focus: b.focus_handle(),
+        };
         self.inputs = Some(inputs);
-        subs
+        b.finish()
     }
 }
 
@@ -1356,14 +1428,8 @@ pub fn ensure_window_inputs(
     cx: &mut Context<WorkspaceWindow>,
     window_id: &str,
 ) {
-    ensure_window_eviction(window_id, window, cx);
-    let weak = cx.weak_entity();
-    cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, cx| {
-        let st = reg.0.entry_mut(window_id);
-        if st.inputs.is_none() {
-            let subs = st.create_inputs(window, cx, window_id.to_owned(), weak);
-            reg.0.extend_subscriptions(window_id, subs);
-        }
+    ensure_rail_inputs(window, cx, window_id, |st, b| {
+        st.inputs.is_none().then(|| st.create_inputs(b))
     });
 }
 
@@ -1392,9 +1458,5 @@ pub fn sync_inputs_for_rail(
             .map(|(inp, val)| (inp.clone(), val.to_owned())),
         )
     });
-    for (inp, val) in fields.into_iter().flatten() {
-        if inp.read(cx).value().as_str() != val {
-            inp.update(cx, |i, cx| i.set_value(val, window, cx));
-        }
-    }
+    sync_input_pairs(window, cx, fields.into_iter().flatten());
 }

@@ -11,11 +11,7 @@
 //!   and never trusts unverified client booleans.
 //! - Unconditional teardown on lock, sleep, offline, `LocalOnly`, Tor loss, rail switch, or drop.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -35,19 +31,20 @@ use cloak_core::aztec::{
     verify_oxide_enclave_and_portal_tor,
 };
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::sidecar_integrity::verify_sidecar_before_spawn;
 use cloak_core::storage::{
-    ProcessJobObject, SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
-    reject_symlink_path, spawn_managed_child, write_owner_only_atomically,
+    read_bounded_regular_file_if_present, reject_symlink_path, write_owner_only_atomically,
 };
 use cloak_core::trust_bundle::encode_standard_base64;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
 use crate::domains::types::{PresenceEvidence, ServiceError};
+use crate::domains::wallet_review::confined_worker::{
+    ConfinedStdioChild, ConfinedWorkerSpec, is_regular_non_symlink, load_or_create_sealed_32b_hex,
+    parse_broker_headers, spawn_confined_zero_net_worker,
+};
 use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
 use crate::service::{DesktopService, wire_to_profile};
 
@@ -57,12 +54,40 @@ const MAX_HELPER_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BACKUP_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_BROKER_SUBCALLS_PER_OP: usize = 32;
 
+fn default_zero() -> String {
+    "0".into()
+}
+fn default_18() -> u8 {
+    18
+}
+fn default_dai() -> String {
+    "DAI".into()
+}
+fn default_prepared() -> String {
+    "prepared".into()
+}
+fn default_authwit() -> String {
+    "AuthWit".into()
+}
+fn default_active() -> String {
+    "active".into()
+}
+fn default_send() -> String {
+    "send".into()
+}
+fn default_pending() -> String {
+    "pending".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AztecTokenBalanceView {
     pub symbol: String,
+    #[serde(default, alias = "tokenAddress")]
     pub contract_address: String,
+    #[serde(default = "default_zero", alias = "amountAtomic")]
     pub balance_atomic: String,
+    #[serde(default = "default_18")]
     pub decimals: u8,
 }
 
@@ -70,8 +95,11 @@ pub struct AztecTokenBalanceView {
 #[serde(rename_all = "camelCase")]
 pub struct AztecBridgeClaimView {
     pub claim_id: String,
+    #[serde(default = "default_dai")]
     pub symbol: String,
+    #[serde(default = "default_zero")]
     pub amount_atomic: String,
+    #[serde(default = "default_prepared")]
     pub status: String,
 }
 
@@ -79,18 +107,26 @@ pub struct AztecBridgeClaimView {
 #[serde(rename_all = "camelCase")]
 pub struct AztecAuthWitView {
     pub id: String,
+    #[serde(default)]
     pub caller_address: String,
+    #[serde(default = "default_authwit")]
     pub action_label: String,
+    #[serde(default = "default_active")]
     pub status: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AztecTxView {
+    #[serde(alias = "id")]
     pub tx_id: String,
+    #[serde(default = "default_send")]
     pub kind: String,
+    #[serde(default = "default_pending")]
     pub status: String,
+    #[serde(default)]
     pub tx_hash: Option<String>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -128,83 +164,9 @@ pub struct AztecSendRequest {
     pub memo: Option<String>,
 }
 
-enum ConfinedAztecChild {
-    #[cfg(unix)]
-    Unix {
-        child: Child,
-        stdin: ChildStdin,
-        stdout: BufReader<ChildStdout>,
-        _job: Option<ProcessJobObject>,
-    },
-    #[cfg(windows)]
-    Windows {
-        child: cloak_win_sandbox::ConfinedWinChild,
-        stdin: std::fs::File,
-        stdout: BufReader<std::fs::File>,
-    },
-}
-
-impl ConfinedAztecChild {
-    fn write_line(&mut self, line: &[u8]) -> Result<(), String> {
-        match self {
-            #[cfg(unix)]
-            Self::Unix { stdin, .. } => stdin
-                .write_all(line)
-                .and_then(|_| stdin.write_all(b"\n"))
-                .and_then(|_| stdin.flush())
-                .map_err(|e| format!("Aztec helper stdin write failed: {e}")),
-            #[cfg(windows)]
-            Self::Windows { stdin, .. } => stdin
-                .write_all(line)
-                .and_then(|_| stdin.write_all(b"\n"))
-                .and_then(|_| stdin.flush())
-                .map_err(|e| format!("Aztec helper stdin write failed: {e}")),
-        }
-    }
-
-    fn read_line_bounded(&mut self) -> Result<Vec<u8>, String> {
-        let mut buf = Vec::new();
-        let res = match self {
-            #[cfg(unix)]
-            Self::Unix { stdout, .. } => stdout
-                .take(MAX_HELPER_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut buf),
-            #[cfg(windows)]
-            Self::Windows { stdout, .. } => stdout
-                .take(MAX_HELPER_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut buf),
-        };
-        res.map_err(|e| format!("Aztec helper stdout read failed: {e}"))?;
-        if buf.is_empty() || buf.len() > MAX_HELPER_LINE_BYTES {
-            return Err("Aztec helper exited or exceeded 8 MiB IPC frame limit.".into());
-        }
-        Ok(buf)
-    }
-
-    fn terminate(&mut self) {
-        match self {
-            #[cfg(unix)]
-            Self::Unix { child, .. } => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            #[cfg(windows)]
-            Self::Windows { child, .. } => {
-                let _ = child.terminate();
-            }
-        }
-    }
-}
-
-impl Drop for ConfinedAztecChild {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct AztecRuntimeSlot {
-    child: Option<ConfinedAztecChild>,
+    child: Option<ConfinedStdioChild>,
     pub(crate) network: AztecNetwork,
     session_generation: u64,
     route_epoch: String,
@@ -249,6 +211,7 @@ impl AztecRuntimeSlot {
         if let Some(mut c) = self.child.take() {
             let _ = c.write_line(
                 br#"{"type":"request","schemaVersion":1,"opId":"teardown","op":"Disconnect","params":{}}"#,
+                "Aztec helper",
             );
             c.terminate();
         }
@@ -284,13 +247,9 @@ fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
     }
     let mut cands = vec![
         data_dir
-            .join("runtime-packs")
-            .join("anon_funds_aztec")
+            .join("runtime-packs/anon_funds_aztec")
             .join(bin_name),
-        data_dir
-            .join("packs")
-            .join("anon_funds_aztec")
-            .join(bin_name),
+        data_dir.join("packs/anon_funds_aztec").join(bin_name),
         data_dir.join("binaries").join(bin_name),
     ];
     if let Ok(exe) = std::env::current_exe()
@@ -299,10 +258,7 @@ fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
         cands.push(dir.join(bin_name));
         cands.push(dir.join("../Resources/anon_funds_aztec").join(bin_name));
     }
-    cands.into_iter().find(|p| {
-        fs::symlink_metadata(p)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0)
-    })
+    cands.into_iter().find(|p| is_regular_non_symlink(p))
 }
 
 fn aztec_db_path(data_dir: &Path, network: AztecNetwork) -> PathBuf {
@@ -313,180 +269,43 @@ fn aztec_db_path(data_dir: &Path, network: AztecNetwork) -> PathBuf {
 }
 
 fn load_or_create_aztec_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
-    let aztec_dir = data_dir.join("aztec");
-    make_owner_only_dir(&aztec_dir)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not prepare aztec dir: {e}")))?;
-    let key_path = data_dir.join(AZTEC_DB_KEY_FILE);
-    reject_symlink_path(&key_path)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe Aztec key path: {e}")))?;
-    let store = SecretStore::new(data_dir);
-    if let Some(sealed) = read_bounded_regular_file_if_present(&key_path, 4096, "Aztec DB key")
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not read Aztec key: {e}")))?
-    {
-        let mut plain = store.unprotect(&sealed, AZTEC_DB_KEY_AAD).map_err(|e| {
-            ServiceError::ExecutionBlocked(format!("Could not unseal Aztec key: {e}"))
-        })?;
-        let out = hex::encode(&plain);
-        plain.fill(0);
-        if out.len() == 64 {
-            return Ok(out);
-        }
-    }
-    let mut raw = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw);
-    let sealed = store
-        .protect(&raw, AZTEC_DB_KEY_AAD)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal Aztec key: {e}")))?;
-    write_owner_only_atomically(&key_path, &sealed)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not persist Aztec key: {e}")))?;
-    let out = hex::encode(raw);
-    raw.fill(0);
-    Ok(out)
-}
-
-#[cfg(target_os = "macos")]
-fn build_macos_zero_net_seatbelt(canonical_aztec_dir: &Path) -> Result<String, String> {
-    let p = canonical_aztec_dir.to_string_lossy();
-    if p.bytes()
-        .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'(' | b')'))
-    {
-        return Err("Unsafe characters in Aztec data path.".into());
-    }
-    Ok(format!(
-        "(version 1)\n\
-         (deny default)\n\
-         (deny network*)\n\
-         (allow process-exec)\n\
-         (allow process-fork)\n\
-         (allow signal (target self))\n\
-         (allow sysctl-read)\n\
-         (allow file-read*)\n\
-         (allow file-write* (literal \"/dev/null\") (subpath \"{p}\"))\n"
-    ))
+    load_or_create_sealed_32b_hex(
+        data_dir,
+        "aztec",
+        AZTEC_DB_KEY_FILE,
+        AZTEC_DB_KEY_AAD,
+        "Aztec DB key",
+    )
 }
 
 fn spawn_confined_aztec_helper(
     binary: &Path,
     data_dir: &Path,
-) -> Result<ConfinedAztecChild, String> {
-    reject_symlink_path(binary).map_err(|e| format!("Unsafe Aztec helper path: {e}"))?;
-    #[cfg(not(debug_assertions))]
-    {
-        let manifest = locate_bundled_manifest(std::env::current_exe().ok().as_deref())
-            .ok_or_else(|| {
-                "Bundled manifest.json is required to verify cloak-aztec-helper.".to_owned()
-            })?;
-        verify_sidecar_against_manifest(binary, &manifest)
-            .map_err(|e| format!("Aztec helper SHA-256 manifest verification failed: {e}"))?;
-    }
-    verify_sidecar_before_spawn(binary)
-        .map_err(|e| format!("Aztec helper binary integrity check failed: {e}"))?;
-
+) -> Result<ConfinedStdioChild, String> {
     let aztec_dir = data_dir.join("aztec");
-    make_owner_only_dir(&aztec_dir)
-        .map_err(|e| format!("Could not prepare owner-only Aztec directory: {e}"))?;
-    let canonical_dir = fs::canonicalize(&aztec_dir)
-        .map_err(|e| format!("Could not canonicalize Aztec dir: {e}"))?;
-    let canonical_bin = fs::canonicalize(binary)
-        .map_err(|e| format!("Could not canonicalize Aztec helper: {e}"))?;
+    spawn_confined_zero_net_worker(&ConfinedWorkerSpec {
+        label: "Aztec helper",
+        pack_name: "anon_funds_aztec",
+        executable: binary,
+        extra_verified_files: &[],
+        args: Vec::new(),
+        env: &[],
+        writable_dir: Some(&aztec_dir),
+        allow_macos_fork: true,
+        linux_empty_scratch_name: None,
+        win_max_processes: 2,
+        win_max_memory_bytes: 1024 * 1024 * 1024,
+        win_allow_dynamic_code: false,
+    })
+}
 
-    #[cfg(target_os = "macos")]
-    {
-        let profile = build_macos_zero_net_seatbelt(&canonical_dir)?;
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.arg("-p")
-            .arg(profile)
-            .arg(&canonical_bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = spawn_managed_child(cmd)
-            .map_err(|e| format!("Could not spawn sandboxed cloak-aztec-helper: {e}"))?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            return Err("Aztec helper stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedAztecChild::Unix {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            _job: job,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use cloak_core::linux_sandbox::{LinuxSandboxPolicy, wrap_command_with_bwrap};
-        let parent = canonical_bin
-            .parent()
-            .ok_or_else(|| "Aztec helper has no parent directory.".to_owned())?;
-        let policy = LinuxSandboxPolicy::zero_egress_worker(
-            &canonical_bin,
-            vec![parent.to_path_buf()],
-            &canonical_dir,
-        );
-        let mut cmd = wrap_command_with_bwrap(&policy, &canonical_bin, &[])
-            .map_err(|e| format!("Linux bwrap zero-network confinement failed: {e}"))?;
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = spawn_managed_child(cmd)
-            .map_err(|e| format!("Could not spawn bwrap cloak-aztec-helper: {e}"))?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            return Err("Aztec helper stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedAztecChild::Unix {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            _job: job,
-        })
-    }
-
-    #[cfg(windows)]
-    {
-        use cloak_win_sandbox::{
-            AppContainerProfileId, AppContainerSpawnSpec, NetworkCapabilityPolicy, StdioPolicy,
-            spawn_in_appcontainer,
-        };
-        let parent = canonical_bin
-            .parent()
-            .ok_or_else(|| "Aztec helper has no parent directory.".to_owned())?;
-        let spec = AppContainerSpawnSpec {
-            profile: AppContainerProfileId::CloakAgentWorker,
-            network: NetworkCapabilityPolicy::ZeroNetwork,
-            stdio: StdioPolicy::PipedStdioNullStderr,
-            executable: canonical_bin.clone(),
-            args: Vec::new(),
-            working_dir: parent.to_path_buf(),
-            env: Vec::new(),
-            readonly_dirs: vec![parent.to_path_buf()],
-            readwrite_dirs: vec![canonical_dir],
-            max_active_processes: Some(2),
-            max_job_memory_bytes: Some(1024 * 1024 * 1024),
-            allow_dynamic_code: false,
-        };
-        let mut child = spawn_in_appcontainer(&spec)
-            .map_err(|e| format!("Windows AppContainer Aztec helper startup failed: {e}"))?;
-        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-            let _ = child.terminate();
-            return Err("Aztec helper stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedAztecChild::Windows {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = (canonical_dir, canonical_bin);
-        Err("Zero-network confinement for cloak-aztec-helper is unsupported on this OS.".into())
-    }
+fn parse_view_vec<T: serde::de::DeserializeOwned>(val: &Value, key: &str) -> Option<Vec<T>> {
+    let arr = val.get(key)?.as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect(),
+    )
 }
 
 fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
@@ -502,111 +321,17 @@ fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
     if let Some(st) = val.get("status").and_then(Value::as_str) {
         slot.needs_reconcile = matches!(st, "reconciling" | "outcome_unknown");
     }
-    if let Some(arr) = val.get("balances").and_then(Value::as_array) {
-        slot.balances = arr
-            .iter()
-            .filter_map(|item| {
-                Some(AztecTokenBalanceView {
-                    symbol: item.get("symbol")?.as_str()?.to_owned(),
-                    contract_address: item
-                        .get("tokenAddress")
-                        .or_else(|| item.get("contractAddress"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    balance_atomic: item
-                        .get("balanceAtomic")
-                        .or_else(|| item.get("amountAtomic"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("0")
-                        .to_owned(),
-                    decimals: item.get("decimals").and_then(Value::as_u64).unwrap_or(18) as u8,
-                })
-            })
-            .collect();
+    if let Some(v) = parse_view_vec(val, "balances") {
+        slot.balances = v;
     }
-    if let Some(arr) = val.get("pendingBridgeClaims").and_then(Value::as_array) {
-        slot.pending_claims = arr
-            .iter()
-            .filter_map(|item| {
-                Some(AztecBridgeClaimView {
-                    claim_id: item.get("claimId")?.as_str()?.to_owned(),
-                    symbol: item
-                        .get("symbol")
-                        .and_then(Value::as_str)
-                        .unwrap_or("DAI")
-                        .to_owned(),
-                    amount_atomic: item
-                        .get("amountAtomic")
-                        .and_then(Value::as_str)
-                        .unwrap_or("0")
-                        .to_owned(),
-                    status: item
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("prepared")
-                        .to_owned(),
-                })
-            })
-            .collect();
+    if let Some(v) = parse_view_vec(val, "pendingBridgeClaims") {
+        slot.pending_claims = v;
     }
-    if let Some(arr) = val.get("authwits").and_then(Value::as_array) {
-        slot.authwits = arr
-            .iter()
-            .filter_map(|item| {
-                Some(AztecAuthWitView {
-                    id: item.get("id")?.as_str()?.to_owned(),
-                    caller_address: item
-                        .get("callerAddress")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    action_label: item
-                        .get("actionLabel")
-                        .and_then(Value::as_str)
-                        .unwrap_or("AuthWit")
-                        .to_owned(),
-                    status: item
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("active")
-                        .to_owned(),
-                })
-            })
-            .collect();
+    if let Some(v) = parse_view_vec(val, "authwits") {
+        slot.authwits = v;
     }
-    if let Some(arr) = val.get("recentTxs").and_then(Value::as_array) {
-        slot.recent_txs = arr
-            .iter()
-            .filter_map(|item| {
-                Some(AztecTxView {
-                    tx_id: item
-                        .get("txId")
-                        .or_else(|| item.get("id"))?
-                        .as_str()?
-                        .to_owned(),
-                    kind: item
-                        .get("kind")
-                        .and_then(Value::as_str)
-                        .unwrap_or("send")
-                        .to_owned(),
-                    status: item
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or("pending")
-                        .to_owned(),
-                    tx_hash: item
-                        .get("txHash")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    updated_at: item
-                        .get("updatedAt")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                })
-            })
-            .collect();
+    if let Some(v) = parse_view_vec(val, "recentTxs") {
+        slot.recent_txs = v;
     }
 }
 
@@ -873,14 +598,14 @@ impl DesktopService {
         let Some(child) = slot.child.as_mut() else {
             return Err(ServiceError::Worker("Aztec helper is not running.".into()));
         };
-        if let Err(err) = child.write_line(&req_bytes) {
+        if let Err(err) = child.write_line(&req_bytes, "Aztec helper") {
             slot.teardown();
             return Err(ServiceError::Worker(err));
         }
 
         let mut broker_calls = 0usize;
         loop {
-            let raw = match child.read_line_bounded() {
+            let raw = match child.read_line_bounded(MAX_HELPER_LINE_BYTES, "Aztec helper") {
                 Ok(b) => b,
                 Err(err) => {
                     slot.teardown();
@@ -907,15 +632,7 @@ impl DesktopService {
                     .unwrap_or("POST");
                 let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
                 let body_b64 = frame.get("bodyBase64").and_then(Value::as_str);
-                let headers: BTreeMap<String, String> = frame
-                    .get("headers")
-                    .and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let headers = parse_broker_headers(&frame);
                 let tor_ref = tor_resolver.as_ref();
                 let res = self.runtime_bridge().block_on(execute_aztec_broker_http(
                     tor_ref, network, role, method, url, &headers, body_b64,
@@ -931,7 +648,7 @@ impl DesktopService {
                 let reply_bytes = serde_json::to_vec(&reply).map_err(|e| {
                     ServiceError::Worker(format!("Failed encoding broker reply: {e}"))
                 })?;
-                if let Err(err) = child.write_line(&reply_bytes) {
+                if let Err(err) = child.write_line(&reply_bytes, "Aztec helper") {
                     slot.teardown();
                     return Err(ServiceError::Worker(err));
                 }
@@ -1040,41 +757,66 @@ impl DesktopService {
         self.aztec_snapshot(network)
     }
 
+    fn apply_aztec_balances_to_slot(&self, bal: &Value) {
+        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        parse_balances_into_slot(&mut slot, bal);
+        self.persist_aztec_status_from_slot(&slot);
+    }
+
+    fn aztec_refresh_balances(
+        &self,
+        network: AztecNetwork,
+        tor: Option<String>,
+        record_claims: bool,
+        best_effort: bool,
+    ) -> Result<(), ServiceError> {
+        let res = self.call_aztec_helper_op(network, "Balances", json!({}), tor);
+        let bal = match res {
+            Ok(b) => b,
+            Err(_) if best_effort => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if record_claims {
+            self.record_aztec_claims(network, &bal)?;
+        }
+        self.apply_aztec_balances_to_slot(&bal);
+        Ok(())
+    }
+
+    fn aztec_op_and_refresh(
+        &self,
+        network: AztecNetwork,
+        needs_net: bool,
+        op: &str,
+        params: Value,
+        record_claims: bool,
+        best_effort_refresh: bool,
+    ) -> Result<AztecServiceSnapshot, ServiceError> {
+        let tor = self.require_aztec_unlocked(network, needs_net)?;
+        let _ = self.call_aztec_helper_op(network, op, params, tor.clone())?;
+        self.aztec_refresh_balances(network, tor, record_claims, best_effort_refresh)?;
+        Ok(self.aztec_snapshot(network))
+    }
+
     pub fn aztec_sync_and_balances(
         &self,
         network: AztecNetwork,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, true)?;
-        let _ = self.call_aztec_helper_op(
+        self.aztec_op_and_refresh(
             network,
+            true,
             "SyncState",
             json!({ "offline": false }),
-            tor.clone(),
-        )?;
-        let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
-        self.record_aztec_claims(network, &bal)?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+            true,
+            false,
+        )
     }
 
     pub fn aztec_reconcile(
         &self,
         network: AztecNetwork,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, true)?;
-        let _ = self.call_aztec_helper_op(network, "Reconcile", json!({}), tor.clone())?;
-        let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
-        self.record_aztec_claims(network, &bal)?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+        self.aztec_op_and_refresh(network, true, "Reconcile", json!({}), true, false)
     }
 
     pub fn aztec_send_shielded(
@@ -1136,11 +878,7 @@ impl DesktopService {
         let submit_res =
             self.call_aztec_helper_op(req.network, "Submit", json!({ "txId": tx_id }), tor.clone());
         // Always refresh balances even after a Submit error so `needsReconcile` updates immediately.
-        if let Ok(bal) = self.call_aztec_helper_op(req.network, "Balances", json!({}), tor) {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
+        let _ = self.aztec_refresh_balances(req.network, tor, false, true);
         submit_res?;
         Ok(self.aztec_snapshot(req.network))
     }
@@ -1151,19 +889,14 @@ impl DesktopService {
         token_symbol: &str,
         amount_atomic: &str,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, false)?;
-        let _ = self.call_aztec_helper_op(
+        self.aztec_op_and_refresh(
             network,
+            false,
             "PrepareBridgeDeposit",
             json!({ "symbol": token_symbol.trim(), "amountAtomic": amount_atomic.trim() }),
-            tor.clone(),
-        )?;
-        if let Ok(bal) = self.call_aztec_helper_op(network, "Balances", json!({}), tor) {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+            false,
+            true,
+        )
     }
 
     fn record_aztec_claims(
@@ -1259,13 +992,7 @@ impl DesktopService {
             .map_err(|e| ServiceError::Worker(e.to_string()))?;
         }
         drop(slot);
-        let bal = self.call_aztec_helper_op(network, "Balances", json!({}), tor)?;
-        self.record_aztec_claims(network, &bal)?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
+        self.aztec_refresh_balances(network, tor, true, false)?;
         Ok(self.aztec_snapshot(network))
     }
 
@@ -1276,23 +1003,18 @@ impl DesktopService {
         action_label: &str,
         ttl_secs: u64,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, false)?;
-        let _ = self.call_aztec_helper_op(
+        self.aztec_op_and_refresh(
             network,
+            false,
             "GrantAuthWit",
             json!({
                 "callerAddress": caller_address.trim(),
                 "actionLabel": action_label.trim(),
                 "ttlSecs": ttl_secs.clamp(60, 86_400),
             }),
-            tor.clone(),
-        )?;
-        if let Ok(bal) = self.call_aztec_helper_op(network, "Balances", json!({}), tor) {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+            false,
+            true,
+        )
     }
 
     pub fn aztec_revoke_authwit(
@@ -1300,19 +1022,14 @@ impl DesktopService {
         network: AztecNetwork,
         authwit_id: &str,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, false)?;
-        let _ = self.call_aztec_helper_op(
+        self.aztec_op_and_refresh(
             network,
+            false,
             "RevokeAuthWit",
             json!({ "id": authwit_id.trim() }),
-            tor.clone(),
-        )?;
-        if let Ok(bal) = self.call_aztec_helper_op(network, "Balances", json!({}), tor) {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            parse_balances_into_slot(&mut slot, &bal);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+            false,
+            true,
+        )
     }
 
     pub fn aztec_export_backup(

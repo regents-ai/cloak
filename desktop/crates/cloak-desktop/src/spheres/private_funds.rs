@@ -18,7 +18,9 @@ use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_agai
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateClearSignRequest, PrivateFundsPostureDecision, PrivateFundsRailId,
 };
-use cloak_desktop_service::{DesktopService, LifecycleEvent, ServiceError};
+use cloak_desktop_service::{
+    DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
+};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
     BreakUiHarness, BreakUiMode, Format, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
@@ -29,7 +31,7 @@ use gpui_kit::*;
 use wallet_clear_sign_core::{SafeTxInputCore, parse_checked_decimal};
 
 use crate::spheres::shared_integration::{
-    session_fence_matches, session_online_unlocked, spawn_bg_fenced,
+    session_fence_matches, session_online_unlocked, spawn_bg_fenced, spawn_owner_presence_op,
 };
 use crate::workspace::WorkspaceWindow;
 
@@ -39,6 +41,13 @@ use self::state::{
     ensure_window_eviction, ensure_window_inputs, sync_inputs_for_rail, update_window_state,
     with_window_state,
 };
+
+pub(super) struct PresenceGate {
+    pub fence: (u64, u64, bool),
+    pub slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+    pub ui_gen: u64,
+    pub seq: u64,
+}
 
 #[derive(Clone)]
 pub(super) struct RailClearSignSpec {
@@ -169,6 +178,101 @@ impl WorkspaceWindow {
                 if changed || post_notify {
                     cx.notify();
                 }
+            },
+        );
+    }
+
+    /// Runs a fenced owner-presence op for any rail with unified generation & busy-slot gating.
+    pub(super) fn pf_presence_op<T: Send + 'static>(
+        &self,
+        prompt: String,
+        gate: PresenceGate,
+        before_exec: impl Fn(&mut PrivateFundsUiState, &ServiceSnapshot) -> bool + 'static,
+        exec: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
+        on_done: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let PresenceGate {
+            fence,
+            slot_of,
+            ui_gen,
+            seq,
+        } = gate;
+        let wid = self.window_id.clone();
+        spawn_owner_presence_op(
+            cx,
+            &self.service,
+            prompt,
+            fence,
+            move |t, msg, ok, cx| {
+                t.pf_update(cx, |s| {
+                    if slot_of(s).take_if(|id| *id == seq).is_some()
+                        && ok
+                        && s.ui_generation == ui_gen
+                    {
+                        s.set_error(msg);
+                    }
+                });
+            },
+            move |_, now_opt, cx| {
+                let keep = with_window_state(cx, &wid, |s| {
+                    let ok = now_opt.is_some_and(|now| {
+                        s.ui_generation == ui_gen && *slot_of(s) == Some(seq) && before_exec(s, now)
+                    });
+                    if !ok {
+                        slot_of(s).take_if(|id| *id == seq);
+                    }
+                    ok
+                });
+                cx.notify();
+                keep
+            },
+            exec,
+            move |t, out, ok, cx| {
+                let current = with_window_state(cx, &t.window_id, |s| {
+                    slot_of(s).take_if(|id| *id == seq).is_some() && ok && s.ui_generation == ui_gen
+                });
+                if current {
+                    on_done(t, out, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Runs a fenced background rail op without enforcing online/unlocked upfront (for read/snap ops).
+    pub(super) fn pf_rail_bg<T: Send + 'static>(
+        &self,
+        require_tor: bool,
+        slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+        work: impl FnOnce(DesktopService) -> T + Send + 'static,
+        on_done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
+            let seq = s.next_async_seq();
+            *slot_of(s) = Some(seq);
+            (s.ui_generation, seq)
+        });
+        cx.notify();
+        spawn_bg_fenced(
+            cx,
+            &self.service,
+            (live.service_generation, live.policy_epoch, require_tor),
+            work,
+            move |this, out, live_ok, cx| {
+                let current = with_window_state(cx, &this.window_id, |s| {
+                    slot_of(s).take_if(|id| *id == seq).is_some()
+                        && live_ok
+                        && s.ui_generation == ui_gen
+                });
+                if current {
+                    on_done(this, out, cx);
+                }
+                cx.notify();
             },
         );
     }
@@ -384,13 +488,9 @@ impl WorkspaceWindow {
             cx,
         )))
         .notices(notice_els)
-        .children(
-            self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
-                .into_iter()
-                .map(IntoElement::into_any_element),
-        )
-        .child(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
-        .children(shared_list);
+        .maybe_modal(self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx))
+        .asset_section(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
+        .maybe_tx_section(shared_list);
         if show_sidebar {
             wb = wb.sidebar(self.render_rail_sidebar(st.active_rail, cx));
         }
