@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Local model pickers now share one flow across platforms. Linux explains when Agent isolation is unavailable and keeps the draft.
 - Added Dolphin to Cloud, Chat and Connected Apps, including its model list and network activity.
 - Connecting a coding app now leaves other apps’ routes and pause settings alone. Beginner Mode has a Show All shortcut.
 - Added the optional Peer Bridge pack. Handoffs require an enabled project. Approvals are recorded before delivery so an interrupted handoff stays under review.

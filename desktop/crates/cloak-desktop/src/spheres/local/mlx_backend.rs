@@ -114,6 +114,7 @@ mod imp {
 
     #[derive(Default)]
     pub(crate) struct MlxBackendState {
+        model_path: Option<Entity<InputState>>,
         pub probe_gen: u64,
         pub runtime_gen: u64,
         pub probed: bool,
@@ -126,15 +127,15 @@ mod imp {
     }
 
     impl MlxBackendState {
-        pub(crate) fn init_input(window: &mut Window, cx: &mut App) -> Option<Entity<InputState>> {
-            Some(cx.new(|cx| {
+        pub(crate) fn init_input(&mut self, window: &mut Window, cx: &mut App) {
+            self.model_path = Some(cx.new(|cx| {
                 InputCap::capped_input(
                     window,
                     cx,
                     "Absolute path to local MLX snapshot folder (or choose below)...",
                     4_096,
                 )
-            }))
+            }));
         }
 
         pub(crate) fn runtime_gen(&self) -> u64 {
@@ -238,7 +239,7 @@ mod imp {
                         .iter()
                         .find(|b| b.kind == k)
                         .cloned(),
-                    read_input_trimmed(&e.inputs.mlx_model_path, cx),
+                    read_input_trimmed(&e.mlx.model_path, cx),
                 )
             };
             let Some(bin) = bin else {
@@ -452,7 +453,7 @@ mod imp {
             let det = live.map(|s| s.mlx.detection.clone()).unwrap_or_default();
             let selected = ui.engines.mlx.selected_kind;
             let phase = live.map(|s| s.mlx.phase.clone()).unwrap_or_default();
-            let model_inp = ui.engines.inputs.mlx_model_path.clone();
+            let model_inp = ui.engines.mlx.model_path.clone();
             let picks = Self::collect_mlx_model_picks(ui, break_mode);
             let active_bin = det.binaries.iter().find(|b| b.kind == selected);
             let is_running = phase.is_busy();
@@ -513,7 +514,12 @@ mod imp {
                 .child(Self::path_button(
                     "mlx-model-browse-btn",
                     "Choose Folder…",
-                    EnginePath::Mlx,
+                    EnginePath::Model {
+                        title: "Choose Local MLX Model Folder",
+                        input: |e| e.mlx.model_path.clone(),
+                        generation: |e| e.mlx.runtime_gen(),
+                        busy: |e| e.mlx.is_busy(),
+                    },
                     sel_dis,
                     cx,
                 ))
@@ -625,6 +631,8 @@ mod imp {
     pub(crate) struct MlxBackendState;
 
     impl MlxBackendState {
+        pub(crate) fn init_input(&mut self, _: &mut Window, _: &mut App) {}
+
         pub(crate) fn needs_probe(&self) -> bool {
             false
         }

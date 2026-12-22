@@ -981,6 +981,8 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
             st._window_close_sub = Some(close_sub);
             st._app_quit_sub = Some(quit_sub);
             st.engines.inputs = engines_inputs;
+            st.engines.mlx.init_input(window, cx);
+            st.engines.muse.init_input(window, cx);
             attach_inputs(st);
             cx.notify();
         }

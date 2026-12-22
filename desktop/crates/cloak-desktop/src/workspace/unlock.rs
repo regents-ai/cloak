@@ -83,7 +83,7 @@ impl WorkspaceWindow {
             .unwrap_or_else(|| "Locked. Re-authenticate to continue.".into());
         if self.unlock_failed {
             // The general notice may contain private information. Only show unlock feedback.
-            reason = if cfg!(target_os = "linux") {
+            reason = if self.service.platform_capabilities().is_linux() {
                 "Couldn’t verify your identity. Check that a Polkit authentication agent is running.".into()
             } else {
                 "Identity verification didn’t finish. Try again.".into()

@@ -1,8 +1,8 @@
 {
   "schema": "cloak.gpui.parity-matrix.v1",
   "seedCommit": "f09384b4ee8f6cd4627b2653c74b4bd30c4340aa",
-  "lastCollectedCommit": "9eff77c24c694be6d7cb37e1e844bdcd282b47f2",
-  "totalOutcomes": 1143,
+  "lastCollectedCommit": "b0c62ceec4971a59c6101905c707df6620614618",
+  "totalOutcomes": 1151,
   "outcomes": [
     {
       "id": "abi.cloak_ffi_handle_close",
@@ -5319,6 +5319,29 @@
       "notes": []
     },
     {
+      "id": "ffi.literal.agents.read_subagent_delegation",
+      "category": "ffi.literal",
+      "source": "ffi",
+      "line": 821,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
       "id": "ffi.literal.agents.remote_mcp_create",
       "category": "ffi.literal",
       "source": "ffi",
@@ -5549,6 +5572,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "ffi.literal.agents.restore_subagent_delegation",
+      "category": "ffi.literal",
+      "source": "ffi",
+      "line": 831,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []
@@ -5972,6 +6018,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "ffi.literal.agents.write_subagent_delegation",
+      "category": "ffi.literal",
+      "source": "ffi",
+      "line": 825,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop-service + cloak-host-runtime (WP-0C/Wave 1-2)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []
@@ -32632,6 +32701,29 @@
       "notes": []
     },
     {
+      "id": "mcp.domain.peer_bridge",
+      "category": "mcp",
+      "source": "mcp",
+      "line": 1,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
       "id": "mcp.domain.poidh",
       "category": "mcp",
       "source": "mcp",
@@ -32674,6 +32766,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "mcp.domain.private_funds",
+      "category": "mcp",
+      "source": "mcp",
+      "line": 1,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []
@@ -33125,6 +33240,52 @@
       "notes": []
     },
     {
+      "id": "route.boundless_key",
+      "category": "route",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/cloud.rs (WP-2D)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "route.boundless_x402",
+      "category": "route",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/cloud.rs (WP-2D)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
       "id": "route.chutes",
       "category": "route",
       "source": "manifest",
@@ -33214,6 +33375,29 @@
             "timestamp": "2026-12-18T03:19:31Z",
             "artifact": "https://github.com/regents-ai/cloak/actions/runs/50211861665"
           }
+        }
+      },
+      "notes": []
+    },
+    {
+      "id": "route.dolphin",
+      "category": "route",
+      "source": "manifest",
+      "line": 1,
+      "origin": "live-b0c62ceec",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/cloud.rs (WP-2D)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
         }
       },
       "notes": []

@@ -43,6 +43,7 @@ pub(crate) enum ManagedMusePhase {
 }
 
 pub(crate) struct MuseBackendState {
+    model_path: Option<Entity<InputState>>,
     pub probe_gen: u64,
     pub runtime_gen: u64,
     pub probed: bool,
@@ -57,6 +58,7 @@ pub(crate) struct MuseBackendState {
 impl Default for MuseBackendState {
     fn default() -> Self {
         Self {
+            model_path: None,
             probe_gen: 1,
             runtime_gen: 1,
             probed: false,
@@ -71,8 +73,8 @@ impl Default for MuseBackendState {
 }
 
 impl MuseBackendState {
-    pub(crate) fn init_input(window: &mut Window, cx: &mut App) -> Option<Entity<InputState>> {
-        PlatformCapabilities::current()
+    pub(crate) fn init_input(&mut self, window: &mut Window, cx: &mut App) {
+        self.model_path = PlatformCapabilities::current()
             .supports_muse_inference()
             .then(|| {
                 cx.new(|cx| {
@@ -83,7 +85,7 @@ impl MuseBackendState {
                         4_096,
                     )
                 })
-            })
+            });
     }
 
     pub(crate) fn runtime_gen(&self) -> u64 {
@@ -171,7 +173,7 @@ impl WorkspaceWindow {
             engines.muse.disable_dflash,
             engines.muse.detection.binary.clone(),
         );
-        let model_raw = read_input_trimmed(&engines.inputs.muse_model_path, cx);
+        let model_raw = read_input_trimmed(&engines.muse.model_path, cx);
         let Some(bin) = bin else {
             return ent.update(cx, |s, cx| {
                 s.engines.muse.error = Some(
@@ -382,7 +384,7 @@ impl WorkspaceWindow {
         let muse_probed = ui.engines.muse.probed;
         let muse_err = live.and_then(|s| s.muse.error.clone());
         let phase = live.map(|s| s.muse.phase.clone()).unwrap_or_default();
-        let model_inp = ui.engines.inputs.muse_model_path.clone();
+        let model_inp = ui.engines.muse.model_path.clone();
         let approved_url = ui.engines.config.approved_server_url.clone();
         let routing_enabled = ui.engines.config.routing_enabled;
         let is_running = matches!(
@@ -517,7 +519,12 @@ impl WorkspaceWindow {
             .child(Self::path_button(
                 "muse-model-browse-btn",
                 "Export Folder…",
-                EnginePath::Muse,
+                EnginePath::Model {
+                    title: "Choose ExecuTorch (.pte / .ptn) Export Folder",
+                    input: |e| e.muse.model_path.clone(),
+                    generation: |e| e.muse.runtime_gen(),
+                    busy: |e| e.muse.is_busy(),
+                },
                 locked || is_running || !has_live,
                 cx,
             ))

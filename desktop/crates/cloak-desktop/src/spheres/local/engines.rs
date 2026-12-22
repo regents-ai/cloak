@@ -21,6 +21,7 @@ use cloak_core::local_ai_wave2::LoraTrainingJob;
 use cloak_core::local_models_studio::{ArtifactFormat, ArtifactProvenance};
 use cloak_core::models::detect_system_memory_gib;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::HealthProbeInfo;
 use cloak_desktop_service::domains::local_runtime::engines::{
     AUTO_SCAN_MIN_INTERVAL, ActiveLoraRunHandle, ActiveScanHandle, DiscoveredLocalServer,
     EvidenceSource, GENERIC_SERVER, LocalEnginesConfig, LoraDatasetPreview, LoraFormValues,
@@ -36,7 +37,6 @@ use cloak_desktop_service::domains::local_runtime::engines::{
 use cloak_desktop_service::domains::local_runtime::{
     ManagedProcessPollRef, canonicalize_loopback_to_numeric, server_base,
 };
-use cloak_desktop_service::HealthProbeInfo;
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
     NoticeTone, ProgressRow, Row, StatusPill, UiSurface,
@@ -59,9 +59,6 @@ const GIB: u64 = 1_073_741_824;
 #[derive(Default)]
 pub(crate) struct LocalEnginesInputs {
     pub custom_endpoint: Option<Entity<InputState>>,
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub mlx_model_path: Option<Entity<InputState>>,
-    pub muse_model_path: Option<Entity<InputState>>,
     pub lora_base_model: Option<Entity<InputState>>,
     pub lora_dataset_path: Option<Entity<InputState>>,
     pub lora_output_dir: Option<Entity<InputState>>,
@@ -73,17 +70,17 @@ pub(crate) struct LocalEnginesInputs {
 
 #[derive(Clone, Copy)]
 enum EnginePath {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    Mlx,
-    Muse,
+    Model {
+        title: &'static str,
+        input: fn(&LocalEnginesState) -> Option<Entity<InputState>>,
+        generation: fn(&LocalEnginesState) -> u64,
+        busy: fn(&LocalEnginesState) -> bool,
+    },
     Dataset(bool),
 }
 
 impl LocalEnginesInputs {
     pub(crate) fn init(window: &mut Window, cx: &mut App) -> Self {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        let mlx_model_path = mlx_backend::MlxBackendState::init_input(window, cx);
-        let muse_model_path = muse_backend::MuseBackendState::init_input(window, cx);
         let mut inp = |ph: &'static str, init: &'static str, max: usize| {
             Some(cx.new(|cx| {
                 let mut st = InputCap::capped_input(window, cx, ph, max);
@@ -99,9 +96,6 @@ impl LocalEnginesInputs {
                 "",
                 512,
             ),
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            mlx_model_path,
-            muse_model_path,
             lora_base_model: inp(
                 "Local model folder or HF repo ID (e.g. mlx-community/Qwen3-4B-4bit)",
                 "",
@@ -954,19 +948,12 @@ impl WorkspaceWindow {
         let ent = local_ui_entity(&self.window_id, cx);
         let e = &ent.read(cx).engines;
         let (title, dirs, run, input) = match target {
-            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            EnginePath::Mlx => (
-                "Choose Local MLX Model Folder",
-                true,
-                e.capture_run(&ent, |e| e.mlx.runtime_gen()),
-                e.inputs.mlx_model_path.clone(),
-            ),
-            EnginePath::Muse => (
-                "Choose ExecuTorch (.pte / .ptn) Export Folder",
-                true,
-                e.capture_run(&ent, |e| e.muse.runtime_gen()),
-                e.inputs.muse_model_path.clone(),
-            ),
+            EnginePath::Model {
+                title,
+                input,
+                generation,
+                ..
+            } => (title, true, e.capture_run(&ent, generation), input(e)),
             EnginePath::Dataset(dirs) => (
                 Format::pick(
                     dirs,
@@ -996,9 +983,7 @@ impl WorkspaceWindow {
                 .read_with(cx, |t, cx| t.engine_session_current(svc_gen, cx))
                 .unwrap_or(false)
                 && run.active(cx, |e| match target {
-                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    EnginePath::Mlx => !e.mlx.is_busy(),
-                    EnginePath::Muse => !e.muse.is_busy(),
+                    EnginePath::Model { busy, .. } => !busy(e),
                     EnginePath::Dataset(_) => !e.lora_run.running,
                 });
             if !ok {

@@ -212,12 +212,19 @@ pub fn spawn_confined_worker(
         };
         let args = vec!["--profile".to_owned(), profile.as_str().to_owned()];
         if caps.bwrap_path.is_none() || caps.unprivileged_userns_allowed == Some(false) {
-            return Err(AgentClientError::ConfinementFailed(format!(
-                "Linux zero-network worker confinement requires bubblewrap (`bwrap --unshare-net`) \
-                 with unprivileged user namespaces ({summary}). Install `bubblewrap` and enable \
-                 `/etc/apparmor.d/regents-cloak` on Ubuntu 24.04+ before starting Cloak Agent.",
-                summary = caps.summary,
-            )));
+            let reason = match (&caps.bwrap_path, caps.landlock_abi) {
+                (_, None) => {
+                    "This Linux environment lacks Landlock. Local chat is still available."
+                }
+                (None, _) => "Install bubblewrap to run local agents.",
+                _ if caps.apparmor_restricts_userns => {
+                    "AppArmor is blocking isolated processes for Cloak."
+                }
+                _ => {
+                    "This Linux environment blocks isolated processes. Local chat is still available."
+                }
+            };
+            return Err(AgentClientError::ConfinementFailed(reason.to_owned()));
         }
         let std_cmd =
             cloak_core::wrap_command_with_bwrap(&policy, &canonical, &args).map_err(|e| {
