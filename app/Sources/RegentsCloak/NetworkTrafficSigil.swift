@@ -189,8 +189,16 @@ struct NetworkTrafficTopStrip: View {
     let title: String
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) { Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1); Spacer(minLength: 8); RegentsAgentsButton(); NetworkTrafficSigil() }
-                .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+            HStack(spacing: 10) {
+                CloakBackButton()
+                Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 8)
+                RegentsAgentsButton()
+                NetworkTrafficSigil()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
             Divider()
         }
     }

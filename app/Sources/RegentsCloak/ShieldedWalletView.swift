@@ -122,6 +122,7 @@ struct ShieldedWalletView: View {
 
     private func privateFundsHeader(showCompactPicker: Bool) -> some View {
         HStack(spacing: 8) {
+            CloakBackButton()
             Button {
                 withAnimation(reduceMotion ? nil : Motion.quick) {
                     sidebarOpen.toggle()

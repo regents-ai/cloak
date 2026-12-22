@@ -73,34 +73,61 @@ public struct CloakReturnLink: Equatable, Sendable {
     public let sphere: CloakSphere
     public let localPageRaw: String?
     public let localWorkTabRaw: String?
+    public let connectedAppsTabRaw: String?
+    public let cloudProviderRaw: String?
     public let label: String
 
-    public init(sphere: CloakSphere, localPageRaw: String? = nil, localWorkTabRaw: String? = nil, label: String) {
+    public init(
+        sphere: CloakSphere,
+        localPageRaw: String? = nil,
+        localWorkTabRaw: String? = nil,
+        connectedAppsTabRaw: String? = nil,
+        cloudProviderRaw: String? = nil,
+        label: String
+    ) {
         self.sphere = sphere
         self.localPageRaw = localPageRaw
         self.localWorkTabRaw = localWorkTabRaw
+        self.connectedAppsTabRaw = connectedAppsTabRaw
+        self.cloudProviderRaw = cloudProviderRaw
         self.label = label
     }
 }
 
 /// Pure, testable state machine for single-window navigation, Chat drawer visibility,
-/// and single-conversation pop-out lifecycle.
+/// back-history traversal, and single-conversation pop-out lifecycle.
 public struct CloakNavigationState: Equatable, Sendable {
+    public static let maxBackStackDepth = 32
+
     public var sphere: CloakSphere = .chat
     public var returnLink: CloakReturnLink?
+    public var backStack: [CloakReturnLink] = []
     public var poppedOutConversationID: UUID?
     public var chatDrawerOpen: Bool = true
 
     public init(
         sphere: CloakSphere = .chat,
         returnLink: CloakReturnLink? = nil,
+        backStack: [CloakReturnLink] = [],
         poppedOutConversationID: UUID? = nil,
         chatDrawerOpen: Bool = true
     ) {
         self.sphere = sphere
         self.returnLink = returnLink
+        self.backStack = backStack
         self.poppedOutConversationID = poppedOutConversationID
         self.chatDrawerOpen = chatDrawerOpen
+    }
+
+    public var canGoBack: Bool { returnLink != nil || !backStack.isEmpty }
+    public var backLabel: String? { returnLink?.label ?? backStack.last?.label }
+
+    public mutating func pushBack(_ entry: CloakReturnLink) {
+        if backStack.last == entry { return }
+        backStack.append(entry)
+        if backStack.count > Self.maxBackStackDepth {
+            backStack.removeFirst(backStack.count - Self.maxBackStackDepth)
+        }
     }
 
     public mutating func navigate(to destination: CloakSphere, returnTo: CloakReturnLink? = nil) {
@@ -143,8 +170,19 @@ public struct CloakNavigationState: Equatable, Sendable {
     @discardableResult
     public mutating func followReturnLink() -> CloakReturnLink? {
         guard let link = returnLink else { return nil }
+        if backStack.last == link || backStack.last?.sphere == link.sphere {
+            _ = backStack.popLast()
+        }
         navigate(to: link.sphere)
         return link
+    }
+
+    @discardableResult
+    public mutating func goBack() -> CloakReturnLink? {
+        if let link = followReturnLink() { return link }
+        guard let prev = backStack.popLast() else { return nil }
+        navigate(to: prev.sphere)
+        return prev
     }
 
     public mutating func popOutConversation(_ id: UUID) {

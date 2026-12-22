@@ -559,6 +559,7 @@ private struct LocalWorkHeaderBar: View {
         VStack(spacing: 0) {
             AdaptiveSplitRow(spacing: 8, verticalSpacing: 6, trailingWrap: .trailing) {
                 HStack(spacing: 8) {
+                    CloakBackButton()
                     if canToggleSidebar {
                         Button {
                             withAnimation(reduceMotion ? nil : Motion.quick) { sidebarOpen.toggle() }
