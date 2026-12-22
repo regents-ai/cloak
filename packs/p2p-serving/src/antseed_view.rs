@@ -705,7 +705,7 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                 ViewTone::InfoBlue,
                 "Install @antseed/cli for P2P Buyer",
                 Some(format!(
-                    "Node.js: {} (20+ required) · @antseed/cli: {} (0.1.278+ required). {}",
+                    "Node.js: {} (20+ required) · @antseed/cli: {} (0.1.286+ required). {}",
                     x.cli_node_version.unwrap_or("missing"),
                     x.cli_version.unwrap_or("missing"),
                     x.cli_install_hint

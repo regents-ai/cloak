@@ -30,6 +30,7 @@ pub const COLONY_ROUTE_PATH: &str = "/v1/chat/completions";
 pub const COLONY_MAX_RECIPIENTS: usize = 3;
 pub const COLONY_MAX_BUFFERED_ANSWER_BYTES: usize = 15 * 1024 * 1024;
 pub const COLONY_MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+pub const COLONY_MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 pub const COLONY_MAX_JOIN_TEXT_BYTES: usize = 64 * 1024;
 pub const COLONY_MAX_JOIN_ARCHIVE_BYTES: usize = 256 * 1024;
 const COLONY_MAX_JOIN_ZIP_ENTRIES: usize = 64;
@@ -506,6 +507,15 @@ impl ColonyPlan {
         let Some(host) = u.host_str().filter(|h| !h.is_empty()) else {
             return Some("Pool URL is missing a host.".into());
         };
+        if !is_loopback_host(host)
+            && crate::integration_kit::IntegrationHttp::is_private_or_local_host(host)
+        {
+            return Some(
+                "Private, internal, or link-local pool addresses are blocked. \
+                 Use a public wss:// pool or explicit localhost ws://."
+                    .into(),
+            );
+        }
         let ok = (u.scheme() == "wss" || (u.scheme() == "ws" && is_loopback_host(host)))
             && u.username().is_empty()
             && u.password().is_none()
@@ -540,6 +550,15 @@ impl ColonyPlan {
         let Some(host) = u.host_str().filter(|h| !h.is_empty()) else {
             return Some("Custom RPC URL is missing a host.".into());
         };
+        if !is_loopback_host(host)
+            && crate::integration_kit::IntegrationHttp::is_private_or_local_host(host)
+        {
+            return Some(
+                "Private, internal, or link-local RPC addresses are blocked. \
+                 Use a public https:// RPC or explicit localhost http://."
+                    .into(),
+            );
+        }
         let ok = (u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(host)))
             && u.username().is_empty()
             && u.password().is_none()

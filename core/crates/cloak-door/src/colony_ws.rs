@@ -73,7 +73,11 @@ impl TransportStream {
             _ => return Err("Only public wss:// or loopback ws:// WebSocket URLs are permitted.".into()),
         };
         let port = url.port().unwrap_or(if is_tls { 443 } else { 80 });
-        let tcp = tokio::time::timeout(connect_timeout, TcpStream::connect((host, port))).await
+        let allow_loopback = cloak_core::net_transport::is_explicit_loopback_host(host);
+        let pinned = cloak_core::net_transport::resolve_and_pin_host_addrs(host, port, allow_loopback)
+            .await?;
+        let tcp = tokio::time::timeout(connect_timeout, TcpStream::connect(pinned.addrs.as_slice()))
+            .await
             .map_err(|_| format!("Timed out connecting to {host}:{port}"))?
             .map_err(|e| format!("TCP connect to {host}:{port} failed: {e}"))?;
         let _ = tcp.set_nodelay(true);
@@ -308,7 +312,12 @@ pub async fn connect_colony_ws(raw_url: &str, connect_timeout: Duration) -> Resu
                 },
                 read_res = stream.read_some(&mut read_tmp) => match read_res {
                     Ok(0) => break Some("Pool closed connection".to_owned()),
-                    Ok(n) => rx_buf.extend_from_slice(&read_tmp[..n]),
+                    Ok(n) => {
+                        if rx_buf.len().saturating_add(n) > MAX_WS_FRAME_BYTES + 64 * 1024 {
+                            break Some("Incoming WebSocket buffer exceeded 16 MiB limit".into());
+                        }
+                        rx_buf.extend_from_slice(&read_tmp[..n]);
+                    }
                     Err(e) => break Some(format!("WebSocket read error: {e}")),
                 },
             }

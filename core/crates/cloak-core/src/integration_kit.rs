@@ -142,6 +142,19 @@ impl IntegrationHttp {
         Self::build_direct(DirectHttpOptions { timeout, connect_timeout, user_agent, ..Default::default() })
     }
 
+    /// Direct clearnet/loopback client with post-DNS SSRF blocking via `SafePinnedDnsResolver`,
+    /// no proxy, and no HTTP redirects (reusable for multi-endpoint RPC clients).
+    pub fn pinned_dns_direct(
+        connect_timeout: Option<Duration>, timeout: Duration, allow_explicit_loopback: bool,
+    ) -> Result<reqwest::Client, reqwest::Error> {
+        let b = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .dns_resolver(Arc::new(SafePinnedDnsResolver::new(allow_explicit_loopback)));
+        apply_common_builder(b, connect_timeout, None, None).build()
+    }
+
     pub fn https_download(
         connect_timeout: Duration, timeout: Option<Duration>, user_agent: Option<&str>,
         pool_max_idle_per_host: Option<usize>, max_redirects: usize,

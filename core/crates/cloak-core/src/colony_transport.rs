@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use crate::antseed_mcp::parse_verifier_mismatch_error;
 use crate::colony_crypto::{abi_u64_saturating, keccak256_hex};
 use crate::colony_e2e::{
-    COLONY_MAX_BUFFERED_ANSWER_BYTES, ColonyUsageCounts, expected_pool_code_hash, is_loopback_host,
+    COLONY_MAX_BUFFERED_ANSWER_BYTES, COLONY_MAX_SSE_LINE_BYTES, ColonyUsageCounts,
+    expected_pool_code_hash, is_loopback_host,
 };
 use crate::integration_kit::{
     EvmRpcClient, IntegrationHttp, addr_to_word, decode_hex_bytes, decode_hex_fixed, encode_hex_0x,
@@ -128,7 +129,7 @@ async fn json_rpc_call(
     if valid_urls.is_empty() {
         return Err("No RPC endpoint configured".into());
     }
-    let client = build_strict_loopback_client(Some(Duration::from_secs(4)), timeout)
+    let client = IntegrationHttp::pinned_dns_direct(Some(Duration::from_secs(4)), timeout, true)
         .map_err(|e| format!("RPC client init failed: {e}"))?;
     let rpc = EvmRpcClient::new(valid_urls, client, None, MAX_RPC_RESPONSE_BYTES)
         .map_err(|e| e.to_string())?;
@@ -434,12 +435,16 @@ where
     }
 
     let mut line_buf = String::new();
+    let mut total_streamed_bytes = 0usize;
     let mut last_counts = ColonyUsageCounts::default();
     while let Some(chunk) = resp
         .chunk()
         .await
         .map_err(|e| format!("Local stream interrupted: {e}"))?
     {
+        if line_buf.len().saturating_add(chunk.len()) > COLONY_MAX_SSE_LINE_BYTES {
+            return Err("Local model SSE event line exceeded 1 MiB safety limit.".into());
+        }
         line_buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(pos) = line_buf.find('\n') {
             let line = line_buf[..pos].trim_end_matches('\r').to_owned();
@@ -449,6 +454,10 @@ where
             };
             if data.is_empty() || data == "[DONE]" {
                 continue;
+            }
+            total_streamed_bytes = total_streamed_bytes.saturating_add(data.len() + 6);
+            if total_streamed_bytes > COLONY_MAX_BUFFERED_ANSWER_BYTES {
+                return Err("Local model streamed answer exceeded 15 MiB safety limit.".into());
             }
             let usage = serde_json::from_str::<Value>(data)
                 .ok()
@@ -586,6 +595,30 @@ pub async fn try_ask_antseed_buyer(
         if status == 402 {
             return AntseedTryAskOutcome::DepositRequired {
                 detail: "Base USDC buyer deposit is empty or too low for this peer.".into(),
+            };
+        }
+        let low = err_msg.to_ascii_lowercase();
+        if status == 400
+            && (low.contains("context_length")
+                || low.contains("context length")
+                || low.contains("maximum context"))
+        {
+            return AntseedTryAskOutcome::Failed {
+                detail: "Prompt exceeds the selected model’s context window. \
+                         Shorten or compact the prompt."
+                    .into(),
+            };
+        }
+        if status == 404 {
+            return AntseedTryAskOutcome::Failed {
+                detail: "No connected Antseed peer currently serves that model.".into(),
+            };
+        }
+        if low.contains("maxstreambufferbytes")
+            || (low.contains("buffer") && (low.contains("limit") || low.contains("exceeded")))
+        {
+            return AntseedTryAskOutcome::Failed {
+                detail: "Streamed answer hit Antseed’s safety buffer limit.".into(),
             };
         }
         return AntseedTryAskOutcome::Failed {

@@ -62,7 +62,28 @@ impl OpenAiCompatHooks for AntseedHooks {
         if matches!(status, 500 | 502 | 503) && detail.contains("failed required verification") {
             return DoorFailure::bad_gateway("antseed_verification_failed", "Antseed couldn’t verify the selected seller.");
         }
+        let low = detail.to_ascii_lowercase();
+        if status == 400
+            && (low.contains("context_length")
+                || low.contains("context length")
+                || low.contains("maximum context"))
+        {
+            return DoorFailure::bad_request(
+                "context_length_exceeded",
+                format!("Prompt exceeds the selected Antseed model’s context window.{suf}"),
+            );
+        }
+        if low.contains("maxstreambufferbytes")
+            || (low.contains("buffer") && (low.contains("limit") || low.contains("exceeded")))
+        {
+            return DoorFailure::bad_gateway(
+                "antseed_stream_buffer_limit",
+                format!("Antseed buyer stopped the stream at its safety buffer limit.{suf}"),
+            );
+        }
         let (st, code, msg) = match status {
+            400 => (StatusCode::BAD_REQUEST, "antseed_invalid_request",
+                format!("Antseed rejected the request.{suf}")),
             402 => (StatusCode::PAYMENT_REQUIRED, "antseed_deposit_exhausted",
                 format!("Antseed Base USDC buyer deposit is empty or too low. Top up your buyer deposit in Work → Antseed → Use.{suf}")),
             404 => (StatusCode::NOT_FOUND, "antseed_model_not_found",

@@ -50,7 +50,7 @@ const ALLOWED_PROPOSAL_ACTIONS: &[&str] = &[
 ];
 
 pub const ANTSEED_VERIFIER_PACKAGE: &str = "@antseed/antseed-verifier";
-pub const MIN_ANTSEED_CLI_VERSION: &str = "0.1.278";
+pub const MIN_ANTSEED_CLI_VERSION: &str = "0.1.286";
 pub const MIN_ANTSEED_NODE_MAJOR: u32 = 20;
 const ANTSEED_HOST_PEER_PACKAGE: &str = "@antseed/node";
 const MAX_VERIFIER_MANIFEST_BYTES: u64 = 256 * 1024;
