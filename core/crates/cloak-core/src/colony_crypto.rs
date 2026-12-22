@@ -10,6 +10,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::credentials::keccak256;
+use crate::integration_kit::{decode_hex_bytes, decode_hex_fixed, encode_hex_0x, u64_to_word};
 
 /// secp256k1 group order halved: OpenZeppelin `ECDSA.recover` rejects higher `s`.
 const SECP256K1_HALF_ORDER: [u8; 32] = [
@@ -114,33 +115,12 @@ pub struct PayoutAuthSignResult {
     pub payload: PayoutAuthPayload,
 }
 
-fn strip_hex(raw: &str) -> &str {
-    let t = raw.trim();
-    t.strip_prefix("0x")
-        .or_else(|| t.strip_prefix("0X"))
-        .unwrap_or(t)
-}
-
 fn decode_hex_vec(raw: &str, label: &str) -> Result<Vec<u8>, ColonyCryptoError> {
-    let clean = strip_hex(raw);
-    if !clean.len().is_multiple_of(2) {
-        return Err(ColonyCryptoError::InvalidInput(format!(
-            "invalid {label} hex length"
-        )));
-    }
-    hex::decode(clean).map_err(|_| ColonyCryptoError::InvalidInput(format!("invalid {label} hex")))
+    decode_hex_bytes(raw).map_err(|_| ColonyCryptoError::InvalidInput(format!("invalid {label} hex")))
 }
 
 fn decode_fixed<const N: usize>(raw: &str, label: &str) -> Result<[u8; N], ColonyCryptoError> {
-    let bytes = Zeroizing::new(decode_hex_vec(raw, label)?);
-    if bytes.len() != N {
-        return Err(ColonyCryptoError::InvalidInput(format!(
-            "{label} must be {N} bytes"
-        )));
-    }
-    let mut out = [0u8; N];
-    out.copy_from_slice(&bytes);
-    Ok(out)
+    decode_hex_fixed(raw, label).map_err(ColonyCryptoError::InvalidInput)
 }
 
 fn parse_signing_key(private_key_hex: &str) -> Result<SigningKey, ColonyCryptoError> {
@@ -151,14 +131,11 @@ fn parse_signing_key(private_key_hex: &str) -> Result<SigningKey, ColonyCryptoEr
 
 fn lowercase_address(vk: &VerifyingKey) -> String {
     let uncompressed = vk.to_encoded_point(false);
-    let hash = keccak256(&uncompressed.as_bytes()[1..]);
-    format!("0x{}", hex::encode(&hash[12..32]))
+    encode_hex_0x(&keccak256(&uncompressed.as_bytes()[1..])[12..32])
 }
 
 pub fn abi_word_u64(value: u64) -> [u8; 32] {
-    let mut word = [0u8; 32];
-    word[24..].copy_from_slice(&value.to_be_bytes());
-    word
+    u64_to_word(value)
 }
 
 fn abi_word_address(addr: &[u8; 20]) -> [u8; 32] {
@@ -282,7 +259,7 @@ pub fn personal_sign_digest_hex(
 }
 
 pub fn keccak256_hex(data: &[u8]) -> String {
-    format!("0x{}", hex::encode(keccak256(data)))
+    encode_hex_0x(&keccak256(data))
 }
 
 /// Verifies an `antseed-worker-e2e/v3` buyer binding before any prompt decryption.

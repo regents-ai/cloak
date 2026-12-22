@@ -521,11 +521,13 @@ impl<T: DeserializeOwned> TypedStore<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Default> TypedStore<T> {
+impl<T: DeserializeOwned + Default> TypedStore<T> {
     pub fn load_read_only(&self) -> io::Result<T> {
         Ok(self.load_opt_read_only()?.unwrap_or_default())
     }
+}
 
+impl<T: Serialize> TypedStore<T> {
     pub fn save_atomic(&self, value: &T) -> io::Result<()> {
         let encoded = serde_json::to_vec_pretty(value)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -543,6 +545,9 @@ impl<T: Serialize + DeserializeOwned + Default> TypedStore<T> {
         reject_symlink_path(&self.path)?;
         storage::write_owner_only_atomically(&self.path, &encoded)
     }
+}
+
+impl<T: Serialize + DeserializeOwned + Default> TypedStore<T> {
 
     pub fn read_or_reconcile(
         &self,

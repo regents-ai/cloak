@@ -16,17 +16,20 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::agent_home::PolicySnapshot;
-use crate::approval_contract::{
-    APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage,
-};
+use crate::approval_contract::{ApprovalBindingV3, ApprovalStage};
 use crate::arkhai::{
     AlkahestDeal, ArbiterKind, ArkhaiContractPin, ArkhaiError, ArkhaiEvidenceState, ArkhaiJournal,
     format_usd_cents, u128_to_be32,
 };
+use crate::integration_kit::{
+    ApprovalBindingDraft, EvmRpcClient, EvmRpcError, abi_encode_dynamic_bytes, addr_to_word,
+    classify_tx_receipt_status, decode_hex_fixed, encode_hex_0x, evm_selector, extract_rpc_u128,
+    is_tx_hash_hex, mint_pending_approval_binding, u64_to_word,
+};
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
-use crate::taskmarket_tempo::TorSocksResolver;
 use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, encode_signed_eip1559_tx};
+use crate::taskmarket_tempo::TorSocksResolver;
 
 // Verified live deployments from arkhai-io/alkahest (checked on-chain via eth_getCode)
 pub const ETH_MAINNET_CHAIN_ID: u64 = 1;
@@ -277,54 +280,40 @@ pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] {
 }
 
 pub fn abi_selector(signature: &str) -> [u8; 4] {
-    let hash = keccak256_bytes(signature.as_bytes());
-    [hash[0], hash[1], hash[2], hash[3]]
+    evm_selector(signature)
 }
 
 fn decode_hex<const N: usize>(raw: &str, label: &str) -> Result<[u8; N], ArkhaiError> {
-    let s = raw.trim();
-    let mut out = [0; N];
-    let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or_default();
-    hex::decode_to_slice(hex, &mut out).map_err(|_| ArkhaiError::coded("invalid_input", format!("Invalid {label}.")))?;
-    Ok(out)
+    decode_hex_fixed::<N>(raw, label).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 fn address_word(addr: &str, reject_zero: bool) -> Result<[u8; 32], ArkhaiError> {
-    let bytes = decode_hex::<20>(addr, "EVM address")?;
-    super::ensure(!reject_zero || bytes != [0; 20], "invalid_input", "zero EVM address is forbidden")?;
-    let mut word = [0; 32];
-    word[12..].copy_from_slice(&bytes);
-    Ok(word)
+    addr_to_word(addr, reject_zero).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 fn push_u64_word(buf: &mut Vec<u8>, v: u64) {
-    buf.extend_from_slice(&u128_to_be32(v.into()));
+    buf.extend_from_slice(&u64_to_word(v));
 }
 
 fn push_dynamic_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(&u128_to_be32(bytes.len() as u128));
-    let end = buf.len() + bytes.len().div_ceil(32) * 32;
-    buf.extend_from_slice(bytes);
-    buf.resize(end, 0);
+    buf.extend_from_slice(&abi_encode_dynamic_bytes(bytes));
 }
 
 /// Encodes bounded ERC-20 `approve(address spender, uint256 value)` calldata.
 /// Refuses unbounded `uint256::MAX` and zero spender addresses.
 pub fn encode_erc20_approve(spender: &str, amount_be32: &[u8; 32]) -> Result<Vec<u8>, ArkhaiError> {
-    if amount_be32 == &[0xff; 32] {
-        return Err(ArkhaiError::coded("invalid_input", "unbounded uint256::MAX ERC-20 approval is forbidden"));
-    }
-    let selector = abi_selector("approve(address,uint256)");
-    Ok([selector.as_slice(), &address_word(spender, true)?, amount_be32].concat())
+    crate::integration_kit::encode_erc20_approve(spender, amount_be32)
+        .map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 pub fn encode_erc20_balance_of(owner: &str) -> Result<Vec<u8>, ArkhaiError> {
-    Ok([abi_selector("balanceOf(address)").as_slice(), &address_word(owner, false)?].concat())
+    crate::integration_kit::encode_erc20_balance_of(owner)
+        .map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 pub fn encode_erc20_allowance(owner: &str, spender: &str) -> Result<Vec<u8>, ArkhaiError> {
-    let selector = abi_selector("allowance(address,address)");
-    Ok([selector.as_slice(), &address_word(owner, false)?, &address_word(spender, true)?].concat())
+    crate::integration_kit::encode_erc20_allowance(owner, spender)
+        .map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 /// Encodes Alkahest `ERC20EscrowObligation.doObligation((address,bytes,address,uint256),uint64)`.
@@ -533,45 +522,57 @@ pub(crate) async fn build_pinned_https_client(
     })
 }
 
-async fn post_rpc_json(client: &reqwest::Client, url: &str, payload: &Value, label: &str) -> Result<Value, ArkhaiError> {
-    let mut resp = client.post(url).json(payload).send().await
-        .map_err(|_| ArkhaiError::coded("transport_error", format!("{label} failed.")))?;
-    super::ensure(resp.status().is_success(), "transport_error", format!("{label} HTTP {}", resp.status()))?;
-    let body = crate::work_http::read_bounded_bytes(&mut resp, MAX_RPC_RESPONSE_BYTES).await
-        .map_err(|_| ArkhaiError::coded("transport_error", format!("{label} response failed or exceeded 256 KiB.")))?;
-    serde_json::from_slice(&body).map_err(|_| ArkhaiError::coded("transport_error", format!("{label} invalid JSON.")))
+fn map_rpc_err(e: EvmRpcError) -> ArkhaiError {
+    match e {
+        EvmRpcError::RpcError(m) => ArkhaiError::coded("rpc_error", m),
+        EvmRpcError::ChainMismatch { expected, actual } => ArkhaiError::coded(
+            "chain_mismatch",
+            format!("RPC reported chain {actual}, expected {expected}."),
+        ),
+        other => ArkhaiError::coded("transport_error", other.to_string()),
+    }
+}
+
+async fn post_rpc_json(
+    client: &reqwest::Client,
+    url: &str,
+    payload: &Value,
+    label: &str,
+) -> Result<Value, ArkhaiError> {
+    let rpc = EvmRpcClient::single(url, client.clone(), None)
+        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES);
+    rpc.post_raw(payload, label)
+        .await
+        .map(|(_, val)| val)
+        .map_err(map_rpc_err)
 }
 
 async fn rpc_batch(
-    network: ArkhaiNetwork, custom_rpc: Option<&str>, loopback: bool, proxy: Option<&str>, batch: Value, label: &str,
-) -> Result<(String, reqwest::Client, Vec<Value>), ArkhaiError> {
+    network: ArkhaiNetwork,
+    custom_rpc: Option<&str>,
+    loopback: bool,
+    proxy: Option<&str>,
+    batch: &[Value],
+    label: &str,
+) -> Result<(String, reqwest::Client, std::collections::HashMap<u64, Value>), ArkhaiError> {
     let url = resolve_rpc_url(network, custom_rpc, loopback)?;
-    let client = build_arkhai_http_client(&validate_https_endpoint(&url, loopback)?, proxy, loopback, 15).await?;
-    let Value::Array(items) = post_rpc_json(&client, &url, &batch, label).await? else {
-        return Err(ArkhaiError::coded("transport_error", "RPC did not return batch array"));
-    };
-    let chain = rpc_number(&items, 1, "eth_chainId")?;
-    super::ensure(chain == u128::from(network.chain_id()), "chain_mismatch",
-        format!("RPC reported chain {chain}, expected {} ({})", network.chain_id(), network.label()))?;
-    Ok((url, client, items))
+    let parsed = validate_https_endpoint(&url, loopback)?;
+    let client = build_arkhai_http_client(&parsed, proxy, loopback, 15).await?;
+    let rpc = EvmRpcClient::single(&url, client.clone(), None)
+        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES);
+    let (_, by_id) = rpc
+        .post_batch(batch, Some(network.chain_id()), label)
+        .await
+        .map_err(map_rpc_err)?;
+    Ok((url, client, by_id))
 }
 
-fn rpc_number(arr: &[Value], id: u64, label: &str) -> Result<u128, ArkhaiError> {
-    let item = arr
-        .iter()
-        .find(|v| v.get("id").and_then(Value::as_u64) == Some(id))
-        .ok_or_else(|| ArkhaiError::coded("transport_error", format!("{label} missing batch id={id}")))?;
-    if let Some(err) = item.get("error") && !err.is_null() {
-        return Err(ArkhaiError::coded("rpc_error", format!("{label} RPC error (id={id}): {err}")));
-    }
-    let raw = item["result"].as_str().ok_or_else(|| ArkhaiError::coded("transport_error", format!("{label} missing hex result")))?;
-    let clean = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X")).unwrap_or(raw.trim());
-    let trimmed = clean.trim_start_matches('0');
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    u128::from_str_radix(trimmed, 16)
-        .map_err(|e| ArkhaiError::coded("transport_error", format!("{label} hex decode failed: {e}")))
+fn rpc_number(
+    by_id: &std::collections::HashMap<u64, Value>,
+    id: u64,
+    label: &str,
+) -> Result<u128, ArkhaiError> {
+    extract_rpc_u128(by_id, id, label).map_err(map_rpc_err)
 }
 
 pub fn format_wei_eth(wei: u128) -> String {
@@ -622,8 +623,14 @@ pub async fn fetch_wallet_status_with_tor(
         batch.push(json!({"jsonrpc":"2.0","id":4,"method":"eth_call","params":[{"to":network.usdc_address(),"data":allow_hex},"latest"]}));
     }
     let (rpc_url, _, items) = rpc_batch(
-        network, custom_rpc, transport.allow_loopback_http, proxy.as_deref(), Value::Array(batch), "Arkhai wallet RPC",
-    ).await?;
+        network,
+        custom_rpc,
+        transport.allow_loopback_http,
+        proxy.as_deref(),
+        &batch,
+        "Arkhai wallet RPC",
+    )
+    .await?;
     let eth_wei = rpc_number(&items, 2, "eth_getBalance")?;
     let micro = |id, label| rpc_number(&items, id, label).map(|v| v.min(u128::from(u64::MAX)) as u64);
     let usdc_micro = micro(3, "USDC.balanceOf")?;
@@ -662,7 +669,7 @@ struct RpcTxContext {
     gas_price: u128,
     priority_fee: u128,
     eth_wei: u128,
-    batch_items: Vec<Value>,
+    batch_items: std::collections::HashMap<u64, Value>,
 }
 
 enum LiveStep<'a> {
@@ -743,11 +750,7 @@ fn matching_receipt_status(receipt: &Value, hash: &str) -> Option<bool> {
     if !receipt["transactionHash"].as_str()?.eq_ignore_ascii_case(hash) {
         return None;
     }
-    match receipt["status"].as_str()?.trim() {
-        "0x1" | "1" => Some(true),
-        "0x0" | "0" => Some(false),
-        _ => None,
-    }
+    classify_tx_receipt_status(receipt)
 }
 
 impl RpcTxContext {
@@ -768,8 +771,12 @@ impl RpcTxContext {
         if !reply["error"].is_null() {
             return Err(ArkhaiError::coded("rpc_error", format!("{label} rejected: {}", reply["error"])));
         }
-        let hash = reply["result"].as_str().filter(|s| s.starts_with("0x") && s.len() == 66)
-            .ok_or_else(|| ArkhaiError::coded("transport_error", format!("{label} returned invalid tx hash")))?;
+        let hash = reply["result"]
+            .as_str()
+            .filter(|s| is_tx_hash_hex(s))
+            .ok_or_else(|| {
+                ArkhaiError::coded("transport_error", format!("{label} returned invalid tx hash"))
+            })?;
         if submission.is_some() && !hash.eq_ignore_ascii_case(&expected) {
             return Err(ArkhaiError::coded("rpc_error", "Transaction ID differs. Check the saved transaction status."));
         }
@@ -839,8 +846,14 @@ async fn prepare_arkhai_rpc_tx(prep: RpcTxPrep<'_>) -> Result<RpcTxContext, Arkh
     ];
     batch.extend_from_slice(extra_calls);
     let (rpc_url, client, batch_items) = rpc_batch(
-        network, custom_rpc, allow_loopback_http, tor_proxy_url, Value::Array(batch), rpc_label,
-    ).await?;
+        network,
+        custom_rpc,
+        allow_loopback_http,
+        tor_proxy_url,
+        &batch,
+        rpc_label,
+    )
+    .await?;
     let nonce = u64::try_from(rpc_number(&batch_items, 2, "eth_getTransactionCount")?)
         .map_err(|_| ArkhaiError::coded("rpc_error", "Invalid wallet nonce."))?;
     let gas_price = rpc_number(&batch_items, 3, "eth_gasPrice")?.saturating_mul(12).saturating_div(10).max(1_000_000);
@@ -1114,17 +1127,23 @@ pub async fn reconcile_onchain_tx_with_tor(
 ) -> Result<OnchainReceiptStatus, ArkhaiError> {
     let proxy = require_arkhai_transport_posture(transport)?;
     let trimmed = tx_hash.trim();
-    if trimmed.len() != 66 || !trimmed.starts_with("0x") || !trimmed[2..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_tx_hash_hex(trimmed) {
         return Err(ArkhaiError::coded("invalid_input", "txHash must be 32-byte 0x hex"));
     }
-    let batch = json!([
-        {"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]},
-        {"jsonrpc":"2.0","id":2,"method":"eth_getTransactionReceipt","params":[trimmed]}
-    ]);
+    let batch = [
+        EvmRpcClient::json_rpc_request(1, "eth_chainId", json!([])),
+        EvmRpcClient::json_rpc_request(2, "eth_getTransactionReceipt", json!([trimmed])),
+    ];
     let (_, _, items) = rpc_batch(
-        network, custom_rpc, transport.allow_loopback_http, proxy.as_deref(), batch, "Arkhai receipt reconcile",
-    ).await?;
-    let res = items.iter().find(|v| v["id"] == 2).map(|v| &v["result"]);
+        network,
+        custom_rpc,
+        transport.allow_loopback_http,
+        proxy.as_deref(),
+        &batch,
+        "Arkhai receipt reconcile",
+    )
+    .await?;
+    let res = items.get(&2).map(|v| &v["result"]);
     let status = match res.and_then(|receipt| matching_receipt_status(receipt, trimmed)) {
         Some(true) => "confirmed",
         Some(false) => "reverted",
@@ -1191,7 +1210,28 @@ fn cs_field(label: &str, value: impl Into<String>) -> ArkhaiClearSignField {
 }
 
 fn selector_hex_of(sig: &str) -> String {
-    format!("0x{}", hex::encode(abi_selector(sig)))
+    encode_hex_0x(&abi_selector(sig))
+}
+
+fn make_clear_sign_step(
+    step_label: &str,
+    contract_name: &str,
+    contract_address: &str,
+    method_signature: &str,
+    calldata: &[u8],
+    estimated_gas_limit: u64,
+    fields: Vec<ArkhaiClearSignField>,
+) -> ArkhaiClearSignStep {
+    ArkhaiClearSignStep {
+        step_label: step_label.into(),
+        contract_name: contract_name.into(),
+        contract_address: contract_address.into(),
+        method_signature: method_signature.into(),
+        selector_hex: selector_hex_of(method_signature),
+        calldata_sha256: sha256_prefixed_bytes(calldata),
+        estimated_gas_limit,
+        fields,
+    }
 }
 
 /// Builds a deterministic ERC-7730 clear-sign calldata preview and exact-effect
@@ -1238,21 +1278,23 @@ pub fn build_arkhai_clear_sign_preview(
                 "{}:{}:{}:{amount_micro}:{exp_unix}",
                 deal.deal_id, deal.terms.approval_digest_a, deal.terms.approval_digest_b
             );
-            steps.push(ArkhaiClearSignStep {
-                step_label: "Simulated Alkahest Lock".into(),
-                contract_name: "Local Simulation".into(),
-                contract_address: "local-simulation".into(),
-                method_signature: sim_sig.into(),
-                selector_hex: selector_hex_of(sim_sig),
-                calldata_sha256: sha256_prefixed_bytes(sim_payload.as_bytes()),
-                estimated_gas_limit: 0,
-                fields: vec![
+            steps.push(make_clear_sign_step(
+                "Simulated Alkahest Lock",
+                "Local Simulation",
+                "local-simulation",
+                sim_sig,
+                sim_payload.as_bytes(),
+                0,
+                vec![
                     cs_field("Maximum Cost", format!("{exact_usdc_display} (simulated)")),
-                    cs_field("Hardware", format!("{} × {} ({} h)", deal.terms.gpu_count, deal.terms.gpu.as_str(), deal.terms.hours)),
+                    cs_field(
+                        "Hardware",
+                        format!("{} × {} ({} h)", deal.terms.gpu_count, deal.terms.gpu.as_str(), deal.terms.hours),
+                    ),
                     cs_field("Reclaim Deadline", deal.terms.reclaim_deadline_utc.clone()),
                     cs_field("Step B Digest", deal.terms.approval_digest_b.clone()),
                 ],
-            });
+            ));
             warnings.push("Simulation mode — zero funds leave your wallet.".into());
             (
                 None,
@@ -1281,21 +1323,19 @@ pub fn build_arkhai_clear_sign_preview(
             if kind == "lock" {
                 let amount_be32 = u128_to_be32(u128::from(amount_micro));
                 if deal.broadcast_status.as_deref() != Some("approveConfirmed") {
-                    let approve_sig = "approve(address,uint256)";
                     let approve_data = encode_erc20_approve(escrow, &amount_be32)?;
-                    steps.push(ArkhaiClearSignStep {
-                        step_label: "1. Bounded USDC Allowance".into(),
-                        contract_name: "USDC (ERC-20)".into(),
-                        contract_address: token.into(),
-                        method_signature: approve_sig.into(),
-                        selector_hex: selector_hex_of(approve_sig),
-                        calldata_sha256: sha256_prefixed_bytes(&approve_data),
-                        estimated_gas_limit: APPROVE_GAS_LIMIT,
-                        fields: vec![
+                    steps.push(make_clear_sign_step(
+                        "1. Bounded USDC Allowance",
+                        "USDC (ERC-20)",
+                        token,
+                        "approve(address,uint256)",
+                        &approve_data,
+                        APPROVE_GAS_LIMIT,
+                        vec![
                             cs_field("Spender", escrow),
                             cs_field("Exact Cap", format!("{exact_usdc_display} (never unlimited)")),
                         ],
-                    });
+                    ));
                 }
                 let demand = build_demand_commitment_bytes(
                     &deal.deal_id,
@@ -1304,29 +1344,27 @@ pub fn build_arkhai_clear_sign_preview(
                     deal.arbiter_kind,
                     oracle,
                 )?;
-                let lock_sig = "doObligation((address,bytes,address,uint256),uint64)";
                 let lock_data = encode_do_obligation(arbiter, &demand, token, &amount_be32, exp_unix)?;
                 let step_lbl = if steps.is_empty() {
                     "1. Lock Alkahest Escrow (Allowance Confirmed)"
                 } else {
                     "2. Lock Alkahest Escrow"
                 };
-                steps.push(ArkhaiClearSignStep {
-                    step_label: step_lbl.into(),
-                    contract_name: "Alkahest ERC20EscrowObligation".into(),
-                    contract_address: escrow.into(),
-                    method_signature: lock_sig.into(),
-                    selector_hex: selector_hex_of(lock_sig),
-                    calldata_sha256: sha256_prefixed_bytes(&lock_data),
-                    estimated_gas_limit: ESCROW_GAS_LIMIT,
-                    fields: vec![
+                steps.push(make_clear_sign_step(
+                    step_lbl,
+                    "Alkahest ERC20EscrowObligation",
+                    escrow,
+                    "doObligation((address,bytes,address,uint256),uint64)",
+                    &lock_data,
+                    ESCROW_GAS_LIMIT,
+                    vec![
                         cs_field("Escrow Amount", exact_usdc_display.clone()),
                         cs_field("Arbiter", arbiter),
                         cs_field("Buyer Oracle", oracle),
                         cs_field("Reclaim After", deal.terms.reclaim_deadline_utc.clone()),
                         cs_field("Demand Hash", sha256_prefixed_bytes(&demand)),
                     ],
-                });
+                ));
                 (
                     Some(escrow.to_string()),
                     Some(token.to_string()),
@@ -1360,20 +1398,19 @@ pub fn build_arkhai_clear_sign_preview(
                         deal.terms.reclaim_deadline_utc
                     ));
                 }
-                steps.push(ArkhaiClearSignStep {
-                    step_label: "1. Reclaim Expired Escrow".into(),
-                    contract_name: "Alkahest ERC20EscrowObligation".into(),
-                    contract_address: escrow.into(),
-                    method_signature: reclaim_sig.into(),
-                    selector_hex: selector_hex_of(reclaim_sig),
-                    calldata_sha256: sha256_prefixed_bytes(&reclaim_data),
-                    estimated_gas_limit: RECLAIM_GAS_LIMIT,
-                    fields: vec![
+                steps.push(make_clear_sign_step(
+                    "1. Reclaim Expired Escrow",
+                    "Alkahest ERC20EscrowObligation",
+                    escrow,
+                    reclaim_sig,
+                    &reclaim_data,
+                    RECLAIM_GAS_LIMIT,
+                    vec![
                         cs_field("Escrow UID", uid),
                         cs_field("Refund Cap", exact_usdc_display.clone()),
                         cs_field("Recipient", oracle),
                     ],
-                });
+                ));
                 (
                     Some(escrow.to_string()),
                     Some(token.to_string()),
@@ -1408,22 +1445,24 @@ pub fn build_arkhai_clear_sign_preview(
     .map_err(|e| ArkhaiError::coded("serialization_error", e.to_string()))?;
     let ten_min = now + ChronoDuration::minutes(10);
     let approval_exp = if kind == "lock" && dl < ten_min && dl > now { dl } else { ten_min };
-    let approval_binding_v3 = ApprovalBindingV3 {
-        schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
+    let mut approval_binding_v3 = mint_pending_approval_binding(ApprovalBindingDraft {
         approval_id: Uuid::new_v4(),
-        operation_kind: op_kind.into(),
+        operation_kind: op_kind,
         stage,
-        destination,
-        artifact_or_args_sha256: clear_signing_digest_hex.clone(),
+        destination: &destination,
+        artifact_or_args_sha256: &clear_signing_digest_hex,
         max_cost_micro_usd: max_cost,
-        currency: "USDC".into(),
-        expires_at_rfc3339: approval_exp.to_rfc3339(),
+        currency: "USDC",
+        expires_at: approval_exp,
         policy_epoch: live_policy.policy_epoch,
-        posture_hash: live_policy.posture_hash.clone(),
-        challenge_nonce: format!("ark-{}-{}", deal.deal_id, &Uuid::new_v4().simple().to_string()[..10]),
-        approving_principal_id: Uuid::nil(),
-        approving_device_id: "local-owner-verified".into(),
-    };
+        posture_hash: &live_policy.posture_hash,
+    });
+    approval_binding_v3.challenge_nonce = format!(
+        "ark-{}-{}",
+        deal.deal_id,
+        &Uuid::new_v4().simple().to_string()[..10]
+    );
+    approval_binding_v3.approving_device_id = "local-owner-verified".into();
     let approval_binding_sha256 = approval_binding_v3
         .canonical_sha256()
         .map_err(|e| ArkhaiError::coded("serialization_error", e.to_string()))?;

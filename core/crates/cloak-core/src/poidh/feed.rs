@@ -14,10 +14,9 @@ use serde_json::Value;
 use url::Url;
 
 use crate::poidh::{
-    PoidhCanonicalId, PoidhError, PoidhNetwork, PoidhRpcPolicy, format_wei_exact,
+    PoidhCanonicalId, PoidhError, PoidhNetwork, PoidhRpcPolicy, format_wei_exact, read_poidh_bounded,
 };
 use crate::vault::is_valid_evm_address;
-use crate::work_http::{BoundedReadError, read_bounded_bytes};
 
 pub const MAX_FEED_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ETAG_CACHE_ENTRIES: usize = 32;
@@ -197,16 +196,12 @@ async fn fetch_poidh_json_bytes(
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .map(str::to_string);
 
-    let body = read_bounded_bytes(&mut resp, MAX_FEED_RESPONSE_BYTES)
-        .await
-        .map_err(|e| match e {
-            BoundedReadError::Oversized => {
-                PoidhError::RpcDecode("poidh.xyz response exceeded the 2 MiB limit.".into())
-            }
-            BoundedReadError::Transport => {
-                PoidhError::RpcUnavailable("poidh.xyz response stream was interrupted.".into())
-            }
-        })?;
+    let body = read_poidh_bounded(
+        &mut resp, MAX_FEED_RESPONSE_BYTES,
+        || PoidhError::RpcDecode("poidh.xyz response exceeded the 2 MiB limit.".into()),
+        "poidh.xyz response stream was interrupted.",
+    )
+    .await?;
 
     if let Some(etag) = response_etag
         && let Ok(mut guard) = etag_cache().lock()
@@ -235,58 +230,29 @@ fn parse_optional_unix(val: Option<&Value>) -> Option<i64> {
 }
 
 fn parse_feed_item(row: &Value) -> Option<PoidhFeedItem> {
-    let url = row.get("url")?.as_str()?;
-    let canon = PoidhCanonicalId::parse_link(url).ok()?;
-    let id = row.get("id")?.as_u64()?;
-    let chain_id = row.get("chainId")?.as_u64()?;
-    let on_chain_id = row.get("onChainId")?.as_u64()?;
+    let p = crate::integration_kit::JsonParams(row);
+    let canon = PoidhCanonicalId::parse_link(p.opt_str_raw("url")?).ok()?;
+    let (id, chain_id, on_chain_id) = (p.opt_u64("id")?, p.opt_u64("chainId")?, p.opt_u64("onChainId")?);
     if id != canon.number || chain_id != canon.chain_id || on_chain_id != canon.contract_id {
         return None;
     }
-    let title = row.get("title")?.as_str()?.trim();
-    if title.is_empty() {
-        return None;
-    }
-    let issuer = row.get("issuer")?.as_str()?.trim();
+    let title = p.opt_str("title")?;
+    let issuer = p.opt_str("issuer")?;
     if !is_valid_evm_address(issuer) {
         return None;
     }
-    let amount_wei = row.get("amount")?.as_str()?.trim();
-    if amount_wei.is_empty()
-        || amount_wei.len() > 78
-        || !amount_wei.bytes().all(|b| b.is_ascii_digit())
-    {
+    let amount_wei = p.opt_str("amount")?;
+    if amount_wei.len() > 78 || !amount_wei.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let in_progress = row
-        .get("inProgress")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let is_canceled = row
-        .get("isCanceled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let is_voting = row
-        .get("isVoting")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let ban_non_empty = row
-        .get("ban")
-        .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty());
+    let (in_progress, is_canceled, is_voting) =
+        (p.bool_or("inProgress", false), p.bool_or("isCanceled", false), p.bool_or("isVoting", false));
+    let ban_non_empty = row.get("ban").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
     if !in_progress || is_canceled || ban_non_empty {
         return None;
     }
-    let price_usd = row
-        .get("priceUsd")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0);
-    let album = row
-        .get("album")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .map(str::to_string);
+    let price_usd = row.get("priceUsd").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0);
+    let album = p.opt_str("album").filter(|s| s.len() <= 64).map(str::to_string);
 
     Some(PoidhFeedItem {
         id,
@@ -295,12 +261,7 @@ fn parse_feed_item(row: &Value) -> Option<PoidhFeedItem> {
         network: canon.network,
         url: canon.canonical_url,
         title: title.to_string(),
-        description: row
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string(),
+        description: p.opt_str("description").unwrap_or("").to_string(),
         amount_eth: format_wei_exact(amount_wei),
         amount_wei: amount_wei.to_string(),
         price_usd,
@@ -308,22 +269,10 @@ fn parse_feed_item(row: &Value) -> Option<PoidhFeedItem> {
         in_progress,
         is_canceled,
         is_voting,
-        is_multiplayer: row
-            .get("isMultiplayer")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        is_joined_bounty: row
-            .get("isJoinedBounty")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        has_claims: row
-            .get("hasClaims")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        has_participants: row
-            .get("hasParticipants")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        is_multiplayer: p.bool_or("isMultiplayer", false),
+        is_joined_bounty: p.bool_or("isJoinedBounty", false),
+        has_claims: p.bool_or("hasClaims", false),
+        has_participants: p.bool_or("hasParticipants", false),
         created_at_unix: parse_optional_unix(row.get("createdAt")),
         deadline_unix: parse_optional_unix(row.get("deadline")),
         album,
@@ -450,6 +399,17 @@ pub async fn fetch_poidh_bounties_feed(
     })
 }
 
+async fn fetch_poidh_json_value(
+    url: &str,
+    policy: &PoidhRpcPolicy,
+    label: &str,
+) -> Result<(Value, bool), PoidhError> {
+    let (bytes, via_tor, _) = fetch_poidh_json_bytes(url, policy).await?;
+    let val = serde_json::from_slice(&bytes)
+        .map_err(|e| PoidhError::RpcDecode(format!("Invalid POIDH {label} JSON: {e}")))?;
+    Ok((val, via_tor))
+}
+
 /// Fetches full indexed bounty detail (including claims, media URIs, comments, and identities).
 pub async fn fetch_poidh_bounty_detail(
     id: &PoidhCanonicalId,
@@ -458,10 +418,7 @@ pub async fn fetch_poidh_bounty_detail(
 ) -> Result<(Value, bool), PoidhError> {
     let origin = resolve_poidh_origin(base_url_override, policy)?;
     let url = format!("{origin}/{}/bounty/{}/data", id.network.slug(), id.number);
-    let (bytes, verified_via_tor, _) = fetch_poidh_json_bytes(&url, policy).await?;
-    let val: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| PoidhError::RpcDecode(format!("Invalid POIDH bounty detail JSON: {e}")))?;
-    Ok((val, verified_via_tor))
+    fetch_poidh_json_value(&url, policy, "bounty detail").await
 }
 
 /// Fetches public POIDH account activity (profile, bounties, claims, NFTs, score).
@@ -476,8 +433,5 @@ pub async fn fetch_poidh_account(
     }
     let origin = resolve_poidh_origin(base_url_override, policy)?;
     let url = format!("{origin}/account/{}/data", clean.to_ascii_lowercase());
-    let (bytes, verified_via_tor, _) = fetch_poidh_json_bytes(&url, policy).await?;
-    let val: Value = serde_json::from_slice(&bytes)
-        .map_err(|e| PoidhError::RpcDecode(format!("Invalid POIDH account JSON: {e}")))?;
-    Ok((val, verified_via_tor))
+    fetch_poidh_json_value(&url, policy, "account").await
 }
