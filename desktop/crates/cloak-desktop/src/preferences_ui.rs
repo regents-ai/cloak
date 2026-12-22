@@ -3,16 +3,17 @@
 //! Connected Apps optional Onefold sharing (`Save a copy in this app`).
 
 use crate::spheres::local::{
-    WORST_LONG_NAME, ensure_local_inputs, local_ui_entity, render_virtual_rows,
+    CaptureReview, WORST_LONG_NAME, ensure_local_inputs, local_ui_entity, render_virtual_rows,
 };
 use crate::state::PreferencesStore;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::ai_profile::AiProfileCategory;
 use cloak_desktop_service::domains::preferences::{
     LosslessSaveOutcome, MAX_RUST_PROFILE_ENTRY_CHARS, OnefoldAcceptOutcome,
-    OnefoldImportPreviewWithConflicts, PreferenceProvenanceReport, ProvenanceRow,
+    OnefoldImportPreviewWithConflicts, PendingPreference, PreferenceProvenanceReport,
+    ProvenanceRow,
 };
-use cloak_desktop_service::{DesktopService, ServiceError};
+use cloak_desktop_service::{DesktopService, SaveAckScope, ServiceError};
 use cloak_preferences::model::MAX_SHORT_PREFERENCE_CHARS;
 use cloak_preferences::{
     GuideSource, OnefoldImportPreview, PreferenceGuide, PreferenceItem, PreferenceStatus,
@@ -63,17 +64,15 @@ fn apply_onefold_preview_selection(
     s.onefold_import_error = None;
 }
 
-const CHAT_ONLY_NOTICE: &str =
-    "Kept for this chat session only (not saved to disk or other chats).";
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum ProposalAction {
     Save,
-    ChatOnly,
+    ChatOnly(SaveAckScope),
     Dismiss,
 }
 
 struct ProposalCardSpec {
+    chat_scope: Option<SaveAckScope>,
     prefix: &'static str,
     title: SharedString,
     tier_note: String,
@@ -105,9 +104,16 @@ impl WorkspaceWindow {
         self.is_any_break_ui_active(cx) || self.session.read(cx).locked
     }
 
-    fn agent_provenance(&self, store: &PreferencesStore) -> Option<PreferenceProvenanceReport> {
+    fn agent_provenance(
+        &self,
+        store: &PreferencesStore,
+        cx: &App,
+    ) -> Option<PreferenceProvenanceReport> {
         let request = ResolveRequest::for_local_agent(store.doc.active_agent_guide_id.clone());
-        self.service.provenance_breakdown(&request).ok()
+        let scope = self.saved_work.read(cx).current_scope()?;
+        self.service
+            .provenance_breakdown_for_thread(&scope.thread_id, &request)
+            .ok()
     }
 
     // Each toggle commits just its own field, then refreshes from the service.
@@ -175,19 +181,13 @@ impl WorkspaceWindow {
     fn finish_proposal_save(
         &mut self,
         res: Result<impl Into<String>, ServiceError>,
-        clear_capture: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match res {
             Ok(msg) => {
-                self.set_pref_notice(msg, cx);
-                if clear_capture {
-                    self.update_local_ui(cx, |s| {
-                        s.deliberate_capture_warning = None;
-                        s.deliberate_capture_tier = None;
-                    });
-                }
+                let msg = msg.into();
+                self.update_prefs(cx, |p| p.status_notice = (!msg.is_empty()).then_some(msg));
                 self.refresh_preferences_store(cx);
                 self.sync_candidate_input(window, cx);
             }
@@ -248,61 +248,50 @@ impl WorkspaceWindow {
         }
     }
 
-    pub fn save_pending_candidate(
+    fn resolve_preference(
         &mut self,
-        id: Uuid,
+        pending: Option<Uuid>,
+        text: &str,
+        action: ProposalAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.proposal_blocked(cx) {
             return;
         }
-        let edited = self.candidate_input_value(cx);
-        let res = self
-            .service
-            .save_pending_candidate_for_agent(id, &edited)
-            .map(|outcome| match outcome {
-                LosslessSaveOutcome::LongGuide(_) => {
-                    "Saved losslessly as a full-length entry on this device (never truncated at 500 chars; no external files written)."
-                }
-                LosslessSaveOutcome::ShortItem(_) => {
-                    "Saved on this device for Cloak Agent. No external app files were written."
-                }
-            });
-        self.finish_proposal_save(res, true, window, cx);
+        let result = match action {
+            ProposalAction::Save => {
+                self.service
+                    .save_preference_for_agent(pending, text)
+                    .map(|outcome| match outcome {
+                        LosslessSaveOutcome::LongGuide(_) => "Saved as a guide for Cloak Agent.",
+                        LosslessSaveOutcome::ShortItem(_) => "Preference saved on this device.",
+                    })
+            }
+            ProposalAction::ChatOnly(scope) => self
+                .service
+                .save_chat_note(&scope, text, pending.map(PendingPreference::Candidate))
+                .map(|_| ""),
+            ProposalAction::Dismiss => match pending {
+                Some(id) => self.service.dismiss_candidate_preference(id).map(|_| ""),
+                None => Ok(""),
+            },
+        };
+        if result.is_ok() && pending.is_none() {
+            self.clear_capture(window, cx);
+        }
+        self.finish_proposal_save(result, window, cx);
     }
 
-    pub fn save_candidate_just_this_chat(
-        &mut self,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.proposal_blocked(cx) {
-            return;
+    fn clear_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .capture_input
+            .clone();
+        if let Some(input) = input {
+            input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
         }
-        let edited = self.candidate_input_value(cx);
-        let res = self
-            .service
-            .save_just_this_chat_preference(&edited, Some(id))
-            .map(|_| CHAT_ONLY_NOTICE);
-        self.finish_proposal_save(res, true, window, cx);
-    }
-
-    pub fn dismiss_pending_candidate(
-        &mut self,
-        id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.proposal_blocked(cx) {
-            return;
-        }
-        let res = self
-            .service
-            .dismiss_candidate_preference(id)
-            .map(|()| "Candidate dismissed.");
-        self.finish_proposal_save(res, false, window, cx);
+        self.update_local_ui(cx, |s| s.capture_review = None);
     }
 
     pub fn run_juniper_check_action(&mut self, cx: &mut Context<Self>) {
@@ -360,8 +349,7 @@ impl WorkspaceWindow {
         let prefs_scroll = ui.prefs_scroll.clone();
         let capture_input = ui.capture_input.clone();
         let edit_inp = ui.pending_guide_edit_input.clone();
-        let capture_warning = ui.deliberate_capture_warning.clone();
-        let capture_tier = ui.deliberate_capture_tier.clone();
+        let review = ui.capture_review.clone();
         let doc = &store.doc;
         let (pending_candidate, pending_guide) = store.pending_proposals();
         let visible_guides = doc
@@ -380,9 +368,16 @@ impl WorkspaceWindow {
             .filter(|i| i.status == PreferenceStatus::Approved)
             .take(limit)
             .collect();
-        let ephemeral_notes = self.service.ephemeral_chat_preferences();
+        let scope = self.saved_work.read(cx).current_scope().cloned();
+        let ephemeral_notes = scope
+            .as_ref()
+            .map(|sc| {
+                self.service
+                    .ephemeral_chat_preferences_for_thread(&sc.thread_id)
+            })
+            .unwrap_or_default();
         let candidate_chars = self.candidate_input.read(cx).value().chars().count();
-        let provenance = self.agent_provenance(&store);
+        let provenance = self.agent_provenance(&store, cx);
 
         let column = |id: &'static str| {
             v_flex()
@@ -407,7 +402,7 @@ impl WorkspaceWindow {
                         "ai-profile-revoke-all-btn",
                         "Revoke Active",
                         Btn::Danger,
-                        cx.listener(|this, _, _, cx| this.revoke_all_active_prefs_action(cx)),
+                        cx.listener(|this, _, w, cx| this.revoke_all_active_prefs_action(w, cx)),
                     )
                     .into_any_element(),
                 )).render(cx))
@@ -416,29 +411,22 @@ impl WorkspaceWindow {
                     PostureBanner::note(NoticeTone::Neutral, "Preference Update", msg, cx),
                 ))
             })
-            .child(self.render_deliberate_capture_card(capture_input, capture_warning, cx))
+            .child(self.render_deliberate_capture_card(capture_input, review, cx))
             .when_some(pending_candidate, |el, cand| {
                 let cid = cand.id;
-                let tier_note = capture_tier.unwrap_or_else(|| {
-                    let (limit, tier) = if candidate_chars <= MAX_SHORT_PREFERENCE_CHARS {
-                        (MAX_SHORT_PREFERENCE_CHARS, "Short preference")
-                    } else {
-                        (MAX_RUST_PROFILE_ENTRY_CHARS, "Saved whole without truncation")
-                    };
-                    format!("{candidate_chars}/{limit} chars · {tier}")
-                });
+                let tier_note = format!("{candidate_chars} characters");
                 el.child(self.render_proposal_review_card(
                     ProposalCardSpec {
+                        chat_scope: scope.clone(),
                         prefix: "pref-candidate",
                         title: "Save this preference?".into(),
                         tier_note,
                         input: Some(self.candidate_input.clone()),
                         save_label: "Save preference",
                     },
-                    move |this, action, w, cx| match action {
-                        ProposalAction::Save => this.save_pending_candidate(cid, w, cx),
-                        ProposalAction::ChatOnly => this.save_candidate_just_this_chat(cid, w, cx),
-                        ProposalAction::Dismiss => this.dismiss_pending_candidate(cid, w, cx),
+                    move |this, action, w, cx| {
+                        let text = this.candidate_input_value(cx);
+                        this.resolve_preference(Some(cid), &text, action, w, cx)
                     },
                     cx,
                 ))
@@ -457,6 +445,7 @@ impl WorkspaceWindow {
                 let body = pg.body.clone();
                 el.child(self.render_proposal_review_card(
                     ProposalCardSpec {
+                        chat_scope: scope.clone(),
                         prefix: "pref-pending-guide",
                         title: format!("Review full-length proposal · {}", pg.title).into(),
                         tier_note,
@@ -472,14 +461,14 @@ impl WorkspaceWindow {
                             ProposalAction::Save => this.service
                                 .approve_pending_guide_for_agent(&id, edited().as_deref())
                                 .map(|_| "Saved full-length entry losslessly on this device (no external files written)."),
-                            ProposalAction::ChatOnly => this.service
-                                .save_just_this_chat_from_guide(&id, edited().as_deref().unwrap_or(&body))
-                                .map(|_| CHAT_ONLY_NOTICE),
+                            ProposalAction::ChatOnly(scope) => this.service
+                                .save_chat_note(&scope, edited().as_deref().unwrap_or(&body), Some(PendingPreference::Guide(&id)))
+                                .map(|_| ""),
                             ProposalAction::Dismiss => this.service
                                 .dismiss_guide(&id)
                                 .map(|()| "Full-length proposal dismissed."),
                         };
-                        this.finish_proposal_save(res, !matches!(action, ProposalAction::Dismiss), w, cx);
+                        this.finish_proposal_save(res, w, cx);
                     },
                     cx,
                 ))
@@ -488,11 +477,12 @@ impl WorkspaceWindow {
                 let card = profile_card(
                     "pref-just-this-chat-card",
                     format!("Just This Chat ({})", ephemeral_notes.len()),
-                    "Session-only instructions kept in memory only — never written to disk or shared.",
+                    "These notes apply only to this chat until you quit or revoke them.",
                     cx,
                 )
                 .children(ephemeral_notes.into_iter().map(|note| {
                     let nid = note.id;
+                    let target = scope.clone();
                     cloak_ui_kit::Row::custom(
                         note.text,
                         Some(format!("Added at {} · Cleared on exit or Revoke", note.created_at).into()),
@@ -505,7 +495,9 @@ impl WorkspaceWindow {
                                 if this.proposal_blocked(cx) {
                                     return;
                                 }
-                                this.service.remove_ephemeral_chat_preference(nid);
+                                if let Some(target) = target.as_ref() {
+                                    this.service.remove_ephemeral_chat_preference(target,nid);
+                                }
                                 cx.notify();
                             }),
                         ),
@@ -571,7 +563,8 @@ impl WorkspaceWindow {
             .into_any_element()
     }
 
-    fn revoke_all_active_prefs_action(&mut self, cx: &mut Context<Self>) {
+    fn revoke_all_active_prefs_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_capture(window, cx);
         // Invalidate any in-flight Onefold folder inspection generation too.
         self.update_local_ui(cx, |s| {
             s.import_gen = s.import_gen.saturating_add(1);
@@ -596,60 +589,85 @@ impl WorkspaceWindow {
     fn render_deliberate_capture_card(
         &self,
         capture_input: Option<Entity<InputState>>,
-        capture_warning: Option<String>,
+        review: Option<CaptureReview>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let capture_for_click = capture_input.clone();
+    ) -> AnyElement {
+        let input = capture_input.clone();
+        let current = self.saved_work.read(cx).current_scope().cloned();
+        if let Some(review) = review {
+            let scope = review.origin.filter(|s| current.as_ref() == Some(s));
+            let chars = input
+                .as_ref()
+                .map_or(0, |i| i.read(cx).value().chars().count());
+            let long = chars > MAX_SHORT_PREFERENCE_CHARS;
+            return self
+                .render_proposal_review_card(
+                    ProposalCardSpec {
+                        chat_scope: scope,
+                        prefix: "pref-capture",
+                        title: "Keep this preference?".into(),
+                        tier_note: format!("{chars} characters"),
+                        input: capture_input,
+                        save_label: if long {
+                            "Save full entry"
+                        } else {
+                            "Save preference"
+                        },
+                    },
+                    move |this, action, w, cx| {
+                        let Some(input) = &input else { return };
+                        let text = input.read(cx).value().to_string();
+                        this.resolve_preference(None, &text, action, w, cx);
+                    },
+                    cx,
+                )
+                .when_some(review.warning, |el, warn| {
+                    el.child(PostureBanner::note(
+                        NoticeTone::SecurityOrange,
+                        "Possible project detail",
+                        warn,
+                        cx,
+                    ))
+                })
+                .into_any_element();
+        }
         profile_card(
             "pref-deliberate-capture-card",
-            "Deliberate Capture",
-            "Type a preference such as \"Remember that I want the change first\" \
-             to create an editable proposal. Nothing saves until you confirm.",
+            "How I work",
+            "Review a preference before saving it.",
             cx,
         )
         .child(UiSurface::input_bar(
             "pref-deliberate-capture-input",
             capture_input.as_ref(),
-            Btn::act(
+            Btn::of(
                 "pref-deliberate-capture-btn",
                 "Propose",
                 Btn::Primary,
+                self.proposal_blocked(cx),
                 cx.listener(move |this, _, window, cx| {
-                    let raw = capture_for_click
-                        .as_ref()
-                        .map(|i| i.read(cx).value().to_string())
-                        .unwrap_or_default();
-                    match this
-                        .service
-                        .propose_preference_from_utterance(&raw, "How I work")
-                    {
+                    if this.proposal_blocked(cx) {
+                        return;
+                    }
+                    let Some(input) = &input else { return };
+                    let raw = input.read(cx).value();
+                    match this.service.propose_preference_from_utterance(&raw) {
                         Ok(prop) => {
-                            if let Some(inp) = &capture_for_click {
-                                inp.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                            }
+                            input.update(cx, |s, cx| s.set_value(prop.proposed_text, window, cx));
+                            this.update_prefs(cx, |p| p.status_notice = None);
                             this.update_local_ui(cx, |s| {
-                                s.deliberate_capture_warning = prop.project_fact_warning;
-                                s.deliberate_capture_tier = Some(prop.storage_tier.to_owned());
+                                s.capture_review = Some(CaptureReview {
+                                    origin: current.clone(),
+                                    warning: prop.project_fact_warning,
+                                });
                             });
-                            let msg = format!(
-                                "Proposed {} ({} chars). Review below before saving.",
-                                prop.storage_tier, prop.char_count
-                            );
-                            this.finish_proposal_save(Ok(msg), false, window, cx);
                         }
                         Err(err) => this.set_pref_notice(err.to_string(), cx),
                     }
                 }),
             ),
         ))
-        .when_some(capture_warning, |el, warn| {
-            el.child(PostureBanner::note(
-                NoticeTone::SecurityOrange,
-                "Possible Project Detail or One-Off Fact",
-                warn,
-                cx,
-            ))
-        })
+        .into_any_element()
     }
 
     fn render_proposal_review_card(
@@ -664,7 +682,7 @@ impl WorkspaceWindow {
         let button = |action| {
             let (suffix, label, style) = match action {
                 ProposalAction::Save => ("save", spec.save_label, Btn::Primary),
-                ProposalAction::ChatOnly => ("just-this-chat", "Just this chat", Btn::Ghost),
+                ProposalAction::ChatOnly(_) => ("just-this-chat", "Just this chat", Btn::Ghost),
                 ProposalAction::Dismiss => ("dismiss", "Dismiss", Btn::Ghost),
             };
             let run = Rc::clone(&on_action);
@@ -673,7 +691,7 @@ impl WorkspaceWindow {
                 label,
                 style,
                 blocked,
-                cx.listener(move |this, _, w, cx| run(this, action, w, cx)),
+                cx.listener(move |this, _, w, cx| run(this, action.clone(), w, cx)),
             )
             .small()
         };
@@ -692,7 +710,9 @@ impl WorkspaceWindow {
                 UiSurface::row_wrap()
                     .gap_2()
                     .child(button(ProposalAction::Save))
-                    .child(button(ProposalAction::ChatOnly))
+                    .when_some(spec.chat_scope, |el, scope| {
+                        el.child(button(ProposalAction::ChatOnly(scope)))
+                    })
                     .child(button(ProposalAction::Dismiss)),
             )
     }
@@ -884,7 +904,7 @@ impl WorkspaceWindow {
                                 } else {
                                     this.service.dismiss_guide(&id).map(|()| "Guide dismissed.")
                                 };
-                                this.finish_proposal_save(res, false, w, cx);
+                                this.finish_proposal_save(res, w, cx);
                             }),
                         )
                     };
@@ -1145,7 +1165,7 @@ impl WorkspaceWindow {
                             let msg = format!(
                                 "Imported {items} and {guides} as Pending review. Zero external files written."
                             );
-                            this.finish_proposal_save(Ok(msg), false, window, cx);
+                            this.finish_proposal_save(Ok(msg), window, cx);
                         }
                         Ok(OnefoldAcceptOutcome::Stale { refreshed }) => {
                             this.update_local_ui(cx, |s| {
@@ -1223,7 +1243,7 @@ impl WorkspaceWindow {
             }
             _ => "Preferences off".into(),
         };
-        let provenance = self.agent_provenance(store);
+        let provenance = self.agent_provenance(store, cx);
         let active_tid = self.service.workspace_agent_snapshot().active_thread_id;
         let active_juniper_run = store.last_juniper_run.as_ref().filter(|_| {
             store

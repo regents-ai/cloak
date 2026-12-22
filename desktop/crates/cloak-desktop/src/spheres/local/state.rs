@@ -249,6 +249,12 @@ macro_rules! local_ui_state {
 }
 pub(super) use local_ui_state;
 
+#[derive(Clone)]
+pub(crate) struct CaptureReview {
+    pub origin: Option<cloak_desktop_service::SaveAckScope>,
+    pub warning: Option<String>,
+}
+
 local_ui_state! {
     LocalUiState,
     pub bound_window_id: Option<WindowId>,
@@ -446,8 +452,7 @@ local_ui_state! {
     pub onefold_selected_core: BTreeSet<usize>,
     pub onefold_selected_guides: BTreeSet<String>,
     pub onefold_import_error: Option<String>,
-    pub deliberate_capture_warning: Option<String>,
-    pub deliberate_capture_tier: Option<String>,
+    pub capture_review: Option<CaptureReview>,
 
     // Skycloak Guide & Computer Controller
     pub skycloak_gen: u64,
@@ -642,6 +647,8 @@ impl LocalUiState {
     }
 
     pub fn on_session_locked(&mut self) {
+        self.capture_review = None;
+        self.capture_input = None;
         self.memory = None;
         self.reset_translation();
         self.override_notice = None;
@@ -665,6 +672,8 @@ impl LocalUiState {
     }
 
     pub(super) fn cancel_all_jobs(&mut self) {
+        self.capture_review = None;
+        self.capture_input = None;
         self.cancel_workspace_jobs();
         self.notebook_load_gen = self.notebook_load_gen.saturating_add(1);
         self.notebook_mutate_gen = self.notebook_mutate_gen.saturating_add(1);
@@ -910,6 +919,20 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         return;
     }
 
+    // Lock clears only the private proposal. Keep unrelated editors and their drafts.
+    let capture = cx.new(|cx| {
+        cloak_ui_kit::InputCap::capped_input(
+            window,
+            cx,
+            "Remember that I want the change first...",
+            4_096,
+        )
+    });
+    if entity.read(cx).bound_window_id.is_some() {
+        entity.update(cx, |st, _| st.capture_input = Some(capture));
+        return;
+    }
+
     // Create the inputs before borrowing the window state, then attach them in one update.
     macro_rules! local_inputs {
         ($($field:ident => ($hint:literal, $max_len:literal),)+) => {{
@@ -920,7 +943,6 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
         }};
     }
     let attach_inputs = local_inputs! {
-        capture_input => ("Remember that I want the change first...", 4_096),
         skycloak_redirect_input => ("Redirect instruction injected before the next model step...", 1_024),
         pending_guide_edit_input => ("Review or edit full-length proposal before saving...", 16_384),
         onefold_path_input => ("Choose or paste a Onefold folder path (imported read-only)...", 4_096),
@@ -976,7 +998,8 @@ pub(crate) fn ensure_local_inputs(window_id: &str, window: &mut Window, cx: &mut
     });
 
     entity.update(cx, |st, cx| {
-        if st.capture_input.is_none() {
+        if st.bound_window_id.is_none() {
+            st.capture_input = Some(capture);
             st.bound_window_id = Some(live_win_id);
             st._window_close_sub = Some(close_sub);
             st._app_quit_sub = Some(quit_sub);

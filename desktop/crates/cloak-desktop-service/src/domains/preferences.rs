@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 use uuid::Uuid;
 
-use crate::domains::types::ServiceError;
+use crate::domains::types::{SaveAckScope, ServiceError};
+use crate::domains::workspace_agent::saved_chat::matches_scope;
 use crate::preferences::{
     JUNIPER_REVOKED_NOTICE, JuniperAgentRun, apply_juniper_run_patch, execute_juniper_pottery_check,
 };
@@ -37,13 +38,13 @@ pub struct EphemeralChatPreference {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliberateCaptureProposal {
-    pub candidate: Option<PreferenceItem>,
-    pub long_guide: Option<PreferenceGuide>,
     pub proposed_text: String,
-    pub char_count: usize,
-    pub storage_tier: &'static str,
-    pub looks_like_project_fact: bool,
     pub project_fact_warning: Option<String>,
+}
+
+pub enum PendingPreference<'a> {
+    Candidate(Uuid),
+    Guide(&'a str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -464,87 +465,53 @@ impl DesktopService {
             };
     }
 
-    pub fn save_pending_candidate_for_agent(
+    pub fn save_preference_for_agent(
         &self,
-        id: Uuid,
+        pending_id: Option<Uuid>,
         edited_text: &str,
     ) -> Result<LosslessSaveOutcome, ServiceError> {
         let text = scrub_and_validate_text(edited_text, "preference")?;
         self.commit_preferences(|p| {
             let out = if text.chars().count() <= MAX_SHORT_PREFERENCE_CHARS {
-                LosslessSaveOutcome::ShortItem(p.approve_item_with_text(id, Some(&text))?)
+                let item = match pending_id {
+                    Some(id) => p.approve_item_with_text(id, Some(&text))?,
+                    None => {
+                        let item = PreferenceItem::new_approved(
+                            AiProfileCategory::HowIWork,
+                            &text,
+                            PreferenceScope::OnThisDeviceCloakAgent,
+                            PreferenceSource::Manual,
+                        )?;
+                        p.add_or_update_item(item.clone());
+                        item
+                    }
+                };
+                LosslessSaveOutcome::ShortItem(item)
             } else {
-                let g = build_lossless_guide(&text, PreferenceStatus::Approved);
-                p.dismiss_item(id)?;
-                p.upsert_guide(g.clone());
-                LosslessSaveOutcome::LongGuide(g)
+                let guide = build_lossless_guide(&text, PreferenceStatus::Approved);
+                if let Some(id) = pending_id {
+                    p.dismiss_item(id)?;
+                }
+                p.active_agent_guide_id = Some(guide.id.clone());
+                p.upsert_guide(guide.clone());
+                LosslessSaveOutcome::LongGuide(guide)
             };
             p.agent_personalization_enabled = true;
             Ok(out)
         })
     }
 
+    /// Review text lives in the editor until the owner chooses where to keep it.
     pub fn propose_preference_from_utterance(
         &self,
         utterance: &str,
-        conversation_label: &str,
     ) -> Result<DeliberateCaptureProposal, ServiceError> {
-        let scrubbed = scrub_and_validate_text(&strip_capture_prefix(utterance), "preference")?;
-        let char_count = scrubbed.chars().count();
-        let project_fact_warning = detect_project_or_oneoff_fact(&scrubbed);
-        let (candidate, long_guide, storage_tier) = if char_count <= MAX_SHORT_PREFERENCE_CHARS {
-            let item = self.commit_preferences(|p| {
-                let src = PreferenceSource::SuggestedFromChat {
-                    conversation_label: conversation_label.to_owned(),
-                };
-                let item = PreferenceItem::new_candidate(
-                    AiProfileCategory::HowIWork,
-                    &scrubbed,
-                    PreferenceScope::OnThisDeviceCloakAgent,
-                    src,
-                )?;
-                p.add_or_update_item(item.clone());
-                Ok(item)
-            })?;
-            (
-                Some(item),
-                None,
-                "Short preference (<= 500 chars · Swift & Rust compatible)",
-            )
-        } else {
-            let guide = self.commit_preferences(|p| {
-                let g = build_lossless_guide(&scrubbed, PreferenceStatus::Pending);
-                p.upsert_guide(g.clone());
-                Ok(g)
-            })?;
-            let tier = if char_count <= MAX_RUST_PROFILE_ENTRY_CHARS {
-                "Long AI Profile record (501–1,200 chars · kept whole without truncation)"
-            } else {
-                "Optional Guide (> 1,200 chars · kept whole in separate protected storage)"
-            };
-            (None, Some(guide), tier)
-        };
+        let proposed_text =
+            scrub_and_validate_text(&strip_capture_prefix(utterance), "preference")?;
         Ok(DeliberateCaptureProposal {
-            candidate,
-            long_guide,
-            proposed_text: scrubbed,
-            char_count,
-            storage_tier,
-            looks_like_project_fact: project_fact_warning.is_some(),
-            project_fact_warning,
+            project_fact_warning: detect_project_or_oneoff_fact(&proposed_text),
+            proposed_text,
         })
-    }
-
-    pub fn save_just_this_chat_preference(
-        &self,
-        text: &str,
-        dismiss_candidate_id: Option<Uuid>,
-    ) -> Result<EphemeralChatPreference, ServiceError> {
-        self.save_just_this_chat_preference_for_thread(
-            &self.active_thread_id(),
-            text,
-            dismiss_candidate_id,
-        )
     }
 
     pub fn save_just_this_chat_preference_for_thread(
@@ -553,44 +520,60 @@ impl DesktopService {
         text: &str,
         dismiss_candidate_id: Option<Uuid>,
     ) -> Result<EphemeralChatPreference, ServiceError> {
+        let view = self
+            .chat_get_thread(thread_id)
+            .ok_or_else(|| ServiceError::NotFound(thread_id.to_owned()))?;
+        let source = dismiss_candidate_id.map(PendingPreference::Candidate);
+        self.save_chat_note(&view.scope, text, source)
+    }
+
+    pub fn save_chat_note(
+        &self,
+        scope: &SaveAckScope,
+        text: &str,
+        source: Option<PendingPreference<'_>>,
+    ) -> Result<EphemeralChatPreference, ServiceError> {
         let text = scrub_and_validate_text(text, "session note")?;
         let mut g = self.unlocked_pref("saving a preference for this chat")?;
-        let key = chat_note_key(&g, thread_id)
-            .ok_or_else(|| ServiceError::NotFound(thread_id.to_owned()))?;
+        if !matches_scope(&g, scope) {
+            return Err(ServiceError::ExecutionBlocked(
+                "Reopen the chat to add this note.".into(),
+            ));
+        }
+        let key = (scope.thread_id.clone(), scope.thread_gen);
+        if g.ephemeral_chat_notes
+            .get(&key)
+            .is_some_and(|notes| notes.len() >= 64)
+        {
+            return Err(ServiceError::ExecutionBlocked(
+                "This chat has 64 temporary preferences. Remove one before adding another.".into(),
+            ));
+        }
+        // Remove older, persisted proposals before publishing a chat-only copy.
+        if let Some(source) = source {
+            let mut prefs = g.preferences.clone();
+            match source {
+                PendingPreference::Candidate(id) => remove_matching(&mut prefs.items, id, |i| {
+                    i.id == id && i.status == PreferenceStatus::Pending
+                })?,
+                PendingPreference::Guide(id) => remove_matching(&mut prefs.guides, id, |g| {
+                    g.id == id && g.status == PreferenceStatus::Pending
+                })?,
+            }
+            prefs.revision_counter = prefs.revision_counter.saturating_add(1);
+            g.persist_preferences(prefs)?;
+        }
         let entry = EphemeralChatPreference {
             id: Uuid::new_v4(),
             text,
             created_at: Utc::now().format("%H:%M:%S").to_string(),
         };
-        let notes = g.ephemeral_chat_notes.entry(key).or_default();
-        if notes.len() >= 64 {
-            return Err(ServiceError::ExecutionBlocked(
-                "This chat has 64 temporary preferences. Remove one before adding another.".into(),
-            ));
-        }
-        notes.push(entry.clone());
-        if let Some(id) = dismiss_candidate_id {
-            let mut p = g.preferences.clone();
-            if p.dismiss_item(id).is_ok() && g.persist_preferences(p).is_ok() {
-                broadcast_workspace_update(&mut g, None);
-            }
-        }
+        g.ephemeral_chat_notes
+            .entry(key)
+            .or_default()
+            .push(entry.clone());
+        broadcast_workspace_update(&mut g, Some(scope.thread_id.clone()));
         Ok(entry)
-    }
-
-    pub fn save_just_this_chat_from_guide(
-        &self,
-        guide_id: &str,
-        edited_text: &str,
-    ) -> Result<EphemeralChatPreference, ServiceError> {
-        let entry = self.save_just_this_chat_preference(edited_text, None)?;
-        let _ = self.dismiss_guide(guide_id);
-        Ok(entry)
-    }
-
-    pub fn ephemeral_chat_preferences(&self) -> Vec<EphemeralChatPreference> {
-        let g = self.lock_inner();
-        chat_notes_for_thread(&g, &g.workspace_agent.active_thread_id)
     }
 
     pub fn ephemeral_chat_preferences_for_thread(
@@ -600,20 +583,18 @@ impl DesktopService {
         chat_notes_for_thread(&self.lock_inner(), thread_id)
     }
 
-    pub fn remove_ephemeral_chat_preference(&self, id: Uuid) {
+    pub fn remove_ephemeral_chat_preference(&self, scope: &SaveAckScope, id: Uuid) {
         let mut g = self.lock_inner();
-        if g.meta.locked {
+        if g.meta.locked || !matches_scope(&g, scope) {
             return;
         }
-        let tid = g.workspace_agent.active_thread_id.clone();
-        let Some(key) = chat_note_key(&g, &tid) else {
-            return;
-        };
+        let key = (scope.thread_id.clone(), scope.thread_gen);
         if let Some(notes) = g.ephemeral_chat_notes.get_mut(&key) {
             notes.retain(|n| n.id != id);
             if notes.is_empty() {
                 g.ephemeral_chat_notes.remove(&key);
             }
+            broadcast_workspace_update(&mut g, Some(scope.thread_id.clone()));
         }
     }
 

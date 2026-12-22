@@ -1016,7 +1016,7 @@ pub(crate) fn scope_for_thread(g: &ServiceInner, t: &ConversationThread) -> Save
     }
 }
 
-fn matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
+pub(crate) fn matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
     g.workspace_agent
         .thread_by_id(&scope.thread_id)
         .is_some_and(|t| scope_for_thread(g, t) == *scope)

@@ -744,6 +744,10 @@ impl SavedWork {
         .detach();
     }
 
+    pub(crate) fn current_scope(&self) -> Option<&SaveAckScope> {
+        self.view.as_ref().map(|view| &view.scope)
+    }
+
     pub(super) fn attachment_target(
         &self,
         t: &cloak_desktop_service::ConversationThread,
