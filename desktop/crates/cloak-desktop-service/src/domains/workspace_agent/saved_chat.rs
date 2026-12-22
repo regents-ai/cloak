@@ -888,6 +888,7 @@ fn restore_partial_turn_onto_thread(
         t.selected_model.clone_from(&route.model_name);
         t.locked_route = Some(route.clone());
     }
+    t.title_from_first_prompt(&pt.user_text);
     pt.ensure_messages(t);
     if !pt.completed {
         // A tool can finish before the first answer token. A missing reply

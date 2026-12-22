@@ -1,6 +1,8 @@
 //! Main GPUI Kit 1.1 workspace shell, sidebar navigation, top status bar, and event-driven
 //! service wakeup loop (zero polling timers, zero AB-BA subscriber/service lock inversions).
 
+mod unlock;
+
 use crate::onboarding::{OnboardingInit, OnboardingState};
 use crate::router::destination_sphere;
 use crate::spheres::chat::saved_work::{CloseWindow, SavedWork, ShowSettings, request_quit};
@@ -23,8 +25,8 @@ use cloak_platform::{
 };
 use cloak_preferences::{PreferenceStatus, ResolveRequest};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, EmptyState, Format,
-    InputCap, LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
+    AgentDetailsSpec, BrandMark, BreakUiHarness, BreakUiMode, Btn, ElementTier, Format, InputCap,
+    LucideIcon, NoticeTone, SHOW_BREAK_UI, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -423,6 +425,7 @@ pub struct WorkspaceWindow {
     pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
     pub(crate) presence_request_gen: u64,
     pub(crate) pending_presence_task: Option<Task<()>>,
+    unlock_failed: bool,
     pub(crate) rail_peek_open: bool,
     rail_peek_focus: FocusHandle,
     pub(crate) return_link: Option<(String, CloakDestination)>,
@@ -657,6 +660,7 @@ impl WorkspaceWindow {
             boundless_ui: Default::default(),
             presence_request_gen: 0,
             pending_presence_task: None,
+            unlock_failed: false,
             rail_peek_open: false,
             rail_peek_focus: cx.focus_handle(),
             return_link: None,
@@ -1260,71 +1264,6 @@ impl WorkspaceWindow {
             self.apply_lock_teardown_if_needed(snap.locked, cx);
         }
         self.sync_shell_projections(cx);
-    }
-
-    pub(crate) fn cancel_pending_presence_task(&mut self, cx: Option<&mut Context<Self>>) {
-        self.presence_request_gen = self.presence_request_gen.saturating_add(1);
-        self.pending_presence_task = None;
-        if let Some(cx) = cx
-            && let Ok(snap) = self.service.snapshot()
-        {
-            self.session.update(cx, |s, cx| {
-                s.os_auth_in_progress = snap.os_auth_in_progress;
-                cx.notify();
-            });
-        }
-    }
-
-    pub(crate) fn request_verified_unlock(&mut self, cx: &mut Context<Self>) {
-        #[cfg(any(test, feature = "fixture-pilot"))]
-        if self.service.is_fixture_mode() {
-            let _ = self
-                .service
-                .handle_lifecycle_event(LifecycleEvent::UnlockWithFreshPresence);
-            self.refresh_all_stores(cx);
-            cx.notify();
-            return;
-        }
-        if self.session.read(cx).os_auth_in_progress || self.pending_presence_task.is_some() {
-            return;
-        }
-        let expected_gen = self.session.read(cx).service_generation;
-        self.presence_request_gen = self.presence_request_gen.saturating_add(1);
-        let my_gen = self.presence_request_gen;
-        self.session.update(cx, |s, cx| {
-            s.os_auth_in_progress = true;
-            s.last_notice = Some("Confirm your identity to unlock Regents Cloak…".into());
-            cx.notify();
-        });
-        cx.notify();
-        let rx = self.service.request_owner_presence_async(
-            "Confirm it is you to unlock Regents Cloak.",
-            expected_gen,
-        );
-        self.pending_presence_task = Some(cx.spawn(async move |weak, cx| {
-            let res = rx.recv().await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.presence_request_gen != my_gen {
-                    return;
-                }
-                this.pending_presence_task = None;
-                let msg = match res {
-                    Ok(Ok(p)) => this
-                        .service
-                        .handle_lifecycle_event(LifecycleEvent::UnlockWithVerifiedPresence(p))
-                        .map_or_else(|e| e.to_string(), |a| a.message),
-                    Ok(Err(e)) => e.to_string(),
-                    Err(_) => "Owner authentication did not complete.".into(),
-                };
-                this.session.update(cx, |s, cx| {
-                    s.os_auth_in_progress = false;
-                    s.last_notice = Some(msg);
-                    cx.notify();
-                });
-                this.refresh_all_stores(cx);
-                cx.notify();
-            });
-        }));
     }
 
     fn apply_proposal_event(
@@ -3256,34 +3195,8 @@ impl WorkspaceWindow {
         pane_w: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let s = self.session.read(cx);
-        if s.locked {
-            let mut reason = s
-                .lock_reason
-                .clone()
-                .unwrap_or_else(|| "Locked. Re-authenticate to continue.".into());
-            if let Some(hint) = self.onboarding.pending_unlock_hint() {
-                reason.push(' ');
-                reason.push_str(hint);
-            }
-            let busy = s.os_auth_in_progress;
-            let unlock = Btn::v_primary(
-                "wallet-unlock-btn",
-                Format::pick(busy, "Authenticating…", "Unlock Cloak"),
-                busy,
-                Self::request_verified_unlock,
-                cx,
-            )
-            .small();
-            return EmptyState::new("workspace-lock-curtain", "Cloak is locked", reason)
-                .icon(LucideIcon::Lock)
-                .centered()
-                .action(unlock)
-                .render(cx)
-                .size_full()
-                .bg(ThemeTokens::of(cx).canvas)
-                .border_0()
-                .into_any_element();
+        if self.session.read(cx).locked {
+            return self.render_unlock(cx);
         }
         if self.help_open {
             return self.render_help_guide_surface(cx).into_any_element();

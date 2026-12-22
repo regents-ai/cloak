@@ -328,6 +328,12 @@ impl ConversationThread {
         }
     }
 
+    fn title_from_first_prompt(&mut self, prompt: &str) {
+        if self.messages.is_empty() && self.title == "New conversation" {
+            self.title = prompt.chars().take(48).collect();
+        }
+    }
+
     fn start_turn(
         &mut self,
         route_and_model: (&str, Option<&str>, &str),
@@ -1548,9 +1554,7 @@ impl WorkspaceAgentState {
         let preserve_independent_draft = t.save.in_flight_waiting_send.is_some();
         t.start_turn(route_and_model, pref_audit, !preserve_independent_draft);
         t.agent_prompt_boundary = None;
-        if t.messages.is_empty() && t.title == "New conversation" {
-            t.title = trimmed.chars().take(48).collect();
-        }
+        t.title_from_first_prompt(trimmed);
         t.clear_route_switch_prompt();
         t.pending_mode_upgrade_prompt = upgrade_prompt;
         t.run_state = AgentRunState::Preparing;

@@ -31,7 +31,7 @@ use self::review::{
 use self::saved_work::SavedWork;
 use self::sidebar::render_thread_sidebar;
 use self::state::{
-    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, LinkHoverCallback, banner, chat_activity_label,
+    ChatCtx, ChatUiState, ChatViewCtx, CompactPane, MessageLinks, banner, chat_activity_label,
     h_between, info_box, inset_box, load_pane_prefs, marked_btn, render_message_card,
     render_message_scroller, render_running_activity_bar, render_work_trace_section, sent_files,
     set_pane_open, sr_live,
@@ -1630,15 +1630,19 @@ fn render_virtualized_transcript(
         vc.ui.clone(),
         vc.ui.downgrade(),
     );
-    let hover: LinkHoverCallback = Arc::new(move |href, _, cx| {
-        let next = href.cloned();
-        let _ = ui_hv.update(cx, |u, cx| {
-            if u.s.hovered_link != next {
-                u.s.hovered_link = next;
-                cx.notify();
-            }
-        });
-    });
+    let links = MessageLinks {
+        service: vc.service.clone(),
+        window_id: vc.parent.read(cx).window_id.clone(),
+        hover: Arc::new(move |href, _, cx| {
+            let next = href.cloned();
+            let _ = ui_hv.update(cx, |u, cx| {
+                if u.s.hovered_link != next {
+                    u.s.hovered_link = next;
+                    cx.notify();
+                }
+            });
+        }),
+    };
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
     let (live, ctx) = (
         vc.ws.active_thread.clone().filter(|t| t.id == tid),
@@ -1720,7 +1724,7 @@ fn render_virtualized_transcript(
                     }, cx)
                 });
             let det = trace.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
-            render_message_card("chat", msg, is_huge, Some(acts.into_any_element()), det, Some(hover.clone()), cx)
+            render_message_card("chat", msg, is_huge, Some(acts.into_any_element()), det, links.clone(), cx)
         }))
 }
 

@@ -5,7 +5,7 @@
 
 use super::saved_work::{CloseWindow, SavedWork};
 use super::state::{
-    LinkHoverCallback, TranscriptPosition, TranscriptScroller, banner, chat_activity_label,
+    MessageLinks, TranscriptPosition, TranscriptScroller, banner, chat_activity_label,
     render_message_card, render_message_scroller, render_running_activity_bar,
     render_work_trace_section, sent_files,
 };
@@ -999,15 +999,19 @@ window switches chats or spheres.";
             self.scroller.state.clone(),
         );
         let wh = weak.clone();
-        let hover: LinkHoverCallback = Arc::new(move |href, _, cx| {
-            let next = href.cloned();
-            let _ = wh.update(cx, |this, cx| {
-                if this.hovered_link != next {
-                    this.hovered_link = next;
-                    cx.notify();
-                }
-            });
-        });
+        let links = MessageLinks {
+            service: self.service.clone(),
+            window_id: self.parent_window_id.clone(),
+            hover: Arc::new(move |href, _, cx| {
+                let next = href.cloned();
+                let _ = wh.update(cx, |this, cx| {
+                    if this.hovered_link != next {
+                        this.hovered_link = next;
+                        cx.notify();
+                    }
+                });
+            }),
+        };
         area.child(render_message_scroller(
             "popout-chat-message-scroller",
             sc,
@@ -1047,7 +1051,7 @@ window switches chats or spheres.";
                     false,
                     None,
                     trace.or_else(|| sent_files(&tr, msg, cx)),
-                    Some(hover.clone()),
+                    links.clone(),
                     cx,
                 )
             },

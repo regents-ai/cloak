@@ -235,36 +235,71 @@ pub(crate) fn render_running_activity_bar(
         )
 }
 
-pub(crate) type LinkHoverCallback =
-    Arc<dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync>;
+type LinkHoverCallback = Arc<dyn Fn(Option<&SharedString>, &mut Window, &mut App) + Send + Sync>;
 
-pub(crate) fn render_message_text(
+#[derive(Clone)]
+pub(crate) struct MessageLinks {
+    pub service: DesktopService,
+    pub window_id: String,
+    pub hover: LinkHoverCallback,
+}
+
+fn render_message_text(
     prefix: &str,
-    mid: u64,
-    is_user: bool,
-    content: SharedString,
-    on_hover: Option<LinkHoverCallback>,
+    msg: &WorkspaceMessage,
+    links: MessageLinks,
     cx: &App,
 ) -> AnyElement {
-    if is_user {
-        let mut tv = TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
+    let mid = msg.id;
+    let content = SharedString::from(&msg.content);
+    if msg.streaming {
+        let sel = SelectableText::new(format!("{prefix}-msg-selectable-{mid}"), content)
+            .document_order(mid);
+        return div()
             .w_full()
             .min_w_0()
-            .selectable(true)
-            .selection_format(SelectionFormat::SourceAcrossStyles);
-        if let Some(cb) = on_hover {
-            tv = tv.on_link_hover(move |h, w, cx| cb(h, w, cx));
-        }
-        return tv.into_any_element();
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(sel)
+            .into_any_element();
     }
-    let sel =
-        SelectableText::new(format!("{prefix}-msg-selectable-{mid}"), content).document_order(mid);
-    div()
+
+    // Never fetch a URL or local file just because it appeared in the transcript.
+    TextView::markdown(format!("{prefix}-msg-md-{mid}"), content)
         .w_full()
         .min_w_0()
-        .text_sm()
-        .text_color(cx.theme().foreground)
-        .child(sel)
+        .selectable(true)
+        .selection_format(SelectionFormat::SourceAcrossStyles)
+        .image_source(|_| "icons/image-off.svg".into())
+        .link(|link, _| {
+            let url =
+                cloak_core::integration_kit::IntegrationHttp::validate_https_url(&link.url, false)
+                    .ok()?;
+            let mut link = link.clone();
+            link.url = url.to_string().into();
+            Some(link)
+        })
+        .on_link_hover(move |href, w, cx| (links.hover)(href, w, cx))
+        .on_link_click(move |href, _, w, cx| {
+            crate::spheres::shared_integration::open_external_url_confirm_dialog(
+                &links.service,
+                links.window_id.clone(),
+                "chat-link",
+                href.to_string(),
+                w,
+                cx,
+            );
+        })
+        .code_block_actions(move |block, _, _| {
+            let start = block.span.as_ref().map_or(0, |s| s.start);
+            cloak_ui_kit::CopySecretButton::plain(
+                format!("copy-code-{mid}-{start}"),
+                "Copy code",
+                "Copy code",
+                block.code().to_string(),
+                false,
+            )
+        })
         .into_any_element()
 }
 
@@ -406,7 +441,7 @@ pub(crate) fn render_message_card(
     plain: bool,
     actions: Option<AnyElement>,
     details: Option<AnyElement>,
-    on_hover: Option<LinkHoverCallback>,
+    links: MessageLinks,
     cx: &App,
 ) -> AnyElement {
     let (mid, is_user, t) = (msg.id, msg.role == "user", ThemeTokens::of(cx));
@@ -429,16 +464,15 @@ pub(crate) fn render_message_card(
         Some(a) => h_between(8.).child(head).child(a).into_any_element(),
         None => head.into_any_element(),
     };
-    let content = SharedString::from(&msg.content);
     let body = if plain {
         div()
             .w_full()
             .min_w_0()
             .text_sm()
-            .child(content)
+            .child(SharedString::from(&msg.content))
             .into_any_element()
     } else {
-        render_message_text(prefix, mid, is_user, content, on_hover, cx)
+        render_message_text(prefix, msg, links, cx)
     };
     let mut card = UiSurface::rounded(format!("{prefix}-msg-{mid}"), cx)
         .p_2p5()

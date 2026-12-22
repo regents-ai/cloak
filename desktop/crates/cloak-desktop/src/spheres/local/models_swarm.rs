@@ -4584,8 +4584,7 @@ impl WorkspaceWindow {
                     Ok(art) => {
                         s.studio_error = None;
                         s.status_notice = Some(format!(
-                            "Inspected {} ({}) offline — review compatibility and click Import & \
-                             Pin to add to Local Models.",
+                            "{} · {}",
                             art.display_name,
                             art.compatibility.label()
                         ));
@@ -4820,24 +4819,17 @@ impl WorkspaceWindow {
             ui.studio_searching,
         );
         let inspect_disabled = inspecting || sess.locked;
+        let remote_inspect = ui.studio_inspect_abort.is_some();
         let import_disabled = ui.studio_importing || sess.locked;
         let cards = StudioCards {
             ui,
             inspect_disabled,
             import_disabled,
         };
-        let policy_note = if sess.offline_session_enforced {
-            "Offline Session is on. Local GGUF / MLX inspection & import work 100% offline; \
-             Hugging Face lookups are blocked."
-        } else if sess.security_profile == SecurityProfile::LocalOnly {
-            "Local only enforces zero external egress. Import a local GGUF file or MLX folder \
-             offline, or switch to Private cloud for bounded Hugging Face Range lookups."
-        } else if sess.security_profile == SecurityProfile::AnonCloud {
-            "Hugging Face lookups use direct HTTPS and are paused in Anonymous cloud. Import \
-             locally offline or switch to Private cloud."
+        let policy_note = if online_ok {
+            "Local files stay on this device. Hugging Face searches and previews connect directly."
         } else {
-            "Direct HTTPS bounded Range lookup to huggingface.co. Chat prompts are never sent \
-             and inspection stays independent of the active Chat conversation."
+            "Inspect and import local files offline. Hugging Face is paused in this mode."
         };
         let format_choice = |id: &'static str, label: &'static str, mlx| {
             Btn::choice(
@@ -4870,24 +4862,15 @@ impl WorkspaceWindow {
                 "studio-inspector-group",
                 [
                     Row::sub(
-                        "Model Format & Offline Inspection",
-                        "Inspect a local GGUF file or Apple Silicon MLX folder offline, review \
-                         compatibility and RAM fit, then explicitly import/pin.",
+                        "Import a model",
+                        "Check compatibility before adding a local file or folder.",
                         UiSurface::bar()
                             .gap_1()
                             .child(format_choice("studio-fmt-gguf", "GGUF", false))
                             .child(format_choice("studio-fmt-mlx", "Apple Silicon MLX", true))
                             .child(Btn::of(
                                 "studio-import-local-gguf",
-                                Format::pick(
-                                    inspecting,
-                                    "Inspecting…",
-                                    Format::pick(
-                                        is_mlx,
-                                        "Choose MLX Folder…",
-                                        "Inspect Local GGUF…",
-                                    ),
-                                ),
+                                Format::pick(is_mlx, "Choose MLX Folder…", "Choose GGUF…"),
                                 Btn::Primary,
                                 inspect_disabled,
                                 cx.listener(move |this, _, window, cx| {
@@ -4897,9 +4880,9 @@ impl WorkspaceWindow {
                         cx,
                     ),
                     Row::kv_sub(
-                        "Security Boundary & Policy",
+                        "Connection",
                         policy_note,
-                        Format::pick(online_ok, "HF Range allowed", "Offline import only"),
+                        Format::pick(online_ok, "Direct HTTPS", "Offline"),
                         cx,
                     ),
                 ],
@@ -4909,7 +4892,7 @@ impl WorkspaceWindow {
                 "studio-local-path-bar",
                 "studio-inspect-path-btn",
                 &ui.studio_local_path_input,
-                Format::pick(inspecting, "Inspecting…", "Inspect Path"),
+                Format::pick(inspecting && !remote_inspect, "Inspecting…", "Inspect Path"),
                 inspect_disabled,
                 |this, raw, mlx, cx| {
                     this.trigger_studio_inspect_local_path(expand_user_local_path(&raw), mlx, cx)
@@ -4919,7 +4902,7 @@ impl WorkspaceWindow {
                 "studio-hf-repo-bar",
                 "studio-hf-inspect-btn",
                 &ui.studio_hf_repo_input,
-                Format::pick(inspecting, "Inspecting…", "Inspect HF Repo"),
+                Format::pick(remote_inspect, "Inspecting…", "Inspect HF Repo"),
                 inspect_disabled || !online_ok,
                 |this, raw, mlx, cx| this.trigger_studio_hf_inspect(raw, None, mlx, cx),
             ))
@@ -5228,9 +5211,8 @@ impl StudioCards<'_> {
             cards.push(
                 model_card(
                     "studio-imported-models-card",
-                    format!("Persisted Imported Local Models ({})", models.len()),
-                    "Saved to <data_dir>/imported-local-models.json (0600) so they survive \
-                     restart.",
+                    format!("Imported models ({})", models.len()),
+                    "Removing a pin keeps the original file.",
                     cx,
                 )
                 .children(
@@ -5246,7 +5228,7 @@ impl StudioCards<'_> {
                 model_card(
                     "studio-pinned-meta-card",
                     format!("Pinned Model Metadata ({})", artifacts.len()),
-                    "Stored in <data_dir>/local-model-pins.json.",
+                    "Saved on this device.",
                     cx,
                 )
                 .children(artifacts.into_iter().enumerate().map(|(ix, art)| {
