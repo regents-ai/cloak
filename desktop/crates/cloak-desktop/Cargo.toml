@@ -8,7 +8,8 @@ publish = false
 description = "Cross-platform GPUI Kit 1.1 desktop shell for Regents Cloak."
 
 [features]
-default = []
+default = ["pack-science-notebooks"]
+pack-science-notebooks = ["dep:cloak-pack-science-notebooks"]
 # Dev-only offline fixture pilot mode. Unreachable in production builds without this feature.
 fixture-pilot = ["cloak-desktop-service/fixture-pilot", "cloak-ui-kit/fixture-pilot"]
 
@@ -17,6 +18,8 @@ anyhow.workspace = true
 chrono.workspace = true
 cloak-core.workspace = true
 cloak-desktop-service = { path = "../cloak-desktop-service" }
+cloak-pack-science-notebooks = { workspace = true, optional = true }
+cloak-pack-sdk.workspace = true
 cloak-platform.workspace = true
 cloak-preferences.workspace = true
 cloak-ui-kit.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "cloak-pack-work-markets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Optional Regents Cloak pack for public read-only Yukon benchmark discovery, history, Pareto analysis, and preflight."
+
+[dependencies]
+cloak-core.workspace = true
+cloak-pack-sdk.workspace = true
+serde_json.workspace = true

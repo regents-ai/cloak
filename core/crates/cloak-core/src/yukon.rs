@@ -18,7 +18,7 @@ use crate::{
     },
     regents_work::validate_tor_socks_proxy,
     scrub_engine::ScrubEngine,
-    taskmarket_tempo::TorSocksResolver,
+    net_transport::TorSocksResolver,
     work_http::{self, InFlightRegistry},
 };
 use chrono::Utc;

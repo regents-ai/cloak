@@ -129,10 +129,11 @@ pub mod state;
 pub mod storage;
 pub mod surplus;
 pub mod task_grant;
+pub mod net_transport;
 pub mod taskmarket;
 pub(crate) mod taskmarket_tempo;
 pub use reqwest::Client as HttpClient;
-pub use taskmarket_tempo::{
+pub use net_transport::{
     PinnedHostAddrs, PinnedHttpClientOptions, SafePinnedDnsResolver, TorSocksResolver,
     is_always_blocked_metadata_host, is_explicit_loopback_host, is_non_public_ip,
     resolve_and_pin_host_addrs, validate_resolved_socket_addrs,

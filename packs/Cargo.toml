@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "pack-sdk",
+    "science-notebooks",
+    "work-markets",
+]
+
+[workspace.package]
+version = "0.12.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+cloak-core = { path = "../core/crates/cloak-core" }
+cloak-pack-sdk = { path = "pack-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smol = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+zeroize = "1"
