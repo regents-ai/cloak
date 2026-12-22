@@ -283,11 +283,11 @@ pub(crate) fn capped_field<V: 'static>(
 
 // ── Shared camelCase/snake_case JSON extraction helpers ──────────────────────
 
-#[cfg(feature = "pack-p2p-serving")]
-pub(crate) use cloak_pack_sdk::json_util::jf;
 #[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_sdk::json_util::ju;
-pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or, vs};
+pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or};
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) use cloak_pack_sdk::json_util::{jf, vs};
 
 // ── Universal Declarative Pack View-Model Renderer ──────────────────────────
 

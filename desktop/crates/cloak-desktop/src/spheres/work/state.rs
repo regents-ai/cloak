@@ -24,7 +24,7 @@ use super::schema::{
 use super::schema::{IsolatedTaskmarketDraft, check_visa_tempo_collision};
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
-    spawn_blocking_guarded, text_or, vs,
+    spawn_blocking_guarded, text_or,
 };
 #[cfg(feature = "pack-work-markets")]
 use super::taskmarket::{TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup};
@@ -90,7 +90,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "pack-p2p-serving")]
@@ -2484,7 +2484,7 @@ impl WorkWorkbenchView {
                 "action": act,
                 "destination": "antseed://base/8453",
                 "summary": ds.summary,
-                "arguments": Value::Object(extra),
+                "arguments": serde_json::Value::Object(extra),
                 "maxCostMicroUsd": 0,
             });
             let ctx = self.antseed_mcp_ctx(&live_sess);
@@ -2495,6 +2495,7 @@ impl WorkWorkbenchView {
                 &ctx,
             ) {
                 Ok(v) => {
+                    use super::shell::app_shell::vs;
                     let pid = vs(&v, &["proposalId"]).unwrap_or_else(|| "staged".into());
                     let sha = vs(&v, &["argsSha256"]).unwrap_or_default();
                     let dm = format!(
@@ -3292,7 +3293,7 @@ enum AntseedSource {
 }
 
 #[cfg(feature = "pack-p2p-serving")]
-async fn antseed_json(source: AntseedSource) -> Result<Value, &'static str> {
+async fn antseed_json(source: AntseedSource) -> Result<serde_json::Value, &'static str> {
     let AntseedSource::Market(via_tor, tor, fixture) = source;
     let start = "Start Tor in Settings.";
     let timeout = Duration::from_secs(20);
