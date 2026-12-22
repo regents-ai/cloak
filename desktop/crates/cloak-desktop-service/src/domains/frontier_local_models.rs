@@ -961,6 +961,187 @@ pub fn estimated_unified_memory_gib(
     profile.working_memory_gib + draft_gib + companion
 }
 
+/// Physical KV-cache tensor layout for external `vLLM` v1 paged-attention planning (`vllm#76050`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum VllmKvCacheLayout {
+    /// Layer- and block-compact (`LBNHC`) — eligible for padded attention block scaling.
+    Lbnhc,
+    /// Layer- and block-compact (`LBHNC`) — eligible for padded attention block scaling.
+    Lbhnc,
+    /// Non-compact layouts (`BLNHC`, etc.) — must fall back to `ratio = 1`.
+    Other,
+}
+
+impl VllmKvCacheLayout {
+    pub const fn is_layer_and_block_compact(self) -> bool {
+        matches!(self, Self::Lbnhc | Self::Lbhnc)
+    }
+}
+
+/// Alignment constraint on physical block strides (`vllm#76050` `MultipleOf` vs fixed integer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockStrideAlignment {
+    MultipleOf(u64),
+    Fixed(u64),
+}
+
+/// Input parameters matching `vllm/v1/core/kv_cache_planning.py::_largest_padded_block_scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaddedAttentionPageInput {
+    pub block_size: u64,
+    pub unpadded_page_size_bytes: u64,
+    pub max_page_size_bytes: u64,
+    pub dtype_size_bytes: u64,
+    pub block_stride_alignment: BlockStrideAlignment,
+    pub layout: VllmKvCacheLayout,
+    pub tokens_per_state: u64,
+    pub has_layer_views: bool,
+    pub circular_or_sink_manager: bool,
+    pub kv_transfer_enabled: bool,
+    pub kv_offloading_enabled: bool,
+    pub prefix_match_unit_set: bool,
+    pub prefix_cache_retention_interval: u64,
+    pub lcm_cap: Option<u64>,
+    pub dcp_world_size: u64,
+    pub dcp_sharded: bool,
+}
+
+/// Resolved padded attention page scaling plan (`vllm#76050`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaddedAttentionPagePlan {
+    pub scale_ratio: u64,
+    pub scaled_block_size: u64,
+    pub padded_page_size_bytes: u64,
+    pub baseline_bytes_per_token: f64,
+    pub scaled_bytes_per_token: f64,
+    pub baseline_padding_waste_ratio: f64,
+    pub scaled_padding_waste_ratio: f64,
+}
+
+const fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+const fn lcm_u64(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        0
+    } else {
+        (a / gcd_u64(a, b)).saturating_mul(b)
+    }
+}
+
+/// Faithful Rust port of `vllm#76050` (`_largest_padded_block_scale`): returns the largest
+/// power-of-2 `block_size` multiplier fitting in `max_page_size_bytes` while preserving dtype,
+/// stride alignment, compact layout, and prefix-cache LCM invariants.
+pub fn largest_padded_block_scale(input: &PaddedAttentionPageInput) -> u64 {
+    let eligible = input.layout.is_layer_and_block_compact()
+        && !input.kv_transfer_enabled
+        && !input.kv_offloading_enabled
+        && !input.prefix_match_unit_set
+        && input.prefix_cache_retention_interval == 0
+        && input.tokens_per_state == 1
+        && input.has_layer_views
+        && !input.circular_or_sink_manager
+        && input.block_size > 0
+        && input.unpadded_page_size_bytes > 0
+        && input.dtype_size_bytes > 0
+        && input.max_page_size_bytes >= input.unpadded_page_size_bytes;
+    if !eligible {
+        return 1;
+    }
+    let max_ratio = input.max_page_size_bytes / input.unpadded_page_size_bytes;
+    if max_ratio < 2 {
+        return 1;
+    }
+    let eff_scale = if input.dcp_sharded {
+        input.dcp_world_size.max(1)
+    } else {
+        1
+    };
+    let (sub_page_align, stride_align) = match input.block_stride_alignment {
+        BlockStrideAlignment::Fixed(a) if a > 0 => (lcm_u64(a, input.dtype_size_bytes), a),
+        BlockStrideAlignment::MultipleOf(a) if a > 0 => (input.dtype_size_bytes, a),
+        _ => (input.dtype_size_bytes, 1),
+    };
+    let mut ratio = 1u64 << (63 - max_ratio.leading_zeros());
+    while ratio > 1 {
+        let Some(new_block_size) = input.block_size.checked_mul(ratio) else {
+            ratio >>= 1;
+            continue;
+        };
+        let eff_block = new_block_size.saturating_mul(eff_scale);
+        let lcm_ok = input
+            .lcm_cap
+            .is_none_or(|cap| cap > 0 && eff_block > 0 && cap.is_multiple_of(eff_block));
+        let sub_align_div = new_block_size.saturating_mul(sub_page_align);
+        let sub_align_ok =
+            sub_align_div > 0 && input.max_page_size_bytes.is_multiple_of(sub_align_div);
+        let stride_ok = stride_align > 0 && input.max_page_size_bytes.is_multiple_of(stride_align);
+        if lcm_ok && sub_align_ok && stride_ok {
+            return ratio;
+        }
+        ratio >>= 1;
+    }
+    1
+}
+
+/// Computes the scaled block size and per-token KV-cache savings for a non-divisible padded
+/// attention layer unified against a larger drafter page (e.g., `Muse-Glimmer-1.5-30B-NVFP4`
+/// 18 KiB full-attention pages paired with 128 KiB FP8 DFlash-2 drafter pages).
+pub fn plan_padded_attention_page_scaling(
+    input: &PaddedAttentionPageInput,
+) -> PaddedAttentionPagePlan {
+    let ratio = largest_padded_block_scale(input);
+    let base_block = input.block_size.max(1);
+    let scaled_block = base_block.saturating_mul(ratio);
+    let page = input
+        .max_page_size_bytes
+        .max(input.unpadded_page_size_bytes) as f64;
+    let unpadded = input.unpadded_page_size_bytes as f64;
+    let scaled_used = (unpadded * (ratio as f64)).min(page);
+    PaddedAttentionPagePlan {
+        scale_ratio: ratio,
+        scaled_block_size: scaled_block,
+        padded_page_size_bytes: input.max_page_size_bytes,
+        baseline_bytes_per_token: page / (base_block as f64),
+        scaled_bytes_per_token: page / (scaled_block as f64),
+        baseline_padding_waste_ratio: if page > 0.0 {
+            ((page - unpadded) / page).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        scaled_padding_waste_ratio: if page > 0.0 {
+            ((page - scaled_used) / page).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Builds a `vllm serve` command configured for `vllm#76050` padded-block-scaling compatibility
+/// (`--kv-cache-layout LBNHC --enable-prefix-caching`, plus `--kv-cache-dtype nvfp4_swa_fp8` on
+/// hybrid NVFP4 + DFlash-2 checkpoints such as `Muse-Glimmer-1.5-30B-NVFP4`).
+pub fn build_vllm_serve_command(model_id: &str, tp_size: u32, nvfp4_swa_fp8: bool) -> String {
+    let mut cmd = format!(
+        "vllm serve {model_id} --host 127.0.0.1 --port 8000 --tensor-parallel-size {} \
+         --enable-prefix-caching",
+        tp_size.max(1)
+    );
+    if nvfp4_swa_fp8 {
+        cmd.push_str(" --kv-cache-dtype nvfp4_swa_fp8 --kv-cache-layout LBNHC");
+    }
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
