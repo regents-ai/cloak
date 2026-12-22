@@ -1,43 +1,43 @@
 # Aztec Stage 1 & Tacit / STARFISH
 
-Sandboxed, testnet-only Aztec Stage 1 adapter and dev-preview Tacit & STARFISH V2 archive verifier / ERC-8810 PQ (both excluded from production bundles).
+Use **Private** to explore Aztec on a sandbox or testnet, Zama and SEAL on Sepolia, or a Tacit archive.
 
-> **Updated for Cloak 0.11.5 (Mac Stable & Beta · 0.11.5 Win/Linux Beta)**
+> **Preview only.** These integrations do not support mainnet transfers.
 
-Cloak's **Private** workspace includes four public testnet/preview rails in **Mac `0.11.5 (1517)` Stable & Beta**—**Aztec Private preview (`zk.money`)**, **Zama Confidential Tokens (Sepolia)**, **SEAL (Sepolia)**, and **Tacit & STARFISH V2**—while keeping **mainnet execution compile-locked off** across every preview rail and keeping optional Aztec/SEAL/PQ runtime-pack binaries strictly excluded from production `Cloak.app` bundles (`scripts/verify_prod_exclusion.py`).
+Choose the network shown on the card. If an action needs an optional pack, Cloak lists it separately.
 
-> **Public testnet/preview promotion & honest boundaries (`0.11.5-1517` Mac Stable & Beta):**
-> - **Aztec Private (`zk.money`)**, **Zama (Sepolia)**, **SEAL (Sepolia)**, and **Tacit & STARFISH V2** (alongside **PQAI Ethereum** `hegota-devnet-0`) are public **Mac `0.11.5 (1517)` Stable & Beta** previews for sandbox/testnet and offline archive/contract inspection. None has completed an independent third-party audit, and **mainnet execution remains compile-locked off** across all of them.
-> - **Optional runtime-pack binaries excluded from production `Cloak.app`:** While Cloak `0.11.5` ships the public Aztec Sandbox/Testnet UI & engine (`zk.money`) with the on-demand `anon_funds_aztec` pack pipeline, optional Aztec helper/prover SDK artifacts (`cloak-aztec-helper`, `anon_funds_aztec`, `barretenberg`, `aztec-pxe`, `@aztec-labs`, `@aztec-foundation`) and `cloak_aztec_mainnet_audited` remain **strictly excluded from production `Cloak.app` bundles** (`scripts/verify_prod_exclusion.py`), alongside unshipped JS/Node/ZK worker runtimes.
-> - **Post-quantum hardening active in Production `Cloak.app` today:** Inline December 6, 2026 [Ethereum Foundation BN254 advisory ↗](https://blog.ethereum.org/2026/12/06/bn254-security-warning), offline-first **Local Post-Quantum Audit** (`Local → Secrets & SSH`), dual **Ed25519 + ML-DSA-65** verification on Private Funds **Sync Cache v2** (with RPC quorum anchoring), 3-stage **EdDSA + ML-DSA-65** Sparkle auto-update verification, hybrid post-quantum TLS where supported by private cloud enclaves, and ZIP-32 quantum-safe key derivation in Zcash Testnet Beta.
+## Before you start
+- Check which network, account and token a request uses before approving it.
+- Some actions need a separate download. If Cloak cannot verify a required pack, the action stays unavailable.
+- If an operation is interrupted, check its history before trying again.
 
-## 1. Zama Confidential Tokens (`Private → Zama`, Public Sepolia Preview in `0.11.2`)
+## 1. Zama Confidential Tokens
 
-> **Availability:** Public **Sepolia testnet preview** in Mac `0.11.2 (1414)` Stable & Beta; mainnet stays compile-locked off (`CLOAK_ZAMA_MAINNET_AUDITED`). Registry checks, agent proposals, balance-disclosure grants, Touch ID posture-bound review, restart-safe Activity journaling, and the zero-network macOS Seatbelt worker are implemented; live Sepolia signing/broadcast and client-side TFHE encryption remain blocked until Cloak's EVM signer is linked and the pinned `@zama-fhe/sdk` runtime pack ships.
+Open **Private → Zama** to review a Sepolia proposal or manage balance access. A proposal alone never sends tokens.
 
 1. **Draft a confidential payment without sharing your balance:** Local connected agents inspect public token policies (`cloak_zama_status`), read non-secret activity (`cloak_zama_list_activity`), and draft payment proposals (`cloak_zama_propose_payment`) for your review in **Assets**—without seeing your decrypted balance, changing permissions, or signing. Reading a decrypted balance (`cloak_zama_read_balance_status`) is rejected (`403`) until you grant temporary per-token read access in **Access** (revocable in one click).
 2. **See who can actually see or spend your tokens (and why Zama stays off under `Anon only`):** Zama encrypts token balances and transfer amounts, while wallet addresses, transaction activity, and public/confidential conversions remain visible on-chain—so Cloak allows live Zama in **All modes** only and blocks it under **Anon only**, **Local only**, and **Offline Session**. **Access** separates **People or services allowed to read**, **Apps allowed to spend**, and **Token-level observers** checked against Zama's official on-chain registry (`isValid`), refusing revoked wrappers and reporting **Unknown** whenever an on-chain check has not run.
 3. **Restart-safe conversions and clean teardown:** Two-step **Make confidential** and **Convert to public** flows persist non-secret operation state in an owner-only **Activity** journal, marking interrupted conversions **Needs reconcile** and blocking duplicate submissions. Locking or switching privacy modes stops the zero-network Seatbelt worker and clears revealed balances from RAM immediately. Reference: [Zama Confidential Wrapper Docs ↗](https://docs.zama.org/protocol/protocol-apps/confidential-tokens/confidential-wrapper).
 
-## 2. SEAL (`Private → SEAL`, Cross-Platform Sepolia Preview in `0.12.0`)
+## 2. SEAL
 
-> **Availability:** Public **Sepolia testnet preview** (`chainId 11155111`, upstream `Polylog-Labs/seal-mono-repo @ 88d78416`) across macOS, Linux, and Windows in GPUI `0.12.0`; Ethereum mainnet stays compile-locked off (`CLOAK_SEAL_MAINNET_AUDITED`). Install the signed on-demand `anon_funds_seal` worker pack over Tor—or pick and SHA-256-pin a locally built `seal` executable—directly in the SEAL rail without setting environment variables.
+In **Private → SEAL**, select Sepolia. Install the optional pack over Tor or choose a local SEAL executable and pin its hash.
 
 1. **Send a private Sepolia payment with 7-day recovery:** Private sends default to **Reclaimable (7 days)** so if a recipient never claims funds privately, you can reclaim them after 7 days (or choose **Final Direct** when desired). Cloak validates `SEAL_…` addresses locally against SPEC §4.13, checks Tor and `>= 750 MiB` prover RAM headroom via `MemoryGovernor`, and requires OS Owner Presence (Touch ID, Windows Hello, or Polkit) before executing inside an OS-confined worker (macOS `sandbox-exec`, Linux `bubblewrap` + Landlock v4+, Windows kill-on-close Job Object) restricted to Cloak's authenticated loopback Tor RPC bridge.
 2. **Track Private Cash and Private Aave Earn across 12 pinned Sepolia positions:** Displays **Private Cash** (`ETH`, `USDC`, `USDT`, `WETH`, `WBTC`, `wstETH`, `EURC`) alongside **Private Aave Earn** (`ETH`, `USDC`, `USDT`, `wstETH`, `EURC`) across 12 pinned Sepolia positions (21 pinned deployment code hashes) using a dedicated Sepolia signer stored in Cloak's `SecretStore`. Deposits, withdrawals, and settlement timing stay public on Sepolia; shielded transfers use a hash-based SNARK with zero ASPs and zero protocol viewing keys (proof bounds remain conditional while upstream joint Fiat-Shamir and refinement reviews are open).
 3. **Back up what 24 recovery words miss (works offline):** Your 24 recovery words alone do **not** recover off-chain RFQ legs, peer payment memos, or pending outgoing payments. **Export 0600 Backup…** works even under **Local only** or **Offline Session**, requires OS Owner Presence, runs verified `seal account export` against an offline `eth_chainId`-only loopback stub, verifies the AES-256-GCM archive, and writes atomically with `0600` owner-only permissions. See [SEAL Sepolia Private Rail Guide](/docs/guides/seal-private-rail).
 
-## 3. Aztec Private Preview (`zk.money`, Public Testnet-Only Preview in `0.11.5`)
+## 3. Aztec Private Preview
 
-Available in public **Mac `0.11.5 (1517)` Stable & Beta** as a **sandboxed, testnet-only** preview (with mainnet compile-locked off via `CLOAK_AZTEC_MAINNET_AUDITED` and optional runtime-pack binaries `cloak-aztec-helper` / `anon_funds_aztec` / `barretenberg` / `aztec-pxe` strictly excluded from production `Cloak.app` bundles via `scripts/verify_prod_exclusion.py`):
+Choose **Sandbox** or **Testnet** in **Private → Aztec**. Install the Aztec pack before creating or unlocking an account.
 
-- **Native `zk.money` & On-Demand `anon_funds_aztec` Pack Pipeline:** Brings native `zk.money` + Oxide integration, Secure Enclave account abstraction, L1↔L2 bridge workflows, `AuthWit` approvals, cross-network safety checks, handle-ownership guards, post-sign submit reconciliation (`needsReconcile`), and isolated Tor teardown into Cloak's Private workspace.
-- **Sandboxed adapter & isolated custody (`AztecWalletEngine.swift`):** Runs out-of-process behind Darwin `realpath` Seatbelt path containment (zero direct worker sockets), `0o700` canonical state directories, SHA-256 binary pinning (`anon_funds_aztec` optional pack), bounded `64 KiB` poll/read caps, octal/IPv4 `inet_ntop` SSRF checks, and explicit memory zeroization (`Places.zeroize`).
-- **Single-use receive requests & explicit disclosure:** Avoids reusing bare addresses where possible, requires explicit opt-in before any public handshake or public Fee Juice step, keeps its own isolated Keychain namespace with passphrase-protected backup/restore, and enforces `effectiveSecurityProfile` + `Strict Offline Session` by blocking disallowed calls immediately (`AztecBrokerPolicy`). Reference: [Aztec Docs ↗](https://docs.aztec.network).
+- Check the network shown for your zk.money handle before requesting funds or preparing a bridge transfer.
+- The separate runtime runs locally. Cloak verifies the package and handles network access over Tor.
+- Review public disclosures before approving them. After a dropped connection, check for an existing transfer before retrying.
 
-## 4. Tacit & STARFISH V2 (Public Preview · `0.11.5` Stable)
+## 4. Tacit & STARFISH V2
 
-Available in public **Mac `0.11.5 (1517)` Stable & Beta** with Pass-2 state-machine hardening, MCP registry wiring, unified human/agent action graph, and `/break-ui` coverage (live shielded STARFISH deposits/sends are not active yet):
+Inspect archives with Tacit. A verified archive does not mean a deposit or payment was made.
 
 - **Offline archive continuity & live Tor inspection:** [Tacit STARFISH V2 ↗](https://tacit.finance/starfish/) pairs a hash-based STARK leg (**Ziren / WHIR** over KoalaBear and Poseidon2) with an **SP1 Groth16** leg and hybrid **ML-KEM-768 + secp256k1** memos. In Cloak `0.11.2`, verify STARFISH V2 archive JSON structure, SHA-256 commitments, and state-chain continuity offline *(checks archive integrity/continuity only—does not verify SP1 or Ziren ZK proofs)*, inspect Ethereum mainnet contracts (`TacitBlocksV2`, `TacitSeatsV2`, `ZirenBlockVerifier`, `SP1BlockVerifier`) and 4-chain **ERC-8810** ML-DSA-44 `PQRecoveryRegistry` coverage over Tor, run local Seatbelt-confined Swarm pre-flight (`>= 22 GB` disk, QoS, pinned binary SHA-256), and let local agents prepare read-only reviews via `cloak_tacit_review` with zero wallet access.
 - **Honest quantum notice:** Per Tacit's published quantum status, Ziren block proofs are hash-based with no known quantum attack under stated assumptions, a complete quantum security proof does not exist yet, and standard ECDSA exit accounts remain outside post-quantum scope.
@@ -51,13 +51,13 @@ Available in public **Mac `0.11.5 (1517)` Stable & Beta** with Pass-2 state-mach
 <details class="docs-agent-details">
 <summary>More Details</summary>
 
-**Written for agents:**
+**For connected agents**
 
-- **Public preview rails & production-exclusion boundaries (`0.11.5-1517` + `scripts/verify_prod_exclusion.py`):**
-  - **Aztec Private preview (`zk.money`, Public testnet-only preview in `0.11.5`; `CLOAK_AZTEC_MAINNET_AUDITED` off; optional `anon_funds_aztec` / `cloak-aztec-helper` / `barretenberg` / `aztec-pxe` pack binaries strictly excluded from production `Cloak.app`):** `app/Sources/CloakChat/AztecWalletEngine.swift`, `app/Sources/RegentsCloak/AztecWalletView.swift`, Secure Enclave AA, L1↔L2 bridge, AuthWit, `poseidon2_aztec_v6_1_0` secret-hash prefix, and `needsReconcile` recovery.
-  - **Zama (Public Sepolia preview; `CLOAK_ZAMA_MAINNET_AUDITED` off):** `core/crates/cloak-core/src/zama/{policy,mcp,registry,journal}.rs`, `app/Sources/CloakChat/ZamaWalletEngine.swift`, `app/Sources/RegentsCloak/Zama/ZamaWallet.swift`. Local-only MCP tools: `cloak_zama_status`, `cloak_zama_list_activity`, `cloak_zama_propose_payment`, `cloak_zama_read_balance_status` (`403` without per-token owner grant).
-  - **SEAL (Cross-platform Sepolia preview in `0.12.0`; `CLOAK_SEAL_MAINNET_AUDITED` off):** `core/crates/cloak-core/src/{seal,seal_exec}.rs`, `desktop/crates/cloak-desktop/src/spheres/private_funds/seal.rs`, `anon_funds_seal` on-demand runtime pack + persisted local binary pin (21 pinned Sepolia code hashes, 12 positions, macOS Seatbelt / Linux `bubblewrap` + Landlock v4+ / Windows Job Object, offline `seal account export` AES-256-GCM verification; external `seal` binary stays unbundled from `Cloak.app`).
-  - **Tacit & STARFISH V2 (Public preview, hardened in `0.11.5`):** `PrivateFundsLifecycle.swift` (`.tacit`), `TacitSession.swift`, `SettingsChrome.swift` (`priv.tacit`), `cloak_tacit_review`, hardened state machines, MCP registry wiring, and `/break-ui` coverage.
-- **Honest status:** Aztec Private (`zk.money`), Zama (Sepolia), SEAL (Sepolia), and Tacit/STARFISH V2 are public testnet/preview surfaces in `0.11.5 (1517)` with mainnet compile-locked off and optional prover/runtime-pack binaries excluded from production `Cloak.app`; none supports live production mainnet custody.
+- Request only the access a task needs. The owner reviews actions separately.
+- Use `cloak_aztec_status` to distinguish account state from runtime availability.
+- Use `cloak_zama_status` and `cloak_zama_list_activity` for Zama. Balance access requires a grant for that token.
+- For SEAL, keep recovery information with the owner. Never send recovery words to an agent.
+- Use `cloak_tacit_registry` and `cloak_tacit_journal_status` to inspect local Tacit state.
+- Report a pending review, a submitted request and a confirmed result separately.
 
 </details>

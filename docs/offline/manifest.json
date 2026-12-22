@@ -2296,15 +2296,15 @@
       "key": "cloak/private/aztec-tacit",
       "group": "Private (Wallet & Money)",
       "title": "Aztec Stage 1 & Tacit / STARFISH",
-      "description": "Sandboxed, testnet-only Aztec Stage 1 adapter and dev-preview Tacit & STARFISH V2 archive verifier / ERC-8810 PQ (both excluded from production bundles).",
+      "description": "Explore Aztec on a sandbox or testnet, Zama and SEAL on Sepolia, and Tacit archive verification.",
       "path": "/docs/cloak/private/aztec-tacit",
       "canonicalUrl": "https://regents.sh/docs/cloak/private/aztec-tacit",
       "relativeFile": "pages/private/aztec-tacit.md",
       "sourceCommit": "72717edf9e036f24652cf19227aa1bd55c827acc",
       "language": "en",
-      "applicableVersion": "0.11.5",
+      "applicableVersion": "0.12.0",
       "supplement": false,
-      "sha256": "6e3058327b1b77a6e735c7ecd5252bff241448c4c03dd49677d84a0492131c4f",
+      "sha256": "293a2af50d87289338400a52fb1f80d8a3f46279998421137d999779ace8581e",
       "aliases": [
         "/docs/cloak/private/aztec-tacit",
         "cloak/private/aztec-tacit",
@@ -2316,20 +2316,24 @@
           "title": "Aztec Stage 1 & Tacit / STARFISH"
         },
         {
-          "anchor": "1-zama-confidential-tokens-private-zama-public-sepolia-preview-in-0112",
-          "title": "1. Zama Confidential Tokens (`Private \u2192 Zama`, Public Sepolia Preview in `0.11.2`)"
+          "anchor": "before-you-start",
+          "title": "Before you start"
         },
         {
-          "anchor": "2-seal-private-seal-cross-platform-sepolia-preview-in-0120",
-          "title": "2. SEAL (`Private \u2192 SEAL`, Cross-Platform Sepolia Preview in `0.12.0`)"
+          "anchor": "1-zama-confidential-tokens",
+          "title": "1. Zama Confidential Tokens"
         },
         {
-          "anchor": "3-aztec-private-preview-zkmoney-public-testnet-only-preview-in-0115",
-          "title": "3. Aztec Private Preview (`zk.money`, Public Testnet-Only Preview in `0.11.5`)"
+          "anchor": "2-seal",
+          "title": "2. SEAL"
         },
         {
-          "anchor": "4-tacit-starfish-v2-public-preview-0115-stable",
-          "title": "4. Tacit & STARFISH V2 (Public Preview \u00b7 `0.11.5` Stable)"
+          "anchor": "3-aztec-private-preview",
+          "title": "3. Aztec Private Preview"
+        },
+        {
+          "anchor": "4-tacit-starfish-v2",
+          "title": "4. Tacit & STARFISH V2"
         },
         {
           "anchor": "try-combining-with",
