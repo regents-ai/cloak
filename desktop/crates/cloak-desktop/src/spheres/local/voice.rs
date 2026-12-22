@@ -4,7 +4,7 @@
 use crate::spheres::local::{
     catalog::friendly_os_name,
     content_tools::{read_input_raw, read_input_trimmed},
-    models_swarm::download_progress,
+    model_download::download_progress,
     registry::{
         direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
     },

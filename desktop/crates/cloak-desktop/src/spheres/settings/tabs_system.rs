@@ -37,8 +37,8 @@ use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
     ActionBar, BrandMark, BreakUiMode as BM, Btn, ConfirmSheet, CopySecretButton, EmptyState,
-    FormPageBuilder, Format, LucideIcon, MetricStrip, NoticeTone, Row, ThemeTokens, UiSurface,
-    VirtualList,
+    FormPageBuilder, Format, LucideIcon, MeterCard, MetricStrip, NoticeTone, Row, ThemeTokens,
+    UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -432,95 +432,103 @@ impl WorkspaceWindow {
         );
     }
 
-    fn add_status_model_sec(&self, p: &mut Page<SysAct>) {
-        let Ok(pin) = cloak_core::models::rewording_model() else {
+    fn add_status_model_sec(
+        &self,
+        pin: &cloak_core::models::RewordingModelSpec,
+        door_installed: bool,
+        p: &mut Page<SysAct>,
+    ) {
+        let (primary_url, all_urls) = Self::rewriter_download_source_urls(pin);
+        if primary_url.is_empty() {
             return;
-        };
-        let Some(url) = pin
-            .files
-            .iter()
-            .find(|f| f.is_weights_gguf())
-            .map(|f| f.download_url("https://huggingface.co"))
-        else {
-            return;
-        };
-        let state = crate::spheres::local::local_ui_entity(&self.window_id, p.cx).read(p.cx);
-        let active = state
-            .active_download
-            .as_ref()
-            .filter(|d| d.matches_model(&pin.name, None));
-        let busy = state.active_download.is_some() && active.is_none();
-        let sess = self.session.read(p.cx);
-        let blocked = active.is_none()
-            && !crate::spheres::local::direct_downloads_allowed(
-                sess.security_profile,
-                sess.offline_session_enforced,
-            );
-        let msg =
-            if blocked {
-                Some(Format::pick(
-                sess.offline_session_enforced,
-                "Turn off Offline Session to download this model.",
-                "Choose All modes in General to download this model, or import it from disk.",
-            ).into())
-            } else {
-                active
-                    .map(|d| {
-                        let v = d.view();
-                        match (v.progress_percent(), v.last_progress.as_ref()) {
-                            (Some(n), Some(pr)) if pr.overall_total_bytes > 0 => format!(
-                                "Downloading model… {} / {} ({n}%)",
-                                Format::bytes(pr.overall_bytes_downloaded),
-                                Format::bytes(pr.overall_total_bytes)
-                            ),
-                            (Some(n), _) => format!("Downloading model… {n}%"),
-                            (None, _) => "Downloading model…".into(),
-                        }
-                    })
-                    .or_else(|| {
-                        state.status_notice.clone().filter(|s| {
-                            s.contains(&pin.label)
-                                || s.contains(&pin.name)
-                                || state.blocked_download_label.as_deref() == Some(&pin.label)
-                        })
-                    })
-            };
-        let dis = busy
-            || blocked
-            || self.is_any_break_ui_active(p.cx)
-            || self.service.has_external_readonly_host();
-        let (title, size, is_active) = (
-            format!("Download {}", pin.label),
-            pin.total_bytes,
-            active.is_some(),
+        }
+        let view = self.rewriter_download_ui(pin, door_installed, p.cx);
+        let copy_btn = CopySecretButton::view_plain(
+            "settings-rewriter-copy-url",
+            "Copy URL",
+            primary_url,
+            false,
+            |t, cx| {
+                t.update_settings_ui(cx, |u| {
+                    u.status_banner = Some("Copied download URL to clipboard.".into())
+                })
+            },
+            p.cx,
         );
-        let btn = self
-            .s_btn(
-                "settings-rewriter-download",
-                Format::pick(is_active, "Cancel", "Download"),
-                dis,
-                move |t, _, cx| t.handle_rewriter_download(&pin, cx),
+        let dismiss_btn = view.dismiss.then(|| {
+            let pin_d = pin.clone();
+            self.s_btn(
+                "settings-rewriter-dismiss",
+                "Dismiss",
+                false,
+                move |t, _, cx| t.dismiss_rewriter_download_notice(&pin_d, cx),
                 p.cx,
             )
-            .primary();
+            .ghost()
+        });
+        let title = if view.installed {
+            format!("{} · Installed", pin.label)
+        } else {
+            format!("Download {}", pin.label)
+        };
         p.sec("settings-group-rewriter-download", title, None);
-        p.note("settings-download-intro",
-            "Tor routes cloud traffic; with rewriting on, Cloak uses this local model alongside Tor \
-             to reword prompts on your device before sending them to a cloud provider.", false);
-        p.kv("Size", format!("{:.2} GB", size as f64 / 1e9));
+        p.note(
+            "settings-download-intro",
+            "Alongside Tor, this model can reword prompts on this device before they reach a cloud provider.",
+            false,
+        );
+        p.kv(
+            "Size",
+            format!(
+                "{} ({})",
+                Format::bytes(pin.total_bytes),
+                Format::plural(pin.files.len(), "file", "files")
+            ),
+        );
         p.kv("From", "huggingface.co");
-        p.note("settings-download-source", url, false);
-        p.note("settings-download-notice",
-            "This download goes directly to huggingface.co and its servers, which see your internet \
-             address and the file you request.", true);
-        if let Some(m) = msg {
-            p.note("settings-download-message", m, true);
+        p.note("settings-download-source", all_urls.join("\n"), false);
+        p.note(
+            "settings-download-notice",
+            "Direct download. Hugging Face and its hosts see your IP address and the requested file.",
+            true,
+        );
+        if let Some(m) = view.message {
+            p.note("settings-download-message", m, false);
         }
-        let bar = ActionBar::new("settings-rewriter-dl-bar")
+        if let Some((pct, tone)) = view.bar {
+            let meter = div()
+                .id("settings-download-progress-bar")
+                .w_full()
+                .px_3()
+                .pb_2()
+                .child(MeterCard::bar(pct, tone, p.cx));
+            p.el(meter);
+        }
+        let mut action_bar = ActionBar::new("settings-rewriter-dl-bar")
             .padded(true)
-            .primary(btn)
-            .render(p.cx);
-        p.el(bar);
+            .secondary(copy_btn);
+        if let Some(dismiss) = dismiss_btn {
+            action_bar = action_bar.secondary(dismiss);
+        }
+        if let Some(label) = view.button {
+            let pin = pin.clone();
+            let action = self.s_btn(
+                "settings-rewriter-download",
+                label,
+                view.disabled,
+                move |t, w, cx| {
+                    crate::spheres::local::ensure_local_inputs(&t.window_id, w, cx);
+                    t.handle_rewriter_download(&pin, cx);
+                },
+                p.cx,
+            );
+            action_bar = if label == "Cancel" {
+                action_bar.secondary(action)
+            } else {
+                action_bar.primary(action.primary())
+            };
+        }
+        p.el(action_bar.render(p.cx));
     }
 
     pub(super) fn render_tab_status_proofs(
@@ -569,8 +577,10 @@ impl WorkspaceWindow {
             Self::run_sys_act,
             cx,
         );
-        if !door.rewrite.model_installed {
-            self.add_status_model_sec(&mut p);
+        if let Ok(pin) = cloak_core::models::rewording_model()
+            && self.should_show_rewriter_download(&pin, door.rewrite.model_installed, p.cx)
+        {
+            self.add_status_model_sec(&pin, door.rewrite.model_installed, &mut p);
         }
         p.sec("settings-group-status", "", Some(A::StatusAndProofs));
         for (k, v) in [

@@ -114,9 +114,32 @@ pub struct AdapterSpec {
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
     pub installed_bytes: u64, pub partial_bytes: u64, #[serde(default)] pub has_partials: bool, pub weights_path: Option<PathBuf>, pub mmproj_path: Option<PathBuf>, pub unfiltered: Option<AdapterStatus>, }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ModelDownloadProgress { pub model_id: String, pub file_path: String,
-    pub file_index: usize, pub total_files: usize, pub file_bytes_downloaded: u64, pub file_total_bytes: u64, pub overall_bytes_downloaded: u64, pub overall_total_bytes: u64,
-    pub reused: bool, }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelDownloadPhase {
+    WaitingForLock,
+    ReusingCache,
+    HashingPartial,
+    #[default]
+    Downloading,
+    Verifying,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadProgress {
+    pub model_id: String,
+    pub file_path: String,
+    pub file_index: usize,
+    pub total_files: usize,
+    pub file_bytes_downloaded: u64,
+    pub file_total_bytes: u64,
+    pub overall_bytes_downloaded: u64,
+    pub overall_total_bytes: u64,
+    pub reused: bool,
+    #[serde(default)]
+    pub phase: ModelDownloadPhase,
+}
+
 #[derive(Debug, Deserialize)] struct RawManifest { models: Vec<RawManifestModel> }
 #[derive(Debug, Deserialize)] struct RawManifestModel { name: String, #[serde(default)] role: String, repo: String, revision: String, #[serde(default)] license: Option<String>,
     #[serde(default)] engine: Option<String>, #[serde(default)] total_bytes: u64, #[serde(default)] answers: Option<RawAnswers>, #[serde(default)] files: Vec<RawManifestFile>,
@@ -546,23 +569,60 @@ fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelErro
             return Err(ModelError::ModifiedModel(file.path.clone())); } } Ok(()) }
 /// Verifies every required file (rejecting empty lists, unsafe paths, symlinks, size mismatches,
 /// and SHA-256 mismatches) and mints an authoritative `VerifiedInstallReceipt`.
-pub fn verify_and_mint_install_receipt(target_id: &str, target_dir: &Path, files: &[ModelFileSpec]) -> Result<VerifiedInstallReceipt, ModelError> {
-    if !is_safe_model_id(target_id) { return Err(ModelError::UnsafePath(target_id.into())); }
-    if files.is_empty() { return Err(ModelError::Manifest(format!("no required files for '{target_id}'"))); }
+pub fn verify_and_mint_install_receipt(
+    target_id: &str,
+    target_dir: &Path,
+    files: &[ModelFileSpec],
+) -> Result<VerifiedInstallReceipt, ModelError> {
+    verify_and_mint_receipt_inner(target_id, target_dir, files, None)
+}
+fn verify_and_mint_receipt_inner(
+    target_id: &str,
+    target_dir: &Path,
+    files: &[ModelFileSpec],
+    cancel: Option<&AtomicBool>,
+) -> Result<VerifiedInstallReceipt, ModelError> {
+    if !is_safe_model_id(target_id) {
+        return Err(ModelError::UnsafePath(target_id.into()));
+    }
+    if files.is_empty() {
+        return Err(ModelError::Manifest(format!("no required files for '{target_id}'")));
+    }
     let (mut verified_files, mut total_bytes) = (Vec::with_capacity(files.len()), 0u64);
     for file in files {
         validate_relative_model_path(&file.path)?;
         let full = target_dir.join(&file.path);
         let sym = fs::symlink_metadata(&full).map_err(|_| ModelError::ModifiedModel(file.path.clone()))?;
-        if !sym.file_type().is_file() { return Err(ModelError::UnsafePath(file.path.clone())); }
-        if !verify_file_sha256(&full, &file.sha256, file.size)? { return Err(ModelError::ModifiedModel(file.path.clone())); }
-        let actual_size = sym.len();
-        total_bytes = total_bytes.checked_add(actual_size).ok_or_else(|| ModelError::Manifest("verified byte count overflow".into()))?;
-        verified_files.push(VerifiedFileRecord { path: file.path.clone(), size_bytes: actual_size, sha256: file.sha256.trim().to_ascii_lowercase() });
+        if !sym.file_type().is_file() {
+            return Err(ModelError::UnsafePath(file.path.clone()));
+        }
+        let (actual_size, expected) = (sym.len(), file.sha256.trim().to_ascii_lowercase());
+        if (file.size > 0 && actual_size != file.size)
+            || expected.len() != 64
+            || hex::encode(hash_stream_cancellable(&full, None, false, cancel)?.1.finalize()) != expected
+        {
+            return Err(ModelError::ModifiedModel(file.path.clone()));
+        }
+        total_bytes = total_bytes
+            .checked_add(actual_size)
+            .ok_or_else(|| ModelError::Manifest("verified byte count overflow".into()))?;
+        verified_files.push(VerifiedFileRecord {
+            path: file.path.clone(),
+            size_bytes: actual_size,
+            sha256: expected,
+        });
     }
-    Ok(VerifiedInstallReceipt { receipt_id: format!("rcpt-{}", uuid::Uuid::new_v4()), target_id: target_id.into(),
-        target_dir: target_dir.to_path_buf(), files: verified_files, total_bytes, verified_at: chrono::Utc::now(), verifier_version: "cloak-core-v1".into() })
+    Ok(VerifiedInstallReceipt {
+        receipt_id: format!("rcpt-{}", uuid::Uuid::new_v4()),
+        target_id: target_id.into(),
+        target_dir: target_dir.to_path_buf(),
+        files: verified_files,
+        total_bytes,
+        verified_at: chrono::Utc::now(),
+        verifier_version: "cloak-core-v1".into(),
+    })
 }
+
 pub fn verify_installed_model(models_dir: &Path, spec: &CatalogModelSpec) -> Result<(), ModelError> { verify_all_files(&installed_model_dir(models_dir, spec), &spec.files) }
 fn adapter_path(models_dir: &Path, spec: &AdapterSpec) -> PathBuf { models_dir.join(&spec.id).join(&spec.file.path) }
 pub fn inspect_adapter_on_disk(models_dir: &Path, spec: AdapterSpec) -> AdapterStatus { let path = adapter_path(models_dir, &spec);
@@ -638,22 +698,182 @@ fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
     let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(g.entry(key).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
 }
+fn model_progress(
+    id: &str,
+    path: &str,
+    idx: (usize, usize),
+    f: (u64, u64),
+    ov: (u64, u64),
+    phase: ModelDownloadPhase,
+) -> ModelDownloadProgress {
+    ModelDownloadProgress {
+        model_id: id.into(),
+        file_path: path.into(),
+        file_index: idx.0,
+        total_files: idx.1,
+        file_bytes_downloaded: f.0,
+        file_total_bytes: if f.1 > 0 { f.1.max(f.0) } else { 0 },
+        overall_bytes_downloaded: ov.0,
+        overall_total_bytes: if ov.1 > 0 { ov.1.max(ov.0) } else { 0 },
+        reused: phase == ModelDownloadPhase::ReusingCache && f.1 > 0 && f.0 == f.1,
+        phase,
+    }
+}
+async fn await_cancellable<T>(
+    cancel: Option<&AtomicBool>,
+    fut: impl std::future::Future<Output = T>,
+) -> Result<T, ModelError> {
+    let Some(flag) = cancel else {
+        return Ok(fut.await);
+    };
+    tokio::pin!(fut);
+    loop {
+        if flag.load(Ordering::SeqCst) {
+            return Err(ModelError::Cancelled);
+        }
+        tokio::select! { biased; val = &mut fut => return Ok(val), _ = tokio::time::sleep(Duration::from_millis(50)) => {} }
+    }
+}
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ModelError> + Send + 'static,
+) -> Result<T, ModelError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| ModelError::Download { path: "worker".into(), detail: e.to_string() })?
+}
+fn hash_stream_cancellable(
+    path: &Path,
+    max_len: Option<u64>,
+    sync_first: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(u64, Sha256), ModelError> {
+    if is_cancelled(cancel) {
+        return Err(ModelError::Cancelled);
+    }
+    if sync_first {
+        OpenOptions::new().read(true).write(true).open(path)?.sync_all()?;
+    }
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if max_len.is_some() && e.kind() == io::ErrorKind::NotFound => return Ok((0, Sha256::new())),
+        Err(e) => return Err(e.into()),
+    };
+    let len = file.metadata()?.len();
+    if max_len.is_some_and(|m| m == 0 || len == 0 || len > m) {
+        return Ok((0, Sha256::new()));
+    }
+    let (mut hasher, mut buf, mut total) = (Sha256::new(), vec![0u8; 1 << 20], 0u64);
+    loop {
+        if is_cancelled(cancel) {
+            return Err(ModelError::Cancelled);
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total = total.saturating_add(n as u64);
+    }
+    Ok((total, hasher))
+}
 /// Downloads pinned model files using up to 8 parallel HTTP Range streams when a file meets
 /// `parallel_threshold` (default 32 MiB) and the server confirms `Accept-Ranges: bytes`.
-#[allow(clippy::too_many_arguments)] pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str,
-    reuse_roots: &[PathBuf], parallel_threshold: u64, cancel: Option<Arc<AtomicBool>>, mut progress_cb: F,) -> Result<(), ModelError> {
-    if !is_safe_model_id(id) { return Err(ModelError::UnsafePath(id.into())); } let target_dir = models_dir.join(id); make_owner_only_dir(&target_dir)?;
-    let _download_guard = model_download_lock(&target_dir).lock_owned().await;
+#[allow(clippy::too_many_arguments)]
+pub async fn download_files_with_cancel<F: FnMut(ModelDownloadProgress)>(
+    models_dir: &Path,
+    id: &str,
+    files: &[ModelFileSpec],
+    base_url: &str,
+    reuse_roots: &[PathBuf],
+    parallel_threshold: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    mut progress_cb: F,
+) -> Result<(), ModelError> {
+    if !is_safe_model_id(id) {
+        return Err(ModelError::UnsafePath(id.into()));
+    }
+    let target_dir = models_dir.join(id);
+    make_owner_only_dir(&target_dir)?;
+    let (total_files, overall_total_bytes) = (files.len(), files.iter().map(|f| f.size).sum::<u64>());
+    let lock = model_download_lock(&target_dir);
+    let owner = Arc::new(match Arc::clone(&lock).try_lock_owned() {
+        Ok(g) => g,
+        Err(_) => {
+            if let Some(f0) = files.first() {
+                let (ov, phase) = ((0, overall_total_bytes), ModelDownloadPhase::WaitingForLock);
+                progress_cb(model_progress(id, &f0.path, (0, total_files), (0, f0.size), ov, phase));
+            }
+            await_cancellable(cancel.as_deref(), lock.lock_owned()).await?
+        }
+    });
     let client = crate::build_https_download_client(Duration::from_secs(30), None, Some("curl/8.7.1"), None)
-        .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?; let total_files = files.len();
-    let overall_total_bytes: u64 = files.iter().map(|f| f.size).sum(); let mut completed_bytes: u64 = 0; for (idx, file) in files.iter().enumerate() {
-        if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); } validate_relative_model_path(&file.path)?;
-        let dest = target_dir.join(&file.path); if let Some(parent) = dest.parent() { make_owner_only_dir(parent)?; }
-        let in_place = dest.is_file() && verify_file_sha256(&dest, &file.sha256, file.size).unwrap_or(false);
-        let reused = !in_place && reuse_local_copy(file, &dest, reuse_roots).await; let part_path = part_file_path(&dest); let ckpt_path = checkpoint_file_path(&part_path);
-        if in_place || reused { if reused { let _ = fs::remove_file(&part_path); let _ = fs::remove_file(&ckpt_path); } completed_bytes = completed_bytes.saturating_add(file.size);
-            progress_cb(ModelDownloadProgress { model_id: id.into(), file_path: file.path.clone(), file_index: idx, total_files,
-                file_bytes_downloaded: file.size, file_total_bytes: file.size, overall_bytes_downloaded: completed_bytes, overall_total_bytes, reused, }); continue; }
+        .map_err(|e| ModelError::Download { path: id.into(), detail: e.to_string() })?;
+    let mut completed_bytes: u64 = 0;
+    for (idx, file) in files.iter().enumerate() {
+        if is_cancelled(cancel.as_deref()) {
+            return Err(ModelError::Cancelled);
+        }
+        validate_relative_model_path(&file.path)?;
+        let dest = target_dir.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            make_owner_only_dir(parent)?;
+        }
+        let expected_sha = file.sha256.trim().to_ascii_lowercase();
+        let in_place = if expected_sha.len() == 64
+            && fs::symlink_metadata(&dest)
+                .ok()
+                .is_some_and(|m| m.file_type().is_file() && (file.size == 0 || m.len() == file.size))
+        {
+            let ov = (completed_bytes, overall_total_bytes);
+            progress_cb(model_progress(
+                id,
+                &file.path,
+                (idx, total_files),
+                (0, file.size),
+                ov,
+                ModelDownloadPhase::Verifying,
+            ));
+            let (p_bg, c_bg) = (dest.clone(), cancel.clone());
+            match run_blocking(move || hash_stream_cancellable(&p_bg, None, false, c_bg.as_deref())).await {
+                Ok((_, h)) => hex::encode(h.finalize()) == expected_sha,
+                Err(ModelError::Cancelled) => return Err(ModelError::Cancelled),
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        let initial = model_progress(
+            id,
+            &file.path,
+            (idx, total_files),
+            (0, file.size),
+            (completed_bytes, overall_total_bytes),
+            ModelDownloadPhase::Downloading,
+        );
+        let reused = !in_place
+            && reuse_local_copy_cancellable(
+                file,
+                &dest,
+                reuse_roots,
+                &initial,
+                cancel.clone(),
+                &mut progress_cb,
+                owner.clone(),
+            )
+            .await?;
+        let part_path = part_file_path(&dest);
+        let ckpt_path = checkpoint_file_path(&part_path);
+        if in_place || reused {
+            if reused {
+                let _ = fs::remove_file(&part_path);
+                let _ = fs::remove_file(&ckpt_path);
+            }
+            completed_bytes = completed_bytes.saturating_add(file.size);
+            let phase = if reused { ModelDownloadPhase::ReusingCache } else { ModelDownloadPhase::Verifying };
+            let ov = (completed_bytes, overall_total_bytes);
+            progress_cb(model_progress(id, &file.path, (idx, total_files), (file.size, file.size), ov, phase));
+            continue;
+        }
         let url = file.download_url(base_url);
         let has_ckpt = ckpt_path.is_file();
         let legacy_part = part_path.is_file() && !has_ckpt;
@@ -662,7 +882,9 @@ fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
                 RangeProbe::Supported => true,
                 RangeProbe::Unsupported => false,
                 RangeProbe::Retryable(detail) => {
-                    if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); }
+                    if is_cancelled(cancel.as_deref()) {
+                        return Err(ModelError::Cancelled);
+                    }
                     return Err(ModelError::Download { path: file.path.clone(), detail });
                 }
             }
@@ -671,27 +893,81 @@ fn model_download_lock(target_dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
         };
         let downloaded = if use_parallel {
             download_parallel_ranges(
-                &url, &part_path, &ckpt_path, file, id, idx, total_files,
-                completed_bytes, overall_total_bytes, cancel.clone(), &mut progress_cb,
-            ).await?
+                &url,
+                &part_path,
+                &ckpt_path,
+                file,
+                id,
+                idx,
+                total_files,
+                completed_bytes,
+                overall_total_bytes,
+                cancel.clone(),
+                &mut progress_cb,
+            )
+            .await?
         } else {
-            if is_cancelled(cancel.as_deref()) { return Err(ModelError::Cancelled); }
-            stream_verified_file(
-                &client, &url, &part_path, file, id, idx, total_files,
-                completed_bytes, overall_total_bytes, cancel.as_deref(), &mut progress_cb,
-            ).await?
+            if is_cancelled(cancel.as_deref()) {
+                return Err(ModelError::Cancelled);
+            }
+            stream_verified_file(&client, &url, &part_path, file, initial, cancel.clone(), &mut progress_cb)
+                .await?
         };
         set_owner_only_file_permissions(&part_path)?;
-        #[cfg(windows)] if dest.exists() { let _ = fs::remove_file(&dest); } fs::rename(&part_path, &dest)?; let _ = fs::remove_file(&ckpt_path);
-        completed_bytes = completed_bytes.saturating_add(downloaded); } Ok(()) }
+        #[cfg(windows)]
+        if dest.exists() {
+            let _ = fs::remove_file(&dest);
+        }
+        fs::rename(&part_path, &dest)?;
+        let _ = fs::remove_file(&ckpt_path);
+        completed_bytes = completed_bytes.saturating_add(downloaded);
+    }
+    Ok(())
+}
 /// Downloads pinned model files and mints a trusted `VerifiedInstallReceipt` only after every file
 /// is finalized and verified on disk.
-#[allow(clippy::too_many_arguments)] pub async fn download_files_verified_with_cancel<F: FnMut(ModelDownloadProgress)>(
-    models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str, reuse_roots: &[PathBuf], parallel_threshold: u64, cancel: Option<Arc<AtomicBool>>, progress_cb: F,
+#[allow(clippy::too_many_arguments)]
+pub async fn download_files_verified_with_cancel<F: FnMut(ModelDownloadProgress)>(
+    models_dir: &Path,
+    id: &str,
+    files: &[ModelFileSpec],
+    base_url: &str,
+    reuse_roots: &[PathBuf],
+    parallel_threshold: u64,
+    cancel: Option<Arc<AtomicBool>>,
+    mut progress_cb: F,
 ) -> Result<VerifiedInstallReceipt, ModelError> {
-    download_files_with_cancel(models_dir, id, files, base_url, reuse_roots, parallel_threshold, cancel, progress_cb).await?;
-    verify_and_mint_install_receipt(id, &models_dir.join(id), files)
+    if !is_safe_model_id(id) {
+        return Err(ModelError::UnsafePath(id.into()));
+    }
+    let Some(last) = files.last() else {
+        return Err(ModelError::Manifest(format!("no required files for '{id}'")));
+    };
+    download_files_with_cancel(
+        models_dir,
+        id,
+        files,
+        base_url,
+        reuse_roots,
+        parallel_threshold,
+        cancel.clone(),
+        &mut progress_cb,
+    )
+    .await?;
+    let (id_bg, dir_bg, files_bg) = (id.to_owned(), models_dir.join(id), files.to_vec());
+    let overall: u64 = files.iter().map(|f| f.size).sum();
+    let idx = (files.len().saturating_sub(1), files.len());
+    progress_cb(model_progress(
+        id,
+        &last.path,
+        idx,
+        (last.size, last.size),
+        (overall, overall),
+        ModelDownloadPhase::Verifying,
+    ));
+    run_blocking(move || verify_and_mint_receipt_inner(&id_bg, &dir_bg, &files_bg, cancel.as_deref())).await
 }
+
 async fn download_files_from_base<F: FnMut(ModelDownloadProgress)>(models_dir: &Path, id: &str, files: &[ModelFileSpec], base_url: &str, reuse_roots: &[PathBuf], progress_cb: F,
 ) -> Result<(), ModelError> { download_files_with_cancel(models_dir, id, files, base_url, reuse_roots, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, None, progress_cb,).await }
 #[derive(Debug, Clone, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] struct SegmentCheckpoint { start: u64, end: u64, completed: u64 }
@@ -706,9 +982,10 @@ async fn probe_range_support(
     client: &reqwest::Client, url: &str, expected_size: u64, has_ckpt: bool, cancel: Option<&AtomicBool>,
 ) -> RangeProbe {
     if is_cancelled(cancel) { return RangeProbe::Retryable("cancelled".into()); }
-    let r = match client.head(url).send().await {
-        Ok(r) => r,
-        Err(e) => return RangeProbe::Retryable(e.to_string()),
+    let r = match await_cancellable(cancel, client.head(url).send()).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return RangeProbe::Retryable(e.to_string()),
+        Err(_) => return RangeProbe::Retryable("cancelled".into()),
     };
     let status = r.status();
     if status.is_success() {
@@ -757,9 +1034,13 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
     cancel: Option<Arc<AtomicBool>>, progress_cb: &mut F,) -> Result<u64, ModelError> { let ckpt = load_or_init_checkpoint(part_path, ckpt_path, file)?;
     let total_counter = Arc::new(AtomicU64::new(ckpt.segments.iter().map(|s| s.completed).sum()));
     let seg_progress: Vec<Arc<AtomicU64>> = ckpt.segments.iter().map(|s| Arc::new(AtomicU64::new(s.completed))).collect();
-    let emit = |cb: &mut F, done: u64| cb(ModelDownloadProgress { model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
-        file_bytes_downloaded: done, file_total_bytes: file.size, overall_bytes_downloaded: completed_before.saturating_add(done),
-        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(done)), reused: false, }); let mut handles = Vec::with_capacity(ckpt.segments.len());
+    let emit = |cb: &mut F, done: u64| {
+        cb(model_progress(
+            model_id, &file.path, (file_index, total_files), (done, file.size),
+            (completed_before.saturating_add(done), overall_total_bytes), ModelDownloadPhase::Downloading,
+        ));
+    };
+    let mut handles = Vec::with_capacity(ckpt.segments.len());
     for (i, seg) in ckpt.segments.iter().enumerate() { if seg.completed > seg.end - seg.start { continue; } let (url_s, part_p, fp, total, req_start, seg_end) = (
             url.to_string(), part_path.to_path_buf(), file.path.clone(), file.size, seg.start + seg.completed, seg.end,);
         let (sa, ga, cf) = (Arc::clone(&seg_progress[i]), Arc::clone(&total_counter), cancel.clone());
@@ -838,6 +1119,7 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
         write_owner_only_atomically(ckpt_path, &b)?;
         Ok(())
     };
+    let mut saved_nonzero_ckpt = ckpt.segments.iter().any(|s| s.completed > 0);
     let mut early_err: Option<ModelError> = None;
     let mut was_cancelled = false;
     while handles_guard.0.iter().any(|h| !h.is_finished()) {
@@ -845,12 +1127,16 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
             was_cancelled = true;
             break;
         }
-        emit(progress_cb, total_counter.load(Ordering::Acquire).min(file.size));
-        if last_ckpt.elapsed() >= Duration::from_secs(2) {
+        let done = total_counter.load(Ordering::Acquire).min(file.size);
+        if done > 0 { emit(progress_cb, done); }
+        let due = last_ckpt.elapsed() >= Duration::from_secs(1)
+            || (!saved_nonzero_ckpt && done > 0 && last_ckpt.elapsed() >= Duration::from_millis(250));
+        if due {
             if let Err(err) = save_ckpt(&ckpt, &seg_progress) {
                 early_err = Some(err);
                 break;
             }
+            if done > 0 { saved_nonzero_ckpt = true; }
             last_ckpt = Instant::now();
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -892,49 +1178,124 @@ fn load_or_init_checkpoint(part_path: &Path, ckpt_path: &Path, file: &ModelFileS
     if was_cancelled || saw_cancelled_worker {
         return Err(ModelError::Cancelled);
     }
-    emit(progress_cb, total_counter.load(Ordering::Acquire));
-    OpenOptions::new().read(true).write(true).open(part_path)?.sync_all()?; let (actual, expected) = (sha256_file_hex_inner(part_path)?, file.sha256.trim().to_ascii_lowercase());
+    let overall_done = completed_before.saturating_add(file.size);
+    progress_cb(model_progress(
+        model_id, &file.path, (file_index, total_files), (file.size, file.size),
+        (overall_done, overall_total_bytes), ModelDownloadPhase::Verifying,
+    ));
+    let p_bg = part_path.to_path_buf();
+    let actual = hex::encode(run_blocking(move || hash_stream_cancellable(&p_bg, None, true, cancel.as_deref())).await?.1.finalize());
+    let expected = file.sha256.trim().to_ascii_lowercase();
     if expected.len() != 64 || actual != expected { let _ = fs::remove_file(part_path); let _ = fs::remove_file(ckpt_path);
         return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual }); } Ok(file.size) }
-#[allow(clippy::too_many_arguments)] async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(client: &reqwest::Client, url: &str, part_path: &Path, file: &ModelFileSpec,
-    model_id: &str, file_index: usize, total_files: usize, completed_before: u64, overall_total_bytes: u64, cancel: Option<&AtomicBool>, progress_cb: &mut F,
-) -> Result<u64, ModelError> { let progress = |downloaded: u64| ModelDownloadProgress { model_id: model_id.into(), file_path: file.path.clone(), file_index, total_files,
-        file_bytes_downloaded: downloaded, file_total_bytes: file.size.max(downloaded), overall_bytes_downloaded: completed_before.saturating_add(downloaded),
-        overall_total_bytes: overall_total_bytes.max(completed_before.saturating_add(downloaded)), reused: false, }; let mut hasher = Sha256::new();
+async fn stream_verified_file<F: FnMut(ModelDownloadProgress)>(
+    client: &reqwest::Client,
+    url: &str,
+    part_path: &Path,
+    file: &ModelFileSpec,
+    initial: ModelDownloadProgress,
+    cancel: Option<Arc<AtomicBool>>,
+    progress_cb: &mut F,
+) -> Result<u64, ModelError> {
+    let progress = |done: u64, phase| ModelDownloadProgress {
+        phase,
+        file_bytes_downloaded: done,
+        overall_bytes_downloaded: initial.overall_bytes_downloaded.saturating_add(done),
+        ..initial.clone()
+    };
     let ckpt_path = checkpoint_file_path(part_path);
     let replace_sparse_ckpt = ckpt_path.is_file();
-    let mut downloaded = if replace_sparse_ckpt { 0 } else { hash_partial_file(part_path, file.size, &mut hasher)? };
-    if downloaded > 0 { progress_cb(progress(downloaded)); }
-    if file.size == 0 || downloaded < file.size { let mut req = client.get(url); if downloaded > 0 { req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-")); }
+    let has_partial = !replace_sparse_ckpt
+        && file.size > 0
+        && fs::metadata(part_path).ok().is_some_and(|m| m.is_file() && m.len() > 0 && m.len() <= file.size);
+    let (mut downloaded, mut hasher) = if has_partial {
+        progress_cb(progress(0, ModelDownloadPhase::HashingPartial));
+        let (p_bg, c_flag, expected) = (part_path.to_path_buf(), cancel.clone(), file.size);
+        run_blocking(move || hash_stream_cancellable(&p_bg, Some(expected), false, c_flag.as_deref())).await?
+    } else {
+        (0, Sha256::new())
+    };
+    if downloaded > 0 && (file.size == 0 || downloaded < file.size) {
+        progress_cb(progress(downloaded, ModelDownloadPhase::Downloading));
+    }
+    if file.size == 0 || downloaded < file.size {
+        let mut req = client.get(url);
+        if downloaded > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={downloaded}-"));
+        }
+        let cancel_ref = cancel.as_deref();
         let map_stream_err = |e: reqwest::Error| {
-            if is_cancelled(cancel) {
+            if is_cancelled(cancel_ref) {
                 ModelError::Cancelled
             } else {
                 ModelError::Download { path: file.path.clone(), detail: e.to_string() }
             }
         };
-        let mut resp = req.send().await.map_err(&map_stream_err)?; if !resp.status().is_success() {
-            return Err(ModelError::Download { path: file.path.clone(), detail: format!("HTTP {}", resp.status()) }); }
+        let mut resp = await_cancellable(cancel_ref, req.send()).await?.map_err(&map_stream_err)?;
+        if !resp.status().is_success() {
+            return Err(ModelError::Download {
+                path: file.path.clone(),
+                detail: format!("HTTP {}", resp.status()),
+            });
+        }
         if replace_sparse_ckpt && resp.status() != reqwest::StatusCode::OK {
             return Err(ModelError::Download {
                 path: file.path.clone(),
                 detail: format!("expected HTTP 200 for fallback download, got {}", resp.status()),
             });
         }
-        if is_cancelled(cancel) { return Err(ModelError::Cancelled); }
-        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT { fs::OpenOptions::new().append(true).open(part_path)? } else {
-            if replace_sparse_ckpt { let _ = fs::remove_file(&ckpt_path); }
-            hasher = Sha256::new(); downloaded = 0; File::create(part_path)? };
-        while let Some(chunk) = resp.chunk().await.map_err(&map_stream_err)? {
-            if is_cancelled(cancel) { out.flush()?; return Err(ModelError::Cancelled); } out.write_all(&chunk)?; hasher.update(&chunk);
-            downloaded = downloaded.saturating_add(chunk.len() as u64); progress_cb(progress(downloaded)); } out.flush()?; out.sync_all()?; }
-    let digest_hex = hex::encode(hasher.finalize()); let expected = file.sha256.trim().to_ascii_lowercase(); if expected.len() != 64 || digest_hex != expected {
-        let _ = fs::remove_file(part_path); return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual: digest_hex }); }
-    if file.size > 0 && downloaded != file.size { let _ = fs::remove_file(part_path); return Err(ModelError::Download { path: file.path.clone(),
-            detail: format!("downloaded byte count mismatch: expected {}, got {downloaded}", file.size), }); } Ok(downloaded) }
-fn hash_partial_file(part_path: &Path, expected_size: u64, hasher: &mut Sha256) -> io::Result<u64> { let Ok(mut part) = File::open(part_path) else { return Ok(0) };
-    let len = part.metadata()?.len(); if expected_size == 0 || len > expected_size { return Ok(0); } let mut buf = vec![0u8; 1 << 20]; loop { let n = part.read(&mut buf)?;
-        if n == 0 { break; } hasher.update(&buf[..n]); } Ok(len) }
+        if is_cancelled(cancel_ref) {
+            return Err(ModelError::Cancelled);
+        }
+        let mut out = if downloaded > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            fs::OpenOptions::new().append(true).open(part_path)?
+        } else {
+            if replace_sparse_ckpt {
+                let _ = fs::remove_file(&ckpt_path);
+            }
+            hasher = Sha256::new();
+            downloaded = 0;
+            File::create(part_path)?
+        };
+        loop {
+            let chunk = match await_cancellable(cancel_ref, resp.chunk()).await {
+                Ok(res) => res.map_err(&map_stream_err)?,
+                Err(ModelError::Cancelled) => {
+                    let _ = out.flush();
+                    return Err(ModelError::Cancelled);
+                }
+                Err(e) => return Err(e),
+            };
+            let Some(chunk) = chunk else { break };
+            if is_cancelled(cancel_ref) {
+                out.flush()?;
+                return Err(ModelError::Cancelled);
+            }
+            out.write_all(&chunk)?;
+            hasher.update(&chunk);
+            downloaded = downloaded.saturating_add(chunk.len() as u64);
+            progress_cb(progress(downloaded, ModelDownloadPhase::Downloading));
+        }
+        progress_cb(progress(downloaded, ModelDownloadPhase::Verifying));
+        out.flush()?;
+        out.sync_all()?;
+    }
+    let digest_hex = hex::encode(hasher.finalize());
+    let expected = file.sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || digest_hex != expected {
+        let _ = fs::remove_file(part_path);
+        return Err(ModelError::ChecksumMismatch { path: file.path.clone(), expected, actual: digest_hex });
+    }
+    if file.size > 0 && downloaded != file.size {
+        let _ = fs::remove_file(part_path);
+        return Err(ModelError::Download {
+            path: file.path.clone(),
+            detail: format!("downloaded byte count mismatch: expected {}, got {downloaded}", file.size),
+        });
+    }
+    Ok(downloaded)
+}
+
 pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> { let mut roots = Vec::new(); if let Some(h) = user_home_dir() {
         roots.extend([h.join(".cache/huggingface/hub"), h.join(".lmstudio/models"), h.join(".ollama/models/blobs")]);
         #[cfg(target_os = "macos")] roots.push(h.join("Library/Caches/llama.cpp"));
@@ -942,40 +1303,139 @@ pub fn local_weight_search_roots(models_dir: &Path) -> Vec<PathBuf> { let mut ro
             roots.push(h.join(".cache/llama.cpp")); } }
     #[cfg(windows)] if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) { roots.push(PathBuf::from(local).join("llama.cpp")); }
     roots.push(models_dir.to_path_buf()); roots } const REUSE_WALK_LIMIT: usize = 4_000;
-async fn reuse_local_copy(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { let (file, dest, roots) = (file.clone(), dest.to_path_buf(), roots.to_vec());
-    tokio::task::spawn_blocking(move || copy_verified_local_file(&file, &dest, &roots)).await.unwrap_or(false) }
+async fn reuse_local_copy_cancellable<F: FnMut(ModelDownloadProgress)>(
+    file: &ModelFileSpec,
+    dest: &Path,
+    roots: &[PathBuf],
+    initial: &ModelDownloadProgress,
+    cancel: Option<Arc<AtomicBool>>,
+    progress_cb: &mut F,
+    owner: Arc<tokio::sync::OwnedMutexGuard<()>>,
+) -> Result<bool, ModelError> {
+    if file.size == 0 || roots.is_empty() {
+        return Ok(false);
+    }
+    if is_cancelled(cancel.as_deref()) {
+        return Err(ModelError::Cancelled);
+    }
+    let (f, d, r) = (file.clone(), dest.to_path_buf(), roots.to_vec());
+    let candidates =
+        tokio::task::spawn_blocking(move || find_reuse_candidates(&f, &r, &d)).await.unwrap_or_default();
+    if is_cancelled(cancel.as_deref()) {
+        return Err(ModelError::Cancelled);
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    progress_cb(ModelDownloadProgress { phase: ModelDownloadPhase::ReusingCache, ..initial.clone() });
+    let (f, d) = (file.clone(), dest.to_path_buf());
+    run_blocking(move || {
+        // A cancelled task cannot stop a running copy. Keep its destination reserved until cleanup.
+        let _owner = owner;
+        copy_verified_candidates(&candidates, &f, &d, cancel.as_deref())
+    })
+    .await
+}
 /// Public synchronous helper reusing a verified local cached weight file via isolated CoW clone
 /// (`clonefile` / `FICLONE`) or full copy, followed by destination SHA-256 verification.
 /// Never hard-links from external writable caches so external mutations cannot tamper with Cloak's copy.
-pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { copy_verified_local_file(file, dest, roots) }
-fn clone_or_copy_isolated(src: &Path, dst: &Path) -> io::Result<()> {
+pub fn reuse_cached_model_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
+    copy_verified_local_file(file, dest, roots)
+}
+fn clone_or_copy_isolated(src: &Path, dst: &Path, cancel: Option<&AtomicBool>) -> Result<(), ModelError> {
     #[cfg(target_os = "macos")]
     {
-        use std::ffi::CString; use std::os::unix::ffi::OsStrExt;
-        unsafe extern "C" { fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int; }
-        if let (Ok(cs), Ok(cd)) = (CString::new(src.as_os_str().as_bytes()), CString::new(dst.as_os_str().as_bytes()))
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int;
+        }
+        if let (Ok(cs), Ok(cd)) =
+            (CString::new(src.as_os_str().as_bytes()), CString::new(dst.as_os_str().as_bytes()))
             && unsafe { clonefile(cs.as_ptr(), cd.as_ptr(), 0) } == 0
-        { return Ok(()); }
+        {
+            return Ok(());
+        }
     }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::io::AsRawFd;
         const FICLONE: libc::c_ulong = 0x4004_9409;
         if let (Ok(sf), Ok(df)) = (File::open(src), OpenOptions::new().write(true).create_new(true).open(dst)) {
-            if unsafe { libc::ioctl(df.as_raw_fd(), FICLONE as _, sf.as_raw_fd()) } == 0 { return Ok(()); }
+            if unsafe { libc::ioctl(df.as_raw_fd(), FICLONE as _, sf.as_raw_fd()) } == 0 {
+                return Ok(());
+            }
             let _ = fs::remove_file(dst);
         }
     }
-    fs::copy(src, dst).map(|_| ())
+    let (mut inp, mut out, mut buf) = (File::open(src)?, File::create(dst)?, vec![0u8; 1 << 20]);
+    loop {
+        if is_cancelled(cancel) {
+            drop(out);
+            let _ = fs::remove_file(dst);
+            return Err(ModelError::Cancelled);
+        }
+        let n = inp.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+    }
+    out.flush()?;
+    Ok(())
 }
-fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool { if file.size == 0 { return false; }
-    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else { return false }; let _ = make_owner_only_dir(parent);
-    for candidate in find_reuse_candidates(file, roots, dest) { if !verify_file_sha256(&candidate, &file.sha256, file.size).unwrap_or(false) { continue; }
+fn copy_verified_candidates(
+    candidates: &[PathBuf],
+    file: &ModelFileSpec,
+    dest: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, ModelError> {
+    let expected = file.sha256.trim().to_ascii_lowercase();
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Ok(false);
+    };
+    if file.size == 0 || expected.len() != 64 {
+        return Ok(false);
+    }
+    let _ = make_owner_only_dir(parent);
+    let sha_ok = |p: &Path| match hash_stream_cancellable(p, None, false, cancel) {
+        Ok((_, h)) => Ok(hex::encode(h.finalize()) == expected),
+        Err(ModelError::Cancelled) => Err(ModelError::Cancelled),
+        Err(_) => Ok(false),
+    };
+    for candidate in candidates {
+        if !sha_ok(candidate)? {
+            continue;
+        }
         let temp = parent.join(format!(".{}.{}.clone", name.to_string_lossy(), uuid::Uuid::new_v4()));
         // Always isolate into a distinct inode (CoW clone or copy) and verify SHA-256 on the destination.
-        if clone_or_copy_isolated(&candidate, &temp).is_ok() && set_owner_only_file_permissions(&temp).is_ok()
-            && verify_file_sha256(&temp, &file.sha256, file.size).unwrap_or(false) && fs::rename(&temp, dest).is_ok() { return true; }
-        let _ = fs::remove_file(&temp); } false }
+        let res = clone_or_copy_isolated(candidate, &temp, cancel).and_then(|()| {
+            let ok = set_owner_only_file_permissions(&temp).is_ok()
+                && sha_ok(&temp)?
+                && fs::metadata(&temp).is_ok_and(|m| m.is_file() && m.len() == file.size)
+                && fs::rename(&temp, dest).is_ok();
+            Ok(ok)
+        });
+        match res {
+            Ok(true) => return Ok(true),
+            Err(ModelError::Cancelled) => {
+                let _ = fs::remove_file(&temp);
+                return Err(ModelError::Cancelled);
+            }
+            _ => {
+                let _ = fs::remove_file(&temp);
+            }
+        }
+    }
+    Ok(false)
+}
+fn copy_verified_local_file(file: &ModelFileSpec, dest: &Path, roots: &[PathBuf]) -> bool {
+    if file.size == 0 {
+        return false;
+    }
+    copy_verified_candidates(&find_reuse_candidates(file, roots, dest), file, dest, None).unwrap_or(false)
+}
+
 fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -> Vec<PathBuf> { let hash_name = file.sha256.trim().to_ascii_lowercase();
     let blob_name = format!("sha256-{hash_name}"); let own_name = Path::new(&file.path).file_name(); let is_candidate = |p: &Path| {
         p != dest && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file() && m.len() == file.size) }; let mut found = Vec::new(); for root in roots {
@@ -987,11 +1447,9 @@ fn find_reuse_candidates(file: &ModelFileSpec, roots: &[PathBuf], dest: &Path) -
                     if name == Some(OsStr::new(&blob_name)) || name == Some(OsStr::new(&hash_name)) || name == own_name { found.insert(0, path); } else { found.push(path); } } } }
     } found }
 fn part_file_path(dest: &Path) -> PathBuf { let mut name = dest.as_os_str().to_os_string(); name.push(".part"); PathBuf::from(name) }
-fn sha256_file_hex_inner(path: &Path) -> io::Result<String> { let mut file = File::open(path)?; let mut hasher = Sha256::new(); let mut buf = [0u8; 64 * 1024]; loop {
-        let n = file.read(&mut buf)?; if n == 0 { break; } hasher.update(&buf[..n]); } Ok(hex::encode(hasher.finalize())) }
 fn verify_file_sha256(path: &Path, expected_hex: &str, expected_size: u64) -> io::Result<bool> { let meta = fs::metadata(path)?;
     let expected = expected_hex.trim().to_ascii_lowercase(); if !meta.is_file() || (expected_size > 0 && meta.len() != expected_size) || expected.len() != 64 { return Ok(false); }
-    Ok(sha256_file_hex_inner(path)? == expected) }
+    Ok(crate::trust_bundle::sha256_file_hex(path)? == expected) }
 pub fn delete_model_files(models_dir: &Path, model_id: &str) -> Result<bool, ModelError> { if !is_safe_model_id(model_id) { return Err(ModelError::UnsafePath(model_id.into())); }
     let dir = models_dir.join(model_id); if !dir.exists() { return Ok(false); } fs::remove_dir_all(&dir)?; Ok(true) }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]

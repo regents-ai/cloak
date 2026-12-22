@@ -9,8 +9,9 @@ use crate::spheres::local::catalog::{
 use crate::spheres::local::content_tools::read_input_trimmed;
 use crate::spheres::local::model_download::{
     ActiveDownloadView, ActiveModelDownload, ModelDownloadEvent, ModelDownloadOutcome,
-    ModelDownloadRequest, ModelDownloadStartError, adapter_catalog_spec,
-    delete_curated_model_on_disk, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
+    ModelDownloadRequest, ModelDownloadStartError, active_download_line,
+    active_download_short_status, adapter_catalog_spec, delete_curated_model_on_disk,
+    format_download_progress_notice, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
     scan_local_models_dir_readonly, spawn_model_download, validate_model_download_request,
 };
 #[cfg(feature = "pack-p2p-serving")]
@@ -31,7 +32,7 @@ use cloak_core::local_models_studio::{
 };
 use cloak_core::models::{
     AdapterSpec, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
-    ModelDownloadProgress, default_models_dir, detect_system_memory_gib, inspect_model_on_disk,
+    default_models_dir, detect_system_memory_gib, inspect_model_on_disk,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
@@ -1007,10 +1008,6 @@ impl WorkspaceWindow {
                         .as_ref()
                         .is_some_and(|dl| dl.matches_model(aid, Some(aid)));
                     let cancelling = is_dl && active_dl.as_ref().is_some_and(|dl| dl.cancelling);
-                    let pct = active_dl
-                        .as_ref()
-                        .filter(|_| is_dl)
-                        .and_then(ActiveDownloadView::progress_percent);
                     let sz = Format::bytes(row.adapter.file.size);
                     let scale = row
                         .adapter
@@ -1020,12 +1017,9 @@ impl WorkspaceWindow {
                     let models = row.model_labels.join(", ");
                     let sub = if installed {
                         format!("Installed ({sz}{scale}) · SHA-256 verified · Applies to: {models}")
-                    } else if is_dl {
-                        let prog = pct.map_or_else(|| "Downloading…".into(), |p| format!("{p}%"));
-                        format!(
-                            "{} ({sz}{scale}) · {prog} · Applies to: {models}",
-                            Format::pick(cancelling, "Cancelling download", "Downloading")
-                        )
+                    } else if let Some(dl) = active_dl.as_ref().filter(|_| is_dl) {
+                        let status = active_download_short_status(dl);
+                        format!("{status} ({sz}{scale}) · Applies to: {models}")
                     } else if !online_ok {
                         format!("{sz}{scale} · Paused in {mode} · Applies to: {models}")
                     } else {
@@ -1816,7 +1810,7 @@ impl WorkspaceWindow {
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak_self, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(500))
+                .timer(Duration::from_millis(2_500))
                 .await;
             let abort_gen = weak_ent
                 .update(cx, |s, _| {
@@ -3551,21 +3545,6 @@ pub(super) fn active_button_style(active: bool) -> Btn {
     if active { Btn::Primary } else { Btn::Ghost }
 }
 
-pub(super) fn percent_u64(done: u64, total: u64) -> u64 {
-    if total > 0 {
-        (((done as u128) * 100) / (total as u128)).min(100) as u64
-    } else {
-        0
-    }
-}
-
-pub(super) fn download_progress(done: u64, total: u64) -> (u64, String) {
-    (
-        percent_u64(done, total),
-        format!("{} / {}", Format::bytes(done), Format::bytes(total)),
-    )
-}
-
 fn render_models_return_bar(
     ret_label: &'static str,
     ret_url: &'static str,
@@ -3825,28 +3804,6 @@ impl SwarmDownloads {
     }
 }
 
-fn model_progress(prog: &ModelDownloadProgress) -> (u64, String, String, bool) {
-    let total = prog.overall_total_bytes.max(prog.overall_bytes_downloaded);
-    let (pct, bytes) = download_progress(prog.overall_bytes_downloaded, total);
-    let file = format!(
-        "file {}/{}",
-        prog.file_index.saturating_add(1),
-        prog.total_files.max(1)
-    );
-    let verifying = total > 0 && prog.overall_bytes_downloaded >= total;
-    (pct, bytes, file, verifying)
-}
-
-fn format_download_progress_notice(name: &str, prog: &ModelDownloadProgress) -> String {
-    let (pct, bytes, file, verifying) = model_progress(prog);
-    let reused_tag = Format::pick(prog.reused, " (reused from local cache)", "");
-    if verifying {
-        format!("Verifying SHA-256 for {name} ({bytes} · {file}){reused_tag}…")
-    } else {
-        format!("Downloading {name}: {bytes} ({pct}%) · {file}{reused_tag}")
-    }
-}
-
 fn format_cancelled_download_notice(
     display_name: &str,
     status: &cloak_core::models::InstalledModelStatus,
@@ -3872,6 +3829,8 @@ fn stopped_download_notice(
         )
     } else if saved > 0 {
         format!("Saved {} on disk for resume.", Format::bytes(saved))
+    } else if status.has_partials {
+        "Partial checkpoint ready to resume.".into()
     } else {
         Format::pick(
             unexpected,
@@ -3884,37 +3843,13 @@ fn stopped_download_notice(
 }
 
 fn render_active_download_progress(dl: &ActiveDownloadView, cx: &App) -> Div {
-    let (pct, status_line) = if let Some(prog) = &dl.last_progress {
-        let (pct, bytes, file, verifying) = model_progress(prog);
-        let action = if dl.cancelling {
-            "Cancelling"
-        } else if verifying {
-            "Verifying SHA-256"
-        } else {
-            "Downloading"
-        };
-        let reused_note = Format::pick(prog.reused, " · reused from local cache", "");
-        let path = Format::middle_truncate(&prog.file_path, 36);
-        (
-            pct,
-            format!("{action} {bytes} ({pct}%) · {file}: {path}{reused_note}"),
-        )
-    } else if dl.cancelling {
-        (0, "Cancelling active download…".to_owned())
-    } else {
-        (
-            0,
-            format!(
-                "Connecting to download ({} across {})…",
-                Format::bytes(dl.total_bytes),
-                Format::plural(dl.total_files, "file", "files")
-            ),
-        )
-    };
+    let (pct, status_line) = active_download_line(dl);
     UiSurface::col()
         .gap_1()
         .child(UiSurface::quiet(status_line, cx))
-        .child(MeterCard::bar(pct, NoticeTone::InfoBlue, cx))
+        .when_some(pct, |col, p| {
+            col.child(MeterCard::bar(p, NoticeTone::InfoBlue, cx))
+        })
 }
 
 fn model_download_button(

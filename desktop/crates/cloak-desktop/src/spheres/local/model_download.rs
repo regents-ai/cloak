@@ -23,6 +23,296 @@ use std::path::PathBuf;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
+use crate::spheres::local::registry::direct_downloads_allowed;
+use crate::spheres::local::state::{LocalUiState, LocalWorkspaceGlobal};
+use crate::workspace::WorkspaceWindow;
+use cloak_core::models::{
+    DEFAULT_HUGGINGFACE_BASE_URL, ModelDownloadPhase, ModelDownloadProgress, RewordingModelSpec,
+};
+use cloak_ui_kit::{Format, NoticeTone};
+use gpui_kit::{App, Context};
+
+fn percent_u64(done: u64, total: u64) -> u64 {
+    if total > 0 {
+        (((done as u128) * 100) / (total as u128)).min(100) as u64
+    } else {
+        0
+    }
+}
+
+pub(super) fn download_progress(done: u64, total: u64) -> (u64, String) {
+    (
+        percent_u64(done, total),
+        format!("{} / {}", Format::bytes(done), Format::bytes(total)),
+    )
+}
+
+fn describe_model_progress(
+    prog: &ModelDownloadProgress,
+) -> (Option<u64>, &'static str, Option<String>, String) {
+    let file = format!(
+        "file {}/{}",
+        prog.file_index.saturating_add(1),
+        prog.total_files.max(1)
+    );
+    let (ov_done, ov_tot) = (prog.overall_bytes_downloaded, prog.overall_total_bytes);
+    let (f_done, f_tot) = (prog.file_bytes_downloaded, prog.file_total_bytes);
+    let fmt = |done, total: u64| -> (Option<u64>, Option<String>) {
+        if done == 0 || total == 0 {
+            return (None, None);
+        }
+        let (p, b) = download_progress(done, total.max(done));
+        (Some(p), Some(format!("{b} ({p}%)")))
+    };
+    let (pct, label, detail) = match prog.phase {
+        ModelDownloadPhase::WaitingForLock => (None, "Waiting for another download", None),
+        ModelDownloadPhase::ReusingCache => {
+            let (p, d) = if f_tot > 0 && f_done >= f_tot {
+                fmt(ov_done, ov_tot)
+            } else {
+                (None, None)
+            };
+            let lbl = Format::pick(p.is_some(), "Reused local cache", "Reusing local cache");
+            (p, lbl, d)
+        }
+        ModelDownloadPhase::HashingPartial => (None, "Checking saved partial", None),
+        ModelDownloadPhase::Verifying => (None, "Verifying SHA-256", None),
+        ModelDownloadPhase::Downloading if ov_done == 0 && f_done == 0 => (
+            None,
+            "Connecting",
+            (ov_tot > 0).then(|| Format::bytes(ov_tot)),
+        ),
+        ModelDownloadPhase::Downloading if ov_tot > 0 && ov_done >= ov_tot => {
+            (None, "Verifying SHA-256", None)
+        }
+        ModelDownloadPhase::Downloading => {
+            let (p, d) = fmt(ov_done, ov_tot);
+            (p, "Downloading", d.or_else(|| Some(Format::bytes(ov_done))))
+        }
+    };
+    (pct, label, detail, file)
+}
+
+pub(super) fn active_download_short_status(dl: &ActiveDownloadView) -> String {
+    if dl.cancelling {
+        return "Cancelling…".into();
+    }
+    match &dl.last_progress {
+        None => "Connecting…".into(),
+        Some(p) => match describe_model_progress(p) {
+            (Some(pct), lbl, _, _) => format!("{lbl} ({pct}%)"),
+            (None, lbl, _, _) => format!("{lbl}…"),
+        },
+    }
+}
+
+pub(super) fn format_download_progress_notice(name: &str, prog: &ModelDownloadProgress) -> String {
+    let (_, label, detail, file) = describe_model_progress(prog);
+    match detail {
+        Some(d) => format!("{label} ({name}): {d} · {file}"),
+        None => format!("{label} ({name}) · {file}…"),
+    }
+}
+
+pub(super) fn active_download_line(dl: &ActiveDownloadView) -> (Option<u64>, String) {
+    if let Some(prog) = &dl.last_progress {
+        let (pct, label, detail, file) = describe_model_progress(prog);
+        let path = Format::middle_truncate(&prog.file_path, 36);
+        if dl.cancelling {
+            let (c_pct, c_det) =
+                if prog.overall_bytes_downloaded > 0 && prog.overall_total_bytes > 0 {
+                    let (p, b) =
+                        download_progress(prog.overall_bytes_downloaded, prog.overall_total_bytes);
+                    (Some(p), format!(" {b} ({p}%)"))
+                } else {
+                    (None, String::new())
+                };
+            (c_pct, format!("Cancelling{c_det} · {file}: {path}"))
+        } else {
+            let line = match detail {
+                Some(d) => format!("{label} {d} · {file}: {path}"),
+                None => format!("{label} · {file}: {path}…"),
+            };
+            (pct, line)
+        }
+    } else if dl.cancelling {
+        (None, "Cancelling active download…".to_owned())
+    } else if dl.total_bytes > 0 {
+        (
+            None,
+            format!(
+                "Connecting to download ({} across {})…",
+                Format::bytes(dl.total_bytes),
+                Format::plural(dl.total_files, "file", "files")
+            ),
+        )
+    } else {
+        (None, "Connecting to download…".to_owned())
+    }
+}
+
+fn notice_matches_rewriter(state: &LocalUiState, pin: &RewordingModelSpec) -> Option<String> {
+    state.status_notice.clone().filter(|s| {
+        s.contains(&pin.label)
+            || s.contains(&pin.name)
+            || state.blocked_download_label.as_deref() == Some(pin.label.as_str())
+    })
+}
+
+fn existing_window_local_ui<'a>(window_id: &str, cx: &'a App) -> Option<&'a LocalUiState> {
+    cx.try_global::<LocalWorkspaceGlobal>()?
+        .windows
+        .get(window_id)
+        .map(|ent| ent.read(cx))
+}
+
+#[derive(Default)]
+pub(crate) struct RewriterDownloadView {
+    pub button: Option<&'static str>,
+    pub disabled: bool,
+    pub installed: bool,
+    pub dismiss: bool,
+    pub bar: Option<(u64, NoticeTone)>,
+    pub message: Option<String>,
+}
+
+impl WorkspaceWindow {
+    pub(crate) fn should_show_rewriter_download(
+        &self,
+        pin: &RewordingModelSpec,
+        door_installed: bool,
+        cx: &App,
+    ) -> bool {
+        if !door_installed {
+            return true;
+        }
+        existing_window_local_ui(&self.window_id, cx).is_some_and(|st| {
+            st.active_download
+                .as_ref()
+                .is_some_and(|d| d.matches_model(&pin.name, None))
+                || notice_matches_rewriter(st, pin).is_some()
+        })
+    }
+
+    pub(crate) fn rewriter_download_source_urls(pin: &RewordingModelSpec) -> (String, Vec<String>) {
+        let mut urls = Vec::with_capacity(pin.files.len());
+        if let Some(w) = pin.files.iter().find(|f| f.is_weights_gguf()) {
+            urls.push(w.download_url(DEFAULT_HUGGINGFACE_BASE_URL));
+        }
+        for file in &pin.files {
+            let u = file.download_url(DEFAULT_HUGGINGFACE_BASE_URL);
+            if !urls.contains(&u) {
+                urls.push(u);
+            }
+        }
+        let primary = urls.first().cloned().unwrap_or_default();
+        (primary, urls)
+    }
+
+    pub(crate) fn rewriter_download_ui(
+        &self,
+        pin: &RewordingModelSpec,
+        door_installed: bool,
+        cx: &App,
+    ) -> RewriterDownloadView {
+        use cloak_core::security_profile::SecurityProfile as SP;
+        let state = existing_window_local_ui(&self.window_id, cx);
+        let active = state
+            .and_then(|s| s.active_download.as_ref())
+            .filter(|d| d.matches_model(&pin.name, None));
+        let other_active = state
+            .and_then(|s| s.active_download.as_ref())
+            .filter(|d| !d.matches_model(&pin.name, None));
+        let observed = state.and_then(|s| s.observed_model_statuses.get(&pin.name));
+        let notice = state.and_then(|s| notice_matches_rewriter(s, pin));
+        let sess = self.session.read(cx);
+        let locked = sess.locked;
+        let in_break = self.is_any_break_ui_active(cx);
+        let readonly = self.service.has_external_readonly_host();
+
+        if let Some(dl) = active {
+            let (pct, line) = active_download_line(&dl.view());
+            let bar = pct.map(|p| (p, NoticeTone::InfoBlue));
+            return RewriterDownloadView {
+                button: (!dl.cancelling).then_some("Cancel"),
+                disabled: locked || in_break || readonly,
+                message: Some(line),
+                bar,
+                ..Default::default()
+            };
+        }
+
+        if door_installed || observed.is_some_and(|st| st.installed) {
+            return RewriterDownloadView {
+                installed: true,
+                dismiss: door_installed && notice.is_some(),
+                message: notice,
+                ..Default::default()
+            };
+        }
+
+        let saved = observed.map_or(0, |st| st.installed_bytes.saturating_add(st.partial_bytes));
+        let has_partials = observed.is_some_and(|st| st.has_partials || st.installed_bytes > 0);
+        let btn_label = Format::pick(has_partials, "Resume", "Download");
+        let bar = (saved > 0 && pin.total_bytes > 0)
+            .then(|| (percent_u64(saved, pin.total_bytes), NoticeTone::Neutral));
+        let blocked =
+            !direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
+        let dis = other_active.is_some() || blocked || locked || in_break || readonly;
+        let message = if let Some(other) = other_active {
+            Some(format!("Downloading {} first.", other.display_name))
+        } else if locked {
+            Some("Unlock Cloak to download.".into())
+        } else if readonly {
+            Some("Downloads are unavailable in read-only mode.".into())
+        } else if blocked {
+            let why = if sess.offline_session_enforced {
+                "Offline Session"
+            } else if sess.security_profile == SP::AnonCloud {
+                "Anon only"
+            } else {
+                "Local only"
+            };
+            Some(format!(
+                "{why} blocks direct downloads. You can import a local copy."
+            ))
+        } else {
+            notice.or_else(|| (saved > 0).then(|| format!("{} saved", Format::bytes(saved))))
+        };
+        RewriterDownloadView {
+            button: Some(btn_label),
+            disabled: dis,
+            bar,
+            message,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn dismiss_rewriter_download_notice(
+        &self,
+        pin: &RewordingModelSpec,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ent) = cx
+            .try_global::<LocalWorkspaceGlobal>()
+            .and_then(|g| g.windows.get(&self.window_id))
+            .cloned()
+        else {
+            return;
+        };
+        ent.update(cx, |s, cx| {
+            if notice_matches_rewriter(s, pin).is_some() {
+                s.status_notice = None;
+            }
+            if s.blocked_download_label.as_deref() == Some(pin.label.as_str()) {
+                s.blocked_download_label = None;
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
