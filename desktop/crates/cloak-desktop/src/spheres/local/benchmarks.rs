@@ -1,46 +1,72 @@
-//! Pillar 1, Page 2 (`Local -> Benchmarks`) renderer backed by real `cloak_core::benchmarks`
-//! (`BenchStore`, loopback SSE runner, Ed25519 JCS verification, JSON export, delete, and
-//! strictly opt-in `PrivateCloud && !offline` submission with explicit payload confirmation).
+//! `Local -> Benchmarks`: loopback SSE runner, Ed25519 JCS receipts, export/delete, and opt-in submit.
 
-use crate::spheres::local::break_ui::{BenchmarkReceiptRow, benchmark_receipts_for_mode};
-use crate::spheres::local::catalog::detect_host_hardware;
-use crate::spheres::local::content_tools::read_input_raw;
-use crate::spheres::local::registry::{
-    direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
+use crate::spheres::local::{
+    break_ui::{BenchmarkReceiptRow, benchmark_receipts_for_mode},
+    catalog::detect_host_hardware,
+    content_tools::read_input_raw,
+    registry::{
+        direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
+    },
+    state::{BenchStoreStamp, LocalUiState, local_ui_entity},
 };
-use crate::spheres::local::state::{BenchStoreStamp, LocalUiState, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
-use cloak_core::diagnostics::redact_diagnostic_text;
-use cloak_core::security_profile::SecurityProfile;
-use cloak_core::storage::file_stamp;
+use cloak_core::{
+    diagnostics::redact_diagnostic_text, security_profile::SecurityProfile, storage::file_stamp,
+};
 use cloak_desktop_service::domains::benchmarks::{
-    BenchError, BenchStore, BenchSuiteKind, BenchmarkRunEvent, BenchmarkRunRequest,
+    BenchProgress, BenchStore, BenchSuiteKind, BenchmarkRunEvent, BenchmarkRunRequest,
     BenchmarkSubmitPreview, StoredBenchReceipt, is_strict_loopback_bench_url, verify_envelope,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, ConfirmSheet, Format, NoticeTone, PageHeader, PostureBanner,
-    PrivacyBadgeTone, ProgressRow, Row, StatusPill, UiSurface,
+    BreakUiMode, Btn, ConfirmSheet, FormPageBuilder, Format, NoticeTone, PageHeader,
+    PrivacyBadgeTone, ProgressRow, StatusPill, UiSurface,
 };
 use gpui_kit::component::{
     Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
+    sheet::Sheet,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::path::Path;
+
+const SUITES: &[(&str, &str)] = &[
+    ("speed-mem-v1", "speed-mem-v1"),
+    ("tool-call-v1", "tool-call-v1"),
+];
 
 fn safe_permalink(raw: &str) -> Option<&str> {
-    let url = raw.trim();
-    (url.len() <= 512
-        && url.starts_with("https://")
-        && !url.chars().any(|ch| ch.is_control() || ch.is_whitespace()))
-    .then_some(url)
+    let u = raw.trim();
+    let ok = u.len() <= 512
+        && u.starts_with("https://")
+        && !u.chars().any(|c| c.is_control() || c.is_whitespace());
+    ok.then_some(u)
 }
 
 fn is_cloak_signed(signer: Option<&str>, tier: &str) -> bool {
     signer.is_some() && tier == "cloak_signed"
+}
+
+fn bench_stamp(data_dir: &Path) -> BenchStoreStamp {
+    let s = BenchStore::new(data_dir);
+    (
+        file_stamp(&s.receipts_dir()),
+        file_stamp(&s.submissions_index_path()),
+    )
+}
+
+fn receipt_badge(r: &BenchmarkReceiptRow, cx: &App) -> Div {
+    let (lbl, tone) = if r.verified_signature {
+        ("Ed25519 Verified", PrivacyBadgeTone::LocalOnly)
+    } else if r.evidence_tier == "self_reported" {
+        ("Unsigned", PrivacyBadgeTone::Caution)
+    } else {
+        ("Signature invalid", PrivacyBadgeTone::Caution)
+    };
+    StatusPill::privacy(lbl, tone, cx)
 }
 
 fn stored_receipt_to_row(r: &StoredBenchReceipt) -> BenchmarkReceiptRow {
@@ -53,20 +79,23 @@ fn stored_receipt_to_row(r: &StoredBenchReceipt) -> BenchmarkReceiptRow {
         Err(_) => (false, "invalid".into(), None),
     };
     let p = &r.verification.payload;
-    let mut parts = vec![p.metrics.headline_value.clone()];
-    if let Some(ttft) = p.metrics.ttft_ms {
-        parts.push(format!("TTFT {ttft} ms"));
-    }
-    parts.push(format!("{:.1} GB peak", p.metrics.peak_ram_gb));
-    let suite_label = match (p.metrics.cases_ok, p.metrics.cases_total) {
-        (Some(ok), Some(total)) => format!("{} ({ok}/{total})", p.suite.id),
+    let ttft = p
+        .metrics
+        .ttft_ms
+        .map_or_else(String::new, |ms| format!(" · TTFT {ms} ms"));
+    let suite = match (p.metrics.cases_ok, p.metrics.cases_total) {
+        (Some(ok), Some(tot)) => format!("{} ({ok}/{tot})", p.suite.id),
         _ => p.suite.id.clone(),
     };
+    let headline = format!(
+        "{}{ttft} · {:.1} GB peak",
+        p.metrics.headline_value, p.metrics.peak_ram_gb
+    );
     BenchmarkReceiptRow {
         id: r.envelope.payload_sha256.clone(),
         model_name: p.model.display_name.clone(),
-        suite: suite_label,
-        headline: parts.join(" · "),
+        suite,
+        headline,
         sha256_short: format!("sha256:{:.16}", r.envelope.payload_sha256),
         submitted: r.submission.is_some(),
         verified_signature,
@@ -77,8 +106,34 @@ fn stored_receipt_to_row(r: &StoredBenchReceipt) -> BenchmarkReceiptRow {
     }
 }
 
+fn progress_card(p: &BenchProgress, cx: &App) -> Stateful<Div> {
+    let frac = if p.total_units > 0 {
+        (p.completed_units as f32 / p.total_units as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let detail = [
+        Some(format!("{}/{} units", p.completed_units, p.total_units)),
+        p.live_tok_per_sec
+            .filter(|v| v.is_finite())
+            .map(|t| format!("{t:.1} tok/s")),
+        p.live_ttft_ms.map(|ms| format!("TTFT {ms} ms")),
+        p.cases_passed.map(|ok| format!("{ok} passed")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let pct = format!("{}%", (frac * 100.0).round() as u32);
+    let title = format!("Live Loopback Benchmark · {}", p.stage);
+    let row = ProgressRow::new(title, frac, pct)
+        .subtitle(detail)
+        .render(cx);
+    UiSurface::card("bench-live-progress-card", cx).child(row)
+}
+
 impl LocalUiState {
-    fn next_benchmark_run(&mut self) -> u64 {
+    fn reset_bench_run(&mut self) -> u64 {
         if let Some(mut run) = self.active_benchmark.take() {
             run.request_cancel();
         }
@@ -86,35 +141,12 @@ impl LocalUiState {
         self.benchmark_gen
     }
 
-    fn next_benchmark_submit(&mut self) -> u64 {
-        if let Some(mut submit) = self.active_bench_submit.take() {
-            submit.cancel_and_abort();
+    fn reset_bench_submit(&mut self) -> u64 {
+        if let Some(mut sub) = self.active_bench_submit.take() {
+            sub.cancel_and_abort();
         }
         self.bench_submit_gen = self.bench_submit_gen.saturating_add(1);
         self.bench_submit_gen
-    }
-
-    fn finish_benchmark_run(
-        &mut self,
-        generation: u64,
-        notice: String,
-        receipts: Option<(Vec<StoredBenchReceipt>, BenchStoreStamp)>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.benchmark_gen != generation {
-            return false;
-        }
-        if let Some(mut run) = self.active_benchmark.take() {
-            run.mark_finished();
-        }
-        self.bench_running = false;
-        self.bench_progress = None;
-        if let Some((rows, stamp)) = receipts {
-            self.set_bench_receipts(rows, stamp);
-        }
-        self.status_notice = Some(notice);
-        cx.notify();
-        true
     }
 
     fn set_bench_receipts(&mut self, rows: Vec<StoredBenchReceipt>, stamp: BenchStoreStamp) {
@@ -125,271 +157,248 @@ impl LocalUiState {
 }
 
 impl WorkspaceWindow {
-    fn bench_store_stamp(&self) -> BenchStoreStamp {
-        let store = BenchStore::new(&self.service.data_dir());
+    fn bench_locked(&self, cx: &App) -> bool {
+        self.session.read(cx).locked || !self.service.snapshot().is_ok_and(|s| !s.locked)
+    }
+
+    fn bench_guard(&mut self, action: &str, block_preview: bool, cx: &mut Context<Self>) -> bool {
+        if self.bench_locked(cx) || (block_preview && self.is_any_break_ui_active(cx)) {
+            self.set_local_status_notice(format!("Unlock Cloak before {action}."), cx);
+            return false;
+        }
+        true
+    }
+
+    fn bench_err(&mut self, op: &str, err: impl std::fmt::Display, cx: &mut Context<Self>) {
+        let msg = format!("{op}: {}", redact_diagnostic_text(&err.to_string()));
+        self.set_local_status_notice(msg, cx);
+    }
+
+    fn load_bench_store(&self) -> (Vec<StoredBenchReceipt>, BenchStoreStamp) {
         (
-            file_stamp(&store.receipts_dir()),
-            file_stamp(&store.submissions_index_path()),
+            self.service.benchmark_list_receipts().unwrap_or_default(),
+            bench_stamp(&self.service.data_dir()),
         )
     }
 
-    fn fresh_bench_receipts(&self) -> (Vec<StoredBenchReceipt>, BenchStoreStamp) {
-        let rows = self.service.benchmark_list_receipts().unwrap_or_default();
-        (rows, self.bench_store_stamp())
-    }
-
-    fn sync_benchmark_receipts_from_store(&self, force: bool, cx: &mut Context<Self>) {
-        let live_stamp = self.bench_store_stamp();
+    fn sync_bench_receipts(&self, force: bool, cx: &mut Context<Self>) {
+        let stamp = bench_stamp(&self.service.data_dir());
         let ent = local_ui_entity(&self.window_id, cx);
         let ui = ent.read(cx);
-        if force || !ui.bench_receipts_loaded || ui.bench_store_stamp != Some(live_stamp) {
+        if force || !ui.bench_receipts_loaded || ui.bench_store_stamp != Some(stamp) {
             let loaded = self.service.benchmark_list_receipts().unwrap_or_default();
-            ent.update(cx, |state, _| state.set_bench_receipts(loaded, live_stamp));
+            ent.update(cx, |s, _| s.set_bench_receipts(loaded, stamp));
+            if force {
+                cx.notify();
+            }
+        }
+    }
+
+    fn update_bench_gen(
+        &mut self,
+        expected_gen: u64,
+        f: impl FnOnce(&mut LocalUiState),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ok = local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
+            if s.benchmark_gen != expected_gen {
+                return false;
+            }
+            f(s);
+            cx.notify();
+            true
+        });
+        cx.notify();
+        ok
+    }
+
+    fn validate_submittable(&self, rid: &str) -> Result<StoredBenchReceipt, String> {
+        let receipt = self
+            .service
+            .benchmark_list_receipts()
+            .ok()
+            .and_then(|v| v.into_iter().find(|r| r.envelope.payload_sha256 == rid))
+            .ok_or_else(|| "Benchmark receipt is no longer present on disk.".to_owned())?;
+        if receipt.submission.is_some() {
+            return Err("This benchmark receipt was already submitted.".into());
+        }
+        match verify_envelope(&receipt.envelope) {
+            Ok(v) if is_cloak_signed(v.signer_key_id.as_deref(), &v.evidence_tier) => Ok(receipt),
+            Ok(_) => Err("Submission blocked: missing verified Cloak Ed25519 signature.".into()),
+            Err(e) => Err(format!(
+                "Submission blocked: signature check failed ({}).",
+                redact_diagnostic_text(&e.to_string())
+            )),
         }
     }
 
     fn start_local_benchmark_run(
         &mut self,
         suite_str: &'static str,
-        endpoint_override: String,
-        model_override: String,
+        ep_raw: String,
+        model_id: String,
         cx: &mut Context<Self>,
     ) {
-        let door_port = self.host_readonly.read(cx).host.door_port;
-        let endpoint = if endpoint_override.trim().is_empty() {
-            format!("http://127.0.0.1:{door_port}")
-        } else {
-            endpoint_override.trim().to_owned()
+        let port = self.host_readonly.read(cx).host.door_port;
+        let endpoint = match ep_raw.trim() {
+            "" => format!("http://127.0.0.1:{port}"),
+            custom => custom.to_owned(),
         };
         if !is_strict_loopback_bench_url(&endpoint) {
-            return self.set_local_status_notice(
-                format!(
-                    "Refused non-loopback benchmark endpoint '{endpoint}'. \
-                     Benchmarks only connect to 127.0.0.1, localhost, or [::1]."
-                ),
-                cx,
+            let msg = format!(
+                "Refused non-loopback endpoint '{endpoint}'. Use 127.0.0.1, localhost, or [::1]."
             );
+            return self.set_local_status_notice(msg, cx);
         }
         let suite = BenchSuiteKind::parse(suite_str).unwrap_or(BenchSuiteKind::SpeedMem);
-        let ent = local_ui_entity(&self.window_id, cx);
-        let next_gen = ent.update(cx, |state, _| state.next_benchmark_run());
+        let next_gen = local_ui_entity(&self.window_id, cx).update(cx, |s, _| s.reset_bench_run());
         let req = BenchmarkRunRequest {
             suite,
             endpoint: endpoint.clone(),
-            model_id: model_override,
+            model_id,
             display_name: None,
             runtime_engine: "Local server".into(),
             api_key: None,
         };
         let (handle, rx) = match self.service.benchmark_start_run(next_gen, req) {
             Ok(pair) => pair,
-            Err(err) => return self.set_local_status_notice(err.to_string(), cx),
+            Err(e) => return self.set_local_status_notice(e.to_string(), cx),
         };
         self.update_local_ui(cx, |s| {
             s.active_benchmark = Some(handle);
             s.bench_running = true;
             s.bench_progress = None;
             s.status_notice = Some(format!(
-                "Running deterministic suite '{}' against {} (loopback only, 0 bytes out)…",
-                suite.id(),
-                endpoint
+                "Running '{}' against {endpoint} (loopback only, 0 bytes out)…",
+                suite.id()
             ));
         });
-
-        let weak_ent = ent.downgrade();
-        cx.spawn(async move |weak_self, cx| {
-            let mut receipts = None;
+        cx.spawn(async move |weak, cx| {
+            let mut reload = false;
             let notice = loop {
                 match rx.recv().await {
-                    Ok(BenchmarkRunEvent::Progress(progress)) => {
-                        let keep = weak_ent
-                            .update(cx, |state, cx| {
-                                if state.benchmark_gen != next_gen {
-                                    return false;
-                                }
-                                state.bench_progress = Some(progress);
-                                cx.notify();
-                                true
-                            })
-                            .unwrap_or(false);
-                        let _ = weak_self.update(cx, |_, cx| cx.notify());
-                        if !keep {
+                    Ok(BenchmarkRunEvent::Progress(p)) => {
+                        let keep = weak.update(cx, |t, cx| {
+                            t.update_bench_gen(next_gen, |s| s.bench_progress = Some(p), cx)
+                        });
+                        if !keep.unwrap_or(false) {
                             return;
                         }
                     }
-                    Ok(BenchmarkRunEvent::Completed(stored)) => {
-                        let payload = &stored.verification.payload;
-                        receipts = weak_self
-                            .update(cx, |this, _| this.fresh_bench_receipts())
-                            .ok();
+                    Ok(BenchmarkRunEvent::Completed(st)) => {
+                        reload = true;
+                        let p = &st.verification.payload;
                         break format!(
                             "Saved Ed25519-signed receipt for {}: {} (sha256:{:.12}).",
-                            payload.model.display_name,
-                            payload.metrics.headline_value,
-                            stored.envelope.payload_sha256
+                            p.model.display_name,
+                            p.metrics.headline_value,
+                            st.envelope.payload_sha256
                         );
                     }
                     Ok(BenchmarkRunEvent::Cancelled) => break "Benchmark cancelled.".into(),
-                    Ok(BenchmarkRunEvent::Failed(msg)) => {
-                        break format!("Benchmark stopped: {msg}");
-                    }
+                    Ok(BenchmarkRunEvent::Failed(m)) => break format!("Benchmark stopped: {m}"),
                     Err(_) => break "Benchmark stopped unexpectedly.".into(),
                 }
             };
-            let matched = weak_ent
-                .update(cx, |state, cx| {
-                    state.finish_benchmark_run(next_gen, notice, receipts, cx)
-                })
-                .unwrap_or(false);
-            if matched {
-                let _ = weak_self.update(cx, |_, cx| cx.notify());
-            }
+            let _ = weak.update(cx, |t, cx| {
+                let fresh = reload.then(|| t.load_bench_store());
+                t.update_bench_gen(
+                    next_gen,
+                    |s| {
+                        if let Some(mut run) = s.active_benchmark.take() {
+                            run.mark_finished();
+                        }
+                        s.bench_running = false;
+                        s.bench_progress = None;
+                        if let Some((rows, stamp)) = fresh {
+                            s.set_bench_receipts(rows, stamp);
+                        }
+                        s.status_notice = Some(notice);
+                    },
+                    cx,
+                );
+            });
         })
         .detach();
     }
 
-    fn cancel_local_benchmark_run(&mut self, cx: &mut Context<Self>) {
-        self.update_local_ui(cx, |state| {
-            state.next_benchmark_run();
-            state.bench_running = false;
-            state.bench_progress = None;
-            state.status_notice = Some("Cancelled active loopback benchmark.".into());
+    fn reject_submit(&self, msg: String, cx: &mut Context<Self>) {
+        self.update_local_ui(cx, |s| {
+            s.bench_pending_submit_preview = None;
+            s.status_notice = Some(msg);
         });
     }
 
-    fn cancel_benchmark_submit(&mut self, cx: &mut Context<Self>) {
-        self.update_local_ui(cx, |state| {
-            state.next_benchmark_submit();
-            state.bench_pending_submit_preview = None;
-            state.status_notice = Some("Cancelled opt-in benchmark receipt submission.".into());
-        });
-    }
-
-    fn reject_benchmark_submit(&self, notice: impl Into<String>, cx: &mut Context<Self>) {
-        self.update_local_ui(cx, |state| {
-            state.bench_pending_submit_preview = None;
-            state.status_notice = Some(notice.into());
-        });
-    }
-
-    fn stored_benchmark_receipt(&self, rid: &str) -> Option<StoredBenchReceipt> {
-        self.service
-            .benchmark_list_receipts()
-            .ok()?
-            .into_iter()
-            .find(|item| item.envelope.payload_sha256 == rid)
-    }
-
-    fn confirm_submit_benchmark_receipt(&mut self, payload_sha256: String, cx: &mut Context<Self>) {
-        self.ensure_local_session_policy_observer(cx);
-        let Ok(live_snap) = self.service.snapshot() else {
-            return self.reject_benchmark_submit("Could not read live Cloak session snapshot.", cx);
-        };
-        if live_snap.locked {
-            return self.reject_benchmark_submit(
-                "Unlock Cloak before submitting a signed benchmark receipt.",
-                cx,
-            );
-        }
-        if !direct_downloads_allowed(
-            live_snap.security_profile,
-            live_snap.offline_session_enforced,
-        ) || !self.require_local_downloads_allowed(cx)
-        {
-            return self.reject_benchmark_submit(
-                "Opt-in benchmark submission requires Cloud allowed (Private cloud) with Offline Session off.",
-                cx,
-            );
-        }
-        let Some(receipt) = self.stored_benchmark_receipt(&payload_sha256) else {
-            return self
-                .reject_benchmark_submit("Benchmark receipt is no longer present on disk.", cx);
-        };
-        if receipt.submission.is_some() {
-            return self
-                .reject_benchmark_submit("This benchmark receipt was already submitted.", cx);
-        }
-        match verify_envelope(&receipt.envelope) {
-            Ok(verified)
-                if is_cloak_signed(verified.signer_key_id.as_deref(), &verified.evidence_tier) => {}
-            Ok(_) => {
-                return self.reject_benchmark_submit(
-                    "Submission blocked: receipt is missing a verified Cloak Ed25519 signature.",
-                    cx,
-                );
-            }
-            Err(err) => {
-                return self.reject_benchmark_submit(
-                    format!(
-                        "Submission blocked: receipt signature check failed ({}).",
-                        redact_diagnostic_text(&err.to_string())
-                    ),
-                    cx,
-                );
-            }
-        }
-
-        let start_epoch = live_snap.policy_epoch;
-        let start_svc_gen = live_snap.service_generation;
-        let ent = local_ui_entity(&self.window_id, cx);
-        let next_gen = ent.update(cx, |state, _| state.next_benchmark_submit());
-        let submission = self
+    fn preflight_submit(
+        &mut self,
+        sha: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(u64, u64), String> {
+        let snap = self
             .service
-            .benchmark_submit_receipt(next_gen, &payload_sha256, None);
-        let (handle, rx) = match submission {
+            .snapshot()
+            .map_err(|_| "Could not read live session.")?;
+        if snap.locked {
+            return Err("Unlock Cloak before submitting a receipt.".into());
+        }
+        if !direct_downloads_allowed(snap.security_profile, snap.offline_session_enforced)
+            || !self.require_local_downloads_allowed(cx)
+        {
+            return Err(
+                "Opt-in submission requires Private cloud with Offline Session off.".into(),
+            );
+        }
+        self.validate_submittable(sha)?;
+        Ok((snap.policy_epoch, snap.service_generation))
+    }
+
+    fn confirm_submit_benchmark_receipt(&mut self, sha: String, cx: &mut Context<Self>) {
+        self.ensure_local_session_policy_observer(cx);
+        let (start_epoch, start_sgen) = match self.preflight_submit(&sha, cx) {
             Ok(pair) => pair,
-            Err(err) => {
-                return self.reject_benchmark_submit(redact_diagnostic_text(&err.to_string()), cx);
-            }
+            Err(msg) => return self.reject_submit(msg, cx),
+        };
+        let next_gen =
+            local_ui_entity(&self.window_id, cx).update(cx, |s, _| s.reset_bench_submit());
+        let (handle, rx) = match self.service.benchmark_submit_receipt(next_gen, &sha, None) {
+            Ok(pair) => pair,
+            Err(e) => return self.reject_submit(redact_diagnostic_text(&e.to_string()), cx),
         };
         self.update_local_ui(cx, |s| {
             s.active_bench_submit = Some(handle);
             s.bench_pending_submit_preview = None;
-            s.status_notice =
-                Some("Submitting Ed25519 JCS signed benchmark receipt to regents.sh…".into());
+            s.status_notice = Some("Submitting Ed25519 JCS receipt to regents.sh…".into());
         });
-
-        let weak_ent = ent.downgrade();
-        cx.spawn(async move |weak_self, cx| {
-            let result = rx.recv().await;
-            let _ = weak_self.update(cx, |this, cx| {
-                let Some(ent) = weak_ent.upgrade() else {
-                    return;
-                };
+        cx.spawn(async move |weak, cx| {
+            let res = rx.recv().await;
+            let _ = weak.update(cx, |t, cx| {
+                let ent = local_ui_entity(&t.window_id, cx);
                 if ent.read(cx).bench_submit_gen != next_gen {
                     return;
                 }
-                let posture_ok = this.service.snapshot().is_ok_and(|p| {
+                let ok = t.service.snapshot().is_ok_and(|p| {
                     !p.locked
                         && p.policy_epoch == start_epoch
-                        && p.service_generation == start_svc_gen
+                        && p.service_generation == start_sgen
                         && direct_downloads_allowed(p.security_profile, p.offline_session_enforced)
                 });
-                let fresh_receipts = posture_ok.then(|| this.fresh_bench_receipts());
+                let fresh = ok.then(|| t.load_bench_store());
                 ent.update(cx, |s, cx| {
                     if let Some(mut h) = s.active_bench_submit.take() {
                         h.mark_finished();
                     }
-                    let Some((fresh, stamp)) = fresh_receipts else {
-                        s.status_notice = Some(
-                            "Submission outcome discarded after privacy or lock change.".into(),
-                        );
-                        cx.notify();
-                        return;
+                    let Some((rows, stamp)) = fresh else {
+                        let msg = "Submission discarded after privacy or lock change.";
+                        s.status_notice = Some(msg.into());
+                        return cx.notify();
                     };
-                    s.set_bench_receipts(fresh, stamp);
-                    s.status_notice = Some(match result {
+                    s.set_bench_receipts(rows, stamp);
+                    s.status_notice = Some(match res {
                         Ok(Ok(sub)) => {
-                            let safe_link = safe_permalink(&sub.permalink)
-                                .unwrap_or("permalink omitted (invalid URL)");
-                            format!(
-                                "Submitted Ed25519-signed receipt ({}) — {safe_link}",
-                                sub.id
-                            )
+                            let u = safe_permalink(&sub.permalink).unwrap_or("permalink omitted");
+                            format!("Submitted Ed25519-signed receipt ({}) — {u}", sub.id)
                         }
-                        Ok(Err(msg)) => {
-                            format!("Submission stopped: {}", redact_diagnostic_text(&msg))
-                        }
+                        Ok(Err(m)) => format!("Submission stopped: {}", redact_diagnostic_text(&m)),
                         Err(_) => "Submission cancelled.".into(),
                     });
                     cx.notify();
@@ -400,74 +409,52 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn is_live_locked(&self, cx: &Context<Self>) -> bool {
-        self.session.read(cx).locked || self.service.snapshot().map_or(true, |s| s.locked)
-    }
-
-    fn benchmark_error(&mut self, action: &str, err: BenchError, cx: &mut Context<Self>) {
-        let reason = redact_diagnostic_text(&err.to_string());
-        self.set_local_status_notice(format!("{action}: {reason}"), cx);
-    }
-
     fn export_benchmark_receipt(&mut self, rid: &str, cx: &mut Context<Self>) {
-        if self.is_live_locked(cx) || self.is_any_break_ui_active(cx) {
-            return self.set_local_status_notice(
-                "Unlock Cloak before exporting benchmark receipts.".into(),
-                cx,
-            );
+        if !self.bench_guard("exporting benchmark receipts", true, cx) {
+            return;
         }
-        let short: String = rid
+        let hex: String = rid
             .chars()
             .filter(char::is_ascii_hexdigit)
             .take(12)
             .collect();
-        let stem = if short.is_empty() { "receipt" } else { &short };
+        let stem = Format::pick(hex.is_empty(), "receipt", &hex);
         let dest = self
             .service
             .data_dir()
-            .join("benchmarks")
-            .join("exports")
+            .join("benchmarks/exports")
             .join(format!("bench-{stem}.json"));
-        match self
+        let res = self
             .service
             .benchmark_export_receipt_to_file(rid, &dest)
-            .and_then(|path| Ok((path, self.service.benchmark_export_receipt_json(rid)?)))
-        {
+            .and_then(|p| Ok((p, self.service.benchmark_export_receipt_json(rid)?)));
+        match res {
             Ok((path, json)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(json));
-                self.set_local_status_notice(
-                    format!(
-                        "Exported verified JSON receipt to {} and copied to clipboard.",
-                        path.display()
-                    ),
-                    cx,
-                );
+                let msg = format!("Exported verified JSON to {} and copied.", path.display());
+                self.set_local_status_notice(msg, cx);
             }
-            Err(e) => self.benchmark_error("Export failed", e, cx),
+            Err(e) => self.bench_err("Export failed", e, cx),
         }
     }
 
     fn delete_benchmark_receipt(&mut self, rid: &str, cx: &mut Context<Self>) {
-        if self.is_live_locked(cx) || self.is_any_break_ui_active(cx) {
-            return self.set_local_status_notice(
-                "Unlock Cloak before deleting benchmark receipts.".into(),
-                cx,
-            );
+        if !self.bench_guard("deleting benchmark receipts", true, cx) {
+            return;
         }
         local_ui_entity(&self.window_id, cx).update(cx, |s, _| {
             if s.active_bench_submit
                 .as_ref()
                 .is_some_and(|h| h.payload_sha256 == rid)
             {
-                s.next_benchmark_submit();
+                s.reset_bench_submit();
             }
         });
         match self.service.benchmark_delete_receipt(rid) {
             Ok(()) => {
-                let (fresh, stamp) = self.fresh_bench_receipts();
+                let (rows, stamp) = self.load_bench_store();
                 self.update_local_ui(cx, |s| {
-                    s.bench_receipts = fresh;
-                    s.bench_store_stamp = Some(stamp);
+                    s.set_bench_receipts(rows, stamp);
                     if s.bench_pending_submit_preview
                         .as_ref()
                         .is_some_and(|p| p.payload_sha256 == rid)
@@ -477,96 +464,93 @@ impl WorkspaceWindow {
                     s.status_notice = Some("Deleted benchmark receipt from disk.".into());
                 });
             }
-            Err(e) => self.benchmark_error("Delete failed", e, cx),
+            Err(e) => self.bench_err("Delete failed", e, cx),
         }
     }
 
     fn preview_benchmark_submit(&mut self, rid: &str, cx: &mut Context<Self>) {
-        if self.is_live_locked(cx) {
-            return self.set_local_status_notice(
-                "Unlock Cloak before preparing an opt-in benchmark submission.".into(),
-                cx,
-            );
-        }
-        if !self.require_local_downloads_allowed(cx) {
+        if !self.bench_guard("preparing an opt-in benchmark submission", false, cx)
+            || !self.require_local_downloads_allowed(cx)
+        {
             return;
         }
-        if self
-            .stored_benchmark_receipt(rid)
-            .is_some_and(|r| r.submission.is_some())
-        {
-            return self.set_local_status_notice(
-                "This benchmark receipt was already submitted.".into(),
-                cx,
-            );
+        if let Err(msg) = self.validate_submittable(rid) {
+            return self.set_local_status_notice(msg, cx);
         }
         match self.service.benchmark_preview_submission(rid, None) {
-            Ok(preview) => {
-                if !is_cloak_signed(preview.signer_key_id.as_deref(), &preview.evidence_tier) {
-                    return self.set_local_status_notice(
-                        "Cannot submit an unsigned or unverified benchmark receipt.".into(),
-                        cx,
-                    );
-                }
-                self.update_local_ui(cx, |s| s.bench_pending_submit_preview = Some(preview));
+            Ok(p) if is_cloak_signed(p.signer_key_id.as_deref(), &p.evidence_tier) => {
+                self.update_local_ui(cx, |s| s.bench_pending_submit_preview = Some(p));
             }
-            Err(e) => self.benchmark_error("Could not prepare submission preview", e, cx),
+            Ok(_) => self.set_local_status_notice("Cannot submit an unsigned receipt.".into(), cx),
+            Err(e) => self.bench_err("Preview failed", e, cx),
         }
     }
 
-    fn render_bench_submit_confirm_card(
+    fn cancel_bench_run(&mut self, cx: &mut Context<Self>) {
+        self.update_local_ui(cx, |s| {
+            s.reset_bench_run();
+            s.bench_running = false;
+            s.bench_progress = None;
+            s.status_notice = Some("Cancelled active loopback benchmark.".into());
+        });
+    }
+
+    fn cancel_bench_submit(&mut self, cx: &mut Context<Self>) {
+        self.update_local_ui(cx, |s| {
+            s.reset_bench_submit();
+            s.bench_pending_submit_preview = None;
+            s.status_notice = Some("Cancelled opt-in benchmark submission.".into());
+        });
+    }
+
+    fn render_submit_confirm_card(
         &self,
-        preview: BenchmarkSubmitPreview,
-        submitting: bool,
+        p: BenchmarkSubmitPreview,
+        busy: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let sha_confirm = preview.payload_sha256;
-        let signer_lbl = preview
+        let sha = p.payload_sha256;
+        let signer = p
             .signer_key_id
             .as_deref()
-            .map(|k| format!("ed25519:{k:.16}"))
-            .unwrap_or_else(|| "unsigned".into());
-        let json_preview: String = preview.canonical_json_pretty.chars().take(1200).collect();
+            .map_or_else(|| "unsigned".into(), |k| format!("ed25519:{k:.16}"));
+        let json: String = p.canonical_json_pretty.chars().take(1200).collect();
+        let sub = format!(
+            "Destination: {} · {} · {} · signer {signer}",
+            p.destination_url,
+            Format::bytes(p.bytes_to_send as u64),
+            p.evidence_tier
+        );
+        let send = Btn::v_primary(
+            "bench-submit-confirm-send",
+            Format::pick(busy, "Submitting…", "Confirm & Submit Signed Receipt"),
+            busy,
+            move |t, cx| t.confirm_submit_benchmark_receipt(sha.clone(), cx),
+            cx,
+        );
+        let cancel = Btn::v_ghost(
+            "bench-submit-confirm-cancel",
+            "Cancel",
+            |t, cx| t.update_local_ui(cx, |s| s.bench_pending_submit_preview = None),
+            cx,
+        );
+        let title = format!(
+            "Confirm Opt-In Submission · {} ({})",
+            p.model_name, p.suite_id
+        );
+        let preview = UiSurface::inset_text(json, true, cx)
+            .id("bench-submit-json-preview")
+            .max_h(px(140.))
+            .overflow_y_scroll();
         UiSurface::titled_card(
             "bench-submit-confirm-card",
-            format!(
-                "Confirm Opt-In Submission · {} ({})",
-                preview.model_name, preview.suite_id
-            ),
-            Some(
-                format!(
-                    "Destination: {} · {} · {} · signer {}",
-                    preview.destination_url,
-                    Format::bytes(preview.bytes_to_send as u64),
-                    preview.evidence_tier,
-                    signer_lbl
-                )
-                .into(),
-            ),
+            title,
+            Some(sub.into()),
             None,
             cx,
         )
-        .child(Btn::pair(
-            Btn::v_primary(
-                "bench-submit-confirm-send",
-                Format::pick(submitting, "Submitting…", "Confirm & Submit Signed Receipt"),
-                submitting,
-                move |this, cx| this.confirm_submit_benchmark_receipt(sha_confirm.clone(), cx),
-                cx,
-            ),
-            Btn::v_ghost(
-                "bench-submit-confirm-cancel",
-                "Cancel",
-                |this, cx| this.update_local_ui(cx, |s| s.bench_pending_submit_preview = None),
-                cx,
-            ),
-        ))
-        .child(
-            UiSurface::inset_text(json_preview, true, cx)
-                .id("bench-submit-json-preview")
-                .max_h(px(140.))
-                .overflow_y_scroll(),
-        )
+        .child(Btn::pair(send, cancel))
+        .child(preview)
     }
 
     fn open_bench_receipt_details(
@@ -575,342 +559,275 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let workspace = cx.entity();
-        let ui = local_ui_entity(&self.window_id, cx);
-        window.open_sheet(cx, move |sheet, window, cx| {
-            let ws = workspace.read(cx);
-            let session = ws.session.read(cx);
-            let ui = ui.read(cx);
-            let live = ui
-                .bench_receipts
-                .iter()
-                .find(|item| item.envelope.payload_sha256 == r.id);
-            let submitted = r.submitted || live.is_some_and(|item| item.submission.is_some());
-            let read_only = !r.is_live
-                || live.is_none()
-                || ws.is_any_break_ui_active(cx)
-                || session.locked
-                || ui.active_bench_submit.is_some();
-            let allowed = direct_downloads_allowed(
-                session.security_profile,
-                session.offline_session_enforced,
-            );
-            let submit_id = r.id.clone();
-            let delete_id = r.id.clone();
-            let name = r.model_name.clone();
-            let submit = Btn::of(
-                format!("bench-submit-{}", r.id),
-                Format::pick(submitted, "Submitted", "Submit (Opt-in)"),
-                Btn::Primary,
-                read_only || submitted || !allowed || !r.verified_signature,
-                window.listener_for(&workspace, move |this, _, window, cx| {
-                    window.close_sheet(cx);
-                    this.preview_benchmark_submit(&submit_id, cx);
-                }),
-            );
-            let delete = Btn::of(
-                format!("bench-delete-{}", r.id),
-                "Delete",
-                Btn::Danger,
-                read_only,
-                window.listener_for(&workspace, move |_, _, window, cx| {
-                    confirm_receipt_delete(&delete_id, &name, window, cx);
-                }),
-            );
-            let note = if submitted {
-                "This receipt was submitted."
-            } else if !r.verified_signature {
-                "Only verified receipts can be submitted."
-            } else if !allowed {
-                "Submission requires Private cloud with Offline Session off."
-            } else {
-                "Review the signed receipt before sending it to Regents."
-            };
-            let details = UiSurface::col()
-                .child(UiSurface::selectable_text(
-                    "bench-detail-model",
-                    &r.model_name,
-                    cx,
-                ))
-                .child(UiSurface::quiet(r.suite.clone(), cx))
-                .child(UiSurface::selectable_mono(
-                    "bench-detail-metrics",
-                    &r.headline,
-                    cx,
-                ))
-                .child(receipt_badge(&r, cx))
-                .child(UiSurface::selectable_mono(
-                    "bench-detail-sha",
-                    &r.sha256_short,
-                    cx,
-                ))
-                .when_some(r.signer_key_short.as_deref(), |el, signer| {
-                    el.child(UiSurface::selectable_mono(
-                        "bench-detail-signer",
-                        signer,
-                        cx,
-                    ))
-                })
-                .when_some(receipt_link(&r), |el, url| {
-                    el.child(UiSurface::selectable_text("bench-detail-link", url, cx))
-                })
-                .child(UiSurface::divider(cx))
-                .child(UiSurface::quiet(note, cx))
-                .child(submit);
-            sheet
-                .title("Benchmark receipt")
-                .size(window.viewport_size().width.min(px(384.)))
-                .child(details)
-                .footer(delete)
+        let (ws, ui) = (cx.entity(), local_ui_entity(&self.window_id, cx));
+        window.open_sheet(cx, move |sheet, w, cx| {
+            build_receipt_sheet(&ws, &ui, &r, sheet, w, cx)
         });
     }
 
-    /// Pillar 1, Page 2: `Local -> Benchmarks`.
     pub(crate) fn render_local_benchmarks_page(
         &self,
         narrow_320: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_local_session_policy_observer(cx);
+        self.sync_bench_receipts(false, cx);
         let sess = self.session.read(cx).clone();
         let door_port = self.host_readonly.read(cx).host.door_port;
-        self.sync_benchmark_receipts_from_store(false, cx);
-        let ui_ent = local_ui_entity(&self.window_id, cx);
         let break_mode = self.break_ui_mode(cx);
-        let ui = ui_ent.read(cx);
-        let (suite, running, bench_scroll) =
-            (ui.bench_suite, ui.bench_running, ui.bench_scroll.clone());
-        let progress = ui.bench_progress.clone();
-        let submit_preview = ui.bench_pending_submit_preview.clone();
-        let submitting = ui.active_bench_submit.is_some();
-        let endpoint = ui.bench_endpoint_input.clone();
-        let model = ui.bench_model_input.clone();
-        let inputs = v_flex()
-            .w(px(300.))
-            .max_w_full()
-            .gap_1()
-            .when_some(endpoint.as_ref(), |col, input| {
-                col.child(Input::new(input).id("bench-endpoint-input").w_full())
-            })
-            .when_some(model.as_ref(), |col, input| {
-                col.child(Input::new(input).id("bench-model-input").w_full())
-            });
-        let live_rows: Vec<BenchmarkReceiptRow> = ui
+        let ui = local_ui_entity(&self.window_id, cx).read(cx);
+        let (suite, running, submitting) = (
+            ui.bench_suite,
+            ui.bench_running,
+            ui.active_bench_submit.is_some(),
+        );
+        let (scroll, progress, preview) = (
+            ui.bench_scroll.clone(),
+            ui.bench_progress.clone(),
+            ui.bench_pending_submit_preview.clone(),
+        );
+        let (ep_in, mdl_in) = (
+            ui.bench_endpoint_input.clone(),
+            ui.bench_model_input.clone(),
+        );
+        let live_rows: Vec<_> = ui
             .bench_receipts
             .iter()
             .map(stored_receipt_to_row)
             .collect();
         let hw = detect_host_hardware();
-        let submit_allowed = !sess.locked
+        let submit_ok = !sess.locked
             && direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
         let receipts = benchmark_receipts_for_mode(&live_rows, break_mode);
         let read_only = sess.locked || break_mode != BreakUiMode::Normal;
-
-        UiSurface::scroll_pane("local-benchmarks-page")
-            .child(
-                PageHeader::new("Local Benchmarks")
-                    .subtitle(format!(
-                        "{} · {} GB RAM · 0 bytes out during benchmark · Ed25519 JCS signed receipts",
-                        hw.gpu_backend, hw.ram_gib
-                    ))
-                    .posture("Loopback only · 0 bytes out", PrivacyBadgeTone::LocalOnly)
-                    .right(Btn::v_ghost(
-                        "bench-refresh-receipts",
-                        "Refresh",
-                        |this, cx| {
-                            this.sync_benchmark_receipts_from_store(true, cx);
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .render(cx),
-            )
-            .when_some(submit_preview.filter(|_| submit_allowed), |el, preview| {
-                el.child(self.render_bench_submit_confirm_card(preview, submitting, cx))
+        let inputs = v_flex()
+            .w(px(300.))
+            .max_w_full()
+            .gap_1()
+            .when_some(ep_in.as_ref(), |c, i| {
+                c.child(Input::new(i).id("bench-endpoint-input").w_full())
             })
-            .when(submitting, |el| {
-                el.child(UiSurface::titled_card(
-                    "bench-submit-inflight-card",
-                    "Submitting Ed25519-Signed Benchmark Receipt…",
-                    Some(
-                        "Sending canonical JCS metrics to \
-                         https://regents.sh/api/v1/cloak/benchmarks \
-                         (strictly opt-in; zero prompts or secrets)."
-                            .into(),
-                    ),
-                    Some(
-                        Btn::view(
-                            "bench-submit-abort-btn",
-                            "Cancel Submission",
-                            Btn::Danger,
-                            false,
-                            |this, cx| this.cancel_benchmark_submit(cx),
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    cx,
-                ))
-            })
-            .child(UiSurface::group_rows(
-                "benchmarks-controls-group",
-                [
-                    self.local_choice_row(
-                        "Deterministic Suite",
-                        "speed-mem-v1 (prompt-512 / max-256 / temp-0) or tool-call-v1 (12 strict JSON cases).",
-                        (
-                            "bench-suite",
-                            &[("speed-mem-v1", "speed-mem-v1"), ("tool-call-v1", "tool-call-v1")],
-                            suite,
-                        ),
-                        |st, s| st.bench_suite = s,
-                        cx,
-                    ),
-                    Row::sub(
-                        "Loopback Target & Optional Model ID",
-                        format!(
-                            "Defaults to http://127.0.0.1:{door_port} and /v1/models auto-discovery. \
-                             Non-loopback URLs are rejected."
-                        ),
-                        inputs,
-                        cx,
-                    ),
-                    Row::sub(
-                        "Run Local Loopback Benchmark",
-                        "Connects strictly to 127.0.0.1, localhost, or [::1]. \
-                         Signs receipts offline with Ed25519 over canonical JCS.",
-                        UiSurface::row_wrap()
-                            .child(Btn::v_primary(
-                                "bench-run-local-btn",
-                                Format::pick(running, "Running…", "Run Benchmark"),
-                                running,
-                                move |this, cx| {
-                                    let ep = read_input_raw(&endpoint, cx);
-                                    let model_id = read_input_raw(&model, cx);
-                                    this.start_local_benchmark_run(suite, ep, model_id, cx);
-                                },
-                                cx,
-                            ))
-                            .when(running, |row| {
-                                row.child(Btn::view(
-                                    "bench-cancel-local-btn",
-                                    "Cancel",
-                                    Btn::Danger,
-                                    false,
-                                    |this, cx| this.cancel_local_benchmark_run(cx),
-                                    cx,
-                                ))
-                            }),
-                        cx,
-                    ),
-                ],
+            .when_some(mdl_in.as_ref(), |c, i| {
+                c.child(Input::new(i).id("bench-model-input").w_full())
+            });
+        let run_btn = Btn::v_primary(
+            "bench-run-local-btn",
+            Format::pick(running, "Running…", "Run Benchmark"),
+            running,
+            move |t, cx| {
+                let (ep, mdl) = (read_input_raw(&ep_in, cx), read_input_raw(&mdl_in, cx));
+                t.start_local_benchmark_run(suite, ep, mdl, cx);
+            },
+            cx,
+        );
+        let run_bar = UiSurface::row_wrap().child(run_btn).when(running, |b| {
+            let cancel = Self::cancel_bench_run;
+            b.child(Btn::view(
+                "bench-cancel-local-btn",
+                "Cancel",
+                Btn::Danger,
+                false,
+                cancel,
                 cx,
             ))
-            .when_some(progress, |el, prog| {
-                let frac = if prog.total_units > 0 {
-                    (prog.completed_units as f32 / prog.total_units as f32).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let pct_label = format!("{}%", (frac * 100.0).round() as u32);
-                let mut detail = format!("{}/{} units", prog.completed_units, prog.total_units);
-                if let Some(tps) = prog.live_tok_per_sec.filter(|v| v.is_finite()) {
-                    detail.push_str(&format!(" · {tps:.1} tok/s"));
-                }
-                if let Some(ttft) = prog.live_ttft_ms {
-                    detail.push_str(&format!(" · TTFT {ttft} ms"));
-                }
-                if let Some(passed) = prog.cases_passed {
-                    detail.push_str(&format!(" · {passed} passed"));
-                }
-                el.child(
-                    UiSurface::card("bench-live-progress-card", cx).child(
-                        ProgressRow::new(
-                            format!("Live Loopback Benchmark · {}", prog.stage),
-                            frac,
-                            pct_label,
-                        )
-                        .subtitle(detail)
-                        .render(cx),
-                    ),
-                )
-            })
-            .when(sess.locked, |el| {
-                el.child(
-                    PostureBanner::new(
-                        NoticeTone::SecurityOrange,
-                        "Cloak is locked — receipt export, delete, and opt-in submission paused",
-                    )
-                    .body(
-                        "Unlock Cloak to export, delete, or submit Ed25519-signed benchmark \
-                         receipts.",
-                    )
-                    .render(cx),
-                )
-            })
-            .when(!sess.locked && !submit_allowed, |el| {
-                el.child(render_inline_mode_switch_bar(
-                    "bench-submit-mode-switch",
-                    Format::pick(
-                        sess.security_profile == SecurityProfile::AnonCloud,
-                        "Opt-in benchmark submission (requires Private cloud; paused under Anonymous cloud)",
-                        "Opt-in benchmark receipt submission",
-                    ),
-                    sess.security_profile,
-                    sess.offline_session_enforced,
-                    cx,
-                ))
-            })
-            .child(UiSurface::section_header(
-                format!(
-                    "Signed Ed25519 JCS Receipts ({})",
-                    Format::plural(receipts.len(), "receipt", "receipts")
-                ),
-                Some(
-                    "Canonical JCS payloads verified with SHA-256 + Ed25519 before any export \
-                     or opt-in upload."
-                        .into(),
-                ),
+        });
+        let hw_sub = format!(
+            "{} · {} GB RAM · 0 bytes out · Ed25519 JCS receipts",
+            hw.gpu_backend, hw.ram_gib
+        );
+        let refresh = Btn::v_ghost(
+            "bench-refresh-receipts",
+            "Refresh",
+            |t, cx| {
+                t.sync_bench_receipts(true, cx);
+            },
+            cx,
+        );
+        let header = PageHeader::new("Local Benchmarks")
+            .subtitle(hw_sub)
+            .posture("Loopback only · 0 bytes out", PrivacyBadgeTone::LocalOnly)
+            .right(refresh)
+            .render(cx);
+        let heading = format!(
+            "Signed Ed25519 JCS Receipts ({})",
+            Format::plural(receipts.len(), "receipt", "receipts")
+        );
+        let empty = (
+            "bench-receipts-empty",
+            "No benchmark receipts recorded yet",
+            "Run speed-mem-v1 or tool-call-v1 against a local loopback server.",
+            None,
+        );
+        let list = render_virtual_or_empty(
+            receipts,
+            empty,
+            "bench-receipts-virtual",
+            (if narrow_320 { 156.0 } else { 92.0 }, 360.0),
+            &scroll,
+            cx,
+            move |_, r, _, w, cx| render_bench_receipt_row(r, narrow_320, read_only, w, cx),
+        );
+        let suite_row = self.local_choice_row(
+            "Deterministic Suite",
+            "speed-mem-v1 (512/256/temp-0) or tool-call-v1 (12 strict JSON cases).",
+            ("bench-suite", SUITES, suite),
+            |s, v| s.bench_suite = v,
+            cx,
+        );
+        let mut page = FormPageBuilder::new("local-benchmarks-page").standalone(header, cx);
+        if let Some(prev) = preview.filter(|_| submit_ok) {
+            page = page.standalone(self.render_submit_confirm_card(prev, submitting, cx), cx);
+        }
+        if submitting {
+            let abort = Btn::view(
+                "bench-submit-abort-btn",
+                "Cancel Submission",
+                Btn::Danger,
+                false,
+                Self::cancel_bench_submit,
                 cx,
-            ))
-            .child(render_virtual_or_empty(
-                receipts,
-                (
-                    "bench-receipts-empty",
-                    "No benchmark receipts recorded yet",
-                    "Run speed-mem-v1 or tool-call-v1 against a local loopback server to create a signed receipt.",
-                    None,
-                ),
-                "bench-receipts-virtual",
-                (if narrow_320 { 156.0 } else { 92.0 }, 360.0),
-                &bench_scroll,
+            );
+            let sub = "Sending canonical JCS metrics to regents.sh (opt-in; zero prompts).";
+            let card = UiSurface::titled_card(
+                "bench-submit-inflight-card",
+                "Submitting Ed25519-Signed Benchmark Receipt…",
+                Some(sub.into()),
+                Some(abort.into_any_element()),
                 cx,
-                move |_this, r, _ix, window, cx| {
-                    render_bench_receipt_row(r, narrow_320, read_only, window, cx)
-                },
-            ))
-            .when(live_rows.is_empty() && break_mode == BreakUiMode::Normal, |el| {
-                el.child(UiSurface::quiet(
-                    "Stored receipts live in <data_dir>/benchmarks/receipts/ with owner-only 0600 permissions.",
-                    cx,
-                ))
-            })
+            );
+            page = page.standalone(card, cx);
+        }
+        let ep_sub = format!(
+            "Defaults to http://127.0.0.1:{door_port} (/v1/models). Non-loopback rejected."
+        );
+        page = page
+            .bare_section("benchmarks-controls-group", cx)
+            .row(suite_row)
+            .sub("Loopback Target & Optional Model ID", ep_sub, inputs, cx)
+            .sub(
+                "Run Local Loopback Benchmark",
+                "Connects to 127.0.0.1, localhost, or [::1]. Signs with Ed25519.",
+                run_bar,
+                cx,
+            );
+        if let Some(prog) = progress.as_ref() {
+            page = page.standalone(progress_card(prog, cx), cx);
+        }
+        if sess.locked {
+            let t = "Cloak is locked — receipt export, delete, and opt-in submission paused";
+            let b = "Unlock Cloak to export, delete, or submit Ed25519-signed receipts.";
+            page = page.banner(NoticeTone::SecurityOrange, t, Some(b.into()), cx);
+        } else if !submit_ok {
+            let lbl = Format::pick(
+                sess.security_profile == SecurityProfile::AnonCloud,
+                "Opt-in submission (requires Private cloud; paused under Anonymous cloud)",
+                "Opt-in benchmark receipt submission",
+            );
+            let bar = render_inline_mode_switch_bar(
+                "bench-submit-mode-switch",
+                lbl,
+                sess.security_profile,
+                sess.offline_session_enforced,
+                cx,
+            );
+            page = page.standalone(bar, cx);
+        }
+        let sec_hdr = UiSurface::section_header(
+            heading,
+            Some("Canonical JCS verified with SHA-256 + Ed25519.".into()),
+            cx,
+        );
+        page = page.standalone(sec_hdr, cx).standalone(list, cx);
+        if live_rows.is_empty() && break_mode == BreakUiMode::Normal {
+            let note = "Stored in <data_dir>/benchmarks/receipts/ (owner-only 0600).";
+            page = page.standalone(UiSurface::quiet(note, cx), cx);
+        }
+        page.finish_scroll(cx)
     }
 }
 
-fn receipt_link(r: &BenchmarkReceiptRow) -> Option<&str> {
-    r.permalink.as_deref().and_then(safe_permalink)
-}
-
-fn receipt_badge(r: &BenchmarkReceiptRow, cx: &App) -> Div {
-    let (label, tone) = if r.verified_signature {
-        ("Ed25519 Verified", PrivacyBadgeTone::LocalOnly)
-    } else if r.evidence_tier == "self_reported" {
-        ("Unsigned", PrivacyBadgeTone::Caution)
+fn build_receipt_sheet(
+    ws_ent: &Entity<WorkspaceWindow>,
+    ui_ent: &Entity<LocalUiState>,
+    r: &BenchmarkReceiptRow,
+    sheet: Sheet,
+    w: &mut Window,
+    cx: &mut App,
+) -> Sheet {
+    let (ws, ui) = (ws_ent.read(cx), ui_ent.read(cx));
+    let sess = ws.session.read(cx);
+    let live = ui
+        .bench_receipts
+        .iter()
+        .find(|i| i.envelope.payload_sha256 == r.id);
+    let submitted = r.submitted || live.is_some_and(|i| i.submission.is_some());
+    let ro = !r.is_live
+        || live.is_none()
+        || ws.is_any_break_ui_active(cx)
+        || sess.locked
+        || ui.active_bench_submit.is_some();
+    let allowed = direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
+    let (sid, did, name) = (r.id.clone(), r.id.clone(), r.model_name.clone());
+    let submit = Btn::of(
+        format!("bench-submit-{}", r.id),
+        Format::pick(submitted, "Submitted", "Submit (Opt-in)"),
+        Btn::Primary,
+        ro || submitted || !allowed || !r.verified_signature,
+        w.listener_for(ws_ent, move |t, _, w, cx| {
+            w.close_sheet(cx);
+            t.preview_benchmark_submit(&sid, cx);
+        }),
+    );
+    let delete = Btn::of(
+        format!("bench-delete-{}", r.id),
+        "Delete",
+        Btn::Danger,
+        ro,
+        w.listener_for(ws_ent, move |_, _, w, cx| {
+            confirm_receipt_delete(&did, &name, w, cx)
+        }),
+    );
+    let note = if submitted {
+        "This receipt was submitted."
+    } else if !r.verified_signature {
+        "Only verified receipts can be submitted."
+    } else if !allowed {
+        "Submission requires Private cloud with Offline Session off."
     } else {
-        ("Signature invalid", PrivacyBadgeTone::Caution)
+        "Review the signed receipt before sending it to Regents."
     };
-    StatusPill::privacy(label, tone, cx)
+    let details = UiSurface::col()
+        .child(UiSurface::selectable_text(
+            "bench-detail-model",
+            &r.model_name,
+            cx,
+        ))
+        .child(UiSurface::quiet(r.suite.clone(), cx))
+        .child(UiSurface::selectable_mono(
+            "bench-detail-metrics",
+            &r.headline,
+            cx,
+        ))
+        .child(receipt_badge(r, cx))
+        .child(UiSurface::selectable_mono(
+            "bench-detail-sha",
+            &r.sha256_short,
+            cx,
+        ))
+        .when_some(r.signer_key_short.as_deref(), |c, s| {
+            c.child(UiSurface::selectable_mono("bench-detail-signer", s, cx))
+        })
+        .when_some(r.permalink.as_deref().and_then(safe_permalink), |c, u| {
+            c.child(UiSurface::selectable_text("bench-detail-link", u, cx))
+        })
+        .child(UiSurface::divider(cx))
+        .child(UiSurface::quiet(note, cx))
+        .child(submit);
+    sheet
+        .title("Benchmark receipt")
+        .size(w.viewport_size().width.min(px(384.)))
+        .child(details)
+        .footer(delete)
 }
 
 fn render_bench_receipt_row(
@@ -921,64 +838,63 @@ fn render_bench_receipt_row(
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let rid = &r.id;
-    let focus = window.use_keyed_state(format!("bench-more-focus-{rid}"), cx, |_, cx| {
-        cx.focus_handle()
-    });
-    let focus = focus.read(cx).clone();
-    let workspace = cx.entity();
-    let export_id = rid.clone();
-    let export_disabled = read_only || !r.is_live;
-    let link = receipt_link(r).map(str::to_owned);
+    let focus = window
+        .use_keyed_state(format!("bench-more-focus-{rid}"), cx, |_, cx| {
+            cx.focus_handle()
+        })
+        .read(cx)
+        .clone();
+    let (ws, export_id) = (cx.entity(), rid.clone());
+    let link = r
+        .permalink
+        .as_deref()
+        .and_then(safe_permalink)
+        .map(str::to_owned);
+    let export_dis = read_only || !r.is_live;
     let more = Button::new(format!("bench-more-{rid}"))
         .xsmall()
         .ghost()
         .label("More")
         .track_focus(&focus)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, w, _| {
             let id = export_id.clone();
+            let export_click =
+                w.listener_for(&ws, move |t, _, _, cx| t.export_benchmark_receipt(&id, cx));
             menu.action_context(focus.clone())
-                .when_some(link.clone(), |menu, url| {
-                    menu.item(
-                        PopupMenuItem::new("Copy Link").on_click(window.listener_for(
-                            &workspace,
-                            move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                                this.set_local_status_notice("Copied benchmark link.".into(), cx);
-                            },
-                        )),
-                    )
+                .when_some(link.clone(), |m, url| {
+                    let click = w.listener_for(&ws, move |t, _, _, cx| {
+                        if !t.bench_locked(cx) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            t.set_local_status_notice("Copied benchmark link.".into(), cx);
+                        }
+                    });
+                    m.item(PopupMenuItem::new("Copy Link").on_click(click))
                 })
                 .item(
                     PopupMenuItem::new("Export JSON")
-                        .disabled(export_disabled)
-                        .on_click(window.listener_for(&workspace, move |this, _, _, cx| {
-                            this.export_benchmark_receipt(&id, cx);
-                        })),
+                        .disabled(export_dis)
+                        .on_click(export_click),
                 )
         });
-
     let receipt = r.clone();
-    vrow_line(
-        format!("bench-row-{rid}"),
-        format!(
-            "{} · {}",
-            Format::end_truncate(&r.model_name, if narrow_320 { 24 } else { 52 }),
-            r.suite
-        ),
-        Format::end_truncate(&r.headline, if narrow_320 { 32 } else { 72 }),
-        UiSurface::row_wrap()
-            .child(receipt_badge(r, cx))
-            .child(Btn::act(
-                format!("bench-details-{rid}"),
-                "Details",
-                Btn::Primary,
-                cx.listener(move |this, _, window, cx| {
-                    this.open_bench_receipt_details(receipt.clone(), window, cx);
-                }),
-            ))
-            .child(more),
-        cx,
-    )
+    let open = cx.listener(move |t, _, w, cx| t.open_bench_receipt_details(receipt.clone(), w, cx));
+    let details = Btn::act(
+        format!("bench-details-{rid}"),
+        "Details",
+        Btn::Primary,
+        open,
+    );
+    let title = format!(
+        "{} · {}",
+        Format::end_truncate(&r.model_name, if narrow_320 { 24 } else { 52 }),
+        r.suite
+    );
+    let sub = Format::end_truncate(&r.headline, if narrow_320 { 32 } else { 72 });
+    let acts = UiSurface::row_wrap()
+        .child(receipt_badge(r, cx))
+        .child(details)
+        .child(more);
+    vrow_line(format!("bench-row-{rid}"), title, sub, acts, cx)
 }
 
 fn confirm_receipt_delete(
@@ -987,31 +903,25 @@ fn confirm_receipt_delete(
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) {
-    let workspace = cx.entity();
-    let id = rid.to_owned();
+    let (ws, id) = (cx.entity(), rid.to_owned());
     let title = format!(
         "Delete the receipt for {}?",
         Format::end_truncate(model_name, 48)
     );
-    window.open_dialog(cx, move |dialog, window, _| {
+    window.open_dialog(cx, move |dialog, w, _| {
         let id = id.clone();
+        let cancel = Btn::primary("bench-delete-cancel", "Cancel", false, |_, w, cx| {
+            w.close_dialog(cx)
+        });
+        let click = w.listener_for(&ws, move |t, _, w, cx| {
+            w.close_dialog(cx);
+            w.close_sheet(cx);
+            t.delete_benchmark_receipt(&id, cx);
+        });
+        let confirm = Btn::act("bench-delete-confirm", "Delete receipt", Btn::Danger, click);
         ConfirmSheet::dialog(dialog, title.clone(), 420.0)
             .close_button(false)
-            .child("This permanently deletes the local receipt. It won’t remove any submitted results.")
-            .footer(Btn::pair(
-                Btn::primary("bench-delete-cancel", "Cancel", false, |_, window, cx| {
-                    window.close_dialog(cx);
-                }),
-                Btn::act(
-                    "bench-delete-confirm",
-                    "Delete receipt",
-                    Btn::Danger,
-                    window.listener_for(&workspace, move |this, _, window, cx| {
-                        window.close_dialog(cx);
-                        window.close_sheet(cx);
-                        this.delete_benchmark_receipt(&id, cx);
-                    }),
-                ),
-            ))
+            .child("This permanently deletes the local receipt. It won’t remove submitted results.")
+            .footer(Btn::pair(cancel, confirm))
     });
 }
