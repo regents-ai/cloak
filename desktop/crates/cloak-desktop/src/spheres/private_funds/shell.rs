@@ -114,7 +114,7 @@ const TERMS_ROWS: [(&str, &str, &str); 3] = [
     ),
     (
         "Your privacy",
-        "Switching services or leaving Private clears sensitive details. Use Lock to lock all of Cloak.",
+        "Switching services or leaving Private clears sensitive details. Use Lock & Wipe to lock Private right away.",
         "",
     ),
     (

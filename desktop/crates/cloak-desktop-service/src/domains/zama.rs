@@ -464,6 +464,28 @@ impl DesktopService {
         self.select_zama_wallet(valid, true, None)
     }
 
+    pub fn zama_clear_watch_only_wallet(&self) -> Result<ZamaServiceSnapshot, ServiceError> {
+        self.lock_inner().require_wallet_unlocked()?;
+        let dir = self.data_dir();
+        let save_err = |e: std::io::Error| {
+            ServiceError::Worker(format!("Could not remove the watch-only Zama address: {e}"))
+        };
+        zama_meta_store(&dir).mutate_typed(
+            |meta| {
+                if !meta.is_watch_only {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "No watch-only Zama address is active.".into(),
+                    ));
+                }
+                (meta.wallet_address, meta.is_watch_only) = (None, false);
+                Ok((true, ()))
+            },
+            save_err,
+            save_err,
+        )?;
+        Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
+    }
+
     pub fn zama_save_relayer_api_key(&self, api_key: &str) -> Result<(), ServiceError> {
         let (dir, trimmed) = (self.data_dir(), api_key.trim());
         if trimmed.is_empty() {

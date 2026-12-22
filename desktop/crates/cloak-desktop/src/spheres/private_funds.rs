@@ -42,9 +42,37 @@ use crate::workspace::WorkspaceWindow;
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
     ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
-    ensure_window_eviction, ensure_window_inputs, sync_inputs_for_rail, update_window_state,
-    with_window_state,
+    ensure_window_eviction, ensure_window_inputs, scrub_owned_clipboard_if_matching,
+    sync_inputs_for_rail, update_window_state, with_window_state,
 };
+
+fn sync_pending_rail_inputs(window: &mut Window, cx: &mut Context<WorkspaceWindow>, win_id: &str) {
+    #[cfg(feature = "pack-private-crypto")]
+    {
+        let (mon, aztec, zama, seal) = with_window_state(cx, win_id, |s| {
+            (
+                s.monerium.pending_sync_inputs,
+                s.aztec.pending_sync_inputs,
+                s.zama.pending_sync_inputs,
+                s.seal.pending_sync_inputs,
+            )
+        });
+        if mon {
+            monerium::sync_monerium_inputs(window, cx, win_id);
+        }
+        if aztec {
+            aztec::sync_aztec_inputs(window, cx, win_id);
+        }
+        if zama {
+            zama::sync_zama_inputs(window, cx, win_id);
+        }
+        if seal {
+            seal::sync_seal_inputs(window, cx, win_id);
+        }
+    }
+    #[cfg(not(feature = "pack-private-crypto"))]
+    let _ = (window, cx, win_id);
+}
 
 pub(super) struct PresenceGate {
     pub fence: (u64, u64, bool),
@@ -318,6 +346,7 @@ impl WorkspaceWindow {
             let sess = self.session.read(cx).clone();
             ensure_window_inputs(window, cx, &win_id);
             sync_inputs_for_rail(window, cx, &win_id, target);
+            sync_pending_rail_inputs(window, cx, &win_id);
             update_window_state(cx, &win_id, |s| {
                 s.pending_input_sync = None;
                 s.mark_session_synced(&sess);
@@ -401,9 +430,25 @@ impl WorkspaceWindow {
             s.clone()
         });
         if sess.private_locked() && self.break_ui_mode(cx) == BreakUiMode::Normal {
+            if st.pending_clipboard_scrub || st.owned_clipboard_digest.is_some() {
+                let (wid, svc) = (win_id.clone(), self.service.clone());
+                cx.defer(move |cx| scrub_owned_clipboard_if_matching(cx, &wid, None, &svc));
+            }
+            let weak_ws = cx.weak_entity();
+            let lock_mount = WindowStore::mount_hook(move |window, cx| {
+                ensure_window_eviction(&win_id, window, cx);
+                let sync_rail = with_window_state(cx, &win_id, |s| s.pending_input_sync.take());
+                let _ = weak_ws.update(cx, |_, cx| {
+                    if let Some(rail) = sync_rail {
+                        sync_inputs_for_rail(window, cx, &win_id, rail);
+                    }
+                    sync_pending_rail_inputs(window, cx, &win_id);
+                });
+            });
             return div()
                 .id("private-funds-surface")
                 .size_full()
+                .child(lock_mount)
                 .child(self.render_private_unlock(cx))
                 .into_any_element();
         }
@@ -418,17 +463,21 @@ impl WorkspaceWindow {
                 )
             });
             #[cfg(feature = "pack-private-crypto")]
-            let (new_mon, sync_mon, sync_aztec, sync_zama) = with_window_state(cx, &win_id, |s| {
-                (
-                    s.active_rail == PrivateFundsRailId::Monerium && s.monerium.inputs.is_none(),
-                    s.monerium.pending_sync_inputs,
-                    s.aztec.pending_sync_inputs,
-                    s.zama.pending_sync_inputs,
-                )
-            });
+            let (new_mon, sync_mon, sync_aztec, sync_zama, sync_seal) =
+                with_window_state(cx, &win_id, |s| {
+                    (
+                        s.active_rail == PrivateFundsRailId::Monerium
+                            && s.monerium.inputs.is_none(),
+                        s.monerium.pending_sync_inputs,
+                        s.aztec.pending_sync_inputs,
+                        s.zama.pending_sync_inputs,
+                        s.seal.pending_sync_inputs,
+                    )
+                });
             let needs_inputs = sync_rail.is_some() || need_focus;
             #[cfg(feature = "pack-private-crypto")]
-            let needs_inputs = needs_inputs || new_mon || sync_mon || sync_aztec || sync_zama;
+            let needs_inputs =
+                needs_inputs || new_mon || sync_mon || sync_aztec || sync_zama || sync_seal;
             if needs_inputs {
                 let _ = weak_ws.update(cx, |_, cx| {
                     ensure_window_inputs(window, cx, &win_id);
@@ -436,20 +485,11 @@ impl WorkspaceWindow {
                         sync_inputs_for_rail(window, cx, &win_id, rail);
                     }
                     #[cfg(feature = "pack-private-crypto")]
-                    {
-                        if new_mon {
-                            monerium::ensure_monerium_inputs(window, cx, &win_id);
-                        }
-                        if new_mon || sync_mon {
-                            monerium::sync_monerium_inputs(window, cx, &win_id);
-                        }
-                        if sync_aztec {
-                            aztec::sync_aztec_inputs(window, cx, &win_id);
-                        }
-                        if sync_zama {
-                            zama::sync_zama_inputs(window, cx, &win_id);
-                        }
+                    if new_mon {
+                        monerium::ensure_monerium_inputs(window, cx, &win_id);
+                        monerium::sync_monerium_inputs(window, cx, &win_id);
                     }
+                    sync_pending_rail_inputs(window, cx, &win_id);
                 });
             }
             if need_focus
@@ -812,6 +852,7 @@ impl WorkspaceWindow {
         ensure_window_inputs(window, cx, &win_id);
         if prev != target {
             sync_inputs_for_rail(window, cx, &win_id, target);
+            sync_pending_rail_inputs(window, cx, &win_id);
         }
         cx.notify();
     }
@@ -834,6 +875,7 @@ impl WorkspaceWindow {
             s.active_rail
         });
         sync_inputs_for_rail(window, cx, &win_id, rail);
+        sync_pending_rail_inputs(window, cx, &win_id);
         cx.notify();
     }
 

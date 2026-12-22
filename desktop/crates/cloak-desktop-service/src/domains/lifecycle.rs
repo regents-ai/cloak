@@ -168,6 +168,7 @@ impl DesktopService {
                 || g.private_unlock_monotonic.is_some()
             {
                 g.clear_private_unlock();
+                g.meta.owned_clipboard_token = None;
                 g.meta.lock_reason = Some("Private locked after 60 minutes.".into());
                 g.invalidate_presence();
                 let _ = g.save_lifecycle_meta();
@@ -185,6 +186,7 @@ impl DesktopService {
             self.teardown_custody_sidecars("Private unlock expired after 60 minutes");
             self.teardown_aztec_runtime("Private unlock expired after 60 minutes");
             self.teardown_zama_runtime("Private unlock expired after 60 minutes");
+            let _ = cloak_core::seal_exec::cancel_active_executions(false);
         }
         expired
     }
@@ -480,6 +482,15 @@ impl DesktopService {
         let mut pause_save = Ok(());
         let mut custody_teardown_reason: Option<&'static str> = None;
         let mut custody_clear_tor_cache = false;
+        let cancel_seal_all = matches!(
+            event,
+            LifecycleEvent::PreparingForExit
+                | LifecycleEvent::SystemSleep
+                | LifecycleEvent::ScreenSleep
+                | LifecycleEvent::SessionLock
+                | LifecycleEvent::UserSwitch
+                | LifecycleEvent::EmergencyLockdown
+        );
         let mut displaced_agent_sessions = Vec::new();
         let mut wait_agent_exit = false;
 
@@ -880,7 +891,10 @@ impl DesktopService {
             }
             if custody_clear_tor_cache {
                 self.clear_custody_cached_tor();
-                let _ = cloak_core::seal_exec::cancel_active_executions(true);
+            }
+            if enforce_broker || custody_clear_tor_cache || custody_teardown_reason.is_some() {
+                let _ =
+                    cloak_core::seal_exec::cancel_active_executions(!locked && !cancel_seal_all);
             }
             if let Some(reason) = custody_teardown_reason {
                 self.teardown_custody_sidecars(reason);
@@ -891,7 +905,6 @@ impl DesktopService {
                 self.teardown_zama_runtime("session locked or offline");
             }
             if enforce_broker {
-                let _ = cloak_core::seal_exec::cancel_active_executions(!locked);
                 let _ =
                     self.secrets_broker_enforce_policy_or_lock(locked, cur_profile, cur_offline);
                 self.external_mcp_teardown_all();

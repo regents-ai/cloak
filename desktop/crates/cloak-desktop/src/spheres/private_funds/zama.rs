@@ -150,6 +150,7 @@ impl ZamaUiState {
                 self.pending_sync_inputs,
             ) = (None, false, true);
             self.drafts[Z_RECIP].clear();
+            self.drafts[Z_WATCH].clear();
         }
     }
 
@@ -190,6 +191,7 @@ enum ZamaCmd {
     Asset(Op, String, String),
     Secret(usize),
     Watch,
+    ClearWatch,
     Approve(ZamaNetwork, Box<[String; 6]>),
     Dismiss(String),
     Access(Op, String),
@@ -380,6 +382,19 @@ impl WorkspaceWindow {
                 let r = self.service.zama_set_watch_only_wallet(&a);
                 self.z_snap(r, "Set watch-only Sepolia address.", cx);
             }
+            C::ClearWatch => {
+                let r = self.service.zama_clear_watch_only_wallet();
+                self.pf_apply_result(
+                    r,
+                    |s, snap| {
+                        s.zama.drafts[Z_WATCH].clear();
+                        s.zama.pending_sync_inputs = true;
+                        s.zama.apply_snapshot(snap);
+                        "Removed watch-only Sepolia address.".into()
+                    },
+                    cx,
+                );
+            }
             C::Approve(net, b) => {
                 let [pid, sym, wrap, rec, amt, fee] = *b;
                 let s = mid(&rec, 18);
@@ -555,7 +570,23 @@ impl WorkspaceWindow {
                     },
                 );
                 let cb = pri("zama-create-wallet", "Create Wallet", wdis, C::Create);
-                let mut r = vec![Row::sub("Cloak Zama Custody Boundary", c_sub, cb, cx)];
+                let custody_ctrl = if watch_only {
+                    let rem = act(
+                        "zama-remove-watch",
+                        "Remove Watch-Only",
+                        wdis,
+                        C::ClearWatch,
+                    );
+                    Btn::pair(cb, rem).into_any_element()
+                } else {
+                    cb.into_any_element()
+                };
+                let mut r = vec![Row::sub(
+                    "Cloak Zama Custody Boundary",
+                    c_sub,
+                    custody_ctrl,
+                    cx,
+                )];
                 if let Some(s) = snap {
                     let orig = s.has_original_signer.then_some(None);
                     let signers = s.saved_signers.iter().cloned().map(Some).chain(orig);

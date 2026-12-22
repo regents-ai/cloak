@@ -121,7 +121,7 @@ pub(super) struct SealUiState {
     recipient_validation: Option<Result<SealAddressSummary, String>>,
     drafts: [String; 4],
     inputs: Option<[Entity<InputState>; 4]>,
-    pending_sync_inputs: bool,
+    pub(super) pending_sync_inputs: bool,
     active_job: Option<(u64, &'static str)>,
     active_is_network: bool,
 }
@@ -169,6 +169,16 @@ impl SealUiState {
         self.inputs = Some(b.indexed(&SEAL_SPECS, &self.drafts, on_seal_edit));
         b.finish()
     }
+}
+
+pub(super) fn sync_seal_inputs(w: &mut Window, cx: &mut Context<WorkspaceWindow>, wid: &str) {
+    sync_indexed_inputs(w, cx, wid, |s| {
+        (
+            &mut s.seal.pending_sync_inputs,
+            s.seal.inputs.as_ref(),
+            &s.seal.drafts,
+        )
+    });
 }
 
 fn set_some<T>(dst: &mut Option<T>, src: Option<T>) {
