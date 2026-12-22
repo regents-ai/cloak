@@ -6379,7 +6379,7 @@ impl DesktopService {
                     let reason = if stale_files.is_empty() {
                         format!("Apply refused before first write: {err_msg}. {tail}")
                     } else {
-                        format!("{err_msg} {tail} — click Review again to refresh.")
+                        format!("{err_msg} {tail} Refresh the review to continue.")
                     };
                     t.review_state = Some(ReviewState::Conflict(reason.clone()));
                     t.mark_needs_review(reason, Some("conflict"));
@@ -6394,9 +6394,7 @@ impl DesktopService {
                     patch.invalidate_current_guest_check();
                     t.review_state = Some(ReviewState::Undone);
                     t.run_state = AgentRunState::Verified {
-                        summary:
-                            "Undo complete — restored original file bytes and verified disk state."
-                                .into(),
+                        summary: "Original files restored and verified.".into(),
                     };
                     t.log_event(
                         "undo",

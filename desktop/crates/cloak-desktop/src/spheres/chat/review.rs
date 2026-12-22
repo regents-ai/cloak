@@ -57,10 +57,12 @@ fn review_status_banner(
     (sel, conflict, pend, undo): (usize, bool, bool, bool),
     cx: &App,
 ) -> Div {
-    let dig = Format::middle_truncate(&p.candidate_digest, 16);
     let fl = |n| Format::plural(n, "file", "files");
     let (tone, title, detail) = match (&t.run_state, &t.review_state) {
-        (AgentRunState::Verified { summary }, _) => (
+        (AgentRunState::Verified { summary }, Some(ReviewState::Undone)) => {
+            (NoticeTone::LiveGreen, "Changes undone", summary.clone())
+        }
+        (AgentRunState::Verified { summary }, Some(ReviewState::Saved)) => (
             NoticeTone::LiveGreen,
             "Saved & verified on disk",
             summary.clone(),
@@ -84,18 +86,12 @@ fn review_status_banner(
                 "File changed externally — earlier saved files still have Undo",
                 "File changed externally — nothing was saved",
             ),
-            "Click Review again to re-read remaining disk files \
-without overwriting external edits."
-                .into(),
+            "Refresh the review to see the latest files.".into(),
         ),
         _ if undo && pend => (
             NoticeTone::InfoBlue,
             "Partial save active — review remaining changes",
-            format!(
-                "{} already saved (Undo available) · {} remaining selected · digest {dig}.",
-                fl(p.undo_records.len()),
-                fl(sel)
-            ),
+            format!("{} saved · {} selected", fl(p.undo_records.len()), fl(sel)),
         ),
         _ if undo => (
             NoticeTone::LiveGreen,
@@ -107,11 +103,8 @@ without overwriting external edits."
         ),
         _ => (
             NoticeTone::Neutral,
-            "Nothing was saved yet — review before applying",
-            format!(
-                "{} selected · digest {dig} · review never times out into consent.",
-                fl(sel)
-            ),
+            "Review changes",
+            format!("{} selected · Nothing saved yet", fl(sel)),
         ),
     };
     PostureBanner::note(tone, title, detail, cx)
@@ -133,11 +126,11 @@ pub(crate) fn render_review_card(
         has(StagedFileStatus::Pending),
         !p.undo_records.is_empty(),
     );
-    let can_apply = sel > 0 && !conflict && p.approval_binding.is_some();
     let again = conflict
         || matches!(t.run_state, AgentRunState::NeedsReview { .. })
         || matches!(t.review_state, Some(ReviewState::Conflict(_)))
         || (pend && p.approval_binding.is_none());
+    let can_apply = sel > 0 && !again && !t.run_state.is_active();
     let sim = SHOW_BREAK_UI && g.is_some_and(|g| g.disposable_sample) && pend && !conflict;
     let sources = if p.citations.is_empty() {
         "Sources: Granted project files".into()
@@ -170,7 +163,9 @@ pub(crate) fn render_review_card(
         cx,
     )
     .child(review_status_banner(t, p, (sel, conflict, pend, undo), cx))
-    .when(show_exact, |el| el.child(exact_diff_panel(ui, cx)))
+    .when(show_exact, |el| {
+        el.child(exact_diff_panel(ui, &p.candidate_digest, cx))
+    })
     .child(UiSurface::col().gap_1().children(rows))
     .child(guest_check_section(t, p, g, vc, cx))
     .child(review_action_bar(
@@ -240,7 +235,7 @@ fn staged_file_row(
         .child(UiSurface::bar().justify_between().child(left).child(ba_btn))
 }
 
-fn exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> {
+fn exact_diff_panel(ui: &Entity<ChatUiState>, digest: &str, cx: &App) -> Stateful<Div> {
     let st = ui.read(cx);
     let (wrap_on, diff_st, ui_m) = (st.diff_soft_wrap, st.diff_state.clone(), ui.clone());
     let modes = SectionTabs::choices(
@@ -283,6 +278,7 @@ fn exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> {
                 .child(UiSurface::row_wrap().gap_1().child(modes).child(wrap)),
         )
         .child(diff)
+        .child(UiSurface::quiet(format!("Digest {digest}"), cx))
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +293,7 @@ enum ReviewAct {
 
 fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx, cx: &mut App) {
     let s = &ctx.service;
+    ctx.ui_set(cx, |ui| ui.s.status_toast = None);
     let result = match act {
         ReviewAct::Apply => s.workspace_apply_staged_patch(shown),
         ReviewAct::Undo => s.workspace_undo_last_apply(shown),
@@ -319,16 +316,8 @@ fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx
             return ctx.toast_result(s.workspace_review_again(shown), None, cx);
         }
     };
-    ctx.toast(
-        match result {
-            Ok(AgentRunState::Verified { summary }) => summary,
-            Ok(AgentRunState::NeedsReview { reason }) => reason,
-            Ok(AgentRunState::Stopped) => "Operation stopped.".into(),
-            Ok(_) => "Review updated.".into(),
-            Err(e) => e.to_string(),
-        },
-        cx,
-    );
+    // The review card already shows the service's result, including recovery.
+    ctx.toast_result(result, None, cx);
 }
 
 fn review_action_bar(
@@ -370,7 +359,7 @@ fn review_action_bar(
         ),
         (
             "chat-review-again",
-            "Review again",
+            "Refresh review",
             Btn::Primary,
             false,
             ReviewAct::ReviewAgain,
@@ -1001,8 +990,7 @@ fn report_excerpts(rep: &CheckReport, stale: bool, show_scope: bool, cx: &App) -
         bx = bx.child(PostureBanner::note(
             NoticeTone::SecurityOrange,
             "Project files changed after this check snapshot was prepared",
-            "Disk files drifted after this snapshot was prepared. \
-Click Review again before applying.",
+            "Refresh the review before applying changes.",
             cx,
         ));
     } else if stale {

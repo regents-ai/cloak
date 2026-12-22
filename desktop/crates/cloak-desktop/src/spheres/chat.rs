@@ -252,7 +252,7 @@ impl ChatSphereSurface {
                     let msg = reason.clone();
                     ui.update(cx, |u, _| {
                         u.dictation_generation = None;
-                        u.bump_gen_and_toast(msg);
+                        u.s.status_toast = Some(msg);
                     });
                 }
                 DictationState::Idle => {
@@ -277,7 +277,7 @@ impl ChatSphereSurface {
                 let msg = reason.clone();
                 ui.update(cx, |u, _| {
                     u.s.last_playback_error = Some(msg.clone());
-                    u.bump_gen_and_toast(msg);
+                    u.s.status_toast = Some(msg);
                 });
             }
             PlaybackState::Error { .. } => {}
@@ -509,7 +509,6 @@ impl RenderOnce for ChatSphereSurface {
             u.s.compact_controls_open,
             u.show_prefs_strip,
         );
-        let toast = u.s.status_toast.as_ref().map(|(_, t)| t.clone());
         let data = build_worst_case_data(ws.active_thread.as_ref(), bmode).unwrap_or_else(|| {
             let active = ws.active_thread.clone();
             let count = active.as_deref().map_or(0, |t| t.messages.len());
@@ -537,6 +536,7 @@ impl RenderOnce for ChatSphereSurface {
             self.sync_search(&ui, &ws, w, cx);
         }
         self.sync_voice(&ui, &voice, w, cx);
+        let toast = ui.read(cx).s.status_toast.clone();
         let live_tid = (bmode == BreakUiMode::Normal && !ws.active_thread_id.is_empty())
             .then_some(ws.active_thread_id.as_str());
         let ret = live_tid.and_then(|id| popout::take_returned_scroll(id, cx));
@@ -1124,7 +1124,7 @@ pub(super) fn build_posture_summary_for(
     };
     let raw = match g {
         Some(g) if !g.revoked => format!(
-            "{lbl} · {} · Changes need approval",
+            "{lbl} · {} · Review before saving",
             Format::end_truncate(&g.name, if narrow { 12 } else { 20 })
         ),
         _ => lbl,

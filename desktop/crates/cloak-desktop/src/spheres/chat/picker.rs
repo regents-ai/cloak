@@ -670,7 +670,7 @@ fn start_offline_model_import(
                         if res.is_ok() {
                             u.s.show_model_import = false;
                         }
-                        u.bump_gen_and_toast(msg);
+                        u.s.status_toast = Some(msg.into());
                     }
                     cx.notify();
                     true

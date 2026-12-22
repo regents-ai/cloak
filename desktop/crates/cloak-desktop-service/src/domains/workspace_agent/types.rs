@@ -851,26 +851,22 @@ impl StagedPatch {
         }
         let expected_sha = format!("sha256:{}", self.candidate_digest);
         let invalid_reason = match &self.approval_binding {
-            None => Some(
-                "Review approval was invalidated (preferences or mode changed). Click Review again before saving.",
-            ),
+            None => Some("Preferences or mode changed. Refresh the review before saving."),
             Some(b) if b.policy_epoch != policy_epoch => {
-                Some("Security policy changed during review. Click Review again before saving.")
+                Some("Security policy changed. Refresh the review before saving.")
             }
             Some(b)
                 if b.artifact_or_args_sha256 != expected_sha
                     || (has_pending
                         && compute_candidate_digest(&self.edits) != self.candidate_digest) =>
             {
-                Some(
-                    "Selected patch contents changed after approval. Click Review again before saving.",
-                )
+                Some("Selected files changed. Refresh the review before saving.")
             }
             Some(b)
                 if chrono::DateTime::parse_from_rfc3339(&b.expires_at_rfc3339)
                     .map_or(true, |exp| exp < Utc::now()) =>
             {
-                Some("Review approval expired. Click Review again before saving.")
+                Some("Review expired. Refresh the review before saving.")
             }
             Some(_) => None,
         };

@@ -523,7 +523,7 @@ impl ChatCtx {
     }
     pub fn toast(&self, msg: impl Into<String>, cx: &mut App) {
         let m = msg.into();
-        self.ui_set(cx, |u| _ = u.bump_gen_and_toast(m));
+        self.ui_set(cx, |u| u.s.status_toast = Some(m));
         self.notify(cx);
     }
     pub fn toast_result<T, E: std::fmt::Display>(
@@ -949,7 +949,7 @@ pub(crate) struct ChatSessionUi {
     pub model_import_gen: u64,
     pub model_import_session_sub: Option<Subscription>,
     pub expanded_work_traces: BTreeSet<(String, u64)>,
-    pub status_toast: Option<(u64, String)>,
+    pub status_toast: Option<String>,
     pub last_synced_dictated_draft: String,
     pub last_playback_error: Option<String>,
     pub hovered_link: Option<SharedString>,
@@ -1000,7 +1000,6 @@ pub(crate) struct ChatUiState {
     pub picker_group: &'static str,
     pub show_prefs_strip: bool,
     pub rail: ProjectRailCache,
-    pub ui_generation: u64,
     pub last_service_generation: u64,
     pub active_draft_thread_id: String,
     pub dictation_generation: Option<u64>,
@@ -1032,7 +1031,6 @@ impl ChatUiState {
             picker_group: "Local",
             show_prefs_strip: false,
             rail: ProjectRailCache::default(),
-            ui_generation: 1,
             last_service_generation: 0,
             active_draft_thread_id: String::new(),
             dictation_generation: None,
@@ -1054,6 +1052,7 @@ impl ChatUiState {
             let _ = svc.voice_stop_dictation();
         }
         self.s.last_synced_dictated_draft.clear();
+        self.s.status_toast = None;
         self.s.picker_open = false;
         self.s.picker_load = None;
         self.s.picker_compare_open = false;
@@ -1105,12 +1104,6 @@ impl ChatUiState {
         ] {
             i.update(cx, |s, cx| s.set_value("", w, cx));
         }
-    }
-
-    pub fn bump_gen_and_toast(&mut self, msg: impl Into<String>) -> u64 {
-        self.ui_generation = self.ui_generation.saturating_add(1);
-        self.s.status_toast = Some((self.ui_generation, msg.into()));
-        self.ui_generation
     }
 
     pub fn toggle_compact_pane(&mut self, p: CompactPane, cx: &mut Context<Self>) {
