@@ -740,6 +740,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-pack-peer-bridge"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "cloak-pack-private-crypto"
 version = "0.12.0"
 dependencies = [

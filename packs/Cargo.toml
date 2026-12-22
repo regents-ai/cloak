@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "pack-sdk",
+    "peer-bridge",
     "science-notebooks",
     "work-markets",
     "p2p-serving",

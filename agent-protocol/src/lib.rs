@@ -75,6 +75,7 @@ pub enum ProgressStage {
     WaitingForModel,
     ReadingFile,
     ProposingPatch,
+    BridgingPeer,
     SelectingPassages,
     Answering,
 }
@@ -140,6 +141,8 @@ pub enum HostMessage {
         max_tool_calls: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instructions_override: Option<String>,
+        #[serde(default)]
+        peer_handoffs_enabled: bool,
     },
     Turn {
         request_id: String,
@@ -556,6 +559,7 @@ mod tests {
                     model_label: "Inkling 2 Mini".into(),
                     max_tool_calls: DEFAULT_MAX_TOOL_CALLS_PER_TURN,
                     instructions_override: None,
+                    peer_handoffs_enabled: false,
                 },
             },
             HostEnvelope {

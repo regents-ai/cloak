@@ -22,8 +22,9 @@ pub use patch::{
 };
 pub use session::{
     AgentCapabilities, AgentMessage, AgentService, AgentServiceConfig, AgentSessionSnapshot,
-    PassageSelectionRequest, SAMPLE_PROJECT_NAME, SAMPLE_PROMPT, SessionPhase, SourceExcerpt,
-    TurnTimings, select_passages_lazy_with_worker, select_passages_with_worker,
+    PassageSelectionRequest, PeerToolHandler, PeerToolOutcome, SAMPLE_PROJECT_NAME, SAMPLE_PROMPT,
+    SessionPhase, SourceExcerpt, TurnTimings, select_passages_lazy_with_worker,
+    select_passages_with_worker,
 };
 pub use transport::{
     DoorHttpTransport, HostModelTransport, HostResponsesReply, HostResponsesRequest,

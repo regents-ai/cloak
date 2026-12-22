@@ -24,7 +24,9 @@ use crate::pipe::{
     ModelReply, PipeBridge, PipeModelSender, RejectSender, ToolReply, read_host_frame,
     write_worker_frame,
 };
-use crate::tools::{build_profile_tools, profile_instructions, profile_tool_names};
+use crate::tools::{
+    build_profile_tools_with_peer, profile_instructions_with_peer, profile_tool_names_with_peer,
+};
 
 fn parse_launch_profile(args: &[String]) -> Result<WorkerProfile, String> {
     let mut iter = args.iter().skip(1);
@@ -124,11 +126,13 @@ where
         return Ok(());
     };
 
-    let (hello_req_id, session_id, instructions_override) = match &first.body {
+    let (hello_req_id, session_id, instructions_override, peer_handoffs_enabled) = match &first.body
+    {
         HostMessage::Hello {
             request_id,
             profile: req_profile,
             instructions_override,
+            peer_handoffs_enabled,
             ..
         } => {
             if *req_profile != profile {
@@ -142,6 +146,7 @@ where
                 request_id.clone(),
                 first.session_id.clone(),
                 instructions_override.clone(),
+                *peer_handoffs_enabled,
             )
         }
         _ => return Err("First frame must be `hello`.".into()),
@@ -164,9 +169,18 @@ where
 
     let bridge = Arc::new(PipeBridge::new(session_id.clone(), out_tx));
     let on_staged = Arc::new(Notify::new());
-    let tools = build_profile_tools(profile, Arc::clone(&bridge), Arc::clone(&on_staged))
-        .map_err(|e| format!("Failed constructing worker tools: {e}"))?;
-    let instructions = profile_instructions(profile, instructions_override.as_deref());
+    let tools = build_profile_tools_with_peer(
+        profile,
+        peer_handoffs_enabled,
+        Arc::clone(&bridge),
+        Arc::clone(&on_staged),
+    )
+    .map_err(|e| format!("Failed constructing worker tools: {e}"))?;
+    let instructions = profile_instructions_with_peer(
+        profile,
+        peer_handoffs_enabled,
+        instructions_override.as_deref(),
+    );
 
     let pi_harness = PiHarness::new()
         .openai(OpenAiEndpoint {
@@ -200,7 +214,7 @@ where
 
     let capabilities = WorkerCapabilities {
         profile,
-        tools: profile_tool_names(profile),
+        tools: profile_tool_names_with_peer(profile, peer_handoffs_enabled),
         memory_only: true,
         max_frame_bytes: MAX_FRAME_BYTES,
     };
@@ -741,6 +755,7 @@ mod tests {
                     model_label: "Mock".into(),
                     max_tool_calls: DEFAULT_MAX_TOOL_CALLS_PER_TURN,
                     instructions_override: None,
+                    peer_handoffs_enabled: false,
                 },
             },
         )

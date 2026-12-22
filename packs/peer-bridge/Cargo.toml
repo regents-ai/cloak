@@ -1,0 +1,16 @@
+[package]
+name = "cloak-pack-peer-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Optional Regents Cloak Peer Bridge pack: project-scoped local harness discovery, Privacy-Shield-masked peer handoffs, append-only local channels, and optional ocs wake adapter."
+
+[dependencies]
+chrono.workspace = true
+cloak-core.workspace = true
+cloak-pack-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

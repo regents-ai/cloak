@@ -10,6 +10,7 @@ description = "UI-agnostic Regents Cloak desktop application service, SQLite WAL
 [features]
 default = []
 pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
+pack-peer-bridge = ["dep:cloak-pack-peer-bridge"]
 pack-private-crypto = ["dep:cloak-pack-private-crypto"]
 pack-work-markets = ["dep:cloak-pack-work-markets"]
 # Dev-only fixture seeder and isolated fake custody worker. Never enabled in production builds.
@@ -27,6 +28,7 @@ cloak-core.workspace = true
 cloak-door.workspace = true
 cloak-model-share.workspace = true
 cloak-pack-p2p-serving = { workspace = true, optional = true }
+cloak-pack-peer-bridge = { workspace = true, optional = true }
 cloak-pack-private-crypto = { workspace = true, optional = true }
 cloak-pack-sdk.workspace = true
 cloak-pack-work-markets = { workspace = true, optional = true }

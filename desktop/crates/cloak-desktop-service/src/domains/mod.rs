@@ -22,6 +22,7 @@ pub mod local_runtime;
 pub mod model_share;
 pub mod monerium;
 pub mod muse_inference;
+pub mod peer_bridge;
 pub mod preferences;
 pub mod runtime_packs;
 pub mod secrets_broker_ops;

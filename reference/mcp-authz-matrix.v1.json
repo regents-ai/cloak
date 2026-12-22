@@ -231,6 +231,14 @@
       "explicitRemoteAllowlist": [],
       "requiresProposalForMutations": true,
       "reviewedBy": "gpui-private-funds-0120"
+    },
+    {
+      "domainId": "peer_bridge",
+      "prefixes": ["cloak_peer_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "v0120-pack-peer-bridge"
     }
   ]
 }
