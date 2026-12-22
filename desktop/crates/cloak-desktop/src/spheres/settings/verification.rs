@@ -1,12 +1,13 @@
 //! What this running copy can show in Settings → Status & Proofs.
 use super::schema::{AsyncSlot, SettingsGlobal};
 use crate::workspace::WorkspaceWindow;
-use cloak_core::trust_bundle::{decode_standard_base64, sha256_file_hex, sha256_hex};
+use cloak_desktop_service::domains::host_fs_ops::{
+    ReleaseVerificationInfo as Release, inspect_running_release_verification,
+};
 use cloak_ui_kit::{BrandMark, CopySecretButton, Format, LucideIcon, Row, ThemeTokens, UiSurface};
 use gpui_kit::component::{ActiveTheme as _, button::ButtonVariants as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::{path::PathBuf, process::Command};
 
 #[derive(Clone, Default)]
 pub(super) enum Verification {
@@ -14,76 +15,6 @@ pub(super) enum Verification {
     Idle,
     Reading,
     Ready(Release),
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Release {
-    executable: PathBuf,
-    sha256: Option<String>,
-    signature: String,
-    cd_hash: Option<String>,
-    release_key: Option<String>,
-}
-
-impl Release {
-    fn read() -> Self {
-        let mut info = Self::default();
-        if let Ok(path) = std::env::current_exe() {
-            info.sha256 = sha256_file_hex(&path).ok();
-            info.executable = path;
-            if cloak_platform::PlatformCapabilities::current().supports_apple_code_signature() {
-                info.read_apple_signature();
-            }
-        }
-        info
-    }
-
-    fn read_apple_signature(&mut self) {
-        if let Some(c) = self
-            .executable
-            .parent()
-            .and_then(|d| d.parent())
-            .filter(|d| d.ends_with("Contents"))
-            && let Ok(o) = Command::new("/usr/bin/plutil")
-                .args(["-extract", "RegentsPQReleasePublicKey", "raw", "-o", "-"])
-                .arg(c.join("Info.plist"))
-                .output()
-            && o.status.success()
-            && let Ok(b) = decode_standard_base64(String::from_utf8_lossy(&o.stdout).trim())
-            && b.len() == 1952
-        {
-            self.release_key = Some(sha256_hex(&b));
-        }
-        self.signature = "Unavailable".into();
-        let cs = |args: &[&str]| {
-            Command::new("/usr/bin/codesign")
-                .args(args)
-                .arg(&self.executable)
-                .output()
-        };
-        let Ok(det) = cs(&["--display", "--verbose=4"]) else {
-            return;
-        };
-        let txt = String::from_utf8_lossy(&det.stderr);
-        if !det.status.success() {
-            if txt.contains("not signed at all") {
-                self.signature = "Unsigned".into();
-            }
-            return;
-        }
-        let fld = |k: &str| txt.lines().find_map(|l| l.strip_prefix(k));
-        self.cd_hash = fld("CDHash=").map(str::to_owned);
-        let Ok(chk) = cs(&["--verify"]) else { return };
-        self.signature = if !chk.status.success() {
-            "Invalid".into()
-        } else if fld("Signature=") == Some("adhoc") {
-            "Ad-hoc (Dev)".into()
-        } else if let Some(t) = fld("TeamIdentifier=").filter(|s| *s != "not set") {
-            format!("Team {t}")
-        } else {
-            "Signed".into()
-        };
-    }
 }
 
 impl WorkspaceWindow {
@@ -104,7 +35,7 @@ impl WorkspaceWindow {
             self.spawn_settings_bg_guarded(
                 AsyncSlot::Verification,
                 false,
-                async { Release::read() },
+                async { inspect_running_release_verification() },
                 |ws, r, cx| ws.update_settings_ui(cx, |s| s.verification = Verification::Ready(r)),
                 cx,
             );

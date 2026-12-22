@@ -1,7 +1,7 @@
 //! 3-OS-unified pure GPUI controller for managed Meta `muse-inference` (ExecuTorch) local
 //! text/vision/video decoding.
 //!
-//! Zero raw `#[cfg(target_os)]`, `std::net`, `std::fs`, or `Child` handles in this UI module:
+//! Zero raw OS-conditional, socket, filesystem, or child-process handles in this UI module:
 //! all platform capability gating flows through `cloak_platform::PlatformCapabilities` and all
 //! process confinement / loopback polling live in `cloak_desktop_service::domains::local_runtime`.
 

@@ -1,44 +1,13 @@
 use super::*;
 use anyhow::{Context as _, ensure};
-use cloak_core::rag::media::file_digest;
-use std::os::windows::process::CommandExt;
+use cloak_desktop_service::domains::host_fs_ops::{
+    install_windows_media_pack, run_windows_media_rank, verify_windows_media_pack,
+};
 
 const FILES: &str = include_str!("../../../../../../media-worker/pack-windows.files.sha256");
 const PIN: &str = include_str!("../../../../../../media-worker/pack-windows.sha256");
 const LAUNCH: &str = include_str!("../../../../../packaging/assets/windows/media-appcontainer.ps1");
 const INVALID: &str = "Choose the complete Windows offline media pack.";
-
-fn verify(pack: &Path, copy: Option<&Path>, active: &AtomicBool) -> anyhow::Result<()> {
-    let manifest = pack.join("files.sha256");
-    let mut expected = BTreeMap::from([(manifest.clone(), PIN.trim())]);
-    for line in FILES.lines() {
-        let (hash, name) = line.split_once("  ").context(INVALID)?;
-        expected.insert(pack.join(name), hash);
-    }
-    reject_windows_reparse_points(&manifest, INVALID).map_err(anyhow::Error::msg)?;
-    ensure!(fs::metadata(manifest)?.len() <= 2 << 20, INVALID);
-    let mut dirs = vec![pack.to_owned()];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            ensure!(active.load(Ordering::Acquire), "Cancelled");
-            reject_windows_reparse_points(&path, INVALID).map_err(anyhow::Error::msg)?;
-            if path.is_dir() && expected.keys().any(|p| p.starts_with(&path)) {
-                dirs.push(path);
-                continue;
-            }
-            let hash = expected.remove(&path).context(INVALID)?;
-            ensure!(path.is_file() && file_digest(&path)? == hash, INVALID);
-            if let Some(dest) = copy {
-                let target = dest.join(path.strip_prefix(pack)?);
-                fs::create_dir_all(target.parent().context(INVALID)?)?;
-                fs::copy(path, target)?;
-            }
-        }
-    }
-    ensure!(expected.is_empty(), INVALID);
-    Ok(())
-}
 
 fn rank(
     pack: PathBuf,
@@ -46,70 +15,22 @@ fn rank(
     query: String,
     current: impl Fn() -> bool,
 ) -> anyhow::Result<Vec<IndexedMediaEntry>> {
-    let scratch = tempfile::tempdir()?;
-    let dir = scratch.path();
     let mut sources = BTreeMap::new();
+    let mut items = Vec::with_capacity(files.len());
     for (i, file) in files.into_iter().enumerate() {
         ensure!(current(), "Folder access changed.");
         let target = CitationTarget::Media(file.clone());
         let source = verify_citation(&target, false).map_err(anyhow::Error::msg)?;
-        fs::write(dir.join(i.to_string()), source)?;
-        sources.insert(i.to_string(), file);
+        let id = i.to_string();
+        items.push((id.clone(), source));
+        sources.insert(id, file);
     }
-    let ids = sources.keys().collect::<Vec<_>>();
-    let request = serde_json::json!({"query": query, "ids": ids, "cached": {}, "retain": []});
-    fs::write(dir.join("request.json"), serde_json::to_vec(&request)?)?;
-    let system = PathBuf::from(std::env::var_os("SystemRoot").context("Windows unavailable")?);
-    let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let keys = [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "LOCALAPPDATA",
-        "USERPROFILE",
-        "ProgramFiles",
-    ];
-    let mut child = std::process::Command::new(shell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", LAUNCH])
-        .creation_flags(0x08000000)
-        .env_clear()
-        .envs(
-            keys.into_iter()
-                .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
-        )
-        .env("CLOAK_MEDIA_PACK", pack)
-        .env("CLOAK_MEDIA_SCRATCH", dir)
-        .spawn()?;
-    while child.try_wait()?.is_none() {
-        if !current() {
-            child.kill()?;
-            child.wait()?;
-            anyhow::bail!("Folder access changed.");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let status = child.wait()?;
-    if status.code() == Some(36) {
-        anyhow::bail!(
-            "Offline media search stopped on Windows Server. Search indexed text in Library or open the collection on Windows 11."
-        );
-    }
-    ensure!(
-        status.success(),
-        "Windows couldn’t finish the offline search."
-    );
+    let ranked_ids = run_windows_media_rank(&pack, &query, items, LAUNCH, &current)
+        .map_err(anyhow::Error::msg)?;
     let bad = "Incomplete search results. Try again.";
-    let data = read_bounded_regular_file_if_present(&dir.join("result.json"), 32 << 20, bad)?;
-    let result: serde_json::Value = serde_json::from_slice(&data.context(bad)?)?;
-    let mut ranked = Vec::new();
-    for item in result["ranked"].as_array().context(bad)? {
-        ensure!(item["score"].as_f64().is_some(), bad);
-        ranked.push(
-            sources
-                .remove(item["id"].as_str().context(bad)?)
-                .context(bad)?,
-        );
+    let mut ranked = Vec::with_capacity(ranked_ids.len());
+    for id in ranked_ids {
+        ranked.push(sources.remove(&id).context(bad)?);
     }
     ensure!(sources.is_empty() && current(), bad);
     Ok(ranked)
@@ -193,22 +114,23 @@ impl WorkspaceWindow {
                 let Some(src) = picker.await? else {
                     return Ok((None, "Selection cancelled.".to_owned()));
                 };
-                ensure!(current(), "Cancelled");
-                let stage = tempfile::tempdir_in(service.data_dir())?;
-                let install = !pack.exists();
-                verify(&src, install.then_some(stage.path()), &active)?;
-                verify(if install { stage.path() } else { &pack }, None, &active)?;
-                ensure!(current(), "Cancelled");
-                if install {
-                    fs::rename(stage.path(), &pack)?;
-                }
+                install_windows_media_pack(
+                    &src,
+                    &service.data_dir(),
+                    &pack,
+                    (FILES, PIN, INVALID),
+                    &active,
+                    current,
+                )
+                .map_err(anyhow::Error::msg)?;
                 return Ok((None, "Offline media pack verified.".to_owned()));
             }
             ensure!(
                 !files.is_empty() && !query.trim().is_empty(),
                 "Choose a folder and enter a search."
             );
-            verify(&pack, None, &active)?;
+            verify_windows_media_pack(&pack, None, (FILES, PIN, INVALID), &active)
+                .map_err(anyhow::Error::msg)?;
             let rows = rank(pack, files, query, current)?;
             let count = Format::plural(rows.len(), "file", "files");
             Ok((Some(rows), format!("Ranked {count}. Skipped {skipped}.")))

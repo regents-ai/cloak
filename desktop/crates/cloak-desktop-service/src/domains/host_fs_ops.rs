@@ -1,14 +1,19 @@
 //! Shared read-only folder inspection, bounded project tree scanning, owner-only temp previews,
 //! and cross-platform symlink / reparse-point safety helpers for desktop UI and runtime domains.
 
+use cloak_core::rag::media::file_digest;
 use cloak_core::storage::{
-    create_new_owner_only_file, make_owner_only_dir, reject_symlink_path,
-    set_owner_only_file_permissions, write_owner_only_atomically,
+    create_new_owner_only_file, make_owner_only_dir, read_bounded_regular_file_if_present,
+    reject_symlink_path, set_owner_only_file_permissions, write_owner_only_atomically,
 };
+use cloak_core::trust_bundle::{decode_standard_base64, sha256_file_hex, sha256_hex};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const NOISY_DIRS: &[&str] = &[
@@ -412,4 +417,274 @@ pub fn truncate_middle(text: &str, max_chars: usize) -> String {
     let head: String = chars[..keep].iter().collect();
     let tail: String = chars[chars.len() - keep..].iter().collect();
     format!("{head}…{tail}")
+}
+
+/// Read-only inspection of encrypted KV cache `.ekv` files (skipping symlinks, capped at 4,096).
+pub fn inspect_kv_cache_readonly(data_dir: &Path) -> (usize, u64) {
+    let Ok(rd) =
+        fs::read_dir(cloak_core::encrypted_kv_cache::EncryptedKvCache::default_dir(data_dir))
+    else {
+        return (0, 0);
+    };
+    rd.flatten().take(4_096).fold((0, 0), |(n, b), ent| {
+        let p = ent.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("ekv")
+            && let Ok(meta) = fs::symlink_metadata(&p)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+        {
+            (n + 1, b.saturating_add(meta.len()))
+        } else {
+            (n, b)
+        }
+    })
+}
+
+/// Running binary digest, Apple code signature status, CDHash, and embedded PQ release key hash.
+#[derive(Clone, Default)]
+pub struct ReleaseVerificationInfo {
+    pub executable: PathBuf,
+    pub sha256: Option<String>,
+    pub signature: String,
+    pub cd_hash: Option<String>,
+    pub release_key: Option<String>,
+}
+
+/// Inspects the currently running binary's SHA-256 and (on macOS) `Info.plist` PQ release key +
+/// `codesign` status off the UI thread.
+pub fn inspect_running_release_verification() -> ReleaseVerificationInfo {
+    let mut info = ReleaseVerificationInfo::default();
+    let Ok(path) = std::env::current_exe() else {
+        return info;
+    };
+    info.sha256 = sha256_file_hex(&path).ok();
+    info.executable = path;
+    if !cloak_platform::PlatformCapabilities::current().supports_apple_code_signature() {
+        return info;
+    }
+    if let Some(c) = info
+        .executable
+        .parent()
+        .and_then(|d| d.parent())
+        .filter(|d| d.ends_with("Contents"))
+        && let Ok(o) = Command::new("/usr/bin/plutil")
+            .args(["-extract", "RegentsPQReleasePublicKey", "raw", "-o", "-"])
+            .arg(c.join("Info.plist"))
+            .output()
+        && o.status.success()
+        && let Ok(b) = decode_standard_base64(String::from_utf8_lossy(&o.stdout).trim())
+        && b.len() == 1952
+    {
+        info.release_key = Some(sha256_hex(&b));
+    }
+    info.signature = "Unavailable".into();
+    let cs = |args: &[&str]| {
+        Command::new("/usr/bin/codesign")
+            .args(args)
+            .arg(&info.executable)
+            .output()
+    };
+    let Ok(det) = cs(&["--display", "--verbose=4"]) else {
+        return info;
+    };
+    let txt = String::from_utf8_lossy(&det.stderr);
+    if !det.status.success() {
+        if txt.contains("not signed at all") {
+            info.signature = "Unsigned".into();
+        }
+        return info;
+    }
+    let fld = |k: &str| txt.lines().find_map(|l| l.strip_prefix(k));
+    info.cd_hash = fld("CDHash=").map(str::to_owned);
+    let Ok(chk) = cs(&["--verify"]) else {
+        return info;
+    };
+    info.signature = if !chk.status.success() {
+        "Invalid".into()
+    } else if fld("Signature=") == Some("adhoc") {
+        "Ad-hoc (Dev)".into()
+    } else if let Some(t) = fld("TeamIdentifier=").filter(|s| *s != "not set") {
+        format!("Team {t}")
+    } else {
+        "Signed".into()
+    };
+    info
+}
+
+/// Verifies a Windows offline media pack tree against pinned SHA-256 hashes (optionally copying
+/// verified files into `copy_dest` while rejecting reparse points and cancellation).
+pub fn verify_windows_media_pack(
+    pack: &Path,
+    copy_dest: Option<&Path>,
+    (files_manifest, pin, invalid_msg): (&str, &str, &str),
+    active: &AtomicBool,
+) -> Result<(), String> {
+    let manifest = pack.join("files.sha256");
+    let mut expected = BTreeMap::from([(manifest.clone(), pin.trim())]);
+    for line in files_manifest.lines() {
+        let (hash, name) = line
+            .split_once("  ")
+            .ok_or_else(|| invalid_msg.to_owned())?;
+        expected.insert(pack.join(name), hash);
+    }
+    reject_windows_reparse_points(&manifest, invalid_msg)?;
+    let meta = fs::metadata(&manifest).map_err(|e| e.to_string())?;
+    if meta.len() > 2 << 20 {
+        return Err(invalid_msg.to_owned());
+    }
+    let mut dirs = vec![pack.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| e.to_string())?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if !active.load(Ordering::Acquire) {
+                return Err("Cancelled".into());
+            }
+            reject_windows_reparse_points(&path, invalid_msg)?;
+            if path.is_dir() && expected.keys().any(|p| p.starts_with(&path)) {
+                dirs.push(path);
+                continue;
+            }
+            let hash = expected
+                .remove(&path)
+                .ok_or_else(|| invalid_msg.to_owned())?;
+            let digest = file_digest(&path).map_err(|e| e.to_string())?;
+            if !path.is_file() || digest != hash {
+                return Err(invalid_msg.to_owned());
+            }
+            if let Some(dest) = copy_dest {
+                let rel = path.strip_prefix(pack).map_err(|e| e.to_string())?;
+                let target = dest.join(rel);
+                let parent = target.parent().ok_or_else(|| invalid_msg.to_owned())?;
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                fs::copy(&path, &target).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return Err(invalid_msg.to_owned());
+    }
+    Ok(())
+}
+
+/// Verifies and (if not yet installed) atomically stages a Windows offline media pack into `pack`.
+pub fn install_windows_media_pack(
+    src: &Path,
+    data_dir: &Path,
+    pack: &Path,
+    spec: (&str, &str, &str),
+    active: &AtomicBool,
+    is_current: impl Fn() -> bool,
+) -> Result<(), String> {
+    if !is_current() {
+        return Err("Cancelled".into());
+    }
+    let stage = tempfile::tempdir_in(data_dir).map_err(|e| e.to_string())?;
+    let install = !pack.exists();
+    verify_windows_media_pack(src, install.then_some(stage.path()), spec, active)?;
+    verify_windows_media_pack(
+        if install { stage.path() } else { pack },
+        None,
+        spec,
+        active,
+    )?;
+    if !is_current() {
+        return Err("Cancelled".into());
+    }
+    if install {
+        fs::rename(stage.path(), pack).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Runs the Windows AppContainer offline media ranking script over verified `(id, bytes)` entries
+/// and returns the ranked IDs in order.
+pub fn run_windows_media_rank(
+    pack: &Path,
+    query: &str,
+    items: Vec<(String, Vec<u8>)>,
+    launch_script: &str,
+    is_current: impl Fn() -> bool,
+) -> Result<Vec<String>, String> {
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let dir = scratch.path();
+    let mut ids = Vec::with_capacity(items.len());
+    for (id, bytes) in items {
+        if !is_current() {
+            return Err("Folder access changed.".into());
+        }
+        fs::write(dir.join(&id), bytes).map_err(|e| e.to_string())?;
+        ids.push(id);
+    }
+    let request = serde_json::json!({
+        "query": query,
+        "ids": ids,
+        "cached": {},
+        "retain": [],
+    });
+    let req_bytes = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    fs::write(dir.join("request.json"), req_bytes).map_err(|e| e.to_string())?;
+    let system = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows unavailable")?);
+    let shell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let keys = [
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+        "ProgramFiles",
+    ];
+    let mut cmd = Command::new(shell);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", launch_script])
+        .env_clear()
+        .envs(
+            keys.into_iter()
+                .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+        )
+        .env("CLOAK_MEDIA_PACK", pack)
+        .env("CLOAK_MEDIA_SCRATCH", dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if !is_current() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Folder access changed.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.code() == Some(36) {
+        return Err(
+            "Offline media search stopped on Windows Server. Search indexed text in Library or \
+             open the collection on Windows 11."
+                .into(),
+        );
+    }
+    if !status.success() {
+        return Err("Windows couldn’t finish the offline search.".into());
+    }
+    let bad = "Incomplete search results. Try again.";
+    let data = read_bounded_regular_file_if_present(&dir.join("result.json"), 32 << 20, bad)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| bad.to_owned())?;
+    let result: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    let ranked_arr = result["ranked"].as_array().ok_or_else(|| bad.to_owned())?;
+    let mut ranked = Vec::with_capacity(ranked_arr.len());
+    for item in ranked_arr {
+        if item["score"].as_f64().is_none() {
+            return Err(bad.to_owned());
+        }
+        let id = item["id"].as_str().ok_or_else(|| bad.to_owned())?;
+        ranked.push(id.to_owned());
+    }
+    if !is_current() {
+        return Err(bad.to_owned());
+    }
+    Ok(ranked)
 }

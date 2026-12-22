@@ -827,9 +827,9 @@ impl WorkspaceWindow {
         bases.iter().any(|base| {
             required.iter().all(|rel| {
                 let p = base.join(rel);
-                std::fs::symlink_metadata(&p).is_ok_and(|m| {
-                    !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0
-                }) && verify_sidecar_against_manifest(&p, &manifest).is_ok()
+                cloak_desktop_service::domains::host_fs_ops::safe_regular_file_size(&p)
+                    .is_some_and(|len| len > 0)
+                    && verify_sidecar_against_manifest(&p, &manifest).is_ok()
             })
         })
     }

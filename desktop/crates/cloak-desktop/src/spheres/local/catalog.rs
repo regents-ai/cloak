@@ -22,7 +22,6 @@ use cloak_desktop_service::{LocalPickerModel, ModelInventoryEntry};
 use cloak_ui_kit::Format;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -650,23 +649,7 @@ pub(crate) fn build_categorized_offline_packs(
 }
 
 pub(crate) fn inspect_kv_cache_readonly(data_dir: &Path) -> (usize, u64) {
-    let Ok(rd) =
-        fs::read_dir(cloak_core::encrypted_kv_cache::EncryptedKvCache::default_dir(data_dir))
-    else {
-        return (0, 0);
-    };
-    rd.flatten().take(4_096).fold((0, 0), |(n, b), ent| {
-        let p = ent.path();
-        if p.extension().and_then(|e| e.to_str()) == Some("ekv")
-            && let Ok(meta) = fs::symlink_metadata(&p)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-        {
-            (n + 1, b.saturating_add(meta.len()))
-        } else {
-            (n, b)
-        }
-    })
+    cloak_desktop_service::domains::host_fs_ops::inspect_kv_cache_readonly(data_dir)
 }
 
 #[cfg(test)]
