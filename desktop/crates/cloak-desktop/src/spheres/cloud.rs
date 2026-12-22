@@ -346,10 +346,7 @@ impl WorkspaceWindow {
                                 )
                                 .render(cx),
                         )
-                        .child(self.render_boundless_plans_promo_card(&ui, stamp, cx))
-                        .when(ui.boundless_plans_modal_open, |col| {
-                            col.child(self.render_boundless_plans_modal(&ui, stamp, cx))
-                        })
+                        .child(self.render_boundless_plans_promo(cx))
                         .child(UiSurface::titled_card(
                             "cloud-catalog-summary",
                             summary,

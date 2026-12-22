@@ -1,3 +1,4 @@
+use super::detail::reset_cloud_transport;
 use super::schema::{CloudProviderKey, CloudTab};
 use super::state::BoundlessMethod;
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
@@ -411,7 +412,7 @@ impl WorkspaceWindow {
         let (badge, sub) = if offline_or_local {
             (
                 "Paused",
-                "Unavailable while Offline or Local Only is active. Switch to All modes to open Boundless Plans.",
+                "Paused while Offline or Local only is active. View the offer to copy the link or switch to Cloud Mode.",
             )
         } else if tor_on {
             (
@@ -437,7 +438,7 @@ impl WorkspaceWindow {
                         "boundless-plans-open",
                         "View Offer…",
                         Btn::Ghost,
-                        offline_or_local || sess.locked,
+                        sess.locked,
                         cx.listener(|this, _, window, cx| {
                             this.open_boundless_plans_modal(window, cx);
                         }),
@@ -453,20 +454,114 @@ impl WorkspaceWindow {
         if window.has_active_dialog(cx) {
             return;
         }
-        let tor_on = self.session.read(cx).tor_available
-            && self.cloud_state(cx).is_some_and(|st| st.token_tor);
-        let note = Format::pick(
-            tor_on,
-            "Tor is enabled for Cloak API traffic, but your system browser opens links directly \
-             and Boundless will see your IP address. Copy the link instead if you prefer Tor Browser.",
-            "This opens https://inference.boundless.network/plans?promo=CLOAK in your default \
-             browser over direct HTTPS. Promo code CLOAK applies 20% off eligible Boundless plans.",
-        );
-        let (svc_docs, wid_docs) = (self.service.clone(), self.window_id.clone());
-        let (svc_go, wid_go) = (self.service.clone(), self.window_id.clone());
+        let owner = cx.weak_entity();
         let _ = window.open_dialog(cx, move |dialog, window, cx| {
-            let (sd, wd) = (svc_docs.clone(), wid_docs.clone());
-            let (sg, wg) = (svc_go.clone(), wid_go.clone());
+            let Some(view) = owner.upgrade() else {
+                return dialog;
+            };
+            let this = view.read(cx);
+            let sess = this.session.read(cx);
+            let (offline, profile, locked) = (
+                sess.offline_session_enforced,
+                sess.security_profile,
+                sess.locked,
+            );
+            let blocked = offline || profile == SecurityProfile::LocalOnly;
+            let token_tor = this.cloud_state(cx).is_some_and(|st| st.token_tor);
+            let note = if offline {
+                "Strict Offline Session is active. Copy the link below or end Offline Session in Settings."
+            } else if blocked {
+                "External links are paused in Local only mode. Switch to Cloud Mode to open the offer in your browser."
+            } else if token_tor && sess.tor_available {
+                "Tor is enabled for Cloak API traffic, but your system browser opens links directly \
+                 and Boundless will see your IP address. Copy the link instead if you prefer Tor Browser."
+            } else {
+                "This opens https://inference.boundless.network/plans?promo=CLOAK in your default \
+                 browser over direct HTTPS. Promo code CLOAK applies 20% off eligible Boundless plans."
+            };
+            let (svc_docs, svc_go, wid) = (
+                this.service.clone(),
+                this.service.clone(),
+                this.window_id.clone(),
+            );
+            let wid_go = wid.clone();
+            let (copy_view, tor_view, mode_view) = (view.clone(), view.clone(), view.clone());
+            let primary = if blocked && !offline {
+                Btn::primary(
+                    "boundless-plans-switch-cloud",
+                    "Switch to Cloud Mode",
+                    locked,
+                    move |_, _, cx| {
+                        mode_view.update(cx, |this, cx| {
+                            this.set_security_profile_from_ui(SecurityProfile::PrivateCloud, cx)
+                        })
+                    },
+                )
+            } else {
+                Btn::primary(
+                    "boundless-plans-go",
+                    "Open in Browser",
+                    blocked || locked,
+                    move |_, w, cx| {
+                        w.close_dialog(cx);
+                        open_external_url_confirm_dialog(
+                            &svc_go,
+                            wid_go.clone(),
+                            "boundless-plans-go",
+                            BOUNDLESS_PLANS_URL.into(),
+                            w,
+                            cx,
+                        );
+                    },
+                )
+            };
+            let mut footer = ActionBar::new("boundless-plans-footer")
+                .leading(Btn::ghost(
+                    "boundless-plans-docs",
+                    "Docs",
+                    move |_, w, cx| {
+                        w.close_dialog(cx);
+                        open_external_url_confirm_dialog(
+                            &svc_docs,
+                            wid.clone(),
+                            "boundless-plans-docs",
+                            BOUNDLESS_DOCS_URL.into(),
+                            w,
+                            cx,
+                        );
+                    },
+                ))
+                .secondary(Btn::ghost(
+                    "boundless-plans-copy",
+                    "Copy Link",
+                    move |_, _, cx| {
+                        if !copy_view.read(cx).session.read(cx).locked {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                BOUNDLESS_PLANS_URL.into(),
+                            ));
+                        }
+                    },
+                ));
+            if !offline && profile != SecurityProfile::AnonCloud {
+                footer = footer.secondary(Btn::of(
+                    "boundless-plans-toggle-tor",
+                    Format::pick(token_tor, "Use Direct HTTPS", "Turn Tor On"),
+                    Btn::Ghost,
+                    locked,
+                    move |_, _, cx| {
+                        tor_view.update(cx, |this, cx| {
+                            if this.session.read(cx).locked {
+                                return;
+                            }
+                            this.service.door_gateway_set_token_tor(!token_tor);
+                            this.update_cloud_ui(cx, |st| {
+                                reset_cloud_transport(st);
+                                st.token_tor = !token_tor;
+                            });
+                        })
+                    },
+                ));
+            }
             ConfirmSheet::dialog(dialog, "", 460.0)
                 .width(px(460.).min(window.viewport_size().width - px(32.)))
                 .title(
@@ -485,52 +580,13 @@ impl WorkspaceWindow {
                         .gap_2()
                         .text_sm()
                         .child(note)
-                        .child(UiSurface::quiet(BOUNDLESS_PLANS_URL, cx)),
+                        .child(UiSurface::selectable_mono(
+                            "boundless-plans-url-well",
+                            BOUNDLESS_PLANS_URL,
+                            cx,
+                        )),
                 )
-                .footer(
-                    ActionBar::new("boundless-plans-footer")
-                        .leading(Btn::ghost(
-                            "boundless-plans-docs",
-                            "Docs",
-                            move |_, w, cx| {
-                                w.close_dialog(cx);
-                                open_external_url_confirm_dialog(
-                                    &sd,
-                                    wd.clone(),
-                                    "boundless-plans-docs",
-                                    BOUNDLESS_DOCS_URL.into(),
-                                    w,
-                                    cx,
-                                );
-                            },
-                        ))
-                        .secondary(Btn::ghost(
-                            "boundless-plans-copy",
-                            "Copy Link",
-                            |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    BOUNDLESS_PLANS_URL.into(),
-                                ));
-                            },
-                        ))
-                        .primary(Btn::primary(
-                            "boundless-plans-go",
-                            "Open in Browser",
-                            false,
-                            move |_, w, cx| {
-                                w.close_dialog(cx);
-                                open_external_url_confirm_dialog(
-                                    &sg,
-                                    wg.clone(),
-                                    "boundless-plans-go",
-                                    BOUNDLESS_PLANS_URL.into(),
-                                    w,
-                                    cx,
-                                );
-                            },
-                        ))
-                        .render(cx),
-                )
+                .footer(footer.primary(primary).render(cx))
         });
     }
 

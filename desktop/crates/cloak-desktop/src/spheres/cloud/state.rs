@@ -289,7 +289,6 @@ default_struct! {
     pub oauth_status: HashMap<CloudProviderKey, StampedNote>,
     pub og_mode: OpenGradientTab = OpenGradientTab::PrivateOhttp,
     pub og_settlement_private: bool = true,
-    pub boundless_plans_modal_open: bool,
     pub waterfall_tier_strategies: [TierStrategy; 4] = [
         TierStrategy::Priority,
         TierStrategy::Priority,
@@ -606,12 +605,11 @@ impl CloudUiState {
         ) = Default::default();
         (
             self.near_proof_inspector_open,
-            self.boundless_plans_modal_open,
             self.hydrated_from_config,
             self.last_observed_locked,
             self.bridge_journal_loaded,
             self.bridge_pending_burns_count,
-        ) = (false, false, false, Some(true), false, 0);
+        ) = (false, false, Some(true), false, 0);
     }
 
     fn has_stale_entries(&self, stamp: CloudPostureStamp) -> bool {
