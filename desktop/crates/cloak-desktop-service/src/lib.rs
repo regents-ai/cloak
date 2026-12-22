@@ -12,6 +12,7 @@ pub mod domains;
 #[cfg(any(test, feature = "fixture-pilot"))]
 pub mod fake_worker;
 pub mod host_readonly;
+pub mod ipc;
 pub mod ledger;
 pub mod offline_docs;
 pub mod preferences;
@@ -98,6 +99,7 @@ pub use domains::workspace_agent::{
     build_unified_diff, compute_check_binding, is_check_report_stale, validate_scoped_rel_path,
 };
 pub use domains::zama::{ZamaActionRequest, ZamaServiceSnapshot};
+pub use ipc::{IPC_ENDPOINT_FILE, IPC_PROTOCOL_VERSION, IPC_SOCKET_ENV, MAX_IPC_FRAME_BYTES};
 #[cfg(any(test, feature = "fixture-pilot"))]
 pub use fake_worker::{FakeCustodyWorker, WorkerDispatchBehavior, WorkerPrepBehavior};
 pub use host_readonly::{

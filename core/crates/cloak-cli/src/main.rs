@@ -676,7 +676,245 @@ fn run_capabilities(config_path: Option<PathBuf>, json_out: bool) -> CliRes {
 
 const OPEN_LIMIT: Duration = Duration::from_secs(30);
 
+mod desktop_ipc {
+    use cloak_core::storage;
+    #[cfg(windows)]
+    use cloak_core::trust_bundle::sha256_hex;
+    use serde::Deserialize;
+    use std::fs;
+    #[cfg(unix)]
+    use std::path::PathBuf;
+    use std::path::Path;
+    use std::time::Duration;
+
+    const IPC_PROTOCOL_VERSION: u32 = 1;
+    const MAX_FRAME_BYTES: usize = 64 * 1024;
+    const IO_TIMEOUT: Duration = Duration::from_secs(2);
+    #[cfg(unix)]
+    const SOCKET_ENV: &str = "CLOAK_IPC_SOCKET";
+    const ENDPOINT_FILE: &str = "cloakd.endpoint";
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct DesktopStatus {
+        pub(super) pid: u32,
+        pub(super) locked: bool,
+        pub(super) lock_reason: Option<String>,
+        pub(super) security_profile: String,
+        pub(super) apps_paused: bool,
+        pub(super) offline_session_enforced: bool,
+        pub(super) tor_available: bool,
+        pub(super) service_generation: u64,
+        pub(super) policy_epoch: u64,
+        pub(super) door_running: bool,
+        pub(super) door_paused: bool,
+        pub(super) door_port: Option<u16>,
+        pub(super) configured_door_port: u16,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IpcEnvelope {
+        version: u32,
+        ok: bool,
+        data: Option<serde_json::Value>,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct EndpointDescriptor {
+        version: u32,
+        endpoint: String,
+    }
+
+    #[cfg(windows)]
+    fn dir_fingerprint16(dir: &Path) -> String {
+        let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        sha256_hex(canon.to_string_lossy().as_bytes())[..16].to_owned()
+    }
+
+    fn read_endpoint_descriptor(data_dir: &Path) -> Option<String> {
+        let bytes = storage::read_bounded_regular_file_if_present(
+            &data_dir.join(ENDPOINT_FILE),
+            4096,
+            "cloakd endpoint",
+        )
+        .ok()??;
+        let desc: EndpointDescriptor = serde_json::from_slice(&bytes).ok()?;
+        (desc.version == IPC_PROTOCOL_VERSION).then_some(desc.endpoint)
+    }
+
+    #[cfg(unix)]
+    fn unix_socket_candidate(data_dir: &Path) -> Option<PathBuf> {
+        if let Some(raw) = std::env::var_os(SOCKET_ENV).filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(raw));
+        }
+        let direct = data_dir.join("cloakd.sock");
+        if direct.exists() {
+            return Some(direct);
+        }
+        read_endpoint_descriptor(data_dir).map(PathBuf::from)
+    }
+
+    #[cfg(unix)]
+    async fn send_request_async(data_dir: &Path, request: &str) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixStream;
+
+        let path = unix_socket_candidate(data_dir)?;
+        if !storage::unix_socket_owned_by_self(&path) {
+            return None;
+        }
+        let owner_uid = fs::symlink_metadata(&path).ok()?.uid();
+        let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&path))
+            .await
+            .ok()?
+            .ok()?;
+        let peer_uid = stream.peer_cred().ok()?.uid();
+        if peer_uid != owner_uid {
+            return None;
+        }
+        tokio::time::timeout(IO_TIMEOUT, async move {
+            stream.write_all(request.as_bytes()).await.ok()?;
+            stream.write_all(b"\n").await.ok()?;
+            stream.flush().await.ok()?;
+            let mut reader = BufReader::new(stream);
+            let mut buf = Vec::new();
+            let n = (&mut reader)
+                .take((MAX_FRAME_BYTES + 1) as u64)
+                .read_until(b'\n', &mut buf)
+                .await
+                .ok()?;
+            if n == 0 || n > MAX_FRAME_BYTES {
+                return None;
+            }
+            String::from_utf8(buf).ok()
+        })
+        .await
+        .ok()?
+    }
+
+    #[cfg(windows)]
+    async fn send_request_async(data_dir: &Path, request: &str) -> Option<String> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let endpoint = read_endpoint_descriptor(data_dir)?;
+        let fp16 = dir_fingerprint16(data_dir);
+        let prefix = r"\\.\pipe\sh.regents.cloak.desktop.daemon.";
+        if !endpoint.starts_with(prefix) || !endpoint.ends_with(&format!(".{fp16}")) {
+            return None;
+        }
+        let req_owned = format!("{request}\n");
+        tokio::time::timeout(
+            IO_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
+                let mut pipe = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .security_qos_flags(SECURITY_IDENTIFICATION)
+                    .open(&endpoint)
+                    .ok()?;
+                pipe.write_all(req_owned.as_bytes()).ok()?;
+                pipe.flush().ok()?;
+                let mut reader = BufReader::new(pipe);
+                let mut buf = Vec::new();
+                let n = (&mut reader)
+                    .take((MAX_FRAME_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut buf)
+                    .ok()?;
+                if n == 0 || n > MAX_FRAME_BYTES {
+                    return None;
+                }
+                String::from_utf8(buf).ok()
+            }),
+        )
+        .await
+        .ok()?
+        .ok()?
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    async fn send_request_async(_: &Path, _: &str) -> Option<String> {
+        None
+    }
+
+    pub(super) fn query_status() -> Option<DesktopStatus> {
+        let data_dir = storage::default_data_dir();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let raw = rt.block_on(send_request_async(
+            &data_dir,
+            r#"{"version":1,"command":"status"}"#,
+        ))?;
+        let env: IpcEnvelope = serde_json::from_str(raw.trim()).ok()?;
+        if env.version != IPC_PROTOCOL_VERSION || !env.ok {
+            return None;
+        }
+        serde_json::from_value(env.data?).ok()
+    }
+}
+
+fn format_desktop_ipc_status(st: &desktop_ipc::DesktopStatus, json_mode: bool) -> String {
+    let state = if st.locked {
+        "Locked"
+    } else if st.apps_paused || st.door_paused {
+        "Paused"
+    } else {
+        "Running"
+    };
+    if json_mode {
+        return serde_json::to_string(&json!({
+            "version": 1,
+            "source": "cloakd",
+            "state": state,
+            "pid": st.pid,
+            "locked": st.locked,
+            "lockReason": st.lock_reason,
+            "securityProfile": st.security_profile,
+            "appsPaused": st.apps_paused,
+            "offlineSessionEnforced": st.offline_session_enforced,
+            "torAvailable": st.tor_available,
+            "serviceGeneration": st.service_generation,
+            "policyEpoch": st.policy_epoch,
+            "doorRunning": st.door_running,
+            "doorPaused": st.door_paused,
+            "doorPort": st.door_port,
+            "configuredDoorPort": st.configured_door_port,
+        }))
+        .unwrap_or_default();
+    }
+    let port = st.door_port.unwrap_or(st.configured_door_port);
+    let mut lines = vec![
+        format!("Cloak ({state}, pid {})", st.pid),
+        format!(
+            "Profile: {} · epoch {} · gen {}",
+            st.security_profile, st.policy_epoch, st.service_generation
+        ),
+        format!(
+            "Door: {} (http://127.0.0.1:{port})",
+            if st.door_running { "listening" } else { "stopped" }
+        ),
+    ];
+    if st.offline_session_enforced {
+        lines.push("Offline session: enforced".into());
+    }
+    if let Some(reason) = st.lock_reason.as_deref().filter(|r| !r.is_empty()) {
+        lines.push(format!("Lock reason: {reason}"));
+    }
+    lines.join("\n")
+}
+
 fn run_control(command: control::Command, args: ControlArgs) -> ExitCode {
+    if command == control::Command::Status
+        && let Some(st) = desktop_ipc::query_status()
+    {
+        println!("{}", format_desktop_ipc_status(&st, args.json));
+        return ExitCode::SUCCESS;
+    }
     let answer = match control::send(command) {
         Err(control::ControlError::NotRunning) if command == control::Command::Start => open_and_send(command),
         answer => answer,
@@ -765,6 +1003,35 @@ fn run_serve(args: ServeArgs) -> CliRes {
     let mut cfg = CloakConfig::load_or_default(&CloakConfig::default_path());
     let configured_port = cfg.door_port;
     let ignored_overrides = args.route.is_some() || args.profile.is_some() || args.local_url.is_some();
+
+    // Prefer attaching to a live DesktopService local IPC daemon first so CLI and GPUI Desktop
+    // share one running profile service instead of spawning conflicting DoorState instances.
+    if let Some(st) = desktop_ipc::query_status() {
+        let port = st.door_port.unwrap_or(st.configured_door_port);
+        eprintln!(
+            "Attached to running Cloak desktop service (profile={}, epoch={}) on \
+             http://127.0.0.1:{port} (OpenAI: http://127.0.0.1:{port}/v1) — reusing live state.",
+            st.security_profile, st.policy_epoch
+        );
+        if st.locked {
+            eprintln!("Note: Cloak is currently locked. Unlock Cloak to resume app requests.");
+        } else if st.apps_paused || st.door_paused {
+            eprintln!("Note: Cloak is currently paused. Run `cloak resume` to allow app requests.");
+        }
+        if ignored_overrides {
+            eprintln!(
+                "Note: --route/--profile/--local-url apply only to standalone mode; active routing \
+                 is owned by the running Cloak service."
+            );
+        }
+        if args.print_key {
+            eprintln!(
+                "Note: Connected App keys are managed by the running Cloak service (use `cloak agents wire` \
+                 or Connected Apps)."
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
 
     // Detect and attach to an already-running Cloak profile service before opening live
     // spend-ledger / connected-apps writers, preventing conflicting DoorState instances.

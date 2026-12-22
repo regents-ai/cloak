@@ -187,11 +187,17 @@ try {
                 New-Item -ItemType Directory -Force -Path $StageLlamaDir | Out-Null
                 Copy-Item -Path (Join-Path $env:CLOAK_LLAMA_SERVER_DIR "*") -Destination $StageLlamaDir -Recurse -Force
                 $StagedLlamaServer = $true
-            } elseif (Test-Path -LiteralPath (Join-Path $Root "windows\scripts\stage-llama.py")) {
-                Write-Host "==> Staging pinned llama-server.exe b13468 (Vulkan + CPU + CRT) -> llama-runtime\"
-                & python (Join-Path $Root "windows\scripts\stage-llama.py") $StageLlamaDir
-                if ($LASTEXITCODE) { exit $LASTEXITCODE }
-                $StagedLlamaServer = Test-Path -LiteralPath (Join-Path $StageLlamaDir "llama-server.exe")
+            } else {
+                $StageLlamaScript = @(
+                    (Join-Path $Root "scripts\windows\stage-llama.py"),
+                    (Join-Path $Root "windows\scripts\stage-llama.py")
+                ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+                if ($StageLlamaScript) {
+                    Write-Host "==> Staging pinned llama-server.exe b13468 (Vulkan + CPU + CRT) -> llama-runtime\"
+                    & python $StageLlamaScript $StageLlamaDir
+                    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                    $StagedLlamaServer = Test-Path -LiteralPath (Join-Path $StageLlamaDir "llama-server.exe")
+                }
             }
         }
 

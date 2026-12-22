@@ -332,10 +332,10 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
     ),
     curated(
         "qwen35-4b",
-        "qwen35-4b-vmlx",
+        "qwen35-4b",
         "Qwen 3.5 4B (Fast + Vision)",
         (ModelRole::FastSmall, CatalogCategory::FastDecisions),
-        "Compact 3.1 GB multimodal model for quick replies, summaries, and tight-memory systems (8 GB+ RAM).",
+        "Compact 3.4 GB multimodal GGUF model for quick replies, summaries, and tight-memory systems (8 GB+ RAM).",
         4.2,
         32_768,
     ),
@@ -442,8 +442,78 @@ fn resolve_adapter(
         scale: entry.scale,
     })
 }
-pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> { let needle = id_or_manifest_name.trim();
-    load_curated_catalog(override_path)?.into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into())) }
+fn spec_from_manifest_entry(
+    entry: &RawManifestModel,
+    by_name: &HashMap<&str, &RawManifestModel>,
+) -> Result<CatalogModelSpec, ModelError> {
+    let files = resolve_manifest_files(entry, by_name)?;
+    let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf);
+    let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
+    let total_bytes = if entry.total_bytes > 0 {
+        entry.total_bytes
+    } else {
+        files.iter().map(|f| f.size).sum()
+    };
+    let answers = entry.answers.as_ref();
+    let declared_license = raw_declared_license(entry.license.as_deref());
+    let engine = entry
+        .engine
+        .clone()
+        .unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into());
+    Ok(CatalogModelSpec {
+        id: entry.name.clone(),
+        manifest_name: entry.name.clone(),
+        display_name: answers
+            .and_then(|a| a.label.clone())
+            .unwrap_or_else(|| entry.name.clone()),
+        role: ModelRole::Everyday,
+        role_title: "Everyday".into(),
+        catalog_category: CatalogCategory::EverydayAgentic,
+        summary: entry.role.clone(),
+        repo: entry.repo.clone(),
+        revision: entry.revision.clone(),
+        license: declared_license.clone().unwrap_or_else(|| "unspecified".into()),
+        declared_license,
+        engine,
+        is_gguf,
+        has_mmproj,
+        total_bytes,
+        memory_gib: answers.and_then(|a| a.memory_gib).unwrap_or(10.0),
+        context_tokens: answers.and_then(|a| a.context_tokens).unwrap_or(19_456),
+        files,
+        unfiltered_lora: None,
+        min_engine_build: entry.min_engine_build,
+        drafters: entry.drafters.clone(),
+    })
+}
+
+pub fn find_curated_model(
+    id_or_manifest_name: &str,
+    override_path: Option<&Path>,
+) -> Result<CatalogModelSpec, ModelError> {
+    let needle = id_or_manifest_name.trim();
+    if let Some(found) = load_curated_catalog(override_path)?
+        .into_iter()
+        .find(|m| m.id == needle || m.manifest_name == needle)
+    {
+        return Ok(found);
+    }
+    let raw = match override_path {
+        Some(path) if path.is_file() => fs::read_to_string(path)?,
+        _ => EMBEDDED_MODELS_JSON.to_string(),
+    };
+    let mut manifest: RawManifest =
+        serde_json::from_str(&raw).map_err(|e| ModelError::Manifest(e.to_string()))?;
+    let windows: RawManifest =
+        serde_json::from_str(WINDOWS_MODELS_JSON).map_err(|e| ModelError::Manifest(e.to_string()))?;
+    manifest.models.extend(windows.models);
+    let by_name: HashMap<&str, &RawManifestModel> =
+        manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
+    if let Some(entry) = by_name.get(needle).copied().filter(|m| m.answers.is_some()) {
+        return spec_from_manifest_entry(entry, &by_name);
+    }
+    Err(ModelError::NotFound(needle.into()))
+}
 fn resolve_manifest_files(entry: &RawManifestModel, by_name: &HashMap<&str, &RawManifestModel>,) -> Result<Vec<ModelFileSpec>, ModelError> { entry.files.iter().map(|f| {
             validate_relative_model_path(&f.path)?; let src = match f.from.as_deref() { Some(from_name) => *by_name.get(from_name).ok_or_else(|| {
                     ModelError::Manifest(format!("file '{}' references unknown source model '{from_name}'", f.path)) })?, None => entry, }; Ok(ModelFileSpec { path: f.path.clone(),
@@ -463,19 +533,13 @@ pub fn scan_all_installed_models(models_dir: &Path, override_manifest: Option<&P
     if let Ok(manifest) = serde_json::from_str::<RawManifest>(&raw) {
         let by_name: HashMap<&str, &RawManifestModel> = manifest.models.iter().map(|m| (m.name.as_str(), m)).collect();
         for e in manifest.models.iter().filter(|m| m.answers.is_some() && !seen.contains(&m.name) && models_dir.join(&m.name).is_dir()) {
-            if let Ok(files) = resolve_manifest_files(e, &by_name) {
-                let is_gguf = files.iter().any(ModelFileSpec::is_weights_gguf); let has_mmproj = files.iter().any(ModelFileSpec::is_mmproj);
-                let total_bytes = if e.total_bytes > 0 { e.total_bytes } else { files.iter().map(|f| f.size).sum() };
-                let a = e.answers.as_ref(); let declared_license = raw_declared_license(e.license.as_deref());
-                let spec = CatalogModelSpec { id: e.name.clone(), manifest_name: e.name.clone(),
-                    display_name: a.and_then(|x| x.label.clone()).unwrap_or_else(|| e.name.clone()), role: ModelRole::Everyday, role_title: "Everyday".into(),
-                    catalog_category: CatalogCategory::EverydayAgentic,
-                    summary: e.role.clone(), repo: e.repo.clone(), revision: e.revision.clone(), license: declared_license.clone().unwrap_or_else(|| "unspecified".into()), declared_license,
-                    engine: e.engine.clone().unwrap_or_else(|| if is_gguf { "llama.cpp" } else { "mlx" }.into()), is_gguf, has_mmproj, total_bytes,
-                    memory_gib: a.and_then(|x| x.memory_gib).unwrap_or(10.0), context_tokens: a.and_then(|x| x.context_tokens).unwrap_or(19_456),
-                    files, unfiltered_lora: None, min_engine_build: e.min_engine_build, drafters: e.drafters.clone() };
+            if let Ok(spec) = spec_from_manifest_entry(e, &by_name) {
                 out.push(inspect_model_on_disk(models_dir, spec));
-            } } } Ok(out) }
+            }
+        }
+    }
+    Ok(out)
+}
 pub fn installed_model_dir(models_dir: &Path, spec: &CatalogModelSpec) -> PathBuf { let primary = models_dir.join(&spec.id); let fallback = models_dir.join(&spec.manifest_name);
     if !primary.is_dir() && fallback.is_dir() { fallback } else { primary } }
 fn verify_all_files(dir: &Path, files: &[ModelFileSpec]) -> Result<(), ModelError> { for file in files { if !verify_file_sha256(&dir.join(&file.path), &file.sha256, file.size)? {
@@ -1029,6 +1093,9 @@ pub fn recommended_for_hardware(
                 && (m.id != NEMOTRON_CASCADE_3_MLX_4BIT
                     || (cfg!(all(target_os = "macos", target_arch = "aarch64"))
                         && ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB)))
+                && (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                    || (!m.engine.eq_ignore_ascii_case("vmlx")
+                        && !m.engine.eq_ignore_ascii_case("mlx")))
         })
         .collect();
     let rank = |r: ModelRole| match r {
