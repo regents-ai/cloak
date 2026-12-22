@@ -440,7 +440,7 @@ struct PolicyFieldPatch {
     neural_pii_enabled: Option<bool>,
     cover_traffic: Option<bool>,
     rewrite_enabled: Option<bool>,
-    cloud_backups: Option<Option<Value>>,
+    cloud_backups: Option<(Option<Value>, Option<Value>)>,
 }
 
 impl PolicyFieldPatch {
@@ -528,10 +528,10 @@ fn clear_paranoid_state(data_dir: &Path) -> Result<(), String> {
 
 /// Performs a symlink-checked, field-scoped atomic merge into `<data_dir>/door-gateway-policy.json`
 /// (`0600` on Unix, owner-only DACL on Windows). Preserves any unknown keys owned by sibling lanes.
-fn persist_policy_fields_with_prior(
+fn persist_policy_fields(
     data_dir: &Path,
     patch: PolicyFieldPatch,
-) -> Result<(DoorGatewayPolicy, Option<Value>), String> {
+) -> Result<DoorGatewayPolicy, String> {
     let path = policy_path(data_dir);
     with_locked_gateway_file(&path, DOOR_GATEWAY_POLICY_FILE, || {
         let mut obj: Map<String, Value> = match read_bounded_regular_file_if_present(
@@ -568,15 +568,21 @@ fn persist_policy_fields_with_prior(
                 )));
             }
         };
-        let prior_cloud_backups = obj.get("cloud_backups").cloned();
         obj.insert("version".into(), json!(DOOR_GATEWAY_POLICY_VERSION));
         for (key, value) in patch.fields() {
             if let Some(value) = value {
                 obj.insert(key.into(), Value::Bool(value));
             }
         }
-        if let Some(cloud_backups) = patch.cloud_backups {
-            match cloud_backups {
+        if let Some((expected, next)) = patch.cloud_backups {
+            // Check the reviewed field under the same file lock as the write,
+            // including when a session change requires undoing our own edit.
+            if obj.get("cloud_backups").filter(|v| !v.is_null()) != expected.as_ref() {
+                return Err(io::Error::other(
+                    "App backups changed. Review the current order.",
+                ));
+            }
+            match next {
                 Some(val) => {
                     obj.insert("cloud_backups".into(), val);
                 }
@@ -603,15 +609,8 @@ fn persist_policy_fields_with_prior(
         write_owner_only_atomically(&path, &bytes).map_err(|e| {
             io::Error::other(format!("Could not write {DOOR_GATEWAY_POLICY_FILE}: {e}"))
         })?;
-        Ok((parsed, prior_cloud_backups))
+        Ok(parsed)
     })
-}
-
-fn persist_policy_fields(
-    data_dir: &Path,
-    patch: PolicyFieldPatch,
-) -> Result<DoorGatewayPolicy, String> {
-    persist_policy_fields_with_prior(data_dir, patch).map(|(policy, _)| policy)
 }
 
 /// Only explicit desktop choices override the imported Cloak configuration.
@@ -1872,7 +1871,11 @@ impl DoorGatewayRuntime {
     }
 
     fn shutdown_sync(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        // Finish publishing or rolling back a settings edit before relinquishing the host.
+        {
+            let _policy = lock_unpoison(&self.policy_io_lock);
+            self.closed.store(true, Ordering::SeqCst);
+        }
         self.context_backend.detach();
         self.context_backend.cancel_pending_prompt();
         self.door_state.cancel_boundless_review();
