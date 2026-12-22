@@ -468,11 +468,32 @@ impl SessionState {
     }
 }
 
+/// Outcome returned by a host-attached Peer Bridge tool handler (`list_peers`, `peek_peer`,
+/// `propose_peer_message`) during an opt-in Nanocode session.
+#[derive(Debug, Clone)]
+pub struct PeerToolOutcome {
+    pub output_json: String,
+    pub summary: String,
+    pub staged_proposal: bool,
+}
+
+/// Optional host callback that executes Nanocode's project-scoped Peer Bridge tools.
+pub trait PeerToolHandler: Send + Sync {
+    fn execute_peer_tool(
+        &self,
+        project_root: &Path,
+        tool_name: &str,
+        arguments: &Value,
+        policy: &PolicySnapshot,
+    ) -> Result<PeerToolOutcome, String>;
+}
+
 /// Host-owned Cloak Agent service shared across CLI, Swift FFI, Tauri, and future GPUI.
 pub struct AgentService {
     config: AgentServiceConfig,
     worker_binary_override: Mutex<Option<PathBuf>>,
     pacing_gate: Mutex<Option<PredictionPacingGate>>,
+    peer_handler: Mutex<Option<Arc<dyn PeerToolHandler>>>,
     state: Mutex<SessionState>,
     worker: AsyncMutex<WorkerSlot>,
     worker_released: Notify,
@@ -489,6 +510,7 @@ impl AgentService {
             config,
             worker_binary_override: Mutex::new(initial_worker),
             pacing_gate: Mutex::new(None),
+            peer_handler: Mutex::new(None),
             state: Mutex::new(SessionState::empty(1)),
             worker: AsyncMutex::new(WorkerSlot::default()),
             worker_released: Notify::new(),
@@ -497,6 +519,28 @@ impl AgentService {
             cancel_notify: Notify::new(),
             next_generation: AtomicU64::new(2),
         }
+    }
+
+    /// Attaches an optional host Peer Bridge tool handler for opt-in project peer handoffs.
+    pub fn set_peer_tool_handler(&self, handler: Option<Arc<dyn PeerToolHandler>>) {
+        *self
+            .peer_handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = handler;
+    }
+
+    pub fn has_peer_tool_handler(&self) -> bool {
+        self.peer_handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn current_peer_handler(&self) -> Option<Arc<dyn PeerToolHandler>> {
+        self.peer_handler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Attaches an optional Skycloak Guide `before_prediction` pacing gate for this session.
@@ -1020,6 +1064,7 @@ impl AgentService {
             validator: FrameValidator::new(session_id.to_owned()),
         });
         let hello_id = format!("hello_{}", Uuid::new_v4().simple());
+        let peer_handoffs_enabled = self.current_peer_handler().is_some();
         live.send(
             None,
             HostMessage::Hello {
@@ -1028,6 +1073,7 @@ impl AgentService {
                 model_label: model_label.to_owned(),
                 max_tool_calls: self.config.max_tool_calls,
                 instructions_override: None,
+                peer_handoffs_enabled,
             },
         )
         .await?;
@@ -1354,7 +1400,10 @@ impl AgentService {
                                 break;
                             }
                             // Prevalidate observed tool batch: reject repeated call IDs or mixed batches.
-                            if let Err(err) = validate_observed_batch(&reply.observed_calls) {
+                            let allow_peer_tools = self.current_peer_handler().is_some();
+                            if let Err(err) =
+                                validate_observed_batch(&reply.observed_calls, allow_peer_tools)
+                            {
                                 reset_worker = true;
                                 fatal_err = Some(err);
                                 break;
@@ -1443,8 +1492,12 @@ impl AgentService {
                     let record =
                         |result: Option<&str>| checkpoint(&matched.call_id, &matched.name, result);
                     let attempt = record(None);
-                    let policy = (attempt.is_ok() && matched.name == "propose_patch")
-                        .then(|| policy_provider());
+                    let policy = (attempt.is_ok()
+                        && matches!(
+                            matched.name.as_str(),
+                            "propose_patch" | "list_peers" | "peek_peer" | "propose_peer_message"
+                        ))
+                    .then(|| policy_provider());
                     worker_slot = self.turn_worker_slot(session_gen, &run_id).await?;
                     if let Err(err) = attempt {
                         reset_worker = true;
@@ -1577,6 +1630,71 @@ impl AgentService {
                                     turn_evidence.record_observation(
                                         (ObservationSourceKind::LiveToolObservation, mutation_class),
                                         "propose_patch",
+                                        err.to_string(),
+                                        None,
+                                        step_ms,
+                                        false,
+                                    );
+                                    Err(err)
+                                }
+                            }
+                        }
+                        (
+                            peer_tool @ ("list_peers" | "peek_peer" | "propose_peer_message"),
+                            Some(policy),
+                        ) => {
+                            let target_detail = arguments
+                                .get("target")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            self.update_progress(
+                                session_gen,
+                                ProgressStage::BridgingPeer,
+                                target_detail,
+                            );
+                            let res = match (
+                                self.current_peer_handler(),
+                                self.snapshot_grant(session_gen),
+                            ) {
+                                (Some(handler), Ok(grant)) => self
+                                    .ensure_grant_alive(session_gen)
+                                    .and_then(|_| {
+                                        handler
+                                            .execute_peer_tool(
+                                                &grant.root,
+                                                peer_tool,
+                                                &arguments,
+                                                &policy,
+                                            )
+                                            .map_err(AgentClientError::InvalidToolCall)
+                                    }),
+                                (_, Err(err)) => Err(err),
+                                (None, Ok(_)) => Err(AgentClientError::InvalidToolCall(
+                                    "Peer handoffs are disabled for this project.".into(),
+                                )),
+                            };
+                            turn_evidence.finish_in_flight_call(&call_id);
+                            let step_ms =
+                                u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0);
+                            match res {
+                                Ok(peer_out) => {
+                                    if peer_out.staged_proposal {
+                                        run_closed_for_review = true;
+                                    }
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        peer_tool,
+                                        peer_out.summary.clone(),
+                                        None,
+                                        step_ms,
+                                        true,
+                                    );
+                                    Ok((peer_out.output_json, peer_out.summary))
+                                }
+                                Err(err) => {
+                                    turn_evidence.record_observation(
+                                        (ObservationSourceKind::LiveToolObservation, mutation_class),
+                                        peer_tool,
                                         err.to_string(),
                                         None,
                                         step_ms,
@@ -1959,13 +2077,17 @@ impl AgentService {
     }
 }
 
-fn validate_observed_batch(calls: &[ObservedToolCall]) -> Result<(), AgentClientError> {
+fn validate_observed_batch(
+    calls: &[ObservedToolCall],
+    allow_peer_tools: bool,
+) -> Result<(), AgentClientError> {
     if calls.is_empty() {
         return Ok(());
     }
     let mut seen_ids = HashSet::new();
     let mut has_read = false;
     let mut has_patch = false;
+    let mut has_peer_propose = false;
     for call in calls {
         if !seen_ids.insert(call.call_id.as_str()) {
             return Err(AgentClientError::InvalidToolCall(format!(
@@ -1976,6 +2098,8 @@ fn validate_observed_batch(calls: &[ObservedToolCall]) -> Result<(), AgentClient
         match call.name.as_str() {
             "read_file" => has_read = true,
             "propose_patch" => has_patch = true,
+            "list_peers" | "peek_peer" if allow_peer_tools => has_read = true,
+            "propose_peer_message" if allow_peer_tools => has_peer_propose = true,
             other => {
                 return Err(AgentClientError::InvalidToolCall(format!(
                     "Model called unsupported tool '{other}'. Check Local Models."
@@ -1983,14 +2107,19 @@ fn validate_observed_batch(calls: &[ObservedToolCall]) -> Result<(), AgentClient
             }
         }
     }
-    if has_read && has_patch {
+    if has_read && (has_patch || has_peer_propose) {
         return Err(AgentClientError::InvalidToolCall(
-            "Rejected mixed read_file and propose_patch batch.".into(),
+            "Rejected mixed read and proposal tool batch.".into(),
         ));
     }
-    if has_patch && calls.len() > 1 {
+    if has_patch && has_peer_propose {
         return Err(AgentClientError::InvalidToolCall(
-            "Only one propose_patch call is allowed per turn.".into(),
+            "Rejected mixed propose_patch and propose_peer_message batch.".into(),
+        ));
+    }
+    if (has_patch || has_peer_propose) && calls.len() > 1 {
+        return Err(AgentClientError::InvalidToolCall(
+            "Only one proposal tool call is allowed per turn.".into(),
         ));
     }
     Ok(())
@@ -2108,6 +2237,7 @@ where
                     model_label: pinned_model.to_owned(),
                     max_tool_calls: 2,
                     instructions_override: None,
+                    peer_handoffs_enabled: false,
                 },
             )
             .await?;

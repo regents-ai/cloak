@@ -8,7 +8,8 @@ publish = false
 description = "UI-agnostic Regents Cloak desktop application service, SQLite WAL host ledger, and recovery state machine."
 
 [features]
-default = []
+default = ["pack-peer-bridge"]
+pack-peer-bridge = ["dep:cloak-pack-peer-bridge"]
 # Dev-only fixture seeder and isolated fake custody worker. Never enabled in production builds.
 fixture-pilot = []
 
@@ -23,6 +24,7 @@ cloak-agent-client.workspace = true
 cloak-core.workspace = true
 cloak-door.workspace = true
 cloak-model-share.workspace = true
+cloak-pack-peer-bridge = { workspace = true, optional = true }
 cloak-platform.workspace = true
 cloak-preferences.workspace = true
 cpio.workspace = true

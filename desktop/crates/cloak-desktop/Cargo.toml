@@ -9,11 +9,13 @@ description = "Cross-platform GPUI Kit 1.1 desktop shell for Regents Cloak."
 
 [features]
 default = [
+    "pack-peer-bridge",
     "pack-science-notebooks",
     "pack-work-markets",
     "pack-p2p-serving",
     "pack-regents-network",
 ]
+pack-peer-bridge = ["cloak-desktop-service/pack-peer-bridge"]
 pack-science-notebooks = ["dep:cloak-pack-science-notebooks"]
 pack-work-markets = ["dep:cloak-pack-work-markets"]
 pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
@@ -29,7 +31,7 @@ fixture-pilot = [
 anyhow.workspace = true
 chrono.workspace = true
 cloak-core.workspace = true
-cloak-desktop-service = { path = "../cloak-desktop-service" }
+cloak-desktop-service = { path = "../cloak-desktop-service", default-features = false }
 cloak-pack-p2p-serving = { workspace = true, optional = true }
 cloak-pack-regents-network = { workspace = true, optional = true }
 cloak-pack-science-notebooks = { workspace = true, optional = true }

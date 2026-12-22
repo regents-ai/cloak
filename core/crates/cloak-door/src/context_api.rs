@@ -113,6 +113,11 @@ pub trait ContextBackend: Send + Sync {
     ) -> Result<Value, (u16, &'static str, String)> {
         Err((501, "swarm_mcp_unavailable", format!("OpenFace Swarm MCP tool '{name}' is not attached to this backend.")))
     }
+    fn dispatch_peer_mcp_tool(
+        &self, name: &str, _args: &Value, _ctx: &DomainMcpCallContext,
+    ) -> Result<(Value, bool), (u16, &'static str, String)> {
+        Err((501, "peer_bridge_unavailable", format!("Cloak Peer Bridge MCP tool '{name}' is not attached to this backend.")))
+    }
 }
 
 pub async fn authorize_scope_grant(
@@ -561,8 +566,26 @@ async fn dispatch_mcp_tool_call(
             let (b, tn, ao) = (Arc::clone(backend), n.to_string(), args.clone());
             spawn_mcp_blocking("swarm_mcp_join", move || b.dispatch_swarm_mcp_tool(&tn, &ao, &ctx)).await
         }
+        n if n.starts_with("cloak_peer_") => {
+            validate_remote_mcp(n, is_remote, eff_profile, offline)?;
+            let scope = if n == "cloak_peer_send" { S::WriteDrafts } else { S::ReadProjects };
+            auth(scope).await?;
+            let terms = collect_project_private_terms(backend, true);
+            let ctx = build_domain_mcp_ctx(backend, app_name, is_remote, offline, &rt, terms, Vec::new());
+            let (b, tn, ao) = (Arc::clone(backend), n.to_string(), args.clone());
+            let notify_backend = Arc::clone(backend);
+            let val = spawn_mcp_blocking("peer_mcp_join", move || {
+                b.dispatch_peer_mcp_tool(&tn, &ao, &ctx).map(|(v, staged)| {
+                    if staged {
+                        notify_backend.on_agent_home_proposal();
+                    }
+                    v
+                })
+            }).await?;
+            Ok(val)
+        }
         n if cloak_core::find_domain_for_tool(n).is_some_and(|d| {
-            !matches!(d.domain_id, "taskmarket" | "imd" | "pearl" | "poidh" | "model_swarm" | "agent_home")
+            !matches!(d.domain_id, "taskmarket" | "imd" | "pearl" | "poidh" | "model_swarm" | "peer_bridge" | "agent_home")
         }) => {
             for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let needs = domain_needs_private_corpus(n);

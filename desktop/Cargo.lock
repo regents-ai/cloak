@@ -1543,6 +1543,7 @@ dependencies = [
  "cloak-core",
  "cloak-door",
  "cloak-model-share",
+ "cloak-pack-peer-bridge",
  "cloak-platform",
  "cloak-preferences",
  "cloak-win-sandbox",
@@ -1639,6 +1640,18 @@ dependencies = [
  "chrono",
  "cloak-core",
  "cloak-model-share",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "cloak-pack-peer-bridge"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
  "cloak-pack-sdk",
  "serde",
  "serde_json",

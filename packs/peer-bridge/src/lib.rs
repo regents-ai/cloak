@@ -1,0 +1,725 @@
+//! Optional Regents Cloak Peer Bridge pack (`packs/peer-bridge`).
+//!
+//! Connects Cloak's confined Nanocode agent with external local coding harnesses
+//! (Claude Code, Codex, Pi, OpenCode, Antigravity CLI, Hermes) through two clean paths:
+//! 1. Native bidirectional MCP tools (`cloak_peer_list`, `cloak_peer_peek`, `cloak_peer_read`,
+//!    `cloak_peer_send`) available to every harness Cloak wires.
+//! 2. Opt-in Nanocode host-bridged tools (`list_peers`, `peek_peer`, `propose_peer_message`)
+//!    that mask outbound payloads with Privacy Shield and stage 1-click owner approvals unless
+//!    the user granted an explicit, PolicyEpoch-pinned project peer link.
+
+pub mod channel;
+pub mod ocs_adapter;
+pub mod shield;
+
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use cloak_pack_sdk::{
+    CloakPack, PACK_MANIFEST_SCHEMA_V1, PackActionSpec, PackCapability, PackManifestV1,
+    PackMcpDomainSpec, PackPermissionSpec, PackStorageCompatibility, PackWorkbenchBinding,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::channel::{
+    ChannelStore, DeliveryStatus, PeerHandoffProposal, PeerLink, PeerMessageRecord, ProposalStatus,
+    canonical_project_key, payload_digest,
+};
+use crate::ocs_adapter::{
+    PeerPeekResult, PeerSession, deliver_via_ocs, list_project_peers, peek_project_peer,
+    subscribe_notify_when_idle,
+};
+use crate::shield::{sanitize_outbound_message, wrap_untrusted_peer_payload};
+
+pub const PEER_BRIDGE_PACK_ID: &str = "peer-bridge";
+pub const NANOCODE_PEER_ID: &str = "cloak-nanocode";
+
+pub const PACK_MANIFEST: PackManifestV1 = PackManifestV1 {
+    schema: PACK_MANIFEST_SCHEMA_V1,
+    id: PEER_BRIDGE_PACK_ID,
+    name: "Cloak Peer Bridge",
+    version: "0.12.0",
+    summary: "Project-scoped local harness discovery, Privacy-Shield-masked peer handoffs, append-only local channels, and optional ocs wake adapter.",
+    capabilities: &[
+        PackCapability::LocalFilesystem,
+        PackCapability::LocalSubprocess,
+        PackCapability::McpTools,
+    ],
+    permissions: &[
+        PackPermissionSpec {
+            id: "peer.discover",
+            summary: "List and peek local coding harnesses active in the same approved project folder.",
+            requires_owner_approval: false,
+            blocked_in_offline: false,
+            requires_tor_in_anon_cloud: false,
+        },
+        PackPermissionSpec {
+            id: "peer.handoff",
+            summary: "Send a Privacy-Shield-masked handoff into the local peer bus or wake an external harness.",
+            requires_owner_approval: true,
+            blocked_in_offline: false,
+            requires_tor_in_anon_cloud: false,
+        },
+    ],
+    actions: &[
+        PackActionSpec {
+            id: "peer.approve_handoff",
+            label: "Approve peer handoff",
+            summary: "Dispatch a reviewed, Privacy-Shield-masked message to a project-matched harness.",
+            mutates_disk: true,
+            uses_network: false,
+        },
+        PackActionSpec {
+            id: "peer.grant_link",
+            label: "Link project peer",
+            summary: "Grant a time-bounded, PolicyEpoch-pinned masked handoff link for one local harness.",
+            mutates_disk: true,
+            uses_network: false,
+        },
+    ],
+    mcp_domains: &[PackMcpDomainSpec {
+        domain: "peer_bridge",
+        tool_prefix: "cloak_peer_",
+        read_only_only: false,
+    }],
+    workbenches: &[PackWorkbenchBinding {
+        sphere: "apps",
+        sub_route: "agent_home",
+        panel_id: "peer_bridge_handoffs",
+        display_title: "Peer Handoffs",
+    }],
+    runtimes: &[],
+    storage: PackStorageCompatibility {
+        data_subdirs: &["peer-bridge"],
+        journal_files: &[
+            "peer-bridge/proposals.json",
+            "peer-bridge/links.json",
+            "peer-bridge/cursors.json",
+        ],
+        preserves_v011_layout: true,
+    },
+};
+
+pub struct PeerBridgePack;
+
+impl CloakPack for PeerBridgePack {
+    fn manifest(&self) -> &'static PackManifestV1 {
+        &PACK_MANIFEST
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NanocodePeerOutcome {
+    pub output_json: String,
+    pub summary: String,
+    pub staged_proposal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal_id: Option<Uuid>,
+}
+
+struct OutboundDelivery<'a> {
+    project_root: &'a Path,
+    canonical_root: &'a str,
+    project_slug: &'a str,
+    from_peer: &'a str,
+    to_peer: &'a str,
+    masked_text: &'a str,
+    masked_count: usize,
+    notify_when_idle: bool,
+    reply_to: Option<u64>,
+}
+
+/// Host facade over the Peer Bridge pack.
+#[derive(Debug, Clone)]
+pub struct PeerBridge {
+    store: ChannelStore,
+}
+
+impl PeerBridge {
+    pub fn open(data_dir: &Path) -> Self {
+        Self {
+            store: ChannelStore::open(data_dir),
+        }
+    }
+
+    pub fn store(&self) -> &ChannelStore {
+        &self.store
+    }
+
+    pub fn is_project_enabled(&self, project_root: &Path) -> Result<bool, String> {
+        let (_, slug) = canonical_project_key(project_root);
+        self.store.is_project_handoffs_enabled(&slug)
+    }
+
+    pub fn set_project_enabled(&self, project_root: &Path, enabled: bool) -> Result<(), String> {
+        let (_, slug) = canonical_project_key(project_root);
+        self.store.set_project_handoffs_enabled(&slug, enabled)
+    }
+
+    pub fn list_peers_for_project(
+        &self,
+        project_root: &Path,
+        live_policy_epoch: u64,
+    ) -> Result<Value, String> {
+        let (canonical_root, slug) = canonical_project_key(project_root);
+        let (ocs_available, peers) = list_project_peers(project_root)?;
+        let messages = self.store.list_messages(&slug)?;
+        let pending_proposals: Vec<PeerHandoffProposal> = self
+            .store
+            .list_proposals(Some(&slug))?
+            .into_iter()
+            .filter(|p| p.status == ProposalStatus::Pending)
+            .collect();
+        let now = Utc::now();
+        let active_links: Vec<PeerLink> = self
+            .store
+            .list_links(Some(&slug))?
+            .into_iter()
+            .filter(|l| l.policy_epoch == live_policy_epoch && l.expires_at > now)
+            .collect();
+        Ok(json!({
+            "projectRoot": canonical_root,
+            "projectSlug": slug,
+            "ocsWakeAdapterAvailable": ocs_available,
+            "nanocodePeerId": NANOCODE_PEER_ID,
+            "peers": peers,
+            "activeLinks": active_links,
+            "pendingProposalCount": pending_proposals.len(),
+            "channelHeadSeq": messages.last().map_or(0, |m| m.seq),
+        }))
+    }
+
+    pub fn peek_peer(&self, project_root: &Path, target: &str, turns: u8) -> Result<Value, String> {
+        if target.eq_ignore_ascii_case(NANOCODE_PEER_ID) {
+            let (_, slug) = canonical_project_key(project_root);
+            let msgs = self.store.list_messages(&slug)?;
+            let take_n = usize::from(turns.clamp(1, 10));
+            let tail: Vec<Value> = msgs
+                .into_iter()
+                .rev()
+                .take(take_n)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|m| {
+                    json!({
+                        "seq": m.seq,
+                        "from": m.from_peer,
+                        "to": m.to_peer,
+                        "deliveryStatus": m.delivery_status,
+                        "body": m.body_masked,
+                    })
+                })
+                .collect();
+            return Ok(wrap_untrusted_peer_payload(
+                "cloak_local_peer_channel",
+                json!({
+                    "target": NANOCODE_PEER_ID,
+                    "kind": "cloak_nanocode",
+                    "waitingForHuman": false,
+                    "turns": tail,
+                }),
+            ));
+        }
+        let result: PeerPeekResult = peek_project_peer(project_root, target, turns)?;
+        let val = serde_json::to_value(result).unwrap_or_else(|_| json!({}));
+        Ok(wrap_untrusted_peer_payload("local_peer_peek", val))
+    }
+
+    pub fn read_channel(
+        &self,
+        project_root: &Path,
+        reader_id: &str,
+        since: Option<u64>,
+        peek: bool,
+        limit: usize,
+    ) -> Result<Value, String> {
+        let (_, slug) = canonical_project_key(project_root);
+        let (messages, cursor, head_seq) = self
+            .store
+            .read_messages_for_reader(reader_id, &slug, since, peek, limit)?;
+        Ok(wrap_untrusted_peer_payload(
+            "cloak_peer_bus_channel",
+            json!({
+                "projectSlug": slug,
+                "cursor": cursor,
+                "headSeq": head_seq,
+                "peek": peek,
+                "messages": messages,
+            }),
+        ))
+    }
+
+    /// Executes one of Nanocode's 3 host-bridged peer tools (`list_peers`, `peek_peer`, `propose_peer_message`).
+    pub fn dispatch_nanocode_tool(
+        &self,
+        project_root: &Path,
+        tool_name: &str,
+        args: &Value,
+        private_terms: &[String],
+        policy_epoch: u64,
+    ) -> Result<NanocodePeerOutcome, String> {
+        match tool_name {
+            "list_peers" => {
+                let val = self.list_peers_for_project(project_root, policy_epoch)?;
+                let count = val
+                    .get("peers")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                Ok(NanocodePeerOutcome {
+                    output_json: val.to_string(),
+                    summary: format!("Discovered {count} project-matched local peer harness(es)."),
+                    staged_proposal: false,
+                    proposal_id: None,
+                })
+            }
+            "peek_peer" => {
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if target.is_empty() {
+                    return Err("peek_peer requires a non-empty `target` peer ID.".into());
+                }
+                let turns = args
+                    .get("turns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 10) as u8;
+                let val = self.peek_peer(project_root, target, turns)?;
+                Ok(NanocodePeerOutcome {
+                    output_json: val.to_string(),
+                    summary: format!("Peeked last {turns} turn(s) of {target} (read-only)."),
+                    staged_proposal: false,
+                    proposal_id: None,
+                })
+            }
+            "propose_peer_message" => {
+                self.propose_from_nanocode(project_root, args, private_terms, policy_epoch)
+            }
+            other => Err(format!("Unsupported Nanocode peer tool '{other}'.")),
+        }
+    }
+
+    fn propose_from_nanocode(
+        &self,
+        project_root: &Path,
+        args: &Value,
+        private_terms: &[String],
+        policy_epoch: u64,
+    ) -> Result<NanocodePeerOutcome, String> {
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if target.is_empty() {
+            return Err("propose_peer_message requires a non-empty `target` peer ID.".into());
+        }
+        let body = args.get("message").and_then(Value::as_str).unwrap_or("");
+        let notify_when_idle = args
+            .get("notify_when_idle")
+            .or_else(|| args.get("notifyWhenIdle"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let sanitized =
+            sanitize_outbound_message(body, private_terms).map_err(|e| e.to_string())?;
+        let (canonical_root, slug) = canonical_project_key(project_root);
+        let now = Utc::now();
+
+        // Check if user granted an explicit PolicyEpoch-valid project peer link.
+        if let Some(_link) = self
+            .store
+            .find_active_link(&slug, target, policy_epoch, now)?
+        {
+            let record = self.deliver_masked_to_peer(OutboundDelivery {
+                project_root,
+                canonical_root: &canonical_root,
+                project_slug: &slug,
+                from_peer: NANOCODE_PEER_ID,
+                to_peer: target,
+                masked_text: &sanitized.masked_text,
+                masked_count: sanitized.masked_count,
+                notify_when_idle,
+                reply_to: None,
+            })?;
+            let out = json!({
+                "status": "delivered_via_linked_peer",
+                "channel": slug,
+                "seq": record.seq,
+                "target": target,
+                "deliveryStatus": record.delivery_status,
+                "deliveryDetail": record.delivery_detail,
+                "maskedCount": record.masked_count,
+                "ocsChannel": record.ocs_channel,
+                "ocsSeq": record.ocs_seq,
+                "notifyWhenIdle": record.notify_when_idle,
+            });
+            return Ok(NanocodePeerOutcome {
+                output_json: out.to_string(),
+                summary: format!(
+                    "Sent Privacy-Shield-masked handoff #{seq} to {target} ({:?}).",
+                    record.delivery_status,
+                    seq = record.seq
+                ),
+                staged_proposal: false,
+                proposal_id: None,
+            });
+        }
+
+        // Default: stage a 1-click owner-review proposal (zero silent external wakes).
+        let digest = payload_digest(&slug, target, &sanitized.masked_text);
+        let proposal = PeerHandoffProposal {
+            proposal_id: Uuid::new_v4(),
+            created_at: now,
+            project_root: canonical_root,
+            project_slug: slug.clone(),
+            from_peer: NANOCODE_PEER_ID.to_owned(),
+            to_peer: target.to_owned(),
+            masked_text: sanitized.masked_text,
+            masked_count: sanitized.masked_count,
+            payload_sha256: digest,
+            policy_epoch,
+            notify_when_idle,
+            status: ProposalStatus::Pending,
+            channel_seq: None,
+            delivery_status: Some(DeliveryStatus::Staged),
+            resolution_note: None,
+        };
+        let saved = self.store.stage_proposal(proposal)?;
+        let out = json!({
+            "status": "staged_for_review",
+            "proposalId": saved.proposal_id,
+            "target": saved.to_peer,
+            "maskedCount": saved.masked_count,
+            "notifyWhenIdle": saved.notify_when_idle,
+            "message": "Peer handoff staged in Chat & Agent Home for 1-click owner approval. No external harness was woken.",
+        });
+        Ok(NanocodePeerOutcome {
+            output_json: out.to_string(),
+            summary: format!(
+                "Staged masked peer handoff to {} for 1-click approval.",
+                saved.to_peer
+            ),
+            staged_proposal: true,
+            proposal_id: Some(saved.proposal_id),
+        })
+    }
+
+    /// Owner approves a staged Peer Handoff Proposal (verified against `expected_sha256` and `live_policy_epoch`).
+    pub fn approve_proposal(
+        &self,
+        proposal_id: Uuid,
+        expected_sha256: &str,
+        live_policy_epoch: u64,
+    ) -> Result<PeerHandoffProposal, String> {
+        let existing = self
+            .store
+            .list_proposals(None)?
+            .into_iter()
+            .find(|p| p.proposal_id == proposal_id)
+            .ok_or_else(|| format!("Peer handoff proposal '{proposal_id}' not found."))?;
+        if existing.status != ProposalStatus::Pending {
+            return Err(format!(
+                "Proposal '{proposal_id}' is already {:?}; refusing duplicate dispatch.",
+                existing.status
+            ));
+        }
+        if existing.payload_sha256 != expected_sha256 {
+            return Err(
+                "Proposal digest mismatch; review the current payload before approving.".into(),
+            );
+        }
+        if existing.policy_epoch != live_policy_epoch {
+            return Err(
+                "Security posture changed since this handoff was staged. Re-stage the handoff before approving."
+                    .into(),
+            );
+        }
+        let project_root = PathBuf::from(&existing.project_root);
+        let record = self.deliver_masked_to_peer(OutboundDelivery {
+            project_root: &project_root,
+            canonical_root: &existing.project_root,
+            project_slug: &existing.project_slug,
+            from_peer: &existing.from_peer,
+            to_peer: &existing.to_peer,
+            masked_text: &existing.masked_text,
+            masked_count: existing.masked_count,
+            notify_when_idle: existing.notify_when_idle,
+            reply_to: None,
+        })?;
+        self.store.update_proposal(proposal_id, |p| {
+            p.status = ProposalStatus::Dispatched;
+            p.channel_seq = Some(record.seq);
+            p.delivery_status = Some(record.delivery_status);
+            p.resolution_note = record.delivery_detail.clone();
+            Ok(())
+        })
+    }
+
+    pub fn reject_proposal(
+        &self,
+        proposal_id: Uuid,
+        reason: Option<String>,
+    ) -> Result<PeerHandoffProposal, String> {
+        self.store.update_proposal(proposal_id, |p| {
+            if p.status != ProposalStatus::Pending {
+                return Err(format!(
+                    "Proposal '{proposal_id}' is already {:?}.",
+                    p.status
+                ));
+            }
+            p.status = ProposalStatus::Rejected;
+            p.resolution_note = reason.or_else(|| Some("Rejected by owner.".into()));
+            Ok(())
+        })
+    }
+
+    fn deliver_masked_to_peer(
+        &self,
+        req: OutboundDelivery<'_>,
+    ) -> Result<PeerMessageRecord, String> {
+        let mut delivery_status = DeliveryStatus::Stored;
+        let mut delivery_detail = Some("Stored in local Cloak Peer Bus channel.".to_owned());
+        let mut ocs_channel = None;
+        let mut ocs_seq = None;
+
+        if !req.to_peer.eq_ignore_ascii_case(NANOCODE_PEER_ID) {
+            if ocs_adapter::locate_ocs_binary().is_some() {
+                match deliver_via_ocs(
+                    req.project_root,
+                    req.to_peer,
+                    req.masked_text,
+                    req.notify_when_idle,
+                ) {
+                    Ok(receipt) => {
+                        delivery_status = receipt.status;
+                        delivery_detail = Some(receipt.detail);
+                        ocs_channel = receipt.ocs_channel;
+                        ocs_seq = receipt.ocs_seq;
+                    }
+                    Err(err) => {
+                        delivery_status = DeliveryStatus::Stored;
+                        delivery_detail = Some(format!(
+                            "Stored in local Cloak Peer Bus channel (ocs wake unavailable: {err})."
+                        ));
+                    }
+                }
+            } else {
+                delivery_detail = Some(
+                    "Stored in local Cloak Peer Bus channel (peer can read via cloak_peer_read MCP tool)."
+                        .to_owned(),
+                );
+            }
+        }
+
+        let record = PeerMessageRecord {
+            seq: 0,
+            created_at: Utc::now(),
+            project_root: req.canonical_root.to_owned(),
+            project_slug: req.project_slug.to_owned(),
+            from_peer: req.from_peer.to_owned(),
+            to_peer: req.to_peer.to_owned(),
+            body_masked: req.masked_text.to_owned(),
+            masked_count: req.masked_count,
+            delivery_status,
+            delivery_detail,
+            ocs_channel,
+            ocs_seq,
+            reply_to: req.reply_to,
+            notify_when_idle: req.notify_when_idle,
+        };
+        self.store.append_message(record)
+    }
+
+    /// Dispatches the 4 native MCP tools (`cloak_peer_list`, `cloak_peer_peek`, `cloak_peer_read`, `cloak_peer_send`).
+    pub fn dispatch_mcp_tool(
+        &self,
+        tool_name: &str,
+        args: &Value,
+        caller_label: &str,
+        private_terms: &[String],
+        allowed_project_roots: &[PathBuf],
+        policy_epoch: u64,
+    ) -> Result<(Value, bool), (u16, &'static str, String)> {
+        let project_root = resolve_authorized_project_root(args, allowed_project_roots)?;
+        match tool_name {
+            "cloak_peer_list" => {
+                let val = self
+                    .list_peers_for_project(&project_root, policy_epoch)
+                    .map_err(|m| (500, "peer_list_failed", m))?;
+                Ok((val, false))
+            }
+            "cloak_peer_peek" => {
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if target.is_empty() {
+                    return Err((400, "invalid_target", "target is required.".into()));
+                }
+                let turns = args
+                    .get("turns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 10) as u8;
+                let val = self
+                    .peek_peer(&project_root, target, turns)
+                    .map_err(|m| (400, "peer_peek_failed", m))?;
+                Ok((val, false))
+            }
+            "cloak_peer_read" => {
+                let since = args.get("since").and_then(Value::as_u64);
+                let peek = args.get("peek").and_then(Value::as_bool).unwrap_or(false);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(20)
+                    .clamp(1, 100) as usize;
+                let val = self
+                    .read_channel(&project_root, caller_label, since, peek, limit)
+                    .map_err(|m| (500, "peer_read_failed", m))?;
+                Ok((val, false))
+            }
+            "cloak_peer_send" => {
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(NANOCODE_PEER_ID);
+                let message = args.get("message").and_then(Value::as_str).unwrap_or("");
+                let reply_to = args.get("replyTo").and_then(Value::as_u64);
+                let notify_when_idle = args
+                    .get("notifyWhenIdle")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let sanitized = sanitize_outbound_message(message, private_terms)
+                    .map_err(|e| (400, "peer_message_blocked", e.to_string()))?;
+                let (canonical_root, slug) = canonical_project_key(&project_root);
+
+                // Inbound delegation to Cloak Nanocode writes directly to the project's local channel.
+                if target.eq_ignore_ascii_case(NANOCODE_PEER_ID) {
+                    let record = self
+                        .deliver_masked_to_peer(OutboundDelivery {
+                            project_root: &project_root,
+                            canonical_root: &canonical_root,
+                            project_slug: &slug,
+                            from_peer: caller_label,
+                            to_peer: NANOCODE_PEER_ID,
+                            masked_text: &sanitized.masked_text,
+                            masked_count: sanitized.masked_count,
+                            notify_when_idle,
+                            reply_to,
+                        })
+                        .map_err(|m| (500, "peer_store_failed", m))?;
+                    return Ok((
+                        json!({
+                            "status": "stored_for_nanocode",
+                            "channel": slug,
+                            "seq": record.seq,
+                            "deliveryStatus": record.delivery_status,
+                            "maskedCount": record.masked_count,
+                            "replyTo": record.reply_to,
+                        }),
+                        false,
+                    ));
+                }
+
+                // Targeting another external harness stages a 1-click Agent Home proposal (never wakes silently).
+                let digest = payload_digest(&slug, target, &sanitized.masked_text);
+                let proposal = PeerHandoffProposal {
+                    proposal_id: Uuid::new_v4(),
+                    created_at: Utc::now(),
+                    project_root: canonical_root,
+                    project_slug: slug,
+                    from_peer: caller_label.to_owned(),
+                    to_peer: target.to_owned(),
+                    masked_text: sanitized.masked_text,
+                    masked_count: sanitized.masked_count,
+                    payload_sha256: digest,
+                    policy_epoch,
+                    notify_when_idle,
+                    status: ProposalStatus::Pending,
+                    channel_seq: None,
+                    delivery_status: Some(DeliveryStatus::Staged),
+                    resolution_note: None,
+                };
+                let saved = self
+                    .store
+                    .stage_proposal(proposal)
+                    .map_err(|m| (500, "peer_stage_failed", m))?;
+                if notify_when_idle {
+                    let _ = subscribe_notify_when_idle(&project_root, target);
+                }
+                Ok((
+                    json!({
+                        "status": "staged_for_review",
+                        "proposalId": saved.proposal_id,
+                        "target": saved.to_peer,
+                        "maskedCount": saved.masked_count,
+                        "message": "External peer handoff staged in Cloak Agent Home for owner approval.",
+                    }),
+                    true,
+                ))
+            }
+            other => Err((
+                404,
+                "unknown_peer_tool",
+                format!("Unknown Peer Bridge MCP tool '{other}'."),
+            )),
+        }
+    }
+}
+
+fn resolve_authorized_project_root(
+    args: &Value,
+    allowed_project_roots: &[PathBuf],
+) -> Result<PathBuf, (u16, &'static str, String)> {
+    let requested = args
+        .get("projectPath")
+        .or_else(|| args.get("project_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(raw) = requested else {
+        return allowed_project_roots.first().cloned().ok_or_else(|| {
+            (
+                400,
+                "project_required",
+                "Pass `projectPath` matching a saved Cloak project folder.".into(),
+            )
+        });
+    };
+    let req_path = PathBuf::from(raw);
+    let canon_req = std::fs::canonicalize(&req_path).unwrap_or(req_path);
+    if allowed_project_roots.is_empty() {
+        return Err((
+            403,
+            "project_not_approved",
+            "No approved Cloak project folders are configured. Add your project folder in Cloak first."
+                .into(),
+        ));
+    }
+    for allowed in allowed_project_roots {
+        let canon_allowed = std::fs::canonicalize(allowed).unwrap_or_else(|_| allowed.clone());
+        if canon_req == canon_allowed || canon_req.starts_with(&canon_allowed) {
+            return Ok(canon_allowed);
+        }
+    }
+    Err((
+        403,
+        "project_not_approved",
+        "Requested `projectPath` is outside your approved Cloak project folders.".into(),
+    ))
+}
+
+/// Convenience helper for listing live project peers (used by desktop service & CLI).
+pub fn discover_project_peers(project_root: &Path) -> Result<(bool, Vec<PeerSession>), String> {
+    list_project_peers(project_root)
+}

@@ -286,11 +286,13 @@ impl PipeBridge {
         let stage = match tool_name.as_str() {
             "read_file" => ProgressStage::ReadingFile,
             "propose_patch" => ProgressStage::ProposingPatch,
+            "list_peers" | "peek_peer" | "propose_peer_message" => ProgressStage::BridgingPeer,
             "read_passages" => ProgressStage::SelectingPassages,
             _ => ProgressStage::ReadingFile,
         };
         let detail = arguments
             .get("path")
+            .or_else(|| arguments.get("target"))
             .and_then(Value::as_str)
             .map(str::to_owned);
         self.emit_progress(stage, detail);

@@ -430,6 +430,10 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
     dom(("private_funds", "Private Funds", "privateFunds", "privacyPools", "torSupported"),
         (&["cloak_wallet_"], crate::wallet_mcp::WALLET_MCP_READ_TOOLS, crate::wallet_mcp::WALLET_MCP_PROPOSE_TOOLS,
          &["cloak_wallet_propose_private_pay"]), (false, false, true)),
+    dom(("peer_bridge", "Cloak Peer Bridge", "connectedApps", "agentHome", "localFirst"),
+        (&["cloak_peer_"],
+         &["cloak_peer_list", "cloak_peer_peek", "cloak_peer_read"],
+         &["cloak_peer_send"], &[]), (false, false, false)),
 ];
 
 pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] { DOMAIN_REGISTRY }
@@ -463,7 +467,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
         crate::antseed_mcp::antseed_mcp_tool_definitions, crate::visa::visa_mcp_tool_definitions,
         crate::blackthorn::blackthorn_mcp_tool_definitions, crate::agent_home::agent_home_mcp_tool_definitions,
         crate::siwa_identity::siwa_mcp_tool_definitions, crate::wallet_mcp::wallet_mcp_tool_definitions,
-        swarm_mcp_tool_definitions,
+        swarm_mcp_tool_definitions, peer_mcp_tool_definitions,
     ];
     groups.iter().flat_map(|f| f()).collect()
 }
@@ -531,6 +535,57 @@ pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
              llama.cpp, ComfyUI) to report byte-identical duplicate weights and reclaimable GB (never mutates files).",
             &[P::str_array("dirs", Some("Optional directory overrides; omits to scan standard AI cache roots."))],
             &[],
+        ),
+    ])
+}
+
+pub fn peer_mcp_tool_definitions() -> Vec<Value> {
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    build_mcp_tools(&[
+        S::strict(
+            "cloak_peer_list",
+            "List project-scoped local coding harnesses (Claude Code, Codex, Pi, OpenCode, agy, Hermes), \
+             active peer links, and Cloak Peer Bus channel status.",
+            &[P::str(
+                "projectPath",
+                "Optional approved Cloak project folder path; defaults to the first saved project.",
+            )],
+            &[],
+        ),
+        S::strict(
+            "cloak_peer_peek",
+            "Read-only peek of the last N turns of a project-matched peer harness or cloak-nanocode \
+             (wrapped as untrusted peer data; never wakes or disturbs the peer).",
+            &[
+                P::str("target", "Peer target ID from cloak_peer_list (or `cloak-nanocode`)."),
+                P::int_range("turns", 1, 10, Some("Number of recent turns to inspect (1-10, default 3).")),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &["target"],
+        ),
+        S::strict(
+            "cloak_peer_read",
+            "Read unread Privacy-Shield-masked messages from the project's local Cloak Peer Bus channel.",
+            &[
+                P::int_min("since", 0, Some("Optional sequence cursor override.")),
+                P::bool_plain("peek"),
+                P::int_range("limit", 1, 100, Some("Maximum messages to return (default 20).")),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &[],
+        ),
+        S::strict(
+            "cloak_peer_send",
+            "Send a Privacy-Shield-checked handoff message into the project's Cloak Peer Bus for `cloak-nanocode`, \
+             or stage an owner-review proposal in Agent Home when targeting another external harness.",
+            &[
+                P::str("message", "Handoff text (raw secrets are blocked; PII/private terms are masked)."),
+                P::str("target", "Optional peer target (defaults to `cloak-nanocode`)."),
+                P::int_min("replyTo", 1, Some("Optional channel sequence number being replied to.")),
+                P::bool_plain("notifyWhenIdle"),
+                P::str("projectPath", "Optional approved Cloak project folder path."),
+            ],
+            &["message"],
         ),
     ])
 }

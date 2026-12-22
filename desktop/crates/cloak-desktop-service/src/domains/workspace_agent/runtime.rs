@@ -5889,8 +5889,41 @@ async fn execute_agent_inner(
     };
     let transport: Arc<dyn HostModelTransport> = Arc::new(http_transport);
 
-    // Reuse the thread's live confined `AgentService` across follow-up turns when grant + model
-    // match, preserving Nanocode Pi multi-turn context and issued `file_ref`s in memory.
+    // Reuse the thread's live confined `AgentService` across follow-up turns when grant, model,
+    // and opt-in Peer Handoffs toggle match, preserving Nanocode Pi multi-turn context in memory.
+    let (peer_data_dir, peer_enabled_now, peer_private_terms) = target
+        .inner
+        .upgrade()
+        .map(|arc| {
+            let data_dir = {
+                let g = arc.lock().expect("service lock");
+                super::active_data_dir(&g)
+            };
+            let enabled = crate::domains::peer_bridge::is_project_handoffs_enabled(
+                &data_dir,
+                &task.grant.root_path,
+            );
+            let terms = if enabled {
+                let cfg = cloak_core::CloakConfig::load_or_default(&data_dir.join("config.json"));
+                let mut merged = cloak_core::PrivacyShieldPolicy::parse_private_terms(
+                    &cfg.effective_private_words(None),
+                );
+                for p in &cfg.project_profiles {
+                    for term in
+                        cloak_core::PrivacyShieldPolicy::parse_private_terms(&p.private_terms)
+                    {
+                        if !merged.iter().any(|x| x.eq_ignore_ascii_case(&term)) {
+                            merged.push(term);
+                        }
+                    }
+                }
+                merged
+            } else {
+                Vec::new()
+            };
+            (Some(data_dir), enabled, terms)
+        })
+        .unwrap_or((None, false, Vec::new()));
     let reusable = target.inner.upgrade().and_then(|arc| {
         let g = arc.lock().expect("service lock");
         g.workspace_agent
@@ -5899,7 +5932,8 @@ async fn execute_agent_inner(
             .and_then(|s| {
                 let same_scope = s.grant_id == task.grant.id
                     && s.grant_generation == task.grant.generation
-                    && s.pinned_model == pinned_model;
+                    && s.pinned_model == pinned_model
+                    && s.service.has_peer_tool_handler() == peer_enabled_now;
                 if !same_scope {
                     return None;
                 }
@@ -5921,6 +5955,17 @@ async fn execute_agent_inner(
     } else {
         let svc = Arc::new(AgentService::new(AgentServiceConfig::default()));
         svc.set_worker_binary(task.prepared.worker_bin.clone());
+        if peer_enabled_now
+            && let Some(data_dir) = peer_data_dir
+        {
+            svc.set_peer_tool_handler(Some(Arc::new(
+                crate::domains::peer_bridge::DesktopPeerToolHandler::new(
+                    data_dir,
+                    peer_private_terms,
+                    target.inner.clone(),
+                ),
+            )));
+        }
         if let Err(e) = svc.choose_project(
             &task.grant.root_path,
             &pinned_model,
