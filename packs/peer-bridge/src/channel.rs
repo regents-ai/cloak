@@ -388,11 +388,15 @@ impl ChannelStore {
         Ok(updated)
     }
 
-    /// Strictly side-effect-free check for whether Nanocode Peer Handoffs are enabled for `project_slug`.
-    pub fn is_project_handoffs_enabled(&self, project_slug: &str) -> Result<bool, String> {
+    /// Read one consistent opt-in snapshot for a project list.
+    pub fn project_opt_ins(&self) -> Result<BTreeMap<String, bool>, String> {
         let state: LinksState = self.read_json_or_default(&self.links_path(), "peer links")?;
-        Ok(state
-            .enabled_projects
+        Ok(state.enabled_projects)
+    }
+
+    pub fn is_project_handoffs_enabled(&self, project_slug: &str) -> Result<bool, String> {
+        Ok(self
+            .project_opt_ins()?
             .get(project_slug)
             .copied()
             .unwrap_or(false))
@@ -425,6 +429,15 @@ impl ChannelStore {
         now: DateTime<Utc>,
     ) -> Result<Option<PeerLink>, String> {
         let state: LinksState = self.read_json_or_default(&self.links_path(), "peer links")?;
+        if live_policy_epoch == 0
+            || !state
+                .enabled_projects
+                .get(project_slug)
+                .copied()
+                .unwrap_or(false)
+        {
+            return Ok(None);
+        }
         Ok(state.links.into_iter().find(|l| {
             l.project_slug == project_slug
                 && l.peer_target == peer_target

@@ -839,21 +839,10 @@ impl ContextBackend for DesktopContextBackend {
         args: &Value,
         ctx: &DomainMcpCallContext,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
-        let mut allowed_roots: Vec<PathBuf> = self
-            .read_projects()
-            .into_iter()
-            .flat_map(|p| p.approved_folders.into_iter().map(PathBuf::from))
-            .collect();
-        if let Some(inner) = self.inner_weak.upgrade()
-            && let Ok(g) = inner.lock()
-        {
-            for grant in g.workspace_agent.grants.values() {
-                if !allowed_roots.contains(&grant.root_path) {
-                    allowed_roots.push(grant.root_path.clone());
-                }
-            }
-        }
-        let live_epoch = super::peer_bridge::live_policy_epoch_from_inner(&self.inner_weak)?;
+        let (live_epoch, allowed_roots) =
+            super::peer_bridge::with_live_policy(&self.inner_weak, |g| {
+                (g.meta.policy_epoch, super::peer_bridge::project_roots(g))
+            })?;
         super::peer_bridge::dispatch_peer_mcp_tool(
             &self.data_dir,
             name,

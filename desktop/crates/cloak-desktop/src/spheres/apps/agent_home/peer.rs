@@ -9,6 +9,7 @@ use gpui_kit::*;
 pub(super) fn render_section(
     page: FormPageBuilder,
     summary: &PeerBridgeSummary,
+    live_epoch: u64,
     locked: bool,
     can_mut: bool,
     normal: bool,
@@ -29,7 +30,7 @@ pub(super) fn render_section(
     let page = page.section_sub(
         "agent-home-peer-bridge",
         heading,
-        "Projects start off. Enable a project here to review and approve masked peer handoffs.",
+        "Choose which projects can share masked messages with local agents.",
         cx,
     );
     if let Some(error) = &summary.read_error {
@@ -69,7 +70,7 @@ pub(super) fn render_section(
             Row::sub(
                 format!("Project · {}", proj.project_name),
                 if proj.enabled {
-                    "Masked peer handoffs allowed (each send still requires approval)."
+                    "Review each message unless a timed link is active."
                 } else {
                     "Peer handoffs are off for this project."
                 },
@@ -80,9 +81,17 @@ pub(super) fn render_section(
         .collect();
 
     rows.extend(summary.items.iter().map(|item| {
-        let (badge, tone) = match item.status {
+        let status =
+            if item.status == S::Pending && (live_epoch == 0 || item.policy_epoch != live_epoch) {
+                S::Stale
+            } else {
+                item.status
+            };
+        let can_approve = status == S::Pending && item.project_enabled;
+        let (badge, tone) = match status {
+            S::Pending if !item.project_enabled => ("Project off", Tone::SecurityOrange),
             S::Pending => ("Pending", Tone::InfoBlue),
-            S::Stale => ("Policy changed", Tone::SecurityOrange),
+            S::Stale => ("Review expired", Tone::SecurityOrange),
             S::Held => ("Held", Tone::SecurityOrange),
             S::Unknown => ("Delivery unknown", Tone::SecurityOrange),
             S::Woken => ("Peer notified", Tone::LiveGreen),
@@ -91,21 +100,20 @@ pub(super) fn render_section(
         };
         let short = item.proposal_id.simple().to_string();
         let masked = Format::plural(item.masked_count, "item masked", "items masked");
-        let sub = if item.status == S::Stale {
+        let sub = if status == S::Stale {
+            format!("{} · {masked} · Request a new handoff.", item.project_name)
+        } else if status == S::Pending && !item.project_enabled {
             format!(
-                "{} · {masked} · Epoch #{} is stale; stage a new handoff.",
-                item.project_name, item.policy_epoch
+                "{} · {masked} · Peer handoffs are off for this project.",
+                item.project_name
             )
         } else {
-            format!(
-                "{} · {masked} · Epoch #{}",
-                item.project_name, item.policy_epoch
-            )
+            format!("{} · {masked}", item.project_name)
         };
         let mut right = UiSurface::row_wrap()
             .gap_1()
             .child(StatusPill::label(badge, tone, cx));
-        if item.status == S::Pending {
+        if can_approve {
             let op = VerifiedAgentHomeOp::ApprovePeerHandoff {
                 proposal_id: item.proposal_id,
                 expected_payload_sha256: item.payload_sha256.clone(),
@@ -120,7 +128,7 @@ pub(super) fn render_section(
                 cx,
             ));
         }
-        if matches!(item.status, S::Pending | S::Stale) {
+        if matches!(status, S::Pending | S::Stale) {
             right = right.child(s_btn(
                 format!("ah-peer-decline-{short}"),
                 "Decline",

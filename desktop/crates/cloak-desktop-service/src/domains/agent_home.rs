@@ -294,6 +294,18 @@ fn read_snap<T: DeserializeOwned + Default>(path: &Path, label: &str) -> Result<
         .map_err(|e| format!("Could not read {label} safely: {e}"))
 }
 
+fn verify_policy_epoch_file(e: PolicyEpochFileView) -> Result<PolicyEpochFileView, String> {
+    let bad = e.policy_epoch > 0
+        && !e
+            .last_dimensions
+            .as_ref()
+            .is_some_and(|d| d.canonical_hash().ok().as_deref() == Some(&e.last_posture_hash));
+    if bad {
+        return Err("The saved policy does not match its recorded hash.".into());
+    }
+    Ok(e)
+}
+
 fn split_res<T: Default>(res: Result<T, String>) -> (T, Option<String>) {
     match res {
         Ok(d) => (d, None),
@@ -399,13 +411,10 @@ impl DesktopService {
         self.with_agent_home_gate(|dir| {
             let (live, known_projects) = self.with_inner(|g| {
                 (!g.meta.locked).then(|| {
-                    let projects: Vec<PathBuf> = g
-                        .workspace_agent
-                        .grants
-                        .values()
-                        .map(|gr| gr.root_path.clone())
-                        .collect();
-                    (live_posture_from_meta(&g.meta), projects)
+                    (
+                        live_posture_from_meta(&g.meta),
+                        super::peer_bridge::project_roots(g),
+                    )
                 })
             })?;
             let (epoch, policy_epoch_error) = split_res(
@@ -413,16 +422,7 @@ impl DesktopService {
                     &dir.join("agent-home/policy-epoch.json"),
                     "policy-epoch.json",
                 )
-                .and_then(|e| {
-                    let bad = e.policy_epoch > 0
-                        && !e.last_dimensions.as_ref().is_some_and(|d| {
-                            d.canonical_hash().ok().as_deref() == Some(&e.last_posture_hash)
-                        });
-                    if bad {
-                        return Err("The saved policy does not match its recorded hash.".into());
-                    }
-                    Ok(e)
-                }),
+                .and_then(verify_policy_epoch_file),
             );
             let proposals = if policy_epoch_error.is_none() {
                 let ep = if epoch.policy_epoch == 0 {
@@ -555,6 +555,30 @@ impl DesktopService {
         );
     }
 
+    #[cfg(feature = "pack-peer-bridge")]
+    fn approved_peer_roots(
+        &self,
+        dir: &Path,
+        live: AgentHomePosture,
+    ) -> Result<Vec<PathBuf>, String> {
+        read_checked_store::<PolicyEpochFileView>(
+            &dir.join("agent-home/policy-epoch.json"),
+            "policy-epoch store",
+            "policy-epoch.json",
+        )
+        .and_then(verify_policy_epoch_file)?;
+        let folders = self.with_inner(|g| {
+            if live.policy_epoch == 0 || live != live_posture_from_meta(&g.meta) || g.meta.locked {
+                return Err("Security settings changed. Refresh Agent Home.".to_owned());
+            }
+            Ok(super::peer_bridge::project_roots(g))
+        })?;
+        Ok(folders
+            .into_iter()
+            .filter_map(|path| path.canonicalize().ok())
+            .collect())
+    }
+
     pub fn execute_verified_agent_home_op(
         &self,
         op: VerifiedAgentHomeOp,
@@ -610,11 +634,6 @@ impl DesktopService {
             route,
         } = op
         {
-            let _: PolicyEpochFileView = read_checked_store(
-                &dir.join("agent-home/policy-epoch.json"),
-                "policy-epoch store",
-                "policy-epoch.json",
-            )?;
             if live.policy_epoch != expected_policy_epoch {
                 return Err(format!(
                     "Security posture changed before commit (expected Epoch \
@@ -628,6 +647,8 @@ impl DesktopService {
                     proposal_id,
                     &expected_payload_sha256,
                     live.policy_epoch,
+                    &self.approved_peer_roots(&dir, live)?,
+                    || drop(_gate),
                 )?;
                 format!(
                     "Approved peer handoff ({route}) · {}.",
@@ -845,6 +866,13 @@ impl DesktopService {
             } => {
                 #[cfg(feature = "pack-peer-bridge")]
                 {
+                    if enabled
+                        && !self
+                            .approved_peer_roots(&dir, live)?
+                            .contains(&project_root)
+                    {
+                        return Err("Refresh Agent Home and choose an approved folder.".into());
+                    }
                     cloak_pack_peer_bridge::PeerBridge::open(&dir)
                         .set_project_enabled(&project_root, enabled)?;
                     let name = project_root

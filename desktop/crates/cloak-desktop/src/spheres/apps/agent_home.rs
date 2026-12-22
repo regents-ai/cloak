@@ -576,6 +576,26 @@ impl WorkspaceWindow {
         else {
             return;
         };
+        if let VerifiedAgentHomeOp::ApprovePeerHandoff {
+            expected_policy_epoch,
+            ..
+        } = &op
+            && (*expected_policy_epoch == 0 || *expected_policy_epoch != sess.policy_epoch)
+        {
+            self.update_apps_ui(cx, |st| {
+                st.slot_mut(Slot::AhAction).finish(seq);
+                st.set_notice(
+                    NoticeTone::SecurityOrange,
+                    format!(
+                        "Security posture changed (expected Epoch #{expected_policy_epoch}, \
+                         live Epoch #{}). Re-stage and review again.",
+                        sess.policy_epoch
+                    ),
+                );
+            });
+            self.trigger_agent_home_refresh(cx);
+            return;
+        }
         let stamp = stamp_from_session(&sess);
         let expected = service_posture(stamp, sess.apps_paused);
         let prompt = match &op {
@@ -915,49 +935,57 @@ impl WorkspaceWindow {
             .standalone(chips, cx)
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .standalone(prop_list, cx);
-        peer::render_section(page, &snap.peers, locked, can_mut, normal, cx)
-            .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
-                b.standalone(n, cx)
-            })
-            .section_sub(
-                "agent-home-context-packs",
-                grp("Project Context Packs", packs.len(), "pack", "packs"),
-                "Scoped project packs with non-overwriting 0600 handoff artifacts.",
-                cx,
-            )
-            .empty_fallback("No Project Context Packs saved on disk yet.")
-            .rows(pack_rows)
-            .when_some(store_notice(&snap.jobs_error, normal, cx), |b, n| {
-                b.standalone(n, cx)
-            })
-            .when(normal && snap.abandoned_job_count > 0, |b| {
-                b.banner(NoticeTone::SecurityOrange, abandoned_msg, None, cx)
-            })
-            .section_sub(
-                "agent-home-job-journal",
-                grp("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
-                "Cloak checks for interrupted jobs at startup.",
-                cx,
-            )
-            .empty_fallback("Job journal is empty (read-only inspection).")
-            .rows(job_rows)
-            .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
-                b.standalone(n, cx)
-            })
-            .section_sub(
-                "agent-home-receipts",
-                grp(
-                    "Verified Execution Receipts",
-                    receipts.len(),
-                    "receipt",
-                    "receipts",
-                ),
-                "Ed25519-signed execution receipts verified read-only from disk.",
-                cx,
-            )
-            .empty_fallback("No execution receipts recorded yet.")
-            .rows(rcpt_rows)
-            .finish_scroll(cx)
+        peer::render_section(
+            page,
+            &snap.peers,
+            sess.policy_epoch,
+            locked,
+            can_mut,
+            normal,
+            cx,
+        )
+        .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
+            b.standalone(n, cx)
+        })
+        .section_sub(
+            "agent-home-context-packs",
+            grp("Project Context Packs", packs.len(), "pack", "packs"),
+            "Scoped project packs with non-overwriting 0600 handoff artifacts.",
+            cx,
+        )
+        .empty_fallback("No Project Context Packs saved on disk yet.")
+        .rows(pack_rows)
+        .when_some(store_notice(&snap.jobs_error, normal, cx), |b, n| {
+            b.standalone(n, cx)
+        })
+        .when(normal && snap.abandoned_job_count > 0, |b| {
+            b.banner(NoticeTone::SecurityOrange, abandoned_msg, None, cx)
+        })
+        .section_sub(
+            "agent-home-job-journal",
+            grp("Job Journal & Handoff Recovery", jobs.len(), "job", "jobs"),
+            "Cloak checks for interrupted jobs at startup.",
+            cx,
+        )
+        .empty_fallback("Job journal is empty (read-only inspection).")
+        .rows(job_rows)
+        .when_some(store_notice(&snap.receipts_error, normal, cx), |b, n| {
+            b.standalone(n, cx)
+        })
+        .section_sub(
+            "agent-home-receipts",
+            grp(
+                "Verified Execution Receipts",
+                receipts.len(),
+                "receipt",
+                "receipts",
+            ),
+            "Ed25519-signed execution receipts verified read-only from disk.",
+            cx,
+        )
+        .empty_fallback("No execution receipts recorded yet.")
+        .rows(rcpt_rows)
+        .finish_scroll(cx)
     }
 
     fn job_journal_rows(

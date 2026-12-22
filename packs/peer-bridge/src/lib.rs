@@ -419,6 +419,8 @@ impl PeerBridge {
         proposal_id: Uuid,
         expected_sha256: &str,
         live_policy_epoch: u64,
+        approved_roots: &[PathBuf],
+        on_claimed: impl FnOnce(),
     ) -> Result<PeerHandoffProposal, String> {
         if live_policy_epoch == 0 {
             return Err("A live PolicyEpoch is required before approving peer handoffs.".into());
@@ -437,13 +439,19 @@ impl PeerBridge {
             if p.policy_epoch != live_policy_epoch {
                 return Err("Security settings changed. Review a new handoff.".into());
             }
-            if !self.store.is_project_handoffs_enabled(&p.project_slug)? {
+            let root = Path::new(&p.project_root);
+            if !approved_roots.iter().any(|approved| approved == root)
+                || canonical_project_key(root).1 != p.project_slug
+                || !self.store.is_project_handoffs_enabled(&p.project_slug)?
+            {
                 return Err("Peer handoffs are off for this project.".into());
             }
             p.status = ProposalStatus::Approved;
             p.delivery_status = Some(DeliveryStatus::Unknown);
             Ok(())
         })?;
+        // Delivery can wait for another process. The claim already prevents a second send.
+        on_claimed();
         let project_root = PathBuf::from(&existing.project_root);
         let record = self.deliver_masked_to_peer(OutboundDelivery {
             project_root: &project_root,
