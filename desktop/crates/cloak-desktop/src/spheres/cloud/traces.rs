@@ -1,4 +1,5 @@
 use super::state::{CloudPostureStamp, CloudUiState};
+use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use cloak_core::app_platform::read_bounded_json;
@@ -8,7 +9,7 @@ use cloak_core::{
     CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir, write_owner_only_atomically,
 };
 use cloak_desktop_service::{ChatMode, ConversationThread, DesktopService};
-use cloak_ui_kit::{Btn, Format, UiSurface, row_wrap, selectable_text};
+use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -246,20 +247,15 @@ impl WorkspaceWindow {
                 label,
                 Btn::Ghost,
                 ext_blocked,
-                cx.listener(move |_, _, window, cx| {
-                    let prompt = window.prompt(
-                        PromptLevel::Info,
-                        &format!("Open {label} in your browser?"),
-                        Some(url),
-                        &["Cancel", "Open Link"],
+                cx.listener(move |this, _, window, cx| {
+                    open_external_url_confirm_dialog(
+                        &this.service,
+                        this.window_id.clone(),
+                        id,
+                        url.to_owned(),
+                        window,
                         cx,
                     );
-                    cx.spawn(async move |_, cx| {
-                        if matches!(prompt.await, Ok(1)) {
-                            cx.update(|cx| cx.open_url(url));
-                        }
-                    })
-                    .detach();
                 }),
             )
         };
@@ -293,15 +289,22 @@ impl WorkspaceWindow {
             panel = panel.children(eligible.into_iter().map(|chat| {
                 let already = exported_ids.is_some_and(|m| m.contains_key(&chat.id));
                 let n = Format::plural(turns(&chat).count(), "turn", "turns");
-                let label = format!("{} · {} · {n}", Format::end_truncate(&chat.title, 36), chat.id);
+                let label = format!(
+                    "{} · {} · {n}",
+                    Format::end_truncate(&chat.title, 36),
+                    chat.id
+                );
                 let act = button(
                     &format!("export-{}", chat.id),
                     Format::pick(already, "Re-export", "Export"),
                     Export(chat.clone()),
                     if already { Btn::Ghost } else { Btn::Primary },
                 );
-                row_wrap()
-                    .child(selectable_text(format!("near-cand-{}", chat.id), label, cx).flex_1())
+                UiSurface::row_wrap()
+                    .child(
+                        UiSurface::selectable_text(format!("near-cand-{}", chat.id), label, cx)
+                            .flex_1(),
+                    )
                     .child(act)
             }));
         }

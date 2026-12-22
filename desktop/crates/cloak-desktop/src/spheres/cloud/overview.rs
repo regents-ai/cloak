@@ -2,11 +2,12 @@
 
 use super::break_ui::{build_cloud_activity_events, build_rail_balances, build_spend_series};
 use super::schema::{
-    CloudProviderSchema, CloudTab, is_cloud_tab_allowed, tag_accent_hex, tag_marker,
+    CloudProviderKey, CloudProviderSchema, CloudTab, is_cloud_tab_allowed, tag_accent_hex,
+    tag_marker,
 };
 use super::state::{
-    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, VaultDiskReport,
-    discover_live_tor_proxy_in,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, OrbioModeTab,
+    VaultDiskReport, discover_live_tor_proxy_in,
 };
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
@@ -42,7 +43,8 @@ use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_ui_kit::{
     BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, MetricItem, MetricStrip,
-    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface, VirtualList,
+    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, ThemeTokens, TierCooldown,
+    TierStrategy, UiSurface, VirtualList, WaterfallEntry, WaterfallTier, WaterfallTierList,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -729,6 +731,60 @@ impl CloudUiState {
     }
 }
 
+fn waterfall_entry_cooldown(
+    key: CloudProviderKey,
+    disabled: bool,
+    via_tor: bool,
+    ui: &CloudUiState,
+    stamp: CloudPostureStamp,
+    break_mode: BreakUiMode,
+) -> TierCooldown {
+    if disabled {
+        return TierCooldown::Disabled;
+    }
+    if via_tor && !stamp.tor_available {
+        return TierCooldown::Degraded("Tor off".into());
+    }
+    if let Some(rep) = ui
+        .provider_health
+        .get(&key)
+        .filter(|r| r.stamp == stamp && !r.ok)
+    {
+        let low = rep.summary.to_ascii_lowercase();
+        let cd = |secs, reason: &'static str| TierCooldown::Cooldown {
+            remaining: Format::countdown(secs).into(),
+            reason: Some(reason.into()),
+        };
+        return if low.contains("429") || low.contains("rate limit") {
+            cd(60, "Rate limited")
+        } else if low.contains("402") || low.contains("credit") {
+            cd(300, "Funding")
+        } else if ["502", "503", "504", "unreachable"]
+            .iter()
+            .any(|k| low.contains(k))
+        {
+            cd(120, "Unavailable")
+        } else {
+            TierCooldown::Degraded(Format::end_truncate(&rep.summary, 28).into())
+        };
+    }
+    if break_mode == BreakUiMode::WorstCase {
+        if key == CloudProviderKey::Venice {
+            return TierCooldown::Cooldown {
+                remaining: Format::countdown(45).into(),
+                reason: Some("Model busy".into()),
+            };
+        }
+        if key == CloudProviderKey::OpenRouter {
+            return TierCooldown::Cooldown {
+                remaining: Format::countdown(300).into(),
+                reason: Some("Funding".into()),
+            };
+        }
+    }
+    TierCooldown::Ready
+}
+
 impl WorkspaceWindow {
     fn overview_ui_mut<'a>(&self, cx: &'a mut App) -> &'a mut CloudUiState {
         cx.default_global::<CloudSphereGlobal>()
@@ -1344,9 +1400,176 @@ impl WorkspaceWindow {
                     });
                 }),
             )
+            .child(self.render_cloud_waterfall_section(ui, schemas, stamp, break_mode, cx))
             .child(self.render_cross_rail_bridge_card(ui, stamp, cx))
             .child(self.render_terms_and_vault_card(ui, cx));
         UiSurface::scroll_pane("cloud-overview-scroll").child(content)
+    }
+
+    fn render_cloud_waterfall_section(
+        &self,
+        ui: &CloudUiState,
+        schemas: &[CloudProviderSchema],
+        stamp: CloudPostureStamp,
+        break_mode: BreakUiMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let mut tiers = Vec::new();
+        for (idx, &(title, tone, badge, keys)) in super::CLOUD_PROVIDER_TIERS.iter().enumerate() {
+            let strategy = ui
+                .waterfall_tier_strategies
+                .get(idx)
+                .copied()
+                .unwrap_or(TierStrategy::Priority);
+            let allowed_keys: Vec<_> = keys
+                .iter()
+                .copied()
+                .filter(|&k| {
+                    is_cloud_tab_allowed(
+                        CloudTab::Provider(k),
+                        stamp.effective_profile,
+                        stamp.offline,
+                    )
+                })
+                .collect();
+            if allowed_keys.is_empty() {
+                continue;
+            }
+            let enabled_count = allowed_keys
+                .iter()
+                .filter(|&&k| {
+                    schemas
+                        .iter()
+                        .find(|s| s.key == k)
+                        .is_some_and(|s| s.platform_supported)
+                        && !(k == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled)
+                })
+                .count();
+            let mut weight_slot = 0usize;
+            let entries: Vec<WaterfallEntry> = allowed_keys
+                .into_iter()
+                .filter_map(|key| {
+                    let schema = schemas.iter().find(|s| s.key == key)?;
+                    let disabled = !schema.platform_supported
+                        || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
+                    let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
+                    let cooldown =
+                        waterfall_entry_cooldown(key, disabled, via_tor, ui, stamp, break_mode);
+                    let pinned = matches!(
+                        key,
+                        CloudProviderKey::Pearl
+                            | CloudProviderKey::Antseed
+                            | CloudProviderKey::Blackthorn
+                    ) || (key == CloudProviderKey::Orbio
+                        && ui.orbio_mode == OrbioModeTab::Incognito);
+                    let weight_pct = if strategy == TierStrategy::WeightedRoundRobin
+                        && !disabled
+                        && enabled_count > 0
+                    {
+                        let base = 100 / enabled_count;
+                        let rem = 100 % enabled_count;
+                        let pct = (base + usize::from(weight_slot < rem)).min(100) as u8;
+                        weight_slot += 1;
+                        Some(pct)
+                    } else {
+                        None
+                    };
+                    let route_id = key.active_route_id(ui);
+                    let has_key = ui.vault_snapshot.configured_keys.contains_key(route_id);
+                    let meta = if pinned {
+                        "Pinned · no auto-failover"
+                    } else if via_tor {
+                        Format::pick(has_key, "Tor · Key saved", "Tor")
+                    } else {
+                        Format::pick(has_key, "Direct · Key saved", "Direct")
+                    };
+                    let mut entry = WaterfallEntry::new(
+                        format!("cloud-wf-entry-{}", key.id()),
+                        super::cloud_provider_display_label(key),
+                    )
+                    .subtitle(schema.subtitle)
+                    .mark(super::cloud_provider_mark(key, 18.0, cx))
+                    .meta(meta)
+                    .cooldown(cooldown)
+                    .enabled(!disabled)
+                    .trailing(Btn::v_ghost(
+                        format!("cloud-wf-open-{}", key.id()),
+                        "Configure",
+                        move |this, cx| {
+                            this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key));
+                        },
+                        cx,
+                    ));
+                    if let Some(pct) = weight_pct {
+                        entry = entry.weight_pct(pct);
+                    }
+                    Some(entry)
+                })
+                .collect();
+            let strat_id = match idx {
+                0 => "wf-strat-0",
+                1 => "wf-strat-1",
+                2 => "wf-strat-2",
+                _ => "wf-strat-3",
+            };
+            let strat_picker = SectionTabs::view_choices(
+                strat_id,
+                &[
+                    (TierStrategy::Priority, "Priority"),
+                    (TierStrategy::WeightedRoundRobin, "Weighted RR"),
+                    (TierStrategy::FailoverOnly, "Failover"),
+                ],
+                strategy,
+                move |this, next, cx| {
+                    this.update_cloud_ui(cx, |st| {
+                        if let Some(slot) = st.waterfall_tier_strategies.get_mut(idx) {
+                            *slot = next;
+                        }
+                    });
+                },
+                cx,
+            );
+            let tier = WaterfallTier::new(
+                format!("cloud-wf-tier-{}", idx + 1),
+                idx + 1,
+                title,
+                strategy,
+            )
+            .posture(badge, tone)
+            .header_action(strat_picker)
+            .entries(entries);
+            tiers.push(tier);
+        }
+        UiSurface::col()
+            .id("cloud-waterfall-section")
+            .gap_2()
+            .child(
+                PageHeader::new("Multi-Tier Cloud Waterfall")
+                    .compact()
+                    .subtitle(
+                        "Privacy-ordered failover tiers with Weighted RR & cooldown tracking. \
+                         Pinned routes never silently fail over.",
+                    )
+                    .right(Btn::v_ghost(
+                        "cloud-waterfall-toggle",
+                        Format::pick(ui.waterfall_expanded, "Hide Waterfall", "Show Waterfall"),
+                        |this, cx| {
+                            this.update_cloud_ui(cx, |st| {
+                                st.waterfall_expanded = !st.waterfall_expanded
+                            });
+                        },
+                        cx,
+                    ))
+                    .render(cx),
+            )
+            .when(ui.waterfall_expanded, |col| {
+                col.child(
+                    WaterfallTierList::new("cloud-waterfall-tiers")
+                        .tiers(tiers)
+                        .empty_message("No cloud tiers available in this privacy profile.")
+                        .render(cx),
+                )
+            })
     }
 
     fn bridge_asset_bar(
@@ -1813,8 +2036,14 @@ impl WorkspaceWindow {
     }
 
     fn cloud_activity_events(&self, mode: BreakUiMode) -> Vec<CloudActivityEvent> {
-        if mode != BreakUiMode::Normal { return build_cloud_activity_events(mode); }
-        self.service.boundless_activity().iter().map(CloudActivityEvent::from_spend_receipt).collect()
+        if mode != BreakUiMode::Normal {
+            return build_cloud_activity_events(mode);
+        }
+        self.service
+            .boundless_activity()
+            .iter()
+            .map(CloudActivityEvent::from_spend_receipt)
+            .collect()
     }
 
     pub(super) fn render_cloud_activity_tab(

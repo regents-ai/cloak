@@ -55,53 +55,50 @@ impl ModelCategoryTab {
         Self::UncensoredAbliterated,
     ];
 
-    const fn meta(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::FastDecisions => (
-                "models-cat-fast-decisions",
-                "Fast Decisions",
-                "Low-latency routing, staged decisions, quick triage, and 8 GB+ machines.",
-            ),
-            Self::EverydayAgentic => (
-                "models-cat-everyday-agentic",
-                "Everyday, Agentic",
-                "Daily writing, local RAG citations, vision Q&A, and multi-step tool calling.",
-            ),
-            Self::SmarterSlower => (
-                "models-cat-smarter-slower",
-                "Smarter, Slower",
-                "Deep coding, security triage, and opt-in 64 GB+ 1-bit frontier MoE weights.",
-            ),
-            Self::Scientific => (
-                "models-cat-scientific",
-                "Scientific",
-                "Local protein ensembles, biomedical literature, and offline scientific analysis.",
-            ),
-            Self::UncensoredAbliterated => (
-                "models-cat-uncensored-abliterated",
-                "Uncensored / Abliterated",
-                "Opt-in refusal-removed and abliterated models (plus built-in models with an \
-                 optional Unfiltered LoRA) for research and red-teaming.",
-            ),
-        }
-    }
+    const META: [(&'static str, &'static str, &'static str); 5] = [
+        (
+            "models-cat-fast-decisions",
+            "Fast Decisions",
+            "Low-latency routing, staged decisions, quick triage, and 8 GB+ machines.",
+        ),
+        (
+            "models-cat-everyday-agentic",
+            "Everyday, Agentic",
+            "Daily writing, local RAG citations, vision Q&A, and multi-step tool calling.",
+        ),
+        (
+            "models-cat-smarter-slower",
+            "Smarter, Slower",
+            "Deep coding, security triage, and opt-in 64 GB+ 1-bit frontier MoE weights.",
+        ),
+        (
+            "models-cat-scientific",
+            "Scientific",
+            "Local protein ensembles, biomedical literature, and offline scientific analysis.",
+        ),
+        (
+            "models-cat-uncensored-abliterated",
+            "Uncensored / Abliterated",
+            "Opt-in refusal-removed and abliterated models (plus built-in models with an \
+             optional Unfiltered LoRA) for research and red-teaming.",
+        ),
+    ];
 
     pub const fn id(self) -> &'static str {
-        self.meta().0
+        Self::META[self as usize].0
     }
     pub const fn label(self) -> &'static str {
-        self.meta().1
+        Self::META[self as usize].1
     }
     pub const fn subtitle(self) -> &'static str {
-        self.meta().2
+        Self::META[self as usize].2
     }
-
     pub(super) fn chat_runnable(self, context_tokens: u32, is_external_decision: bool) -> bool {
         !is_external_decision && (self != Self::Scientific || context_tokens > 0)
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct LocalModelEntry {
     pub id: String,
     pub display_name: String,
@@ -140,17 +137,17 @@ pub(crate) fn external_decision_launch_commands(
     entry: &LocalModelEntry,
     models_dir: &Path,
 ) -> (String, String) {
-    let mut target = if entry.installed {
-        models_dir
-            .join(entry.pinned_catalog_id.as_deref().unwrap_or(&entry.id))
-            .display()
-            .to_string()
+    let raw = if entry.installed {
+        let leaf = entry.pinned_catalog_id.as_deref().unwrap_or(&entry.id);
+        models_dir.join(leaf).display().to_string()
     } else {
         entry.repo.clone()
     };
-    if target.contains(char::is_whitespace) {
-        target = format!("\"{target}\"");
-    }
+    let target = if raw.contains(char::is_whitespace) {
+        format!("\"{raw}\"")
+    } else {
+        raw
+    };
     (
         format!("vllm serve {target} --port 8000"),
         format!("python3 -m sglang.launch_server --model-path {target} --port 30000"),
@@ -194,10 +191,9 @@ pub(crate) fn friendly_os_name(os: &str) -> &'static str {
 }
 
 pub(crate) fn detect_host_hardware() -> HostHardwareSummary {
+    let ram = detect_system_memory_gib().unwrap_or(16);
     HostHardwareSummary {
-        ram_gib: detect_system_memory_gib()
-            .unwrap_or(16)
-            .min(u32::MAX as u64) as u32,
+        ram_gib: ram.min(u32::MAX as u64) as u32,
         gpu_backend: detect_gpu_backend().label().to_owned(),
         os_label: format!(
             "{} ({})",
@@ -212,21 +208,18 @@ pub(crate) fn detect_host_hardware() -> HostHardwareSummary {
 struct TestedModelCaps {
     images: bool,
     tools: bool,
-    #[serde(default)]
     decision: bool,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct RawTestedModel {
     id: String,
     built_in_model_name: Option<String>,
     name: String,
     role: String,
-    #[serde(default)]
     catalog_category: Option<CatalogCategory>,
     used_for: String,
-    #[serde(default)]
     evidence: String,
     repo: String,
     revision: String,
@@ -248,14 +241,14 @@ pub(super) fn uses_external_decision_runtime(
     engine: &str,
     curated: Option<&CatalogModelSpec>,
 ) -> bool {
-    let engine = engine.to_ascii_lowercase();
+    let eng = engine.to_ascii_lowercase();
     curated.is_some_and(CatalogModelSpec::is_external_decision_runtime)
         || id == "nvidia-nemotron-3.5-decision-8b-nvfp4"
-        || engine.contains("vllm")
-        || engine.contains("sglang")
+        || eng.contains("vllm")
+        || eng.contains("sglang")
 }
 
-fn map_tested_role(id: &str, role: &str, _min_ram: u32) -> ModelCategoryTab {
+fn map_tested_role(id: &str, role: &str) -> ModelCategoryTab {
     let id = id.to_ascii_lowercase();
     if id.contains("abliterated") || id.contains("uncensored") || id.contains("unbound") {
         ModelCategoryTab::UncensoredAbliterated
@@ -273,13 +266,89 @@ fn map_tested_role(id: &str, role: &str, _min_ram: u32) -> ModelCategoryTab {
     }
 }
 
+fn speculative_tag(kind: SpeculativeDraftKind) -> Option<String> {
+    match kind {
+        SpeculativeDraftKind::DFlash2 => Some("1M Context · DFlash 2".into()),
+        SpeculativeDraftKind::NativeMtp => Some("1M Context · MTP".into()),
+        SpeculativeDraftKind::DSpark => Some("DSpark".into()),
+        SpeculativeDraftKind::None => None,
+    }
+}
+
 fn catalog_download_url(curated: Option<&CatalogModelSpec>, repo: &str, revision: &str) -> String {
     if let Some(file) = curated.and_then(|spec| spec.files.first()) {
         return file.download_url(DEFAULT_HUGGINGFACE_BASE_URL);
     }
-    let pending = revision.is_empty() || revision.starts_with("pending");
-    let revision = Format::pick(pending, "main", revision);
-    format!("{DEFAULT_HUGGINGFACE_BASE_URL}/{repo}/tree/{revision}")
+    let rev = Format::pick(
+        revision.is_empty() || revision.starts_with("pending"),
+        "main",
+        revision,
+    );
+    format!("{DEFAULT_HUGGINGFACE_BASE_URL}/{repo}/tree/{rev}")
+}
+
+fn disk_flags(
+    host_installed: &[ModelInventoryEntry],
+    observed: &BTreeMap<String, InstalledModelStatus>,
+    id: &str,
+    manifest: Option<&str>,
+    pinned: Option<&str>,
+) -> (bool, bool, u64) {
+    let hit = |k: &str| k == id || manifest == Some(k) || pinned == Some(k);
+    let host = host_installed.iter().find(|m| hit(&m.id));
+    let obs = [pinned, Some(id), manifest]
+        .into_iter()
+        .flatten()
+        .find_map(|k| observed.get(k))
+        .or_else(|| {
+            observed.values().find(|st| {
+                hit(&st.spec.id)
+                    || st.spec.manifest_name == id
+                    || manifest == Some(st.spec.manifest_name.as_str())
+            })
+        });
+    if host.is_some_and(|m| m.installed) || obs.is_some_and(|s| s.installed) {
+        return (true, false, 0);
+    }
+    let partial = host.is_some_and(|m| m.has_partials)
+        || obs.is_some_and(|s| s.has_partials || s.installed_bytes > 0);
+    let saved = obs.map_or(0, |s| s.installed_bytes.saturating_add(s.partial_bytes));
+    (false, partial, saved)
+}
+
+fn hydrate_catalog_entry(
+    mut entry: LocalModelEntry,
+    manifest: Option<&str>,
+    curated: Option<&CatalogModelSpec>,
+    (raw_vision, raw_tools): (bool, bool),
+    host_installed: &[ModelInventoryEntry],
+    observed: &BTreeMap<String, InstalledModelStatus>,
+) -> LocalModelEntry {
+    let pinned = curated.map(|s| s.id.clone());
+    let (installed, has_partials, partial_bytes) = disk_flags(
+        host_installed,
+        observed,
+        &entry.id,
+        manifest,
+        pinned.as_deref(),
+    );
+    let frontier = frontier_model_by_id(&entry.id);
+    entry.is_external_decision |= uses_external_decision_runtime(&entry.id, &entry.engine, curated);
+    entry.chat_runnable = entry
+        .category
+        .chat_runnable(entry.context_tokens, entry.is_external_decision);
+    entry.download_url = catalog_download_url(curated, &entry.repo, &entry.revision);
+    entry.installed = installed;
+    entry.has_partials = has_partials;
+    entry.partial_bytes = partial_bytes;
+    entry.pinned_catalog_id = pinned;
+    entry.supports_vision = raw_vision || frontier.is_some_and(|p| p.supports_vision);
+    entry.supports_tools = raw_tools && frontier.is_none_or(|p| p.supports_tools);
+    entry.supports_unfiltered_lora = curated.is_some_and(|s| s.unfiltered_lora.is_some());
+    if entry.highlight_tag.is_none() {
+        entry.highlight_tag = frontier.and_then(|p| speculative_tag(p.speculative_kind));
+    }
+    entry
 }
 
 pub(crate) fn build_local_model_catalog(
@@ -291,102 +360,56 @@ pub(crate) fn build_local_model_catalog(
     let curated_list = load_curated_catalog(None).unwrap_or_default();
     let curated_by_manifest: BTreeMap<_, _> = curated_list
         .iter()
-        .map(|spec| (spec.manifest_name.as_str(), spec))
+        .map(|s| (s.manifest_name.as_str(), s))
         .collect();
-    let disk_flags = |id: &str, manifest: Option<&str>, pinned: Option<&str>| {
-        let matches_id = |key: &str| key == id || manifest == Some(key) || pinned == Some(key);
-        let host = host_installed.iter().find(|model| matches_id(&model.id));
-        let observed = [pinned, Some(id), manifest]
-            .into_iter()
-            .flatten()
-            .find_map(|key| observed_statuses.get(key))
-            .or_else(|| {
-                observed_statuses.values().find(|status| {
-                    let spec = &status.spec;
-                    matches_id(&spec.id)
-                        || spec.manifest_name == id
-                        || manifest == Some(spec.manifest_name.as_str())
-                })
-            });
-        if host.is_some_and(|model| model.installed)
-            || observed.is_some_and(|status| status.installed)
-        {
-            return (true, false, 0);
-        }
-        let partial = host.is_some_and(|model| model.has_partials)
-            || observed.is_some_and(|status| status.has_partials || status.installed_bytes > 0);
-        let saved = observed.map_or(0, |status| {
-            status.installed_bytes.saturating_add(status.partial_bytes)
-        });
-        (false, partial, saved)
-    };
 
-    if let Ok(raw_list) = serde_json::from_str::<Vec<RawTestedModel>>(TESTED_LOCAL_MODELS_JSON) {
-        for raw in raw_list {
-            if (is_orcarouter_abliterated_mlx(&raw.id) || raw.id == NEMOTRON_CASCADE_3_MLX_4BIT)
-                && !hw.is_apple_silicon()
-            {
-                continue;
-            }
-            let manifest = raw.built_in_model_name.as_deref();
-            let curated = curated_by_manifest
-                .get(raw.id.as_str())
-                .or_else(|| manifest.and_then(|name| curated_by_manifest.get(name)))
-                .copied();
-            let pinned_catalog_id = curated.map(|spec| spec.id.clone());
-            let (installed, has_partials, partial_bytes) =
-                disk_flags(&raw.id, manifest, pinned_catalog_id.as_deref());
-            let download_url = catalog_download_url(curated, &raw.repo, &raw.revision);
-            // The matched manifest is always the tested ID or its built-in name.
-            seen_keys.insert(raw.id.clone());
-            seen_keys.extend(raw.built_in_model_name);
-            seen_keys.extend(pinned_catalog_id.clone());
-            let category = raw
-                .catalog_category
-                .map(ModelCategoryTab::from)
-                .unwrap_or_else(|| map_tested_role(&raw.id, &raw.role, raw.min_ram_gib));
-            let is_external_decision = raw.capabilities.decision
-                || uses_external_decision_runtime(&raw.id, &raw.engine, curated);
-            let frontier = frontier_model_by_id(&raw.id);
-            let highlight_tag = raw.highlight_badge.or_else(|| {
-                frontier.and_then(|profile| match profile.speculative_kind {
-                    SpeculativeDraftKind::DFlash2 => Some("1M Context · DFlash 2".to_owned()),
-                    SpeculativeDraftKind::NativeMtp => Some("1M Context · MTP".to_owned()),
-                    SpeculativeDraftKind::DSpark => Some("DSpark".to_owned()),
-                    SpeculativeDraftKind::None => None,
-                })
-            });
-            entries.push(LocalModelEntry {
-                category,
-                is_external_decision,
-                chat_runnable: category
-                    .chat_runnable(raw.tested_context_tokens, is_external_decision),
-                supports_unfiltered_lora: curated.is_some_and(|s| s.unfiltered_lora.is_some()),
-                opt_in_large: raw.min_ram_gib >= 64 || raw.download_gb >= 100.0,
-                id: raw.id,
-                display_name: raw.name,
-                engine: raw.engine,
-                repo: raw.repo,
-                revision: raw.revision,
-                download_url,
-                license: raw.license,
-                summary: raw.used_for,
-                evidence: raw.evidence,
-                download_gb: raw.download_gb,
-                working_memory_gb: raw.working_memory_gb,
-                min_ram_gib: raw.min_ram_gib,
-                context_tokens: raw.tested_context_tokens,
-                installed,
-                has_partials,
-                partial_bytes,
-                pinned_catalog_id,
-                supports_vision: raw.capabilities.images
-                    || frontier.is_some_and(|p| p.supports_vision),
-                supports_tools: raw.capabilities.tools && frontier.is_none_or(|p| p.supports_tools),
-                recommended_for_host: false,
-                highlight_tag,
-            });
+    for raw in
+        serde_json::from_str::<Vec<RawTestedModel>>(TESTED_LOCAL_MODELS_JSON).unwrap_or_default()
+    {
+        if (is_orcarouter_abliterated_mlx(&raw.id) || raw.id == NEMOTRON_CASCADE_3_MLX_4BIT)
+            && !hw.is_apple_silicon()
+        {
+            continue;
         }
+        let manifest = raw.built_in_model_name.as_deref();
+        let curated = curated_by_manifest
+            .get(raw.id.as_str())
+            .or_else(|| manifest.and_then(|n| curated_by_manifest.get(n)))
+            .copied();
+        seen_keys.insert(raw.id.clone());
+        seen_keys.extend(raw.built_in_model_name.clone());
+        seen_keys.extend(curated.map(|s| s.id.clone()));
+        let category = raw
+            .catalog_category
+            .map(ModelCategoryTab::from)
+            .unwrap_or_else(|| map_tested_role(&raw.id, &raw.role));
+        let entry = LocalModelEntry {
+            id: raw.id,
+            display_name: raw.name,
+            category,
+            engine: raw.engine,
+            repo: raw.repo,
+            revision: raw.revision,
+            license: raw.license,
+            summary: raw.used_for,
+            evidence: raw.evidence,
+            download_gb: raw.download_gb,
+            working_memory_gb: raw.working_memory_gb,
+            min_ram_gib: raw.min_ram_gib,
+            context_tokens: raw.tested_context_tokens,
+            opt_in_large: raw.min_ram_gib >= 64 || raw.download_gb >= 100.0,
+            is_external_decision: raw.capabilities.decision,
+            highlight_tag: raw.highlight_badge,
+            ..Default::default()
+        };
+        entries.push(hydrate_catalog_entry(
+            entry,
+            manifest,
+            curated,
+            (raw.capabilities.images, raw.capabilities.tools),
+            host_installed,
+            observed_statuses,
+        ));
     }
 
     for spec in &curated_list {
@@ -397,54 +420,39 @@ pub(crate) fn build_local_model_catalog(
             continue;
         }
         seen_keys.extend([spec.id.clone(), spec.manifest_name.clone()]);
-        let (installed, has_partials, partial_bytes) =
-            disk_flags(&spec.id, Some(&spec.manifest_name), Some(&spec.id));
         let min_ram = if spec.memory_gib.is_finite() {
             spec.memory_gib.ceil().clamp(4.0, 16_384.0) as u32
         } else {
             4
         };
-        let category = ModelCategoryTab::from(spec.catalog_category);
-        let frontier = frontier_model_by_id(&spec.id);
-        let is_external_decision =
-            uses_external_decision_runtime(&spec.id, &spec.engine, Some(spec));
         let opt_in_large = spec.requires_engram_ssd_streaming() || min_ram >= 48;
-        let highlight_tag = frontier
-            .and_then(|profile| match profile.speculative_kind {
-                SpeculativeDraftKind::DFlash2 => Some("1M Context · DFlash 2".to_owned()),
-                SpeculativeDraftKind::NativeMtp => Some("1M Context · MTP".to_owned()),
-                SpeculativeDraftKind::DSpark => Some("DSpark".to_owned()),
-                SpeculativeDraftKind::None => None,
-            })
-            .or_else(|| opt_in_large.then(|| format!("{} GB+ Opt-in", min_ram.max(64))));
-        entries.push(LocalModelEntry {
-            id: spec.id.clone(),
-            display_name: spec.display_name.clone(),
-            category,
-            engine: spec.engine.clone(),
-            repo: spec.repo.clone(),
-            revision: spec.revision.clone(),
-            download_url: catalog_download_url(Some(spec), &spec.repo, &spec.revision),
-            license: spec.license.clone(),
-            summary: spec.summary.clone(),
-            evidence: String::new(),
-            download_gb: (spec.total_bytes as f64) / 1_000_000_000.0,
-            working_memory_gb: spec.memory_gib,
-            min_ram_gib: min_ram,
-            context_tokens: spec.context_tokens,
-            installed,
-            has_partials,
-            partial_bytes,
-            pinned_catalog_id: Some(spec.id.clone()),
-            opt_in_large,
-            supports_vision: spec.has_mmproj || frontier.is_some_and(|p| p.supports_vision),
-            supports_tools: frontier.is_none_or(|p| p.supports_tools),
-            is_external_decision,
-            chat_runnable: category.chat_runnable(spec.context_tokens, is_external_decision),
-            supports_unfiltered_lora: spec.unfiltered_lora.is_some(),
-            recommended_for_host: false,
-            highlight_tag,
-        });
+        let mut entry = hydrate_catalog_entry(
+            LocalModelEntry {
+                id: spec.id.clone(),
+                display_name: spec.display_name.clone(),
+                category: ModelCategoryTab::from(spec.catalog_category),
+                engine: spec.engine.clone(),
+                repo: spec.repo.clone(),
+                revision: spec.revision.clone(),
+                license: spec.license.clone(),
+                summary: spec.summary.clone(),
+                download_gb: (spec.total_bytes as f64) / 1_000_000_000.0,
+                working_memory_gb: spec.memory_gib,
+                min_ram_gib: min_ram,
+                context_tokens: spec.context_tokens,
+                opt_in_large,
+                ..Default::default()
+            },
+            Some(&spec.manifest_name),
+            Some(spec),
+            (spec.has_mmproj, true),
+            host_installed,
+            observed_statuses,
+        );
+        if entry.highlight_tag.is_none() && opt_in_large {
+            entry.highlight_tag = Some(format!("{} GB+ Opt-in", min_ram.max(64)));
+        }
+        entries.push(entry);
     }
 
     let priority: &[&str] = match hw.ram_gib {
@@ -456,73 +464,64 @@ pub(crate) fn build_local_model_catalog(
         16..32 => &["inkling-mini-ora-2.6bpw", "qwen35-4b-vmlx"],
         _ => &["qwen35-4b-vmlx", "qwen35-4b", "qwen3-4b"],
     };
-    for &id in priority {
-        if let Some(entry) = entries
-            .iter_mut()
-            .find(|e| e.id == id && e.chat_runnable && !e.is_external_decision)
-        {
-            entry.recommended_for_host = true;
-            break;
-        }
+    if let Some(ix) = priority.iter().find_map(|&id| {
+        entries
+            .iter()
+            .position(|e| e.id == id && e.chat_runnable && !e.is_external_decision)
+    }) {
+        entries[ix].recommended_for_host = true;
     }
     entries
 }
 
-/// Appends Swarm-adopted and locally imported models from Wave 2A's off-lock
-/// `Arc<[LocalPickerModel]>` cache into the `Local -> Models` catalog with zero disk I/O.
+/// Appends Swarm-adopted and locally imported models from the off-lock picker cache (zero disk I/O).
 pub(crate) fn append_adopted_local_models(
     entries: &mut Vec<LocalModelEntry>,
     picker_models: &[LocalPickerModel],
 ) {
     let mut existing: BTreeSet<String> = entries.iter().map(|e| e.id.clone()).collect();
-    for model in picker_models {
-        if !model.imported || !model.installed || !existing.insert(model.model_id.clone()) {
+    for m in picker_models {
+        if !m.imported || !m.installed || !existing.insert(m.model_id.clone()) {
             continue;
         }
-        let download_gb = (model.total_bytes as f64) / 1_000_000_000.0;
-        let manifest = &model.manifest_name;
-        let is_external_decision =
-            uses_external_decision_runtime(&model.model_id, &model.engine, None);
-        let chat_runnable = model.runnable_on_host && !is_external_decision;
+        let download_gb = (m.total_bytes as f64) / 1_000_000_000.0;
+        let is_external_decision = uses_external_decision_runtime(&m.model_id, &m.engine, None);
+        let chat_runnable = m.runnable_on_host && !is_external_decision;
         let summary = if chat_runnable {
-            format!("Verified local/Swarm bundle ({manifest}) ready for on-device Local Chat.")
+            format!(
+                "Verified local/Swarm bundle ({}) ready for on-device Local Chat.",
+                m.manifest_name
+            )
         } else {
             format!(
-                "Verified local/Swarm bundle ({manifest}) — {} weights are not runnable on this host.",
-                model.engine
+                "Verified local/Swarm bundle ({}) — {} weights are not runnable on this host.",
+                m.manifest_name, m.engine
             )
         };
         entries.push(LocalModelEntry {
-            id: model.model_id.clone(),
-            display_name: model.display_name.clone(),
+            id: m.model_id.clone(),
+            display_name: m.display_name.clone(),
             category: ModelCategoryTab::EverydayAgentic,
-            engine: model.engine.clone(),
-            repo: format!("local/{manifest}"),
+            engine: m.engine.clone(),
+            repo: format!("local/{}", m.manifest_name),
             revision: "sha256-verified".into(),
-            download_url: format!("local://{manifest}"),
+            download_url: format!("local://{}", m.manifest_name),
             license: "Verified local / Swarm".into(),
             summary,
-            evidence: String::new(),
             download_gb,
             working_memory_gb: (download_gb * 1.2).max(1.0),
             min_ram_gib: 8,
-            context_tokens: if model.context_tokens > 0 {
-                model.context_tokens
+            context_tokens: if m.context_tokens > 0 {
+                m.context_tokens
             } else {
                 8_192
             },
             installed: true,
-            has_partials: false,
-            partial_bytes: 0,
-            pinned_catalog_id: None,
-            opt_in_large: false,
-            supports_vision: false,
             supports_tools: true,
             is_external_decision,
             chat_runnable,
-            supports_unfiltered_lora: false,
-            recommended_for_host: false,
             highlight_tag: Some("Swarm / Local Adopted".into()),
+            ..Default::default()
         });
     }
 }
@@ -556,35 +555,31 @@ impl OfflinePackGroup {
             }
             Self::PrivateCloudSandbox if !current_host_has_execution_backend() => Format::pick(
                 cloak_platform::PlatformCapabilities::current().is_macos(),
-                concat!(
-                    "Isolated Linux checks are not supported on Intel macOS. ",
-                    "File review, apply, and undo stay available everywhere."
-                ),
-                concat!(
-                    "Isolated Linux checks are not supported on this architecture. ",
-                    "File review, apply, and undo stay available everywhere."
-                ),
+                "Isolated Linux checks are not supported on Intel macOS. \
+                 File review, apply, and undo stay available everywhere.",
+                "Isolated Linux checks are not supported on this architecture. \
+                 File review, apply, and undo stay available everywhere.",
             ),
             Self::PrivateCloudSandbox => match ExecutionBackendDescriptor::current().kind {
-                ExecutionHostBackendKind::MacOsVirtualizationFramework => concat!(
-                    "Optional Linux guest and isolation runtimes. Execution-only Linux ",
-                    "checks run offline via Virtualization.framework once installed."
-                ),
-                ExecutionHostBackendKind::LinuxKvmFirecracker => concat!(
-                    "Optional Linux guest and isolation runtimes. Linux x86_64/aarch64 ",
-                    "uses KVM/Firecracker once a matching pinned guest pack is staged; ",
-                    "file review, apply, and undo stay available everywhere."
-                ),
-                ExecutionHostBackendKind::WindowsHyperVHcs => concat!(
-                    "Optional Linux guest and isolation runtimes. Windows 11 x64 uses ",
-                    "Hyper-V HCS once a matching pinned guest pack and helper are ",
-                    "staged; file review, apply, and undo stay available everywhere."
-                ),
+                ExecutionHostBackendKind::MacOsVirtualizationFramework => {
+                    "Optional Linux guest and isolation runtimes. Execution-only Linux \
+                     checks run offline via Virtualization.framework once installed."
+                }
+                ExecutionHostBackendKind::LinuxKvmFirecracker => {
+                    "Optional Linux guest and isolation runtimes. Linux x86_64/aarch64 \
+                     uses KVM/Firecracker once a matching pinned guest pack is staged; \
+                     file review, apply, and undo stay available everywhere."
+                }
+                ExecutionHostBackendKind::WindowsHyperVHcs => {
+                    "Optional Linux guest and isolation runtimes. Windows 11 x64 uses \
+                     Hyper-V HCS once a matching pinned guest pack and helper are \
+                     staged; file review, apply, and undo stay available everywhere."
+                }
             },
-            Self::PrivateMoneyTor => concat!(
-                "Opt-in — only needed if you use Private Funds. Downloads strictly over Tor ",
-                "so GitHub and your ISP do not log opt-in."
-            ),
+            Self::PrivateMoneyTor => {
+                "Opt-in — only needed if you use Private Funds. Downloads strictly over Tor \
+                 so GitHub and your ISP do not log opt-in."
+            }
         }
     }
 }
@@ -603,14 +598,6 @@ pub(crate) struct CategorizedOfflinePack {
     pub searchable: bool,
 }
 
-fn map_runtime_pack_group(group: RuntimePackGroup) -> OfflinePackGroup {
-    match group {
-        RuntimePackGroup::LocalAi => OfflinePackGroup::LocalAi,
-        RuntimePackGroup::PrivateCloudSandbox => OfflinePackGroup::PrivateCloudSandbox,
-        RuntimePackGroup::PrivateMoney => OfflinePackGroup::PrivateMoneyTor,
-    }
-}
-
 /// Render from the current workspace scan without touching disk on each frame.
 pub(crate) fn build_categorized_offline_packs(
     levels: &BTreeMap<String, u8>,
@@ -618,46 +605,49 @@ pub(crate) fn build_categorized_offline_packs(
     dataset_installed: &BTreeMap<&'static str, DatasetDisk>,
     runtime_statuses: &BTreeMap<&'static str, RuntimePackStatus>,
 ) -> Vec<CategorizedOfflinePack> {
-    let mut out = Vec::new();
-    for &spec in runtime_pack_catalog() {
+    let packs = runtime_pack_catalog().iter().map(|&spec| {
         let meta = card_meta.get(spec.id);
-        let size_bytes = runtime_statuses
+        let bytes = runtime_statuses
             .get(spec.id)
             .and_then(RuntimePackStatus::bytes_on_disk)
             .unwrap_or(spec.size_bytes);
-        out.push(CategorizedOfflinePack {
+        let group = match spec.group {
+            RuntimePackGroup::LocalAi => OfflinePackGroup::LocalAi,
+            RuntimePackGroup::PrivateCloudSandbox => OfflinePackGroup::PrivateCloudSandbox,
+            RuntimePackGroup::PrivateMoney => OfflinePackGroup::PrivateMoneyTor,
+        };
+        CategorizedOfflinePack {
             id: spec.id.to_owned(),
-            group: map_runtime_pack_group(spec.group),
+            group,
             name: spec.title.to_owned(),
             summary: spec.note.to_owned(),
             source_url: meta
-                .map_or(RELEASES_FALLBACK_URL, |card| card.source_url.as_str())
+                .map_or(RELEASES_FALLBACK_URL, |c| c.source_url.as_str())
                 .to_owned(),
             installed_files: meta.map_or(0, |m| m.installed_files),
             total_files: meta.map_or(0, |m| m.total_files),
-            size_label: Format::bytes(size_bytes),
+            size_label: Format::bytes(bytes),
             requires_tor: spec.requires_tor,
             searchable: false,
-        });
-    }
-    for ds in DATASETS.iter() {
+        }
+    });
+    let datasets = DATASETS.iter().map(|ds| {
         let level = levels.get(ds.id).copied().unwrap_or(1);
         let files = ds.files.iter().filter(|f| f.min_level <= level);
-        let disk = dataset_installed.get(ds.id);
-        out.push(CategorizedOfflinePack {
+        CategorizedOfflinePack {
             id: ds.id.to_owned(),
             group: OfflinePackGroup::LocalAi,
             name: ds.name.into(),
             summary: ds.subtitle_pc.into(),
             source_url: ds.website_url.clone(),
-            installed_files: disk.map_or(0, |d| d.installed),
+            installed_files: dataset_installed.get(ds.id).map_or(0, |d| d.installed),
             total_files: files.clone().count(),
             size_label: Format::bytes(files.map(|f| f.bytes).sum()),
             requires_tor: false,
             searchable: ds.searchable,
-        });
-    }
-    out
+        }
+    });
+    packs.chain(datasets).collect()
 }
 
 pub(crate) fn inspect_kv_cache_readonly(data_dir: &Path) -> (usize, u64) {
@@ -666,19 +656,18 @@ pub(crate) fn inspect_kv_cache_readonly(data_dir: &Path) -> (usize, u64) {
     else {
         return (0, 0);
     };
-    let (mut count, mut bytes) = (0usize, 0u64);
-    for ent in rd.flatten().take(4_096) {
+    rd.flatten().take(4_096).fold((0, 0), |(n, b), ent| {
         let p = ent.path();
         if p.extension().and_then(|e| e.to_str()) == Some("ekv")
             && let Ok(meta) = fs::symlink_metadata(&p)
             && !meta.file_type().is_symlink()
             && meta.is_file()
         {
-            count += 1;
-            bytes = bytes.saturating_add(meta.len());
+            (n + 1, b.saturating_add(meta.len()))
+        } else {
+            (n, b)
         }
-    }
-    (count, bytes)
+    })
 }
 
 #[cfg(test)]

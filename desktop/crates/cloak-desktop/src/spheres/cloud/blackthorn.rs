@@ -5,6 +5,7 @@ use super::schema::{BLACKTHORN_PINNED_MPC_PARTIES, CloudProviderKey, CloudTab};
 use super::state::{
     CloudPostureStamp, CloudSphereGlobal, CloudUiState, discover_live_tor_proxy_in,
 };
+use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 use crate::state::{Readiness, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::{
@@ -13,9 +14,8 @@ use cloak_core::{
 };
 use cloak_desktop_service::{BlackthornBridgeStatus, DesktopService, RuntimeBridge};
 use cloak_ui_kit::{
-    Btn, NoticeTone, act_btn, banner, btn, btn_pair, capped_input, col, end_truncate,
-    format_thousands, grouped_rows, kv_sub, middle_truncate, pick, quiet_value, row_sub, row_wrap,
-    section_heading_xs, selectable_mono, selectable_row, switch_row, v_row_btn,
+    ActionBar, Btn, CopySecretButton, FormPageBuilder, Format, InputCap, NoticeTone, PostureBanner,
+    Row, UiSurface,
 };
 use gpui_kit::component::{
     Disableable as _,
@@ -45,7 +45,7 @@ pub(super) async fn verify_hardware(
         .spawn_blocking(move || {
             run_blackthorn_cli_verify_in(Some(&data_dir), live.effective_profile, live.offline)
                 .map(Some)
-                .map_err(|err| end_truncate(&redacted_error(err), 240))
+                .map_err(|err| Format::end_truncate(&redacted_error(err), 240))
         })
         .await
         .map_err(|_| "Verification was interrupted. Try again.")?
@@ -124,8 +124,7 @@ impl WorkspaceWindow {
         {
             return;
         }
-        let service = self.service.clone();
-        let via_tor = ui.blackthorn_via_tor;
+        let (service, via_tor) = (self.service.clone(), ui.blackthorn_via_tor);
         let st = self.cloud_state_mut(cx);
         st.blackthorn_op_gen = st.blackthorn_op_gen.saturating_add(1);
         let slot = st.blackthorn_op_abort.clone();
@@ -139,8 +138,9 @@ impl WorkspaceWindow {
                 if action == BridgeAction::Install {
                     return install_blackthorn_cli_action(service, live, via_tor).await;
                 }
-                let handle = service.runtime_bridge().handle();
-                handle
+                service
+                    .runtime_bridge()
+                    .handle()
                     .spawn_blocking(move || {
                         service.start_blackthorn_bridge_blocking(
                             live.service_generation,
@@ -150,7 +150,7 @@ impl WorkspaceWindow {
                     .await
                     .map_err(|_| "Bridge startup was interrupted. Try again.")?
                     .map(|status| format!("Local bridge connected on 127.0.0.1:{}.", status.port))
-                    .map_err(|err| end_truncate(&redacted_error(err), 240))
+                    .map_err(|err| Format::end_truncate(&redacted_error(err), 240))
             },
             move |this, result, cx| {
                 this.update_cloud_ui(cx, |st| {
@@ -191,7 +191,7 @@ impl WorkspaceWindow {
             format!("blackthorn login && blackthorn serve --port {port}")
         };
         cx.write_to_clipboard(ClipboardItem::new_string(command));
-        let notice = pick(
+        let notice = Format::pick(
             wsl,
             "Copied the Blackthorn install and start command for WSL2.",
             "Copied the Blackthorn login and start command.",
@@ -214,33 +214,48 @@ impl WorkspaceWindow {
             == Readiness::Ready;
         let cli = self.blackthorn_cli_row(panel, &status, !ready || ui.blackthorn_busy(), cx);
         let bridge = self.blackthorn_bridge_row(ui, &status, sess_locked, ready, cx);
-        let links = row_wrap()
-            .px_3()
-            .py_2()
-            .child(act_btn(
+        let ext_btn = |id: &'static str, label: &'static str, url: &'static str| {
+            Btn::act(
+                id,
+                label,
+                Btn::Ghost,
+                cx.listener(move |this, _, window, cx| {
+                    open_external_url_confirm_dialog(
+                        &this.service,
+                        this.window_id.clone(),
+                        id,
+                        url.to_owned(),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+        };
+        let links = ActionBar::new("blackthorn-links-bar")
+            .padded(true)
+            .secondary(ext_btn(
                 "blackthorn-portal-btn",
                 "Open Arcium Portal",
-                Btn::Ghost,
-                |_, _, cx| cx.open_url(cloak_core::BLACKTHORN_PORTAL_URL),
+                cloak_core::BLACKTHORN_PORTAL_URL,
             ))
-            .child(act_btn(
+            .secondary(ext_btn(
                 "blackthorn-docs-btn",
                 "Open Docs",
-                Btn::Ghost,
-                |_, _, cx| cx.open_url(cloak_core::BLACKTHORN_DOCS_URL),
+                cloak_core::BLACKTHORN_DOCS_URL,
             ))
-            .child(act_btn(
+            .secondary(Btn::v_ghost(
                 "blackthorn-copy-command-btn",
                 "Copy Manual Command",
-                Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.copy_blackthorn_command(false, cx)),
-            ));
-        let setup = grouped_rows(
+                |this, cx| this.copy_blackthorn_command(false, cx),
+                cx,
+            ))
+            .render(cx);
+        let setup = UiSurface::group_rows(
             "blackthorn-bridge-panel",
             [cli, bridge, links.into_any_element()],
             cx,
         );
-        col()
+        UiSurface::col()
             .gap_4()
             .child(setup)
             .child(self.blackthorn_config_panel(ui, sess_locked || ui.provider_key.busy, cx))
@@ -261,7 +276,7 @@ impl WorkspaceWindow {
             "Checking for the Blackthorn CLI…".to_owned()
         } else if cli.installed {
             let version = cli.version.as_deref().unwrap_or("Blackthorn CLI");
-            let note = pick(
+            let note = Format::pick(
                 cli.supports_full_attestation,
                 "ready for local GPU sealing",
                 "update to version 0.9.1 or later for hardware checks",
@@ -277,23 +292,21 @@ impl WorkspaceWindow {
             )
         };
         let actions = if native {
-            let label = pick(cli.installed, "Update CLI", "Install CLI");
-            row_wrap()
-                .child(btn(
+            let label = Format::pick(cli.installed, "Update CLI", "Install CLI");
+            UiSurface::row_wrap()
+                .child(Btn::view(
                     "blackthorn-install-cli-btn",
-                    pick(ui.blackthorn_install_busy, "Installing…", label),
+                    Format::pick(ui.blackthorn_install_busy, "Installing…", label),
                     Btn::Ghost,
                     disabled || !status.cli_checked,
-                    cx.listener(|this, _, _, cx| {
-                        this.run_blackthorn_action(BridgeAction::Install, cx)
-                    }),
+                    |this, cx| this.run_blackthorn_action(BridgeAction::Install, cx),
+                    cx,
                 ))
                 .when(ui.blackthorn_install_busy, |row| {
-                    row.child(act_btn(
+                    row.child(Btn::v_ghost(
                         "blackthorn-install-cancel-btn",
                         "Cancel",
-                        Btn::Ghost,
-                        cx.listener(|this, _, _, cx| {
+                        |this, cx| {
                             let Some(live) = this.live_cloud_stamp(cx) else {
                                 return;
                             };
@@ -301,21 +314,22 @@ impl WorkspaceWindow {
                                 st.abort_blackthorn_op();
                                 st.set_notice("Cancelled the Blackthorn download.", live);
                             });
-                        }),
+                        },
+                        cx,
                     ))
                 })
         } else {
-            row_wrap().child(act_btn(
+            UiSurface::row_wrap().child(Btn::v_ghost(
                 "blackthorn-copy-wsl-btn",
                 "Copy WSL2 Install",
-                Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.copy_blackthorn_command(true, cx)),
+                |this, cx| this.copy_blackthorn_command(true, cx),
+                cx,
             ))
         };
         let source = format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/latest");
-        col()
+        UiSurface::col()
             .gap_0()
-            .child(row_sub("Blackthorn CLI", subtitle, actions, cx))
+            .child(Row::sub("Blackthorn CLI", subtitle, actions, cx))
             .child(
                 Link::new("blackthorn-cli-source")
                     .href(source.clone())
@@ -329,7 +343,7 @@ impl WorkspaceWindow {
                 native && ui.blackthorn_via_tor && !panel.stamp.tor_available,
                 |el| {
                     el.child(
-                        quiet_value("Start Tor to check the policy or download the CLI.", cx)
+                        UiSurface::quiet("Start Tor to check the policy or download the CLI.", cx)
                             .px_3()
                             .pb_2(),
                     )
@@ -350,24 +364,24 @@ impl WorkspaceWindow {
         let subtitle = if ui.blackthorn_bridge_busy {
             format!("Connecting to 127.0.0.1:{port}…")
         } else if status.running {
-            let owner = pick(status.managed, "managed by Cloak", "external bridge");
+            let owner = Format::pick(status.managed, "managed by Cloak", "external bridge");
             let mut text = format!("Running ({owner}) on 127.0.0.1:{}", status.port);
             if !status.live_models.is_empty() {
                 text.push_str(&format!(" · {}", status.live_models.join(", ")));
             }
             text
         } else if let Some(err) = &status.last_error {
-            end_truncate(&redacted_error(err), 240)
+            Format::end_truncate(&redacted_error(err), 240)
         } else {
             "Stopped. Start the local bridge using your saved Blackthorn API key above or `blackthorn login`.".into()
         };
         let action = if status.running && status.managed && !ui.blackthorn_bridge_busy {
-            btn(
+            Btn::view(
                 "blackthorn-bridge-stop-btn",
                 "Stop Bridge",
                 Btn::Danger,
                 sess_locked || ui.blackthorn_bridge_busy,
-                cx.listener(|this, _, _, cx| {
+                |this, cx| {
                     let Some(live) = this.live_cloud_stamp(cx) else {
                         return;
                     };
@@ -379,22 +393,23 @@ impl WorkspaceWindow {
                         st.provider_health.remove(&CloudProviderKey::Blackthorn);
                         st.set_notice("Stopped the local Blackthorn bridge.", live);
                     });
-                }),
+                },
+                cx,
             )
         } else if status.running && !status.managed {
             let url = cloak_core::blackthorn_bridge_base_url(port);
-            act_btn(
+            Btn::v_ghost(
                 "blackthorn-bridge-reprobe-btn",
                 "Recheck Bridge",
-                Btn::Ghost,
-                cx.listener(move |this, _, _, cx| {
+                move |this, cx| {
                     this.trigger_provider_health_probe(
                         CloudProviderKey::Blackthorn,
                         url.clone(),
                         None,
                         cx,
                     );
-                }),
+                },
+                cx,
             )
             .disabled(!ready || ui.blackthorn_busy())
         } else {
@@ -405,15 +420,16 @@ impl WorkspaceWindow {
                 || ui.vault_snapshot.vault_error.is_some()
                 || ui.provider_key.busy
                 || validate_blackthorn_port(port).is_err();
-            btn(
+            Btn::view(
                 "blackthorn-bridge-start-btn",
-                pick(ui.blackthorn_bridge_busy, "Starting…", "Start Local Bridge"),
+                Format::pick(ui.blackthorn_bridge_busy, "Starting…", "Start Local Bridge"),
                 Btn::Primary,
                 start_disabled,
-                cx.listener(|this, _, _, cx| this.run_blackthorn_action(BridgeAction::Start, cx)),
+                |this, cx| this.run_blackthorn_action(BridgeAction::Start, cx),
+                cx,
             )
         };
-        row_sub("Local Sealing Bridge", subtitle, action, cx)
+        Row::sub("Local Sealing Bridge", subtitle, action, cx)
     }
 
     fn focus_blackthorn_port(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,7 +438,7 @@ impl WorkspaceWindow {
         };
         let input = ui.blackthorn_port_input.unwrap_or_else(|| {
             let input = cx.new(|cx| {
-                let mut state = capped_input(window, cx, "8000", 8);
+                let mut state = InputCap::capped_input(window, cx, "8000", 8);
                 state.set_value(ui.blackthorn_port_draft, window, cx);
                 state
             });
@@ -481,11 +497,11 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if let Err(err) = self.service.sync_blackthorn_profile(port, via_tor) {
-            let message = format!(
+            let msg = format!(
                 "Could not save Blackthorn settings. {}",
                 redacted_error(err)
             );
-            self.update_cloud_ui(cx, |st| st.set_notice(message, live));
+            self.update_cloud_ui(cx, |st| st.set_notice(msg, live));
             return false;
         }
         self.update_cloud_ui(cx, |st| {
@@ -542,27 +558,29 @@ impl WorkspaceWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let mut rows = vec![selectable_row(
-            "blackthorn-saved-port",
-            "Local Bridge Port (1024–65535)",
-            format!("http://127.0.0.1:{}/v1", ui.blackthorn_loopback_port),
-            true,
-            btn(
-                "blackthorn-edit-port-btn",
-                pick(
-                    ui.blackthorn_port_input.is_some(),
-                    "Focus Port",
-                    "Edit Port…",
+        let mut form = FormPageBuilder::new("blackthorn-config-wrap")
+            .bare_section("blackthorn-config-panel", cx)
+            .selectable(
+                "blackthorn-saved-port",
+                "Local Bridge Port (1024–65535)",
+                format!("http://127.0.0.1:{}/v1", ui.blackthorn_loopback_port),
+                true,
+                Btn::of(
+                    "blackthorn-edit-port-btn",
+                    Format::pick(
+                        ui.blackthorn_port_input.is_some(),
+                        "Focus Port",
+                        "Edit Port…",
+                    ),
+                    Btn::Ghost,
+                    disabled,
+                    cx.listener(|this, _, window, cx| this.focus_blackthorn_port(window, cx)),
                 ),
-                Btn::Ghost,
-                disabled,
-                cx.listener(|this, _, window, cx| this.focus_blackthorn_port(window, cx)),
-            ),
-            cx,
-        )];
+                cx,
+            );
         if let Some(input) = &ui.blackthorn_port_input {
             let unchanged = ui.blackthorn_port_draft == ui.blackthorn_loopback_port.to_string();
-            let editor = col()
+            let editor = UiSurface::col()
                 .px_3()
                 .py_2()
                 .child(
@@ -572,43 +590,45 @@ impl WorkspaceWindow {
                         .min_w_0(),
                 )
                 .when_some(ui.blackthorn_port_error.clone(), |el, error| {
-                    el.child(banner(NoticeTone::ErrorRed, "Check the port", error, cx))
+                    el.child(
+                        PostureBanner::new(NoticeTone::ErrorRed, "Check the port")
+                            .body(error)
+                            .render(cx),
+                    )
                 })
-                .child(btn_pair(
-                    btn(
+                .child(Btn::pair(
+                    Btn::of(
                         "blackthorn-save-port-btn",
                         "Save Port",
                         Btn::Primary,
                         disabled || unchanged,
-                        cx.listener(|this, _, window, cx| {
-                            this.finish_blackthorn_port_edit(true, window, cx)
-                        }),
+                        cx.listener(|this, _, w, cx| this.finish_blackthorn_port_edit(true, w, cx)),
                     ),
-                    btn(
+                    Btn::of(
                         "blackthorn-discard-port-btn",
                         "Discard",
                         Btn::Ghost,
                         disabled || unchanged,
-                        cx.listener(|this, _, window, cx| {
-                            this.finish_blackthorn_port_edit(false, window, cx)
+                        cx.listener(|this, _, w, cx| {
+                            this.finish_blackthorn_port_edit(false, w, cx)
                         }),
                     ),
                 ));
-            rows.push(editor.into_any_element());
+            form = form.row(editor);
         }
-        rows.push(switch_row(
+        form.view_switch(
             "Check policy & download CLI over Tor",
             "Remote policy, Sigstore checks, and CLI downloads route over Tor. Local chat connects \
              to 127.0.0.1. Local CLI hardware verification is skipped while Tor is on.",
             ("blackthorn-tor-switch", ui.blackthorn_via_tor, disabled),
-            cx.listener(|this, value: &bool, _, cx| {
+            |this, value, cx| {
                 if let Some((ui, live)) = this.live_cloud_ctx(cx) {
-                    this.save_blackthorn_profile(ui.blackthorn_loopback_port, *value, live, cx);
+                    this.save_blackthorn_profile(ui.blackthorn_loopback_port, value, live, cx);
                 }
-            }),
+            },
             cx,
-        ));
-        grouped_rows("blackthorn-config-panel", rows, cx)
+        )
+        .finish(cx)
     }
 
     fn blackthorn_inspector(
@@ -640,12 +660,12 @@ impl WorkspaceWindow {
         } else {
             "Click Verify policy and bridge above to cryptographically check Arcium’s live policy and Rekor proof.".into()
         };
-        let mut rows = vec![v_row_btn(
+        let mut rows = vec![Row::view_action(
             "Gateway policy & Sigstore",
             summary,
             (
                 "blackthorn-toggle-details-btn",
-                pick(
+                Format::pick(
                     ui.blackthorn_verify_details_open,
                     "Hide details",
                     "Show details",
@@ -663,36 +683,35 @@ impl WorkspaceWindow {
                 append_attestation_rows(&mut rows, ui, cx);
                 append_hardware_rows(&mut rows, ui, cx);
             }
+            let parties = BLACKTHORN_PINNED_MPC_PARTIES
+                .iter()
+                .enumerate()
+                .map(|(i, key)| {
+                    UiSurface::selectable_mono(
+                        format!("blackthorn-mpc-party-{}", i + 1),
+                        format!("Party {} · {key}", i + 1),
+                        cx,
+                    )
+                });
             rows.push(
-                col()
+                UiSurface::col()
                     .id("blackthorn-mpc-roster")
                     .px_3()
                     .py_2()
                     .gap_1()
-                    .child(section_heading_xs("Pinned Arcium MPC signing keys"))
-                    .children(
-                        BLACKTHORN_PINNED_MPC_PARTIES
-                            .iter()
-                            .enumerate()
-                            .map(|(i, key)| {
-                                selectable_mono(
-                                    format!("blackthorn-mpc-party-{}", i + 1),
-                                    format!("Party {} · {key}", i + 1),
-                                    cx,
-                                )
-                            }),
-                    )
+                    .child(UiSurface::heading_xs("Pinned Arcium MPC signing keys"))
+                    .children(parties)
                     .into_any_element(),
             );
         }
-        grouped_rows("blackthorn-10x-panel", rows, cx)
+        UiSurface::group_rows("blackthorn-10x-panel", rows, cx)
     }
 }
 
 fn append_attestation_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &App) {
     let bundle = ui.blackthorn_attestation.as_ref();
     let policy = bundle.filter(|b| b.verified && b.sigstore_verified);
-    rows.push(selectable_row(
+    rows.push(Row::selectable(
         "blackthorn-policy-sha256",
         "Policy SHA-256",
         policy.map_or("Not verified yet", |b| b.policy.policy_sha256.as_str()),
@@ -707,19 +726,16 @@ fn append_attestation_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &A
             .transparency_model_name
             .as_deref()
             .unwrap_or("Name unavailable");
-        let full = hash.clone();
-        rows.push(selectable_row(
+        rows.push(Row::selectable(
             "blackthorn-model-weights",
             "Model & weights SHA-256",
-            format!("{model} · {}", middle_truncate(hash, 24)),
+            format!("{model} · {}", Format::middle_truncate(hash, 24)),
             true,
-            act_btn(
+            CopySecretButton::labeled(
                 "blackthorn-copy-weights-btn",
                 "Copy SHA-256",
-                Btn::Ghost,
-                move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
-                },
+                hash.clone(),
+                false,
             ),
             cx,
         ));
@@ -727,13 +743,13 @@ fn append_attestation_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &A
     let proof = if let Some(b) = bundle.filter(|b| b.sigstore_verified) {
         let signer = b.sigstore_signer.as_deref().unwrap_or("Signer unavailable");
         match u64::try_from(ui.blackthorn_rekor_index) {
-            Ok(index) => format!("Verified · Rekor #{} · {signer}", format_thousands(index)),
+            Ok(index) => format!("Verified · Rekor #{} · {signer}", Format::thousands(index)),
             Err(_) => format!("Verified · {signer}"),
         }
     } else {
         "Not verified yet".to_owned()
     };
-    rows.push(selectable_row(
+    rows.push(Row::selectable(
         "blackthorn-sigstore",
         "Sigstore Fulcio + Rekor",
         proof,
@@ -753,28 +769,28 @@ fn append_hardware_rows(rows: &mut Vec<AnyElement>, ui: &CloudUiState, cx: &App)
             .unwrap_or("GPU not reported");
         let driver = report.driver_version.as_deref().unwrap_or("unknown");
         let vbios = report.vbios_version.as_deref().unwrap_or("unknown");
-        rows.push(kv_sub(
+        rows.push(Row::kv_sub(
             title,
             format!("{device} · Driver {driver} · VBIOS {vbios}"),
             format!("{passed}/{} checks passed", report.checks.len()),
             cx,
         ));
         rows.extend(report.checks.iter().enumerate().map(|(i, check)| {
-            selectable_row(
+            Row::selectable(
                 format!("blackthorn-gpu-check-{i}"),
                 check.name.clone(),
                 check.detail.clone(),
                 false,
-                quiet_value(pick(check.ok, "Pass", "Failed"), cx),
+                UiSurface::quiet(Format::pick(check.ok, "Pass", "Failed"), cx),
                 cx,
             )
         }));
     } else {
-        let note = pick(
+        let note = Format::pick(
             ui.blackthorn_via_tor,
             "Skipped while Tor-only remote checks are enabled (avoids clearnet CLI probes).",
             "Install the Blackthorn CLI above and re-verify to run full 11-step NVIDIA SPDM, OCSP, and CoRIM hardware checks.",
         );
-        rows.push(row_sub(title, note, div(), cx));
+        rows.push(Row::sub(title, note, div(), cx));
     }
 }

@@ -1,38 +1,30 @@
-//! `Local -> Recipes`: Full `0.11.5` Document-Recipe Shelf (`<data_dir>/recipes.sqlite3`)
-//! + Wave 6B Privacy-Shield-scrubbed Chat JSONL dataset builder in its own dedicated sub-tab.
-//!
-//! Guarantees:
-//! - Persistent `recipes.sqlite3` shelf pre-seeded with built-in **Renewal Review** + custom CRUD
-//! - Off-UI-thread clause matching over approved collections (`LocalFolderRagIndex`)
-//! - Live freshness verification (`library::verify_citation_freshness`) before opening citations
-//! - Immediate stale invalidation whenever selected collection, selected recipe, lock, or policy changes
-//! - Atomic owner-only (`0600`) off-UI-thread Markdown / JSON report export (locked-session gated)
-//! - Local offline brief drafting + Security-Profile-gated reviewed cloud brief preview
-//! - Honest offline readiness checks
+//! `Local -> Recipes`: Document-Recipe Shelf (`recipes.sqlite3`) + Scrubbed Chat JSONL builder.
 
-use crate::spheres::local::content_tools::{
-    ClampedPreviewCard, bordered_alert_card, read_input_raw, read_input_trimmed, ws_cb,
+use crate::spheres::local::{
+    content_tools::{
+        ClampedPreviewCard, bordered_alert_card, read_input_raw, read_input_trimmed, ws_cb,
+    },
+    library::{CitationTarget, verify_citation_freshness},
+    registry::LocalPage,
+    state::{
+        LocalUiState, RecipePreviewResult, RecipesSubTab, VerifiedRecipeCitation, local_ui_entity,
+    },
 };
-use crate::spheres::local::library::{CitationTarget, verify_citation_freshness};
-use crate::spheres::local::registry::LocalPage;
-use crate::spheres::local::state::{
-    LocalUiState, RecipePreviewResult, RecipesSubTab, VerifiedRecipeCitation, local_ui_entity,
-};
+use crate::state::AppSession;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::privacy_shield::PrivacyShield;
 use cloak_desktop_service::{
-    BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, ConversationThread, DocumentRecipe,
-    ProjectGrant, RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult,
-    SAMPLE_RECIPE_BRIEFS, build_recipe_comparison, draft_recipe_locally_from_brief,
-    export_recipe_report_atomic, format_recipe_report_json, format_recipe_report_markdown,
-    prepare_cloud_recipe_brief_preview, run_document_recipe_on_folder,
+    BUILTIN_RENEWAL_RECIPE_ID, ConversationThread, DocumentRecipe, ProjectGrant,
+    RecipeComparisonReport, RecipeReadinessCheckItem, RecipeRunResult, SAMPLE_RECIPE_BRIEFS,
+    build_recipe_comparison, draft_recipe_locally_from_brief, export_recipe_report_atomic,
+    format_recipe_report_json, format_recipe_report_markdown, prepare_cloud_recipe_brief_preview,
+    run_document_recipe_on_folder,
 };
 use cloak_ui_kit::{
     Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, MetricStrip, NoticeTone,
     PageHeader, PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface,
 };
-use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{button::Button, input::Input};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -40,13 +32,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-// ============================================================================
-// Wave 6B Scrubbed Chat JSONL Builder (preserved intact)
-// ============================================================================
+const JSONL_FORMATS: &[(&str, &str)] = &[
+    ("ChatML JSONL", "ChatML JSONL"),
+    ("ShareGPT JSONL", "ShareGPT JSONL"),
+    ("DPO JSONL", "DPO JSONL"),
+    ("GRPO JSONL", "GRPO JSONL"),
+];
 
 fn format_chat_entries(format: &'static str, entries: &[(&str, &str)]) -> Value {
     let share_gpt = format == "ShareGPT JSONL";
-    let messages: Vec<_> = entries
+    let msgs: Vec<_> = entries
         .iter()
         .map(|&(role, text)| {
             if !share_gpt {
@@ -60,11 +55,9 @@ fn format_chat_entries(format: &'static str, entries: &[(&str, &str)]) -> Value 
             json!({ "from": from, "value": text })
         })
         .collect();
-    let key = Format::pick(share_gpt, "conversations", "messages");
-    json!({ (key): messages })
+    json!({ (Format::pick(share_gpt, "conversations", "messages")): msgs })
 }
 
-/// Computes a real Privacy-Shield-scrubbed JSONL preview across actual local workspace turns.
 pub(crate) fn build_scrubbed_recipe_preview(
     format: &'static str,
     threads: &[Arc<ConversationThread>],
@@ -82,16 +75,15 @@ pub(crate) fn build_scrubbed_recipe_preview(
         }
     };
     let is_pref = matches!(format, "DPO JSONL" | "GRPO JSONL");
-
     for thread in threads {
-        let msgs: Vec<(String, String)> = thread
+        let msgs: Vec<_> = thread
             .messages
             .iter()
             .filter_map(|m| {
                 let t = m.content.trim();
                 (!m.streaming && !t.is_empty()).then(|| {
-                    let (clean, count) = PrivacyShield::scrub_secrets(t);
-                    secrets_redacted += count;
+                    let (clean, n) = PrivacyShield::scrub_secrets(t);
+                    secrets_redacted += n;
                     (m.role.to_ascii_lowercase(), clean)
                 })
             })
@@ -101,59 +93,56 @@ pub(crate) fn build_scrubbed_recipe_preview(
         }
         thread_count += 1;
         raw_turn_count += msgs.len();
-        let mut turns = msgs.iter().peekable();
-        let mut system = Vec::new();
+        let (mut turns, mut sys_acc) = (msgs.iter().peekable(), Vec::new());
         while let Some((role, content)) = turns.next() {
             if role == "system" {
-                system.push(content.as_str());
+                sys_acc.push(content.as_str());
                 continue;
             }
-            let sys = (!system.is_empty()).then(|| system.join("\n"));
-            system.clear();
+            let sys = (!sys_acc.is_empty()).then(|| sys_acc.join("\n"));
+            sys_acc.clear();
             let reply = turns
-                .next_if(|(next, _)| role == "user" && next == "assistant")
-                .map(|(_, text)| text.as_str());
+                .next_if(|(n, _)| role == "user" && n == "assistant")
+                .map(|(_, t)| t.as_str());
             if is_pref {
                 if role != "user" {
                     continue;
                 }
-                let prompt = match sys {
-                    Some(s) => format!("[System]\n{s}\n\n{content}"),
-                    None => content.clone(),
-                };
-                let answer = reply.unwrap_or("");
+                let prompt = sys.map_or_else(
+                    || content.clone(),
+                    |s| format!("[System]\n{s}\n\n{content}"),
+                );
+                let ans = reply.unwrap_or("");
                 push(if format == "DPO JSONL" {
-                    json!({ "prompt": prompt, "chosen": answer, "rejected": "" })
+                    json!({ "prompt": prompt, "chosen": ans, "rejected": "" })
                 } else {
-                    json!({ "prompt": prompt, "reference_answer": answer })
+                    json!({ "prompt": prompt, "reference_answer": ans })
                 });
             } else {
                 let mut entries = Vec::with_capacity(3);
                 entries.extend(sys.as_deref().map(|s| ("system", s)));
                 entries.push((role.as_str(), content.as_str()));
-                entries.extend(reply.map(|text| ("assistant", text)));
+                entries.extend(reply.map(|t| ("assistant", t)));
                 push(format_chat_entries(format, &entries));
             }
         }
-        if !is_pref && !system.is_empty() {
+        if !is_pref && !sys_acc.is_empty() {
             push(format_chat_entries(
                 format,
-                &[("system", &system.join("\n"))],
+                &[("system", &sys_acc.join("\n"))],
             ));
         }
     }
-
     let full_jsonl = lines.join("\n");
     let output_bytes = full_jsonl.len();
-    let mut used_chars = 0;
-    let mut preview_count = 0;
+    let (mut chars, mut prev_n) = (0usize, 0usize);
     for line in lines.iter().take(12) {
-        let next = used_chars + line.chars().count();
-        if preview_count > 0 && next > 3_600 {
+        let next = chars + line.chars().count();
+        if prev_n > 0 && next > 3_600 {
             break;
         }
-        preview_count += 1;
-        used_chars = next + 1;
+        prev_n += 1;
+        chars = next + 1;
     }
     RecipePreviewResult {
         format,
@@ -165,8 +154,8 @@ pub(crate) fn build_scrubbed_recipe_preview(
         output_bytes,
         approx_tokens: output_bytes.div_ceil(4),
         full_jsonl,
-        preview_excerpt: lines[..preview_count].join("\n"),
-        truncated_preview: preview_count < lines.len(),
+        preview_excerpt: lines[..prev_n].join("\n"),
+        truncated_preview: prev_n < lines.len(),
     }
 }
 
@@ -189,52 +178,25 @@ fn safe_report_filename(title: &str, ext: &str) -> String {
             }
         })
         .collect();
-    let clean = slug.trim_matches('-');
-    let base = if clean.is_empty() { "recipe" } else { clean };
+    let base = match slug.trim_matches('-') {
+        "" => "recipe",
+        s => s,
+    };
     format!("{base}-report.{ext}")
 }
 
-// ============================================================================
-// WorkspaceWindow — `Local -> Recipes` Controller & Renderer
-// ============================================================================
-
-#[derive(Clone)]
-struct RecipeEditor {
-    title: Option<Entity<InputState>>,
-    phrases: Option<Entity<InputState>>,
-}
-
-impl RecipeEditor {
-    fn from_ui(ui: &LocalUiState) -> Self {
-        Self {
-            title: ui.recipes_title_input.clone(),
-            phrases: ui.recipes_phrases_input.clone(),
-        }
-    }
-
-    fn raw(&self, cx: &App) -> (String, String) {
-        (
-            read_input_raw(&self.title, cx),
-            read_input_raw(&self.phrases, cx),
-        )
-    }
-
-    fn fill(&self, recipe: Option<&DocumentRecipe>, window: &mut Window, cx: &mut App) {
-        if let Some(input) = &self.title {
-            let title = recipe.map(|r| r.title.clone()).unwrap_or_default();
-            input.update(cx, |st, cx| st.set_value(title, window, cx));
-        }
-        if let Some(input) = &self.phrases {
-            let phrases = recipe.map(|r| r.phrases.join("\n")).unwrap_or_default();
-            input.update(cx, |st, cx| st.set_value(phrases, window, cx));
-        }
-    }
+fn banner(
+    tone: NoticeTone,
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    PostureBanner::new(tone, title).body(body).render(cx)
 }
 
 impl LocalUiState {
-    fn recipe_selected(&self, collection: Option<&str>, recipe: &str) -> bool {
-        self.recipes_selected_collection_id.as_deref() == collection
-            && self.recipes_selected_id == recipe
+    fn recipe_selected(&self, col: Option<&str>, rec: &str) -> bool {
+        self.recipes_selected_collection_id.as_deref() == col && self.recipes_selected_id == rec
     }
 
     fn reconcile_recipe_shelf(&mut self, scope_changed: bool) {
@@ -251,7 +213,7 @@ impl LocalUiState {
     }
 }
 
-fn recipe_editor_button(
+fn editor_btn(
     id: impl Into<ElementId>,
     label: &'static str,
     kind: Btn,
@@ -259,9 +221,9 @@ fn recipe_editor_button(
     edit: impl Fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
-    let click = cx.listener(move |this, _, window, cx| {
-        if !this.session.read(cx).locked {
-            edit(this, window, cx);
+    let click = cx.listener(move |t, _, w, cx| {
+        if !t.recipes_live_locked(cx) {
+            edit(t, w, cx);
         }
     });
     Btn::of(id, label, kind, disabled, click)
@@ -281,97 +243,149 @@ fn recipe_choices(
                 format!("{prefix}-{ix}"),
                 rec.title.clone(),
                 rec.id == selected.id,
-                move |this, cx| this.select_document_recipe(id.clone(), cx),
+                move |t, cx| t.select_document_recipe(id.clone(), cx),
                 cx,
             )
         }))
 }
 
-fn recipe_match_row(
+fn match_row(
     title: String,
     detail: String,
     action: (String, &'static str),
-    folder_root: Option<&Path>,
-    citation: VerifiedRecipeCitation,
+    root: Option<&Path>,
+    cit: (String, String, String, &str),
     locked: bool,
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
-    let root = folder_root.map(Path::to_path_buf);
+    let root = root.map(Path::to_path_buf);
+    let verified = VerifiedRecipeCitation {
+        relative_path: cit.0,
+        citation: cit.1,
+        passage: cit.2,
+        folder_name: cit.3.to_owned(),
+    };
     Row::view_action(
         title,
         detail,
         (action.0, action.1, Btn::Ghost, locked || root.is_none()),
-        move |this, cx| {
-            if let Some(root) = root.clone() {
-                this.trigger_verify_recipe_citation(root, citation.clone(), cx);
+        move |t, cx| {
+            if let Some(r) = root.clone() {
+                t.trigger_verify_recipe_citation(r, verified.clone(), cx);
             }
         },
         cx,
     )
 }
 
+fn preview_card(
+    prefix: &'static str,
+    text: (String, String, String, String),
+    copy: (&'static str, &'static str, String, &'static str, bool),
+    close: (&'static str, &'static str, fn(&mut LocalUiState)),
+    cx: &mut Context<WorkspaceWindow>,
+) -> ClampedPreviewCard {
+    let copy_btn = CopySecretButton::view_plain(
+        copy.0,
+        copy.1,
+        copy.2,
+        copy.4,
+        move |t, cx| t.set_local_status_notice(copy.3.into(), cx),
+        cx,
+    );
+    let dismiss = ws_cb(move |t, cx| t.update_local_ui(cx, close.2), cx);
+    ClampedPreviewCard::new(prefix, text, (close.0, close.1, dismiss))
+        .mono_body()
+        .primary(Some(copy_btn))
+}
+
 impl WorkspaceWindow {
-    fn sync_recipes_shelf_and_selection(
-        &self,
-        grants: &[ProjectGrant],
-        policy_epoch: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let ent = local_ui_entity(&self.window_id, cx);
-        let need_load = ent.update(cx, |s, _| {
-            let policy_changed =
-                s.recipes_last_policy_epoch != 0 && s.recipes_last_policy_epoch != policy_epoch;
-            s.recipes_last_policy_epoch = policy_epoch;
+    fn recipes_live_locked(&self, cx: &App) -> bool {
+        self.session.read(cx).locked || !self.service.snapshot().is_ok_and(|s| !s.locked)
+    }
+
+    fn recipes_blocked(&self, cx: &App) -> bool {
+        self.recipes_live_locked(cx) || self.is_any_break_ui_active(cx)
+    }
+
+    fn recipe_editor_raw(&self, cx: &mut App) -> (String, String) {
+        let ui = local_ui_entity(&self.window_id, cx).read(cx);
+        (
+            read_input_raw(&ui.recipes_title_input, cx),
+            read_input_raw(&ui.recipes_phrases_input, cx),
+        )
+    }
+
+    fn fill_recipe_editor(&self, rec: Option<&DocumentRecipe>, w: &mut Window, cx: &mut App) {
+        let (ti, pi) = {
+            let ui = local_ui_entity(&self.window_id, cx).read(cx);
+            (
+                ui.recipes_title_input.clone(),
+                ui.recipes_phrases_input.clone(),
+            )
+        };
+        if let Some(i) = ti {
+            let v = rec.map(|r| r.title.clone()).unwrap_or_default();
+            i.update(cx, |s, cx| s.set_value(v, w, cx));
+        }
+        if let Some(i) = pi {
+            let v = rec.map(|r| r.phrases.join("\n")).unwrap_or_default();
+            i.update(cx, |s, cx| s.set_value(v, w, cx));
+        }
+    }
+
+    fn sync_recipes_shelf(&self, grants: &[ProjectGrant], epoch: u64, cx: &mut Context<Self>) {
+        let need_load = local_ui_entity(&self.window_id, cx).update(cx, |s, _| {
+            let pol_chg = s.recipes_last_policy_epoch != 0 && s.recipes_last_policy_epoch != epoch;
+            s.recipes_last_policy_epoch = epoch;
             let grant = s
                 .recipes_selected_collection_id
                 .as_deref()
                 .and_then(|id| grants.iter().find(|g| g.id == id))
                 .or_else(|| grants.first());
-            let fingerprint = grant.map(|g| (g.id.clone(), g.root_path.clone(), g.generation));
+            let fp = grant.map(|g| (g.id.clone(), g.root_path.clone(), g.generation));
             let changed =
                 s.recipes_selected_collection_id.as_deref() != grant.map(|g| g.id.as_str());
             let replaced = s.recipes_selected_collection_fp.is_some()
-                && s.recipes_selected_collection_fp != fingerprint;
+                && s.recipes_selected_collection_fp != fp;
             if changed {
                 s.recipes_selected_collection_id = grant.map(|g| g.id.clone());
             }
-            s.recipes_selected_collection_fp = fingerprint;
-            s.reconcile_recipe_shelf(policy_changed || changed || replaced);
+            s.recipes_selected_collection_fp = fp;
+            s.reconcile_recipe_shelf(pol_chg || changed || replaced);
             !s.recipes_loaded
         });
         if need_load {
-            self.reload_document_recipes_async(cx);
+            let svc = self.service.clone();
+            self.bump_and_spawn_local_bg(
+                false,
+                |s| &mut s.recipes_load_gen,
+                |s| s.recipes_loaded = true,
+                move |_| svc.recipes_list(),
+                |s, res, _| match res {
+                    Ok(list) => {
+                        s.recipes_shelf_error = None;
+                        s.recipes_shelf = list;
+                        s.reconcile_recipe_shelf(false);
+                    }
+                    Err(e) => s.recipes_shelf_error = Some(e),
+                },
+                cx,
+            );
         }
     }
 
-    fn reload_document_recipes_async(&self, cx: &mut Context<Self>) {
-        let svc = self.service.clone();
-        self.bump_and_spawn_local_bg(
-            false,
-            |s| &mut s.recipes_load_gen,
-            |s| s.recipes_loaded = true,
-            move |_| svc.recipes_list(),
-            |s, res, _| match res {
-                Ok(list) => {
-                    s.recipes_shelf_error = None;
-                    s.recipes_shelf = list;
-                    s.reconcile_recipe_shelf(false);
-                }
-                Err(err) => s.recipes_shelf_error = Some(err),
-            },
-            cx,
+    fn select_recipe_collection(&mut self, g: &ProjectGrant, cx: &mut Context<Self>) {
+        let (nid, nfp) = (
+            g.id.clone(),
+            (g.id.clone(), g.root_path.clone(), g.generation),
         );
-    }
-
-    fn select_recipe_collection(&mut self, grant: &ProjectGrant, cx: &mut Context<Self>) {
-        let next_id = grant.id.clone();
-        let next_fp = (grant.id.clone(), grant.root_path.clone(), grant.generation);
         self.update_local_ui(cx, |s| {
-            if s.recipes_selected_collection_id.as_deref() != Some(next_id.as_str())
-                || s.recipes_selected_collection_fp.as_ref() != Some(&next_fp)
+            if s.recipes_selected_collection_id.as_deref() != Some(nid.as_str())
+                || s.recipes_selected_collection_fp.as_ref() != Some(&nfp)
             {
-                s.recipes_selected_collection_id = Some(next_id);
-                s.recipes_selected_collection_fp = Some(next_fp);
+                s.recipes_selected_collection_id = Some(nid);
+                s.recipes_selected_collection_fp = Some(nfp);
                 s.invalidate_recipes_scoped_state();
             }
         });
@@ -386,18 +400,78 @@ impl WorkspaceWindow {
         });
     }
 
-    fn trigger_run_document_recipe(
-        &self,
-        grant: ProjectGrant,
-        recipe: DocumentRecipe,
-        cx: &mut Context<Self>,
-    ) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+    fn open_edit_recipe(&mut self, rec: &DocumentRecipe, w: &mut Window, cx: &mut Context<Self>) {
+        self.fill_recipe_editor(Some(rec), w, cx);
+        self.update_local_ui(cx, |s| {
+            s.recipes_editing_id = Some(rec.id.clone());
+            s.recipes_tab = RecipesSubTab::DraftManage;
+        });
+    }
+
+    fn apply_sample_brief(&mut self, txt: &'static str, w: &mut Window, cx: &mut Context<Self>) {
+        let inp = local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .recipes_brief_input
+            .clone();
+        if let Some(i) = inp {
+            i.update(cx, |s, cx| s.set_value(txt, w, cx));
+        }
+        self.update_local_ui(cx, |s| {
+            s.recipes_cloud_preview = None;
+            s.recipes_cloud_error = None;
+        });
+    }
+
+    fn draft_recipe_locally(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let inp = local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .recipes_brief_input
+            .clone();
+        match draft_recipe_locally_from_brief(&read_input_trimmed(&inp, cx)) {
+            Ok(d) => {
+                self.fill_recipe_editor(Some(&d), w, cx);
+                let n = Format::plural(d.phrases.len(), "phrase", "phrases");
+                self.update_local_ui(cx, |s| {
+                    s.recipes_editing_id = None;
+                    s.recipes_cloud_error = None;
+                    s.status_notice = Some(format!(
+                        "Drafted '{}' locally ({n}) — review then Save Recipe.",
+                        d.title
+                    ));
+                });
+            }
+            Err(e) => self.set_local_status_notice(e, cx),
+        }
+    }
+
+    fn preview_cloud_brief(&mut self, sess: &AppSession, cx: &mut Context<Self>) {
+        let inp = local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .recipes_brief_input
+            .clone();
+        let res = prepare_cloud_recipe_brief_preview(
+            &read_input_trimmed(&inp, cx),
+            sess.security_profile,
+            sess.offline_session_enforced,
+        );
+        self.update_local_ui(cx, |s| {
+            (s.recipes_cloud_preview, s.recipes_cloud_error) = match res {
+                Ok(p) => (Some(p), None),
+                Err(e) => (None, Some(e)),
+            };
+        });
+    }
+
+    fn clear_recipe_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.fill_recipe_editor(None, w, cx);
+        self.update_local_ui(cx, |s| s.recipes_editing_id = None);
+    }
+
+    fn trigger_run_recipe(&self, grant: ProjectGrant, rec: DocumentRecipe, cx: &mut Context<Self>) {
+        if self.recipes_blocked(cx) {
             return;
         }
-        let expected_col = grant.id;
-        let expected_rec = recipe.id.clone();
-        let folder_root = grant.root_path;
+        let (ecol, erec, root) = (grant.id, rec.id.clone(), grant.root_path);
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.recipes_run_gen,
@@ -409,24 +483,23 @@ impl WorkspaceWindow {
                 s.recipes_citation_error = None;
                 s.recipes_export_notice = None;
             },
-            move |_| run_document_recipe_on_folder(&folder_root, &recipe),
+            move |_| run_document_recipe_on_folder(&root, &rec),
             move |s, res, _| {
                 s.recipes_running_match = false;
-                if !s.recipe_selected(Some(&expected_col), &expected_rec) {
+                if !s.recipe_selected(Some(&ecol), &erec) {
                     return;
                 }
                 match res {
                     Ok(run) => {
+                        let docs = Format::plural(run.matched_docs, "document", "documents");
+                        let hits = Format::plural(run.total_hits, "clause", "clauses");
                         s.status_notice = Some(format!(
-                            "Ran '{}' across '{}': {} matched ({}).",
-                            run.recipe_title,
-                            run.folder_name,
-                            Format::plural(run.matched_docs, "document", "documents"),
-                            Format::plural(run.total_hits, "clause", "clauses")
+                            "Ran '{}' across '{}': {docs} matched ({hits}).",
+                            run.recipe_title, run.folder_name
                         ));
                         s.recipes_run_result = Some(run);
                     }
-                    Err(err) => s.status_notice = Some(err),
+                    Err(e) => s.status_notice = Some(e),
                 }
             },
             cx,
@@ -437,28 +510,31 @@ impl WorkspaceWindow {
     fn trigger_verify_recipe_citation(
         &mut self,
         folder_root: PathBuf,
-        verified_card: VerifiedRecipeCitation,
+        cit: VerifiedRecipeCitation,
         cx: &mut Context<Self>,
     ) {
-        if self.session.read(cx).locked {
+        if self.recipes_live_locked(cx) {
             return;
         }
         if !self.grant_still_active_for_root(&folder_root) {
             return self.update_local_ui(cx, |s| {
                 s.recipes_verified_citation = None;
-                s.recipes_citation_error = Some(
-                    "Approved folder access was revoked. Re-grant and re-run the recipe.".into(),
-                );
+                s.recipes_citation_error =
+                    Some("Approved folder access was revoked. Re-grant and re-run.".into());
             });
         }
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let expected_col = ui.recipes_selected_collection_id.clone();
-        let expected_rec = ui.recipes_selected_id.clone();
+        let (ecol, erec) = {
+            let ui = local_ui_entity(&self.window_id, cx).read(cx);
+            (
+                ui.recipes_selected_collection_id.clone(),
+                ui.recipes_selected_id.clone(),
+            )
+        };
         let target = CitationTarget::Passage {
             folder_root,
-            relative_path: verified_card.relative_path.clone(),
-            citation: verified_card.citation.clone(),
-            indexed_text: verified_card.passage.clone(),
+            relative_path: cit.relative_path.clone(),
+            citation: cit.citation.clone(),
+            indexed_text: cit.passage.clone(),
         };
         self.bump_and_spawn_local_bg(
             true,
@@ -466,7 +542,7 @@ impl WorkspaceWindow {
             |s| s.recipes_citation_error = None,
             move |_| verify_citation_freshness(&target),
             move |s, res, _| {
-                if !s.recipe_selected(expected_col.as_deref(), &expected_rec) {
+                if !s.recipe_selected(ecol.as_deref(), &erec) {
                     return;
                 }
                 match res {
@@ -474,14 +550,14 @@ impl WorkspaceWindow {
                         s.recipes_citation_error = None;
                         s.status_notice = Some(format!(
                             "Verified fresh on disk: {} [{}].",
-                            verified_card.relative_path, verified_card.citation
+                            cit.relative_path, cit.citation
                         ));
-                        s.recipes_verified_citation = Some(verified_card);
+                        s.recipes_verified_citation = Some(cit);
                     }
-                    Err(err) => {
+                    Err(e) => {
                         s.recipes_verified_citation = None;
-                        s.recipes_citation_error = Some(err.clone());
-                        s.status_notice = Some(err);
+                        s.recipes_citation_error = Some(e.clone());
+                        s.status_notice = Some(e);
                     }
                 }
             },
@@ -491,53 +567,44 @@ impl WorkspaceWindow {
     }
 
     fn trigger_export_recipe_report(&mut self, as_json: bool, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
-            return self.set_local_status_notice(
-                "Unlock Cloak and exit preview mode before exporting a recipe report.".into(),
-                cx,
-            );
+        if self.recipes_blocked(cx) {
+            let msg = "Unlock Cloak and exit preview mode before exporting a recipe report.";
+            return self.set_local_status_notice(msg.into(), cx);
         }
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let Some(run) = ui.recipes_run_result.clone() else {
             return;
         };
-        let cmp_opt = ui.recipes_comparison.clone();
-        let expected_col = ui.recipes_selected_collection_id.clone();
-        let expected_rec = ui.recipes_selected_id.clone();
-        let run_gen = ui.recipes_run_gen;
-        let ext = Format::pick(as_json, "json", "md");
-        let suggested = safe_report_filename(&run.recipe_title, ext);
-        let default_dir = self.service.data_dir().join("recipe-reports");
-        let rx = cx.prompt_for_new_path(&default_dir, Some(&suggested));
+        let (cmp, ecol, erec, rgen) = (
+            ui.recipes_comparison.clone(),
+            ui.recipes_selected_collection_id.clone(),
+            ui.recipes_selected_id.clone(),
+            ui.recipes_run_gen,
+        );
+        let name = safe_report_filename(&run.recipe_title, Format::pick(as_json, "json", "md"));
+        let rx =
+            cx.prompt_for_new_path(&self.service.data_dir().join("recipe-reports"), Some(&name));
         cx.spawn(async move |weak, cx| {
-            let Ok(Ok(Some(dest_path))) = rx.await else {
+            let Ok(Ok(Some(dest))) = rx.await else {
                 return;
             };
-            let _ = weak.update(cx, |this, cx| {
-                if this.session.read(cx).locked {
+            let _ = weak.update(cx, |t, cx| {
+                if t.recipes_blocked(cx) {
                     return;
                 }
-                let ui = local_ui_entity(&this.window_id, cx).read(cx);
-                if !ui.recipe_selected(expected_col.as_deref(), &expected_rec)
-                    || ui.recipes_run_gen != run_gen
+                let ui = local_ui_entity(&t.window_id, cx).read(cx);
+                if !ui.recipe_selected(ecol.as_deref(), &erec)
+                    || ui.recipes_run_gen != rgen
                     || ui.recipes_run_result.is_none()
                 {
-                    return this.set_local_status_notice(
-                        "Collection or recipe changed before saving — re-run the recipe before \
-                         exporting."
-                            .into(),
-                        cx,
-                    );
+                    let msg = "Collection or recipe changed — re-run before exporting.";
+                    return t.set_local_status_notice(msg.into(), cx);
                 }
-                if !this.grant_still_active_for_root(&run.folder_root) {
-                    return this.set_local_status_notice(
-                        "Approved folder access was revoked before export — re-grant and re-run \
-                         the recipe first."
-                            .into(),
-                        cx,
-                    );
+                if !t.grant_still_active_for_root(&run.folder_root) {
+                    let msg = "Folder access was revoked — re-grant and re-run first.";
+                    return t.set_local_status_notice(msg.into(), cx);
                 }
-                this.bump_and_spawn_local_bg(
+                t.bump_and_spawn_local_bg(
                     true,
                     |s| &mut s.recipes_export_gen,
                     |s| {
@@ -545,27 +612,27 @@ impl WorkspaceWindow {
                         s.recipes_export_notice = None;
                     },
                     move |_| {
-                        let content = if as_json {
-                            format_recipe_report_json(&run, cmp_opt.as_ref())?
+                        let body = if as_json {
+                            format_recipe_report_json(&run, cmp.as_ref())?
                         } else {
-                            format_recipe_report_markdown(&run, cmp_opt.as_ref())
+                            format_recipe_report_markdown(&run, cmp.as_ref())
                         };
-                        let bytes = export_recipe_report_atomic(&dest_path, content.as_bytes())?;
+                        let bytes = export_recipe_report_atomic(&dest, body.as_bytes())?;
                         Ok::<_, String>(format!(
                             "Exported owner-only (0600) report ({}) to {}.",
                             Format::bytes(bytes),
-                            dest_path.display()
+                            dest.display()
                         ))
                     },
-                    move |s, result, _| {
+                    move |s, res, _| {
                         s.recipes_exporting = false;
-                        if s.recipe_selected(expected_col.as_deref(), &expected_rec) {
-                            s.status_notice = Some(match result {
-                                Ok(message) => {
-                                    s.recipes_export_notice = Some(message.clone());
-                                    message
+                        if s.recipe_selected(ecol.as_deref(), &erec) {
+                            s.status_notice = Some(match res {
+                                Ok(m) => {
+                                    s.recipes_export_notice = Some(m.clone());
+                                    m
                                 }
-                                Err(err) => err,
+                                Err(e) => e,
                             });
                         }
                     },
@@ -576,98 +643,96 @@ impl WorkspaceWindow {
         .detach();
     }
 
-    fn trigger_save_document_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+    fn trigger_save_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recipes_blocked(cx) {
             return;
         }
         let ent = local_ui_entity(&self.window_id, cx);
-        let ui = ent.read(cx);
-        let editor = RecipeEditor::from_ui(ui);
-        let replacing_id = ui.recipes_editing_id.clone();
-        let saved_raw = editor.raw(cx);
-        let title = saved_raw.0.trim().to_owned();
-        let phrases = parse_phrases_field(saved_raw.1.trim());
-        let svc = self.service.clone();
-        let replacing_bg = replacing_id.clone();
-        let expected_gen = ent.update(cx, |s, _| {
+        let replacing = ent.read(cx).recipes_editing_id.clone();
+        let saved_raw = self.recipe_editor_raw(cx);
+        let (title, phrases) = (
+            saved_raw.0.trim().to_owned(),
+            parse_phrases_field(saved_raw.1.trim()),
+        );
+        let (svc, repl_bg) = (self.service.clone(), replacing.clone());
+        let egen = ent.update(cx, |s, _| {
             s.recipes_mutate_gen = s.recipes_mutate_gen.saturating_add(1);
             s.recipes_mutate_gen
         });
-        let weak_ent = ent.downgrade();
-        let win_handle = window.window_handle();
-        cx.spawn(async move |weak_self, cx| {
+        let win = window.window_handle();
+        cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let saved = svc.recipes_save(&title, phrases, replacing_bg.as_deref())?;
-                    let shelf = svc.recipes_list()?;
-                    Ok::<_, String>((saved, shelf))
+                    let saved = svc.recipes_save(&title, phrases, repl_bg.as_deref())?;
+                    Ok::<_, String>((saved, svc.recipes_list()?))
                 })
                 .await;
-            let locked = weak_self
-                .read_with(cx, |this, cx| this.session.read(cx).locked)
-                .unwrap_or(true);
-            let mut cleared = false;
-            let _ = weak_ent.update(cx, |s, cx| {
-                if s.recipes_mutate_gen != expected_gen {
-                    return;
-                }
-                match res {
-                    Ok((saved, shelf)) => {
-                        s.recipes_shelf = shelf;
-                        s.recipes_shelf_error = None;
-                        s.invalidate_recipes_scoped_state();
-                        if !locked
-                            && editor.raw(cx) == saved_raw
-                            && s.recipes_editing_id == replacing_id
-                        {
-                            cleared = true;
-                            s.recipes_selected_id = saved.id.clone();
-                            s.recipes_editing_id = None;
-                            s.recipes_tab = RecipesSubTab::RunRecipe;
-                            s.status_notice = Some(format!(
-                                "Saved recipe '{}' ({}) to recipes.sqlite3.",
-                                saved.title,
-                                Format::plural(saved.phrases.len(), "phrase", "phrases")
-                            ));
-                        } else {
-                            s.status_notice = Some(format!(
-                                "Saved recipe '{}' — kept your newer edits in the editor.",
-                                saved.title
-                            ));
+            let cleared = weak
+                .update(cx, |t, cx| {
+                    let (locked, live_raw) = (t.recipes_live_locked(cx), t.recipe_editor_raw(cx));
+                    let mut cleared = false;
+                    local_ui_entity(&t.window_id, cx).update(cx, |s, cx| {
+                        if s.recipes_mutate_gen != egen {
+                            return;
                         }
-                    }
-                    Err(err) => s.status_notice = Some(err),
-                }
-                cx.notify();
-            });
+                        match res {
+                            Ok((saved, shelf)) => {
+                                s.recipes_shelf = shelf;
+                                s.recipes_shelf_error = None;
+                                s.invalidate_recipes_scoped_state();
+                                if !locked
+                                    && live_raw == saved_raw
+                                    && s.recipes_editing_id == replacing
+                                {
+                                    cleared = true;
+                                    s.recipes_selected_id = saved.id.clone();
+                                    s.recipes_editing_id = None;
+                                    s.recipes_tab = RecipesSubTab::RunRecipe;
+                                    let n =
+                                        Format::plural(saved.phrases.len(), "phrase", "phrases");
+                                    s.status_notice = Some(format!(
+                                        "Saved recipe '{}' ({n}) to recipes.sqlite3.",
+                                        saved.title
+                                    ));
+                                } else {
+                                    s.status_notice = Some(format!(
+                                        "Saved '{}' — kept your newer edits in the editor.",
+                                        saved.title
+                                    ));
+                                }
+                            }
+                            Err(e) => s.status_notice = Some(e),
+                        }
+                        cx.notify();
+                    });
+                    cx.notify();
+                    cleared
+                })
+                .unwrap_or(false);
             if cleared {
-                let _ = win_handle.update(cx, |_, window, cx| {
-                    if editor.raw(cx) == saved_raw {
-                        editor.fill(None, window, cx);
-                    }
+                let _ = win.update(cx, |_, w, cx| {
+                    let _ = weak.update(cx, |t, cx| {
+                        if t.recipe_editor_raw(cx) == saved_raw {
+                            t.fill_recipe_editor(None, w, cx);
+                        }
+                    });
                 });
             }
-            let _ = weak_self.update(cx, |_, cx| cx.notify());
         })
         .detach();
     }
 
-    fn trigger_delete_document_recipe(&mut self, recipe: DocumentRecipe, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+    fn trigger_delete_recipe(&mut self, rec: DocumentRecipe, cx: &mut Context<Self>) {
+        if self.recipes_blocked(cx) {
             return;
         }
-        let svc = self.service.clone();
-        let target_title = recipe.title;
+        let (svc, title) = (self.service.clone(), rec.title);
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.recipes_mutate_gen,
             |_| {},
-            move |_| {
-                let deleted = svc.recipes_delete(&recipe.id)?;
-                let shelf = svc.recipes_list()?;
-                Ok::<_, String>((deleted, shelf))
-            },
+            move |_| Ok::<_, String>((svc.recipes_delete(&rec.id)?, svc.recipes_list()?)),
             move |s, res, _| match res {
                 Ok((deleted, shelf)) => {
                     s.recipes_shelf = shelf;
@@ -676,31 +741,32 @@ impl WorkspaceWindow {
                     s.invalidate_recipes_scoped_state();
                     s.status_notice = Some(if deleted {
                         format!(
-                            "Deleted recipe '{target_title}' from recipes.sqlite3 (documents \
-                             were not modified)."
+                            "Deleted recipe '{title}' from recipes.sqlite3 (documents unmodified)."
                         )
                     } else {
-                        format!("Recipe '{target_title}' was already removed.")
+                        format!("Recipe '{title}' was already removed.")
                     });
                 }
-                Err(err) => s.status_notice = Some(err),
+                Err(e) => s.status_notice = Some(e),
             },
             cx,
         );
     }
 
-    fn trigger_offline_readiness_checks(
+    fn trigger_readiness_checks(
         &self,
         grant: Option<ProjectGrant>,
-        recipe: DocumentRecipe,
+        rec: DocumentRecipe,
         cx: &mut Context<Self>,
     ) {
-        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+        if self.recipes_blocked(cx) {
             return;
         }
-        let svc = self.service.clone();
-        let expected_col = grant.as_ref().map(|g| g.id.clone());
-        let expected_rec = recipe.id.clone();
+        let (svc, ecol, erec) = (
+            self.service.clone(),
+            grant.as_ref().map(|g| g.id.clone()),
+            rec.id.clone(),
+        );
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.recipes_readiness_gen,
@@ -709,91 +775,103 @@ impl WorkspaceWindow {
                 s.recipes_readiness_checks.clear();
             },
             move |_| {
-                // 1 & 2. Single-pass symlink- & reparse-safe FTS5 index + selected recipe scan
-                let library = |ready, detail| RecipeReadinessCheckItem {
-                    id: "readiness-library",
-                    label: "Document Search (FTS5)",
-                    ready,
-                    detail,
-                };
-                let scan = |ready, detail| RecipeReadinessCheckItem {
-                    id: "readiness-recipe",
-                    label: "Selected Recipe Scan",
-                    ready,
-                    detail,
-                };
-                let mut checks = match grant {
-                    None => {
-                        let missing = "No approved collection folder selected. Grant a folder in Memory & Projects first.";
-                        let approve = "Approve and select a collection folder first.";
-                        vec![library(false, missing.into()), scan(false, approve.into())]
-                    }
-                    Some(g) => match run_document_recipe_on_folder(&g.root_path, &recipe) {
+                let (lib_ok, lib_msg, scan_ok, scan_msg) = match grant {
+                    None => (
+                        false,
+                        "No approved folder selected. Grant one in Memory & Projects.".into(),
+                        false,
+                        "Approve and select a collection folder first.".into(),
+                    ),
+                    Some(g) => match run_document_recipe_on_folder(&g.root_path, &rec) {
                         Ok(run) => {
-                            let readable = run.sources.iter().filter(|s| s.had_text).count();
-                            let docs = Format::plural(run.total_docs, "document", "documents");
-                            let clauses = Format::plural(run.total_hits, "clause", "clauses");
-                            let indexed = format!("Indexed {docs} ({readable} readable) in '{}'.", g.name);
-                            let matched = format!(
-                                "'{}' scanned {docs} ({} matched, {clauses}).",
-                                run.recipe_title, run.matched_docs
-                            );
-                            let has_docs = run.total_docs > 0;
-                            vec![library(has_docs && readable > 0, indexed), scan(has_docs, matched)]
+                            let r = run.sources.iter().filter(|s| s.had_text).count();
+                            let d = Format::plural(run.total_docs, "document", "documents");
+                            let h = Format::plural(run.total_hits, "clause", "clauses");
+                            (
+                                run.total_docs > 0 && r > 0,
+                                format!("Indexed {d} ({r} readable) in '{}'.", g.name),
+                                run.total_docs > 0,
+                                format!(
+                                    "'{}' scanned {d} ({} matched, {h}).",
+                                    run.recipe_title, run.matched_docs
+                                ),
+                            )
                         }
-                        Err(err) => vec![
-                            library(false, format!("Could not index '{}': {err}", g.name)),
-                            scan(false, err),
-                        ],
+                        Err(e) => (
+                            false,
+                            format!("Could not index '{}': {e}", g.name),
+                            false,
+                            e,
+                        ),
                     },
                 };
-                // 3. Local model availability
                 let models = svc.workspace_agent_snapshot().local_models;
-                let runnable: Vec<_> = models
+                let run_m: Vec<_> = models
                     .iter()
                     .filter(|m| m.installed && m.runnable_on_host)
                     .map(|m| m.display_name.as_str())
                     .collect();
-                checks.push(RecipeReadinessCheckItem {
-                    id: "readiness-model",
-                    label: "Local Model Runtime",
-                    ready: !runnable.is_empty(),
-                    detail: if runnable.is_empty() {
-                        "No host-runnable local model installed yet. Download or import one in \
-                         Local -> Models."
-                            .into()
-                    } else {
+                let model_msg = if run_m.is_empty() {
+                    "No host-runnable local model installed yet. Add one in Local -> Models.".into()
+                } else {
+                    let n = Format::plural(run_m.len(), "local model", "local models");
+                    format!(
+                        "{n} ready on this device ({}).",
+                        run_m[..run_m.len().min(2)].join(", ")
+                    )
+                };
+                let (shelf_ok, shelf_msg) = match svc.recipes_list() {
+                    Ok(l) => (
+                        !l.is_empty(),
                         format!(
-                            "{} ready on this device ({}).",
-                            Format::plural(runnable.len(), "local model", "local models"),
-                            runnable[..runnable.len().min(2)].join(", ")
-                        )
-                    },
-                });
-                // 4. Recipes SQLite shelf check
-                let shelf = svc.recipes_list();
-                checks.push(RecipeReadinessCheckItem {
-                    id: "readiness-shelf",
-                    label: "Saved Recipes Shelf (recipes.sqlite3)",
-                    ready: shelf.as_ref().is_ok_and(|list| !list.is_empty()),
-                    detail: match shelf {
-                        Ok(list) => format!(
-                            "{} available offline (including built-in Renewal Review).",
-                            Format::plural(list.len(), "recipe", "recipes")
+                            "{} available offline (incl. Renewal Review).",
+                            Format::plural(l.len(), "recipe", "recipes")
                         ),
-                        Err(err) => err,
-                    },
-                });
-                checks
+                    ),
+                    Err(e) => (false, e),
+                };
+                [
+                    (
+                        "readiness-library",
+                        "Document Search (FTS5)",
+                        lib_ok,
+                        lib_msg,
+                    ),
+                    (
+                        "readiness-recipe",
+                        "Selected Recipe Scan",
+                        scan_ok,
+                        scan_msg,
+                    ),
+                    (
+                        "readiness-model",
+                        "Local Model Runtime",
+                        !run_m.is_empty(),
+                        model_msg,
+                    ),
+                    (
+                        "readiness-shelf",
+                        "Saved Recipes Shelf (recipes.sqlite3)",
+                        shelf_ok,
+                        shelf_msg,
+                    ),
+                ]
+                .map(|(id, label, ready, detail)| RecipeReadinessCheckItem {
+                    id,
+                    label,
+                    ready,
+                    detail,
+                })
+                .into()
             },
-            move |s, checks, _| {
+            move |s, checks: Vec<_>, _| {
                 s.recipes_readiness_running = false;
-                if !s.recipe_selected(expected_col.as_deref(), &expected_rec) {
+                if !s.recipe_selected(ecol.as_deref(), &erec) {
                     return;
                 }
-                let ready_n = checks.iter().filter(|c| c.ready).count();
+                let ok = checks.iter().filter(|c| c.ready).count();
                 s.status_notice = Some(format!(
-                    "Offline readiness check complete: {ready_n}/{} ready.",
+                    "Offline readiness check complete: {ok}/{} ready.",
                     checks.len()
                 ));
                 s.recipes_readiness_checks = checks;
@@ -803,13 +881,11 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    // --- Wave 6B Scrubbed Chat JSONL handler ---
-
     fn trigger_recipe_preview(&self, fmt: &'static str, cx: &mut Context<Self>) {
-        if self.session.read(cx).locked {
+        if self.recipes_live_locked(cx) {
             return;
         }
-        let threads: Vec<Arc<ConversationThread>> = self
+        let threads: Vec<_> = self
             .service
             .workspace_agent_snapshot()
             .thread_summaries
@@ -824,21 +900,17 @@ impl WorkspaceWindow {
             move |s, res, _| {
                 s.recipe_running = false;
                 s.status_notice = Some(if res.raw_turn_count == 0 {
-                    format!(
-                        "No local conversation turns available for {fmt} preview (0 threads with \
-                         messages). Start a local chat first."
-                    )
+                    format!("No local conversation turns for {fmt} preview. Start a local chat first.")
                 } else {
+                    let th = Format::plural(res.thread_count, "thread", "threads");
+                    let tu = Format::plural(res.raw_turn_count, "turn", "turns");
+                    let sc = Format::plural(res.secrets_redacted, "secret", "secrets");
+                    let tk = Format::plural(res.approx_tokens, "token", "tokens");
                     format!(
-                        "Built {fmt} preview from {} ({}, {} unique, {} deduped): {} redacted, \
-                         {} (~{}).",
-                        Format::plural(res.thread_count, "thread", "threads"),
-                        Format::plural(res.raw_turn_count, "turn", "turns"),
+                        "Built {fmt} from {th} ({tu}, {} unique, {} deduped): {sc} redacted, {} (~{tk}).",
                         res.included_record_count,
                         res.deduped_count,
-                        Format::plural(res.secrets_redacted, "secret", "secrets"),
-                        Format::bytes(res.output_bytes as u64),
-                        Format::plural(res.approx_tokens, "token", "tokens"),
+                        Format::bytes(res.output_bytes as u64)
                     )
                 });
                 s.recipe_preview = Some(res);
@@ -848,429 +920,352 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
-    fn render_recipe_preview_section(
-        &self,
-        res: RecipePreviewResult,
-        locked: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if res.raw_turn_count == 0 {
-            return PostureBanner::new(
-                NoticeTone::InfoBlue,
-                "No Local Conversation Turns to Export",
-            )
-            .body(format!(
-                "Inspected local workspace threads for {} (0 threads with messages). Start a \
-                     local conversation in Chat first.",
-                res.format
-            ))
-            .render(cx)
-            .into_any_element();
-        }
-        let trunc = Format::pick(
-            res.truncated_preview,
-            " Preview shows complete leading JSONL lines; Copy copies full scrubbed JSONL.",
-            "",
-        );
-        let copy_btn = CopySecretButton::view_plain(
-            "recipe-preview-copy-btn",
-            "Copy Scrubbed JSONL",
-            res.full_jsonl,
-            locked,
-            |this, cx| {
-                this.set_local_status_notice(
-                    "Copied full scrubbed recipe JSONL to clipboard.".into(),
-                    cx,
-                );
-            },
-            cx,
-        );
-        let clear_cb = ws_cb(
-            |t, cx| t.update_local_ui(cx, |s| s.recipe_preview = None),
-            cx,
-        );
-        let threads = format!("{} / {}", res.thread_count, res.raw_turn_count);
-        let records = res.included_record_count;
-        let deduped = res.deduped_count;
-        let secrets = res.secrets_redacted;
-        let bytes = res.output_bytes;
-        let format = res.format;
-        let tokens = Format::plural(res.approx_tokens, "token", "tokens");
-        let record_summary = format!("{records} unique ({deduped} deduped)");
-        let scrubber = "PrivacyShield::scrub_secrets".to_owned();
-        let output = Format::bytes(bytes as u64);
-        let estimate = format!("~{tokens} · {format}");
-        let metrics = [
-            ("Threads & Turns", threads, record_summary),
-            ("Secrets Redacted", secrets.to_string(), scrubber),
-            ("Scrubbed Output", output, estimate),
-        ];
-        let subtitle = format!(
-            "Computed locally over {} ({}, {} redacted).{trunc}",
-            Format::plural(res.thread_count, "thread", "threads"),
-            Format::plural(res.raw_turn_count, "turn", "turns"),
-            Format::plural(secrets, "secret", "secrets"),
-        );
-        let metadata = format!(
-            "format={format} | records={records} | deduped={deduped} | secrets_redacted={secrets} | bytes={bytes}"
-        );
-        let card = ClampedPreviewCard::new(
-            "recipe-preview",
-            (
-                format!("Scrubbed {format} Preview"),
-                subtitle,
-                metadata,
-                res.preview_excerpt,
-            ),
-            ("Clear Preview", "Clear", clear_cb),
-        );
-        UiSurface::col()
-            .child(MetricStrip::tuples(metrics, cx))
-            .child(card.mono_body().primary(Some(copy_btn)))
-            .into_any_element()
-    }
-
     pub(crate) fn render_local_recipes_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_content_tools_observers(cx);
         let sess = self.session.read(cx).clone();
         let grants = self.active_project_grants();
-        self.sync_recipes_shelf_and_selection(&grants, sess.policy_epoch, cx);
-
+        self.sync_recipes_shelf(&grants, sess.policy_epoch, cx);
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let active_tab = ui.recipes_tab;
-        let shelf = ui.recipes_shelf.clone();
-        let shelf_err = ui.recipes_shelf_error.clone();
-        let body = match active_tab {
-            RecipesSubTab::DraftManage => self.render_recipes_draft_tab(&sess, cx),
-            RecipesSubTab::ScrubbedJsonl => self.render_recipes_jsonl_tab(sess.locked, cx),
+        let (tab, shelf, shelf_err) = (
+            ui.recipes_tab,
+            ui.recipes_shelf.clone(),
+            ui.recipes_shelf_error.clone(),
+        );
+        let (sel_rec_id, sel_col_id) = (
+            ui.recipes_selected_id.clone(),
+            ui.recipes_selected_collection_id.clone(),
+        );
+        let locked = self.recipes_live_locked(cx);
+        let body = match tab {
+            RecipesSubTab::DraftManage => self.render_draft_tab(&sess, locked, cx),
+            RecipesSubTab::ScrubbedJsonl => self.render_jsonl_tab(locked, cx),
             RecipesSubTab::RunRecipe | RecipesSubTab::OfflineReadiness => {
-                let recipe = shelf
+                let rec = shelf
                     .iter()
-                    .find(|r| r.id == ui.recipes_selected_id)
+                    .find(|r| r.id == sel_rec_id)
                     .cloned()
                     .unwrap_or_else(DocumentRecipe::built_in_renewal_review);
-                let id = ui.recipes_selected_collection_id.as_deref();
-                let grant = id
+                let grant = sel_col_id
+                    .as_deref()
                     .and_then(|id| grants.iter().find(|g| g.id == id))
                     .cloned();
-                if active_tab == RecipesSubTab::RunRecipe {
-                    self.render_recipes_run_tab(&grants, &shelf, grant, recipe, &sess, cx)
+                if tab == RecipesSubTab::RunRecipe {
+                    self.render_run_tab(&grants, &shelf, grant, rec, locked, cx)
                 } else {
-                    self.render_recipes_readiness_tab(&grants, &shelf, grant, recipe, &sess, cx)
+                    self.render_readiness_tab(&grants, &shelf, grant, rec, locked, cx)
                 }
             }
         };
-
-        let saved = format!("{} saved", Format::plural(shelf.len(), "recipe", "recipes"));
-        UiSurface::scroll_pane("local-recipes-page")
-            .child(
-                PageHeader::new("Recipes")
-                    .subtitle(
-                        "Saved document-review recipes (recipes.sqlite3) over approved local \
-                         collections with live citation verification, comparison, and report \
-                         export, plus Scrubbed Chat JSONL export.",
-                    )
-                    .posture(saved, PrivacyBadgeTone::LocalOnly)
-                    .render(cx),
-            )
-            .child(
-                UiSurface::bar()
-                    .id("recipes-subtab-bar")
-                    .gap_1p5()
-                    .children(RecipesSubTab::ALL.iter().copied().map(|tab| {
-                        Btn::v_choice(
-                            tab.id(),
-                            tab.label(),
-                            tab == active_tab,
-                            move |this, cx| this.update_local_ui(cx, |s| s.recipes_tab = tab),
-                            cx,
-                        )
-                    })),
-            )
-            .children(shelf_err.map(|err| {
-                PostureBanner::new(
-                    NoticeTone::ErrorRed,
-                    "Recipes Shelf Error (recipes.sqlite3)",
+        let tabs = UiSurface::bar()
+            .id("recipes-subtab-bar")
+            .gap_1p5()
+            .children(RecipesSubTab::ALL.iter().copied().map(|t| {
+                Btn::v_choice(
+                    t.id(),
+                    t.label(),
+                    t == tab,
+                    move |ws, cx| {
+                        ws.update_local_ui(cx, |s| s.recipes_tab = t);
+                    },
+                    cx,
                 )
-                .body(err)
-                .render(cx)
-            }))
-            .child(body)
+            }));
+        let saved = format!("{} saved", Format::plural(shelf.len(), "recipe", "recipes"));
+        let sub = "Saved document-review recipes (recipes.sqlite3) over local collections, plus Scrubbed Chat JSONL export.";
+        let header = PageHeader::new("Recipes")
+            .subtitle(sub)
+            .posture(saved, PrivacyBadgeTone::LocalOnly)
+            .render(cx);
+        let mut page = FormPageBuilder::new("local-recipes-page")
+            .standalone(header, cx)
+            .standalone(tabs, cx);
+        if let Some(err) = shelf_err {
+            page = page.banner(
+                NoticeTone::ErrorRed,
+                "Recipes Shelf Error (recipes.sqlite3)",
+                Some(err.into()),
+                cx,
+            );
+        }
+        page.standalone(body, cx).finish_scroll(cx)
     }
 
-    fn render_recipes_collection_picker(
+    fn render_collection_picker(
         &self,
         grants: &[ProjectGrant],
-        selected_col_id: Option<&str>,
+        selected_id: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if grants.is_empty() {
+            let act = Btn::v_primary(
+                "recipes-open-projects-btn",
+                "Manage Approved Folders",
+                false,
+                |t, cx| {
+                    t.navigate_local_page(LocalPage::MemoryProjects, cx);
+                },
+                cx,
+            );
             return EmptyState::new(
                 "recipes-no-collections",
                 "No approved collection folders yet",
                 "Approve a folder in Memory & Projects to run document recipes offline.",
             )
-            .action(Btn::v_primary(
-                "recipes-open-projects-btn",
-                "Manage Approved Folders",
-                false,
-                |t, cx| t.navigate_local_page(LocalPage::MemoryProjects, cx),
-                cx,
-            ))
+            .action(act)
             .render(cx)
             .into_any_element();
         }
+        let btns = UiSurface::bar()
+            .gap_1()
+            .children(grants.iter().enumerate().map(|(ix, g)| {
+                let grant = g.clone();
+                Btn::v_choice(
+                    format!("recipes-col-{ix}"),
+                    g.name.clone(),
+                    selected_id == Some(g.id.as_str()),
+                    move |t, cx| t.select_recipe_collection(&grant, cx),
+                    cx,
+                )
+            }));
         Row::sub(
             "Approved Collection Folder",
-            "Changing the selected collection immediately invalidates stale match, comparison, \
-             and export state.",
-            UiSurface::bar()
-                .gap_1()
-                .children(grants.iter().enumerate().map(|(ix, g)| {
-                    let grant = g.clone();
-                    Btn::v_choice(
-                        format!("recipes-col-{ix}"),
-                        g.name.clone(),
-                        selected_col_id == Some(g.id.as_str()),
-                        move |this, cx| this.select_recipe_collection(&grant, cx),
-                        cx,
-                    )
-                })),
+            "Changing the collection invalidates stale match, comparison, and export state.",
+            btns,
             cx,
         )
     }
 
-    fn render_recipes_run_tab(
+    fn render_run_tab(
         &self,
         grants: &[ProjectGrant],
         shelf: &[DocumentRecipe],
-        selected_grant: Option<ProjectGrant>,
-        selected_recipe: DocumentRecipe,
-        sess: &crate::state::AppSession,
+        grant: Option<ProjectGrant>,
+        rec: DocumentRecipe,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let running = ui.recipes_running_match;
-        let exporting = ui.recipes_exporting;
-        let only_matched = ui.recipes_only_matched_docs;
-        let run_res = ui.recipes_run_result.clone();
-        let cmp_res = ui.recipes_comparison.clone();
-        let verified_cit = ui.recipes_verified_citation.clone();
-        let cit_err = ui.recipes_citation_error.clone();
-        let export_note = ui.recipes_export_notice.clone();
-        let locked = sess.locked;
-        let collection = self.render_recipes_collection_picker(
-            grants,
-            selected_grant.as_ref().map(|g| g.id.as_str()),
-            cx,
+        let (running, exporting, only_matched) = (
+            ui.recipes_running_match,
+            ui.recipes_exporting,
+            ui.recipes_only_matched_docs,
         );
-        let phrases = format!("Search phrases: {}", selected_recipe.phrases.join(" · "));
-        let disabled = locked || running;
-        let mut shelf_actions = recipe_choices("recipes-pick", shelf, &selected_recipe, cx);
-        if !selected_recipe.built_in {
-            let edit = selected_recipe.clone();
-            let delete = selected_recipe.clone();
-            let edit_button = recipe_editor_button(
+        let (run_res, cmp_res) = (ui.recipes_run_result.clone(), ui.recipes_comparison.clone());
+        let (verified_cit, cit_err, export_note) = (
+            ui.recipes_verified_citation.clone(),
+            ui.recipes_citation_error.clone(),
+            ui.recipes_export_notice.clone(),
+        );
+        let dis = locked || running;
+        let mut shelf_bar = recipe_choices("recipes-pick", shelf, &rec, cx);
+        if !rec.built_in {
+            let (ed, del) = (rec.clone(), rec.clone());
+            let edit_b = editor_btn(
                 "recipes-edit-selected",
                 "Edit",
                 Btn::Ghost,
-                disabled,
-                move |this, window, cx| {
-                    let ui = local_ui_entity(&this.window_id, cx);
-                    RecipeEditor::from_ui(ui.read(cx)).fill(Some(&edit), window, cx);
-                    this.update_local_ui(cx, |s| {
-                        s.recipes_editing_id = Some(edit.id.clone());
-                        s.recipes_tab = RecipesSubTab::DraftManage;
-                    });
+                dis,
+                move |t, w, cx| {
+                    t.open_edit_recipe(&ed, w, cx);
                 },
                 cx,
             );
-            let delete_button = Btn::view(
+            let del_b = Btn::view(
                 "recipes-delete-selected",
                 "Delete",
                 Btn::Danger,
-                disabled,
-                move |t, cx| t.trigger_delete_document_recipe(delete.clone(), cx),
+                dis,
+                move |t, cx| {
+                    t.trigger_delete_recipe(del.clone(), cx);
+                },
                 cx,
             );
-            shelf_actions = shelf_actions.child(Btn::pair(edit_button, delete_button));
+            shelf_bar = shelf_bar.child(Btn::pair(edit_b, del_b));
         }
-
-        let run_button = Btn::v_primary(
+        let col_picker =
+            self.render_collection_picker(grants, grant.as_ref().map(|g| g.id.as_str()), cx);
+        let phrases = format!("Search phrases: {}", rec.phrases.join(" · "));
+        let run_btn = Btn::v_primary(
             "recipes-run-now",
             Format::pick(running, "Scanning…", "Run on This Device"),
-            disabled || selected_grant.is_none(),
+            dis || grant.is_none(),
             move |t, cx| {
-                if let Some(g) = selected_grant.clone() {
-                    t.trigger_run_document_recipe(g, selected_recipe.clone(), cx);
+                if let Some(g) = grant.clone() {
+                    t.trigger_run_recipe(g, rec.clone(), cx);
                 }
             },
             cx,
         );
-        let mut run_actions = UiSurface::row_wrap().child(run_button);
-        if run_res.is_some() {
-            let export = |id: &'static str, label: &'static str, json, cx: &mut Context<Self>| {
-                Btn::view(
-                    id,
-                    label,
-                    Btn::Ghost,
-                    disabled || exporting,
-                    move |this, cx| this.trigger_export_recipe_report(json, cx),
-                    cx,
-                )
-            };
-            let markdown = Format::pick(exporting, "Exporting…", "Export Markdown…");
-            run_actions = run_actions
-                .child(Btn::view(
+        let run_bar = UiSurface::row_wrap()
+            .child(run_btn)
+            .when(run_res.is_some(), |bar| {
+                let exp_dis = dis || exporting;
+                let cmp_b = Btn::view(
                     "recipes-compare-btn",
                     "Compare Across Docs",
                     Btn::Ghost,
-                    disabled,
-                    |this, cx| {
-                        this.update_local_ui(cx, |s| {
+                    dis,
+                    |t, cx| {
+                        t.update_local_ui(cx, |s| {
                             s.recipes_comparison =
                                 s.recipes_run_result.as_ref().map(build_recipe_comparison);
                         });
                     },
                     cx,
-                ))
-                .child(export("recipes-export-md-btn", markdown, false, cx))
-                .child(export("recipes-export-json-btn", "Export JSON…", true, cx));
-        }
-
-        let selector_rows = [
-            Row::sub(
-                "Saved Recipe Shelf (recipes.sqlite3)",
-                phrases,
-                shelf_actions,
-                cx,
-            ),
-            collection,
-            Row::sub(
-                "Run Recipe, Compare & Export",
-                "Searches the selected approved folder offline and verifies citations against live \
-                 disk bytes before opening.",
-                run_actions,
-                cx,
-            ),
-            self.local_check_row(
-                "Filter Matching Documents",
-                "Hide documents with 0 matching clauses in the results list below.",
-                (
-                    "recipes-only-matched-toggle",
-                    "Show matched documents only",
-                    only_matched,
-                    false,
-                ),
-                |s, v| s.recipes_only_matched_docs = v,
-                cx,
-            ),
-        ];
-
-        UiSurface::col()
-            .child(UiSurface::group_rows(
-                "recipes-run-controls",
-                selector_rows,
-                cx,
-            ))
-            .when_some(export_note, |el, msg| {
-                el.child(
-                    PostureBanner::new(NoticeTone::LiveGreen, "Report Exported")
-                        .body(msg)
-                        .render(cx),
-                )
-            })
-            .when_some(cit_err, |el, msg| {
-                el.child(bordered_alert_card(
-                    Some("recipes-citation-error-card"),
-                    NoticeTone::ErrorRed,
-                    "Citation Out of Date — Re-run Recipe Required",
-                    "recipes-citation-error-text",
-                    msg,
-                    None,
-                    cx,
-                ))
-            })
-            .when_some(verified_cit, |el, cit| {
-                let close_cb = ws_cb(
-                    |t, cx| t.update_local_ui(cx, |s| s.recipes_verified_citation = None),
+                );
+                let md_lbl = Format::pick(exporting, "Exporting…", "Export Markdown…");
+                let md_b = Btn::view(
+                    "recipes-export-md-btn",
+                    md_lbl,
+                    Btn::Ghost,
+                    exp_dis,
+                    |t, cx| {
+                        t.trigger_export_recipe_report(false, cx);
+                    },
                     cx,
                 );
-                el.child(ClampedPreviewCard::new(
-                    "recipes-verified-citation",
-                    (
-                        format!("Verified Passage · {}", cit.relative_path),
-                        format!("Verified fresh on disk · Collection: {}", cit.folder_name),
-                        cit.citation,
-                        cit.passage,
-                    ),
-                    ("Close Passage", "Close", close_cb),
-                ))
-            })
-            .when_some(cmp_res, |el, cmp| {
-                let root_opt = run_res.as_ref().map(|r| r.folder_root.as_path());
-                el.child(self.render_recipe_comparison_card(cmp, root_opt, locked, cx))
-            })
-            .when_some(run_res, |el, run| {
-                el.child(self.render_recipe_run_results(run, locked, only_matched, cx))
-            })
-            .into_any_element()
+                let js_b = Btn::view(
+                    "recipes-export-json-btn",
+                    "Export JSON…",
+                    Btn::Ghost,
+                    exp_dis,
+                    |t, cx| {
+                        t.trigger_export_recipe_report(true, cx);
+                    },
+                    cx,
+                );
+                bar.child(cmp_b).child(md_b).child(js_b)
+            });
+        let root_opt = run_res.as_ref().map(|r| r.folder_root.clone());
+        let filter_row = self.local_check_row(
+            "Filter Matching Documents",
+            "Hide documents with 0 matching clauses below.",
+            (
+                "recipes-only-matched-toggle",
+                "Show matched documents only",
+                only_matched,
+                false,
+            ),
+            |s, v| s.recipes_only_matched_docs = v,
+            cx,
+        );
+        let mut page = FormPageBuilder::new("recipes-run-tab")
+            .gap(8.0)
+            .bare_section("recipes-run-controls", cx)
+            .sub(
+                "Saved Recipe Shelf (recipes.sqlite3)",
+                phrases,
+                shelf_bar,
+                cx,
+            )
+            .row(col_picker)
+            .sub(
+                "Run Recipe, Compare & Export",
+                "Searches offline and verifies citations against live disk bytes.",
+                run_bar,
+                cx,
+            )
+            .row(filter_row);
+        if let Some(msg) = export_note {
+            page = page.banner(
+                NoticeTone::LiveGreen,
+                "Report Exported",
+                Some(msg.into()),
+                cx,
+            );
+        }
+        if let Some(msg) = cit_err {
+            let alert = bordered_alert_card(
+                Some("recipes-citation-error-card"),
+                NoticeTone::ErrorRed,
+                "Citation Out of Date — Re-run Recipe Required",
+                "recipes-citation-error-text",
+                msg,
+                None,
+                cx,
+            );
+            page = page.standalone(alert, cx);
+        }
+        if let Some(cit) = verified_cit {
+            let close = ws_cb(
+                |t, cx| t.update_local_ui(cx, |s| s.recipes_verified_citation = None),
+                cx,
+            );
+            let card = ClampedPreviewCard::new(
+                "recipes-verified-citation",
+                (
+                    format!("Verified Passage · {}", cit.relative_path),
+                    format!("Verified fresh on disk · Collection: {}", cit.folder_name),
+                    cit.citation,
+                    cit.passage,
+                ),
+                ("Close Passage", "Close", close),
+            );
+            page = page.standalone(card, cx);
+        }
+        if let Some(cmp) = cmp_res {
+            page = page.standalone(
+                self.render_comparison_card(cmp, root_opt.as_deref(), locked, cx),
+                cx,
+            );
+        }
+        if let Some(run) = run_res {
+            page = page.standalone(self.render_run_results(run, locked, only_matched, cx), cx);
+        }
+        page.finish(cx).into_any_element()
     }
 
-    fn render_recipe_comparison_card(
+    fn render_comparison_card(
         &self,
         cmp: RecipeComparisonReport,
-        folder_root: Option<&Path>,
+        root: Option<&Path>,
         locked: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let title = format!("Cross-Document Comparison · {}", cmp.recipe_title);
+        let folder = cmp.folder_name;
         UiSurface::titled_card(
             "recipes-comparison-card",
-            format!("Cross-Document Comparison · {}", cmp.recipe_title),
+            title,
             Some(cmp.summary.into()),
             None,
             cx,
         )
         .when(!cmp.missing_clause_docs.is_empty(), |el| {
-            el.child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    format!(
-                        "Documents Missing Matching Clauses ({})",
-                        cmp.missing_clause_docs.len()
-                    ),
-                )
-                .body(cmp.missing_clause_docs.join(" · "))
-                .render(cx),
-            )
+            let h = format!(
+                "Documents Missing Matching Clauses ({})",
+                cmp.missing_clause_docs.len()
+            );
+            el.child(banner(
+                NoticeTone::SecurityOrange,
+                h,
+                cmp.missing_clause_docs.join(" · "),
+                cx,
+            ))
         })
         .children(
             cmp.grounded_findings
                 .into_iter()
                 .take(24)
                 .enumerate()
-                .map(|(ix, entry)| {
-                    let terms_note = if entry.extracted_terms.is_empty() {
+                .map(|(ix, e)| {
+                    let terms = if e.extracted_terms.is_empty() {
                         String::new()
                     } else {
-                        format!(" · Key terms: {}", entry.extracted_terms.join(", "))
+                        format!(" · Key terms: {}", e.extracted_terms.join(", "))
                     };
-                    recipe_match_row(
-                        format!(
-                            "[{}] {} ({})",
-                            entry.citation_index,
-                            Format::middle_truncate(&entry.relative_path, 48),
-                            entry.citation
-                        ),
-                        format!("Matched: {}{terms_note}", entry.matched_phrases.join(", ")),
+                    let head = format!(
+                        "[{}] {} ({})",
+                        e.citation_index,
+                        Format::middle_truncate(&e.relative_path, 48),
+                        e.citation
+                    );
+                    match_row(
+                        head,
+                        format!("Matched: {}{terms}", e.matched_phrases.join(", ")),
                         (format!("recipes-cmp-open-{ix}"), "Verify Citation"),
-                        folder_root,
-                        VerifiedRecipeCitation {
-                            relative_path: entry.relative_path,
-                            citation: entry.citation,
-                            passage: entry.passage,
-                            folder_name: cmp.folder_name.clone(),
-                        },
+                        root,
+                        (e.relative_path, e.citation, e.passage, &folder),
                         locked,
                         cx,
                     )
@@ -1278,436 +1273,368 @@ impl WorkspaceWindow {
         )
     }
 
-    fn render_recipe_run_results(
+    fn render_run_results(
         &self,
         run: RecipeRunResult,
         locked: bool,
         only_matched: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut visible_sources = run
+        let mut visible = run
             .sources
             .into_iter()
-            .filter(|doc| !only_matched || !doc.hits.is_empty())
+            .filter(|d| !only_matched || !d.hits.is_empty())
             .peekable();
         let empty = if run.total_docs == 0 {
             Some((
                 "No Supported Documents Indexed",
-                "Add readable text, Markdown, code, or PDF files to the approved folder.",
+                "Add text, Markdown, code, or PDF files.",
             ))
-        } else if visible_sources.peek().is_none() {
+        } else if visible.peek().is_none() {
             Some((
                 "No Matching Documents",
-                "0 documents matched the selected recipe. Uncheck 'Show matched documents \
-                 only' above to inspect all indexed documents.",
+                "0 matches. Uncheck the filter above to inspect all files.",
             ))
         } else {
             None
         };
-        let collection = format!("Collection: {}", run.folder_name);
-        let recipe = format!("Recipe: {}", run.recipe_title);
-        let timestamp = format!("Ran at {}", run.ran_at);
         let metrics = [
-            ("Indexed Documents", run.total_docs, collection),
-            ("Matched Documents", run.matched_docs, recipe),
-            ("Matching Clauses", run.total_hits, timestamp),
-        ]
-        .map(|(label, count, detail)| (label, count.to_string(), detail));
+            (
+                "Indexed Documents",
+                run.total_docs.to_string(),
+                format!("Collection: {}", run.folder_name),
+            ),
+            (
+                "Matched Documents",
+                run.matched_docs.to_string(),
+                format!("Recipe: {}", run.recipe_title),
+            ),
+            (
+                "Matching Clauses",
+                run.total_hits.to_string(),
+                format!("Ran at {}", run.ran_at),
+            ),
+        ];
         UiSurface::col()
             .child(MetricStrip::tuples(metrics, cx))
-            .children(empty.map(|(title, detail)| {
-                PostureBanner::new(NoticeTone::Neutral, title)
-                    .body(detail)
-                    .render(cx)
-            }))
-            .children(visible_sources.enumerate().map(|(doc_ix, doc)| {
-                UiSurface::titled_card(
-                    format!("recipes-doc-{doc_ix}"),
-                    format!(
-                        "{} · {}",
-                        Format::middle_truncate(&doc.relative_path, 58),
-                        Format::plural(doc.hits.len(), "clause", "clauses")
-                    ),
-                    None,
-                    None,
-                    cx,
-                )
-                .when(doc.hits.is_empty(), |card| {
-                    let detail = Format::pick(
-                        doc.had_text,
-                        "No matching clause found in indexed passages. Review the original.",
-                        "No readable passages. Review the original.",
-                    );
-                    card.child(UiSurface::quiet(detail, cx))
-                })
-                .children(doc.hits.into_iter().enumerate().map(|(hit_ix, hit)| {
-                    let row = recipe_match_row(
-                        format!(
-                            "[{}] · matched: {}",
-                            hit.citation,
-                            hit.matched_phrases.join(", ")
-                        ),
-                        Format::end_truncate(&hit.passage.replace('\n', " "), 200),
-                        (
-                            format!("recipes-verify-hit-{doc_ix}-{hit_ix}"),
-                            "Verify & Open",
-                        ),
-                        Some(&run.folder_root),
-                        VerifiedRecipeCitation {
-                            relative_path: hit.relative_path,
-                            citation: hit.citation,
-                            passage: hit.passage,
-                            folder_name: run.folder_name.clone(),
-                        },
-                        locked,
-                        cx,
-                    );
-                    UiSurface::card(format!("recipes-hit-{doc_ix}-{hit_ix}"), cx).child(row)
-                }))
+            .children(empty.map(|(t, d)| banner(NoticeTone::Neutral, t, d, cx)))
+            .children(visible.enumerate().map(|(dix, doc)| {
+                let doc_title = format!(
+                    "{} · {}",
+                    Format::middle_truncate(&doc.relative_path, 58),
+                    Format::plural(doc.hits.len(), "clause", "clauses")
+                );
+                UiSurface::titled_card(format!("recipes-doc-{dix}"), doc_title, None, None, cx)
+                    .when(doc.hits.is_empty(), |c| {
+                        let msg = Format::pick(
+                            doc.had_text,
+                            "No matching clause found. Review the original.",
+                            "No readable passages. Review the original.",
+                        );
+                        c.child(UiSurface::quiet(msg, cx))
+                    })
+                    .children(doc.hits.into_iter().enumerate().map(|(hix, hit)| {
+                        let row = match_row(
+                            format!(
+                                "[{}] · matched: {}",
+                                hit.citation,
+                                hit.matched_phrases.join(", ")
+                            ),
+                            Format::end_truncate(&hit.passage.replace('\n', " "), 200),
+                            (format!("recipes-verify-hit-{dix}-{hix}"), "Verify & Open"),
+                            Some(&run.folder_root),
+                            (
+                                hit.relative_path,
+                                hit.citation,
+                                hit.passage,
+                                &run.folder_name,
+                            ),
+                            locked,
+                            cx,
+                        );
+                        UiSurface::card(format!("recipes-hit-{dix}-{hix}"), cx).child(row)
+                    }))
             }))
     }
 
-    fn render_recipes_draft_tab(
+    fn render_draft_tab(
         &self,
-        sess: &crate::state::AppSession,
+        sess: &AppSession,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let brief_in = ui.recipes_brief_input.clone();
-        let editor = RecipeEditor::from_ui(ui);
-        let editing = ui.recipes_editing_id.is_some();
-        let cloud_err = ui.recipes_cloud_error.clone();
-        let locked = sess.locked;
-        let profile = sess.security_profile;
-        let offline = sess.offline_session_enforced;
+        let (brief_in, title_in, phrases_in) = (
+            ui.recipes_brief_input.clone(),
+            ui.recipes_title_input.clone(),
+            ui.recipes_phrases_input.clone(),
+        );
+        let (editing, cloud_err, cloud_prev) = (
+            ui.recipes_editing_id.is_some(),
+            ui.recipes_cloud_error.clone(),
+            ui.recipes_cloud_preview.clone(),
+        );
         let live_brief = read_input_trimmed(&brief_in, cx);
-        let live_secret_kinds: BTreeSet<_> = PrivacyShield::detect_secrets(&live_brief)
+        let secret_kinds: BTreeSet<_> = PrivacyShield::detect_secrets(&live_brief)
             .into_iter()
             .map(|h| h.kind)
             .collect();
-        let has_secrets = !live_secret_kinds.is_empty();
-        let cloud_blocked_reason = if offline {
-            Some(
-                "Offline Session is enforced: cloud recipe brief preview is disabled. Use Draft Locally or Write Manually.",
-            )
-        } else if !profile.allows_near() {
+        let has_secrets = !secret_kinds.is_empty();
+        let blocked = if sess.offline_session_enforced {
+            Some("Offline Session is enforced: cloud preview disabled. Draft locally or manually.")
+        } else if !sess.security_profile.allows_near() {
             Some("NEAR requires Private cloud. You can still draft locally.")
         } else {
             None
         };
-        // Immediately drop stale cloud previews whenever the user edits the brief text.
-        let active_cloud_prev = ui
-            .recipes_cloud_preview
-            .as_ref()
-            .filter(|p| p.source_brief == live_brief)
-            .cloned();
-
-        let samples = SAMPLE_RECIPE_BRIEFS
-            .iter()
-            .enumerate()
-            .map(|(ix, &(label, text))| {
-                let input = brief_in.clone();
-                recipe_editor_button(
-                    format!("recipes-sample-brief-{ix}"),
-                    label,
-                    Btn::Ghost,
-                    locked,
-                    move |this, window, cx| {
-                        if let Some(input) = &input {
-                            input.update(cx, |st, cx| st.set_value(text, window, cx));
-                        }
-                        this.update_local_ui(cx, |s| {
-                            s.recipes_cloud_preview = None;
-                            s.recipes_cloud_error = None;
-                        });
-                    },
-                    cx,
-                )
-            });
-        let samples = UiSurface::bar().gap_1().children(samples);
-        let brief_for_local = brief_in.clone();
-        let brief_field = brief_in
-            .as_ref()
-            .map(|i| Input::new(i).id("recipes-brief-input").w_full());
-        let draft_editor = editor.clone();
-        UiSurface::col()
+        let active_prev = cloud_prev.filter(|p| p.source_brief == live_brief);
+        let samples =
+            UiSurface::bar()
+                .gap_1()
+                .children(
+                    SAMPLE_RECIPE_BRIEFS
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, &(lbl, txt))| {
+                            editor_btn(
+                                format!("recipes-sample-brief-{ix}"),
+                                lbl,
+                                Btn::Ghost,
+                                locked,
+                                move |t, w, cx| {
+                                    t.apply_sample_brief(txt, w, cx);
+                                },
+                                cx,
+                            )
+                        }),
+                );
+        let sess_c = sess.clone();
+        let draft_btns = UiSurface::row_wrap()
+            .child(editor_btn(
+                "recipes-draft-locally-btn",
+                "Draft Locally (Offline)",
+                Btn::Primary,
+                locked,
+                Self::draft_recipe_locally,
+                cx,
+            ))
+            .child(editor_btn(
+                "recipes-preview-cloud-brief-btn",
+                "Review Cloud Brief (NEAR)…",
+                Btn::Ghost,
+                locked || blocked.is_some() || has_secrets,
+                move |t, _, cx| t.preview_cloud_brief(&sess_c, cx),
+                cx,
+            ));
+        let save_b = editor_btn(
+            "recipes-save-btn",
+            Format::pick(editing, "Update Recipe", "Save Recipe"),
+            Btn::Primary,
+            locked,
+            Self::trigger_save_recipe,
+            cx,
+        );
+        let clear_b = editor_btn(
+            "recipes-clear-editor-btn",
+            "Clear",
+            Btn::Ghost,
+            locked,
+            Self::clear_recipe_editor,
+            cx,
+        );
+        let ed_title = Format::pick(
+            editing,
+            "Edit Saved Recipe",
+            "Create or Save Recipe (1–12 Phrases)",
+        );
+        let ed_sub =
+            "Saved in recipes.sqlite3. Separate phrases with commas, semicolons, or newlines.";
+        let editor_card = UiSurface::titled_card(
+            "recipes-manual-editor-card",
+            ed_title,
+            Some(ed_sub.into()),
+            None,
+            cx,
+        )
+        .when_some(title_in.as_ref(), |el, i| {
+            el.child(Input::new(i).id("recipes-title-input").w_full())
+        })
+        .when_some(phrases_in.as_ref(), |el, i| {
+            el.child(Input::new(i).id("recipes-phrases-input").w_full())
+        })
+        .child(Btn::pair(save_b, clear_b));
+        let hdr_sub =
+            "Describe clauses using fictional terms; no approved folders enter this builder.";
+        let mut col = UiSurface::col()
             .child(UiSurface::section_header(
                 "Draft from Brief (Local Offline or Reviewed Cloud Preview)",
-                Some(
-                    "Describe what clauses to find using fictional terms. None of your approved \
-                     folders, files, or memory ever enter this builder."
-                        .into(),
-                ),
+                Some(hdr_sub.into()),
                 cx,
             ))
             .child(samples)
-            .children(brief_field)
-            .when(has_secrets, |el| {
-                el.child(PostureBanner::new(NoticeTone::ErrorRed, "Secret Detected in Brief").body(format!(
-                        "Remove {} from this brief before previewing or sending to a cloud model.",
-                        live_secret_kinds.into_iter().collect::<Vec<_>>().join(", ")
-                    )).render(cx))
-            })
-            .children(
-                cloud_blocked_reason.map(|msg| {
-                    PostureBanner::new(NoticeTone::Neutral, "Cloud Recipe Drafting Paused").body(msg).render(cx)
-                }),
-            )
-            .child(
-                UiSurface::row_wrap()
-                    .child(recipe_editor_button(
-                        "recipes-draft-locally-btn",
-                        "Draft Locally (Offline)",
-                        Btn::Primary,
-                        locked,
-                        move |this, window, cx| {
-                            let brief = read_input_trimmed(&brief_for_local, cx);
-                            match draft_recipe_locally_from_brief(&brief) {
-                                Ok(draft) => {
-                                    draft_editor.fill(Some(&draft), window, cx);
-                                    this.update_local_ui(cx, |s| {
-                                        s.recipes_editing_id = None;
-                                        s.recipes_cloud_error = None;
-                                        s.status_notice = Some(format!(
-                                            "Drafted '{}' locally with {} — review or edit below \
-                                             then click Save Recipe.",
-                                            draft.title,
-                                            Format::plural(draft.phrases.len(), "phrase", "phrases")
-                                        ));
-                                    });
-                                }
-                                Err(err) => this.set_local_status_notice(err, cx),
-                            }
-                        },
-                        cx,
-                    ))
-                    .child(recipe_editor_button(
-                        "recipes-preview-cloud-brief-btn",
-                        "Review Cloud Brief (NEAR)…",
-                        Btn::Ghost,
-                        locked || cloud_blocked_reason.is_some() || has_secrets,
-                        move |this, _, cx| {
-                            let brief = read_input_trimmed(&brief_in, cx);
-                            let preview =
-                                prepare_cloud_recipe_brief_preview(&brief, profile, offline);
-                            this.update_local_ui(cx, |s| {
-                                (s.recipes_cloud_preview, s.recipes_cloud_error) = match preview {
-                                    Ok(preview) => (Some(preview), None),
-                                    Err(err) => (None, Some(err)),
-                                };
-                            });
-                        },
-                        cx,
-                    )),
-            )
-            .children(cloud_err.map(|err| {
-                PostureBanner::new(NoticeTone::SecurityOrange, "Cloud Brief Preview Blocked").body(err).render(cx)
-            }))
-            .children(
-                active_cloud_prev
-                    .map(|prev| self.render_cloud_brief_preview_card(prev, locked, cx)),
-            )
-            .child(
-                UiSurface::titled_card("recipes-manual-editor-card", Format::pick(
-                        editing,
-                        "Edit Saved Recipe",
-                        "Create or Save Recipe (1–12 Phrases)",
-                    ), Some(
-                        "Persisted directly in <data_dir>/recipes.sqlite3. Separate phrases with \
-                         commas, semicolons, or newlines."
-                            .into(),
-                    ), None, cx)
-                .when_some(editor.title.as_ref(), |el, inp| {
-                    el.child(Input::new(inp).id("recipes-title-input").w_full())
-                })
-                .when_some(editor.phrases.as_ref(), |el, inp| {
-                    el.child(Input::new(inp).id("recipes-phrases-input").w_full())
-                })
-                .child(Btn::pair(
-                    recipe_editor_button(
-                        "recipes-save-btn",
-                        Format::pick(editing, "Update Recipe", "Save Recipe"),
-                        Btn::Primary,
-                        locked,
-                        Self::trigger_save_document_recipe,
-                        cx,
+            .when_some(brief_in.as_ref(), |c, i| {
+                c.child(Input::new(i).id("recipes-brief-input").w_full())
+            });
+        if has_secrets {
+            let list = secret_kinds.into_iter().collect::<Vec<_>>().join(", ");
+            let msg = format!("Remove {list} from this brief before previewing or sending.");
+            col = col.child(banner(
+                NoticeTone::ErrorRed,
+                "Secret Detected in Brief",
+                msg,
+                cx,
+            ));
+        }
+        if let Some(m) = blocked {
+            col = col.child(banner(
+                NoticeTone::Neutral,
+                "Cloud Recipe Drafting Paused",
+                m,
+                cx,
+            ));
+        }
+        col = col.child(draft_btns);
+        if let Some(e) = cloud_err {
+            col = col.child(banner(
+                NoticeTone::SecurityOrange,
+                "Cloud Brief Preview Blocked",
+                e,
+                cx,
+            ));
+        }
+        if let Some(p) = active_prev {
+            let card = preview_card(
+                "recipes-cloud-preview",
+                (
+                    format!("Reviewed Cloud Brief Preview · {}", p.privacy_profile),
+                    format!(
+                        "{} · Preview only (nothing sent; zero documents attached).",
+                        p.destination
                     ),
-                    recipe_editor_button(
-                        "recipes-clear-editor-btn",
-                        "Clear",
-                        Btn::Ghost,
-                        locked,
-                        move |this, window, cx| {
-                            editor.fill(None, window, cx);
-                            this.update_local_ui(cx, |s| s.recipes_editing_id = None);
-                        },
-                        cx,
+                    format!(
+                        "secrets_scrubbed={} | zero_library_attached={}",
+                        p.secrets_scrubbed, p.zero_library_attached
                     ),
-                )),
-            )
-            .into_any_element()
+                    p.wire_preview_json,
+                ),
+                (
+                    "recipes-cloud-copy-prompt",
+                    "Copy Reviewed Prompt",
+                    p.request_prompt,
+                    "Copied reviewed NEAR recipe prompt (0 Library files attached).",
+                    locked,
+                ),
+                ("Close Preview", "Close", |s| s.recipes_cloud_preview = None),
+                cx,
+            );
+            col = col.child(card);
+        }
+        col.child(editor_card).into_any_element()
     }
 
-    fn render_cloud_brief_preview_card(
-        &self,
-        prev: CloudRecipeBriefPreview,
-        locked: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let copy_btn = CopySecretButton::view_plain(
-            "recipes-cloud-copy-prompt",
-            "Copy Reviewed Prompt",
-            prev.request_prompt,
-            locked,
-            |this, cx| {
-                this.set_local_status_notice(
-                    "Copied reviewed NEAR recipe prompt to clipboard (0 Library files attached)."
-                        .into(),
-                    cx,
-                );
-            },
-            cx,
-        );
-        let dismiss_cb = ws_cb(
-            |t, cx| t.update_local_ui(cx, |s| s.recipes_cloud_preview = None),
-            cx,
-        );
-        ClampedPreviewCard::new(
-            "recipes-cloud-preview",
-            (
-                format!("Reviewed Cloud Brief Preview · {}", prev.privacy_profile),
-                format!(
-                    "{} · Preview only (nothing has been sent automatically; zero folders or \
-                     documents attached).",
-                    prev.destination
-                ),
-                format!(
-                    "secrets_scrubbed={} | zero_library_attached={}",
-                    prev.secrets_scrubbed, prev.zero_library_attached
-                ),
-                prev.wire_preview_json,
-            ),
-            ("Close Preview", "Close", dismiss_cb),
-        )
-        .mono_body()
-        .primary(Some(copy_btn))
-        .into_any_element()
-    }
-
-    fn render_recipes_readiness_tab(
+    fn render_readiness_tab(
         &self,
         grants: &[ProjectGrant],
         shelf: &[DocumentRecipe],
-        selected_grant: Option<ProjectGrant>,
-        selected_recipe: DocumentRecipe,
-        sess: &crate::state::AppSession,
+        grant: Option<ProjectGrant>,
+        rec: DocumentRecipe,
+        locked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let running = ui.recipes_readiness_running;
-        let checks = ui.recipes_readiness_checks.clone();
-        let selected_col_id = selected_grant.as_ref().map(|g| g.id.as_str());
-        let has_checks = !checks.is_empty();
-        let locked = sess.locked;
-
-        FormPageBuilder::new("recipes-readiness-tab")
+        let (running, checks) = {
+            let ui = local_ui_entity(&self.window_id, cx).read(cx);
+            (
+                ui.recipes_readiness_running,
+                ui.recipes_readiness_checks.clone(),
+            )
+        };
+        let col_row =
+            self.render_collection_picker(grants, grant.as_ref().map(|g| g.id.as_str()), cx);
+        let choices = recipe_choices("recipes-ready-pick", shelf, &rec, cx);
+        let mut page = FormPageBuilder::new("recipes-readiness-tab")
             .gap(8.0)
             .bare_section("recipes-readiness-controls", cx)
-            .row(self.render_recipes_collection_picker(grants, selected_col_id, cx))
+            .row(col_row)
             .sub(
                 "Recipe to Verify Offline",
-                format!("Selected: {}", selected_recipe.title),
-                recipe_choices("recipes-ready-pick", shelf, &selected_recipe, cx),
+                format!("Selected: {}", rec.title),
+                choices,
                 cx,
             )
             .view_action(
                 "Run Honest Offline Readiness Checks",
-                "Tests real FTS5 document indexing, selected recipe matching, host-runnable \
-                 local model presence, and recipes.sqlite3 readability on this device.",
+                "Tests FTS5 indexing, recipe scan, local model, and recipes.sqlite3.",
                 (
                     "recipes-run-readiness-btn",
                     Format::pick(running, "Checking…", "Test Offline Readiness"),
                     Btn::Primary,
                     locked || running,
                 ),
-                move |t, cx| {
-                    t.trigger_offline_readiness_checks(
-                        selected_grant.clone(),
-                        selected_recipe.clone(),
-                        cx,
-                    )
-                },
+                move |t, cx| t.trigger_readiness_checks(grant.clone(), rec.clone(), cx),
                 cx,
-            )
-            .when(has_checks, |f| {
-                f.bare_section("recipes-readiness-results", cx)
-                    .rows(checks.into_iter().map(|c| {
-                        let (label, tone) = if c.ready {
-                            ("Ready", PrivacyBadgeTone::LocalOnly)
-                        } else {
-                            ("Action Needed", PrivacyBadgeTone::Caution)
-                        };
-                        Row::sub(c.label, c.detail, StatusPill::privacy(label, tone, cx), cx)
-                    }))
-            })
-            .when(!has_checks && !running, |f| {
-                f.standalone(
-                    UiSurface::selectable_text(
-                        "recipes-readiness-empty-note",
-                        "Click Test Offline Readiness above to verify your selected collection, \
-                         recipe, local model, and SQLite shelf before going offline.",
-                        cx,
-                    ),
-                    cx,
-                )
-            })
-            .finish(cx)
-            .into_any_element()
+            );
+        if !checks.is_empty() {
+            page = page
+                .bare_section("recipes-readiness-results", cx)
+                .rows(checks.into_iter().map(|c| {
+                    let (lbl, tone) = if c.ready {
+                        ("Ready", PrivacyBadgeTone::LocalOnly)
+                    } else {
+                        ("Action Needed", PrivacyBadgeTone::Caution)
+                    };
+                    Row::sub(c.label, c.detail, StatusPill::privacy(lbl, tone, cx), cx)
+                }));
+        } else if !running {
+            let note = "Click Test Offline Readiness above to verify your collection, recipe, model, and shelf.";
+            page = page.standalone(
+                UiSurface::selectable_text("recipes-readiness-empty-note", note, cx),
+                cx,
+            );
+        }
+        page.finish(cx).into_any_element()
     }
 
-    fn render_recipes_jsonl_tab(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
-        let ui = local_ui_entity(&self.window_id, cx).read(cx);
-        let fmt = ui.recipe_format;
-        let running = ui.recipe_running;
-        let preview = ui.recipe_preview.clone();
+    fn render_jsonl_tab(&self, locked: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (fmt, running, preview) = {
+            let ui = local_ui_entity(&self.window_id, cx).read(cx);
+            (
+                ui.recipe_format,
+                ui.recipe_running,
+                ui.recipe_preview.clone(),
+            )
+        };
         let ws = self.service.workspace_agent_snapshot();
-        let threads = ws.thread_summaries.len();
-        let msgs: usize = ws.thread_summaries.iter().map(|t| t.message_count).sum();
-        let preview_el = preview.map(|r| self.render_recipe_preview_section(r, locked, cx));
-        const FMTS: &[(&str, &str)] = &[
-            ("ChatML JSONL", "ChatML JSONL"),
-            ("ShareGPT JSONL", "ShareGPT JSONL"),
-            ("DPO JSONL", "DPO JSONL"),
-            ("GRPO JSONL", "GRPO JSONL"),
-        ];
+        let threads = Format::plural(ws.thread_summaries.len(), "thread", "threads");
+        let msgs = Format::plural(
+            ws.thread_summaries.iter().map(|t| t.message_count).sum(),
+            "message",
+            "messages",
+        );
+        let prev_el = preview.map(|res| self.render_jsonl_preview(res, locked, cx));
+        let fmt_row = self.local_choice_row(
+            "Export Dataset Format",
+            "Secrets are scrubbed with PrivacyShield::scrub_secrets before formatting.",
+            ("recipe-fmt", JSONL_FORMATS, fmt),
+            |s, lbl| {
+                if s.recipe_format != lbl {
+                    s.recipe_format = lbl;
+                    s.recipe_preview = None;
+                }
+            },
+            cx,
+        );
         FormPageBuilder::new("recipes-jsonl-tab")
             .gap(8.0)
             .section_sub(
                 "recipes-builder-group",
                 "Scrubbed Chat JSONL Export",
-                "Build Privacy-Shield-scrubbed ChatML, ShareGPT, DPO, and GRPO training \
-                 JSONL over real local workspace conversations (Wave 6B tool).",
+                "Build scrubbed ChatML, ShareGPT, DPO, and GRPO JSONL over local chats.",
                 cx,
             )
-            .row(self.local_choice_row(
-                "Export Dataset Format",
-                "Secrets are scrubbed with PrivacyShield::scrub_secrets before formatting.",
-                ("recipe-fmt", FMTS, fmt),
-                |s, lbl| {
-                    if s.recipe_format != lbl {
-                        s.recipe_format = lbl;
-                        s.recipe_preview = None;
-                    }
-                },
-                cx,
-            ))
+            .row(fmt_row)
             .view_action(
                 "Generate Scrubbed Recipe Preview",
-                format!(
-                    "Target format: {fmt} · Live workspace: {} ({}).",
-                    Format::plural(threads, "thread", "threads"),
-                    Format::plural(msgs, "message", "messages"),
-                ),
+                format!("Target format: {fmt} · Live workspace: {threads} ({msgs})."),
                 (
                     "recipe-preview-run",
                     Format::pick(running, "Scrubbing…", "Preview Recipe"),
@@ -1717,8 +1644,88 @@ impl WorkspaceWindow {
                 move |t, cx| t.trigger_recipe_preview(fmt, cx),
                 cx,
             )
-            .when_some(preview_el, |f, el| f.standalone(el, cx))
+            .when_some(prev_el, |f, el| f.standalone(el, cx))
             .finish(cx)
+            .into_any_element()
+    }
+
+    fn render_jsonl_preview(
+        &self,
+        res: RecipePreviewResult,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if res.raw_turn_count == 0 {
+            let body = format!(
+                "Inspected local threads for {} (0 with messages). Start a chat first.",
+                res.format
+            );
+            return banner(
+                NoticeTone::InfoBlue,
+                "No Local Conversation Turns to Export",
+                body,
+                cx,
+            )
+            .into_any_element();
+        }
+        let trunc = Format::pick(
+            res.truncated_preview,
+            " Preview shows leading lines; Copy copies full scrubbed JSONL.",
+            "",
+        );
+        let th = Format::plural(res.thread_count, "thread", "threads");
+        let tu = Format::plural(res.raw_turn_count, "turn", "turns");
+        let sc = Format::plural(res.secrets_redacted, "secret", "secrets");
+        let tk = Format::plural(res.approx_tokens, "token", "tokens");
+        let metrics = [
+            (
+                "Threads & Turns",
+                format!("{} / {}", res.thread_count, res.raw_turn_count),
+                format!(
+                    "{} unique ({} deduped)",
+                    res.included_record_count, res.deduped_count
+                ),
+            ),
+            (
+                "Secrets Redacted",
+                res.secrets_redacted.to_string(),
+                "PrivacyShield::scrub_secrets".into(),
+            ),
+            (
+                "Scrubbed Output",
+                Format::bytes(res.output_bytes as u64),
+                format!("~{tk} · {}", res.format),
+            ),
+        ];
+        let meta = format!(
+            "format={} | records={} | deduped={} | secrets_redacted={} | bytes={}",
+            res.format,
+            res.included_record_count,
+            res.deduped_count,
+            res.secrets_redacted,
+            res.output_bytes
+        );
+        let card = preview_card(
+            "recipe-preview",
+            (
+                format!("Scrubbed {} Preview", res.format),
+                format!("Computed locally over {th} ({tu}, {sc} redacted).{trunc}"),
+                meta,
+                res.preview_excerpt,
+            ),
+            (
+                "recipe-preview-copy-btn",
+                "Copy Scrubbed JSONL",
+                res.full_jsonl,
+                "Copied full scrubbed recipe JSONL.",
+                locked,
+            ),
+            ("Clear Preview", "Clear", |s| s.recipe_preview = None),
+            cx,
+        );
+        UiSurface::col()
+            .child(MetricStrip::tuples(metrics, cx))
+            .child(card)
             .into_any_element()
     }
 }

@@ -47,7 +47,6 @@ use cloak_core::provider_registry::{
     ProviderDefinition, ProviderRegistry,
 };
 use cloak_core::security_profile::{PlatformKind, SecurityProfile};
-use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_core::vault::WalletKind;
@@ -56,25 +55,16 @@ use cloak_core::{
     fetch_gray_catalog_snapshot, fetch_gray_key_status, probe_blackthorn_bridge,
     validate_blackthorn_port,
 };
-use cloak_desktop_service::{
-    BoundlessRailKind, BoundlessSessionScopeKind, DesktopService, TurnNearProof,
-    parse_usd_micros_checked, validate_boundless_session_budget,
-};
+use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, BreakUiMode, Btn, FormPageBuilder, Format, InputCap, LucideIcon,
-    NoticeTone, Row, StatusPill, ThemeTokens, UiSurface, act_btn, action_group, action_row, banner,
-    btn, btn_pair, check_row, choice_btn, choice_strip, col, end_truncate, format_thousands,
-    format_usd_micros, grouped_rows, human_plural, kv_row, kv_sub, maybe_group_rows, metrics_rows,
-    middle_truncate, padded_quiet, pick, quiet_value, row_sub, row_wrap, scroll_pane,
-    section_heading_xs, section_sub, selectable_mono, selectable_row, selectable_text,
-    settings_group, switch_row, v_btn, v_ghost, v_row_btn,
+    ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone,
+    PostureBanner, Row, SectionTabs, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::Button,
-    h_flex,
     input::{Input, InputEvent},
     v_flex,
 };
@@ -105,7 +95,8 @@ impl Global for CloudJobStore {}
 const MAX_CLOUD_HTTP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VAULT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_NEAR_ATTEST_MODEL: &str = "deepseek-ai/DeepSeek-V3.1";
-const BOUNDLESS_PLANS_PROMO_URL: &str = "https://inference.boundless.network/plans?promo=CLOAK";
+const TOR_ON_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_on;
+const TOR_OFF_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_off;
 
 fn provider_vault_route_id(key: CloudProviderKey, ui: &CloudUiState) -> &'static str {
     match key {
@@ -126,8 +117,7 @@ fn provider_wallet_kind(key: CloudProviderKey, ui: &CloudUiState) -> Option<Wall
 }
 
 fn provider_accepts_api_key(key: CloudProviderKey, def: Option<&ProviderDefinition>) -> bool {
-    key == CloudProviderKey::Orbio
-        || key == CloudProviderKey::Boundless
+    matches!(key, CloudProviderKey::Orbio | CloudProviderKey::Boundless)
         || def.is_some_and(|d| {
             matches!(
                 d.auth_type,
@@ -254,7 +244,7 @@ fn extract_http_error_summary(status: u16, body: &[u8]) -> String {
         429 => "Rate limited by upstream provider.".into(),
         _ => format!("Upstream returned HTTP {status}."),
     });
-    format!("HTTP {status}: {}", end_truncate(&detail, 140))
+    format!("HTTP {status}: {}", Format::end_truncate(&detail, 140))
 }
 
 fn parse_venice_rate_limits_body(
@@ -447,6 +437,89 @@ async fn probe_provider_health_live(ctx: ProviderProbeContext) -> ProviderProbeO
         .unwrap_or_else(|e| *e)
 }
 
+async fn probe_blackthorn_live(
+    ctx: &ProviderProbeContext,
+) -> Result<ProviderProbeOutcome, Box<ProviderProbeOutcome>> {
+    let (profile, offline) = (ctx.stamp.effective_profile, ctx.stamp.offline);
+    let bundle = match fetch_and_verify_blackthorn_attestation(
+        profile,
+        offline,
+        ctx.via_tor,
+        ctx.tor_proxy.as_deref(),
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => {
+            let mut out = *ctx.diag("Could not check the live Blackthorn policy", &e);
+            out.blackthorn_bridge_probe =
+                probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port)
+                    .await
+                    .ok();
+            return Ok(out);
+        }
+    };
+    let policy_ok = bundle.verified && bundle.sigstore_verified;
+    let mut notes = Vec::new();
+    if policy_ok {
+        let path = cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir);
+        if reject_symlink_path(&path).is_ok() {
+            if let Err(err) = cloak_core::mutate_blackthorn_state(&ctx.data_dir, |st| {
+                st.last_attestation = Some(bundle.clone());
+                Ok(())
+            }) {
+                notes.push(format!("Could not save the proof. {}", redacted_error(err)));
+            }
+        } else {
+            notes.push("Could not save the proof. Check the Blackthorn storage path.".into());
+        }
+    } else {
+        notes.push(bundle.summary.clone());
+    }
+    let cli_report = if ctx.via_tor {
+        None
+    } else {
+        match super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir.clone(), ctx.stamp)
+            .await
+        {
+            Ok(report) => report,
+            Err(err) => {
+                notes.push(format!("Hardware check unavailable. {err}"));
+                None
+            }
+        }
+    };
+    let bridge_probe = match probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port).await {
+        Ok(probe) => {
+            notes.push(probe.detail.clone());
+            Some(probe)
+        }
+        Err(err) => {
+            notes.push(format!(
+                "Could not check the bridge. {}",
+                redacted_error(err)
+            ));
+            None
+        }
+    };
+    let cli_ok = cli_report.as_ref().is_none_or(|r| r.verified);
+    let bridge_ok = bridge_probe.as_ref().is_some_and(|b| b.reachable);
+    let summary = if !policy_ok {
+        "Blackthorn policy verification failed"
+    } else if !cli_ok {
+        "Policy & Sigstore verified · Hardware verification failed"
+    } else if bridge_ok {
+        "Policy, Sigstore & bridge verified"
+    } else {
+        "Policy & Sigstore verified · Start Local Bridge to chat"
+    };
+    let mut out = ctx.report(policy_ok && cli_ok, summary, Some(notes.join(" ")));
+    out.blackthorn_attestation = Some(bundle);
+    out.blackthorn_cli_report = cli_report;
+    out.blackthorn_bridge_probe = bridge_probe;
+    Ok(out)
+}
+
 async fn probe_provider_health_inner(
     ctx: &ProviderProbeContext,
 ) -> Result<ProviderProbeOutcome, Box<ProviderProbeOutcome>> {
@@ -485,7 +558,7 @@ async fn probe_provider_health_inner(
             |n| {
                 format!(
                     "Antseed loopback proxy reachable ({})",
-                    human_plural(n, "model", "models")
+                    Format::plural(n, "model", "models")
                 )
             },
         );
@@ -498,84 +571,7 @@ async fn probe_provider_health_inner(
         "Requests stopped cleanly instead of falling back to direct HTTPS."
     );
     if ctx.key == CloudProviderKey::Blackthorn {
-        let bundle = match fetch_and_verify_blackthorn_attestation(
-            profile,
-            offline,
-            ctx.via_tor,
-            ctx.tor_proxy.as_deref(),
-        )
-        .await
-        {
-            Ok(bundle) => bundle,
-            Err(e) => {
-                let mut out = *ctx.diag("Could not check the live Blackthorn policy", &e);
-                out.blackthorn_bridge_probe =
-                    probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port)
-                        .await
-                        .ok();
-                return Ok(out);
-            }
-        };
-        let policy_ok = bundle.verified && bundle.sigstore_verified;
-        let mut notes = Vec::new();
-        if policy_ok {
-            let path = cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir);
-            if reject_symlink_path(&path).is_ok() {
-                if let Err(err) = cloak_core::mutate_blackthorn_state(&ctx.data_dir, |st| {
-                    st.last_attestation = Some(bundle.clone());
-                    Ok(())
-                }) {
-                    notes.push(format!("Could not save the proof. {}", redacted_error(err)));
-                }
-            } else {
-                notes.push("Could not save the proof. Check the Blackthorn storage path.".into());
-            }
-        } else {
-            notes.push(bundle.summary.clone());
-        }
-        let cli_report = if ctx.via_tor {
-            None
-        } else {
-            match super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir.clone(), ctx.stamp)
-                .await
-            {
-                Ok(report) => report,
-                Err(err) => {
-                    notes.push(format!("Hardware check unavailable. {err}"));
-                    None
-                }
-            }
-        };
-        let bridge_probe =
-            match probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port).await {
-                Ok(probe) => {
-                    notes.push(probe.detail.clone());
-                    Some(probe)
-                }
-                Err(err) => {
-                    notes.push(format!(
-                        "Could not check the bridge. {}",
-                        redacted_error(err)
-                    ));
-                    None
-                }
-            };
-        let cli_ok = cli_report.as_ref().is_none_or(|r| r.verified);
-        let bridge_ok = bridge_probe.as_ref().is_some_and(|b| b.reachable);
-        let summary = if !policy_ok {
-            "Blackthorn policy verification failed"
-        } else if !cli_ok {
-            "Policy & Sigstore verified · Hardware verification failed"
-        } else if bridge_ok {
-            "Policy, Sigstore & bridge verified"
-        } else {
-            "Policy & Sigstore verified · Start Local Bridge to chat"
-        };
-        let mut out = ctx.report(policy_ok && cli_ok, summary, Some(notes.join(" ")));
-        out.blackthorn_attestation = Some(bundle);
-        out.blackthorn_cli_report = cli_report;
-        out.blackthorn_bridge_probe = bridge_probe;
-        return Ok(out);
+        return probe_blackthorn_live(ctx).await;
     }
     if ctx.key == CloudProviderKey::Orbio
         && read_bounded_regular_file_if_present(
@@ -622,7 +618,7 @@ async fn probe_provider_health_inner(
         ),
         None => (None, None),
     };
-    let via = pick(ctx.via_tor, "via Tor", "direct HTTPS");
+    let via = Format::pick(ctx.via_tor, "via Tor", "direct HTTPS");
     if ctx.key == CloudProviderKey::Gray {
         let proxy = ctx.tor_proxy.as_deref();
         let Some(key) = api_key else {
@@ -632,7 +628,7 @@ async fn probe_provider_health_inner(
             return Ok(ctx.ok(
                 format!(
                     "Gray.ai lists {} ({via})",
-                    human_plural(cat.models.len(), "model", "models")
+                    Format::plural(cat.models.len(), "model", "models")
                 ),
                 Some("Add your Gray.ai API key to check your balance and chat.".into()),
             ));
@@ -642,10 +638,10 @@ async fn probe_provider_health_inner(
             .map_err(|e| ctx.diag("Could not check the Gray.ai key", e))?;
         let mut d = vec![st.balance_micro_usd.map_or_else(
             || "Gray.ai did not report a balance.".into(),
-            |b| format!("Balance {}", format_usd_micros(b)),
+            |b| format!("Balance {}", Format::usd_micros(b)),
         )];
         if let Some(rem) = st.limit_remaining_micro_usd {
-            d.push(format!("Key limit remaining {}", format_usd_micros(rem)));
+            d.push(format!("Key limit remaining {}", Format::usd_micros(rem)));
         }
         if st.trusted_hosts_only {
             d.push("This key requires trusted hosts.".into());
@@ -704,7 +700,7 @@ async fn probe_provider_health_inner(
             );
             let summary = format!(
                 "Venice API key {} ({via})",
-                pick(
+                Format::pick(
                     permitted,
                     "& rate limits synced",
                     "restricted (accessPermitted=false)"
@@ -736,7 +732,7 @@ async fn probe_provider_health_inner(
             let ok = !tees.is_empty();
             let s = format!(
                 "OpenGradient TEE registry {} ({via})",
-                pick(ok, "reachable", "returned 0 active TEEs")
+                Format::pick(ok, "reachable", "returned 0 active TEEs")
             );
             return Ok(ctx.report(ok, s, Some(parts.join(" · "))));
         }
@@ -759,8 +755,8 @@ async fn probe_provider_health_inner(
                 )
                 .await
                 .map_err(|e| ctx.diag("NEAR hardware attestation appraisal failed", e))?;
-            let key_short = middle_truncate(&proof.model_key, 20);
-            let tls_short = middle_truncate(&proof.gateway_tls_key_sha256, 20);
+            let key_short = Format::middle_truncate(&proof.model_key, 20);
+            let tls_short = Format::middle_truncate(&proof.gateway_tls_key_sha256, 20);
             let mut out = ctx.ok(
                 format!("NEAR hardware enclave verified ({summary})"),
                 Some(format!(
@@ -775,7 +771,7 @@ async fn probe_provider_health_inner(
         _ => {}
     }
 
-    let base = pick(
+    let base = Format::pick(
         ctx.key == CloudProviderKey::Orbio,
         ORBIO_API_V1_BASE,
         ctx.base_url.trim_end_matches('/'),
@@ -790,7 +786,7 @@ async fn probe_provider_health_inner(
         format!("{} endpoint unreachable", ctx.key.short_label()),
         Some(models_url.clone())
     )?;
-    let auth = pick(api_key.is_some(), "authenticated", "unauthenticated probe");
+    let auth = Format::pick(api_key.is_some(), "authenticated", "unauthenticated probe");
     let models = count_models_in_json(&bytes)
         .map_or_else(|| format!("HTTP {code}"), |n| format!("{n} live models"));
     let mut out = ctx.ok(
@@ -868,7 +864,7 @@ impl ProviderPanel<'_> {
             .first()
             .filter(|_| key == CloudProviderKey::Near)
             .map(|m| m.upstream_model_id.clone());
-        btn(
+        Btn::of(
             id,
             label,
             Btn::Primary,
@@ -887,7 +883,7 @@ pub(super) fn cloud_action(
 }
 
 fn provider_error_card(radius: f32, cx: &App) -> Div {
-    col()
+    UiSurface::col()
         .px_3()
         .gap_1()
         .rounded(px(radius))
@@ -897,12 +893,12 @@ fn provider_error_card(radius: f32, cx: &App) -> Div {
 }
 
 fn tor_blocked_banner(provider: &str, cx: &App) -> Div {
-    banner(
+    PostureBanner::new(
         NoticeTone::SecurityOrange,
         format!("{provider} Tor routing enabled, but Tor is stopped"),
-        "Requests stop cleanly instead of falling back to direct HTTPS.",
-        cx,
     )
+    .body("Requests stop cleanly instead of falling back to direct HTTPS.")
+    .render(cx)
 }
 
 fn pearl_draft_text(ui: &CloudUiState, cx: &App) -> String {
@@ -912,7 +908,7 @@ fn pearl_draft_text(ui: &CloudUiState, cx: &App) -> String {
         .unwrap_or_else(|| ui.pearl_custom_url_draft.clone())
 }
 
-fn reset_cloud_transport(st: &mut CloudUiState) {
+pub(super) fn reset_cloud_transport(st: &mut CloudUiState) {
     st.abort_in_flight_network_ops();
     st.refresh_generation = st.refresh_generation.saturating_add(1);
     st.venice_live = None;
@@ -939,9 +935,6 @@ enum CloudRow {
     ),
     El(AnyElement),
 }
-
-const TOR_ON_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_on;
-const TOR_OFF_SUB: &str = cloak_core::ui_settings_spec::SETTING_CLOUD_ROUTE_TOR.human_off;
 
 impl CloudUiState {
     fn needs_lock_cleanup(&self) -> bool {
@@ -1043,14 +1036,14 @@ impl WorkspaceWindow {
     ) -> Option<GuardToken> {
         let mut token = self.cloud_scope(cx)?;
         let st = self.cloud_state(cx)?;
-        if st.live_stamp(
+        let live = st.live_stamp(
             token.policy_epoch,
             token.service_gen,
             token.profile,
             token.offline,
             token.tor_available,
-        ) != start
-        {
+        );
+        if live != start {
             return None;
         }
         token.domain_gen = gen_of(st);
@@ -1124,11 +1117,11 @@ impl WorkspaceWindow {
         mutate: fn(&mut CloudUiState, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        switch_row(
+        Row::view_switch(
             title,
             sub,
             (id, checked, false),
-            cx.listener(move |this, v: &bool, _, cx| this.update_cloud_ui(cx, |st| mutate(st, *v))),
+            move |this, v, cx| this.update_cloud_ui(cx, |st| mutate(st, v)),
             cx,
         )
     }
@@ -1142,18 +1135,18 @@ impl WorkspaceWindow {
         on_toggle: fn(&mut CloudUiState, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        switch_row(
+        Row::view_switch(
             title,
             sub,
             (id, checked, self.session.read(cx).locked),
-            cx.listener(move |this, v: &bool, _, cx| {
+            move |this, v, cx| {
                 if this.live_cloud_stamp(cx).is_some() {
                     this.update_cloud_ui(cx, |st| {
                         reset_cloud_transport(st);
-                        on_toggle(st, *v);
+                        on_toggle(st, v);
                     });
                 }
-            }),
+            },
             cx,
         )
     }
@@ -1166,7 +1159,7 @@ impl WorkspaceWindow {
         mutate: fn(&mut CloudUiState, T),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        row_sub(title, sub, self.cloud_choices(spec, mutate, cx), cx)
+        Row::sub(title, sub, self.cloud_choices(spec, mutate, cx), cx)
     }
 
     fn cloud_choices<T: Copy + PartialEq + 'static>(
@@ -1176,7 +1169,7 @@ impl WorkspaceWindow {
         cx: &Context<Self>,
     ) -> Div {
         let (wid, weak) = (self.window_id.clone(), cx.weak_entity());
-        choice_strip(id, items, active, move |val, _, cx| {
+        SectionTabs::choices(id, items, active, move |val, _, cx| {
             mutate(
                 cx.default_global::<CloudSphereGlobal>().entry_mut(&wid),
                 val,
@@ -1392,11 +1385,9 @@ impl WorkspaceWindow {
                             .filter(|s| start.matches_session(s))
                             .ok_or("Cloak locked or the session changed.")?;
                         let notice = match write_provider_api_key_in(&data_dir, route_id, key)? {
-                            Some(mask) => {
-                                format!(
-                                    "Saved the {route_id} API key ({mask}) in encrypted storage."
-                                )
-                            }
+                            Some(mask) => format!(
+                                "Saved the {route_id} API key ({mask}) in encrypted storage."
+                            ),
                             None => format!("Removed the {route_id} API key."),
                         };
                         svc.door_gateway_reload_credentials();
@@ -1427,7 +1418,7 @@ impl WorkspaceWindow {
                         Err(err) => st.set_notice(
                             format!(
                                 "Could not {} the {route_id} API key: {err}",
-                                pick(removing, "remove", "save")
+                                Format::pick(removing, "remove", "save")
                             ),
                             start,
                         ),
@@ -1878,7 +1869,7 @@ impl WorkspaceWindow {
                         .map(|s| {
                             format!(
                                 "Orbio connected ({} granted).",
-                                human_plural(s.granted_scopes.len(), "scope", "scopes")
+                                Format::plural(s.granted_scopes.len(), "scope", "scopes")
                             )
                         })
                         .map_err(redacted_error)
@@ -2073,7 +2064,7 @@ impl WorkspaceWindow {
                 });
             }
             if let Some(addr) = wallet_addr {
-                parts.push(format!("Wallet {}", middle_truncate(addr, 18)));
+                parts.push(format!("Wallet {}", Format::middle_truncate(addr, 18)));
             }
             if key == CloudProviderKey::OpenGradient && vault.opengradient_auth_present {
                 parts.push("OpenGradient CLI-auth session present".into());
@@ -2094,15 +2085,15 @@ impl WorkspaceWindow {
             parts.push(format!("Backing: {}", vault.backing_label));
             parts.join(" · ")
         };
-        let mut rows = vec![v_row_btn(
+        let mut rows = vec![Row::view_action(
             format!("Encrypted SecretStore · route '{route_id}'"),
             vault_sub,
             (
                 format!("cloud-vault-refresh-{}", key.id()),
-                pick(
+                Format::pick(
                     checking,
                     "Checking…",
-                    pick(denied, "Retry access", "Refresh Vault"),
+                    Format::pick(denied, "Retry access", "Refresh Vault"),
                 ),
                 Btn::Ghost,
                 hidden || ui.provider_key.busy || ui.vault_scan.busy,
@@ -2112,14 +2103,14 @@ impl WorkspaceWindow {
         )];
         if accepts_key {
             let existing = ui.provider_key_inputs.get(route_id).cloned();
-            let controls = row_wrap()
+            let controls = UiSurface::row_wrap()
                 .gap_1()
-                .child(btn(
+                .child(Btn::of(
                     format!("cloud-key-edit-{}", key.id()),
-                    pick(
+                    Format::pick(
                         existing.is_some(),
                         "Focus Key Field",
-                        pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
+                        Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
                     ),
                     Btn::Ghost,
                     live_disabled,
@@ -2134,7 +2125,7 @@ impl WorkspaceWindow {
                             .cloned()
                             .unwrap_or_else(|| {
                                 let created = cx.new(|cx| {
-                                    cloak_ui_kit::capped_input(
+                                    InputCap::capped_input(
                                         w,
                                         cx,
                                         format!("Paste {route_id} API key…"),
@@ -2152,7 +2143,7 @@ impl WorkspaceWindow {
                     }),
                 ))
                 .when(saved_mask.is_some(), |r| {
-                    r.child(btn(
+                    r.child(Btn::of(
                         format!("cloud-key-clear-{}", key.id()),
                         "Clear Key",
                         Btn::Danger,
@@ -2168,9 +2159,9 @@ impl WorkspaceWindow {
                         }),
                     ))
                 });
-            rows.push(row_sub(
+            rows.push(Row::sub(
                 "Provider API Key (Masked)",
-                pick(
+                Format::pick(
                     sess_locked,
                     "Unlock Cloak to save or remove provider API keys.",
                     "Stored encrypted in credentials.enc (exact store read by live inference). Raw keys are never logged or displayed.",
@@ -2192,10 +2183,14 @@ impl WorkspaceWindow {
                                 .mask_toggle()
                                 .w_full(),
                         )
-                        .child(btn_pair(
-                            btn(
+                        .child(Btn::pair(
+                            Btn::of(
                                 format!("cloud-key-save-{}", key.id()),
-                                pick(ui.provider_key.busy, "Saving…", "Save to SecretStore"),
+                                Format::pick(
+                                    ui.provider_key.busy,
+                                    "Saving…",
+                                    "Save to SecretStore",
+                                ),
                                 Btn::Primary,
                                 sess_locked || ui.provider_key.busy,
                                 cx.listener(move |this, _, w, cx| {
@@ -2204,7 +2199,7 @@ impl WorkspaceWindow {
                                     this.change_provider_key_action(route_id, Some(raw), cx);
                                 }),
                             ),
-                            act_btn(
+                            Btn::act(
                                 format!("cloud-key-close-{}", key.id()),
                                 "Close",
                                 Btn::Ghost,
@@ -2244,7 +2239,7 @@ impl WorkspaceWindow {
                 "You can check available models before adding an API key.".into()
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
-                let via = pick(
+                let via = Format::pick(
                     ui.provider_uses_tor(key, stamp.effective_profile),
                     "Tor",
                     "the selected route",
@@ -2257,17 +2252,17 @@ impl WorkspaceWindow {
         } else {
             format!("cloud-health-probe-{}", key.id())
         };
-        let probe_btns = row_wrap()
+        let probe_btns = UiSurface::row_wrap()
             .gap_1()
             .child(panel.probe_button(
                 probe_id,
-                pick(checking || probe_busy, "Checking…", probe_label),
+                Format::pick(checking || probe_busy, "Checking…", probe_label),
                 !can_probe,
                 endpoint.unwrap_or_default(),
                 cx,
             ))
             .when(probe_busy, |r| {
-                r.child(v_ghost(
+                r.child(Btn::v_ghost(
                     format!("cloud-health-cancel-{}", key.id()),
                     "Cancel",
                     |this, cx| {
@@ -2281,8 +2276,8 @@ impl WorkspaceWindow {
                     cx,
                 ))
             });
-        rows.push(row_sub(probe_title, probe_sub, probe_btns, cx));
-        col()
+        rows.push(Row::sub(probe_title, probe_sub, probe_btns, cx));
+        UiSurface::col()
             .when_some(health, |el, r| {
                 let tone = if r.ok {
                     NoticeTone::LiveGreen
@@ -2292,9 +2287,13 @@ impl WorkspaceWindow {
                 let detail = r
                     .detail
                     .unwrap_or_else(|| "Verified live against endpoint.".into());
-                el.child(banner(tone, r.summary, detail, cx))
+                el.child(PostureBanner::new(tone, r.summary).body(detail).render(cx))
             })
-            .child(grouped_rows(format!("vault-health-{}", key.id()), rows, cx))
+            .child(UiSurface::group_rows(
+                format!("vault-health-{}", key.id()),
+                rows,
+                cx,
+            ))
     }
 
     pub(super) fn render_provider_detail(
@@ -2334,20 +2333,20 @@ impl WorkspaceWindow {
                 schema.subtitle
             ),
         };
-        let content = col()
+        let content = UiSurface::col()
             .flex_shrink_0()
             .gap_4()
             .when_else(
                 schema.key == CloudProviderKey::Boundless,
                 |el| el.child(self.boundless_header(ui.boundless_method, cx)),
-                |el| el.child(section_sub(schema.display_name.clone(), header_sub, cx)),
+                |el| el.child(UiSurface::section_header(schema.display_name.clone(), Some(header_sub.into()), cx)),
             )
             .when(self.break_ui_mode(cx) == BreakUiMode::WorstCase, |el| {
                 el.child(
                     provider_error_card(10., cx)
                         .py_2p5()
-                        .child(section_heading_xs("Worst-Case Upstream Error & Long Model ID Stress Check"))
-                        .child(selectable_text(
+                        .child(UiSurface::heading_xs("Worst-Case Upstream Error & Long Model ID Stress Check"))
+                        .child(UiSurface::selectable_text(
                             "cloud-worst-error-diag",
                             "HTTP 503 upstream_zdr_pool_exhausted: \
                              organization/enterprise-eu-strict-zero-retention-confidential-\
@@ -2364,15 +2363,14 @@ impl WorkspaceWindow {
                     note
                 };
                 let tone = if schema.platform_supported { NoticeTone::Neutral } else { NoticeTone::SecurityOrange };
-                el.child(banner(tone, "Platform & Runtime Scope", note, cx))
+                el.child(PostureBanner::new(tone, "Platform & Runtime Scope").body(note).render(cx))
             })
             .when(def_opt.is_none(), |el| {
-                el.child(banner(
-                    NoticeTone::SecurityOrange,
-                    format!("Route '{active_id}' unavailable"),
-                    "This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.",
-                    cx,
-                ))
+                el.child(
+                    PostureBanner::new(NoticeTone::SecurityOrange, format!("Route '{active_id}' unavailable"))
+                        .body("This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.")
+                        .render(cx),
+                )
             })
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
             .child(self.render_provider_vault_and_health_group(panel, cx))
@@ -2383,36 +2381,26 @@ impl WorkspaceWindow {
                     PaymentVisibility::FreeLocal => "Free on this device".into(),
                     PaymentVisibility::UnlinkableEthDeposit => "Unlinkable ETH deposit".into(),
                     PaymentVisibility::OnchainWallet => "Self-custodial on-chain wallet".into(),
-                    PaymentVisibility::AccountBilled {
-                        metering_delay_note,
-                    } => metering_delay_note
-                        .clone()
-                        .unwrap_or_else(|| "Billed to provider account".into()),
+                    PaymentVisibility::AccountBilled { metering_delay_note } => {
+                        metering_delay_note.clone().unwrap_or_else(|| "Billed to provider account".into())
+                    }
                 };
                 let verification = match schema.key {
-                    CloudProviderKey::Blackthorn => {
-                        "The local bridge checks the GPU during inference."
-                    }
+                    CloudProviderKey::Blackthorn => "The local bridge checks the GPU during inference.",
                     CloudProviderKey::Gray => "Cloak does not verify Gray.ai receipt IDs.",
                     _ => verification_status_label(pm.verification_status),
                 };
                 let mut pm_rows: Vec<AnyElement> = [
-                    (
-                        "Execution location",
-                        execution_location_label(pm.execution_location),
-                    ),
+                    ("Execution location", execution_location_label(pm.execution_location)),
                     ("Account linkage", account_linkage_label(pm.account_linkage)),
-                    (
-                        "Plaintext visibility",
-                        plaintext_access_label(pm.plaintext_access),
-                    ),
+                    ("Plaintext visibility", plaintext_access_label(pm.plaintext_access)),
                     ("Verification status", verification),
                 ]
                 .into_iter()
-                .map(|(k, v)| kv_row(k, None, v, cx))
+                .map(|(k, v)| Row::kv(k, None, v, cx))
                 .collect();
                 pm_rows.extend([
-                    kv_sub(
+                    Row::kv_sub(
                         "Tor & cancellation",
                         tor_support_label(def.tor_support),
                         cancellation_label(def.cancellation_semantics),
@@ -2425,7 +2413,7 @@ impl WorkspaceWindow {
                             "{} ({} origin(s)) · {}",
                             panel.base_url(),
                             def.allowed_origins.len(),
-                            end_truncate(&payment, 96)
+                            Format::end_truncate(&payment, 96)
                         ),
                         "Selectable URL",
                         cx,
@@ -2434,30 +2422,28 @@ impl WorkspaceWindow {
                 let pm_sub = format!(
                     "Checked {} · {}",
                     pm.retention_policy.checked_at,
-                    end_truncate(&pm.retention_policy.policy_source, 96)
+                    Format::end_truncate(&pm.retention_policy.policy_source, 96)
                 );
-                el.child(action_group(
-                    format!("pm-{}", schema.key.id()),
-                    "6-Axis Privacy Fact Matrix",
-                    Some(pm_sub.into()),
-                    pm_rows,
-                    cx,
-                ))
-                    .child(section_sub(
-                        format!("Capabilities & Catalog Models ({})", human_plural(schema.models.len(), "model", "models")),
+                let yn = |b| Format::pick(b, "Yes", "No");
+                el.child(
+                    UiSurface::col()
+                        .child(UiSurface::section_header("6-Axis Privacy Fact Matrix", Some(pm_sub.into()), cx))
+                        .child(UiSurface::group_rows(format!("pm-{}", schema.key.id()), pm_rows, cx)),
+                )
+                .child(UiSurface::section_header(
+                    format!("Capabilities & Catalog Models ({})", Format::plural(schema.models.len(), "model", "models")),
+                    Some(
                         format!(
                             "Streaming: {} · Tools: {} · Vision: {} · Prompt cache: {} · ZDR param: {}",
-                            pick(cap.streaming, "Yes", "No"),
-                            pick(cap.tools, "Yes", "No"),
-                            pick(cap.vision, "Yes", "No"),
-                            pick(cap.prompt_caching, "Yes", "No"),
-                            pick(cap.zdr_parameter, "Yes", "No")
-                        ),
-                        cx,
-                    ))
-                    .child(self.render_provider_models_group(schema, cx))
+                            yn(cap.streaming), yn(cap.tools), yn(cap.vision), yn(cap.prompt_caching), yn(cap.zdr_parameter)
+                        )
+                        .into(),
+                    ),
+                    cx,
+                ))
+                .child(self.render_provider_models_group(schema, cx))
             });
-        scroll_pane(format!("provider-detail-{}", schema.key.id())).child(content)
+        UiSurface::scroll_pane(format!("provider-detail-{}", schema.key.id())).child(content)
     }
 
     fn render_provider_modes_group(
@@ -2468,15 +2454,16 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let rows = schema.modes.iter().map(|mode| {
-            let chips = row_wrap()
-                .gap_1()
-                .children(mode.enforced_tags.iter().filter_map(|tag| {
-                    taxonomy
-                        .tags
-                        .iter()
-                        .find(|t| t.id == *tag)
-                        .map(|m| render_privacy_tag_chip(m, dark))
-                }));
+            let chips =
+                UiSurface::row_wrap()
+                    .gap_1()
+                    .children(mode.enforced_tags.iter().filter_map(|tag| {
+                        taxonomy
+                            .tags
+                            .iter()
+                            .find(|t| t.id == *tag)
+                            .map(|m| render_privacy_tag_chip(m, dark))
+                    }));
             let st = match schema.key {
                 CloudProviderKey::Boundless => match mode.id.as_str() {
                     "mpp" => "Session deposit",
@@ -2484,18 +2471,18 @@ impl WorkspaceWindow {
                     _ => "Pay per request",
                 },
                 CloudProviderKey::Blackthorn | CloudProviderKey::Gray => {
-                    pick(mode.runnable, "Configured", "Not selected")
+                    Format::pick(mode.runnable, "Configured", "Not selected")
                 }
-                _ => pick(mode.runnable, "Active", "Unavailable / Toggle off"),
+                _ => Format::pick(mode.runnable, "Active", "Unavailable / Toggle off"),
             };
             let sub = match (&mode.non_privacy_badge, &mode.caveat) {
                 (Some(b), Some(c)) => format!("{b} — {c}"),
                 (None, Some(t)) | (Some(t), None) => t.clone(),
                 (None, None) => st.to_owned(),
             };
-            row_sub(format!("{} · {st}", mode.label), sub, chips, cx)
+            Row::sub(format!("{} · {st}", mode.label), sub, chips, cx)
         });
-        grouped_rows(format!("modes-{}", schema.key.id()), rows, cx)
+        UiSurface::group_rows(format!("modes-{}", schema.key.id()), rows, cx)
     }
 
     fn render_provider_models_group(
@@ -2503,48 +2490,47 @@ impl WorkspaceWindow {
         schema: &CloudProviderSchema,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let rows: Vec<AnyElement> = schema
-            .models
-            .iter()
-            .map(|m| {
-                let price = match m
-                    .pricing
-                    .as_ref()
-                    .and_then(|p| p.input_usd_per_mtok.zip(p.output_usd_per_mtok))
-                {
-                    Some((0.0, 0.0)) => "Free tier".into(),
-                    Some((i, o)) => format!("${i:.2} / ${o:.2} per 1M tok"),
-                    None => "Pricing live on connect".into(),
-                };
-                kv_sub(
-                    m.display_name.clone(),
-                    format!(
-                        "{} · {} ctx · {}",
-                        middle_truncate(&m.upstream_model_id, 46),
-                        format_thousands(m.context_window),
-                        pick(m.tools, "Tools", "Text only")
-                    ),
-                    price,
-                    cx,
-                )
-            })
-            .collect();
-        maybe_group_rows(
-            format!("models-{}", schema.key.id()),
-            "Live GET /v1/models discovery loads dynamically once connected.",
-            rows,
-            cx,
-        )
+        let id = format!("models-{}", schema.key.id());
+        if schema.models.is_empty() {
+            return EmptyState::quiet_group(
+                id,
+                "Live GET /v1/models discovery loads dynamically once connected.",
+                cx,
+            );
+        }
+        let rows = schema.models.iter().map(|m| {
+            let price = match m
+                .pricing
+                .as_ref()
+                .and_then(|p| p.input_usd_per_mtok.zip(p.output_usd_per_mtok))
+            {
+                Some((0.0, 0.0)) => "Free tier".into(),
+                Some((i, o)) => format!("${i:.2} / ${o:.2} per 1M tok"),
+                None => "Pricing live on connect".into(),
+            };
+            Row::kv_sub(
+                m.display_name.clone(),
+                format!(
+                    "{} · {} ctx · {}",
+                    Format::middle_truncate(&m.upstream_model_id, 46),
+                    Format::thousands(m.context_window),
+                    Format::pick(m.tools, "Tools", "Text only")
+                ),
+                price,
+                cx,
+            )
+        });
+        UiSurface::group_rows(id, rows, cx)
     }
 
     fn build_cloud_rows(&self, specs: Vec<CloudRow>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         specs
             .into_iter()
             .map(|r| match r {
-                CloudRow::Info(t, d, v) => kv_sub(t, d, v, cx),
+                CloudRow::Info(t, d, v) => Row::kv_sub(t, d, v, cx),
                 CloudRow::Sw(id, t, d, c, f) => self.cloud_sw(id, t, d, c, f, cx),
                 CloudRow::Tor(id, t, c, f) => {
-                    self.cloud_tor_sw(id, t, pick(c, TOR_ON_SUB, TOR_OFF_SUB), c, f, cx)
+                    self.cloud_tor_sw(id, t, Format::pick(c, TOR_ON_SUB, TOR_OFF_SUB), c, f, cx)
                 }
                 CloudRow::El(el) => el,
             })
@@ -2567,13 +2553,12 @@ impl WorkspaceWindow {
             K::Blackthorn => return self.render_blackthorn_panel(panel, cx).into_any_element(),
             K::Antseed => {
                 let Some(def) = panel.definition else {
-                    return settings_group("antseed-panel", cx)
-                        .p_3()
-                        .child(UiSurface::quiet(
-                            "Antseed route is unavailable in the bundled provider registry.",
-                            cx,
-                        ))
-                        .into_any_element();
+                    return EmptyState::quiet_group(
+                        "antseed-panel",
+                        "Antseed route is unavailable in the bundled provider registry.",
+                        cx,
+                    )
+                    .into_any_element();
                 };
                 let auth = match def.auth_type {
                     ProviderAuthType::None => "none",
@@ -2584,8 +2569,7 @@ impl WorkspaceWindow {
                     ProviderAuthType::OAuthPkceRotating => "oauthPkceRotating",
                 };
                 let ep = format!(
-                    "{} · route_id: {} · authType: {auth} · \
-                     headers: x-antseed-peer, x-antseed-service · {}",
+                    "{} · route_id: {} · authType: {auth} · headers: x-antseed-peer, x-antseed-service · {}",
                     def.base_url,
                     def.id,
                     plaintext_access_label(def.privacy_matrix.plaintext_access)
@@ -2598,7 +2582,7 @@ impl WorkspaceWindow {
                     "antseed-panel",
                     vec![
                         El(readout_row(format!("antseed-endpoint-{}", def.id), def.display_name.clone(), ep, "Loopback Proxy", cx)),
-                        El(kv_sub("Tor & Settlement Boundary", bound, "Direct P2P Only", cx)),
+                        El(Row::kv_sub("Tor & Settlement Boundary", bound, "Direct P2P Only", cx)),
                     ],
                 )
             }
@@ -2614,17 +2598,21 @@ impl WorkspaceWindow {
                     },
                     cx,
                 );
-                return col()
+                return UiSurface::col()
                     .when(ui.chutes_e2ee_enabled, |el| {
-                        el.child(banner(
-                            NoticeTone::SecurityOrange,
-                            "Attested ML-KEM-768 E2EE blocks requests until wired",
-                            "Live ML-KEM-768 E2EE negotiation is not yet active; Cloak stops \
-                             Chutes requests instead of silently downgrading to HTTPS.",
-                            cx,
-                        ))
+                        el.child(
+                            PostureBanner::new(
+                                NoticeTone::SecurityOrange,
+                                "Attested ML-KEM-768 E2EE blocks requests until wired",
+                            )
+                            .body(
+                                "Live ML-KEM-768 E2EE negotiation is not yet active; Cloak stops \
+                                 Chutes requests instead of silently downgrading to HTTPS.",
+                            )
+                            .render(cx),
+                        )
                     })
-                    .child(grouped_rows("chutes-panel", [row], cx))
+                    .child(UiSurface::group_rows("chutes-panel", [row], cx))
                     .into_any_element();
             }
             K::Zkapi => (
@@ -2633,7 +2621,7 @@ impl WorkspaceWindow {
                     Info(
                         "Tor circuit requirement",
                         "zkAPI unconditionally requires Tor; never falls back to direct HTTPS.",
-                        pick(stamp.tor_available, "Tor ready", "Tor stopped (blocked)"),
+                        Format::pick(stamp.tor_available, "Tor ready", "Tor stopped (blocked)"),
                     ),
                     Info(
                         "Unlinkable ETH ticket pool",
@@ -2656,18 +2644,10 @@ impl WorkspaceWindow {
                 }
                 BoundlessMethod::Base => (
                     "boundless-base",
-                    vec![Info(
-                        "Base",
-                        "Payments are unavailable on this platform.",
-                        "USDC",
-                    )],
+                    vec![Info("Base", "Payments are unavailable on this platform.", "USDC")],
                 ),
-                BoundlessMethod::Tempo => {
-                    return self.render_boundless_tempo_extras(cx);
-                }
-                BoundlessMethod::ApiKey => {
-                    return self.render_boundless_api_key_panel(cx);
-                }
+                BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(cx),
+                BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
             K::DeepInfra => (
                 "deepinfra-panel",
@@ -2695,10 +2675,7 @@ impl WorkspaceWindow {
                         "Switch between Attested Incognito TEE (keyCustodyAppraised=false) and 737-Model Gateway.",
                         (
                             "orbio-mode",
-                            &[
-                                (OrbioModeTab::Incognito, "Incognito TEE"),
-                                (OrbioModeTab::Gateway, "737-Model Gateway"),
-                            ],
+                            &[(OrbioModeTab::Incognito, "Incognito TEE"), (OrbioModeTab::Gateway, "737-Model Gateway")],
                             ui.orbio_mode,
                         ),
                         |st, m| st.orbio_mode = m,
@@ -2715,10 +2692,7 @@ impl WorkspaceWindow {
                         "OHTTP oblivious relay vs Base $OPG Permit2 x402 (commercial upstreams receive plaintext).",
                         (
                             "og-mode",
-                            &[
-                                (OpenGradientTab::PrivateOhttp, "Private (OHTTP)"),
-                                (OpenGradientTab::VerifiedX402, "Verified ($OPG x402)"),
-                            ],
+                            &[(OpenGradientTab::PrivateOhttp, "Private (OHTTP)"), (OpenGradientTab::VerifiedX402, "Verified ($OPG x402)")],
                             ui.og_mode,
                         ),
                         |st, m| st.og_mode = m,
@@ -2743,10 +2717,10 @@ impl WorkspaceWindow {
                         ui.surplus_require_zdr,
                         |st, v| st.surplus_require_zdr = v,
                     ),
-                    El(kv_sub(
+                    El(Row::kv_sub(
                         "Base USDC Permit2 approval cap",
                         "Bounded Permit2 allowance; never grants unlimited ERC-20 approval.",
-                        format_usd_micros(ui.surplus_permit2_cap_micro_usd),
+                        Format::usd_micros(ui.surplus_permit2_cap_micro_usd),
                         cx,
                     )),
                 ],
@@ -2771,13 +2745,40 @@ impl WorkspaceWindow {
             ),
             K::Gray => {
                 let mut r = vec![
-                    Info("Chat routing", pick(ui.gray_trusted_hosts, "Trusted hosts only", "Open market"), ui.gray_routing_mode.as_str()),
-                    El(kv_row("Relay changes", None, pick(ui.gray_exclude_relay_changes, "Excluded", "Allowed"), cx)),
-                    Info("Connection", "Applies to Gray.ai checks and chat.", pick(ui.gray_via_tor, "Tor required", "Direct HTTPS")),
-                    Info("Receipt IDs", "For independent verification, use gray-lane-verify within 30 days.", "Unverified by Cloak"),
+                    Info(
+                        "Chat routing",
+                        Format::pick(ui.gray_trusted_hosts, "Trusted hosts only", "Open market"),
+                        ui.gray_routing_mode.as_str(),
+                    ),
+                    El(Row::kv(
+                        "Relay changes",
+                        None,
+                        Format::pick(ui.gray_exclude_relay_changes, "Excluded", "Allowed"),
+                        cx,
+                    )),
+                    Info(
+                        "Connection",
+                        "Applies to Gray.ai checks and chat.",
+                        Format::pick(ui.gray_via_tor, "Tor required", "Direct HTTPS"),
+                    ),
+                    Info(
+                        "Receipt IDs",
+                        "For independent verification, use gray-lane-verify within 30 days.",
+                        "Unverified by Cloak",
+                    ),
                 ];
-                if let Some(pin) = ui.gray_pin_ref.as_deref().filter(|p| cloak_core::is_valid_gray_ref_hex(p)) {
-                    r.push(El(readout_row("gray-route-pin", "Pinned provider or supplier", pin.trim(), "Only this route", cx)));
+                if let Some(pin) = ui
+                    .gray_pin_ref
+                    .as_deref()
+                    .filter(|p| cloak_core::is_valid_gray_ref_hex(p))
+                {
+                    r.push(El(readout_row(
+                        "gray-route-pin",
+                        "Pinned provider or supplier",
+                        pin.trim(),
+                        "Only this route",
+                        cx,
+                    )));
                 }
                 ("gray-panel", r)
             }
@@ -2815,7 +2816,7 @@ impl WorkspaceWindow {
         if matches!(key, K::Orbio | K::OpenRouter) {
             self.append_oauth_rows(&mut rows, key, ui, stamp, cx);
         }
-        grouped_rows(group_id, rows, cx).into_any_element()
+        UiSurface::group_rows(group_id, rows, cx).into_any_element()
     }
 
     fn append_oauth_rows(
@@ -2844,25 +2845,24 @@ impl WorkspaceWindow {
                     .map(|p| p.auth_url.as_str()),
             )
         };
-        let status = ui.oauth_status.get(&key);
         let connected = orbio
             && ui
                 .vault_snapshot
                 .orbio_oauth_state
                 .as_deref()
                 .is_some_and(|s| s.starts_with("Connected"));
-        let controls = btn_pair(
-            v_btn(
-                pick(orbio, "orbio-start-pkce-btn", "openrouter-start-pkce-btn"),
-                pick(orbio, "Start OAuth…", "Start PKCE…"),
+        let controls = Btn::pair(
+            Btn::view(
+                Format::pick(orbio, "orbio-start-pkce-btn", "openrouter-start-pkce-btn"),
+                Format::pick(orbio, "Start OAuth…", "Start PKCE…"),
                 Btn::Primary,
                 disabled,
                 move |this, cx| this.start_oauth_action(key, cx),
                 cx,
             ),
-            v_btn(
-                pick(orbio, "orbio-consume-pkce-btn", "openrouter-check-pkce-btn"),
-                pick(orbio, "Complete Callback", "Exchange Callback"),
+            Btn::view(
+                Format::pick(orbio, "orbio-consume-pkce-btn", "openrouter-check-pkce-btn"),
+                Format::pick(orbio, "Complete Callback", "Exchange Callback"),
                 Btn::Ghost,
                 disabled,
                 move |this, cx| this.complete_oauth_action(key, cx),
@@ -2871,7 +2871,7 @@ impl WorkspaceWindow {
         )
         .when(orbio, |el| el.gap_1())
         .when(connected, |r| {
-            r.child(v_btn(
+            r.child(Btn::view(
                 "orbio-disconnect-btn",
                 "Disconnect",
                 Btn::Danger,
@@ -2883,20 +2883,24 @@ impl WorkspaceWindow {
                 cx,
             ))
         });
-        let sub = status.and_then(|n| n.current(stamp)).unwrap_or(help);
-        rows.push(row_sub(title, sub.to_owned(), controls, cx));
+        let sub = ui
+            .oauth_status
+            .get(&key)
+            .and_then(|n| n.current(stamp))
+            .unwrap_or(help);
+        rows.push(Row::sub(title, sub.to_owned(), controls, cx));
         if let Some(url) = url {
-            rows.push(selectable_row(
-                pick(orbio, "orbio-auth-url-row", "openrouter-auth-url-row"),
-                pick(
+            rows.push(Row::selectable(
+                Format::pick(orbio, "orbio-auth-url-row", "openrouter-auth-url-row"),
+                Format::pick(
                     orbio,
                     "Orbio Authorization URL (copy & open in browser)",
                     "OpenRouter PKCE URL (copy & open in browser)",
                 ),
-                middle_truncate(url, 84),
+                Format::middle_truncate(url, 84),
                 true,
-                v_ghost(
-                    pick(orbio, "orbio-copy-auth-url", "openrouter-copy-auth-url"),
+                Btn::v_ghost(
+                    Format::pick(orbio, "orbio-copy-auth-url", "openrouter-copy-auth-url"),
                     "Copy Link",
                     move |this, cx| this.copy_cloud_auth_link(key, cx),
                     cx,
@@ -2929,19 +2933,19 @@ impl WorkspaceWindow {
             .get(ui.near_selected_trace_idx)
             .or_else(|| live_turns.first());
         let mut rows = vec![
-            row_sub(
+            Row::sub(
                 "Hardware + Ed25519 Proof Inspector",
                 concat!(
                     "Runs full Intel TDX + NVIDIA GPU TEE appraisal via bundled cloak-near ",
                     "(proves enclave server & key, not model weights or host non-retention)."
                 ),
-                btn_pair(
+                Btn::pair(
                     panel.probe_button(
                         "near-verify-proof-btn",
-                        pick(
+                        Format::pick(
                             busy,
                             "Verifying…",
-                            pick(verified, "Re-verify Enclave", "Verify Now"),
+                            Format::pick(verified, "Re-verify Enclave", "Verify Now"),
                         ),
                         self.provider_readiness(CloudProviderKey::Near, ui, stamp, cx)
                             != Readiness::Ready
@@ -2950,9 +2954,9 @@ impl WorkspaceWindow {
                         panel.base_url(),
                         cx,
                     ),
-                    v_ghost(
+                    Btn::v_ghost(
                         "near-toggle-inspector-btn",
-                        pick(
+                        Format::pick(
                             ui.near_proof_inspector_open,
                             "Hide Inspector",
                             "Inspect Proof & Traces",
@@ -2978,7 +2982,7 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "near-tor-switch",
                 "Route NEAR AI over Tor",
-                pick(ui.near_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                Format::pick(ui.near_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ui.near_via_tor,
                 |st, v| {
                     st.near_via_tor = v;
@@ -2989,6 +2993,20 @@ impl WorkspaceWindow {
             ),
         ];
         if ui.near_proof_inspector_open {
+            let mono = |id: String, lbl: &str, val: &str, cx: &App| {
+                UiSurface::selectable_mono(id, format!("{lbl}: {val}"), cx)
+            };
+            let turn_choice = |id: String, label: String, ix: usize, cx: &mut Context<Self>| {
+                Btn::v_choice(
+                    id,
+                    label,
+                    ix == ui.near_selected_trace_idx,
+                    move |this: &mut Self, cx| {
+                        this.update_cloud_ui(cx, |st| st.near_selected_trace_idx = ix)
+                    },
+                    cx,
+                )
+            };
             rows.push(
                 v_flex()
                     .id("near-proof-inspector-drawer")
@@ -3002,112 +3020,64 @@ impl WorkspaceWindow {
                                     "Stage 1 Verified · {} server(s), {} GPU(s){}",
                                     p.model_servers,
                                     p.gpus,
-                                    pick(p.hybrid_pqc, " · PQ-TLS", ""),
+                                    Format::pick(p.hybrid_pqc, " · PQ-TLS", ""),
                                 )))
-                                .child(selectable_mono(
-                                    "near-stage1-model-key",
-                                    format!("modelKey: {}", p.model_key),
-                                    cx,
-                                ))
-                                .child(selectable_mono(
-                                    "near-stage1-tls-sha",
-                                    format!("gatewayTlsSha256: {}", p.gateway_tls_key_sha256),
-                                    cx,
-                                ))
+                                .child(mono("near-stage1-model-key".into(), "modelKey", &p.model_key, cx))
+                                .child(mono("near-stage1-tls-sha".into(), "gatewayTlsSha256", &p.gateway_tls_key_sha256, cx))
                         })
                         .when(!live_turns.is_empty(), |inner| {
                             inner
-                                .child(
-                                    row_wrap().children(live_turns.iter().enumerate().map(
-                                        |(ix, (tid, ts, model, _))| {
-                                            choice_btn(
-                                                format!("near-live-turn-{ix}"),
-                                                format!(
-                                                    "{tid} · {} · {ts}",
-                                                    end_truncate(model, 24)
-                                                ),
-                                                ix == ui.near_selected_trace_idx,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.update_cloud_ui(cx, |st| {
-                                                        st.near_selected_trace_idx = ix
-                                                    })
-                                                }),
-                                            )
-                                        },
-                                    )),
-                                )
+                                .child(UiSurface::row_wrap().children(live_turns.iter().enumerate().map(|(ix, (tid, ts, model, _))| {
+                                    turn_choice(
+                                        format!("near-live-turn-{ix}"),
+                                        format!("{tid} · {} · {ts}", Format::end_truncate(model, 24)),
+                                        ix,
+                                        cx,
+                                    )
+                                })))
                                 .when_some(live_turn, |detail_el, (tid, ts, model, p)| {
+                                    let opt_fields = [
+                                        ("signer", "signingAddress", p.signing_address.as_deref()),
+                                        ("req", "requestHash", p.request_hash.as_deref()),
+                                        ("resp", "responseHash", p.response_hash.as_deref()),
+                                    ];
                                     detail_el
                                         .child(div().text_xs().font_medium().child(format!(
                                             "{tid} · {} · {ts} · Intel TDX/GPU: Verified ({}s/{}g) · Ed25519: {}",
-                                            end_truncate(model, 32),
+                                            Format::end_truncate(model, 32),
                                             p.model_servers,
                                             p.gpus,
-                                            pick(p.signature_verified, "Verified", "Unverified"),
+                                            Format::pick(p.signature_verified, "Verified", "Unverified"),
                                         )))
-                                        .child(selectable_mono(
-                                            format!("near-live-tls-{tid}"),
-                                            format!("gatewayTlsSha256: {}", p.gateway_tls_key_sha256),
-                                            cx,
-                                        ))
-                                        .child(selectable_mono(
-                                            format!("near-live-key-{tid}"),
-                                            format!("modelKey: {}", p.model_key),
-                                            cx,
-                                        ))
-                                        .when_some(p.signing_address.as_deref(), |d, addr| {
-                                            d.child(selectable_mono(
-                                                format!("near-live-signer-{tid}"),
-                                                format!("signingAddress: {addr}"),
-                                                cx,
-                                            ))
-                                        })
-                                        .when_some(p.request_hash.as_deref(), |d, hash| {
-                                            d.child(selectable_mono(
-                                                format!("near-live-req-{tid}"),
-                                                format!("requestHash: {hash}"),
-                                                cx,
-                                            ))
-                                        })
-                                        .when_some(p.response_hash.as_deref(), |d, hash| {
-                                            d.child(selectable_mono(
-                                                format!("near-live-resp-{tid}"),
-                                                format!("responseHash: {hash}"),
-                                                cx,
-                                            ))
-                                        })
+                                        .child(mono(format!("near-live-tls-{tid}"), "gatewayTlsSha256", &p.gateway_tls_key_sha256, cx))
+                                        .child(mono(format!("near-live-key-{tid}"), "modelKey", &p.model_key, cx))
+                                        .children(opt_fields.into_iter().filter_map(|(k, lbl, val)| {
+                                            val.map(|v| mono(format!("near-live-{k}-{tid}"), lbl, v, cx))
+                                        }))
                                 })
                         })
                         .when(live_turns.is_empty() && ui.near_live_stage1_proof.is_none(), |inner| {
-                            inner.child(quiet_value(
+                            inner.child(UiSurface::quiet(
                                 "Click Verify Now or complete a NEAR AI chat turn to inspect live TDX and Ed25519 proofs.",
                                 cx,
                             ))
                         })
-                        .child(quiet_value(
+                        .child(UiSurface::quiet(
                             "Scope: proves hardware enclave server & Ed25519 response key, not model weights or host non-retention.",
                             cx,
                         ))
                         .child(self.render_near_exports(ui, stamp, cx))
                     })
-                    .when(break_active && traces.is_empty(), |el| {
-                        el.child(quiet_value("No preview traces.", cx))
-                    })
+                    .when(break_active && traces.is_empty(), |el| el.child(UiSurface::quiet("No preview traces.", cx)))
                     .when(break_active && !traces.is_empty(), |el| {
-                        el.child(
-                            row_wrap().children(traces.iter().enumerate().map(|(ix, tr)| {
-                                choice_btn(
-                                    format!("near-trace-{ix}"),
-                                    format!("{} · {}", tr.id, end_truncate(&tr.model, 28)),
-                                    ix == ui.near_selected_trace_idx,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.update_cloud_ui(cx, |st| {
-                                            st.near_selected_trace_idx = ix
-                                        })
-                                    }),
-                                )
-                            })),
-                        )
+                        el.child(UiSurface::row_wrap().children(traces.iter().enumerate().map(|(ix, tr)| {
+                            turn_choice(
+                                format!("near-trace-{ix}"),
+                                format!("{} · {}", tr.id, Format::end_truncate(&tr.model, 28)),
+                                ix,
+                                cx,
+                            )
+                        })))
                         .when_some(trace, |inner, tr| {
                             inner
                                 .child(div().text_xs().font_medium().child(format!(
@@ -3115,45 +3085,41 @@ impl WorkspaceWindow {
                                     tr.id,
                                     tr.stage_label,
                                     tr.latency_ms,
-                                    pick(tr.tdx_verified, "Verified", "Unverified"),
-                                    pick(tr.ed25519_verified, "Verified", "Pending")
+                                    Format::pick(tr.tdx_verified, "Verified", "Unverified"),
+                                    Format::pick(tr.ed25519_verified, "Verified", "Pending"),
                                 )))
-                                .child(selectable_mono(
-                                    format!("near-tls-sha-{}", tr.id),
-                                    format!("gatewayTlsSha256: {}", tr.gateway_tls_sha256),
-                                    cx,
-                                ))
-                                .child(selectable_mono(
-                                    format!("near-wire-sha-{}", tr.id),
-                                    format!("wireReceiptSha256: {}", tr.wire_receipt_sha256),
-                                    cx,
-                                ))
+                                .child(mono(format!("near-tls-sha-{}", tr.id), "gatewayTlsSha256", &tr.gateway_tls_sha256, cx))
+                                .child(mono(format!("near-wire-sha-{}", tr.id), "wireReceiptSha256", &tr.wire_receipt_sha256, cx))
                         })
                     })
                     .into_any_element(),
             );
         }
-        col()
+        UiSurface::col()
             .when(tor_blocked, |el| {
                 el.child(tor_blocked_banner("NEAR AI", cx))
             })
-            .child(banner(
-                if verified {
-                    NoticeTone::LiveGreen
-                } else {
-                    NoticeTone::InfoBlue
-                },
-                pick(
-                    verified,
-                    "Two-Stage E2EE v4 · Stage 1 Hardware Enclave Verified",
-                    "Two-Stage E2EE v4 · Stage 1 Enclave Appraisal Pending",
-                ),
-                "Verify Now runs full Intel TDX + NVIDIA GPU TEE appraisal in cloak-near; \
-                 Ed25519 response signatures verify per turn (proves enclave server & key, \
-                 not model weights or host non-retention).",
-                cx,
-            ))
-            .child(grouped_rows("near-10x-controls", rows, cx))
+            .child(
+                PostureBanner::new(
+                    if verified {
+                        NoticeTone::LiveGreen
+                    } else {
+                        NoticeTone::InfoBlue
+                    },
+                    Format::pick(
+                        verified,
+                        "Two-Stage E2EE v4 · Stage 1 Hardware Enclave Verified",
+                        "Two-Stage E2EE v4 · Stage 1 Enclave Appraisal Pending",
+                    ),
+                )
+                .body(
+                    "Verify Now runs full Intel TDX + NVIDIA GPU TEE appraisal in cloak-near; \
+                     Ed25519 response signatures verify per turn (proves enclave server & key, \
+                     not model weights or host non-retention).",
+                )
+                .render(cx),
+            )
+            .child(UiSurface::group_rows("near-10x-controls", rows, cx))
     }
 
     fn preview_provider_metrics(&self, cx: &App) -> bool {
@@ -3171,12 +3137,12 @@ impl WorkspaceWindow {
         let mut add_rate = |model: &str, tier: &str, rpm: Option<u64>, tpm: Option<u64>| {
             if ui.venice_rate_tier_filter == "All" || tier == ui.venice_rate_tier_filter {
                 let rate = match (rpm, tpm) {
-                    (Some(r), Some(t)) => format!("{r} RPM · {} TPM", format_thousands(t)),
+                    (Some(r), Some(t)) => format!("{r} RPM · {} TPM", Format::thousands(t)),
                     (Some(r), None) => format!("{r} RPM"),
-                    (None, Some(t)) => format!("{} TPM", format_thousands(t)),
+                    (None, Some(t)) => format!("{} TPM", Format::thousands(t)),
                     (None, None) => "Active".into(),
                 };
-                filtered.push(kv_sub(model.to_owned(), tier.to_owned(), rate, cx));
+                filtered.push(Row::kv_sub(model.to_owned(), tier.to_owned(), rate, cx));
             }
         };
         if preview {
@@ -3200,10 +3166,7 @@ impl WorkspaceWindow {
                 "Choose whether new Venice chats spend DIEM/USD key credits or Base USDC x402.",
                 (
                     "venice-pay",
-                    &[
-                        (true, "Venice Account (DIEM)"),
-                        (false, "Base USDC (x402)"),
-                    ],
+                    &[(true, "Venice Account (DIEM)"), (false, "Base USDC (x402)")],
                     ui.venice_pays_with_key,
                 ),
                 |st, v| st.venice_pays_with_key = v,
@@ -3220,31 +3183,23 @@ impl WorkspaceWindow {
             self.cloud_tor_sw(
                 "venice-token-tor-switch",
                 "Route token rails (Venice / Surplus / Boundless) over Tor",
-                pick(ui.token_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                Format::pick(ui.token_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ui.token_tor,
                 |st, v| st.token_tor = v,
                 cx,
             ),
-            row_sub(
+            Row::sub(
                 "Model Rate Limits & Top-Up",
                 if filtered.is_empty() && !preview {
-                    "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits."
-                        .into()
+                    "Save a Venice API key and run Check Health & Balance to load live RPM/TPM limits.".into()
                 } else {
-                    format!(
-                        "{} shown · filter by tier",
-                        human_plural(filtered.len(), "model", "models")
-                    )
+                    format!("{} shown · filter by tier", Format::plural(filtered.len(), "model", "models"))
                 },
-                btn_pair(
-                    self.cloud_choices(
-                        ("venice-tier", &tiers, ui.venice_rate_tier_filter),
-                        |st, t| st.venice_rate_tier_filter = t,
-                        cx,
-                    ),
-                    v_ghost(
+                Btn::pair(
+                    self.cloud_choices(("venice-tier", &tiers, ui.venice_rate_tier_filter), |st, t| st.venice_rate_tier_filter = t, cx),
+                    Btn::v_ghost(
                         "venice-topup-toggle",
-                        pick(ui.venice_topup_open, "Hide Top-Up", "Top Up…"),
+                        Format::pick(ui.venice_topup_open, "Hide Top-Up", "Top Up…"),
                         cloud_action(|st| st.venice_topup_open = !st.venice_topup_open),
                         cx,
                     ),
@@ -3255,9 +3210,8 @@ impl WorkspaceWindow {
         ];
         rows.extend(filtered);
         if ui.venice_topup_open {
-            rows.push(padded_quiet(
-                "Top up Base USDC on-chain for x402 or stake VVV -> DIEM at venice.ai/token \
-                 (requires Terms Gate).",
+            rows.push(EmptyState::padded_quiet(
+                "Top up Base USDC on-chain for x402 or stake VVV -> DIEM at venice.ai/token (requires Terms Gate).",
                 cx,
             ));
         }
@@ -3274,15 +3228,15 @@ impl WorkspaceWindow {
             ui.vault_snapshot
                 .wallet_addresses
                 .get(WalletKind::Venice.title())
-                .map(|a| middle_truncate(a, 14))
+                .map(|a| Format::middle_truncate(a, 14))
                 .unwrap_or_else(|| "No Base wallet".into())
         };
         let (diem, usd) = (
             live_venice.and_then(|l| l.diem_balance.as_ref()),
             live_venice.and_then(|l| l.usd_balance.as_ref()),
         );
-        col()
-            .child(metrics_rows(
+        UiSurface::col()
+            .child(MetricStrip::tuples(
                 [
                     (
                         "Venice DIEM Credits",
@@ -3302,7 +3256,7 @@ impl WorkspaceWindow {
                 ],
                 cx,
             ))
-            .child(grouped_rows("venice-10x-panel", rows, cx))
+            .child(UiSurface::group_rows("venice-10x-panel", rows, cx))
     }
 
     fn persist_pearl_profile(
@@ -3366,8 +3320,7 @@ impl WorkspaceWindow {
         );
         let input = existing.unwrap_or_else(|| {
             let inp = cx.new(|cx| {
-                let mut s =
-                    cloak_ui_kit::capped_input(w, cx, "https://pearl.corp.example/v1", 2_048);
+                let mut s = InputCap::capped_input(w, cx, "https://pearl.corp.example/v1", 2_048);
                 if !initial.is_empty() {
                     s.set_value(initial, w, cx);
                 }
@@ -3428,10 +3381,10 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let weak = cx.weak_entity();
-        row_sub(
+        Row::sub(
             title,
             sub,
-            choice_strip(id, items, active, move |val, _, cx| {
+            SectionTabs::choices(id, items, active, move |val, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.apply_pearl_setting(
                         |st| same(st, val),
@@ -3492,10 +3445,7 @@ impl WorkspaceWindow {
         }
         res_rows.extend([
             self.pearl_choice(
-                (
-                    "Store prompts honesty posture",
-                    ui.pearl_store_prompts.honesty_label(),
-                ),
+                ("Store prompts honesty posture", ui.pearl_store_prompts.honesty_label()),
                 (
                     "pearl-sp",
                     &[
@@ -3510,33 +3460,33 @@ impl WorkspaceWindow {
                 |st, p| st.pearl_store_prompts = p,
                 cx,
             ),
-            switch_row(
+            Row::view_switch(
                 "Route Pearl over Tor",
-                pick(ui.pearl_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
+                Format::pick(ui.pearl_via_tor, TOR_ON_SUB, TOR_OFF_SUB),
                 ("pearl-tor-switch", ui.pearl_via_tor, sess_locked),
-                cx.listener(|this, v: &bool, _, cx| {
+                |this, v, cx| {
                     this.apply_pearl_setting(
-                        |st| st.pearl_via_tor == *v,
+                        |st| st.pearl_via_tor == v,
                         |_| true,
-                        |prof| prof.via_tor = *v,
+                        |prof| prof.via_tor = v,
                         |st| {
                             reset_cloud_transport(st);
-                            st.pearl_via_tor = *v;
+                            st.pearl_via_tor = v;
                             st.pearl_residency_verified_host = None;
                             st.pearl_residency_verified_stamp = None;
                         },
                         cx,
                     );
-                }),
+                },
                 cx,
             ),
-            row_sub(
+            Row::sub(
                 "Residency check & $0 local egress preview",
                 "Live HTTPS /models check against the pinned host, or preview Privacy Shield with 0 bytes sent.",
-                btn_pair(
-                    v_btn(
+                Btn::pair(
+                    Btn::view(
                         "pearl-verify-residency-btn",
-                        pick(ui.provider_health_busy == Some(CloudProviderKey::Pearl), "Checking…", "Verify Residency"),
+                        Format::pick(ui.provider_health_busy == Some(CloudProviderKey::Pearl), "Checking…", "Verify Residency"),
                         Btn::Primary,
                         self.provider_readiness(CloudProviderKey::Pearl, ui, stamp, cx) != Readiness::Ready
                             || tor_blocked
@@ -3557,7 +3507,7 @@ impl WorkspaceWindow {
                         },
                         cx,
                     ),
-                    v_ghost(
+                    Btn::v_ghost(
                         "pearl-egress-preview-btn",
                         "$0 Local Egress Preview",
                         cloud_action(CloudUiState::run_pearl_local_egress_preview),
@@ -3573,25 +3523,33 @@ impl WorkspaceWindow {
                     .id("pearl-local-egress-preview-box")
                     .px_3()
                     .py_2()
-                    .child(selectable_text("pearl-egress-preview-text", prev, cx))
+                    .child(UiSurface::selectable_text(
+                        "pearl-egress-preview-text",
+                        prev,
+                        cx,
+                    ))
                     .into_any_element(),
             );
         }
         v_flex()
             .gap_3()
             .when(tor_blocked, |el| el.child(tor_blocked_banner("Pearl", cx)))
-            .child(metrics_rows(
+            .child(MetricStrip::tuples(
                 [(
                     "Residency Verification",
-                    pick(verified, "Verified", "Unverified"),
+                    Format::pick(verified, "Verified", "Unverified"),
                     ui.pearl_residency_verified_host
                         .clone()
                         .unwrap_or_else(|| ui.pearl_residency.label().into()),
                 )],
                 cx,
             ))
-            .child(grouped_rows("pearl-10x-residency-group", res_rows, cx))
-            .child(action_row(
+            .child(UiSurface::group_rows(
+                "pearl-10x-residency-group",
+                res_rows,
+                cx,
+            ))
+            .child(Row::action(
                 "Pearl workspace",
                 "Models, spend caps, receipts & coding agents",
                 (
@@ -3628,12 +3586,12 @@ impl WorkspaceWindow {
             .py_2p5()
             .gap_2()
             .child(
-                col()
+                UiSurface::col()
                     .gap_1()
-                    .child(section_heading_xs(
+                    .child(UiSurface::heading_xs(
                         "Enterprise Custom HTTPS URL (Draft-Before-Save)",
                     ))
-                    .child(selectable_mono(
+                    .child(UiSurface::selectable_mono(
                         "pearl-saved-custom-url",
                         format!(
                             "Saved: {}",
@@ -3648,10 +3606,10 @@ impl WorkspaceWindow {
                 el.child(Input::new(&inp).id("pearl-custom-url-input").w_full())
             })
             .child(
-                row_wrap()
-                    .child(btn(
+                ActionBar::new("pearl-custom-url-actions")
+                    .secondary(Btn::of(
                         "pearl-edit-url-btn",
-                        pick(
+                        Format::pick(
                             ui.pearl_url_input.is_some(),
                             "Focus Editor",
                             "Edit Custom URL…",
@@ -3660,14 +3618,7 @@ impl WorkspaceWindow {
                         sess_locked,
                         cx.listener(|this, _, w, cx| this.edit_pearl_custom_url(w, cx)),
                     ))
-                    .child(btn(
-                        "pearl-save-url-btn",
-                        "Save URL",
-                        Btn::Primary,
-                        !differs || sess_locked,
-                        cx.listener(|this, _, w, cx| this.save_pearl_custom_url_action(w, cx)),
-                    ))
-                    .child(btn(
+                    .secondary(Btn::of(
                         "pearl-discard-url-btn",
                         "Discard Draft",
                         Btn::Ghost,
@@ -3682,25 +3633,37 @@ impl WorkspaceWindow {
                             set_opt_input(&inp, saved, w, cx);
                             cx.notify();
                         }),
-                    )),
+                    ))
+                    .primary(Btn::of(
+                        "pearl-save-url-btn",
+                        "Save URL",
+                        Btn::Primary,
+                        !differs || sess_locked,
+                        cx.listener(|this, _, w, cx| this.save_pearl_custom_url_action(w, cx)),
+                    ))
+                    .render(cx),
             )
             .when_some(ui.pearl_url_error.clone(), |el, err| {
                 el.child(
                     provider_error_card(8., cx)
                         .py_2()
-                        .child(section_heading_xs("Custom URL rejected"))
-                        .child(selectable_text("pearl-custom-url-error-text", err, cx)),
+                        .child(UiSurface::heading_xs("Custom URL rejected"))
+                        .child(UiSurface::selectable_text(
+                            "pearl-custom-url-error-text",
+                            err,
+                            cx,
+                        )),
                 )
             })
             .when(ui.pearl_url_error.is_none(), |el| {
                 el.when_some(validation, |inner, res| {
                     inner.child(match res {
-                        Ok(ok) => selectable_mono(
+                        Ok(ok) => UiSurface::selectable_mono(
                             "pearl-draft-valid-url",
                             format!("Draft valid HTTPS endpoint: {ok}"),
                             cx,
                         ),
-                        Err(e) => selectable_text(
+                        Err(e) => UiSurface::selectable_text(
                             "pearl-draft-reject-msg",
                             format!("Draft rejected before save: {e}"),
                             cx,
@@ -3723,35 +3686,31 @@ impl WorkspaceWindow {
         let mut rows = Vec::new();
         let mut add_model = |id: &str, sub: String| {
             let (ix, selected, model) = (rows.len(), ui.malibu_selected_model == id, id.to_owned());
-            rows.push(action_row(
+            rows.push(Row::view_action(
                 model.clone(),
                 sub,
                 (
                     format!("malibu-use-{ix}"),
-                    pick(selected, "Active", "Use Model"),
+                    Format::pick(selected, "Active", "Use Model"),
                     Btn::Ghost,
                     selected || preview || self.session.read(cx).locked,
                 ),
-                cx.listener(move |this, _, _, cx| {
+                move |this, cx| {
                     if !preview && this.live_cloud_stamp(cx).is_some() {
                         this.update_cloud_ui(cx, |st| st.malibu_selected_model = model.clone());
                     }
-                }),
+                },
                 cx,
             ));
         };
         if preview {
             add_model(
                 "glm-5.3-flash-uncensored",
-                "HF alias: zai-org/GLM-5.3-Flash-Uncensored · Preview 12/14 hosts · \
-                 TTFT 148 ms · 84.2 tok/s"
-                    .into(),
+                "HF alias: zai-org/GLM-5.3-Flash-Uncensored · Preview 12/14 hosts · TTFT 148 ms · 84.2 tok/s".into(),
             );
             add_model(
                 "qwen3.8-27b-mlx",
-                "HF alias: mlx-community/Qwen3.8-27B-4bit · Preview 8/9 hosts · \
-                 TTFT 212 ms · 61.5 tok/s"
-                    .into(),
+                "HF alias: mlx-community/Qwen3.8-27B-4bit · Preview 8/9 hosts · TTFT 212 ms · 61.5 tok/s".into(),
             );
         } else {
             for m in &panel.schema.models {
@@ -3762,17 +3721,17 @@ impl WorkspaceWindow {
             }
         }
         rows.extend([
-            selectable_row(
+            Row::selectable(
                 "malibu-agent-route-plan",
                 "Route Coding Agents via Malibu",
                 route_note,
                 true,
-                btn(
+                Btn::view(
                     "malibu-route-agents-btn",
                     "Prepare Agent Route Plan",
                     Btn::Primary,
                     false,
-                    cx.listener(|this, _, _, cx| {
+                    |this, cx| {
                         let Some(live) = this.live_cloud_stamp(cx) else { return };
                         if live.offline || live.effective_profile != SecurityProfile::PrivateCloud {
                             return;
@@ -3784,11 +3743,12 @@ impl WorkspaceWindow {
                                 st.malibu_selected_model
                             )));
                         });
-                    }),
+                    },
+                    cx,
                 ),
                 cx,
             ),
-            check_row(
+            Row::check(
                 "Optional Cloak attribution headers",
                 "Off by default. Sends HTTP-Referer and X-Title to api.malibu.tech.",
                 ("malibu-attribution-check", "Send headers", ui.malibu_attribution, false),
@@ -3796,611 +3756,18 @@ impl WorkspaceWindow {
                 cx,
             ),
         ]);
-        col()
-            .child(banner(
-                NoticeTone::Neutral,
-                "Cloud Client (3-OS) vs MLX Host (macOS Apple Silicon)",
-                "Weight hashes are verified, but compute integrity proofs and relay-blind \
-                 encryption are currently unavailable. Serving hosts read plaintext prompts.",
-                cx,
-            ))
-            .child(grouped_rows("malibu-10x-panel", rows, cx))
-    }
-
-    pub(super) fn render_boundless_plans_promo_card(
-        &self,
-        ui: &CloudUiState,
-        stamp: CloudPostureStamp,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tokens = ThemeTokens::of(cx);
-        let offline = stamp.offline;
-        let local_only = stamp.effective_profile == SecurityProfile::LocalOnly;
-        let tor_only = stamp.effective_profile == SecurityProfile::AnonCloud;
-        let tor_active = tor_only || ui.token_tor;
-        let blocked = offline || local_only;
-        let tone = if blocked || tor_active {
-            NoticeTone::SecurityOrange
-        } else {
-            NoticeTone::LiveGreen
-        };
-        let badge = if blocked {
-            "Paused"
-        } else if tor_active {
-            "Tor On"
-        } else {
-            "20% OFF"
-        };
-        let subtitle = if offline {
-            "Blocked in Strict Offline Session — copy link or adjust connections."
-        } else if local_only {
-            "Paused in Local only mode — switch to Private Cloud to open in browser."
-        } else if tor_only {
-            "Tor-only mode is active — browser links connect directly outside Tor."
-        } else if tor_active {
-            "Tor routing is on — opening in your default browser uses your direct IP."
-        } else {
-            "Use promo code CLOAK on inference.boundless.network."
-        };
-        let btn_icon = if blocked {
-            LucideIcon::Lock
-        } else if tor_active {
-            LucideIcon::Shield
-        } else {
-            LucideIcon::ExternalLink
-        };
-        h_flex()
-            .id("boundless-plans-promo-row")
-            .w_full()
-            .min_w_0()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_3()
-            .py_2p5()
-            .rounded(px(ThemeTokens::RADIUS_CARD))
-            .bg(tokens.card_surface)
-            .border_1()
-            .border_color(rgb(tone.border_hex(tokens.dark)))
+        UiSurface::col()
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(200.))
-                    .items_center()
-                    .gap_2p5()
-                    .child(BrandMark::logo(BrandLogo::Boundless, 22.0, tokens.dark))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(UiSurface::heading_xs(
-                                        "20% Discount on Boundless LLM Plans",
-                                    ))
-                                    .child(StatusPill::label(badge, tone, cx)),
-                            )
-                            .child(UiSurface::quiet(subtitle, cx)),
-                    ),
-            )
-            .child(
-                Button::new("boundless-plans-open-web-btn")
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.update_cloud_ui(cx, |st| {
-                            st.boundless_plans_modal_open = true;
-                        });
-                    }))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(BrandMark::icon(btn_icon, 13.0))
-                            .child("Open Web"),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn render_boundless_plans_modal(
-        &self,
-        ui: &CloudUiState,
-        stamp: CloudPostureStamp,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let tokens = ThemeTokens::of(cx);
-        let locked = self.session.read(cx).locked;
-        let in_break = self.is_any_break_ui_active(cx);
-        let offline = stamp.offline;
-        let local_only = stamp.effective_profile == SecurityProfile::LocalOnly;
-        let tor_only = stamp.effective_profile == SecurityProfile::AnonCloud;
-        let tor_active = tor_only || ui.token_tor;
-        let can_open = !offline && !local_only && !locked && !in_break;
-        let heading = if offline {
-            "External link blocked during Offline Session"
-        } else if local_only {
-            "External link paused in Local only mode"
-        } else if tor_active {
-            "Tor mode is active — browser connects directly"
-        } else {
-            "20% Discount on Boundless LLM Plans"
-        };
-        let detail = if offline {
-            "Strict Offline Session is active. Copy the URL below or end Offline Session in Settings."
-        } else if local_only {
-            "Switch Connections to Private Cloud below to open inference.boundless.network in your browser."
-        } else if tor_active {
-            "Your default browser connects outside Cloak's Tor circuit and reveals your IP. \
-             Copy the link for Tor Browser, or adjust your connection settings below."
-        } else {
-            "Open inference.boundless.network in your default browser with promo code CLOAK applied."
-        };
-        let tone = if !can_open || tor_active {
-            NoticeTone::SecurityOrange
-        } else {
-            NoticeTone::InfoBlue
-        };
-        let cur_tor = ui.token_tor;
-        let copy_label = Format::pick(tor_active, "Copy Link for Tor Browser", "Copy Link");
-        let open_label = Format::pick(tor_active, "Open in Browser (Direct)", "Open Web");
-
-        v_flex()
-            .id("boundless-plans-web-modal")
-            .w_full()
-            .min_w_0()
-            .p_3()
-            .gap_2p5()
-            .rounded(px(ThemeTokens::RADIUS_CARD))
-            .bg(tokens.card_surface)
-            .border_1()
-            .border_color(rgb(tone.border_hex(tokens.dark)))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(UiSurface::heading_sm(heading))
-                    .child(Btn::act(
-                        "boundless-plans-modal-x",
-                        "Close",
-                        Btn::Ghost,
-                        cx.listener(|this, _, _, cx| {
-                            this.update_cloud_ui(cx, |st| {
-                                st.boundless_plans_modal_open = false;
-                            });
-                        }),
-                    )),
-            )
-            .child(UiSurface::quiet(detail, cx))
-            .child(UiSurface::selectable_mono(
-                "boundless-plans-url-well",
-                BOUNDLESS_PLANS_PROMO_URL,
-                cx,
-            ))
-            .child(
-                UiSurface::group_box("boundless-plans-posture-controls", cx)
-                    .child(Row::sub(
-                        "Connections mode",
-                        format!("Currently: {:?}", stamp.effective_profile),
-                        if !offline && stamp.effective_profile != SecurityProfile::PrivateCloud {
-                            Btn::of(
-                                "boundless-modal-switch-cloud",
-                                "Switch to Cloud Mode",
-                                Btn::Primary,
-                                locked || in_break,
-                                cx.listener(|this, _, _, cx| {
-                                    this.set_security_profile_from_ui(
-                                        SecurityProfile::PrivateCloud,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .into_any_element()
-                        } else {
-                            StatusPill::label(
-                                Format::pick(offline, "Offline", "Cloud Mode On"),
-                                if offline {
-                                    NoticeTone::SecurityOrange
-                                } else {
-                                    NoticeTone::LiveGreen
-                                },
-                                cx,
-                            )
-                            .into_any_element()
-                        },
-                        cx,
-                    ))
-                    .child(Row::sub(
-                        "Route Boundless through Tor",
-                        Format::pick(
-                            tor_only,
-                            "Required under Anonymous cloud. Switch to Cloud Mode above to change.",
-                            Format::pick(
-                                cur_tor,
-                                "Tor routing is ON for Boundless API & payments.",
-                                "Direct HTTPS is active. Turn Tor on to hide your IP from Boundless.",
-                            ),
-                        ),
-                        Btn::of(
-                            "boundless-modal-toggle-tor",
-                            Format::pick(cur_tor, "Use Direct HTTPS", "Turn Tor On"),
-                            Btn::Ghost,
-                            locked || in_break || offline || tor_only,
-                            cx.listener(move |this, _, _, cx| {
-                                let next = !cur_tor;
-                                this.service.door_gateway_set_token_tor(next);
-                                this.update_cloud_ui(cx, |st| {
-                                    reset_cloud_transport(st);
-                                    st.token_tor = next;
-                                });
-                            }),
-                        ),
-                        cx,
-                    )),
-            )
-            .child(
-                UiSurface::row_wrap()
-                    .gap_1p5()
-                    .child(Btn::act(
-                        "boundless-plans-copy-link",
-                        copy_label,
-                        Btn::Ghost,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                BOUNDLESS_PLANS_PROMO_URL.to_owned(),
-                            ));
-                            if let Some(live) = this.live_cloud_stamp(cx) {
-                                this.update_cloud_ui(cx, |st| {
-                                    st.set_notice(
-                                        "Copied Boundless 20% discount link to clipboard.",
-                                        live,
-                                    );
-                                });
-                            }
-                        }),
-                    ))
-                    .child(Btn::of(
-                        "boundless-plans-confirm-open",
-                        open_label,
-                        Btn::Primary,
-                        !can_open,
-                        cx.listener(|this, _, _, cx| {
-                            let ok = !this.is_any_break_ui_active(cx)
-                                && this.service.snapshot().is_ok_and(|s| {
-                                    !s.locked
-                                        && !s.offline_session_enforced
-                                        && s.security_profile != SecurityProfile::LocalOnly
-                                });
-                            this.update_cloud_ui(cx, |st| {
-                                st.boundless_plans_modal_open = false;
-                            });
-                            if ok && !cfg!(test) && !this.service.is_fixture_mode() {
-                                cx.open_url(BOUNDLESS_PLANS_PROMO_URL);
-                            }
-                        }),
-                    )),
-            )
-            .into_any_element()
-    }
-
-    #[allow(dead_code)]
-    fn render_boundless_session_panel(
-        &self,
-        panel: ProviderPanel<'_>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (ui, stamp) = (panel.ui, panel.stamp);
-        let rail = ui.boundless_rail;
-        let locked = self.session.read(cx).locked;
-        let in_break = self.is_any_break_ui_active(cx);
-        let disabled = locked || in_break || stamp.offline;
-        let bsnap = self.service.boundless_snapshot();
-        let active_notice = ui
-            .boundless_session_notice
-            .as_ref()
-            .and_then(|n| n.current(stamp))
-            .map(str::to_owned);
-        let per_call_lbl = format_micro_usd(bsnap.per_call_cap_micro_usd);
-        let spend_guard_lbl = match bsnap.max_session_budget_micro_usd {
-            Some(cap) => format!("Spend Guard cap: {} available", format_micro_usd(cap)),
-            None => "Spend Guard off · any custom 1h USD cap allowed".into(),
-        };
-        let tor_sub = Format::pick(
-            ui.token_tor,
-            "Routing Boundless through Tor (hide IP from api.inference.boundless.network).",
-            "Direct HTTPS active (lower latency; Boundless sees your IP).",
-        );
-
-        let custom_inp = ui.boundless_custom_cap_input.clone();
-        let custom_raw = custom_inp
-            .as_ref()
-            .map(|inp| inp.read(cx).value().to_string())
-            .unwrap_or_default();
-        let custom_check = (!custom_raw.trim().is_empty()).then(|| {
-            parse_usd_micros_checked(&custom_raw).and_then(|m| {
-                validate_boundless_session_budget(rail, m, 0, bsnap.max_session_budget_micro_usd)
-            })
-        });
-        let scope_nanocode = ui.boundless_session_scope_nanocode;
-        let scope_for = move || {
-            if scope_nanocode {
-                BoundlessSessionScopeKind::NanocodeAgent {
-                    thread_id: None,
-                    project_grant_id: None,
-                }
-            } else {
-                BoundlessSessionScopeKind::AllBoundless
-            }
-        };
-
-        let mut form = FormPageBuilder::new("boundless-panel-wrap")
-            .gap(10.0)
-            .bare_section("boundless-rail-and-tor", cx)
-            .row(self.cloud_ch(
-                "Boundless billing rail",
-                "Tempo MPP (USDC.e), Base x402 (USDC), or prepaid API key — all 3 support Chat and Nanocode.",
-                (
-                    "boundless-rail-tabs",
-                    &[
-                        (BoundlessRailKind::Tempo, "Tempo MPP"),
-                        (BoundlessRailKind::BaseX402, "Base x402"),
-                        (BoundlessRailKind::ApiKey, "API key"),
-                    ],
-                    rail,
-                ),
-                |st, next| st.boundless_rail = next,
-                cx,
-            ))
-            .row(Row::view_switch(
-                "Route Boundless through Tor",
-                tor_sub,
-                ("boundless-tor-switch", ui.token_tor, locked || in_break),
-                |this, v, cx| {
-                    this.service.door_gateway_set_token_tor(v);
-                    this.update_cloud_ui(cx, |st| {
-                        reset_cloud_transport(st);
-                        st.token_tor = v;
-                    });
-                },
-                cx,
-            ));
-
-        if rail == BoundlessRailKind::ApiKey {
-            form = form
-                .standalone(self.render_boundless_plans_promo_card(ui, stamp, cx), cx)
-                .when(ui.boundless_plans_modal_open, |f| {
-                    f.standalone(self.render_boundless_plans_modal(ui, stamp, cx), cx)
-                });
-        } else {
-            let active_session = bsnap.active_session.clone();
-            let presets = rail.presets_micro_usd();
-            let preset_row = UiSurface::row_wrap()
-                .gap_1()
-                .children(presets.iter().map(|&cap| {
-                    let over_limit = bsnap
-                        .max_session_budget_micro_usd
-                        .is_some_and(|max| cap > max);
-                    let label = format_micro_usd(cap);
-                    let scope_fn = scope_for;
-                    Btn::of(
-                        format!("boundless-preset-{cap}"),
-                        label,
-                        Btn::Ghost,
-                        disabled || over_limit,
-                        cx.listener(move |this, _, _, cx| {
-                            let res = this.service.grant_boundless_session(
-                                rail,
-                                scope_fn(),
-                                String::new(),
-                                Some(cap),
-                                None,
-                            );
-                            if let Some(live) = this.live_cloud_stamp(cx) {
-                                let msg = match res {
-                                    Ok(s) => format!(
-                                        "Authorized 1-hour {} session ({}) for {}.",
-                                        s.rail.short_label(),
-                                        s.budget_micro_usd
-                                            .map(format_micro_usd)
-                                            .unwrap_or_else(|| "Spend Guard limits".into()),
-                                        s.scope.label()
-                                    ),
-                                    Err(e) => e.to_string(),
-                                };
-                                this.update_cloud_ui(cx, |st| {
-                                    st.boundless_session_notice = Some(live.note(msg));
-                                });
-                            }
-                        }),
-                    )
-                }));
-
-            let custom_controls = UiSurface::row_wrap()
-                .gap_1p5()
-                .child(if let Some(inp) = &custom_inp {
-                    div()
-                        .w(px(190.))
-                        .child(Input::new(inp).id("boundless-custom-cap-input").w_full())
-                        .into_any_element()
-                } else {
-                    Btn::of(
-                        "boundless-open-custom-cap",
-                        "Custom 1h USD Cap…",
-                        Btn::Ghost,
-                        disabled,
-                        cx.listener(|this, _, w, cx| {
-                            let inp = cx.new(|cx| {
-                                InputCap::capped_input(w, cx, "Custom USD (e.g. 15.00)", 32)
-                            });
-                            w.focus(&inp.focus_handle(cx), cx);
-                            this.update_cloud_ui(cx, |st| {
-                                st.boundless_custom_cap_input = Some(inp);
-                            });
-                        }),
-                    )
-                    .into_any_element()
-                })
-                .when_some(custom_inp.clone(), |row, inp| {
-                    let valid_ok = matches!(custom_check, Some(Ok(_)));
-                    let scope_fn = scope_for;
-                    row.child(Btn::of(
-                        "boundless-grant-custom-cap",
-                        "Authorize 1h Cap",
-                        Btn::Primary,
-                        disabled || !valid_ok,
-                        cx.listener(move |this, _, w, cx| {
-                            let raw = inp.read(cx).value().to_string();
-                            let res = this.service.grant_boundless_session(
-                                rail,
-                                scope_fn(),
-                                String::new(),
-                                None,
-                                Some(&raw),
-                            );
-                            if res.is_ok() {
-                                inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
-                            }
-                            if let Some(live) = this.live_cloud_stamp(cx) {
-                                let msg = match res {
-                                    Ok(s) => format!(
-                                        "Authorized custom 1-hour {} session ({}) for {}.",
-                                        s.rail.short_label(),
-                                        s.budget_micro_usd
-                                            .map(format_micro_usd)
-                                            .unwrap_or_else(|| "Spend Guard limits".into()),
-                                        s.scope.label()
-                                    ),
-                                    Err(e) => e.to_string(),
-                                };
-                                this.update_cloud_ui(cx, |st| {
-                                    st.boundless_session_notice = Some(live.note(msg));
-                                });
-                            }
-                        }),
-                    ))
-                });
-
-            form = form
-                .when_some(active_notice, |f, note| {
-                    f.banner(NoticeTone::InfoBlue, note, None, cx)
-                })
-                .section_sub(
-                    "boundless-1h-session-section",
-                    format!("1-Hour {} Session (Chat & Nanocode)", rail.short_label()),
-                    format!("Per-request cap: {per_call_lbl} · {spend_guard_lbl}"),
-                    cx,
+                PostureBanner::new(
+                    NoticeTone::Neutral,
+                    "Cloud Client (3-OS) vs MLX Host (macOS Apple Silicon)",
                 )
-                .when_some(active_session, |f, sess| {
-                    let mins = (sess.remaining_secs / 60).max(1);
-                    let budget_lbl = match (sess.remaining_micro_usd, sess.budget_micro_usd) {
-                        (Some(rem), Some(tot)) => {
-                            format!("{} of {} left", format_micro_usd(rem), format_micro_usd(tot))
-                        }
-                        _ => "Active under Spend Guard limits".into(),
-                    };
-                    f.sub(
-                        format!(
-                            "Active {} Session · {}",
-                            sess.rail.short_label(),
-                            sess.scope.label()
-                        ),
-                        format!(
-                            "{budget_lbl} · ~{mins}m remaining · auto-revokes on lock, pause, or policy change"
-                        ),
-                        Btn::of(
-                            "boundless-stop-session-btn",
-                            "Stop Session",
-                            Btn::Danger,
-                            locked || in_break,
-                            cx.listener(|this, _, _, cx| {
-                                this.service
-                                    .revoke_boundless_session("Stopped by user in Cloud → Boundless");
-                                if let Some(live) = this.live_cloud_stamp(cx) {
-                                    this.update_cloud_ui(cx, |st| {
-                                        st.boundless_session_notice =
-                                            Some(live.note("Stopped active 1-hour Boundless session."));
-                                    });
-                                }
-                            }),
-                        ),
-                        cx,
-                    )
-                })
-                .row(Row::view_switch(
-                    "Scope session to Nanocode only",
-                    "Off allows both Chat Ask and Nanocode Agent folder tool loops.",
-                    ("boundless-scope-nanocode", scope_nanocode, disabled),
-                    |this, v, cx| {
-                        this.update_cloud_ui(cx, |st| st.boundless_session_scope_nanocode = v);
-                    },
-                    cx,
-                ))
-                .sub(
-                    "Quick 1-hour presets",
-                    "Click any preset to authorize a 1-hour session with Touch ID / OS owner confirmation.",
-                    preset_row,
-                    cx,
+                .body(
+                    "Weight hashes are verified, but compute integrity proofs and relay-blind \
+                     encryption are currently unavailable. Serving hosts read plaintext prompts.",
                 )
-                .sub(
-                    "Custom 1-hour spending cap",
-                    match &custom_check {
-                        Some(Err(err)) => err.clone(),
-                        Some(Ok(micros)) => format!(
-                            "Valid custom 1h cap: {} (checked decimal math).",
-                            format_micro_usd(*micros)
-                        ),
-                        None => "Enter any positive USD amount (bounded only by active Spend Guard limits).".into(),
-                    },
-                    custom_controls,
-                    cx,
-                );
-        }
-
-        if !bsnap.recent_receipts.is_empty() {
-            form = form
-                .section_sub(
-                    "boundless-receipts-section",
-                    "Recent Boundless Receipts",
-                    format!(
-                        "{} recorded in this session (gross, refund, net).",
-                        bsnap.recent_receipts.len()
-                    ),
-                    cx,
-                )
-                .rows(bsnap.recent_receipts.iter().take(6).map(|r| {
-                    let money = if r.gross_micro_usd > 0 {
-                        if r.refund_micro_usd > 0 {
-                            format!(
-                                "{} net ({} gross − {} refund)",
-                                format_micro_usd(r.net_micro_usd),
-                                format_micro_usd(r.gross_micro_usd),
-                                format_micro_usd(r.refund_micro_usd)
-                            )
-                        } else {
-                            format_micro_usd(r.net_micro_usd)
-                        }
-                    } else {
-                        r.status.clone()
-                    };
-                    Row::sub(
-                        format!("{} · {} · {}", r.caller, r.rail.short_label(), r.model),
-                        r.payment_tx
-                            .as_deref()
-                            .map(|tx| {
-                                format!("{} · tx {}", r.status, Format::middle_truncate(tx, 18))
-                            })
-                            .unwrap_or_else(|| r.status.clone()),
-                        UiSurface::quiet(money, cx),
-                        cx,
-                    )
-                }));
-        }
-
-        form.finish(cx).into_any_element()
+                .render(cx),
+            )
+            .child(UiSurface::group_rows("malibu-10x-panel", rows, cx))
     }
 }
