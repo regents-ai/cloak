@@ -1,22 +1,7 @@
 //! Windows 11 Hyper-V HCS + `AF_HYPERV` networkless execution guest backend (`x86_64`).
 //!
-//! Security & lifecycle invariants:
-//! - Launches only a verified `cloak-check-host.exe` (or `cloak-hcs-exec.exe`) helper matching
-//!   the exact 4-byte big-endian length-prefixed JSON stdio relay contract used on macOS.
-//!   Args: `<kernel> initrd --hcs-config <hcs-config.json>`, with `TEMP`/`TMP` pointed at the
-//!   isolated owner-only staging dir. Because `vmcompute` runs as `SYSTEM`, the helper generates
-//!   `vm_id` and grants `HcsGrantVmAccess` (plus `SYSTEM` RX if copying boot files) before boot.
-//! - Uses Hyper-V Host Compute Service (`computecore.dll`) and `AF_HYPERV` directly; never runs
-//!   `cmd.exe`, `powershell.exe`, or a host shell, and never modifies or relies on WSL2.
-//! - Supplies a structurally networkless HCS v2 (`SchemaVersion 2.1`) ComputeSystem JSON document
-//!   with zero `NetworkAdapters`, zero `Scsi` drives, `ShouldTerminateOnLastHandleClosed: true`,
-//!   `StopOnReset: true`, `512 MiB` RAM cap, and a single `HvSocket` `ServiceTable` entry for
-//!   port `41370`.
-//! - Verifies the helper against `manifest.json` + `verify_sidecar_before_spawn` (offline-safe
-//!   `WinVerifyTrust` on signed Windows release builds), spawns with `CREATE_NO_WINDOW`, binds
-//!   the helper to a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and terminates +
-//!   waits unconditionally on cancel, timeout, or drop.
-//! - Never probes `computecore.dll` or spawns processes when `cfg!(any(test, feature = "fixture-pilot"))`.
+//! Launches verified `cloak-check-host.exe` with structurally networkless HCS v2 JSON, zero NIC or
+//! SCSI drives, 512 MiB cap, `CREATE_NO_WINDOW`, and a Win32 kill-on-close Job Object.
 
 use cloak_core::vsock_port_to_hv_guid;
 use serde_json::{Map, Value, json};
@@ -30,22 +15,16 @@ pub const HCS_EXEC_CMDLINE: &str = "rdinit=/init quiet panic=1";
 const ADMIN_ACCESS_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
 
 fn is_valid_sid_str(raw: &str) -> bool {
-    let Some(rest) = raw.strip_prefix("S-") else {
-        return false;
-    };
-    let mut count = 0usize;
-    for part in rest.split('-') {
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        count += 1;
-    }
-    raw.len() <= 128 && count >= 2
+    raw.len() <= 128
+        && raw.strip_prefix("S-").is_some_and(|rest| {
+            rest.contains('-')
+                && rest
+                    .split('-')
+                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        })
 }
 
-/// Builds a structurally networkless HCS v2 (`SchemaVersion 2.1`) ComputeSystem JSON document
-/// for a single-shot execution guest. Zero `NetworkAdapters` or storage controllers are attached,
-/// and only the `AF_HYPERV` service GUID for port `41370` is allowlisted.
+/// Builds a structurally networkless HCS v2 (`SchemaVersion 2.1`) ComputeSystem JSON document.
 pub fn build_hcs_exec_compute_system_json(
     kernel_path: &Path,
     initrd_path: &Path,
@@ -55,15 +34,14 @@ pub fn build_hcs_exec_compute_system_json(
         Some(sid) => format!("{ADMIN_ACCESS_SDDL}(A;;FA;;;{sid})"),
         None => ADMIN_ACCESS_SDDL.to_owned(),
     };
-    let mut service_table = Map::new();
-    service_table.insert(
+    let service_table = Map::from_iter([(
         vsock_port_to_hv_guid(EXECUTION_GUEST_VSOCK_PORT),
         json!({
             "AllowWildcardBinds": false,
             "BindSecurityDescriptor": ADMIN_ACCESS_SDDL,
             "ConnectSecurityDescriptor": connect_access
         }),
-    );
+    )]);
     json!({
         "Owner": HCS_EXEC_OWNER,
         "SchemaVersion": { "Major": 2, "Minor": 1 },
@@ -78,10 +56,7 @@ pub fn build_hcs_exec_compute_system_json(
                 }
             },
             "ComputeTopology": {
-                "Memory": {
-                    "SizeInMB": EXECUTION_GUEST_RAM_MIB,
-                    "AllowOvercommit": true
-                },
+                "Memory": { "SizeInMB": EXECUTION_GUEST_RAM_MIB, "AllowOvercommit": true },
                 "Processor": { "Count": HCS_EXEC_VCPU_COUNT }
             },
             "Devices": {
@@ -114,13 +89,11 @@ mod imp {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     use super::build_hcs_exec_compute_system_json;
-    use crate::domains::workspace_agent::execution_guest::manifest::{
-        resolve_non_symlink_path, verify_helper_binary_strict,
-    };
+    use crate::domains::workspace_agent::execution_guest::manifest::resolve_non_symlink_path;
     use crate::domains::workspace_agent::execution_guest::{
         CheckReceipt, GuestJob, PreparedGuestImage, ProbePrereqKind, ResolvedHostLauncher,
         confirm_guest_exit, exchange_child_stdio, finish_guest_child, prepare_owner_only_dir,
-        run_with_guest_timeout, write_staged_owner_only,
+        run_with_guest_timeout,
     };
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -130,15 +103,14 @@ mod imp {
         if cfg!(any(test, feature = "fixture-pilot")) {
             return ProbePrereqKind::FixtureSkipped;
         }
-        let (supported_os, _os_version, computecore_available, vm_platform_enabled) =
-            probe_capabilities();
+        let (supported_os, _, computecore_available, vm_platform_enabled) = probe_capabilities();
         if !supported_os {
-            return ProbePrereqKind::HcsUnsupportedOs;
+            ProbePrereqKind::HcsUnsupportedOs
+        } else if !computecore_available || !vm_platform_enabled {
+            ProbePrereqKind::HcsUnavailable
+        } else {
+            ProbePrereqKind::None
         }
-        if !computecore_available || !vm_platform_enabled {
-            return ProbePrereqKind::HcsUnavailable;
-        }
-        ProbePrereqKind::None
     }
 
     pub(in crate::domains::workspace_agent::execution_guest) fn locate_hcs_helper_binary()
@@ -155,7 +127,6 @@ mod imp {
     }
 
     struct HandleGuard(HANDLE);
-
     impl Drop for HandleGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -168,8 +139,7 @@ mod imp {
 
     fn current_user_sid_string() -> Option<String> {
         let mut token: HANDLE = ptr::null_mut();
-        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
-        if ok == 0 {
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return None;
         }
         let _guard = HandleGuard(token);
@@ -182,18 +152,17 @@ mod imp {
         }
         let cap = needed;
         let mut buf = vec![0usize; (cap as usize).div_ceil(size_of::<usize>())];
-        let got = unsafe {
+        if unsafe {
             GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), cap, &mut needed)
-        };
-        if got == 0 || (needed as usize) < size_of::<TOKEN_USER>() {
+        } == 0
+            || (needed as usize) < size_of::<TOKEN_USER>()
+        {
             return None;
         }
         let sid: PSID = unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        if sid.is_null() {
-            return None;
-        }
         let mut text = ptr::null_mut();
-        if unsafe { ConvertSidToStringSidA(sid, &mut text) } == 0 || text.is_null() {
+        if sid.is_null() || unsafe { ConvertSidToStringSidA(sid, &mut text) } == 0 || text.is_null()
+        {
             return None;
         }
         let out = unsafe { CStr::from_ptr(text.cast()) }
@@ -206,7 +175,6 @@ mod imp {
     }
 
     struct JobGuard(storage::ProcessJobObject);
-
     impl Drop for JobGuard {
         fn drop(&mut self) {
             self.0.terminate_all();
@@ -221,23 +189,11 @@ mod imp {
         cancel_rx: &smol::channel::Receiver<()>,
         on_step: &(dyn Fn(String) + Send + Sync),
     ) -> Result<Option<CheckReceipt>, String> {
-        let (helper, manifest_path) = (&launcher.binary, &launcher.manifest_path);
-        if cfg!(any(test, feature = "fixture-pilot")) {
-            return Err(concat!(
-                "Windows Hyper-V HCS execution is disabled in fixture-pilot / test builds. ",
-                "No command ran."
-            )
-            .into());
-        }
-        verify_helper_binary_strict(helper, manifest_path, "Windows Hyper-V check host")?;
-        if probe_hcs() != ProbePrereqKind::None {
-            return Err(concat!(
-                "Windows Hyper-V Host Compute Service (computecore.dll) is unavailable. ",
-                "No command ran."
-            )
-            .into());
-        }
-
+        launcher.ensure_live_ready(
+            "Windows Hyper-V HCS",
+            probe_hcs() == ProbePrereqKind::None,
+            "Windows Hyper-V Host Compute Service (computecore.dll) is unavailable. No command ran.",
+        )?;
         let run_dir = tempfile::Builder::new()
             .prefix("cloak-hcs-")
             .tempdir()
@@ -245,16 +201,18 @@ mod imp {
         prepare_owner_only_dir(run_dir.path(), "HCS staging directory")?;
 
         let sid = current_user_sid_string();
-        let cfg_path = run_dir.path().join("hcs-config.json");
-        let cfg_bytes = serde_json::to_vec(&build_hcs_exec_compute_system_json(
-            &image.kernel_path(),
-            &image.initrd_path(),
-            sid.as_deref(),
-        ))
-        .map_err(|e| format!("Could not serialize HCS compute system config: {e}"))?;
-        write_staged_owner_only(&cfg_path, &cfg_bytes, "HCS config file")?;
+        let cfg_path = ResolvedHostLauncher::stage_config_json(
+            run_dir.path(),
+            "hcs-config.json",
+            &build_hcs_exec_compute_system_json(
+                &image.workdir().join(image.kernel_file_name()),
+                &image.workdir().join("initrd"),
+                sid.as_deref(),
+            ),
+            "HCS config",
+        )?;
 
-        let mut command = Command::new(helper);
+        let mut command = Command::new(&launcher.binary);
         command
             .current_dir(image.workdir())
             .env_clear()
@@ -264,15 +222,13 @@ mod imp {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true);
-        for key in MINIMAL_WIN_ENV {
-            if let Some(val) = std::env::var_os(key) {
-                command.env(key, val);
-            }
-        }
-        command
-            .env("TEMP", run_dir.path())
-            .env("TMP", run_dir.path());
+            .kill_on_drop(true)
+            .envs([("TEMP", run_dir.path()), ("TMP", run_dir.path())])
+            .envs(
+                MINIMAL_WIN_ENV
+                    .into_iter()
+                    .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+            );
         if !cancel_rx.is_empty() || cancel_rx.is_closed() {
             return Ok(None);
         }
@@ -295,21 +251,13 @@ mod imp {
 
         let result = run_with_guest_timeout(
             cancel_rx,
-            exchange_child_stdio(
-                &mut child,
-                job_req,
-                image.image_digest(),
-                stage_label,
-                on_step,
-            ),
+            exchange_child_stdio(&mut child, job_req, &image.digest, stage_label, on_step),
         )
         .await;
         if !matches!(result, Ok(Some(_))) {
             job.0.terminate_all();
         }
-        let result = finish_guest_child(&mut child, result).await;
-        drop(job);
-        result
+        finish_guest_child(&mut child, result).await
     }
 }
 

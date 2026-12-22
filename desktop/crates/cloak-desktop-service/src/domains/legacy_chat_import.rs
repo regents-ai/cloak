@@ -1,17 +1,11 @@
 //! PRD §11.2 lossless legacy encrypted chat history continuity importer for:
 //! - macOS 0.11.5 `.conversation` ChaCha20-Poly1305 stores (`sh.regents.cloak.conversations`)
-//! - Windows / Linux 0.11.5 `chat-history.sqlite3` stores (`cloak_core::SecretStore` +
-//!   `regents-cloak/chat/v1/{chat}/{id}` & `continued-from` metadata + `chat_saving` preference)
+//! - Windows / Linux 0.11.5 `chat-history.sqlite3` stores (`cloak_core::SecretStore`)
 //!
-//! Guarantees:
-//! - Reads legacy data without checkpointing SQLite or generating replacement keys. SQLite
-//!   may maintain WAL reader coordination files when the source directory is writable.
-//! - Deterministic stable thread ID derived from `(original_profile, legacy_conversation_id)` so
-//!   re-running or resuming after interruption produces zero duplicate threads or messages.
-//! - Preserves message order, timestamps, roles, `continued_from` metadata, attachment metadata,
-//!   unsaved drafts, and the user's opt-in `chat_saving` preference.
-//! - Tracks three distinct counts (`bytes_preserved`, `records_imported`,
-//!   `transcripts_visible_after_relaunch`) plus `unreadable_entries` with recovery guidance.
+//! Reads legacy stores without checkpointing SQLite or generating replacement keys, derives
+//! deterministic stable thread IDs from `(original_profile, legacy_conversation_id)`, and
+//! preserves message order, timestamps, roles, `continued_from`, attachments, drafts, and opt-in
+//! `chat_saving` preference.
 
 pub use chacha20poly1305::ChaCha20Poly1305;
 
@@ -50,6 +44,11 @@ pub const MACOS_CONVERSATION_KEYCHAIN_SERVICE: &str = "sh.regents.cloak.conversa
 pub const MACOS_CONVERSATION_KEYCHAIN_ACCOUNT: &str = "conversations";
 const LEGACY_WIN_LINUX_LINK_KEY: &str = "continued-from";
 const APPLE_REFERENCE_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
+const SKIP_GUIDANCE: &str = "Select the original files without symbolic links. Check permissions \
+    and available disk space before retrying.";
+const SQLITE_KEY_GUIDANCE: &str = "Unlock your OS secret store (DPAPI / Secret Service / original \
+    .cloak-secret-key) and retry. Existing SQLite records were kept untouched without generating a \
+    replacement key.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +102,16 @@ pub enum LegacyChatSource {
     },
 }
 
+fn is_sqlite_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sqlite3"))
+}
+
+fn upper_uuid(id: Uuid) -> String {
+    id.hyphenated().to_string().to_ascii_uppercase()
+}
+
 impl LegacyChatSource {
     pub fn store_kind(&self) -> LegacyStoreKind {
         match self {
@@ -134,55 +143,43 @@ impl LegacyChatSource {
         kind_override: Option<LegacyStoreKind>,
         dev_namespace: bool,
     ) -> Self {
-        let base_dir = dir_override.unwrap_or_else(default_data_dir);
-        let inferred_kind = kind_override.unwrap_or_else(|| {
-            let direct = reject_symlink_path(&base_dir).is_ok();
-            if base_dir
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("sqlite3"))
-                || (direct && fs::symlink_metadata(base_dir.join("chat-history.sqlite3")).is_ok())
+        let source_dir = dir_override.unwrap_or_else(default_data_dir);
+        let kind = kind_override.unwrap_or_else(|| {
+            let direct = reject_symlink_path(&source_dir).is_ok();
+            if is_sqlite_path(&source_dir)
+                || (direct && fs::symlink_metadata(source_dir.join("chat-history.sqlite3")).is_ok())
             {
                 LegacyStoreKind::WindowsLinuxSqlite
             } else if cfg!(target_os = "macos")
-                || (direct && resolve_macos_conversations_dir(&base_dir).is_some())
+                || (direct && resolve_macos_conversations_dir(&source_dir).is_some())
             {
                 LegacyStoreKind::MacOsConversations
             } else {
                 LegacyStoreKind::WindowsLinuxSqlite
             }
         });
-        let profile = default_profile_tag(inferred_kind, dev_namespace);
-        match inferred_kind {
+        let base = match kind {
+            LegacyStoreKind::MacOsConversations => "macos-0115",
+            LegacyStoreKind::WindowsLinuxSqlite if cfg!(target_os = "windows") => "windows-0115",
+            LegacyStoreKind::WindowsLinuxSqlite => "linux-0115",
+        };
+        let original_profile = if dev_namespace {
+            format!("{base}-dev")
+        } else {
+            base.to_owned()
+        };
+        match kind {
             LegacyStoreKind::MacOsConversations => Self::MacOs {
-                source_dir: base_dir,
-                original_profile: profile,
+                source_dir,
+                original_profile,
                 key_source: MacOsLegacyKeySource::SystemKeychain { dev_namespace },
             },
             LegacyStoreKind::WindowsLinuxSqlite => Self::WindowsLinux {
-                source_dir: base_dir,
-                original_profile: profile,
+                source_dir,
+                original_profile,
                 passphrase: None,
             },
         }
-    }
-}
-
-fn default_profile_tag(kind: LegacyStoreKind, dev_namespace: bool) -> String {
-    let base = match kind {
-        LegacyStoreKind::MacOsConversations => "macos-0115",
-        LegacyStoreKind::WindowsLinuxSqlite => {
-            if cfg!(target_os = "windows") {
-                "windows-0115"
-            } else {
-                "linux-0115"
-            }
-        }
-    };
-    if dev_namespace {
-        format!("{base}-dev")
-    } else {
-        base.to_owned()
     }
 }
 
@@ -239,11 +236,7 @@ pub struct LegacyChatImportReport {
     pub drifted_thread_ids: Vec<String>,
 }
 
-/// Lossless `GateRecordKind::Snapshot` payload wire-compatible with `workspace_agent.rs`'s
-/// `PersistedThreadSnapshot`, extended with legacy continuity fields (`draft`, `continued_from`,
-/// `attachments`, original profile/ID, and original creation timestamp).
-/// Derived equality compares all 24 deterministic fields for repeat-import drift detection,
-/// including every field added to the snapshot in the future.
+/// Lossless `GateRecordKind::Snapshot` payload wire-compatible with `PersistedThreadSnapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportedThreadSnapshot {
     pub id: String,
@@ -289,8 +282,6 @@ pub enum LegacyImportError {
     GateStore(String),
 }
 
-/// Derives a deterministic, filesystem-safe thread ID from `(original_profile, legacy_conversation_id)`
-/// so repeated imports or interrupted resumes always target the same `HostGateStore` session.
 pub fn deterministic_legacy_thread_id(
     original_profile: &str,
     legacy_conversation_id: &str,
@@ -305,21 +296,19 @@ pub fn deterministic_legacy_thread_id(
             .to_ascii_lowercase()
             .as_bytes(),
     );
-    let digest = hex::encode(hasher.finalize());
-    format!("legacy-{}", &digest[..24])
+    format!("legacy-{}", &hex::encode(hasher.finalize())[..24])
 }
 
-/// Reads back a lossless `ImportedThreadSnapshot` stored in `HostGateStore` for `session_id`.
 pub fn read_imported_thread_snapshot(
     store: &HostGateStore,
     session_id: &str,
 ) -> Option<ImportedThreadSnapshot> {
-    let records = store.session_records(session_id)?;
-    let snap_rec = records
+    let snap = store
+        .session_records(session_id)?
         .iter()
         .rev()
         .find(|r| r.kind == GateRecordKind::Snapshot)?;
-    serde_json::from_str::<ImportedThreadSnapshot>(&snap_rec.payload_json).ok()
+    serde_json::from_str(&snap.payload_json).ok()
 }
 
 struct PreparedImportBatch {
@@ -345,69 +334,56 @@ impl PreparedImportBatch {
         }
     }
 
+    fn push_unreadable(
+        &mut self,
+        source_path: PathBuf,
+        legacy_id: impl Into<String>,
+        byte_len: u64,
+        reason: impl Into<String>,
+        recovery_guidance: impl Into<String>,
+    ) {
+        self.unreadable_entries.push(UnreadableLegacyEntry {
+            store_kind: self.store_kind,
+            source_path,
+            legacy_id: legacy_id.into(),
+            byte_len,
+            reason: reason.into(),
+            recovery_guidance: recovery_guidance.into(),
+        });
+    }
+
     fn skip_file(&mut self, path: &Path, reason: impl std::fmt::Display) {
-        self.unreadable_entries.push(unreadable(
-            self.store_kind,
+        self.push_unreadable(
             path.to_path_buf(),
             file_stem_lossy(path),
             0,
             format!("Cloak skipped this item ({reason})."),
-            "Select the original files without symbolic links. Check permissions and available disk space before retrying.",
-        ));
+            SKIP_GUIDANCE,
+        );
     }
 }
 
-fn unreadable(
-    store_kind: LegacyStoreKind,
-    source_path: PathBuf,
-    legacy_id: String,
-    byte_len: u64,
-    reason: impl Into<String>,
-    recovery_guidance: impl Into<String>,
-) -> UnreadableLegacyEntry {
-    UnreadableLegacyEntry {
-        store_kind,
-        source_path,
-        legacy_id,
-        byte_len,
-        reason: reason.into(),
-        recovery_guidance: recovery_guidance.into(),
-    }
-}
-
-/// Losslessly imports a legacy macOS or Windows/Linux chat store into `HostGateStore`,
-/// then reopens `HostGateStore` read-only to verify `transcripts_visible_after_relaunch`.
-pub fn import_legacy_chat_into_gate_store(
-    source: &LegacyChatSource,
-    store: &mut HostGateStore,
-) -> Result<LegacyChatImportReport, LegacyImportError> {
-    let batch = read_legacy_batch_readonly(source)?;
-    let workspace_root = store.workspace_root().to_path_buf();
-    let committed = commit_batch_to_gate_store(batch, store)?;
-    verified_import_report(&workspace_root, committed)
+fn reconstruct_session(
+    store: &HostGateStore,
+    session_id: &str,
+) -> Option<crate::domains::workspace_agent::ConversationThread> {
+    store
+        .loaded_session(session_id)
+        .and_then(|(s, seq, ep, recs)| reconstruct_thread_from_records(s, seq, ep, recs))
 }
 
 impl DesktopService {
-    /// Imports legacy encrypted chat history into this service's `HostGateStore` and live
-    /// workspace threads without holding the service mutex during legacy disk/Keychain I/O.
-    ///
-    /// Repeat/resume safety:
-    /// - Only inserts live threads for sessions newly `Inserted` into `HostGateStore`; NEVER
-    ///   clobbers an existing live thread, draft, rename, or native GPUI turns.
-    /// - The first clean import seeds the default for future chats only if no local choice
-    ///   exists. Existing chats and explicit settings are left alone.
+    /// Imports legacy encrypted chat history into `HostGateStore` and live workspace threads
+    /// without holding the service mutex during legacy disk/Keychain I/O.
     pub fn import_legacy_chat_history(
         &self,
         source: &LegacyChatSource,
     ) -> Result<LegacyChatImportReport, LegacyImportError> {
         let batch = read_legacy_batch_readonly(source)?;
-
         let (workspace_root, committed) = {
             let mut g = self.inner.lock().expect("service lock");
             let ws_root = g.workspace_agent.workspace_root.clone();
             let store = &mut g.workspace_agent.gate_store;
-            // Each chat commits independently. Compare under the same lock so earlier
-            // inserts become visible even when a later chat or the preference fails.
             let candidate_ids: Vec<_> = batch
                 .snapshots
                 .iter()
@@ -416,38 +392,32 @@ impl DesktopService {
                 .collect();
             let committed = commit_batch_to_gate_store(batch, store);
 
-            let mut existing_thread_ids: HashSet<String> = g
+            let mut existing: HashSet<String> = g
                 .workspace_agent
                 .threads
                 .iter()
                 .map(|t| t.id.clone())
                 .collect();
             let mut max_msg_id = g.workspace_agent.next_msg_id;
-            let mut added_any_live = false;
+            let mut added = false;
             for sid in candidate_ids {
                 if g.workspace_agent.deleted_thread_ids.contains(&sid)
-                    || !existing_thread_ids.insert(sid.clone())
+                    || !existing.insert(sid.clone())
                 {
                     continue;
                 }
-                let Some(thread) = g.workspace_agent.gate_store.loaded_session(&sid).and_then(
-                    |(sid, seq, epoch, recs)| {
-                        reconstruct_thread_from_records(sid, seq, epoch, recs)
-                    },
-                ) else {
-                    existing_thread_ids.remove(&sid);
+                let Some(thread) = reconstruct_session(&g.workspace_agent.gate_store, &sid) else {
+                    existing.remove(&sid);
                     continue;
                 };
                 for m in thread.messages.iter() {
-                    if m.id >= max_msg_id {
-                        max_msg_id = m.id.saturating_add(1);
-                    }
+                    max_msg_id = max_msg_id.max(m.id.saturating_add(1));
                 }
                 g.workspace_agent.threads.push(Arc::new(thread));
-                added_any_live = true;
+                added = true;
             }
             g.workspace_agent.next_msg_id = max_msg_id;
-            if added_any_live {
+            if added {
                 g.workspace_agent.search_revision =
                     g.workspace_agent.search_revision.wrapping_add(1);
                 broadcast_workspace_update(&mut g, None);
@@ -455,8 +425,19 @@ impl DesktopService {
             (ws_root, committed?)
         };
 
-        let saving_to_seed = committed.3;
-        let report = verified_import_report(&workspace_root, committed)?;
+        let (mut report, _, inserted_snapshots, saving_to_seed) = committed;
+        let expected = report.imported_thread_ids.len();
+        let visible = verify_relaunch_visibility(
+            &workspace_root,
+            &report.imported_thread_ids,
+            &inserted_snapshots,
+        );
+        if visible < expected {
+            return Err(LegacyImportError::GateStore(format!(
+                "Only {visible} of {expected} chats could be verified after reopening. Keep the original history and retry."
+            )));
+        }
+        report.transcripts_visible_after_relaunch = visible;
         if let Some(saving) = saving_to_seed
             && seed_save_chat_history_if_absent(&workspace_root, saving).map_err(|err| {
                 LegacyImportError::GateStore(format!(
@@ -499,29 +480,33 @@ fn commit_batch_to_gate_store(
     batch: PreparedImportBatch,
     store: &mut HostGateStore,
 ) -> Result<CommitBatchResult, LegacyImportError> {
-    let mut records_imported = 0usize;
-    let mut conversations_imported = 0usize;
-    let mut conversations_already_present = 0usize;
-    let mut conversations_drifted = 0usize;
-    let mut conversations_skipped_tombstoned = 0usize;
-    let mut messages_imported = 0usize;
-    let mut drafts_preserved = 0usize;
-    let mut attachments_preserved = 0usize;
-    let mut continued_links_preserved = 0usize;
-    let mut imported_thread_ids = Vec::with_capacity(batch.snapshots.len());
-    let mut drifted_thread_ids = Vec::new();
-    let mut inserted_ids = HashSet::new();
-    let mut inserted_snapshots = HashMap::new();
-    let mut seen_ids = HashSet::new();
+    let mut report = LegacyChatImportReport {
+        store_kind: batch.store_kind,
+        original_profile: batch.original_profile,
+        source_path: batch.source_path,
+        bytes_preserved: batch.bytes_preserved,
+        records_imported: 0,
+        transcripts_visible_after_relaunch: 0,
+        conversations_imported: 0,
+        conversations_already_present: 0,
+        conversations_drifted: 0,
+        conversations_skipped_tombstoned: 0,
+        messages_imported: 0,
+        drafts_preserved: 0,
+        attachments_preserved: 0,
+        continued_links_preserved: 0,
+        chat_saving_preference: batch.chat_saving_preference,
+        unreadable_entries: batch.unreadable_entries,
+        imported_thread_ids: Vec::with_capacity(batch.snapshots.len()),
+        drifted_thread_ids: Vec::new(),
+    };
+    let (mut inserted_ids, mut inserted_snapshots, mut seen_ids) =
+        (HashSet::new(), HashMap::new(), HashSet::new());
 
     for snap in batch.snapshots {
         if !seen_ids.insert(snap.id.clone()) {
             continue;
         }
-        let has_draft = snap.draft.as_deref().is_some_and(|d| !d.trim().is_empty());
-        let att_count = snap.attachments.len();
-        let msg_count = snap.messages.len();
-
         let snap_json = serde_json::to_string(&snap)
             .map_err(|e| LegacyImportError::GateStore(format!("serialize snapshot: {e}")))?;
         let att_records: Vec<String> = snap
@@ -530,47 +515,42 @@ fn commit_batch_to_gate_store(
             .map(serde_json::to_string)
             .collect::<Result<_, _>>()
             .map_err(|e| LegacyImportError::GateStore(format!("serialize attachments: {e}")))?;
-
         let outcome = store
             .upsert_imported_session(&snap.id, snap_json, att_records)
             .map_err(|e| LegacyImportError::GateStore(e.to_string()))?;
 
         match outcome {
             ImportedSessionOutcome::Inserted => {
-                conversations_imported += 1;
-                messages_imported += msg_count;
-                let logical_recs = msg_count
+                let has_draft = snap.draft.as_deref().is_some_and(|d| !d.trim().is_empty());
+                let (att_count, msg_count) = (snap.attachments.len(), snap.messages.len());
+                report.conversations_imported += 1;
+                report.messages_imported += msg_count;
+                let logical = msg_count
                     .saturating_add(usize::from(has_draft))
                     .saturating_add(att_count)
                     .max(1);
-                records_imported = records_imported.saturating_add(logical_recs);
+                report.records_imported = report.records_imported.saturating_add(logical);
+                report.drafts_preserved += usize::from(has_draft);
+                report.attachments_preserved += att_count;
+                report.continued_links_preserved += usize::from(snap.continued_from.is_some());
                 inserted_ids.insert(snap.id.clone());
-                imported_thread_ids.push(snap.id.clone());
-                drafts_preserved += usize::from(has_draft);
-                attachments_preserved += att_count;
-                continued_links_preserved += usize::from(snap.continued_from.is_some());
+                report.imported_thread_ids.push(snap.id.clone());
                 inserted_snapshots.insert(snap.id.clone(), snap);
             }
             ImportedSessionOutcome::AlreadyPresent => {
-                conversations_already_present += 1;
-                imported_thread_ids.push(snap.id.clone());
+                report.conversations_already_present += 1;
+                report.imported_thread_ids.push(snap.id.clone());
                 let existing_snap = read_imported_thread_snapshot(store, &snap.id);
-                let existing_thread =
-                    store
-                        .loaded_session(&snap.id)
-                        .and_then(|(sid, seq, epoch, recs)| {
-                            reconstruct_thread_from_records(sid, seq, epoch, recs)
-                        });
-                let sidecar_meta = store
+                let existing_thread = reconstruct_session(store, &snap.id);
+                let sidecar = store
                     .load_sealed_sidecar::<DraftSidecar>(&snap.id, DRAFT_SIDECAR_SUFFIX)
                     .ok()
                     .flatten();
-                let live_draft = sidecar_meta
+                let live_draft = sidecar
                     .as_ref()
                     .map(|m| m.draft.as_str())
                     .or_else(|| existing_thread.as_ref().map(|t| t.draft.as_str()))
                     .unwrap_or("");
-                let incoming_draft = snap.draft.as_deref().unwrap_or("");
                 let has_post_import_events = store.session_records(&snap.id).is_some_and(|recs| {
                     recs.iter().any(|r| {
                         !matches!(
@@ -579,33 +559,29 @@ fn commit_batch_to_gate_store(
                         )
                     })
                 });
-                let drifted = has_post_import_events
-                    || live_draft != incoming_draft
-                    || existing_snap.as_ref() != Some(&snap);
-                if drifted {
-                    conversations_drifted += 1;
-                    drifted_thread_ids.push(snap.id.clone());
+                if has_post_import_events
+                    || live_draft != snap.draft.as_deref().unwrap_or("")
+                    || existing_snap.as_ref() != Some(&snap)
+                {
+                    report.conversations_drifted += 1;
+                    report.drifted_thread_ids.push(snap.id.clone());
                 }
-                // Count only what actually exists in the winning destination (never un-imported
-                // additions from the incoming source snapshot).
-                drafts_preserved += usize::from(!live_draft.trim().is_empty());
+                report.drafts_preserved += usize::from(!live_draft.trim().is_empty());
                 if let Some(prev) = existing_snap.as_ref() {
-                    attachments_preserved += existing_thread
+                    report.attachments_preserved += existing_thread
                         .as_ref()
                         .map_or(prev.attachments.len(), |t| t.attachments.len());
-                    continued_links_preserved += usize::from(prev.continued_from.is_some());
+                    report.continued_links_preserved += usize::from(prev.continued_from.is_some());
                 }
             }
             ImportedSessionOutcome::SkippedTombstoned => {
-                conversations_skipped_tombstoned += 1;
+                report.conversations_skipped_tombstoned += 1;
             }
         }
     }
 
-    // A crash can separate the sealed import record from the Settings write. Retry
-    // only the missing setting, always using the first clean import's choice.
-    let saving_to_seed = match batch.chat_saving_preference {
-        Some(saving) if batch.unreadable_entries.is_empty() => {
+    let saving_to_seed = match report.chat_saving_preference {
+        Some(saving) if report.unreadable_entries.is_empty() => {
             store
                 .import_legacy_chat_saving_once(saving)
                 .map_err(|e| LegacyImportError::GateStore(e.to_string()))?;
@@ -613,56 +589,9 @@ fn commit_batch_to_gate_store(
         }
         _ => None,
     };
-
-    Ok((
-        LegacyChatImportReport {
-            store_kind: batch.store_kind,
-            original_profile: batch.original_profile,
-            source_path: batch.source_path,
-            bytes_preserved: batch.bytes_preserved,
-            records_imported,
-            transcripts_visible_after_relaunch: 0,
-            conversations_imported,
-            conversations_already_present,
-            conversations_drifted,
-            conversations_skipped_tombstoned,
-            messages_imported,
-            drafts_preserved,
-            attachments_preserved,
-            continued_links_preserved,
-            chat_saving_preference: batch.chat_saving_preference,
-            unreadable_entries: batch.unreadable_entries,
-            imported_thread_ids,
-            drifted_thread_ids,
-        },
-        inserted_ids,
-        inserted_snapshots,
-        saving_to_seed,
-    ))
+    Ok((report, inserted_ids, inserted_snapshots, saving_to_seed))
 }
 
-fn verified_import_report(
-    workspace_root: &Path,
-    committed: CommitBatchResult,
-) -> Result<LegacyChatImportReport, LegacyImportError> {
-    let (mut report, _, inserted_snapshots, _) = committed;
-    let expected = report.imported_thread_ids.len();
-    let visible = verify_relaunch_visibility(
-        workspace_root,
-        &report.imported_thread_ids,
-        &inserted_snapshots,
-    );
-    if visible < expected {
-        return Err(LegacyImportError::GateStore(format!(
-            "Only {visible} of {expected} chats could be verified after reopening. Keep the original history and retry."
-        )));
-    }
-    report.transcripts_visible_after_relaunch = visible;
-    Ok(report)
-}
-
-/// Reopens `HostGateStore` read-only and verifies that each imported session reconstructs
-/// cleanly across its full record log, asserting exact field equality for newly inserted sessions.
 fn verify_relaunch_visibility(
     workspace_root: &Path,
     expected_thread_ids: &[String],
@@ -703,11 +632,10 @@ fn verify_session_reconstructable(
         let Some(persisted) = read_imported_thread_snapshot(store, session_id) else {
             return false;
         };
-        let expected_draft = expected.draft.as_deref().unwrap_or("");
         if &persisted != expected
             || t.title != expected.title
             || t.messages.len() != expected.messages.len()
-            || t.draft != expected_draft
+            || t.draft != expected.draft.as_deref().unwrap_or("")
             || t.attachments.len() != expected.attachments.len()
         {
             return false;
@@ -749,13 +677,23 @@ fn read_legacy_batch_readonly(
     }
 }
 
-// MARK: - macOS `.conversation` ChaCha20-Poly1305 Reader
+// macOS `.conversation` ChaCha20-Poly1305 Reader
 
 fn resolve_macos_conversations_dir(source_dir: &Path) -> Option<PathBuf> {
-    if has_conversation_files(source_dir)
+    let has_files = fs::read_dir(source_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.ends_with(".conversation"))
+        });
+    if has_files
         || (source_dir
             .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("conversations"))
+            .is_some_and(|n| n.eq_ignore_ascii_case("conversations"))
             && source_dir.is_dir())
     {
         return Some(source_dir.to_path_buf());
@@ -766,34 +704,22 @@ fn resolve_macos_conversations_dir(source_dir: &Path) -> Option<PathBuf> {
         .find(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() || m.is_symlink()))
 }
 
-fn has_conversation_files(dir: &Path) -> bool {
-    fs::read_dir(dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|n| n.ends_with(".conversation"))
-        })
-}
-
 enum ResolvedMacOsKey {
     Key([u8; 32]),
     MissingOrLocked(String, String),
 }
 
+fn key_err(reason: impl Into<String>, guidance: impl Into<String>) -> ResolvedMacOsKey {
+    ResolvedMacOsKey::MissingOrLocked(reason.into(), guidance.into())
+}
+
 fn resolve_macos_key_readonly(source: &MacOsLegacyKeySource) -> ResolvedMacOsKey {
     match source {
         MacOsLegacyKeySource::ExplicitKey(k) => ResolvedMacOsKey::Key(*k),
-        MacOsLegacyKeySource::Unavailable(reason) => ResolvedMacOsKey::MissingOrLocked(
+        MacOsLegacyKeySource::Unavailable(reason) => key_err(
             reason.clone(),
-            concat!(
-                "Unlock or restore macOS Keychain item 'sh.regents.cloak.conversations' ",
-                "and retry. No replacement key was generated."
-            )
-            .into(),
+            "Unlock or restore macOS Keychain item 'sh.regents.cloak.conversations' and retry. \
+             No replacement key was generated.",
         ),
         MacOsLegacyKeySource::SystemKeychain { dev_namespace } => {
             read_macos_keychain_conversation_key_readonly(*dev_namespace)
@@ -806,7 +732,7 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
     {
         use cloak_platform::macos::{MACOS_KEYCHAIN_ACCESS_GROUP, MacOsKeychainVault};
         use cloak_platform::macos_keychain::{
-            DataProtectionKeychainError, read_generic_password_data_protection,
+            DataProtectionKeychainError as DpErr, read_generic_password_data_protection,
         };
 
         let vault = MacOsKeychainVault {
@@ -815,90 +741,61 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
             ..MacOsKeychainVault::default()
         };
         let service = vault.service_name(MACOS_CONVERSATION_KEYCHAIN_SERVICE);
-        let explicit_keychain_path =
-            std::env::var_os("CLOAK_MACOS_KEYCHAIN_PATH").filter(|v| !v.is_empty());
-
+        let explicit_kc = std::env::var_os("CLOAK_MACOS_KEYCHAIN_PATH").filter(|v| !v.is_empty());
         let resolve = |key: Option<[u8; 32]>, source: &str| match key {
-            Some(key) => ResolvedMacOsKey::Key(key),
-            None => ResolvedMacOsKey::MissingOrLocked(
+            Some(k) => ResolvedMacOsKey::Key(k),
+            None => key_err(
                 format!(
                     "{source} item '{service}' returned an unexpected key length (expected 32 bytes)."
                 ),
-                "Verify the original 'sh.regents.cloak.conversations' Keychain item \
-                 from Cloak 0.11.5; source files were left untouched."
-                    .into(),
+                "Verify the original 'sh.regents.cloak.conversations' Keychain item from Cloak \
+                 0.11.5; source files were left untouched.",
             ),
         };
         let cancelled = || {
-            ResolvedMacOsKey::MissingOrLocked(
-                "macOS Keychain access was cancelled.".into(),
-                "Retry import and allow read-only Keychain access to decrypt legacy conversations."
-                    .into(),
+            key_err(
+                "macOS Keychain access was cancelled.",
+                "Retry import and allow read-only Keychain access to decrypt legacy conversations.",
             )
         };
+        const KEPT_TAIL: &str = "Existing .conversation files were kept untouched and no replacement key was generated.";
 
-        // Signed production 0.11.5 macOS installs store `sh.regents.cloak.conversations` in the
-        // Data Protection Keychain (`367G3Z7G3J.sh.regents.cloak`), which `/usr/bin/security`
-        // cannot read. Try read-only, non-interactive `SecItemCopyMatching` first before falling
-        // back to the legacy login keychain.
-        let mut dp_entitlement_unavailable = false;
-        let mut dp_keychain_unavailable = false;
-        if !dev_namespace && explicit_keychain_path.is_none() {
+        let (mut dp_entitlement_unavailable, mut dp_keychain_unavailable) = (false, false);
+        if !dev_namespace && explicit_kc.is_none() {
             match read_generic_password_data_protection(
                 &service,
                 MACOS_CONVERSATION_KEYCHAIN_ACCOUNT,
                 Some(MACOS_KEYCHAIN_ACCESS_GROUP),
             ) {
-                Ok(raw_bytes) => {
+                Ok(raw) => {
                     return resolve(
-                        decode_raw_keychain_key_bytes(&raw_bytes),
+                        decode_raw_keychain_key_bytes(&raw),
                         "Data Protection Keychain",
                     );
                 }
-                Err(DataProtectionKeychainError::NotFound) => {}
-                Err(DataProtectionKeychainError::EntitlementUnavailable { .. }) => {
-                    dp_entitlement_unavailable = true;
-                }
-                Err(DataProtectionKeychainError::KeychainUnavailable { .. }) => {
-                    dp_keychain_unavailable = true;
-                }
-                Err(DataProtectionKeychainError::Locked { .. }) => {
-                    return ResolvedMacOsKey::MissingOrLocked(
-                        "macOS Data Protection Keychain is locked and cannot prompt interactively."
-                            .into(),
-                        concat!(
-                            "Unlock your Mac session and retry import. Existing .conversation ",
-                            "files were left untouched and no replacement key was generated."
-                        )
-                        .into(),
+                Err(DpErr::NotFound | DpErr::InvalidInput(_) | DpErr::Unsupported) => {}
+                Err(DpErr::EntitlementUnavailable { .. }) => dp_entitlement_unavailable = true,
+                Err(DpErr::KeychainUnavailable { .. }) => dp_keychain_unavailable = true,
+                Err(DpErr::Locked { .. }) => {
+                    return key_err(
+                        "macOS Data Protection Keychain is locked and cannot prompt interactively.",
+                        format!("Unlock your Mac session and retry import. {KEPT_TAIL}"),
                     );
                 }
-                Err(DataProtectionKeychainError::AuthCanceled { .. }) => return cancelled(),
-                Err(DataProtectionKeychainError::OsStatus { status }) => {
-                    return ResolvedMacOsKey::MissingOrLocked(
+                Err(DpErr::AuthCanceled { .. }) => return cancelled(),
+                Err(DpErr::OsStatus { status }) => {
+                    return key_err(
                         format!("macOS Data Protection Keychain read failed (OSStatus {status})."),
-                        concat!(
-                            "Unlock your Mac Keychain and retry import. Legacy .conversation ",
-                            "files remain untouched."
-                        )
-                        .into(),
+                        "Unlock your Mac Keychain and retry import. Legacy .conversation files remain untouched.",
                     );
                 }
-                Err(
-                    DataProtectionKeychainError::InvalidInput(_)
-                    | DataProtectionKeychainError::Unsupported,
-                ) => {}
             }
         }
 
         if vault.should_skip_legacy_keychain() {
-            return ResolvedMacOsKey::MissingOrLocked(
-                "macOS Keychain is unavailable in this isolated dev session.".into(),
-                concat!(
-                    "Sign into your macOS login Keychain so 'sh.regents.cloak.conversations' ",
-                    "can be read without replacing it."
-                )
-                .into(),
+            return key_err(
+                "macOS Keychain is unavailable in this isolated dev session.",
+                "Sign into your macOS login Keychain so 'sh.regents.cloak.conversations' can be read without replacing it.",
             );
         }
         let mut cmd = std::process::Command::new("/usr/bin/security");
@@ -910,7 +807,7 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
             MACOS_CONVERSATION_KEYCHAIN_ACCOUNT,
             "-w",
         ]);
-        if let Some(kc_path) = explicit_keychain_path {
+        if let Some(kc_path) = explicit_kc {
             cmd.arg(kc_path);
         }
         match cmd.output() {
@@ -921,105 +818,83 @@ fn read_macos_keychain_conversation_key_readonly(dev_namespace: bool) -> Resolve
                 let stderr = String::from_utf8_lossy(&res.stderr);
                 let code = res.status.code();
                 if stderr.contains("could not be found") || code == Some(44) {
-                    let guidance = if dp_entitlement_unavailable {
+                    let prefix = if dp_entitlement_unavailable {
                         format!(
                             "Signed Cloak 0.11.5 builds store '{service}' in the macOS Data \
                              Protection Keychain (access group {MACOS_KEYCHAIN_ACCESS_GROUP}), \
                              which requires a signed Cloak bundle with the matching Keychain \
-                             access group entitlement. Existing .conversation files were kept \
-                             untouched and no replacement key was generated."
+                             access group entitlement."
                         )
                     } else if dp_keychain_unavailable {
                         format!(
                             "The macOS Data Protection Keychain was unavailable in this session \
                              and '{service}' was not found in the login keychain. Sign into an \
-                             unlocked macOS user session and retry. Existing .conversation files \
-                             were kept untouched and no replacement key was generated."
+                             unlocked macOS user session and retry."
                         )
                     } else {
-                        concat!(
-                            "Restore your macOS Keychain backup containing ",
-                            "'sh.regents.cloak.conversations' and retry. Existing .conversation ",
-                            "files were kept untouched and no replacement key was generated."
-                        )
-                        .into()
+                        "Restore your macOS Keychain backup containing \
+                         'sh.regents.cloak.conversations' and retry."
+                            .into()
                     };
-                    ResolvedMacOsKey::MissingOrLocked(
+                    key_err(
                         format!("macOS Keychain key '{service}' was not found."),
-                        guidance,
+                        format!("{prefix} {KEPT_TAIL}"),
                     )
                 } else if stderr.contains("User canceled") || code == Some(128) {
                     cancelled()
                 } else if stderr.contains("interaction is not allowed") || code == Some(36) {
-                    ResolvedMacOsKey::MissingOrLocked(
-                        "macOS Keychain is locked and cannot prompt interactively.".into(),
-                        concat!(
-                            "Unlock your macOS login Keychain in Keychain Access and retry ",
-                            "import. Existing .conversation files were left untouched."
-                        )
-                        .into(),
+                    key_err(
+                        "macOS Keychain is locked and cannot prompt interactively.",
+                        "Unlock your macOS login Keychain in Keychain Access and retry import. \
+                         Existing .conversation files were left untouched.",
                     )
                 } else {
-                    ResolvedMacOsKey::MissingOrLocked(
+                    key_err(
                         format!("macOS Keychain is locked or denied access (status {code:?})."),
-                        concat!(
-                            "Unlock your macOS login Keychain in Keychain Access and retry ",
-                            "import. Legacy files remain untouched."
-                        )
-                        .into(),
+                        "Unlock your macOS login Keychain in Keychain Access and retry import. \
+                         Legacy files remain untouched.",
                     )
                 }
             }
-            Err(e) => ResolvedMacOsKey::MissingOrLocked(
+            Err(e) => key_err(
                 format!("Could not invoke macOS Keychain lookup: {e}"),
-                "Ensure macOS Keychain services are available and retry import.".into(),
+                "Ensure macOS Keychain services are available and retry import.",
             ),
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = dev_namespace;
-        ResolvedMacOsKey::MissingOrLocked(
-            "macOS Keychain lookup is only available on macOS.".into(),
-            concat!(
-                "Run this import on the Mac that owns the Keychain item, or supply the ",
-                "32-byte recovery key explicitly."
-            )
-            .into(),
+        key_err(
+            "macOS Keychain lookup is only available on macOS.",
+            "Run this import on the Mac that owns the Keychain item, or supply the 32-byte \
+             recovery key explicitly.",
         )
     }
 }
 
 #[cfg(target_os = "macos")]
-fn decode_hex_key_bytes(raw: &[u8]) -> Option<[u8; 32]> {
-    let text = std::str::from_utf8(raw).ok()?.trim();
-    let hex_str = text.strip_prefix("0x").unwrap_or(text);
-    let mut key = [0; 32];
-    hex::decode_to_slice(hex_str, &mut key).ok()?;
-    Some(key)
-}
-
-/// Decodes raw `CFData` bytes returned directly by `SecItemCopyMatching` (never strips trailing
-/// newlines from raw binary blobs so corrupted 33/34-byte blobs are rejected while 32-byte keys
-/// ending in `0x0a`/`0x0d` are preserved intact).
-#[cfg(target_os = "macos")]
 fn decode_raw_keychain_key_bytes(raw: &[u8]) -> Option<[u8; 32]> {
-    raw.try_into().ok().or_else(|| decode_hex_key_bytes(raw))
+    raw.try_into().ok().or_else(|| {
+        let text = std::str::from_utf8(raw).ok()?.trim();
+        let mut key = [0; 32];
+        hex::decode_to_slice(text.strip_prefix("0x").unwrap_or(text), &mut key).ok()?;
+        Some(key)
+    })
 }
 
-/// Decodes stdout from `/usr/bin/security find-generic-password -w` (which appends a single `\n`
-/// and hex-encodes non-printable binary keys). Checks length 32 after stripping `\n` BEFORE
-/// stripping `\r` so a valid 32-byte key ending in `0x0d` is never truncated to 31 bytes.
+/// Decodes `/usr/bin/security -w` stdout: strip `\n` BEFORE checking 32-byte binary key so keys
+/// ending in `0x0d` are never truncated to 31 bytes.
 #[cfg(target_os = "macos")]
 fn decode_macos_keychain_key_bytes(stdout: &[u8]) -> Option<[u8; 32]> {
     let trimmed = stdout.strip_suffix(b"\n").unwrap_or(stdout);
-    if let Ok(key) = trimmed.try_into() {
-        return Some(key);
-    }
-    decode_raw_keychain_key_bytes(trimmed.strip_suffix(b"\r").unwrap_or(trimmed))
+    trimmed
+        .try_into()
+        .ok()
+        .or_else(|| decode_raw_keychain_key_bytes(trimmed.strip_suffix(b"\r").unwrap_or(trimmed)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SwiftConversation {
     id: Uuid,
@@ -1057,7 +932,7 @@ struct SwiftConversation {
     draft: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SwiftTurn {
     id: Uuid,
@@ -1081,13 +956,13 @@ struct SwiftTurn {
     answered_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct SwiftTokens {
     input: u64,
     output: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct SwiftAttachment {
     id: Uuid,
     name: String,
@@ -1098,35 +973,15 @@ struct SwiftAttachment {
     detail: Option<String>,
 }
 
-fn deserialize_swift_date<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let val = Value::deserialize(deserializer)?;
-    parse_timestamp(&val, true)
+fn deserialize_swift_date<'de, D: Deserializer<'de>>(d: D) -> Result<DateTime<Utc>, D::Error> {
+    parse_timestamp(&Value::deserialize(d)?, true)
         .ok_or_else(|| serde::de::Error::custom("invalid Swift Date timestamp"))
 }
 
-fn deserialize_opt_swift_date<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let val = Value::deserialize(deserializer)?;
-    Ok(parse_timestamp(&val, true))
-}
-
-fn unix_f64_to_utc(unix_secs: f64) -> Option<DateTime<Utc>> {
-    if !unix_secs.is_finite() {
-        return None;
-    }
-    let mut secs = unix_secs.floor() as i64;
-    let frac = (unix_secs - secs as f64).clamp(0.0, 1.0);
-    let mut nanos = (frac * 1_000_000_000.0).round() as u32;
-    if nanos >= 1_000_000_000 {
-        secs = secs.checked_add(1)?;
-        nanos = 0;
-    }
-    Utc.timestamp_opt(secs, nanos).single()
+fn deserialize_opt_swift_date<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<DateTime<Utc>>, D::Error> {
+    Ok(parse_timestamp(&Value::deserialize(d)?, true))
 }
 
 fn parse_timestamp(val: &Value, swift_date: bool) -> Option<DateTime<Utc>> {
@@ -1135,19 +990,21 @@ fn parse_timestamp(val: &Value, swift_date: bool) -> Option<DateTime<Utc>> {
             .ok()
             .map(|dt| dt.with_timezone(&Utc)),
         Value::Number(n) => {
-            let f = n.as_f64()?;
-            if !f.is_finite() {
-                return None;
-            }
+            let f = n.as_f64().filter(|f| f.is_finite())?;
             let unix_secs = if f.abs() >= 1_000_000_000_000.0 {
                 f / 1000.0
             } else if swift_date && f < 1_500_000_000.0 {
-                // Default Swift `JSONEncoder` encodes `Date` as seconds since 2001-01-01T00:00:00Z.
                 f + APPLE_REFERENCE_EPOCH_UNIX_SECS
             } else {
                 f
             };
-            unix_f64_to_utc(unix_secs)
+            let mut secs = unix_secs.floor() as i64;
+            let mut nanos = ((unix_secs - secs as f64).clamp(0.0, 1.0) * 1e9).round() as u32;
+            if nanos >= 1_000_000_000 {
+                secs = secs.checked_add(1)?;
+                nanos = 0;
+            }
+            Utc.timestamp_opt(secs, nanos).single()
         }
         _ => None,
     }
@@ -1166,18 +1023,15 @@ fn read_saved_chats(mut file: fs::File) -> io::Result<bool> {
             .stdin(file.try_clone()?)
             .output()
     };
-    // Raw output for an array is its length, which can look like a boolean.
     let kind = plutil(&["-type", "savedChats"])?;
     if !kind.status.success() {
-        // plutil -lint also accepts arbitrary bare words. Only a preferences dictionary
-        // without the key should inherit the legacy default.
         let xml = plutil(&["-convert", "xml1", "-o", "-"])?;
         if xml.status.success()
             && String::from_utf8_lossy(&xml.stdout)
                 .split_once(r#"<plist version="1.0">"#)
                 .is_some_and(|(_, root)| root.trim_start().starts_with("<dict"))
         {
-            return Ok(true); // AppSettings defaults to saving when the key is absent.
+            return Ok(true);
         }
     } else if matches!(kind.stdout.trim_ascii(), b"bool" | b"integer" | b"string") {
         let value = plutil(&["-extract", "savedChats", "raw", "-o", "-"])?;
@@ -1207,12 +1061,12 @@ fn read_macos_chat_saving(
         MacOsLegacyKeySource::SystemKeychain {
             dev_namespace: false,
         } => std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join("Library/Preferences").join(PLIST)),
+            .map(|h| PathBuf::from(h).join("Library/Preferences").join(PLIST)),
         _ => None,
     };
     for path in std::iter::once(source_dir.join(PLIST)).chain(host) {
         match open_regular_file_no_follow(&path, "legacy preferences")
-            .and_then(|entry| entry.map(|(file, _)| read_saved_chats(file)).transpose())
+            .and_then(|e| e.map(|(f, _)| read_saved_chats(f)).transpose())
         {
             Ok(None) => continue,
             Ok(saving) => batch.chat_saving_preference = saving,
@@ -1223,15 +1077,67 @@ fn read_macos_chat_saving(
     batch.chat_saving_preference = has_conversations.then_some(true);
 }
 
+fn decrypt_swift_conversation(
+    cipher: &ChaCha20Poly1305,
+    stem: &str,
+    raw: &[u8],
+) -> Result<SwiftConversation, (String, String, &'static str)> {
+    let file_uuid = Uuid::parse_str(stem).map_err(|_| {
+        (
+            stem.to_owned(),
+            "Filename is not a valid legacy conversation UUID.".into(),
+            "Restore the original <UUID>.conversation filename before retrying; source file was left untouched.",
+        )
+    })?;
+    let aad_str = upper_uuid(file_uuid);
+    if raw.len() < 28 {
+        return Err((
+            aad_str,
+            "Sealed .conversation file is truncated (< 28-byte AEAD header + tag).".into(),
+            "Restore this conversation from a Time Machine or .cloaklibrary backup; the damaged file was preserved untouched.",
+        ));
+    }
+    let payload = Payload {
+        msg: &raw[12..],
+        aad: aad_str.as_bytes(),
+    };
+    let plaintext =
+        cipher
+            .decrypt(Nonce::from_slice(&raw[..12]), payload)
+            .map_err(|_| {
+                (
+            aad_str.clone(),
+            "ChaCha20-Poly1305 authentication failed (wrong Keychain key or corrupted data)."
+                .into(),
+            "Verify the original macOS Keychain key 'sh.regents.cloak.conversations' and retry. \
+             File was kept untouched without generating a replacement key.",
+        )
+            })?;
+    let conv: SwiftConversation = serde_json::from_slice(&plaintext).map_err(|e| {
+        (
+            aad_str.clone(),
+            format!("Decrypted conversation JSON could not be parsed: {e}"),
+            "Source file was preserved untouched. Restore from backup before retrying.",
+        )
+    })?;
+    if conv.id != file_uuid {
+        return Err((
+            aad_str,
+            "Conversation UUID inside payload does not match filename UUID.".into(),
+            "Source file was preserved untouched to prevent cross-thread substitution.",
+        ));
+    }
+    Ok(conv)
+}
+
 fn read_macos_conversations_readonly(
     source_dir: &Path,
     original_profile: &str,
     key_source: &MacOsLegacyKeySource,
 ) -> Result<PreparedImportBatch, LegacyImportError> {
-    let kind = LegacyStoreKind::MacOsConversations;
     let conv_dir = resolve_macos_conversations_dir(source_dir);
     let mut batch = PreparedImportBatch::empty(
-        kind,
+        LegacyStoreKind::MacOsConversations,
         original_profile,
         conv_dir.as_deref().unwrap_or(source_dir),
     );
@@ -1243,8 +1149,6 @@ fn read_macos_conversations_readonly(
     }
     #[cfg(target_os = "macos")]
     read_macos_chat_saving(source_dir, key_source, conv_dir.is_some(), &mut batch);
-    // A copied Swift store without preferences keeps the Swift default. Don't
-    // infer a value from a plist when this host cannot read it.
     #[cfg(not(target_os = "macos"))]
     if conv_dir.is_some()
         && fs::symlink_metadata(source_dir.join("sh.regents.cloak.plist"))
@@ -1257,9 +1161,9 @@ fn read_macos_conversations_readonly(
     };
 
     let mut files = Vec::new();
-    let read_error = |e| LegacyImportError::Source(format!("read {}: {e}", conv_dir.display()));
-    for entry in fs::read_dir(&conv_dir).map_err(read_error)? {
-        let entry = entry.map_err(read_error)?;
+    let read_err = |e| LegacyImportError::Source(format!("read {}: {e}", conv_dir.display()));
+    for entry in fs::read_dir(&conv_dir).map_err(read_err)? {
+        let entry = entry.map_err(read_err)?;
         if !entry
             .file_name()
             .as_encoded_bytes()
@@ -1285,14 +1189,7 @@ fn read_macos_conversations_readonly(
             for (path, len) in files {
                 batch.bytes_preserved = batch.bytes_preserved.saturating_add(len);
                 let stem = file_stem_lossy(&path);
-                batch.unreadable_entries.push(unreadable(
-                    kind,
-                    path,
-                    stem,
-                    len,
-                    reason.clone(),
-                    guidance.clone(),
-                ));
+                batch.push_unreadable(path, stem, len, reason.clone(), guidance.clone());
             }
             return Ok(batch);
         }
@@ -1300,7 +1197,6 @@ fn read_macos_conversations_readonly(
 
     let cipher = ChaCha20Poly1305::new_from_slice(&key)
         .map_err(|e| LegacyImportError::Source(format!("invalid ChaCha20-Poly1305 key: {e}")))?;
-
     for (path, len) in files {
         let stem = file_stem_lossy(&path);
         let raw = match read_bounded_regular_file_if_present(&path, len, "conversation") {
@@ -1316,75 +1212,15 @@ fn read_macos_conversations_readonly(
         };
         let byte_len = raw.len() as u64;
         batch.bytes_preserved = batch.bytes_preserved.saturating_add(byte_len);
-
-        let skip = |id, reason: String, guidance: &str| {
-            batch
-                .unreadable_entries
-                .push(unreadable(kind, path, id, byte_len, reason, guidance));
-        };
-        let Ok(file_uuid) = Uuid::parse_str(&stem) else {
-            skip(
-                stem,
-                "Filename is not a valid legacy conversation UUID.".into(),
-                "Restore the original <UUID>.conversation filename before retrying; \
-                 source file was left untouched.",
-            );
-            continue;
-        };
-
-        let aad_str = file_uuid.hyphenated().to_string().to_ascii_uppercase();
-        if raw.len() < 28 {
-            skip(
-                aad_str,
-                "Sealed .conversation file is truncated (< 28-byte AEAD header + tag).".into(),
-                "Restore this conversation from a Time Machine or .cloaklibrary backup; \
-                 the damaged file was preserved untouched.",
-            );
-            continue;
-        }
-
-        let nonce = Nonce::from_slice(&raw[..12]);
-        let payload = Payload {
-            msg: &raw[12..],
-            aad: aad_str.as_bytes(),
-        };
-        let Ok(plaintext) = cipher.decrypt(nonce, payload) else {
-            skip(
-                aad_str,
-                "ChaCha20-Poly1305 authentication failed (wrong Keychain key or corrupted data)."
-                    .into(),
-                "Verify the original macOS Keychain key 'sh.regents.cloak.conversations' \
-                 and retry. File was kept untouched without generating a replacement key.",
-            );
-            continue;
-        };
-
-        let conv: SwiftConversation = match serde_json::from_slice(&plaintext) {
-            Ok(c) => c,
-            Err(e) => {
-                skip(
-                    aad_str,
-                    format!("Decrypted conversation JSON could not be parsed: {e}"),
-                    "Source file was preserved untouched. Restore from backup before retrying.",
-                );
-                continue;
+        match decrypt_swift_conversation(&cipher, &stem, &raw) {
+            Ok(conv) => batch
+                .snapshots
+                .extend(convert_swift_conversation(original_profile, conv)),
+            Err((id, reason, guidance)) => {
+                batch.push_unreadable(path, id, byte_len, reason, guidance);
             }
-        };
-
-        if conv.id != file_uuid {
-            skip(
-                aad_str,
-                "Conversation UUID inside payload does not match filename UUID.".into(),
-                "Source file was preserved untouched to prevent cross-thread substitution.",
-            );
-            continue;
-        }
-
-        if let Some(snap) = convert_swift_conversation(original_profile, conv) {
-            batch.snapshots.push(snap);
         }
     }
-
     Ok(batch)
 }
 
@@ -1409,7 +1245,7 @@ impl ImportedThreadSnapshot {
             pinned: false,
             parent_thread_id: continued_from
                 .as_ref()
-                .map(|link| link.deterministic_thread_id.clone()),
+                .map(|l| l.deterministic_thread_id.clone()),
             selected_route_id: "local".into(),
             selected_model_id: None,
             selected_model: String::new(),
@@ -1419,7 +1255,7 @@ impl ImportedThreadSnapshot {
             work_task_id: None,
             work_source_context: continued_from
                 .as_ref()
-                .map(|link| format!("Continued from local chat: {}", link.title)),
+                .map(|l| format!("Continued from local chat: {}", l.title)),
             updated_at: created_at.clone(),
             messages: Vec::new(),
             compacted_summary: None,
@@ -1447,6 +1283,32 @@ impl ImportedThreadSnapshot {
         });
     }
 
+    fn push_receipt(
+        &mut self,
+        id_and_ts: (String, String),
+        models: (String, Option<String>),
+        privacy_label: &str,
+        tokens: (Option<u64>, Option<u64>, Option<u64>),
+        verification_status: &str,
+    ) {
+        self.turn_receipts.push(TurnReceipt {
+            turn_id: id_and_ts.0,
+            timestamp: id_and_ts.1,
+            route_id: self.selected_route_id.clone(),
+            answering_model: models.0,
+            requested_model: None,
+            observed_model: models.1,
+            served_host: None,
+            privacy_label: privacy_label.into(),
+            usage_kind: UsageKind::Observed,
+            input_tokens: tokens.0,
+            output_tokens: tokens.1,
+            cost_micros: tokens.2,
+            verification_status: verification_status.into(),
+            near_proof: None,
+        });
+    }
+
     fn finish(mut self, privacy_label: &str, is_cloud: bool) -> Option<Self> {
         if !self.messages.is_empty() {
             self.locked_route = Some(RouteLock {
@@ -1469,8 +1331,12 @@ impl ImportedThreadSnapshot {
 
 fn swift_route(conv: &SwiftConversation) -> (&str, &str, bool, &'static str) {
     if conv.near == Some(true) {
-        let model = conv.near_model.as_deref().unwrap_or("NEAR Private AI");
-        ("near", model, true, "Anonymous cloud (NEAR TEE)")
+        (
+            "near",
+            conv.near_model.as_deref().unwrap_or("NEAR Private AI"),
+            true,
+            "Anonymous cloud (NEAR TEE)",
+        )
     } else if conv.token == Some(true) {
         let provider = match conv.token_provider.as_deref() {
             Some(name) if !name.is_empty() => name,
@@ -1497,7 +1363,7 @@ fn convert_swift_conversation(
     conv: SwiftConversation,
 ) -> Option<ImportedThreadSnapshot> {
     let continued_from = conv.continued_from_local_id.map(|id| {
-        let legacy_id = id.hyphenated().to_string().to_ascii_uppercase();
+        let legacy_id = upper_uuid(id);
         LegacyContinuedFrom {
             deterministic_thread_id: deterministic_legacy_thread_id(original_profile, &legacy_id),
             legacy_id,
@@ -1509,7 +1375,7 @@ fn convert_swift_conversation(
     });
     let mut snap = ImportedThreadSnapshot::for_import(
         original_profile,
-        conv.id.hyphenated().to_string().to_ascii_uppercase(),
+        upper_uuid(conv.id),
         conv.created.to_rfc3339(),
         continued_from,
     );
@@ -1543,7 +1409,7 @@ fn convert_swift_conversation(
         }
         for att in turn.attachments.iter().flatten() {
             snap.attachments.push(LegacyAttachmentMeta {
-                id: att.id.hyphenated().to_string().to_ascii_uppercase(),
+                id: upper_uuid(att.id),
                 name: att.name.clone(),
                 kind: att.kind.clone(),
                 truncated: att.truncated,
@@ -1551,22 +1417,16 @@ fn convert_swift_conversation(
             });
         }
         if let Some(tok) = &turn.tokens {
-            snap.turn_receipts.push(TurnReceipt {
-                turn_id: turn.id.hyphenated().to_string().to_ascii_uppercase(),
-                timestamp: turn_ts,
-                route_id: route.into(),
-                answering_model: turn.handoff_model.as_deref().unwrap_or(model).into(),
-                requested_model: None,
-                observed_model: turn.handoff_model.clone(),
-                served_host: None,
-                privacy_label: privacy.into(),
-                usage_kind: UsageKind::Observed,
-                input_tokens: Some(tok.input),
-                output_tokens: Some(tok.output),
-                cost_micros: None,
-                verification_status: "Imported from macOS 0.11.5".into(),
-                near_proof: None,
-            });
+            snap.push_receipt(
+                (upper_uuid(turn.id), turn_ts),
+                (
+                    turn.handoff_model.as_deref().unwrap_or(model).into(),
+                    turn.handoff_model.clone(),
+                ),
+                privacy,
+                (Some(tok.input), Some(tok.output), None),
+                "Imported from macOS 0.11.5",
+            );
         }
     }
 
@@ -1581,31 +1441,30 @@ fn convert_swift_conversation(
         .as_ref()
         .filter(|d| !d.trim().is_empty())
         .cloned();
-    snap.title = derive_swift_title(&conv, snap.draft.as_deref(), snap.attachments.first());
-    snap.finish(privacy, is_cloud)
-}
-
-fn derive_swift_title(
-    conv: &SwiftConversation,
-    draft: Option<&str>,
-    first_attachment: Option<&LegacyAttachmentMeta>,
-) -> String {
-    for title in [&conv.taskmarket_title, &conv.handoff_title]
+    snap.title = [&conv.taskmarket_title, &conv.handoff_title]
         .into_iter()
         .flatten()
-    {
-        if !title.trim().is_empty() {
-            return title.trim().to_owned();
-        }
-    }
-    let first = conv.turns.first().and_then(|turn| {
-        if turn.handoff_assistant_only == Some(true) {
-            turn.answer.as_deref()
-        } else {
-            Some(turn.original.as_str())
-        }
-    });
-    imported_title(first, draft, None, first_attachment, "Imported macOS chat")
+        .find_map(|t| {
+            let s = t.trim();
+            (!s.is_empty()).then(|| s.to_owned())
+        })
+        .unwrap_or_else(|| {
+            let first = conv.turns.first().and_then(|t| {
+                if t.handoff_assistant_only == Some(true) {
+                    t.answer.as_deref()
+                } else {
+                    Some(t.original.as_str())
+                }
+            });
+            imported_title(
+                first,
+                snap.draft.as_deref(),
+                None,
+                snap.attachments.first(),
+                "Imported macOS chat",
+            )
+        });
+    snap.finish(privacy, is_cloud)
 }
 
 fn imported_title(
@@ -1630,25 +1489,23 @@ fn imported_title(
     default_title.into()
 }
 
-// MARK: - Windows / Linux `chat-history.sqlite3` Reader
+// Windows / Linux `chat-history.sqlite3` Reader
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct LegacySqliteChatLink {
     id: String,
     title: String,
 }
 
-fn sqlite_entropy(chat_id: &str, item_id: &str) -> Vec<u8> {
-    format!("regents-cloak/chat/v1/{chat_id}/{item_id}").into_bytes()
+#[cfg(not(windows))]
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf {
+        // SAFETY: valid mutable byte reference within owned buffer.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
 }
 
 /// Strictly read-only decryption for legacy Windows/Linux SQLite blobs.
-///
-/// For `CLKSEC01` envelopes when `<key_dir>/.cloak-secret-key` is present, decrypts directly in
-/// memory without calling `SecretStore::unprotect` (which otherwise acquires a `.lock` file,
-/// chmods the source folder, migrates into the host OS keyring, and scrubs/deletes the source
-/// `.cloak-secret-key`!). All other envelopes use `SecretStore::unprotect`, which never creates
-/// replacement keys.
 fn unprotect_legacy_sqlite_blob_readonly(
     key_dir: &Path,
     secret_store: &SecretStore,
@@ -1657,8 +1514,8 @@ fn unprotect_legacy_sqlite_blob_readonly(
 ) -> Result<Vec<u8>, String> {
     #[cfg(not(windows))]
     if blob.starts_with(b"CLKSEC01") {
-        let legacy_key_path = key_dir.join(".cloak-secret-key");
-        match fs::symlink_metadata(&legacy_key_path) {
+        let key_path = key_dir.join(".cloak-secret-key");
+        match fs::symlink_metadata(&key_path) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                     return Err("legacy .cloak-secret-key is not a regular file".into());
@@ -1667,34 +1524,25 @@ fn unprotect_legacy_sqlite_blob_readonly(
                     return Err("invalid secret envelope header".into());
                 }
                 let mut key_bytes =
-                    read_bounded_regular_file_if_present(&legacy_key_path, 32, "legacy key")
+                    read_bounded_regular_file_if_present(&key_path, 32, "legacy key")
                         .map_err(|e| format!("read .cloak-secret-key: {e}"))?
                         .ok_or("legacy key file no longer present")?;
-                if key_bytes.len() != 32 {
-                    for b in &mut key_bytes {
-                        // SAFETY: valid mutable byte reference within owned Vec buffer.
-                        unsafe { std::ptr::write_volatile(b, 0) };
-                    }
-                    return Err("legacy .cloak-secret-key has invalid length".into());
-                }
-                let cipher = ChaCha20Poly1305::new_from_slice(&key_bytes)
-                    .map_err(|e| format!("invalid legacy cipher key: {e}"));
-                for b in &mut key_bytes {
-                    // SAFETY: valid mutable byte reference within owned Vec buffer.
-                    unsafe { std::ptr::write_volatile(b, 0) };
-                }
-                let cipher = cipher?;
-                return cipher
-                    .decrypt(
-                        Nonce::from_slice(&blob[8..20]),
-                        Payload {
-                            msg: &blob[20..],
-                            aad: entropy,
-                        },
-                    )
+                let cipher_res = if key_bytes.len() != 32 {
+                    Err("legacy .cloak-secret-key has invalid length".into())
+                } else {
+                    ChaCha20Poly1305::new_from_slice(&key_bytes)
+                        .map_err(|e| format!("invalid legacy cipher key: {e}"))
+                };
+                zeroize_bytes(&mut key_bytes);
+                let payload = Payload {
+                    msg: &blob[20..],
+                    aad: entropy,
+                };
+                return cipher_res?
+                    .decrypt(Nonce::from_slice(&blob[8..20]), payload)
                     .map_err(|_| "authentication failed".into());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("inspect .cloak-secret-key: {e}")),
         }
     }
@@ -1706,24 +1554,19 @@ fn unprotect_legacy_sqlite_blob_readonly(
 }
 
 fn backup_legacy_sqlite(source: &Path, destination: &Path) -> io::Result<Connection> {
-    // SQLite NOFOLLOW rejects even the two macOS system aliases that
-    // reject_symlink_path accepts. Expand only those, never a user link.
     #[cfg(target_os = "macos")]
     let (ref source, ref destination) = {
-        let physical = |path: &Path| match path.strip_prefix("/") {
+        let physical = |p: &Path| match p.strip_prefix("/") {
             Ok(rest) if rest.starts_with("tmp") || rest.starts_with("var") => {
                 Path::new("/private").join(rest)
             }
-            _ => path.to_path_buf(),
+            _ => p.to_path_buf(),
         };
         (physical(source), physical(destination))
     };
     let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    // A read-only WAL reader needs readable -wal and -shm files or permission to
-    // create them. SQLite may update shared reader marks. immutable=1 would ignore
-    // live WAL commits, so an inaccessible WAL must stop the import.
     let source = Connection::open_with_flags(source, read_only).map_err(io::Error::other)?;
     source
         .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
@@ -1732,8 +1575,6 @@ fn backup_legacy_sqlite(source: &Path, destination: &Path) -> io::Result<Connect
     {
         let mut copy = Connection::open_with_flags(destination, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(io::Error::other)?;
-        // One read transaction captures all committed pages, including WAL frames.
-        // Surface contention instead of looping indefinitely or reading a partial copy.
         let backup = Backup::new(&source, &mut copy).map_err(io::Error::other)?;
         if backup.step(-1).map_err(io::Error::other)? != StepResult::Done {
             return Err(io::Error::other(
@@ -1749,23 +1590,22 @@ fn read_winlinux_sqlite_readonly(
     original_profile: &str,
     passphrase: Option<&str>,
 ) -> Result<PreparedImportBatch, LegacyImportError> {
-    let kind = LegacyStoreKind::WindowsLinuxSqlite;
-    let (key_dir, db_path) = if source_dir
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("sqlite3"))
-    {
-        let parent = source_dir.parent().unwrap_or_else(|| Path::new("."));
-        (parent.to_path_buf(), source_dir.to_path_buf())
+    let (key_dir, db_path) = if is_sqlite_path(source_dir) {
+        (
+            source_dir.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            source_dir.to_path_buf(),
+        )
     } else {
         (
             source_dir.to_path_buf(),
             source_dir.join("chat-history.sqlite3"),
         )
     };
-
-    let mut batch = PreparedImportBatch::empty(kind, original_profile, &db_path);
-    // Check sidecars before SQLite can follow them. Only SQLite reads the pages.
+    let mut batch = PreparedImportBatch::empty(
+        LegacyStoreKind::WindowsLinuxSqlite,
+        original_profile,
+        &db_path,
+    );
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = db_path.as_os_str().to_owned();
         name.push(suffix);
@@ -1793,30 +1633,28 @@ fn read_winlinux_sqlite_readonly(
         .map_err(|e| LegacyImportError::Source(format!("create temporary import folder: {e}")))?;
     make_owner_only_dir(scratch.path())
         .map_err(|e| LegacyImportError::Source(format!("make import folder private: {e}")))?;
-    let copy_path = scratch.path().join("chat-history.sqlite3");
-
     let secret_store = match passphrase {
         Some(pass) => SecretStore::with_passphrase(&key_dir, pass)
             .map_err(|e| LegacyImportError::Source(format!("invalid passphrase: {e}")))?,
         None => SecretStore::new(&key_dir),
     };
-
-    let db = match backup_legacy_sqlite(&db_path, &copy_path) {
+    let fail_db = |batch: &mut PreparedImportBatch, id: &str, reason: String, guidance: &str| {
+        let n = batch.bytes_preserved;
+        batch.push_unreadable(db_path.clone(), id, n, reason, guidance);
+    };
+    let db = match backup_legacy_sqlite(&db_path, &scratch.path().join("chat-history.sqlite3")) {
         Ok(c) => c,
         Err(e) => {
-            batch.unreadable_entries.push(unreadable(
-                kind,
-                db_path,
-                "chat-history.sqlite3".into(),
-                batch.bytes_preserved,
+            fail_db(
+                &mut batch,
+                "chat-history.sqlite3",
                 format!("Could not take a consistent copy of chat history ({e})."),
                 "Close the older Cloak app and check access to the database and its WAL files.",
-            ));
+            );
             return Ok(batch);
         }
     };
 
-    // Tauri opted in by inserting a row. Older schemas without the table default off.
     let saving = db
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_saving' COLLATE NOCASE)",
@@ -1835,33 +1673,29 @@ fn read_winlinux_sqlite_readonly(
         Err(e) => batch.skip_file(&db_path, e),
     }
 
-    type SqliteChatRow = (String, i64, Option<Vec<u8>>);
-    let chats_res: rusqlite::Result<Vec<SqliteChatRow>> = db
+    let chats: Vec<(String, i64, Option<Vec<u8>>)> = match db
         .prepare("SELECT id, created, continued_from FROM chats ORDER BY created DESC, rowid DESC")
-        .and_then(|mut stmt| {
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect()
-        });
-    let chats = match chats_res {
+        }) {
         Ok(c) => c,
         Err(e) => {
-            batch.unreadable_entries.push(unreadable(
-                kind,
-                db_path,
-                "chats".into(),
-                batch.bytes_preserved,
+            fail_db(
+                &mut batch,
+                "chats",
                 format!("Legacy SQLite schema unreadable: {e}"),
                 "Verify this is a Cloak 0.11.5 chat-history.sqlite3 file. The original was left untouched.",
-            ));
+            );
             return Ok(batch);
         }
     };
 
     let mut msgs_by_chat: HashMap<String, Vec<(String, Vec<u8>)>> = HashMap::new();
-    let messages = db
+    let msgs_res = db
         .prepare("SELECT chat, id, sealed FROM chat_messages ORDER BY rowid ASC")
-        .and_then(|mut stmt| {
-            let mut rows = stmt.query([])?;
+        .and_then(|mut s| {
+            let mut rows = s.query([])?;
             while let Some(row) = rows.next()? {
                 msgs_by_chat
                     .entry(row.get(0)?)
@@ -1870,15 +1704,13 @@ fn read_winlinux_sqlite_readonly(
             }
             Ok(())
         });
-    if let Err(e) = messages {
-        batch.unreadable_entries.push(unreadable(
-            kind,
-            db_path,
-            "chat_messages".into(),
-            batch.bytes_preserved,
+    if let Err(e) = msgs_res {
+        fail_db(
+            &mut batch,
+            "chat_messages",
             format!("Could not read chat_messages table: {e}"),
             "Keep the SQLite file intact and verify backup integrity before retrying.",
-        ));
+        );
         return Ok(batch);
     }
 
@@ -1893,88 +1725,69 @@ fn read_winlinux_sqlite_readonly(
                     .map(|(_, b)| b.len() as u64)
                     .sum::<u64>(),
             );
-
         let decrypt = |item_id: &str, blob: &[u8]| {
-            unprotect_legacy_sqlite_blob_readonly(
-                &key_dir,
-                &secret_store,
-                blob,
-                &sqlite_entropy(&chat_id, item_id),
-            )
+            let aad = format!("regents-cloak/chat/v1/{chat_id}/{item_id}");
+            unprotect_legacy_sqlite_blob_readonly(&key_dir, &secret_store, blob, aad.as_bytes())
         };
-        let continued_from = if let Some(blob) = sealed_link {
-            let Some(link) = decrypt(LEGACY_WIN_LINUX_LINK_KEY, &blob)
-                .ok()
-                .and_then(|plain| serde_json::from_slice::<LegacySqliteChatLink>(&plain).ok())
-            else {
-                batch.unreadable_entries.push(unreadable(
-                    kind,
-                    db_path.clone(),
-                    chat_id,
-                    entry_bytes,
-                    concat!(
-                        "Could not decrypt sealed continued_from metadata ",
-                        "(OS secret store locked, wrong key, or corrupted blob)."
+        let continued_from = match sealed_link {
+            Some(blob) => {
+                let Some(link) = decrypt(LEGACY_WIN_LINUX_LINK_KEY, &blob)
+                    .ok()
+                    .and_then(|p| serde_json::from_slice::<LegacySqliteChatLink>(&p).ok())
+                else {
+                    batch.push_unreadable(
+                        db_path.clone(),
+                        chat_id,
+                        entry_bytes,
+                        "Could not decrypt sealed continued_from metadata \
+                         (OS secret store locked, wrong key, or corrupted blob).",
+                        "Sign into the original Windows account (DPAPI) or unlock your Linux \
+                         Secret Service keyring and retry. No replacement key was generated.",
+                    );
+                    continue;
+                };
+                Some(LegacyContinuedFrom {
+                    deterministic_thread_id: deterministic_legacy_thread_id(
+                        original_profile,
+                        &link.id,
                     ),
-                    concat!(
-                        "Sign into the original Windows account (DPAPI) or unlock your ",
-                        "Linux Secret Service keyring and retry. No replacement key was ",
-                        "generated."
-                    ),
-                ));
-                continue;
-            };
-            Some(LegacyContinuedFrom {
-                deterministic_thread_id: deterministic_legacy_thread_id(original_profile, &link.id),
-                legacy_id: link.id,
-                title: link.title,
-            })
-        } else {
-            None
-        };
-
-        let decoded = raw_messages.into_iter().map(|(msg_id, blob)| {
-            let plain = decrypt(&msg_id, &blob)
-                .map_err(|e| format!("Could not decrypt sealed message '{msg_id}': {e}"))?;
-            serde_json::from_slice::<Value>(&plain)
-                .map_err(|e| format!("Decrypted message '{msg_id}' JSON was invalid: {e}"))
-        });
-        let decoded_msgs = match decoded.collect::<Result<Vec<_>, _>>() {
-            Ok(messages) => messages,
-            Err(reason) => {
-                batch.unreadable_entries.push(unreadable(
-                    kind,
-                    db_path.clone(),
-                    chat_id,
-                    entry_bytes,
-                    reason,
-                    concat!(
-                        "Unlock your OS secret store (DPAPI / Secret Service / original ",
-                        ".cloak-secret-key) and retry. Existing SQLite records were kept untouched ",
-                        "without generating a replacement key."
-                    ),
-                ));
-                continue;
+                    legacy_id: link.id,
+                    title: link.title,
+                })
             }
+            None => None,
         };
-
-        if let Some(snap) = convert_winlinux_chat(
-            original_profile,
-            &chat_id,
-            created_raw,
-            continued_from,
-            decoded_msgs,
-        ) {
-            batch.snapshots.push(snap);
+        let decoded: Result<Vec<Value>, String> = raw_messages
+            .into_iter()
+            .map(|(msg_id, blob)| {
+                let plain = decrypt(&msg_id, &blob)
+                    .map_err(|e| format!("Could not decrypt sealed message '{msg_id}': {e}"))?;
+                serde_json::from_slice::<Value>(&plain)
+                    .map_err(|e| format!("Decrypted message '{msg_id}' JSON was invalid: {e}"))
+            })
+            .collect();
+        match decoded {
+            Ok(msgs) => batch.snapshots.extend(convert_winlinux_chat(
+                original_profile,
+                &chat_id,
+                created_raw,
+                continued_from,
+                msgs,
+            )),
+            Err(reason) => batch.push_unreadable(
+                db_path.clone(),
+                chat_id,
+                entry_bytes,
+                reason,
+                SQLITE_KEY_GUIDANCE,
+            ),
         }
     }
-
     Ok(batch)
 }
 
-// A present but malformed field still takes precedence over its legacy aliases.
 fn first_field<'a>(row: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().find_map(|&key| row.get(key))
+    keys.iter().find_map(|&k| row.get(k))
 }
 
 fn convert_winlinux_chat(
@@ -1984,7 +1797,14 @@ fn convert_winlinux_chat(
     continued_from: Option<LegacyContinuedFrom>,
     raw_messages: Vec<Value>,
 ) -> Option<ImportedThreadSnapshot> {
-    let created_rfc3339 = unix_i64_to_utc(created_raw).to_rfc3339();
+    let created_dt = if created_raw.abs() >= 1_000_000_000_000 {
+        Utc.timestamp_millis_opt(created_raw)
+    } else {
+        Utc.timestamp_opt(created_raw, 0)
+    }
+    .single()
+    .unwrap_or_else(Utc::now);
+    let created_rfc3339 = created_dt.to_rfc3339();
     let mut snap = ImportedThreadSnapshot::for_import(
         original_profile,
         chat_id.to_owned(),
@@ -1995,11 +1815,11 @@ fn convert_winlinux_chat(
 
     for (ix, v) in raw_messages.iter().enumerate() {
         if v["agent"].as_bool() == Some(true)
-            || v["steps"].as_array().is_some_and(|steps| !steps.is_empty())
+            || v["steps"].as_array().is_some_and(|s| !s.is_empty())
         {
             snap.mode = ChatMode::Agent;
         }
-        let nonblank = |key: &str| v[key].as_str().filter(|s| !s.trim().is_empty());
+        let nonblank = |k: &str| v[k].as_str().filter(|s| !s.trim().is_empty());
         if let Some(route) = nonblank("route") {
             route.trim().clone_into(&mut snap.selected_route_id);
         }
@@ -2023,16 +1843,15 @@ fn convert_winlinux_chat(
             .unwrap_or_else(|| created_rfc3339.clone());
 
         for att in v["attachments"].as_array().into_iter().flatten() {
-            let field = |key: &str, default: &str| att[key].as_str().unwrap_or(default).to_owned();
+            let f = |k: &str, d: &str| att[k].as_str().unwrap_or(d).to_owned();
             snap.attachments.push(LegacyAttachmentMeta {
-                id: field("id", "att"),
-                name: field("name", "attachment"),
-                kind: field("kind", "file"),
+                id: f("id", "att"),
+                name: f("name", "attachment"),
+                kind: f("kind", "file"),
                 truncated: att["truncated"].as_bool() == Some(true),
                 detail: att["detail"].as_str().map(str::to_owned),
             });
         }
-
         if role.eq_ignore_ascii_case("draft") {
             if !text.trim().is_empty() {
                 snap.draft = Some(text.to_owned());
@@ -2050,7 +1869,6 @@ fn convert_winlinux_chat(
             })
             .map(str::to_owned)
             .collect();
-
         let in_tok = v.pointer("/tokens/input").and_then(Value::as_u64);
         let out_tok = v.pointer("/tokens/output").and_then(Value::as_u64);
         let cost = v["costMicroUsd"].as_u64();
@@ -2062,28 +1880,21 @@ fn convert_winlinux_chat(
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("turn-{}", ix + 1));
-            snap.turn_receipts.push(TurnReceipt {
-                turn_id,
-                timestamp: snap.updated_at.clone(),
-                route_id: snap.selected_route_id.clone(),
-                answering_model: if snap.selected_model.is_empty() {
-                    snap.selected_route_id.clone()
-                } else {
-                    snap.selected_model.clone()
-                },
-                requested_model: None,
-                observed_model: None,
-                served_host: None,
-                privacy_label: winlinux_route_privacy_label(&snap.selected_route_id).into(),
-                usage_kind: UsageKind::Observed,
-                input_tokens: in_tok,
-                output_tokens: out_tok,
-                cost_micros: cost,
-                verification_status: "Imported from SQLite 0.11.5".into(),
-                near_proof: None,
-            });
+            let answering = if snap.selected_model.is_empty() {
+                snap.selected_route_id.clone()
+            } else {
+                snap.selected_model.clone()
+            };
+            let ts = snap.updated_at.clone();
+            let privacy = winlinux_route_privacy_label(&snap.selected_route_id);
+            snap.push_receipt(
+                (turn_id, ts),
+                (answering, None),
+                privacy,
+                (in_tok, out_tok, cost),
+                "Imported from SQLite 0.11.5",
+            );
         }
-
         snap.push_message(role, text, citations);
     }
 
@@ -2107,16 +1918,6 @@ fn winlinux_route_privacy_label(route_id: &str) -> &'static str {
         "local" => "Local only",
         "near" | "zkapi" | "orbio_incognito" => "Anonymous cloud",
         _ => "Private cloud",
-    }
-}
-
-fn unix_i64_to_utc(raw: i64) -> DateTime<Utc> {
-    if raw.abs() >= 1_000_000_000_000 {
-        Utc.timestamp_millis_opt(raw)
-            .single()
-            .unwrap_or_else(Utc::now)
-    } else {
-        Utc.timestamp_opt(raw, 0).single().unwrap_or_else(Utc::now)
     }
 }
 

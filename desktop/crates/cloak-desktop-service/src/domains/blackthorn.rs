@@ -80,6 +80,10 @@ impl ManagedBlackthornBridge {
         Ok(inner)
     }
 
+    fn require_child(&self, generation: u64) -> Result<(), String> {
+        require_child(&mut *self.current(generation)?)
+    }
+
     pub(crate) fn stop(&self) {
         let _ = self.stop_current(None, None);
     }
@@ -88,7 +92,7 @@ impl ManagedBlackthornBridge {
     fn stop_current(&self, expected: Option<u64>, error: Option<String>) -> Result<u64, String> {
         let (child, job, generation) = {
             let mut inner = match expected {
-                Some(generation) => self.current(generation)?,
+                Some(g) => self.current(g)?,
                 None => self.lock(),
             };
             inner.op_gen = inner.op_gen.saturating_add(1);
@@ -130,25 +134,21 @@ fn drain_stderr(mut pipe: ChildStderr, tail: Arc<Mutex<String>>) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         }
-        // Keep diagnostic scrubbing off the status/render path. Publish before EOF so a
-        // bridge that hangs during startup still has a useful timeout message.
         let raw = String::from_utf8_lossy(&bytes[..used]);
-        let mut hint = stderr_hint(raw.trim());
+        let trimmed = raw.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let mut hint = if ["login", "token", "unauthorized"]
+            .into_iter()
+            .any(|s| lower.contains(s))
+        {
+            "save your API key above or run `blackthorn login`.".into()
+        } else {
+            redact_diagnostic_text(trimmed)
+        };
         hint.truncate(hint.floor_char_boundary(bytes.len()));
         *tail.lock().unwrap_or_else(|e| e.into_inner()) = hint;
     }
     let _ = io::copy(&mut pipe, &mut io::sink());
-}
-
-fn stderr_hint(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    if ["login", "token", "unauthorized"]
-        .into_iter()
-        .any(|s| lower.contains(s))
-    {
-        return "save your API key above or run `blackthorn login`.".into();
-    }
-    redact_diagnostic_text(text)
 }
 
 fn read_hint(tail: &Mutex<String>) -> Option<String> {
@@ -157,8 +157,10 @@ fn read_hint(tail: &Mutex<String>) -> Option<String> {
 }
 
 fn reap_if_exited(inner: &mut ManagedBridgeInner) {
-    if let Some(child) = inner.child.as_mut()
-        && let Ok(Some(_)) = child.try_wait()
+    if inner
+        .child
+        .as_mut()
+        .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
     {
         inner.child = None;
         inner.job = None;
@@ -206,7 +208,7 @@ fn saved_api_key(data_dir: &Path, fixture_mode: bool) -> Option<WalletSigningKey
     let store = EncryptedCredentialStore::open(cred_path, SecretStore::new(data_dir)).ok()?;
     store
         .provider_api_key("blackthorn")
-        .map(|key| WalletSigningKey::new(key.to_string()))
+        .map(|k| WalletSigningKey::new(k.to_string()))
 }
 
 fn spawn_bridge(
@@ -268,8 +270,7 @@ impl DesktopService {
     }
 
     pub fn refresh_blackthorn_cli_info_blocking(&self) -> BlackthornCliInfo {
-        let data_dir = self.data_dir();
-        let cli = cloak_core::detect_blackthorn_cli_in(Some(&data_dir));
+        let cli = cloak_core::detect_blackthorn_cli_in(Some(&self.data_dir()));
         self.blackthorn_bridge().lock().cli_cache = Some(cli.clone());
         cli
     }
@@ -311,12 +312,10 @@ impl DesktopService {
             inner.live_models.clone_from(&models);
             inner.last_error = None;
         }
-
         let data_dir = self.data_dir();
         let path = blackthorn_state_path(&data_dir);
         let saved = reject_symlink_path(&path).is_ok()
             && cloak_core::mutate_blackthorn_state(&data_dir, |state| {
-                // A profile save may have won the disk lock while this probe was in flight.
                 if bridge.lock().op_gen != generation {
                     return Err(BlackthornError::InvalidConfig(CANCELLED.into()));
                 }
@@ -352,7 +351,6 @@ impl DesktopService {
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-
         let rt = self.door_rt();
         let mut changed_port = false;
         let cfg = rt.door_state.update_config(|cfg| {
@@ -361,8 +359,8 @@ impl DesktopService {
             cfg.blackthorn_tor = via_tor;
         });
         rt.composite.sync_from_config(&cfg);
-        let managed_port = self.blackthorn_bridge().lock().managed_port;
-        if changed_port || managed_port.is_some_and(|p| p != port) {
+        let managed = self.blackthorn_bridge().lock().managed_port;
+        if changed_port || managed.is_some_and(|p| p != port) {
             self.stop_blackthorn_bridge();
         }
         Ok(())
@@ -408,7 +406,6 @@ impl DesktopService {
         let Some(cli_path) = cli.path.filter(|_| cli.installed) else {
             return Err("Install the Blackthorn CLI first (or run `blackthorn serve` inside WSL2 on Windows).".into());
         };
-
         let api_key = saved_api_key(&self.data_dir(), self.is_fixture_mode());
         check_posture()?;
         let stopped_gen = bridge.stop_current(Some(initial_gen), None)?;
@@ -433,55 +430,48 @@ impl DesktopService {
             inner.managed_port = Some(port);
             inner.stderr_tail = Arc::clone(&tail);
         }
-
         let deadline = Instant::now() + START_TIMEOUT;
-        let wait_for_bridge = || -> Result<BlackthornBridgeStatus, String> {
+        let result = (|| -> Result<BlackthornBridgeStatus, String> {
             let mut next = Instant::now() + POLL_INTERVAL;
             loop {
                 thread::sleep(next.min(deadline).saturating_duration_since(Instant::now()));
                 check_posture()?;
-                require_child(&mut *bridge.current(my_gen)?)?;
+                bridge.require_child(my_gen)?;
                 let now = Instant::now();
                 if now >= deadline {
                     break;
                 }
                 next = now + POLL_INTERVAL;
-                let reply = handle
-                    .block_on(async { tokio::time::timeout_at(deadline.into(), probe()).await });
-                let Ok(result) = reply else {
+                let Ok(res) = handle.block_on(tokio::time::timeout_at(deadline.into(), probe()))
+                else {
                     break;
                 };
-                let response = result.map_err(|e| e.to_string())?;
+                let response = res.map_err(|e| e.to_string())?;
                 if response.reachable {
                     check_posture()?;
                     self.apply_blackthorn_probe(port, true, response.models, my_gen, true)?;
                     check_posture()?;
                     let status = self.blackthorn_bridge_status();
-                    require_child(&mut *bridge.current(my_gen)?)?;
+                    bridge.require_child(my_gen)?;
                     return Ok(status);
                 }
             }
             check_posture()?;
-            require_child(&mut *bridge.current(my_gen)?)?;
-            let mut error = "Blackthorn bridge did not respond within 10 seconds.".to_string();
-            if let Some(hint) = read_hint(&tail)
-                && let Some(line) = hint.lines().next()
-            {
-                error.push(' ');
-                error.push_str(line);
+            bridge.require_child(my_gen)?;
+            let mut err = "Blackthorn bridge did not respond within 10 seconds.".to_owned();
+            if let Some(line) = read_hint(&tail).as_deref().and_then(|s| s.lines().next()) {
+                err.push(' ');
+                err.push_str(line);
             }
-            Err(error)
-        };
-        let result = wait_for_bridge();
+            Err(err)
+        })();
         if let Err(error) = &result {
-            let hint = (error != CANCELLED).then(|| error.clone());
-            bridge.stop_current(Some(my_gen), hint)?;
+            bridge.stop_current(Some(my_gen), (error != CANCELLED).then(|| error.clone()))?;
         }
         result
     }
 
     pub fn stop_blackthorn_bridge(&self) {
-        let bridge = self.blackthorn_bridge();
-        bridge.stop();
+        self.blackthorn_bridge().stop();
     }
 }

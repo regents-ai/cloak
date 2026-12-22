@@ -1,11 +1,8 @@
 //! Host Skycloak supervision & computer-controller domain (`0.12.0` Pure Rust + GPUI).
 //!
-//! Coordinates:
-//! - Phase 1 Skycloak Guide spine: per-`(thread_id, run_gen)` `PredictionPacingGate`, per-call
-//!   `UncertainCallRecord` reconciliation, and evidence-gated `CompletionAssessment`.
-//! - Phase 2 Rust-native NOCA-style `SkycloakComputerController` over optional MIT `cua-driver`:
-//!   `PrincipalIdAuthority`, `StrictReconciler`, `HeldInputLedger`, `IdempotencyService`,
-//!   `SemanticSubprocessSupervisor`, and deterministic zero-LLM `Lite` WAL (`lite.sqlite3`).
+//! Coordinates per-`(thread_id, run_gen)` `PredictionPacingGate`, `UncertainCallRecord`
+//! reconciliation, `SkycloakComputerController` over optional MIT `cua-driver`, and
+//! deterministic zero-LLM `Lite` WAL (`lite.sqlite3`).
 
 use std::collections::BTreeMap;
 
@@ -18,7 +15,7 @@ use cloak_core::skycloak::{
 use serde::{Deserialize, Serialize};
 
 use crate::domains::types::ServiceError;
-use crate::service::{DesktopService, broadcast_workspace_update};
+use crate::service::{DesktopService, ServiceInner, broadcast_workspace_update};
 
 const MAX_RETAINED_UNCERTAIN_CALLS: usize = 64;
 const MAX_RECENT_LITE_ROWS: usize = 16;
@@ -62,19 +59,20 @@ impl SkycloakDomainState {
     }
 
     pub(crate) fn snapshot(&self, recent_lite_wal: Vec<LiteWalRecord>) -> SkycloakSnapshot {
+        let c = &self.controller;
         SkycloakSnapshot {
-            mode: self.controller.mode(),
-            admission_open: self.controller.admission_open(),
-            authority_epoch: self.controller.authority_epoch(),
-            semantic_generation: self.controller.semantic_generation(),
-            driver_name: self.controller.driver_name().to_owned(),
+            mode: c.mode(),
+            admission_open: c.admission_open(),
+            authority_epoch: c.authority_epoch(),
+            semantic_generation: c.semantic_generation(),
+            driver_name: c.driver_name().to_owned(),
             driver_probe: self.driver_probe.clone(),
-            active_lease: self.controller.active_lease().cloned(),
-            stored_observations: self.controller.stored_observation_count(),
-            held_inputs: self.controller.held_inputs().active_entries().to_vec(),
-            has_unresolved_held_inputs: self.controller.held_inputs().has_unresolved_releases(),
-            idempotency_records: self.controller.idempotency_record_count(),
-            uncertain_controller_actions: self.controller.uncertain_action_count(),
+            active_lease: c.active_lease().cloned(),
+            stored_observations: c.stored_observation_count(),
+            held_inputs: c.held_inputs().active_entries().to_vec(),
+            has_unresolved_held_inputs: c.held_inputs().has_unresolved_releases(),
+            idempotency_records: c.idempotency_record_count(),
+            uncertain_controller_actions: c.uncertain_action_count(),
             active_pacing_gates: self
                 .pacing_gates
                 .values()
@@ -115,23 +113,28 @@ pub struct SkycloakSnapshot {
     pub startup_reconciled_lite_steps: usize,
 }
 
+fn blocked(msg: impl Into<String>) -> ServiceError {
+    ServiceError::ExecutionBlocked(msg.into())
+}
+
+fn audit_skycloak(g: &mut ServiceInner, event: &str, msg: &str) {
+    let _ = g.ledger.record_audit("skycloak", 0, event, msg);
+}
+
 impl DesktopService {
     /// Explicit startup-only crash recovery for `lite.sqlite3` pre-call WAL rows.
     /// Read/list operations never mutate WAL rows.
     pub(crate) fn reconcile_skycloak_on_startup(&self) {
         let wal_path = default_lite_wal_path(&self.data_dir());
-        if !wal_path.exists() {
-            return;
-        }
-        if let Ok(wal) = LiteWalStore::open(&wal_path)
+        if wal_path.exists()
+            && let Ok(wal) = LiteWalStore::open(&wal_path)
             && let Ok(count) = wal.reconcile_interrupted_steps()
             && count > 0
         {
             let mut g = self.inner.lock().expect("service lock");
             g.skycloak.startup_reconciled_lite_steps = count;
-            let _ = g.ledger.record_audit(
-                "skycloak",
-                0,
+            audit_skycloak(
+                &mut g,
                 "lite_wal_reconciled",
                 &format!(
                     "Marked {count} interrupted Skycloak Lite WAL step(s) uncertain at startup."
@@ -150,11 +153,30 @@ impl DesktopService {
             .unwrap_or_default()
     }
 
+    fn with_skycloak_mut(
+        &self,
+        unlock_action: Option<&str>,
+        action: impl FnOnce(&mut ServiceInner) -> Result<(), ServiceError>,
+    ) -> Result<SkycloakSnapshot, ServiceError> {
+        let recent_wal = self.read_recent_lite_wal();
+        let mut g = self.inner.lock().expect("service lock");
+        if let Some(label) = unlock_action
+            && g.meta.locked
+        {
+            return Err(blocked(format!("Unlock Cloak before {label}.")));
+        }
+        action(&mut g)?;
+        Ok(g.skycloak.snapshot(recent_wal))
+    }
+
     /// Side-effect-free snapshot of Skycloak Guide + Computer Controller state.
     pub fn skycloak_snapshot(&self) -> SkycloakSnapshot {
         let recent_wal = self.read_recent_lite_wal();
-        let g = self.inner.lock().expect("service lock");
-        g.skycloak.snapshot(recent_wal)
+        self.inner
+            .lock()
+            .expect("service lock")
+            .skycloak
+            .snapshot(recent_wal)
     }
 
     /// Registers a fresh `before_prediction` pacing gate scoped to `(thread_id, run_gen)`.
@@ -177,12 +199,11 @@ impl DesktopService {
 
     pub(crate) fn skycloak_unregister_pacing_gate(&self, thread_id: &str, run_gen: u64) {
         let mut g = self.inner.lock().expect("service lock");
-        let remove = g
-            .skycloak
+        if g.skycloak
             .pacing_gates
             .get(thread_id)
-            .is_some_and(|gate| gate.run_gen() == run_gen);
-        if remove {
+            .is_some_and(|gate| gate.run_gen() == run_gen)
+        {
             g.skycloak.pacing_gates.remove(thread_id);
         }
     }
@@ -193,19 +214,16 @@ impl DesktopService {
         assessment: Option<CompletionAssessment>,
     ) {
         let mut g = self.inner.lock().expect("service lock");
-        for call in uncertain_calls {
-            g.skycloak.uncertain_calls.push(call);
-        }
-        if g.skycloak.uncertain_calls.len() > MAX_RETAINED_UNCERTAIN_CALLS {
-            let overflow = g.skycloak.uncertain_calls.len() - MAX_RETAINED_UNCERTAIN_CALLS;
+        let calls = &mut g.skycloak.uncertain_calls;
+        calls.extend(uncertain_calls);
+        if let Some(overflow) = calls.len().checked_sub(MAX_RETAINED_UNCERTAIN_CALLS)
+            && overflow > 0
+        {
             let mut removed = 0usize;
-            g.skycloak.uncertain_calls.retain(|c| {
-                if removed < overflow && !c.is_unresolved() {
-                    removed += 1;
-                    false
-                } else {
-                    true
-                }
+            calls.retain(|c| {
+                let drop_row = removed < overflow && !c.is_unresolved();
+                removed += usize::from(drop_row);
+                !drop_row
             });
         }
         if let Some(a) = assessment {
@@ -219,29 +237,22 @@ impl DesktopService {
         expected_run_gen: Option<u64>,
         action: impl FnOnce(&PredictionPacingGate),
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        if g.meta.locked {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before controlling active Skycloak tasks.".into(),
-            ));
-        }
-        let Some(gate) = g.skycloak.pacing_gates.get(thread_id) else {
-            return Err(ServiceError::ExecutionBlocked(
-                "No active Skycloak-supervised run for that conversation.".into(),
-            ));
-        };
-        if let Some(exp) = expected_run_gen
-            && gate.run_gen() != exp
-        {
-            return Err(ServiceError::ExecutionBlocked(format!(
-                "Stale run generation: expected {exp}, active is {}.",
-                gate.run_gen()
-            )));
-        }
-        action(gate);
-        broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
-        Ok(g.skycloak.snapshot(recent_wal))
+        self.with_skycloak_mut(Some("controlling active Skycloak tasks"), |g| {
+            let gate = g.skycloak.pacing_gates.get(thread_id).ok_or_else(|| {
+                blocked("No active Skycloak-supervised run for that conversation.")
+            })?;
+            if let Some(exp) = expected_run_gen
+                && gate.run_gen() != exp
+            {
+                return Err(blocked(format!(
+                    "Stale run generation: expected {exp}, active is {}.",
+                    gate.run_gen()
+                )));
+            }
+            action(gate);
+            broadcast_workspace_update(g, Some(thread_id.to_owned()));
+            Ok(())
+        })
     }
 
     pub fn skycloak_pause_thread(
@@ -250,9 +261,7 @@ impl DesktopService {
         expected_run_gen: Option<u64>,
         reason: &str,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        self.with_matching_pacing_gate(thread_id, expected_run_gen, |gate| {
-            gate.pause(reason);
-        })
+        self.with_matching_pacing_gate(thread_id, expected_run_gen, |gate| gate.pause(reason))
     }
 
     pub fn skycloak_resume_thread(
@@ -260,9 +269,7 @@ impl DesktopService {
         thread_id: &str,
         expected_run_gen: Option<u64>,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        self.with_matching_pacing_gate(thread_id, expected_run_gen, |gate| {
-            gate.resume();
-        })
+        self.with_matching_pacing_gate(thread_id, expected_run_gen, PredictionPacingGate::resume)
     }
 
     pub fn skycloak_step_thread(
@@ -270,9 +277,7 @@ impl DesktopService {
         thread_id: &str,
         expected_run_gen: Option<u64>,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        self.with_matching_pacing_gate(thread_id, expected_run_gen, |gate| {
-            gate.step_once();
-        })
+        self.with_matching_pacing_gate(thread_id, expected_run_gen, PredictionPacingGate::step_once)
     }
 
     pub fn skycloak_redirect_thread(
@@ -282,13 +287,9 @@ impl DesktopService {
         instruction: &str,
     ) -> Result<SkycloakSnapshot, ServiceError> {
         if instruction.trim().is_empty() {
-            return Err(ServiceError::ExecutionBlocked(
-                "Enter a redirect instruction before resuming.".into(),
-            ));
+            return Err(blocked("Enter a redirect instruction before resuming."));
         }
-        self.with_matching_pacing_gate(thread_id, expected_run_gen, |gate| {
-            gate.redirect(instruction);
-        })
+        self.with_matching_pacing_gate(thread_id, expected_run_gen, |g| g.redirect(instruction))
     }
 
     /// Reconciles one interrupted mutating tool call after owner inspection.
@@ -297,34 +298,27 @@ impl DesktopService {
         uncertain_call_id: &str,
         resolution: UncertainCallResolution,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        if g.meta.locked {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before reconciling uncertain tool calls.".into(),
-            ));
-        }
-        let Some(entry) = g
-            .skycloak
-            .uncertain_calls
-            .iter_mut()
-            .find(|c| c.uncertain_call_id == uncertain_call_id)
-        else {
-            return Err(ServiceError::ExecutionBlocked(format!(
-                "Uncertain call '{uncertain_call_id}' was not found."
-            )));
-        };
-        entry.resolve(resolution);
-        let msg = format!(
-            "Reconciled uncertain call {} ({}) as {}.",
-            entry.uncertain_call_id,
-            entry.tool_name,
-            resolution.label()
-        );
-        let _ = g
-            .ledger
-            .record_audit("skycloak", 0, "uncertain_call_reconciled", &msg);
-        Ok(g.skycloak.snapshot(recent_wal))
+        self.with_skycloak_mut(Some("reconciling uncertain tool calls"), |g| {
+            let entry = g
+                .skycloak
+                .uncertain_calls
+                .iter_mut()
+                .find(|c| c.uncertain_call_id == uncertain_call_id)
+                .ok_or_else(|| {
+                    blocked(format!(
+                        "Uncertain call '{uncertain_call_id}' was not found."
+                    ))
+                })?;
+            entry.resolve(resolution);
+            let msg = format!(
+                "Reconciled uncertain call {} ({}) as {}.",
+                entry.uncertain_call_id,
+                entry.tool_name,
+                resolution.label()
+            );
+            audit_skycloak(g, "uncertain_call_reconciled", &msg);
+            Ok(())
+        })
     }
 
     pub fn skycloak_set_mode(
@@ -332,93 +326,81 @@ impl DesktopService {
         mode: SkycloakMode,
         lease: Option<TargetLease>,
     ) -> Result<SkycloakSnapshot, ServiceError> {
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        if g.meta.locked && mode == SkycloakMode::Act {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before enabling Skycloak Act mode.".into(),
-            ));
-        }
-        if mode == SkycloakMode::Act
-            && let Some(ref l) = lease
-            && l.policy_epoch != g.meta.policy_epoch
-        {
-            return Err(ServiceError::ExecutionBlocked(
-                "Security posture changed; grant a fresh Target Lease for Act mode.".into(),
-            ));
-        }
-        g.skycloak
-            .controller
-            .set_mode(mode, lease)
-            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        let _ = g.ledger.record_audit(
-            "skycloak",
-            0,
-            "mode_changed",
-            &format!("Skycloak mode set to {}.", mode.label()),
-        );
-        Ok(g.skycloak.snapshot(recent_wal))
+        let unlock = (mode == SkycloakMode::Act).then_some("enabling Skycloak Act mode");
+        self.with_skycloak_mut(unlock, |g| {
+            if mode == SkycloakMode::Act
+                && lease
+                    .as_ref()
+                    .is_some_and(|l| l.policy_epoch != g.meta.policy_epoch)
+            {
+                return Err(blocked(
+                    "Security posture changed; grant a fresh Target Lease for Act mode.",
+                ));
+            }
+            g.skycloak
+                .controller
+                .set_mode(mode, lease)
+                .map_err(|e| blocked(e.to_string()))?;
+            audit_skycloak(
+                g,
+                "mode_changed",
+                &format!("Skycloak mode set to {}.", mode.label()),
+            );
+            Ok(())
+        })
     }
 
     pub fn skycloak_reopen_admission(&self) -> Result<SkycloakSnapshot, ServiceError> {
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        if g.meta.locked {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before reopening Skycloak admission.".into(),
-            ));
-        }
-        g.skycloak.controller.reopen_admission();
-        Ok(g.skycloak.snapshot(recent_wal))
+        self.with_skycloak_mut(Some("reopening Skycloak admission"), |g| {
+            g.skycloak.controller.reopen_admission();
+            Ok(())
+        })
     }
 
     pub fn skycloak_probe_driver(&self) -> SkycloakSnapshot {
         let probe = probe_mit_cua_driver();
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        g.skycloak.driver_probe = probe;
-        g.skycloak.snapshot(recent_wal)
+        self.with_skycloak_mut(None, |g| {
+            g.skycloak.driver_probe = probe;
+            Ok(())
+        })
+        .expect("infallible probe update")
     }
 
     /// Executes a zero-LLM deterministic verification pass through `LiteControllerRunner` and
     /// `lite.sqlite3` WAL without holding the service mutex during SQLite I/O.
     pub fn skycloak_run_lite_verification(&self) -> Result<SkycloakSnapshot, ServiceError> {
-        let data_dir = self.data_dir();
-        let report = run_deterministic_verification_suite(&data_dir)
-            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        let summary = format!(
-            "Lite check {} ({} step(s), passed={}).",
-            report.run_id, report.steps_executed, report.passed
-        );
-        g.skycloak.last_lite_report = Some(report);
-        let _ = g
-            .ledger
-            .record_audit("skycloak", 0, "lite_verification_run", &summary);
-        Ok(g.skycloak.snapshot(recent_wal))
+        let report = run_deterministic_verification_suite(&self.data_dir())
+            .map_err(|e| blocked(e.to_string()))?;
+        self.with_skycloak_mut(None, |g| {
+            let msg = format!(
+                "Lite check {} ({} step(s), passed={}).",
+                report.run_id, report.steps_executed, report.passed
+            );
+            g.skycloak.last_lite_report = Some(report);
+            audit_skycloak(g, "lite_verification_run", &msg);
+            Ok(())
+        })
     }
 
-    /// Contract 6 & 7 Always-Reachable Stop: closes input admission, revokes target leases,
-    /// rotates HMAC epoch, unwinds `HeldInputLedger`, kills semantic child, stops pacing gates,
-    /// and halts active workspace runs.
+    /// Contract 6 & 7 Always-Reachable Stop: closes admission, revokes leases, rotates HMAC epoch,
+    /// unwinds held inputs, kills semantic child, stops pacing gates, and halts active runs.
     pub fn skycloak_emergency_stop(&self, reason: &str) -> SkycloakSnapshot {
-        let recent_wal = self.read_recent_lite_wal();
-        let mut g = self.inner.lock().expect("service lock");
-        let report = g.skycloak.emergency_stop_locked(reason);
-        let active_threads: Vec<String> =
-            g.workspace_agent.active_cancels.keys().cloned().collect();
-        for tid in active_threads {
-            let _ = g.workspace_agent.halt_thread_run(&tid, reason);
-        }
-        let msg = format!(
-            "Skycloak emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",
-            report.new_authority_epoch,
-            report.released_inputs.len(),
-            report.uncertain_actions_marked
-        );
-        let _ = g.ledger.record_audit("skycloak", 0, "emergency_stop", &msg);
-        broadcast_workspace_update(&mut g, None);
-        g.skycloak.snapshot(recent_wal)
+        self.with_skycloak_mut(None, |g| {
+            let report = g.skycloak.emergency_stop_locked(reason);
+            let active: Vec<String> = g.workspace_agent.active_cancels.keys().cloned().collect();
+            for tid in active {
+                let _ = g.workspace_agent.halt_thread_run(&tid, reason);
+            }
+            let msg = format!(
+                "Skycloak emergency stop ({reason}): epoch={}, released={} held input(s), uncertain={}.",
+                report.new_authority_epoch,
+                report.released_inputs.len(),
+                report.uncertain_actions_marked
+            );
+            audit_skycloak(g, "emergency_stop", &msg);
+            broadcast_workspace_update(g, None);
+            Ok(())
+        })
+        .expect("infallible emergency stop")
     }
 }
