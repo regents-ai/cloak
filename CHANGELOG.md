@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Keep provider selection separate from turning Cloud on, including while another window turns it off. Collapse long model source URLs under Details and close search with a second Escape.
 - Search across model providers in Chat and compare two choices side by side. First-run setup now shows a compatible download or an import, and wide Work pages keep the navigation in reach.
 - Switch the default cloud provider without replacing app-specific models or providers. Pausing cloud routing preserves these choices. Linux tray clicks open the selected controls.
 - See the first three providers from App backups in the menu bar. Stop a session or review spending limits separately. Restored the Linux tray menu on GTK desktops.

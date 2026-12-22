@@ -499,7 +499,22 @@ fn current_session(g: &ServiceInner, spend_fp: &str) -> Option<BoundlessSessionS
         .map(|s| s.snapshot(now))
 }
 
+pub(super) enum CloudRouteChange {
+    Enable(Option<DoorRoute>),
+    Disable,
+    Select(DoorRoute),
+    Cycle,
+}
+
 impl BoundlessRuntimeState {
+    pub(super) fn selected_route(&self, default: DoorRoute, suspended: bool) -> DoorRoute {
+        if default.is_cloud() && !suspended {
+            default
+        } else {
+            self.next_cloud_route.unwrap_or(DoorRoute::Tempo)
+        }
+    }
+
     pub(crate) fn invalidate_all(&mut self) {
         self.active_session = None;
         self.active_passes.clear();
@@ -1212,14 +1227,7 @@ impl DesktopService {
         let per_call_cap_micro_usd = effective_boundless_per_call_cap_micro_usd(&cfg.spend_policy);
         let (selected_route, profile, offline, locked, apps_paused, tor_available, session) = {
             let g = self.lock_inner();
-            let choice = if default.is_cloud() && !suspended && !g.meta.apps_paused {
-                default
-            } else {
-                g.boundless
-                    .next_cloud_route
-                    .or_else(|| default.is_cloud().then_some(default))
-                    .unwrap_or(DoorRoute::Tempo)
-            };
+            let choice = g.boundless.selected_route(default, suspended);
             (
                 choice,
                 wire_to_profile(&g.meta.security_profile),
@@ -1350,58 +1358,30 @@ impl DesktopService {
         enable: bool,
         route: Option<DoorRoute>,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        if enable {
-            let target = route
-                .filter(|r| r.is_cloud())
-                .unwrap_or_else(|| self.cloud_routing_snapshot().selected_route);
-            self.set_connected_app_route(target)?;
-            self.lock_inner().boundless.next_cloud_route = Some(target);
+        self.change_connected_app_route(if enable {
+            CloudRouteChange::Enable(route)
         } else {
-            let previous = self.cloud_routing_snapshot().selected_route;
-            {
-                let mut g = self.lock_inner();
-                g.boundless.invalidate_all();
-                g.boundless.next_cloud_route = Some(previous);
-            }
-            self.set_connected_app_route(DoorRoute::Local)?;
-        }
+            CloudRouteChange::Disable
+        })?;
         Ok(self.cloud_routing_snapshot())
     }
 
-    /// Switch the default. Explicit app routes and model pins remain untouched.
+    /// Changing the provider never turns Cloud on or overrides an explicit app route.
     pub fn cloud_routing_select_route(
         &self,
         route: DoorRoute,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        if route == DoorRoute::Local {
-            return self.cloud_routing_set_enabled(false, None);
-        }
-        let snap = self.cloud_routing_snapshot();
-        if self.lock_inner().meta.locked || snap.offline {
-            return Err(ServiceError::ExecutionBlocked(
-                "Cloud routing is unavailable.".into(),
-            ));
-        }
-        if snap.enabled {
-            self.set_connected_app_route(route)?;
-        }
-        {
-            let mut g = self.lock_inner();
-            g.boundless.next_cloud_route = Some(route);
-            if !matches!(
-                route,
-                DoorRoute::Tempo | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
-            ) {
-                g.boundless.invalidate_all();
-            }
-            broadcast_workspace_update(&mut g, None);
-        }
+        self.change_connected_app_route(if route.is_cloud() {
+            CloudRouteChange::Select(route)
+        } else {
+            CloudRouteChange::Disable
+        })?;
         Ok(self.cloud_routing_snapshot())
     }
 
     pub fn cloud_routing_cycle_route(&self) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        let next = cloud_route_next_in_cycle(self.cloud_routing_snapshot().selected_route);
-        self.cloud_routing_select_route(next)
+        self.change_connected_app_route(CloudRouteChange::Cycle)?;
+        Ok(self.cloud_routing_snapshot())
     }
 
     pub fn cloud_routing_set_tor(

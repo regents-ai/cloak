@@ -336,6 +336,7 @@ pub(crate) fn render_two_part_route_picker(
         .iter()
         .any(|m| m.running || (m.installed && m.runnable_on_host));
     let esc_inp = search_inp.clone();
+    let esc_ctx = ctx.clone();
     let search_box = SearchInput::field("chat-picker-search", &search_inp, None, cx)
         .id("chat-picker-search-wrap")
         .flex_1()
@@ -348,9 +349,14 @@ pub(crate) fn render_two_part_route_picker(
                 && !k.modifiers.alt
                 && !k.modifiers.shift
                 && !esc_inp.read(cx).is_composing()
-                && !esc_inp.read(cx).value().is_empty()
             {
-                esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
+                if esc_inp.read(cx).value().is_empty() {
+                    esc_ctx.toggle_picker(cx);
+                    let focus = esc_ctx.parent.read(cx).window_focus.clone();
+                    w.focus(&focus, cx);
+                } else {
+                    esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
+                }
                 cx.stop_propagation();
             }
         });
@@ -360,8 +366,6 @@ pub(crate) fn render_two_part_route_picker(
             inp.update(cx, |s, cx| s.set_value("", w, cx))
         })
     };
-    let clear_search =
-        (!raw_query.is_empty()).then(|| mk_clear("chat-picker-search-clear", "Clear"));
     let cmp_lbl = if live_cmp_specs.is_empty() {
         "Compare".to_owned()
     } else {
@@ -497,7 +501,6 @@ pub(crate) fn render_two_part_route_picker(
         UiSurface::bar()
             .gap_1p5()
             .child(search_box)
-            .when_some(clear_search, |b, c| b.child(c))
             .child(cmp_toggle),
     )
     .when(!searching, |c| c.child(tabs))
@@ -902,49 +905,26 @@ impl RenderOnce for MissingModelCard {
                 Btn::Ghost,
                 |u| u.s.show_model_source = !u.s.show_model_source,
             );
-            if let Some(r) = rec.as_ref() {
+            let (summary, label, url) = if let Some(r) = rec.as_ref() {
                 let fits = hw.ram_gib >= r.min_ram_gib;
+                let label = Format::pick(r.pinned_catalog_id.is_some(), "Download source", "Model repo (manual import)");
                 let summary = format!(
-                    "{} · {} · {}",
+                    "{} · {:.1} GB · {}",
                     r.display_name,
-                    model_requirements(r),
+                    r.download_gb,
                     Format::pick(fits, "Fits this machine", "Needs more RAM")
                 );
-                card = card
-                    .child(
-                        UiSurface::row_wrap()
-                            .child(UiSurface::quiet(summary, cx))
-                            .child(details_btn),
-                    )
-                    .children(model_download_details(r, rec_active, online_ok, cx))
-                    .child(render_wrapped_url_row(
-                        "chat-missing-model-url",
-                        Format::pick(
-                            r.pinned_catalog_id.is_some(),
-                            "Download source",
-                            "Model repo (manual import)",
-                        ),
-                        &r.download_url,
-                        cx,
-                    ));
+                (summary, label, &r.download_url)
             } else {
-                let summary = format!(
-                    "{} · {}",
-                    self.guidance.display_name,
-                    Format::bytes(self.guidance.size_bytes)
-                );
-                card = card
-                    .child(
-                        UiSurface::row_wrap()
-                            .child(UiSurface::quiet(summary, cx))
-                            .child(details_btn),
-                    )
-                    .child(render_wrapped_url_row(
-                        "chat-missing-model-url",
-                        "Download source",
-                        &self.guidance.download_url,
-                        cx,
-                    ));
+                let summary = format!("{} · {}", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
+                (summary, "Download source", &self.guidance.download_url)
+            };
+            card = card.child(UiSurface::row_wrap().child(UiSurface::quiet(summary, cx)).child(details_btn));
+            if let Some(r) = rec.as_ref() {
+                card = card.children(model_download_details(r, rec_active, online_ok, cx));
+            }
+            if self.show_details || !online_ok || rec.as_ref().is_some_and(|r| r.pinned_catalog_id.is_none()) {
+                card = card.child(render_wrapped_url_row("chat-missing-model-url", label, url, cx));
             }
 
             let rec_installed = rec.as_ref().is_some_and(|r| r.installed);
@@ -1065,8 +1045,8 @@ impl RenderOnce for MissingModelCard {
                 let avail = Format::bytes(self.guidance.available_disk_bytes);
                 let detail = match rec.as_ref() {
                     Some(r) => format!(
-                        "{} · {} · {} GB RAM ({}) · {} available",
-                        r.id, r.license, hw.ram_gib, hw.gpu_backend, avail
+                        "{} · {} · {} · {} GB RAM ({}) · {} available",
+                        r.id, r.license, model_requirements(r), hw.ram_gib, hw.gpu_backend, avail
                     ),
                     None => format!(
                         "{} · {} · {} available",

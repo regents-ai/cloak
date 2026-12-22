@@ -3,6 +3,8 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
+use super::boundless_sessions::{CloudRouteChange, cloud_route_next_in_cycle};
+
 mod backups;
 pub mod connected_apps;
 
@@ -2977,37 +2979,65 @@ impl DesktopService {
 
     // Turning cloud off applies immediately. Turning it back on waits for the
     // preference to be saved, so a failed save never expands access.
-    pub(super) fn set_connected_app_route(&self, route: DoorRoute) -> Result<(), ServiceError> {
+    pub(super) fn change_connected_app_route(
+        &self,
+        change: CloudRouteChange,
+    ) -> Result<(), ServiceError> {
         let rt = self.door_rt();
         let result = {
             let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
             let _io = lock_unpoison(&rt.policy_io_lock);
-            let suspended = route == DoorRoute::Local;
-            {
-                let g = self.lock_inner();
+            let (default, suspended) = rt.door_state.connected_app_route();
+            let (route, previous) = {
+                let mut g = self.lock_inner();
+                let previous = g.boundless.selected_route(default, suspended);
+                let route = match change {
+                    CloudRouteChange::Enable(target) => {
+                        target.filter(|r| r.is_cloud()).unwrap_or(previous)
+                    }
+                    CloudRouteChange::Disable => DoorRoute::Local,
+                    CloudRouteChange::Select(route) => route,
+                    CloudRouteChange::Cycle => cloud_route_next_in_cycle(previous),
+                };
+                let stage = matches!(
+                    change,
+                    CloudRouteChange::Select(_) | CloudRouteChange::Cycle
+                ) && (suspended || !default.is_cloud());
                 let disallowed = g.meta.offline_session_enforced
-                    || g.meta.apps_paused
+                    || (!stage && g.meta.apps_paused)
                     || wire_to_profile(&g.meta.security_profile)
                         .route_refusal(route)
                         .is_some();
-                if g.meta.locked || rt.is_readonly_or_closed() || (!suspended && disallowed) {
+                if g.meta.locked || rt.is_readonly_or_closed() || (route.is_cloud() && disallowed) {
                     return Err(ServiceError::ExecutionBlocked(
                         "Review Connected Apps before switching.".into(),
                     ));
                 }
-            }
-            if suspended {
-                rt.door_state.set_connected_app_route(route);
-            }
+                if stage {
+                    g.boundless.next_cloud_route = Some(route);
+                    g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+                    return Ok(());
+                }
+                if route == DoorRoute::Local {
+                    rt.door_state.set_connected_app_route(route);
+                    g.boundless.next_cloud_route = Some(previous);
+                    g.boundless.invalidate_all();
+                }
+                (route, previous)
+            };
             let saved = rt.save_policy_patch(PolicyFieldPatch {
-                cloud_suspended: Some(suspended),
+                cloud_suspended: Some(!route.is_cloud()),
                 ..Default::default()
             });
-            if saved.is_ok() && !suspended {
+            let mut g = self.lock_inner();
+            if saved.is_ok() && route.is_cloud() {
                 rt.door_state.set_connected_app_route(route);
+                g.boundless.next_cloud_route = Some(route);
+                if previous != route {
+                    g.boundless.invalidate_all();
+                }
             }
-            self.lock_inner()
-                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+            g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
             saved
         };
         self.finish_route_config_change(&rt);
