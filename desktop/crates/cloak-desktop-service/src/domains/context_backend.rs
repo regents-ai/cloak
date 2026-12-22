@@ -853,7 +853,15 @@ impl ContextBackend for DesktopContextBackend {
                 }
             }
         }
-        super::peer_bridge::dispatch_peer_mcp_tool(&self.data_dir, name, args, ctx, &allowed_roots)
+        let live_epoch = super::peer_bridge::live_policy_epoch_from_inner(&self.inner_weak)?;
+        super::peer_bridge::dispatch_peer_mcp_tool(
+            &self.data_dir,
+            name,
+            args,
+            ctx,
+            &allowed_roots,
+            live_epoch,
+        )
     }
 
     fn on_science_mutation(&self, tool: &str) {

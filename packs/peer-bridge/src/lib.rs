@@ -312,6 +312,9 @@ impl PeerBridge {
         private_terms: &[String],
         policy_epoch: u64,
     ) -> Result<NanocodePeerOutcome, String> {
+        if policy_epoch == 0 {
+            return Err("A live PolicyEpoch is required before staging peer handoffs.".into());
+        }
         let target = args
             .get("target")
             .and_then(Value::as_str)
@@ -417,6 +420,9 @@ impl PeerBridge {
         expected_sha256: &str,
         live_policy_epoch: u64,
     ) -> Result<PeerHandoffProposal, String> {
+        if live_policy_epoch == 0 {
+            return Err("A live PolicyEpoch is required before approving peer handoffs.".into());
+        }
         // Claim the exact reviewed proposal durably before leaving the process. A crash
         // after this point must not turn an uncertain delivery back into a pending send.
         let existing = self.store.update_proposal(proposal_id, |p| {
@@ -544,6 +550,13 @@ impl PeerBridge {
         allowed_project_roots: &[PathBuf],
         policy_epoch: u64,
     ) -> Result<(Value, bool), (u16, &'static str, String)> {
+        if policy_epoch == 0 {
+            return Err((
+                409,
+                "invalid_policy_epoch",
+                "A live PolicyEpoch is required for Peer Bridge tools.".into(),
+            ));
+        }
         let project_root = resolve_authorized_project_root(args, allowed_project_roots)?;
         if !self
             .is_project_enabled(&project_root)

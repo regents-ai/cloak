@@ -454,6 +454,9 @@ impl ChannelStore {
         policy_epoch: u64,
         now: DateTime<Utc>,
     ) -> Result<PeerLink, String> {
+        if policy_epoch == 0 {
+            return Err("A live PolicyEpoch is required to grant a peer link.".into());
+        }
         let _write = WRITES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

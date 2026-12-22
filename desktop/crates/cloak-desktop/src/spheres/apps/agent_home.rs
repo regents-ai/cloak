@@ -591,6 +591,10 @@ impl WorkspaceWindow {
                 "Confirm it is you to approve private payment reservation: {}",
                 Format::end_truncate(summary, 60)
             ),
+            VerifiedAgentHomeOp::ApprovePeerHandoff { route, .. } => format!(
+                "Confirm it is you to send masked peer handoff: {}",
+                Format::end_truncate(route, 60)
+            ),
         };
         let pgen = self.start_owner_presence_task(prompt, stamp.service_generation, None, move |t, res, cx| {
             t.refresh_all_stores(cx);
@@ -909,7 +913,7 @@ impl WorkspaceWindow {
             .standalone(chips, cx)
             .when_some(draft_el, |b, el| b.standalone(el, cx))
             .standalone(prop_list, cx);
-        peer::render_section(page, &snap.peers, locked, normal, cx)
+        peer::render_section(page, &snap.peers, locked, can_mut, normal, cx)
             .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })

@@ -162,7 +162,9 @@ impl WorkspaceWindow {
                 let owner_close = parent.clone();
                 let win_closed = cx.on_window_closed(move |cx, closed| {
                     if closed == main.window_id() {
-                        let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                        cx.defer(move |cx| {
+                            let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                        });
                     } else if closed == panel_id {
                         let _ = owner_close.update(cx, |ws, cx| ws.detach_panel(panel_id, cx));
                     }

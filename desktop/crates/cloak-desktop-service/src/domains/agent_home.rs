@@ -104,6 +104,12 @@ pub enum VerifiedAgentHomeOp {
         expected_policy_epoch: u64,
         summary: String,
     },
+    ApprovePeerHandoff {
+        proposal_id: Uuid,
+        expected_payload_sha256: String,
+        expected_policy_epoch: u64,
+        route: String,
+    },
 }
 
 impl VerifiedAgentHomeOp {
@@ -120,6 +126,10 @@ impl VerifiedAgentHomeOp {
             | Self::ApproveShieldedProposal {
                 expected_policy_epoch: e,
                 ..
+            }
+            | Self::ApprovePeerHandoff {
+                expected_policy_epoch: e,
+                ..
             } => Some(e),
             Self::RecoverHandoff { .. } => None,
         }
@@ -128,13 +138,35 @@ impl VerifiedAgentHomeOp {
 
 #[derive(Debug, Clone)]
 pub enum AgentHomeOp {
-    StopAgentTurn { job_id: Uuid, run_generation: u64 },
-    RequestJobStop { job_id: Uuid },
-    ConfirmJobStop { job_id: Uuid },
-    UpgradeLegacyHandoff { proposal_id: Uuid },
-    DenyHandoff { proposal_id: Uuid },
-    DenySiwaGrant { proposal_id: Uuid },
-    ReleaseShieldedProposal { reservation_id: Uuid },
+    StopAgentTurn {
+        job_id: Uuid,
+        run_generation: u64,
+    },
+    RequestJobStop {
+        job_id: Uuid,
+    },
+    ConfirmJobStop {
+        job_id: Uuid,
+    },
+    UpgradeLegacyHandoff {
+        proposal_id: Uuid,
+    },
+    DenyHandoff {
+        proposal_id: Uuid,
+    },
+    DenySiwaGrant {
+        proposal_id: Uuid,
+    },
+    ReleaseShieldedProposal {
+        reservation_id: Uuid,
+    },
+    SetPeerProjectEnabled {
+        project_root: PathBuf,
+        enabled: bool,
+    },
+    RejectPeerHandoff {
+        proposal_id: Uuid,
+    },
 }
 
 fn s_err<T, E: Display>(r: Result<T, E>) -> Result<T, String> {
@@ -365,8 +397,17 @@ impl DesktopService {
 
     pub fn load_agent_home_disk_snapshot(&self) -> Option<AgentHomeSnapshot> {
         self.with_agent_home_gate(|dir| {
-            let live =
-                self.with_inner(|g| (!g.meta.locked).then(|| live_posture_from_meta(&g.meta)))?;
+            let (live, known_projects) = self.with_inner(|g| {
+                (!g.meta.locked).then(|| {
+                    let projects: Vec<PathBuf> = g
+                        .workspace_agent
+                        .grants
+                        .values()
+                        .map(|gr| gr.root_path.clone())
+                        .collect();
+                    (live_posture_from_meta(&g.meta), projects)
+                })
+            })?;
             let (epoch, policy_epoch_error) = split_res(
                 read_snap::<PolicyEpochFileView>(
                     &dir.join("agent-home/policy-epoch.json"),
@@ -404,7 +445,12 @@ impl DesktopService {
             let shielded_proposals = checked_shielded_path(dir)
                 .map(|p| ShieldedGrantLedger::read_only_pending_proposals(&p))
                 .unwrap_or_default();
-            let peers = super::peer_bridge::handoff_summary(dir, epoch.policy_epoch);
+            let peers = super::peer_bridge::handoff_summary(
+                dir,
+                live.policy_epoch,
+                &known_projects,
+                policy_epoch_error.as_deref(),
+            );
             let (mut jobs, jobs_error) = split_res(read_jobs(dir));
             let (receipts, receipts_error) = split_res(
                 storage::reject_symlink_path(&dir.join("job-records"))
@@ -555,98 +601,146 @@ impl DesktopService {
             V::ApproveShieldedProposal { .. } => {
                 checked_shielded_path(&dir)?;
             }
+            V::ApprovePeerHandoff { .. } => {}
         }
-        let snap = resolve_live_policy_for_mutation(&dir, live, now)?;
-        if let Some(exp) = op.expected_epoch()
-            && snap.policy_epoch != exp
+        let msg = if let V::ApprovePeerHandoff {
+            proposal_id,
+            expected_payload_sha256,
+            expected_policy_epoch,
+            route,
+        } = op
         {
-            return Err(format!(
-                "Security posture changed before commit (expected Epoch #{exp}, live Epoch #{}). Re-stage and review again.",
-                snap.policy_epoch
-            ));
-        }
-        let msg = match op {
-            V::ApproveHandoff {
-                proposal_id,
-                expected_proposal_hash,
-                ..
-            } => {
-                let out = open_packs(&dir)?
-                    .approve_staged_handoff_proposal(proposal_id, &expected_proposal_hash, &owner, &snap, now)
-                    .map_err(|e| {
-                        if e.code() == "approval_binding_v3_required" {
-                            concat!(
-                                "This legacy draft lacks ApprovalBindingV3. Your draft is preserved — ",
-                                "click Re-rehearse (V3) under the current posture before approving."
-                            )
-                            .into()
-                        } else {
-                            e.to_string()
-                        }
-                    })?;
-                format!(
-                    "Approved and saved handoff '{}' (receipt {} sealed).",
-                    out.artifact.file_name,
-                    short_id(out.receipt.payload.receipt_id)
-                )
+            let _: PolicyEpochFileView = read_checked_store(
+                &dir.join("agent-home/policy-epoch.json"),
+                "policy-epoch store",
+                "policy-epoch.json",
+            )?;
+            if live.policy_epoch != expected_policy_epoch {
+                return Err(format!(
+                    "Security posture changed before commit (expected Epoch \
+                     #{expected_policy_epoch}, live Epoch #{}). Re-stage and review again.",
+                    live.policy_epoch
+                ));
             }
-            V::ApproveSiwaGrant {
-                proposal_id,
-                expected_proposal_hash,
-                agent_name,
-                ..
-            } => {
-                let (_, g) = s_err(open_siwa(&dir).approve_grant_proposal(
+            #[cfg(feature = "pack-peer-bridge")]
+            {
+                let updated = cloak_pack_peer_bridge::PeerBridge::open(&dir).approve_proposal(
                     proposal_id,
-                    &expected_proposal_hash,
-                    snap.policy_epoch,
-                ))?;
+                    &expected_payload_sha256,
+                    live.policy_epoch,
+                )?;
                 format!(
-                    "Approved SIWA access grant {} for {agent_name}.",
-                    short_id(g.grant_id)
+                    "Approved peer handoff ({route}) · {}.",
+                    updated
+                        .resolution_note
+                        .unwrap_or_else(|| "Recorded in local Peer Bus".into())
                 )
             }
-            V::RecoverHandoff { proposal_id, .. } => {
-                let out = s_err(open_packs(&dir)?.recover_handoff_commit_authorized(
+            #[cfg(not(feature = "pack-peer-bridge"))]
+            {
+                let _ = (proposal_id, expected_payload_sha256, route);
+                return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+            }
+        } else {
+            let snap = resolve_live_policy_for_mutation(&dir, live, now)?;
+            if let Some(exp) = op.expected_epoch()
+                && snap.policy_epoch != exp
+            {
+                return Err(format!(
+                    "Security posture changed before commit (expected Epoch #{exp}, live Epoch #{}). Re-stage and review again.",
+                    snap.policy_epoch
+                ));
+            }
+            match op {
+                V::ApproveHandoff {
                     proposal_id,
-                    &owner,
-                    &snap,
-                    now,
-                ))?;
-                format!(
-                    "Recovered handoff '{}' and verified Ed25519 receipt {}.",
-                    out.artifact.file_name,
-                    short_id(out.receipt.payload.receipt_id)
-                )
-            }
-            V::ApproveShieldedProposal {
-                reservation_id,
-                expected_plan_sha256,
-                summary,
-                ..
-            } => {
-                if live.offline || live.effective_profile == SecurityProfile::LocalOnly {
-                    return Err(concat!(
-                        "Approving private payment proposals requires Anon only (Tor) or ",
-                        "All modes with Offline Session off."
+                    expected_proposal_hash,
+                    ..
+                } => {
+                    let out = open_packs(&dir)?
+                        .approve_staged_handoff_proposal(
+                            proposal_id,
+                            &expected_proposal_hash,
+                            &owner,
+                            &snap,
+                            now,
+                        )
+                        .map_err(|e| {
+                            if e.code() == "approval_binding_v3_required" {
+                                concat!(
+                                    "This legacy draft lacks ApprovalBindingV3. Your draft is preserved — ",
+                                    "click Re-rehearse (V3) under the current posture before approving."
+                                )
+                                .into()
+                            } else {
+                                e.to_string()
+                            }
+                        })?;
+                    format!(
+                        "Approved and saved handoff '{}' (receipt {} sealed).",
+                        out.artifact.file_name,
+                        short_id(out.receipt.payload.receipt_id)
                     )
-                    .into());
                 }
-                let p = dir.join("wallet/shielded-grants.json");
-                match ShieldedGrantLedger::with_locked(p, |l| {
-                    l.approve_pending(reservation_id, &expected_plan_sha256, now)
-                })? {
-                    Ok(r) => format!(
-                        "Approved private payment reservation {} ({summary}). Open Private Funds to stage Clear-Sign execution.",
-                        short_id(r.reservation_id)
-                    ),
-                    Err(GrantDecision::Denied { code, reason }) => {
-                        return Err(format!("Reservation denied ({code}): {reason}"));
+                V::ApproveSiwaGrant {
+                    proposal_id,
+                    expected_proposal_hash,
+                    agent_name,
+                    ..
+                } => {
+                    let (_, g) = s_err(open_siwa(&dir).approve_grant_proposal(
+                        proposal_id,
+                        &expected_proposal_hash,
+                        snap.policy_epoch,
+                    ))?;
+                    format!(
+                        "Approved SIWA access grant {} for {agent_name}.",
+                        short_id(g.grant_id)
+                    )
+                }
+                V::RecoverHandoff { proposal_id, .. } => {
+                    let out = s_err(open_packs(&dir)?.recover_handoff_commit_authorized(
+                        proposal_id,
+                        &owner,
+                        &snap,
+                        now,
+                    ))?;
+                    format!(
+                        "Recovered handoff '{}' and verified Ed25519 receipt {}.",
+                        out.artifact.file_name,
+                        short_id(out.receipt.payload.receipt_id)
+                    )
+                }
+                V::ApproveShieldedProposal {
+                    reservation_id,
+                    expected_plan_sha256,
+                    summary,
+                    ..
+                } => {
+                    if live.offline || live.effective_profile == SecurityProfile::LocalOnly {
+                        return Err(concat!(
+                            "Approving private payment proposals requires Anon only (Tor) or ",
+                            "All modes with Offline Session off."
+                        )
+                        .into());
                     }
-                    Err(GrantDecision::Allowed) => {
-                        return Err("Unexpected shielded grant ledger response.".into());
+                    let p = dir.join("wallet/shielded-grants.json");
+                    match ShieldedGrantLedger::with_locked(p, |l| {
+                        l.approve_pending(reservation_id, &expected_plan_sha256, now)
+                    })? {
+                        Ok(r) => format!(
+                            "Approved private payment reservation {} ({summary}). Open Private Funds to stage Clear-Sign execution.",
+                            short_id(r.reservation_id)
+                        ),
+                        Err(GrantDecision::Denied { code, reason }) => {
+                            return Err(format!("Reservation denied ({code}): {reason}"));
+                        }
+                        Err(GrantDecision::Allowed) => {
+                            return Err("Unexpected shielded grant ledger response.".into());
+                        }
                     }
                 }
+                V::ApprovePeerHandoff { .. } => unreachable!(),
             }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());
@@ -744,6 +838,43 @@ impl DesktopService {
                     "Declined and released private payment proposal {} with zero spend.",
                     short_id(r.reservation_id)
                 )
+            }
+            O::SetPeerProjectEnabled {
+                project_root,
+                enabled,
+            } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    cloak_pack_peer_bridge::PeerBridge::open(&dir)
+                        .set_project_enabled(&project_root, enabled)?;
+                    let name = project_root
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("project");
+                    if enabled {
+                        format!("Enabled Peer Bridge handoffs for '{name}'.")
+                    } else {
+                        format!("Disabled Peer Bridge handoffs for '{name}'.")
+                    }
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = (project_root, enabled);
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
+            }
+            O::RejectPeerHandoff { proposal_id } => {
+                #[cfg(feature = "pack-peer-bridge")]
+                {
+                    cloak_pack_peer_bridge::PeerBridge::open(&dir)
+                        .reject_proposal(proposal_id, Some("Declined in Agent Home.".into()))?;
+                    "Declined peer handoff proposal with zero delivery.".into()
+                }
+                #[cfg(not(feature = "pack-peer-bridge"))]
+                {
+                    let _ = proposal_id;
+                    return Err("Cloak Peer Bridge pack is not enabled in this build.".into());
+                }
             }
         };
         self.emit_agent_home_updated(live.service_generation, msg.clone());

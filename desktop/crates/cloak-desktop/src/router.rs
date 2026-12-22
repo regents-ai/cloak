@@ -498,6 +498,7 @@ impl WorkspaceWindow {
         else {
             return false;
         };
+        cx.activate(true);
         window.activate_window();
         if let Some(url) = sig.requested_url.as_deref() {
             let _ = self.apply_deep_link(url, window, cx);
