@@ -126,6 +126,58 @@
     "evidence": "Bartowski IQ2_XXS text-only quant (8.92 GB) with optional 1.59 GB Q4_0 DFlash 2 drafter and opt-in 8.62 MB AtomicChat rank-1 Unfiltered LoRA (scale 1.1) on llama.cpp b13595 (unified token-aware Muse parser #35283 + hardened coding template for Nanocode tool calling). Compact text-only quant remains opt-in so Inkling 2 Mini stays the 16 GB default."
   },
   {
+    "id": "muse-glimmer-1.5-30b-ora-3.1bpw",
+    "builtInModelName": "muse-glimmer-1.5-30b-ora-3.1bpw",
+    "name": "Muse Glimmer 1.5 30B (16 GB GPU · Ora 3.1bpw · DFlash 2)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Ora Computing 3.1bpw (10.74 GB) matching BF16 accuracy on average with Meta DFlash 2 drafter: 51 tok/s on 16 GB RTX 5060 Ti and 109 tok/s on 24 GB RTX 4090 at 64K context",
+    "repo": "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF",
+    "revision": "58f7004c2a7fec4c466aa8ea4522209f01e1b626",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + DFlash 2)",
+    "status": "verifiedAlternative",
+    "downloadGB": 10.74,
+    "workingMemoryGB": 14.2,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 16,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "16 GB GPU · BF16 Avg · Ora 3.1bpw",
+    "evidence": "Ora Computing mixed-sensitivity 3.1bpw GGUF (10.74 GB, Apache-2.0) + paired 1.88 GB Meta DFlash 2 drafter (--spec-draft-n-max 4) + opt-in AtomicChat Unfiltered LoRA on llama.cpp b13595 (unified Muse parser #35283 + hardened coding template for Nanocode tool calling). Ora reports 100.1% average retention across 8 benchmarks (0.050 KL, 25% lower than Unsloth UD-IQ2_XXS at the same size), 51.2 tok/s on 16 GB RTX 5060 Ti (13.9 GB VRAM with drafter at 64K), and 109.2 tok/s on 24 GB RTX 4090 (14.2 GB VRAM). Text-only until paired vision evaluation completes."
+  },
+  {
+    "id": "muse-glimmer-1.5-30b-ora-2.5bpw",
+    "builtInModelName": "muse-glimmer-1.5-30b-ora-2.5bpw",
+    "name": "Muse Glimmer 1.5 30B (12 GB GPU · Ora 2.5bpw · DFlash 2)",
+    "role": "everyday",
+    "catalogCategory": "everydayAgentic",
+    "usedFor": "Ora Computing 2.5bpw (8.88 GB, 98.9% accuracy retention): runs on 12 GB GPUs without drafter (9.5-9.8 GB VRAM) or 16-24 GB GPUs with DFlash 2 (50-119 tok/s)",
+    "repo": "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF",
+    "revision": "58f7004c2a7fec4c466aa8ea4522209f01e1b626",
+    "license": "Apache-2.0",
+    "engine": "llama.cpp (b13595 + DFlash 2)",
+    "status": "verifiedAlternative",
+    "downloadGB": 8.88,
+    "workingMemoryGB": 10.0,
+    "testedContextTokens": 32768,
+    "minMacRAMGiB": 16,
+    "recommendedMinChipTier": 0,
+    "capabilities": {
+      "images": false,
+      "tools": true,
+      "streaming": true,
+      "reasoningEffort": true
+    },
+    "highlightBadge": "12 GB GPU · 98.9% · Ora 2.5bpw",
+    "evidence": "Ora Computing mixed-sensitivity 2.5bpw GGUF (8.88 GB, Apache-2.0) — ~2 GB smaller than Unsloth UD-IQ2_XXS and ISTA IQ2_XS while staying within 0.4 pts of Unsloth and leading ISTA by +1.0 pt on average across 8 benchmarks (98.9% retention). Fits on 12 GB GPUs without the DFlash 2 drafter (9.5-9.8 GB VRAM at 64K) or on 16-24 GB GPUs with Meta's 1.88 GB DFlash 2 drafter (--spec-draft-n-max 4: 49.7 tok/s on RTX 5060 Ti, 119.3 tok/s on RTX 4090). Text-only."
+  },
+  {
     "id": "mistral-5-nemochonk-nano-95b-mxfp4",
     "builtInModelName": "mistral-5-nemochonk-nano-95b-mxfp4",
     "name": "Mistral 5 NemoChonk-Nano 95B-A7B (MXFP4 · Vision · 1M)",

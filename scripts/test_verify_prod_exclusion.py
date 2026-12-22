@@ -116,7 +116,10 @@ class VerifyProdExclusionTests(unittest.TestCase):
             stdout="/usr/lib/libSystem.B.dylib\n\t@rpath/libbarretenberg.dylib (compatibility version 0.0.0)\n",
             stderr="",
         )
-        with mock.patch.object(vpe.subprocess, "run", return_value=bad_otool):
+        with (
+            mock.patch.object(vpe.sys, "platform", "darwin"),
+            mock.patch.object(vpe.subprocess, "run", return_value=bad_otool),
+        ):
             violations = vpe.audit_bundle(app)
         self.assertTrue(any("barretenberg" in v.lower() for v in violations))
 

@@ -13,14 +13,14 @@ use cloak_core::models::{
     INKLING_2_SMALL_MIN_RAM_GIB, INKLING_MINI_UD_Q2_K_XL, LFM3_1_7B_DFLASH2, LFM3_VL_2B_DFLASH2,
     MIN_FRONTIER_LLAMA_BUILD, MISTRAL_5_NEMOCHONK_DMIX_Q3, MISTRAL_5_NEMOCHONK_FLASH_MXFP4,
     MISTRAL_5_NEMOCHONK_FLASH_Q2_K, MISTRAL_5_NEMOCHONK_MXFP4, MISTRAL_5_NEMOCHONK_UD_Q4,
-    MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_Q4_XL,
-    MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
-    NEMOCHONK_DMIX_MIN_RAM_GIB, NEMOCHONK_FLASH_MIN_RAM_GIB, NEMOCHONK_MIN_RAM_GIB,
-    NEMOTRON_CASCADE_3_IQ4_NL, NEMOTRON_CASCADE_3_MIN_RAM_GIB, NEMOTRON_CASCADE_3_MLX_4BIT,
-    NEMOTRON_CASCADE_3_Q5_0, NEMOTRON_CASCADE_3_Q5_0_XL, NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB,
-    NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, QWEN4_35B_ORA_2_6BPW, QWEN4_35B_ORA_3_5BPW,
-    QWEN4_35B_UD_IQ2_M, QWEN4_IQ2_MIN_RAM_GIB, QWEN35_2B_GGUF, QWEN35_9B_GGUF,
-    QWEN38_27B_UD_Q4_K_M,
+    MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_ORA_2_5BPW,
+    MUSE_GLIMMER_15_ORA_3_1BPW, MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+    MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2, NEMOCHONK_DMIX_MIN_RAM_GIB, NEMOCHONK_FLASH_MIN_RAM_GIB,
+    NEMOCHONK_MIN_RAM_GIB, NEMOTRON_CASCADE_3_IQ4_NL, NEMOTRON_CASCADE_3_MIN_RAM_GIB,
+    NEMOTRON_CASCADE_3_MLX_4BIT, NEMOTRON_CASCADE_3_Q5_0, NEMOTRON_CASCADE_3_Q5_0_XL,
+    NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, QWEN4_35B_ORA_2_6BPW,
+    QWEN4_35B_ORA_3_5BPW, QWEN4_35B_UD_IQ2_M, QWEN4_IQ2_MIN_RAM_GIB, QWEN35_2B_GGUF,
+    QWEN35_9B_GGUF, QWEN38_27B_UD_Q4_K_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -243,6 +243,18 @@ frontier_profiles! {
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4-0"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15_ORA_3_1BPW => "Muse Glimmer 1.5 30B (16 GB GPU · Ora 3.1bpw · DFlash 2)" | "muse-glimmer-1.5"
+        | (16, 24) | (14.2, 10.74) | "llama.cpp (b13595 + DFlash 2)"
+        | { reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-ora-dflash2"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15_ORA_2_5BPW => "Muse Glimmer 1.5 30B (12 GB GPU · Ora 2.5bpw · DFlash 2)" | "muse-glimmer-1.5"
+        | (16, 16) | (10.0, 8.88) | "llama.cpp (b13595 + DFlash 2)"
+        | { reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-ora-dflash2"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MUSE_GLIMMER_15_UNCENSORED_IQ4_XS => "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)" | "muse-glimmer-1.5"
         | (24, 24) | (18.0, 15.22) | "llama.cpp (b13595 + DFlash 2)"
         | { reasoning_effort_levels: EFFORT_GLIMMER,
@@ -444,6 +456,16 @@ dflash2_pairings! {
         | "3c3ccdaf7ac7a143554f67852ad2979e7ceb3733" | "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
         | 1_587_678_304 | "5cf6f2d53bdd1eace90a5d783cf4d597b702c6ed36b175543420a13d5a2f9935"
         | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    // Ora Computing benchmarked --spec-draft-n-max 4 as fastest for both 3.1bpw and 2.5bpw
+    // using Meta's unmodified DFlash-2 drafter bundled in the same repo (disable drafter on 12 GB GPUs).
+    MUSE_GLIMMER_15_ORA_3_1BPW => "muse-glimmer-1.5-30b-ora-dflash2" | "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF"
+        | "58f7004c2a7fec4c466aa8ea4522209f01e1b626" | "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        | 1_883_980_192 | "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"
+        | (8, 4) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MUSE_GLIMMER_15_ORA_2_5BPW => "muse-glimmer-1.5-30b-ora-dflash2" | "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF"
+        | "58f7004c2a7fec4c466aa8ea4522209f01e1b626" | "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        | 1_883_980_192 | "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"
+        | (8, 4) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
     MUSE_GLIMMER_15_UNCENSORED_IQ4_XS => "muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"
         | "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
         | "f20fac75066605b274f66f86defa22bc4533fe5f" | "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
@@ -718,6 +740,7 @@ pub fn recommend_for_hardware_tier(
                     QWEN4_35B_UD_IQ2_M,
                     QWEN4_35B_ORA_2_6BPW,
                     QWEN4_35B_ORA_3_5BPW,
+                    MUSE_GLIMMER_15_ORA_3_1BPW,
                     NEMOTRON_CASCADE_3_IQ4_NL,
                     MUSE_GLIMMER_15,
                 ]
@@ -733,6 +756,8 @@ pub fn recommend_for_hardware_tier(
                     INKLING_ORA_26_ID,
                     INKLING_MINI_UD_Q2_K_XL,
                     INKLING_MINI_OQ25E_MTP_ID,
+                    MUSE_GLIMMER_15_ORA_3_1BPW,
+                    MUSE_GLIMMER_15_ORA_2_5BPW,
                     MUSE_GLIMMER_15_COMPACT,
                     QWEN35_4B_VMLX_ID,
                 ]
@@ -740,6 +765,8 @@ pub fn recommend_for_hardware_tier(
                 &[
                     INKLING_ORA_26_ID,
                     INKLING_MINI_UD_Q2_K_XL,
+                    MUSE_GLIMMER_15_ORA_3_1BPW,
+                    MUSE_GLIMMER_15_ORA_2_5BPW,
                     MUSE_GLIMMER_15_COMPACT,
                     QWEN35_4B_GGUF_ID,
                 ]

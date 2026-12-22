@@ -180,6 +180,8 @@ const fn curated(
 }
 pub const MUSE_GLIMMER_15: &str = "muse-glimmer-1.5-30b";
 pub const MUSE_GLIMMER_15_COMPACT: &str = "muse-glimmer-1.5-30b-iq2-xxs";
+pub const MUSE_GLIMMER_15_ORA_3_1BPW: &str = "muse-glimmer-1.5-30b-ora-3.1bpw";
+pub const MUSE_GLIMMER_15_ORA_2_5BPW: &str = "muse-glimmer-1.5-30b-ora-2.5bpw";
 pub const MUSE_GLIMMER_15_Q4_XL: &str = "muse-glimmer-1.5-30b-ud-q4-k-xl";
 pub const MUSE_GLIMMER_15_UNCENSORED_IQ4_XS: &str = "muse-glimmer-1.5-30b-uncensored-iq4-xs";
 pub const MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2: &str = "muse-glimmer-1.5-30b-uncensored-rco-iq2-xxs-rl";
@@ -270,6 +272,24 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         "Bartowski's compact 8.9 GB text-only option for 16 GB devices (optional alternative alongside Inkling 2 Mini).",
         12.0,
         16_384,
+    ),
+    curated(
+        MUSE_GLIMMER_15_ORA_3_1BPW,
+        MUSE_GLIMMER_15_ORA_3_1BPW,
+        "Muse Glimmer 1.5 30B (16 GB GPU · Ora 3.1bpw · DFlash 2)",
+        (ModelRole::MoreModels, CatalogCategory::EverydayAgentic),
+        "Ora Computing 3.1bpw (10.74 GB, BF16 average accuracy, 51 tok/s on 16 GB GPU / 109 tok/s on 24 GB GPU with DFlash 2).",
+        14.2,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_ORA_2_5BPW,
+        MUSE_GLIMMER_15_ORA_2_5BPW,
+        "Muse Glimmer 1.5 30B (12 GB GPU · Ora 2.5bpw · DFlash 2)",
+        (ModelRole::MoreModels, CatalogCategory::EverydayAgentic),
+        "Ora Computing 2.5bpw (8.88 GB, 98.9% accuracy; runs on 12 GB GPUs without drafter or 16 GB+ with DFlash 2 at 50-119 tok/s).",
+        10.0,
+        32_768,
     ),
     curated(
         MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
