@@ -914,8 +914,35 @@ impl ShieldedWalletManager {
         let (mut client, _) = self.spawn_engine_for_network(rt, None, false).await?;
         run_blocking(label, move || { let r = f(&mut client); client.stop(); r }).await?
     }
-    pub(crate) async fn active_public_address(&self) -> Option<String> {
-        self.session.lock().await.as_ref().and_then(|l| l.opened.public_address.clone())
+    pub(crate) async fn active_public_address(&self, rt: &CloakRuntime) -> Option<String> {
+        if let Some(addr) = self.session.lock().await.as_ref().and_then(|l| l.opened.public_address.clone()) {
+            return Some(addr);
+        }
+        if !self.vault.exists().unwrap_or(false) {
+            return None;
+        }
+        static OFFLINE_ADDR_CACHE: std::sync::Mutex<Option<(PathBuf, u64, String)>> = std::sync::Mutex::new(None);
+        let sgen = self.session_generation();
+        if let Ok(g) = OFFLINE_ADDR_CACHE.lock()
+            && let Some((dir, g0, addr)) = g.as_ref()
+            && *dir == self.data_dir && *g0 == sgen
+        {
+            return Some(addr.clone());
+        }
+        let secret_bytes = self.vault.read_secret_bytes().ok().flatten()?;
+        let folder = self.vault.prepare_folder().ok()?;
+        let net_json = json!({ "chainID": 1, "rpc": "https://ethereum-rpc.publicnode.com" });
+        let addr = self
+            .run_offline_engine(rt, "Wallet public address", move |c| {
+                Ok(c.open(&secret_bytes, &net_json, &folder)?.public_address)
+            })
+            .await
+            .ok()
+            .flatten()?;
+        if let Ok(mut g) = OFFLINE_ADDR_CACHE.lock() {
+            *g = Some((self.data_dir.clone(), sgen, addr.clone()));
+        }
+        Some(addr)
     }
     pub(crate) async fn personal_sign_message(
         &self,
@@ -924,10 +951,18 @@ impl ShieldedWalletManager {
         expected_address: Option<String>,
         purpose: &str,
     ) -> Result<String, AppError> {
+        let secret_bytes = self
+            .vault
+            .read_secret_bytes()
+            .map_err(vault_err)?
+            .ok_or_else(|| AppError::InvalidInput("No Cloak wallet is saved on this PC.".into()))?;
+        let folder = self.vault.prepare_folder().map_err(vault_err)?;
+        let net_json = json!({ "chainID": 1, "rpc": "https://ethereum-rpc.publicnode.com" });
         let body = json!({ "message": message, "expectedAddress": expected_address, "purpose": purpose });
         let val = self
-            .run_live_op(rt, "Monerium personal sign", false, move |l| {
-                Ok(l.client.call_op("personalSignMessage", &body, None)?)
+            .run_offline_engine(rt, "Monerium offline personal sign", move |c| {
+                let _ = c.open(&secret_bytes, &net_json, &folder)?;
+                Ok(c.call_op("personalSignMessage", &body, None)?)
             })
             .await?;
         val.get("signatureHex")

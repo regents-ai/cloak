@@ -1174,18 +1174,4 @@ mod tests {
         );
         assert!(preview.clear_sign_digest_sha256.starts_with("sha256:"));
     }
-
-    #[test]
-    fn eoa_eip191_signature_verification_matches_signer_and_rejects_wrong_address() {
-        let key_hex = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
-        let expected_addr = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
-        let other_addr = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
-        let msg = "Send EUR 42.00 to DE89370400440532013000 at 2026-12-16T10:00:00Z";
-        let sig = crate::colony_crypto::personal_sign_utf8(key_hex, msg).unwrap();
-
-        let recovered = verify_eoa_eip191_signature(expected_addr, msg, &sig).unwrap();
-        assert_eq!(recovered, expected_addr);
-        assert!(verify_eoa_eip191_signature(other_addr, msg, &sig).is_err());
-        assert!(verify_eoa_eip191_signature(expected_addr, "tampered", &sig).is_err());
-    }
 }

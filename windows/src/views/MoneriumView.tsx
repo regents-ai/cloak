@@ -159,6 +159,9 @@ export function MoneriumView({
   const guardRef = useRef(new MoneriumAsyncGuard());
   const mountedRef = useRef(true);
   const reconciledRef = useRef(false);
+  const preferTorRef = useRef(true);
+  const prefilledClientEnvRef = useRef<MoneriumEnvironment | null>(null);
+  const prefilledAddrRef = useRef(false);
 
   const [env, setEnv] = useState<MoneriumEnvironment>("sandbox");
   const [preferTor, setPreferTor] = useState(true);
@@ -230,17 +233,27 @@ export function MoneriumView({
         if (!mountedRef.current || !guardRef.current.isExact(token)) return;
         setStatus(next);
         setError(null);
-        if (typeof next.useTor === "boolean") setPreferTor(next.useTor);
-        if (!oauthClientId && next.configuredClientId) setOauthClientId(next.configuredClientId);
+        if (typeof next.useTor === "boolean") {
+          preferTorRef.current = next.useTor;
+          setPreferTor(next.useTor);
+        }
+        if (prefilledClientEnvRef.current !== targetEnv && next.configuredClientId) {
+          prefilledClientEnvRef.current = targetEnv;
+          const cid = next.configuredClientId;
+          setOauthClientId((cur) => cur || cid);
+        }
         const fallbackAddr = next.activeWalletAddress || next.journal.ibans[0]?.address;
-        if (!sourceAddress && fallbackAddr) setSourceAddress(fallbackAddr);
-        if (!siweAddress && fallbackAddr) setSiweAddress(fallbackAddr);
+        if (!prefilledAddrRef.current && fallbackAddr) {
+          prefilledAddrRef.current = true;
+          setSourceAddress((cur) => cur || fallbackAddr);
+          setSiweAddress((cur) => cur || fallbackAddr);
+        }
       } catch (err) {
         if (!mountedRef.current || !guardRef.current.isExact(token)) return;
         setError(errText(err));
       }
     },
-    [sourceAddress, siweAddress, oauthClientId],
+    [],
   );
 
   // Lifecycle: pause polling/auto-sync when hidden; reconcile once on first mount
@@ -265,23 +278,24 @@ export function MoneriumView({
         }
       }
       if (mountedRef.current && guardRef.current.isSameGeneration(token)) {
-        await loadStatus(env, preferTor);
+        await loadStatus(env, preferTorRef.current);
       }
     };
     void run();
-  }, [isVisible, env, preferTor, loadStatus]);
+  }, [isVisible, env, loadStatus]);
 
   // Poll status softly only while visible and awaiting loopback OAuth completion
   useEffect(() => {
     if (!isVisible || !status?.session.hasPendingOauth) return;
     const id = window.setInterval(() => {
-      void loadStatus(env, preferTor);
+      void loadStatus(env, preferTorRef.current);
     }, 3000);
     return () => window.clearInterval(id);
-  }, [isVisible, status?.session.hasPendingOauth, env, preferTor, loadStatus]);
+  }, [isVisible, status?.session.hasPendingOauth, env, loadStatus]);
 
   const handleSwitchEnvironment = (nextEnv: MoneriumEnvironment) => {
     guardRef.current.bumpGeneration();
+    prefilledClientEnvRef.current = null;
     setEnv(nextEnv);
     setStatus(null);
     if (nextEnv === "sandbox") {
@@ -298,6 +312,7 @@ export function MoneriumView({
   const runAction = async (
     label: string,
     fn: () => Promise<void>,
+    overrideTor?: boolean,
   ) => {
     const token = guardRef.current.bumpRevision();
     setBusy(true);
@@ -305,7 +320,7 @@ export function MoneriumView({
     try {
       await fn();
       if (!mountedRef.current || !guardRef.current.isSameGeneration(token)) return;
-      await loadStatus(env, preferTor);
+      await loadStatus(env, overrideTor ?? preferTorRef.current);
       onAnnounce(label);
     } catch (err) {
       if (!mountedRef.current || !guardRef.current.isSameGeneration(token)) return;
@@ -395,6 +410,7 @@ export function MoneriumView({
       nextTor ? "Monerium routed over Tor" : "Monerium set to Direct HTTPS",
       async () => {
         await moneriumIpc.setUseTor(nextTor);
+        preferTorRef.current = nextTor;
         setPreferTor(nextTor);
         setNotice(
           nextTor
@@ -402,6 +418,7 @@ export function MoneriumView({
             : "Monerium set to Direct HTTPS (shielded pools still require Tor).",
         );
       },
+      nextTor,
     );
 
   const handleSaveClientId = () =>
@@ -954,9 +971,9 @@ export function MoneriumView({
 
             <div className="grid gap-3 sm:grid-cols-2">
               {(status?.supportedChains ?? []).map((chain) => {
-                const bal = (status?.journal.balances ?? []).find(
-                  (b) => b.chain === chain.chain,
-                );
+                const chainCents = (status?.journal.balances ?? [])
+                  .filter((b) => b.chain === chain.chain)
+                  .reduce((sum, b) => sum + b.amountCents, 0);
                 return (
                   <SubtlePanel key={chain.chain} className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
@@ -964,7 +981,7 @@ export function MoneriumView({
                         {chain.displayName} EURe
                       </span>
                       <span className="font-mono-cloak text-[12.5px] font-semibold tabular-nums select-text">
-                        {bal ? formatEurCents(bal.amountCents) : "€0.00"}
+                        {formatEurCents(chainCents)}
                       </span>
                     </div>
                     <p className="font-mono-cloak text-[11px] text-sec truncate select-text">

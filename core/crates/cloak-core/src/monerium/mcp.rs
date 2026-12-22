@@ -18,7 +18,7 @@ use crate::app_platform::{
     DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, OwnerOnlyJournal, guard_untrusted_text,
     mcp_tool_def,
 };
-use crate::monerium::client::MoneriumClient;
+use crate::monerium::client::{MoneriumClient, load_monerium_config_read_only};
 use crate::monerium::journal::{
     MONERIUM_MAX_DRAFTS, MoneriumJournal, MoneriumOrderDraft, MoneriumProposalStatus,
     default_monerium_journal_path, load_monerium_accounting_read_only,
@@ -182,8 +182,9 @@ pub fn dispatch_monerium_mcp_tool(
         ctx.tor_socks_port
             .map(|p| format!("socks5h://127.0.0.1:{p}"))
     });
-    // Private Funds enforces mandatory Tor routing; never downgrade to direct HTTPS.
-    let prefer_tor = true;
+    let prefer_tor = load_monerium_config_read_only(data_dir)
+        .map(|c| c.use_tor)
+        .unwrap_or(true);
     let now = Utc::now();
 
     match name {

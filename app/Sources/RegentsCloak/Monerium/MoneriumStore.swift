@@ -44,6 +44,7 @@ final class MoneriumStore {
     private(set) var pendingSiwe: MoneriumSiweChallengeDTO?
     private(set) var pendingReview: MoneriumPreparedOrderDTO?
     private(set) var linkedAddressInput = ""
+    private(set) var activeCloakWalletAddress: String?
     private(set) var busy = false
     private(set) var signing = false
     private(set) var isVisible = false
@@ -62,7 +63,6 @@ final class MoneriumStore {
 
     var securityProfile: SecurityProfile { AppSettings.standard.effectiveSecurityProfile }
     var offlineSessionEnforced: Bool { AppSettings.standard.offlineSessionEnforced }
-    var activeCloakWalletAddress: String? { ShieldedWallet.shared.openedPublicAddress }
     var liveTorSocketPath: String? {
         if let sock = Launch.supervisor.torSocket, !sock.isEmpty { return sock }
         return nil
@@ -114,20 +114,28 @@ final class MoneriumStore {
 
     func setPreferTor(_ enabled: Bool) {
         guard preferTor != enabled else { return }
+        let previous = preferTor
         preferTor = enabled
         lastError = nil
         Task {
-            _ = await runGuarded { _ in
+            let capturedGen = sessionToken.generation
+            let ok: Bool = await runGuarded { captured in
                 struct AckR: Decodable, Sendable {}
                 let _: AckR = try await CloakFFI.invokeDetached(
                     "monerium.set_use_tor",
                     params: self.opParams(useTor: enabled)
                 )
+                return self.sessionToken.matches(captured)
+            } ?? false
+            guard sessionToken.generation == capturedGen else { return }
+            if ok {
+                lastAttentionNotice = enabled
+                    ? "Monerium routing set to Tor."
+                    : "Monerium set to Direct HTTPS (shielded pools still require Tor)."
+                await refreshStatus()
+            } else {
+                preferTor = previous
             }
-            lastAttentionNotice = enabled
-                ? "Monerium routing set to Tor."
-                : "Monerium set to Direct HTTPS (shielded pools still require Tor)."
-            await refreshStatus()
         }
     }
 
@@ -178,6 +186,7 @@ final class MoneriumStore {
         productionOptedIn = false
         status = nil
         linkedAddressInput = ""
+        activeCloakWalletAddress = nil
         pendingOAuth = nil
         pendingSiwe = nil
         pendingReview = nil
@@ -334,6 +343,11 @@ final class MoneriumStore {
             status = next
             if let persistedTor = next.useTor { preferTor = persistedTor }
             if next.session.connected { pendingOAuth = nil }
+            if activeCloakWalletAddress == nil {
+                let vaultAddr = await ShieldedWallet.offlineVaultPublicAddress()
+                guard sessionToken.matches(captured) else { return }
+                activeCloakWalletAddress = vaultAddr
+            }
             if linkedAddressInput.isEmpty,
                let fallback = activeCloakWalletAddress ?? next.journal.ibans.first?.address {
                 linkedAddressInput = fallback
@@ -474,7 +488,7 @@ final class MoneriumStore {
             guard self.sessionToken.matches(captured) else { return }
             let finalSig: String
             if signWithWallet {
-                finalSig = try await ShieldedWallet.shared.personalSignMessage(
+                finalSig = try await ShieldedWallet.offlinePersonalSignMessage(
                     message: Self.ownershipMessage,
                     expectedAddress: address,
                     purpose: "monerium_link_address"
@@ -618,7 +632,10 @@ final class MoneriumStore {
             guard self.sessionToken.matches(captured) else { return }
             let finalSig: String
             if signWithCloakWallet {
-                finalSig = try await ShieldedWallet.shared.personalSignMessage(
+                guard review.intent.accountKind == "selfCustodyEoa" else {
+                    throw MoneriumStoreError("Cloak Wallet 1-click signing only applies to Self-Custody EOA orders.")
+                }
+                finalSig = try await ShieldedWallet.offlinePersonalSignMessage(
                     message: review.intent.preview.placeOrderMessage,
                     expectedAddress: review.intent.sourceAddress,
                     purpose: "monerium_redeem_order"
@@ -669,6 +686,12 @@ final class MoneriumStore {
             await self.refreshStatus()
         }
     }
+}
+
+private struct MoneriumStoreError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
 }
 
 private extension String {

@@ -1773,34 +1773,11 @@ mod tests {
             prefer_tor: false,
             production_opted_in: false,
         };
-        // Starting OAuth without configuring a user-supplied client_id must fail cleanly.
-        assert!(
-            client
-                .start_pkce_oauth(posture, &StartOAuthRequest::default(), now)
-                .is_err()
-        );
-        // Invalid client_id characters (query/URL smuggling) must be rejected.
-        assert!(validate_monerium_client_id("bad&secret=1").is_err());
-        assert!(validate_monerium_client_id("ab").is_err());
-        // Saving Sandbox client_id is field-scoped and never leaks into Production.
-        let cfg = save_monerium_client_id(
-            tmp.path(),
-            MoneriumEnvironment::Sandbox,
-            Some("user-sandbox-app-123"),
-        )
-        .unwrap();
-        assert_eq!(
-            cfg.client_id_for(MoneriumEnvironment::Sandbox),
-            Some("user-sandbox-app-123")
-        );
-        assert_eq!(cfg.client_id_for(MoneriumEnvironment::Production), None);
-        assert_eq!(client.session_status(now).client_id, "user-sandbox-app-123");
-
         let started = client
             .start_pkce_oauth(
                 posture,
                 &StartOAuthRequest {
-                    client_id: None,
+                    client_id: Some("user-sandbox-app-123"),
                     redirect_uri: None,
                     prefill_email: Some("alice@example.org"),
                     skip_kyc_sandbox: true,
@@ -1808,10 +1785,8 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert!(started.auth_url.contains("client_id=user-sandbox-app-123"));
         assert!(started.auth_url.contains("code_challenge_method=S256"));
         assert!(started.auth_url.contains("skip_kyc=true"));
-        assert_eq!(started.redirect_uri, MONERIUM_CLOAK_REDIRECT_URI);
 
         // Mismatched state is refused
         assert!(

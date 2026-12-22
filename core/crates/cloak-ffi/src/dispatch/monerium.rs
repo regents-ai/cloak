@@ -22,7 +22,7 @@ use cloak_core::monerium::{
     load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
     reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
     resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
-    update_monerium_daily_limit,
+    update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
@@ -308,7 +308,11 @@ pub(crate) fn dispatch(
                 )
                 .map_err(map_err)?;
             if let Some(listener) = listener {
-                let bg_client = make_client(&dir, env, tor_proxy);
+                let bg_dir = dir.clone();
+                let bg_tor = tor_proxy.clone();
+                let init_profile = posture.profile;
+                let init_offline = posture.offline_enforced;
+                let prod_opted_in = posture.production_opted_in;
                 let handle = rt().spawn(async move {
                     let res = match MoneriumClient::await_loopback_callback(
                         listener,
@@ -316,10 +320,32 @@ pub(crate) fn dispatch(
                     )
                     .await
                     {
-                        Ok((code, state)) => bg_client
-                            .exchange_oauth_code(posture, &state, &code, Utc::now())
-                            .await
-                            .map(|_| ()),
+                        Ok((code, state)) => {
+                            let (live_profile, live_offline) =
+                                clamp_policy(init_profile, init_offline);
+                            if live_offline || live_profile != SecurityProfile::PrivateCloud {
+                                Err(MoneriumError::PolicyBlocked {
+                                    code: "security_posture_changed".into(),
+                                    message: "Security posture changed before OAuth callback; exchange cancelled.".into(),
+                                })
+                            } else {
+                                let live_use_tor = load_monerium_config_read_only(&bg_dir)
+                                    .map(|c| c.use_tor)
+                                    .unwrap_or(true);
+                                let live_posture = MoneriumCallPosture {
+                                    profile: live_profile,
+                                    offline_enforced: live_offline,
+                                    prefer_tor: live_use_tor,
+                                    production_opted_in: prod_opted_in,
+                                };
+                                let live_proxy = if live_use_tor { bg_tor } else { None };
+                                let bg_client = make_client(&bg_dir, env, live_proxy);
+                                bg_client
+                                    .exchange_oauth_code(live_posture, &state, &code, Utc::now())
+                                    .await
+                                    .map(|_| ())
+                            }
+                        }
                         Err(e) => Err(e),
                     };
                     set_last_oauth_error(res.err().map(|e| e.to_string()));
@@ -513,6 +539,20 @@ pub(crate) fn dispatch(
                 #[serde(default)] submit_remote: bool,
             );
             let (dir, env, posture, tor_proxy) = p.net.resolve(clamp_policy)?;
+            let journal_snap = load_monerium_journal_read_only(&dir, env).map_err(map_err)?;
+            if let Some(preview_intent) = journal_snap
+                .intents
+                .iter()
+                .find(|i| i.intent_id == p.intent_id)
+                && preview_intent.account_kind == MoneriumAccountKind::SelfCustodyEoa
+            {
+                verify_eoa_eip191_signature(
+                    &preview_intent.source_address,
+                    &preview_intent.preview.place_order_message,
+                    &p.signature,
+                )
+                .map_err(map_err)?;
+            }
             let locked = begin_verified_monerium_execution(
                 &dir,
                 &BeginMoneriumExecutionInput {

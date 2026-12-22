@@ -25,7 +25,7 @@ use cloak_core::monerium::{
     load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
     reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
     resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
-    update_monerium_daily_limit,
+    update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sha256_hex;
@@ -264,7 +264,7 @@ pub async fn monerium_action(
             let resolved_cid = resolved_monerium_client_id(&rt.data_dir, env);
             let active_wallet =
                 match app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() {
-                    Some(w) => w.active_public_address().await,
+                    Some(w) => w.active_public_address(&rt).await,
                     None => None,
                 };
             let daily_spend = accounting.summary_for(env, now);
@@ -663,6 +663,14 @@ pub async fn monerium_action(
             } else {
                 req_str(&p, "signature")?.to_owned()
             };
+            if preview_intent.account_kind == MoneriumAccountKind::SelfCustodyEoa {
+                verify_eoa_eip191_signature(
+                    &preview_intent.source_address,
+                    &preview_intent.preview.place_order_message,
+                    &signature,
+                )
+                .map_err(map_err)?;
+            }
 
             let (live_posture, live_client) = live_posture_and_client(&rt, env);
             let tor_live = if live_posture.prefer_tor {

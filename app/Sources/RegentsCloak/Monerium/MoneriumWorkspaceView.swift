@@ -434,7 +434,7 @@ struct MoneriumWorkspaceView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(store.balances) { bal in
-                    LabeledContent(bal.chain.capitalized) {
+                    LabeledContent("\(bal.chain.capitalized) (\(bal.address.prefix(6))…\(bal.address.suffix(4)))") {
                         Text("\(MoneriumAmountParser.formatCents(bal.amountCents)) EURe")
                             .font(.system(.callout, design: .monospaced))
                     }
