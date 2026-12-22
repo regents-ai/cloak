@@ -937,6 +937,14 @@ impl DesktopService {
                 self.antseed_enforce_policy_teardown(
                     "Stopped Antseed and Colony because security posture changed or Cloak locked.",
                 );
+                let gnosis_reason = if locked {
+                    "session_locked"
+                } else if cur_offline {
+                    "offline_session_enforced"
+                } else {
+                    "security_profile_restricted"
+                };
+                self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
             }
             self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             if let Some(action) = door_action {

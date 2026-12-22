@@ -3498,7 +3498,7 @@ pub mod seal_backend {
 
     #[derive(Clone)]
     pub enum SealJob {
-        LoadDisk,
+        LoadDisk { manual: bool },
         PickAndPinBinary(String),
         ProvisionSigner,
         VerifyBackupFile,
@@ -3541,7 +3541,7 @@ pub mod seal_backend {
     impl SealJob {
         pub fn meta(&self) -> (&'static str, bool, bool) {
             match self {
-                Self::LoadDisk => ("Checking SEAL state…", false, false),
+                Self::LoadDisk { .. } => ("Checking SEAL state…", false, false),
                 Self::PickAndPinBinary(_) => ("Pinning local SEAL binary…", false, false),
                 Self::ProvisionSigner => ("Creating Sepolia signer…", false, false),
                 Self::VerifyBackupFile => ("Verifying backup file…", false, false),
@@ -4000,15 +4000,33 @@ pub mod seal_backend {
         };
         let marks_stale = job.marks_stale();
         let (mut action, words) = match job {
-            SealJob::LoadDisk => {
+            SealJob::LoadDisk { manual } => {
                 let disk = load_disk(&dir);
                 let signer = seal_signer_status(&dir, &wdir).ok();
                 let (binary, binary_note) = match resolve_binary(&dir, &disk) {
                     Ok(b) => (b, None),
                     Err(e) => (None, Some(e)),
                 };
+                let status_msg = manual.then(|| {
+                    let checked = chrono::Utc::now().format("%H:%M:%S UTC");
+                    match (&binary, &binary_note) {
+                        (Some((v, src)), _) => format!(
+                            "Checked SEAL files at {checked} — verified {} binary ({}).",
+                            src.label(),
+                            short_sha256(&v.sha256_hex)
+                        ),
+                        (None, Some(note)) => {
+                            format!("Checked SEAL files at {checked} — {note}")
+                        }
+                        (None, None) => format!(
+                            "Checked SEAL files at {checked} — no verified seal binary found yet. \
+                             Install the anon_funds_seal pack above or pin a local binary."
+                        ),
+                    }
+                });
                 return Ok(Some(SealJobOutcome {
                     disk: Some(disk),
+                    status_msg,
                     binary,
                     binary_note,
                     signer,

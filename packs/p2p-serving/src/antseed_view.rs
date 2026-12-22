@@ -46,6 +46,8 @@ pub enum AntCmd {
     WithAmount(&'static str),
     Propose(&'static str, String),
     CopyPayout(String),
+    CopyCliInstall(String),
+    RefreshRuntime,
 }
 
 pub struct AntseedRuntimeView<'a> {
@@ -700,6 +702,11 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
             ViewAction::ghost("antseed-check-buyer", "Check Buyer", disabled, AntCmd::CheckBuyer),
         );
         if let Some(x) = rt && !x.cli_ok {
+            let install_cmd = if x.cli_version.is_some() {
+                "npm install -g @antseed/cli@latest"
+            } else {
+                "npm install -g @antseed/cli"
+            };
             r.banner(
                 None,
                 ViewTone::InfoBlue,
@@ -710,7 +717,24 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
                     x.cli_version.unwrap_or("missing"),
                     x.cli_install_hint
                 )),
-                Vec::new(),
+                vec![
+                    ViewAction::ghost(
+                        "antseed-copy-cli-install",
+                        "Copy Install Command",
+                        i.locked,
+                        AntCmd::CopyCliInstall(install_cmd.into()),
+                    ),
+                    ViewAction::primary(
+                        "antseed-recheck-cli",
+                        if i.refresh_busy {
+                            "Checking…"
+                        } else {
+                            "Check Installation"
+                        },
+                        i.locked || i.refresh_busy,
+                        AntCmd::RefreshRuntime,
+                    ),
+                ],
             );
         }
         note_row(r, i.action_note);

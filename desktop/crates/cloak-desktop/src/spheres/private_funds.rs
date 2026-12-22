@@ -2,6 +2,7 @@
 
 #[cfg(feature = "pack-private-crypto")]
 mod aztec;
+mod gnosis_vpn;
 mod modals;
 mod models;
 #[cfg(feature = "pack-private-crypto")]
@@ -1094,6 +1095,8 @@ impl WorkspaceWindow {
     ) {
         if action_label == "Reconcile" {
             self.reconcile_private_rail_pending(rail, Some(payload), cx);
+        } else if rail == PrivateFundsRailId::GnosisVpn {
+            self.handle_gnosis_vpn_row_action(action_label, payload, cx);
         } else {
             self.pf_update(cx, |s| {
                 s.set_status(format!(

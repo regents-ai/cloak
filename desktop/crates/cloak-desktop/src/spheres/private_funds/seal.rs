@@ -243,7 +243,7 @@ fn quote_ready_sub(q: &SealBoundQuote) -> String {
 
 impl WorkspaceWindow {
     fn run_seal_job(&self, job: SealJob, cx: &mut Context<Self>) {
-        let is_load = matches!(job, SealJob::LoadDisk);
+        let is_load = matches!(job, SealJob::LoadDisk { .. });
         if !is_load && (self.service.is_fixture_mode() || self.is_any_break_ui_active(cx)) {
             return self.pf_update(cx, |s| {
                 s.set_error("Leave preview or fixture mode before running live SEAL actions.")
@@ -539,7 +539,7 @@ impl WorkspaceWindow {
                 }
                 if need_load {
                     update_window_state(cx, &wid, |s| s.seal.disk_load_started = true);
-                    this.run_seal_job(J::LoadDisk, cx);
+                    this.run_seal_job(J::LoadDisk { manual: false }, cx);
                 }
             });
         });
@@ -594,6 +594,7 @@ impl WorkspaceWindow {
 
         match sl.tab {
             SealTab::Overview => {
+                let setup_incomplete = !has_bin || !has_signer;
                 rows.extend(pack_row);
                 let bin_sub = match &sl.resolved_binary {
                     Some((v, src)) => format!(
@@ -603,20 +604,31 @@ impl WorkspaceWindow {
                         mid(&v.executable_path, 48)
                     ),
                     None => sl.binary_note.clone().unwrap_or_else(|| {
-                        "No verified seal binary yet. Install anon_funds_seal above or enter a \
-                         64-hex SHA-256 pin and pick a local binary."
+                        "Install the anon_funds_seal pack above (recommended), or compute a \
+                         local binary digest (`shasum -a 256 /path/to/seal`), paste the 64-hex \
+                         SHA-256 below, and pick the binary."
                             .into()
                     }),
                 };
-                fstrip(&mut rows, &[("seal-pin-sha", 260., S_PIN)]);
                 let pin_ok = strip_sha(&sl.drafts[S_PIN]).len() == 64;
+                let rescan_lbl = pick(busy, "Checking…", "Rescan");
+                let bin_title = pick(
+                    setup_incomplete,
+                    "Step 1 · Verified SEAL Worker Binary",
+                    "Verified SEAL Worker Binary",
+                );
                 rows.push(Row::selectable(
                     "seal-binary-row",
-                    "Verified SEAL Worker Binary",
+                    bin_title,
                     bin_sub,
                     has_bin,
                     Btn::pair(
-                        act("seal-rescan-disk", "Rescan", locked || busy, J::LoadDisk),
+                        act(
+                            "seal-rescan-disk",
+                            rescan_lbl,
+                            locked || busy,
+                            J::LoadDisk { manual: true },
+                        ),
                         act(
                             "seal-pick-bin",
                             "Pick & Pin Local Binary…",
@@ -626,6 +638,9 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 ));
+                if !has_bin {
+                    fstrip(&mut rows, &[("seal-pin-sha", 260., S_PIN)]);
+                }
                 rows.push(Row::kv_sub(
                     "OS Process Confinement",
                     confinement_summary(),
@@ -655,9 +670,14 @@ impl WorkspaceWindow {
                         J::ProvisionSigner,
                     )
                 };
+                let sg_title = pick(
+                    setup_incomplete,
+                    "Step 2 · Sepolia Signer Custody",
+                    "Sepolia Signer Custody",
+                );
                 rows.push(Row::selectable(
                     "seal-signer-row",
-                    "Sepolia Signer Custody",
+                    sg_title,
                     sg_sub,
                     has_signer,
                     sg_btn,

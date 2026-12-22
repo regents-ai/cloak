@@ -31,7 +31,7 @@ use wallet_clear_sign_core::{
 
 use super::dispatch::{
     decode_railgun_snapshot, has_verified_seal_backup, is_pinned_sidecar_present,
-    probe_gnosis_vpn_daemon_socket, railgun_token_meta, summarize_wallet_snapshot,
+    railgun_token_meta, summarize_wallet_snapshot,
 };
 use super::sidecar::{ServiceCustodySlot, custody_slot_for_service};
 use super::tor_bridge::probe_private_funds_tor_socks;
@@ -1609,14 +1609,8 @@ impl DesktopService {
             let name = format!("{stem}{ext}");
             is_pinned_sidecar_present(env, &[name.as_str()], subs, manifest.as_deref())
         };
-        let gnosis_bins_ok = [
-            ("CLOAK_GNOSIS_VPN_CTL_BIN", "gnosis_vpn-ctl"),
-            ("CLOAK_GNOSIS_VPN_ROOT_BIN", "gnosis_vpn-root"),
-            ("CLOAK_GNOSIS_VPN_WORKER_BIN", "gnosis_vpn-worker"),
-        ]
-        .iter()
-        .all(|(env, stem)| sidecar_ok(env, stem, &["gnosis-vpn", "binaries", ""]));
-        let gnosis_daemon_running = probe_gnosis_vpn_daemon_socket(&data_dir);
+        let (gnosis_bins_ok, gnosis_daemon_running, gnosis_det) =
+            crate::domains::gnosis_vpn::probe_gnosis_vpn_runtime_summary(&data_dir);
         let seal_bin_ok = self.verify_private_runtime_pack("anon_funds_seal")
             || sidecar_ok(
                 "CLOAK_SEAL_BIN",
@@ -1722,13 +1716,6 @@ impl DesktopService {
         } else {
             "Install anon_funds_zama runtime pack or verify Sepolia wrapper onchain.".into()
         };
-        let gnosis_det = if gnosis_daemon_running {
-            "gnosis_vpn-ctl daemon socket responsive."
-        } else if gnosis_bins_ok {
-            "gnosis_vpn binaries present; daemon offline."
-        } else {
-            "Sidecar / daemon not connected (gnosis_vpn binaries not staged)."
-        };
         let mk = |rail, connection, detail: String, balance_summary| RailRuntimeStatus {
             rail,
             connection,
@@ -1803,7 +1790,7 @@ impl DesktopService {
             mk(
                 Rail::GnosisVpn,
                 conn_of(gnosis_daemon_running, gnosis_bins_ok),
-                gnosis_det.into(),
+                gnosis_det,
                 None,
             ),
             mk(
