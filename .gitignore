@@ -21,6 +21,7 @@ guest/build/
 guest/sender/target/
 agent-worker/target/
 wallet/target/
+packs/target/
 host/.build/
 # Local integration review runner state (never committed)
 var/integration-review/
