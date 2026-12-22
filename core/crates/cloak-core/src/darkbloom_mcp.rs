@@ -17,9 +17,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app_platform::{
-    DomainMcpCallContext, EgressTransport, evaluate_egress_policy, mcp_tool_def,
-};
+use crate::app_platform::{DomainMcpCallContext, EgressDecision, EgressTransport, evaluate_egress_policy};
+use crate::integration_kit::{McpArgs, McpErr, McpProp, McpToolSpec, build_mcp_tools};
 use crate::security_profile::SecurityProfile;
 
 pub const DARKBLOOM_MCP_READ_TOOLS: &[&str] = &[
@@ -38,6 +37,13 @@ const MAX_CONNECTION_JSON_BYTES: u64 = 4096;
 const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const NOT_RUNNING_MSG: &str = concat!(
+    "Darkbloom desktop control service is not running on this Mac. ",
+    "Open Darkbloom or run `darkbloom desktop ensure`, ",
+    "or call cloak_darkbloom_status for the full actionGraph."
+);
+const WINDOW_ENUM: &[&str] = &["7d", "30d"];
+const AUTOPILOT_ENUM: &[&str] = &["pause", "resume", "disable", "sync", "pin", "unpin"];
 
 /// Matches Darkbloom's real `~/.darkbloom/desktop/connection.json` schema
 /// (and `DarkbloomControl.discover()` in Swift):
@@ -53,68 +59,72 @@ pub struct ConnectionFile {
 }
 
 pub fn darkbloom_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    build_mcp_tools(&[
+        McpToolSpec::strict(
             "cloak_darkbloom_status",
             concat!(
                 "Read local Darkbloom serving status, active models, Autopilot state, ",
                 "Cloak security posture, and a structured actionGraph of blockers, ",
                 "available/blocked actions, and next steps (loopback-only; never exposes auth tokens)."
             ),
-            json!({}),
-            &[],
-            true,
+            &[], &[],
         ),
-        mcp_tool_def(
+        McpToolSpec::strict(
             "cloak_darkbloom_models",
-            "List Darkbloom models on this Mac with RAM fit, download state, and optional per-chip daily earnings (network earnings require All modes with Offline Session off).",
-            json!({
-                "onlyDownloaded": { "type": "boolean", "description": "When true, return only models downloaded on this Mac." },
-                "includeNetworkEarnings": { "type": "boolean", "description": "Include per-chip 24h median earnings when network serving is allowed (default true)." }
-            }),
-            &[],
-            true,
+            concat!(
+                "List Darkbloom models on this Mac with RAM fit, download state, and optional per-chip ",
+                "daily earnings (network earnings require All modes with Offline Session off)."
+            ),
+            &[
+                McpProp::bool("onlyDownloaded", "When true, return only models downloaded on this Mac."),
+                McpProp::bool(
+                    "includeNetworkEarnings",
+                    "Include per-chip 24h median earnings when network serving is allowed (default true).",
+                ),
+            ], &[],
         ),
-        mcp_tool_def(
+        McpToolSpec::strict(
             "cloak_darkbloom_hardware",
-            "Read live local Apple Silicon GPU, power, clock, DRAM bandwidth, CPU/ANE, thermal, and fan telemetry from Darkbloom's loopback API.",
-            json!({
-                "includeCooling": { "type": "boolean", "description": "Also query local fan RPM and temperature sensors (default true)." }
-            }),
+            concat!(
+                "Read live local Apple Silicon GPU, power, clock, DRAM bandwidth, CPU/ANE, ",
+                "thermal, and fan telemetry from Darkbloom's loopback API."
+            ),
+            &[McpProp::bool("includeCooling", "Also query local fan RPM and temperature sensors (default true).")],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        McpToolSpec::strict(
             "cloak_darkbloom_earnings",
-            "Read Darkbloom payout balance, settled earnings, multi-Mac fleet summary, 7d/30d insights, and optional local request history (requires All modes with Offline Session off).",
-            json!({
-                "window": { "type": "string", "enum": ["7d", "30d"], "description": "Insights aggregation window (default 7d)." },
-                "includeHistory": { "type": "boolean", "description": "Also include recent local request metadata (default false)." }
-            }),
-            &[],
-            true,
+            concat!(
+                "Read Darkbloom payout balance, settled earnings, multi-Mac fleet summary, 7d/30d insights, ",
+                "and optional local request history (requires All modes with Offline Session off)."
+            ),
+            &[
+                McpProp::enum_str("window", WINDOW_ENUM, Some("Insights aggregation window (default 7d).")),
+                McpProp::bool("includeHistory", "Also include recent local request metadata (default false)."),
+            ], &[],
         ),
-        mcp_tool_def(
+        McpToolSpec::strict(
             "cloak_darkbloom_switch_model",
             "Hot-swap the active downloaded Darkbloom model over the local loopback control API without restarting the daemon.",
-            json!({
-                "model": { "type": "string", "description": "Exact Darkbloom model ID to serve (must be downloaded on this Mac)." },
-                "dryRun": { "type": "boolean", "description": "Validate inputs and report planned action without mutating Darkbloom." }
-            }),
+            &[
+                McpProp::str("model", "Exact Darkbloom model ID to serve (must be downloaded on this Mac)."),
+                McpProp::bool("dryRun", "Validate inputs and report planned action without mutating Darkbloom."),
+            ],
             &["model"],
-            true,
         ),
-        mcp_tool_def(
+        McpToolSpec::strict(
             "cloak_darkbloom_autopilot",
-            "Control Darkbloom Model Autopilot (pause, resume, disable, sync pool, pin, or unpin models). Network-triggering resume/sync actions require All modes with Offline Session off.",
-            json!({
-                "action": { "type": "string", "enum": ["pause", "resume", "disable", "sync", "pin", "unpin"], "description": "Autopilot action to perform." },
-                "models": { "type": "array", "items": { "type": "string" }, "description": "Model IDs required for pin/unpin actions." }
-            }),
+            concat!(
+                "Control Darkbloom Model Autopilot (pause, resume, disable, sync pool, pin, or unpin models). ",
+                "Network-triggering resume/sync actions require All modes with Offline Session off."
+            ),
+            &[
+                McpProp::enum_str("action", AUTOPILOT_ENUM, Some("Autopilot action to perform.")),
+                McpProp::str_array("models", Some("Model IDs required for pin/unpin actions.")),
+            ],
             &["action"],
-            true,
         ),
-    ]
+    ])
 }
 
 fn connection_file_path(home_dir: &Path) -> PathBuf {
@@ -122,49 +132,31 @@ fn connection_file_path(home_dir: &Path) -> PathBuf {
 }
 
 fn is_darkbloom_installed(home_dir: &Path) -> bool {
-    let cli = home_dir.join(".darkbloom/bin/darkbloom");
-    let app_bin = home_dir.join(".darkbloom/Darkbloom.app/Contents/MacOS/darkbloom");
-    std::fs::metadata(&cli).is_ok_and(|m| m.is_file())
-        || std::fs::metadata(&app_bin).is_ok_and(|m| m.is_file())
+    [".darkbloom/bin/darkbloom", ".darkbloom/Darkbloom.app/Contents/MacOS/darkbloom"]
+        .iter()
+        .any(|rel| std::fs::metadata(home_dir.join(rel)).is_ok_and(|m| m.is_file()))
 }
 
 fn blocker(code: &str, title: &str, detail: &str) -> Value {
     json!({ "code": code, "title": title, "detail": detail })
 }
-
 fn blocked_act(action: &str, code: &str, reason: &str) -> Value {
     json!({ "action": action, "code": code, "reason": reason })
 }
-
 fn next_step(action: &str, ui_path: &str, detail: &str) -> Value {
     json!({ "action": action, "uiPath": ui_path, "detail": detail })
-}
-
-fn push_issue(
-    blockers: &mut Vec<Value>,
-    steps: &mut Vec<Value>,
-    info: (&str, &str, &str),
-    step: (&str, &str),
-) {
-    blockers.push(blocker(info.0, info.1, info.2));
-    steps.push(next_step(step.0, step.1, info.2));
 }
 
 fn offline_status_payload(
     installed: bool,
     profile: SecurityProfile,
     offline: bool,
-    egress: &crate::app_platform::EgressDecision,
+    egress: &EgressDecision,
 ) -> Value {
     json!({
-        "domain": "darkbloom",
-        "installed": installed,
-        "daemonRunning": false,
-        "securityProfile": profile.as_str(),
-        "offlineSessionEnforced": offline,
-        "networkServingAllowed": egress.allowed,
-        "egress": egress,
-        "daemon": Value::Null,
+        "domain": "darkbloom", "installed": installed, "daemonRunning": false,
+        "securityProfile": profile.as_str(), "offlineSessionEnforced": offline,
+        "networkServingAllowed": egress.allowed, "egress": egress, "daemon": Value::Null,
         "actionGraph": build_action_graph(installed, None, profile, offline, egress.allowed),
     })
 }
@@ -177,15 +169,10 @@ fn build_action_graph(
     net_ok: bool,
 ) -> Value {
     let policy_reason = if offline {
-        concat!(
-            "Offline Session blocks Darkbloom network requests from Cloak. ",
-            "Review Offline Session in Cloak -> Settings -> General."
-        )
-        .to_string()
+        "Offline Session blocks Darkbloom network requests from Cloak. Review Offline Session in Cloak -> Settings -> General.".into()
     } else {
         format!(
-            "Cloak's '{}' Security Profile blocks Darkbloom network requests. \
-             Review Cloud allowed in Cloak -> Settings -> General.",
+            "Cloak's '{}' Security Profile blocks Darkbloom network requests. Review Cloud allowed in Cloak -> Settings -> General.",
             profile.as_str()
         )
     };
@@ -196,47 +183,30 @@ fn build_action_graph(
     let Some(st) = state else {
         let (stage, code, title, detail, act, ui) = if installed {
             (
-                "not_connected",
-                "not_connected",
-                "Darkbloom desktop control service is not running",
+                "not_connected", "not_connected", "Darkbloom desktop control service is not running",
                 "Click Start & Connect Darkbloom in Cloak (or run `darkbloom desktop ensure`), then refresh.",
-                "connect_service",
-                "Cloak -> Work -> Darkbloom -> Start & Connect Darkbloom",
+                "connect_service", "Cloak -> Work -> Darkbloom -> Start & Connect Darkbloom",
             )
         } else {
             (
-                "not_installed",
-                "not_installed",
-                "Darkbloom runtime is not installed",
+                "not_installed", "not_installed", "Darkbloom runtime is not installed",
                 "Click Install Verified Darkbloom in Cloak (downloads & verifies Apple Developer ID Team SLDQ2GJ6TL).",
                 if net_ok { "install_runtime" } else { "open_security_settings" },
-                if net_ok {
-                    "Cloak -> Work -> Darkbloom -> Install Verified Darkbloom"
-                } else {
-                    "Cloak -> Settings -> General"
-                },
+                if net_ok { "Cloak -> Work -> Darkbloom -> Install Verified Darkbloom" } else { "Cloak -> Settings -> General" },
             )
         };
         let mut blockers = vec![blocker(code, title, detail)];
         if !net_ok {
-            blockers.push(blocker(
-                "policy_blocked",
-                "Cloak blocks Darkbloom network requests",
-                &policy_reason,
-            ));
+            blockers.push(blocker("policy_blocked", "Cloak blocks Darkbloom network requests", &policy_reason));
         }
-        let earnings_code = if net_ok { code } else { "policy_blocked" };
-        let earnings_detail = if net_ok { detail } else { &policy_reason };
+        let (e_code, e_detail) = if net_ok { (code, detail) } else { ("policy_blocked", policy_reason.as_str()) };
         return json!({
-            "stage": stage,
-            "fundingRequired": false,
-            "fundingNote": funding_note,
-            "blockers": blockers,
+            "stage": stage, "fundingRequired": false, "fundingNote": funding_note, "blockers": blockers,
             "availableActions": ["cloak_darkbloom_status"],
             "blockedActions": [
                 blocked_act("cloak_darkbloom_models", code, detail),
                 blocked_act("cloak_darkbloom_hardware", code, detail),
-                blocked_act("cloak_darkbloom_earnings", earnings_code, earnings_detail),
+                blocked_act("cloak_darkbloom_earnings", e_code, e_detail),
                 blocked_act("cloak_darkbloom_switch_model", code, detail),
                 blocked_act("cloak_darkbloom_autopilot", code, detail),
             ],
@@ -244,245 +214,110 @@ fn build_action_graph(
         });
     };
 
-    let daemon_state = st.get("state").and_then(Value::as_str).unwrap_or("unknown");
-    let linked = st.get("linked").and_then(Value::as_bool).unwrap_or(false);
-    let provider_status = st
-        .get("providerStatus")
-        .or_else(|| st.get("provider_status"))
-        .and_then(Value::as_str);
-    let readiness = st
-        .get("readiness")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let catalog_err = st
-        .get("catalogError")
-        .or_else(|| st.get("catalog_error"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let daemon_state = st["state"].as_str().unwrap_or("unknown");
+    let linked = st["linked"].as_bool().unwrap_or(false);
+    let provider_status = st.get("providerStatus").or_else(|| st.get("provider_status")).and_then(Value::as_str);
+    let readiness = st["readiness"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let catalog_err = st.get("catalogError").or_else(|| st.get("catalog_error")).and_then(Value::as_str).filter(|s| !s.is_empty());
     let has_pair = st.get("pair").is_some_and(|v| !v.is_null());
-    let ap_on = st
-        .get("autopilot")
-        .and_then(|a| a.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let ap_paused = st
-        .get("autopilot")
-        .and_then(|a| a.get("paused"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let signed_in = st
-        .get("account")
-        .and_then(|a| a.get("signedIn").or_else(|| a.get("signed_in")))
-        .and_then(Value::as_bool);
-    let linking = st
-        .get("operations")
-        .and_then(Value::as_array)
-        .is_some_and(|ops| {
-            ops.iter().any(|op| {
-                op.get("state").and_then(Value::as_str) == Some("running")
-                    && matches!(
-                        op.get("action").and_then(Value::as_str),
-                        Some("link" | "account-signin")
-                    )
-            })
-        });
-    let models = st.get("models").and_then(Value::as_array);
-    let downloaded = models
-        .map(|arr| {
-            arr.iter()
-                .filter(|m| m.get("downloaded").and_then(Value::as_bool) == Some(true))
-                .count()
+    let ap_on = st.pointer("/autopilot/enabled").and_then(Value::as_bool).unwrap_or(false);
+    let ap_paused = st.pointer("/autopilot/paused").and_then(Value::as_bool).unwrap_or(false);
+    let signed_in = st.get("account").and_then(|a| a.get("signedIn").or_else(|| a.get("signed_in"))).and_then(Value::as_bool);
+    let linking = st["operations"].as_array().is_some_and(|ops| {
+        ops.iter().any(|op| {
+            op["state"].as_str() == Some("running") && matches!(op["action"].as_str(), Some("link" | "account-signin"))
         })
-        .unwrap_or(0);
-    let eligible = models
-        .map(|arr| {
-            arr.iter()
-                .filter(|m| {
-                    m.get("network").and_then(Value::as_bool).unwrap_or(true)
-                        && m.get("eligible").and_then(Value::as_bool).unwrap_or(true)
-                })
-                .count()
-        })
-        .unwrap_or(0);
-    let serving = models
-        .map(|arr| {
-            arr.iter()
-                .filter(|m| m.get("serving").and_then(Value::as_bool) == Some(true))
-                .count()
-        })
-        .unwrap_or(0);
+    });
+    let models = st["models"].as_array();
+    let count_m = |pred: fn(&Value) -> bool| models.map_or(0, |a| a.iter().filter(|m| pred(m)).count());
+    let downloaded = count_m(|m| m["downloaded"].as_bool() == Some(true));
+    let eligible = count_m(|m| m["network"].as_bool().unwrap_or(true) && m["eligible"].as_bool().unwrap_or(true));
+    let serving = count_m(|m| m["serving"].as_bool() == Some(true));
     let unverified = provider_status == Some("untrusted");
     let running = matches!(daemon_state, "running" | "starting");
 
-    let mut blockers = Vec::new();
-    let mut steps = Vec::new();
-    let mut blocked = Vec::new();
-    let mut avail = vec![
-        "cloak_darkbloom_status",
-        "cloak_darkbloom_models",
-        "cloak_darkbloom_hardware",
-    ];
+    let (mut blockers, mut steps, mut blocked) = (Vec::new(), Vec::new(), Vec::new());
+    let mut avail = vec!["cloak_darkbloom_status", "cloak_darkbloom_models", "cloak_darkbloom_hardware"];
+    let mut issue = |code: &str, title: &str, detail: &str, act: &str, ui: &str| {
+        blockers.push(blocker(code, title, detail));
+        if !act.is_empty() {
+            steps.push(next_step(act, ui, detail));
+        }
+    };
 
     if !net_ok {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "policy_blocked",
-                "Cloak blocks Darkbloom network requests",
-                &policy_reason,
-            ),
-            ("open_security_settings", "Cloak -> Settings -> General"),
-        );
+        issue("policy_blocked", "Cloak blocks Darkbloom network requests", &policy_reason,
+            "open_security_settings", "Cloak -> Settings -> General");
     }
     if let Some(err) = catalog_err {
-        blockers.push(blocker("catalog_unavailable", "Model catalog unavailable", err));
+        issue("catalog_unavailable", "Model catalog unavailable", err, "", "");
     } else if models.is_some() && eligible == 0 {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "no_fitting_model",
-                "No eligible model fits Darkbloom's memory budget",
-                "Review model sizes in Darkbloom, then refresh in Cloak.",
-            ),
-            (
-                "open_hardware_limits",
-                "Darkbloom app",
-            ),
-        );
+        issue("no_fitting_model", "No eligible model fits Darkbloom's memory budget",
+            "Review model sizes in Darkbloom, then refresh in Cloak.", "open_hardware_limits", "Darkbloom app");
     } else if downloaded == 0 {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "needs_model",
-                "No Darkbloom model is downloaded on this Mac",
-                "Click Download on an eligible model in Cloak -> Work -> Darkbloom -> Models.",
-            ),
-            ("download_model", "Cloak -> Work -> Darkbloom -> Models"),
-        );
+        issue("needs_model", "No Darkbloom model is downloaded on this Mac",
+            "Click Download on an eligible model in Cloak -> Work -> Darkbloom -> Models.",
+            "download_model", "Cloak -> Work -> Darkbloom -> Models");
     }
-
     if linking {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "linking_in_progress",
-                "Browser sign-in is in progress",
-                "Finish signing in through the verification link in Cloak -> Work -> Darkbloom.",
-            ),
-            (
-                "continue_browser_sign_in",
-                "Cloak -> Work -> Darkbloom",
-            ),
-        );
+        issue("linking_in_progress", "Browser sign-in is in progress",
+            "Finish signing in through the verification link in Cloak -> Work -> Darkbloom.",
+            "continue_browser_sign_in", "Cloak -> Work -> Darkbloom");
     } else if !linked {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "account_not_linked",
-                "Darkbloom account not linked",
-                "Click Link Darkbloom Account in Cloak -> Work -> Darkbloom. No deposit is required.",
-            ),
-            (
-                "link_account",
-                "Cloak -> Work -> Darkbloom -> Link Account",
-            ),
-        );
+        issue("account_not_linked", "Darkbloom account not linked",
+            "Click Link Darkbloom Account in Cloak -> Work -> Darkbloom. No deposit is required.",
+            "link_account", "Cloak -> Work -> Darkbloom -> Link Account");
     } else if unverified {
-        let default_note = "Check verification in Darkbloom, then refresh in Cloak.";
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "identity_unverified",
-                "Waiting for Darkbloom to verify this Mac",
-                readiness.unwrap_or(default_note),
-            ),
-            (
-                "run_verification_checks",
-                "Darkbloom app",
-            ),
-        );
+        issue("identity_unverified", "Waiting for Darkbloom to verify this Mac",
+            readiness.unwrap_or("Check verification in Darkbloom, then refresh in Cloak."),
+            "run_verification_checks", "Darkbloom app");
     }
-
     if linked && signed_in == Some(false) {
-        push_issue(
-            &mut blockers,
-            &mut steps,
-            (
-                "dashboard_sign_in_needed",
-                "Dashboard session sign-in needed",
-                "Click Sign In to Dashboard in Cloak -> Work -> Darkbloom to check your balance.",
-            ),
-            (
-                "sign_in_dashboard",
-                "Cloak -> Work -> Darkbloom -> Sign In to Dashboard",
-            ),
-        );
+        issue("dashboard_sign_in_needed", "Dashboard session sign-in needed",
+            "Click Sign In to Dashboard in Cloak -> Work -> Darkbloom to check your balance.",
+            "sign_in_dashboard", "Cloak -> Work -> Darkbloom -> Sign In to Dashboard");
     }
     if has_pair {
         blockers.push(blocker(
-            "cluster_pair_active",
-            "Two-Mac cluster mode disables Model Autopilot",
+            "cluster_pair_active", "Two-Mac cluster mode disables Model Autopilot",
             "Model Autopilot actions are unavailable while cluster pairing is active.",
         ));
     } else if ap_on && ap_paused {
         blockers.push(blocker(
-            "autopilot_paused",
-            "Model Autopilot is paused",
+            "autopilot_paused", "Model Autopilot is paused",
             "Resume via cloak_darkbloom_autopilot(action='resume') or the Models tab.",
         ));
     }
 
     if !net_ok {
-        blocked.push(blocked_act(
-            "cloak_darkbloom_earnings",
-            "policy_blocked",
-            &policy_reason,
-        ));
+        blocked.push(blocked_act("cloak_darkbloom_earnings", "policy_blocked", &policy_reason));
     } else if !linked {
         blocked.push(blocked_act(
-            "cloak_darkbloom_earnings",
-            "account_not_linked",
-            "Link a Darkbloom account first (no funding required).",
+            "cloak_darkbloom_earnings", "account_not_linked", "Link a Darkbloom account first (no funding required).",
         ));
     } else {
         avail.push("cloak_darkbloom_earnings");
     }
-
     if downloaded > 0 {
         avail.push("cloak_darkbloom_switch_model");
     } else {
         blocked.push(blocked_act(
-            "cloak_darkbloom_switch_model",
-            "needs_model",
-            "Download at least one model before hot-switching.",
+            "cloak_darkbloom_switch_model", "needs_model", "Download at least one model before hot-switching.",
         ));
     }
-
     if has_pair {
         blocked.push(blocked_act(
-            "cloak_darkbloom_autopilot",
-            "cluster_pair_active",
-            "Model Autopilot is unavailable in cluster mode.",
+            "cloak_darkbloom_autopilot", "cluster_pair_active", "Model Autopilot is unavailable in cluster mode.",
         ));
     } else if !linked {
         blocked.push(blocked_act(
-            "cloak_darkbloom_autopilot",
-            "account_not_linked",
-            "Link a Darkbloom account first before managing Autopilot.",
+            "cloak_darkbloom_autopilot", "account_not_linked", "Link a Darkbloom account first before managing Autopilot.",
         ));
     } else {
         avail.push("cloak_darkbloom_autopilot");
     }
 
-    let network_earning = (ap_on && !ap_paused)
-        || (serving > 0 && provider_status == Some("online"));
+    let network_earning = (ap_on && !ap_paused) || (serving > 0 && provider_status == Some("online"));
     let stage = if linking {
         "linking_in_progress"
     } else if catalog_err.is_some() || (models.is_some() && eligible == 0) {
@@ -504,117 +339,75 @@ fn build_action_graph(
     };
 
     json!({
-        "stage": stage,
-        "fundingRequired": false,
-        "fundingNote": funding_note,
-        "downloadedModelCount": downloaded,
-        "eligibleModelCount": eligible,
-        "blockers": blockers,
-        "availableActions": avail,
-        "blockedActions": blocked,
-        "nextSteps": steps,
+        "stage": stage, "fundingRequired": false, "fundingNote": funding_note,
+        "downloadedModelCount": downloaded, "eligibleModelCount": eligible,
+        "blockers": blockers, "availableActions": avail, "blockedActions": blocked, "nextSteps": steps,
     })
 }
 
-pub fn load_connection(home_dir: &Path) -> Result<ConnectionFile, (u16, &'static str, String)> {
-    let path = connection_file_path(home_dir);
+pub fn load_connection(home_dir: &Path) -> Result<ConnectionFile, McpErr> {
+    let unsafe_err = |msg: &str| (403u16, "darkbloom_connection_unsafe", msg.to_string());
+    let invalid_err = |msg: &str| (502u16, "darkbloom_connection_invalid", msg.to_string());
     let Some((file, meta)) = crate::storage::open_regular_file_no_follow(
-        &path,
-        "Darkbloom connection file",
+        &connection_file_path(home_dir), "Darkbloom connection file",
     )
     .map_err(|e| match e.kind() {
-        io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => (
-            403,
-            "darkbloom_connection_unsafe",
-            format!("Refusing Darkbloom connection file: {e}"),
-        ),
-        _ => (
-            500,
-            "darkbloom_connection_read_failed",
-            format!("Could not open Darkbloom connection file: {e}"),
-        ),
+        ErrorKind::PermissionDenied | ErrorKind::InvalidInput => unsafe_err(&format!("Refusing Darkbloom connection file: {e}")),
+        _ => (500, "darkbloom_connection_read_failed", format!("Could not open Darkbloom connection file: {e}")),
     })?
     else {
-        return Err((
-            503,
-            "darkbloom_not_running",
-            concat!(
-                "Darkbloom desktop control service is not running on this Mac. ",
-                "Open Darkbloom or run `darkbloom desktop ensure`, ",
-                "or call cloak_darkbloom_status for the full actionGraph."
-            )
-            .into(),
-        ));
+        return Err((503, "darkbloom_not_running", NOT_RUNNING_MSG.into()));
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let euid = unsafe { libc::geteuid() };
-        if meta.uid() != euid {
-            return Err((403, "darkbloom_connection_unsafe", "Darkbloom connection file is not owned by the current user.".into()));
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(unsafe_err("Darkbloom connection file is not owned by the current user."));
         }
         if (meta.mode() & 0o077) != 0 {
-            return Err((403, "darkbloom_connection_unsafe", "Darkbloom connection file permissions are too open (must be 0600).".into()));
+            return Err(unsafe_err("Darkbloom connection file permissions are too open (must be 0600)."));
         }
     }
     if meta.len() > MAX_CONNECTION_JSON_BYTES {
-        return Err((403, "darkbloom_connection_unsafe", "Darkbloom connection file exceeds 4 KiB cap.".into()));
+        return Err(unsafe_err("Darkbloom connection file exceeds 4 KiB cap."));
     }
-
     let mut bytes = Vec::new();
     file.take(MAX_CONNECTION_JSON_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| (500, "darkbloom_connection_read_failed", format!("Could not read Darkbloom connection file: {e}")))?;
     if bytes.len() as u64 > MAX_CONNECTION_JSON_BYTES {
-        return Err((403, "darkbloom_connection_unsafe", "Darkbloom connection file exceeded size limit.".into()));
+        return Err(unsafe_err("Darkbloom connection file exceeded size limit."));
     }
-
-    let conn: ConnectionFile = serde_json::from_slice(&bytes).map_err(|_| {
-        (502, "darkbloom_connection_invalid", "Darkbloom connection metadata is malformed.".into())
-    })?;
+    let conn: ConnectionFile = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid_err("Darkbloom connection metadata is malformed."))?;
     if conn.version != 1 || conn.port == 0 || conn.pid == 0 {
-        return Err((502, "darkbloom_connection_invalid", "Unsupported Darkbloom desktop protocol version, port, or PID.".into()));
+        return Err(invalid_err("Unsupported Darkbloom desktop protocol version, port, or PID."));
     }
-    if conn.token.len() < 32
-        || conn.token.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-    {
-        return Err((502, "darkbloom_connection_invalid", "Invalid Darkbloom control token metadata.".into()));
+    if conn.token.len() < 32 || conn.token.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0)) {
+        return Err(invalid_err("Invalid Darkbloom control token metadata."));
     }
     #[cfg(unix)]
     {
-        let pid_t = libc::pid_t::try_from(conn.pid).map_err(|_| {
-            (502, "darkbloom_connection_invalid", "Invalid Darkbloom PID.".into())
-        })?;
-        if unsafe { libc::kill(pid_t, 0) } != 0
-            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
-            return Err((
-                503,
-                "darkbloom_not_running",
-                concat!(
-                    "Darkbloom desktop control service is not running on this Mac. ",
-                    "Open Darkbloom or run `darkbloom desktop ensure`, ",
-                    "or call cloak_darkbloom_status for the full actionGraph."
-                )
-                .into(),
-            ));
+        let pid_t = libc::pid_t::try_from(conn.pid).map_err(|_| invalid_err("Invalid Darkbloom PID."))?;
+        if unsafe { libc::kill(pid_t, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return Err((503, "darkbloom_not_running", NOT_RUNNING_MSG.into()));
         }
     }
     Ok(conn)
 }
 
-pub fn validate_model_id(raw: &str) -> Result<String, (u16, &'static str, String)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+pub fn validate_model_id(raw: &str) -> Result<String, McpErr> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 128 {
         return Err((400, "invalid_model_id", "Model ID must be 1..=128 characters.".into()));
     }
-    if trimmed.starts_with('-') || trimmed.contains("..") {
+    if t.starts_with('-') || t.contains("..") {
         return Err((400, "invalid_model_id", "Model ID contains a disallowed prefix or path segment.".into()));
     }
-    if !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-')) {
+    if !t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-')) {
         return Err((400, "invalid_model_id", "Model ID contains disallowed characters.".into()));
     }
-    Ok(trimmed.to_string())
+    Ok(t.to_string())
 }
 
 #[cfg(test)]
@@ -710,6 +503,7 @@ pub fn loopback_http_request_checked(
     (limits, cancel): (LoopbackHttpLimits, Option<&AtomicBool>),
     can_send: impl FnOnce() -> bool,
 ) -> Result<LoopbackHttpResponse, LoopbackHttpError> {
+    let is_cancelled = || cancel.is_some_and(|c| c.load(Ordering::Acquire));
     let deadline = limits.deadline;
     let now = Instant::now();
     if !addr.ip().is_loopback()
@@ -718,12 +512,8 @@ pub fn loopback_http_request_checked(
     {
         return Err(LoopbackHttpError::InvalidPath);
     }
-    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-        return Err(LoopbackHttpError::Cancelled);
-    }
-    if now >= deadline {
-        return Err(LoopbackHttpError::Timeout);
-    }
+    if is_cancelled() { return Err(LoopbackHttpError::Cancelled); }
+    if now >= deadline { return Err(LoopbackHttpError::Timeout); }
     let rem = deadline.saturating_duration_since(now);
     let mut stream = TcpStream::connect_timeout(&addr, limits.connect_timeout.min(rem))
         .map_err(|_| LoopbackHttpError::Unreachable)?;
@@ -734,73 +524,48 @@ pub fn loopback_http_request_checked(
         IpAddr::V6(v6) => format!("[{v6}]:{}", addr.port()),
     };
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
-    for (k, v) in extra_headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
+    for (k, v) in extra_headers { req.push_str(&format!("{k}: {v}\r\n")); }
     if !body.is_empty() {
         req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
     }
     req.push_str("\r\n");
-    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) || !can_send() {
-        return Err(LoopbackHttpError::Cancelled);
-    }
-    stream
-        .write_all(req.as_bytes())
+    if is_cancelled() || !can_send() { return Err(LoopbackHttpError::Cancelled); }
+    stream.write_all(req.as_bytes())
         .and_then(|_| if body.is_empty() { Ok(()) } else { stream.write_all(body) })
         .and_then(|_| stream.flush())
         .map_err(|_| LoopbackHttpError::Io)?;
     let max_total = limits.max_body_bytes.saturating_add(limits.max_header_bytes);
-    let mut raw = Vec::new();
-    let mut hdr = None;
-    let mut buf = [0u8; 8192];
+    let (mut raw, mut hdr, mut buf) = (Vec::new(), None, [0u8; 8192]);
     loop {
-        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-            return Err(LoopbackHttpError::Cancelled);
-        }
-        if Instant::now() >= deadline {
-            return Err(LoopbackHttpError::Timeout);
-        }
+        if is_cancelled() { return Err(LoopbackHttpError::Cancelled); }
+        if Instant::now() >= deadline { return Err(LoopbackHttpError::Timeout); }
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                if raw.len().saturating_add(n) > max_total {
-                    return Err(LoopbackHttpError::TooLarge);
-                }
+                if raw.len().saturating_add(n) > max_total { return Err(LoopbackHttpError::TooLarge); }
                 raw.extend_from_slice(&buf[..n]);
-                if hdr.is_none()
-                    && let Some(he) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    if he > limits.max_header_bytes {
-                        return Err(LoopbackHttpError::TooLarge);
-                    }
+                if hdr.is_none() && let Some(he) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if he > limits.max_header_bytes { return Err(LoopbackHttpError::TooLarge); }
                     let txt = String::from_utf8_lossy(&raw[..he]);
                     let mut lines = txt.lines();
                     let mut sp = lines.next().unwrap_or("").split_whitespace();
                     if !sp.next().is_some_and(|p| p.starts_with("HTTP/1.")) {
                         return Err(LoopbackHttpError::Malformed("Malformed HTTP status line."));
                     }
-                    let status: u16 = sp
-                        .next()
-                        .and_then(|c| c.parse().ok())
+                    let status: u16 = sp.next().and_then(|c| c.parse().ok())
                         .ok_or(LoopbackHttpError::Malformed("Malformed HTTP status code."))?;
                     if limits.reject_redirects && (300..400).contains(&status) {
                         return Err(LoopbackHttpError::Redirect);
                     }
                     let (mut chunked, mut cl, mut srv, mut mlx) = (false, None, None, None);
-                    for l in lines {
-                        let Some((k, v)) = l.split_once(':') else { continue };
+                    for (k, v) in lines.filter_map(|l| l.split_once(':')) {
                         let val = v.trim();
-                        if k.eq_ignore_ascii_case("transfer-encoding")
-                            && val.to_ascii_lowercase().contains("chunked")
-                        {
+                        if k.eq_ignore_ascii_case("transfer-encoding") && val.to_ascii_lowercase().contains("chunked") {
                             chunked = true;
                         } else if k.eq_ignore_ascii_case("content-length") {
-                            let parsed: usize = val
-                                .parse()
+                            let parsed: usize = val.parse()
                                 .map_err(|_| LoopbackHttpError::Malformed("Invalid Content-Length header."))?;
-                            if parsed > limits.max_body_bytes {
-                                return Err(LoopbackHttpError::TooLarge);
-                            }
+                            if parsed > limits.max_body_bytes { return Err(LoopbackHttpError::TooLarge); }
                             if cl.is_some_and(|prev| prev != parsed) {
                                 return Err(LoopbackHttpError::Malformed("Conflicting Content-Length headers."));
                             }
@@ -820,12 +585,9 @@ pub fn loopback_http_request_checked(
                 }
                 if let Some((he, _, chunked, cl, _, _)) = &hdr {
                     let body_len = raw.len().saturating_sub(he + 4);
-                    if !chunked && cl.is_some_and(|need| body_len >= need) {
-                        break;
-                    }
-                    if *chunked
-                        && raw.ends_with(b"\r\n\r\n")
-                        && decode_chunked_body_bounded(&raw[he + 4..], limits.max_body_bytes).is_ok()
+                    if (!chunked && cl.is_some_and(|need| body_len >= need))
+                        || (*chunked && raw.ends_with(b"\r\n\r\n")
+                            && decode_chunked_body_bounded(&raw[he + 4..], limits.max_body_bytes).is_ok())
                     {
                         break;
                     }
@@ -850,33 +612,24 @@ pub fn loopback_http_request_checked(
     Ok(LoopbackHttpResponse { status, server_header, mlx_version_header, body: out })
 }
 
-pub fn map_darkbloom_http_error(err: LoopbackHttpError) -> (u16, &'static str, String) {
+pub fn map_darkbloom_http_error(err: LoopbackHttpError) -> McpErr {
     match err {
         LoopbackHttpError::InvalidPath => (400, "invalid_control_path", "Invalid Darkbloom control API path.".into()),
         LoopbackHttpError::Cancelled => (499, "darkbloom_cancelled", "Request cancelled.".into()),
-        LoopbackHttpError::Unreachable => {
-            (503, "darkbloom_unreachable", "Could not connect to Darkbloom local control API on 127.0.0.1.".into())
-        }
-        LoopbackHttpError::Io => {
-            (503, "darkbloom_io_error", "Failed communicating with local Darkbloom control API.".into())
-        }
-        LoopbackHttpError::Timeout => {
-            (504, "darkbloom_timeout", "Timed out waiting for local Darkbloom control API.".into())
-        }
-        LoopbackHttpError::TooLarge => {
-            (502, "darkbloom_response_too_large", "Darkbloom response exceeded 2 MiB limit.".into())
-        }
+        LoopbackHttpError::Unreachable => (
+            503, "darkbloom_unreachable",
+            "Could not connect to Darkbloom local control API on 127.0.0.1.".into(),
+        ),
+        LoopbackHttpError::Io => (503, "darkbloom_io_error", "Failed communicating with local Darkbloom control API.".into()),
+        LoopbackHttpError::Timeout => (504, "darkbloom_timeout", "Timed out waiting for local Darkbloom control API.".into()),
+        LoopbackHttpError::TooLarge => (502, "darkbloom_response_too_large", "Darkbloom response exceeded 2 MiB limit.".into()),
         LoopbackHttpError::Chunked(msg) => (502, "darkbloom_bad_response", format!("Invalid chunked response: {msg}")),
         LoopbackHttpError::Malformed(msg) => (502, "darkbloom_bad_response", msg.into()),
         LoopbackHttpError::Redirect => (502, "darkbloom_bad_response", "Unexpected redirect.".into()),
     }
 }
 
-fn optional_loopback_get(
-    conn: &ConnectionFile,
-    path: &str,
-    can_send: impl FnOnce() -> bool,
-) -> Result<Option<Value>, (u16, &'static str, String)> {
+fn optional_loopback_get(conn: &ConnectionFile, path: &str, can_send: impl FnOnce() -> bool) -> Result<Option<Value>, McpErr> {
     match loopback_json_request_checked(conn, "GET", path, None, can_send) {
         Err(err @ (_, "darkbloom_cancelled", _)) => Err(err),
         result => Ok(result.ok()),
@@ -887,7 +640,7 @@ fn scrub_control_message(message: &str, conn: &ConnectionFile) -> String {
     crate::diagnostics::redact_and_truncate_line(&message.trim().replace(&conn.token, "[redacted]"), 240)
 }
 
-fn check_action_ack(ack: &Value, conn: &ConnectionFile) -> Result<(), (u16, &'static str, String)> {
+fn check_action_ack(ack: &Value, conn: &ConnectionFile) -> Result<(), McpErr> {
     let state = ack["state"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
     if matches!(state.as_str(), "failed" | "rejected" | "error" | "interrupted" | "cancelled" | "canceled") {
         let message = ["message", "error"]
@@ -907,7 +660,7 @@ fn loopback_json_request_checked(
     path: &str,
     body: Option<&Value>,
     can_send: impl FnOnce() -> bool,
-) -> Result<Value, (u16, &'static str, String)> {
+) -> Result<Value, McpErr> {
     debug_assert!(path.starts_with("/control/v1/"));
     if !path.starts_with("/control/v1/") {
         return Err((400, "invalid_control_path", "Invalid Darkbloom control API path.".into()));
@@ -918,58 +671,34 @@ fn loopback_json_request_checked(
     };
     let auth = format!("Bearer {}", conn.token);
     let limits = LoopbackHttpLimits {
-        max_header_bytes: 65_536,
-        max_body_bytes: MAX_HTTP_RESPONSE_BYTES,
-        connect_timeout: CONNECT_TIMEOUT,
-        read_slice: Duration::from_millis(200),
-        reject_redirects: false,
-        deadline: Instant::now() + IO_TIMEOUT,
+        max_header_bytes: 65_536, max_body_bytes: MAX_HTTP_RESPONSE_BYTES,
+        connect_timeout: CONNECT_TIMEOUT, read_slice: Duration::from_millis(200),
+        reject_redirects: false, deadline: Instant::now() + IO_TIMEOUT,
     };
     let resp = loopback_http_request_checked(
-        SocketAddr::from(([127, 0, 0, 1], conn.port)),
-        method,
-        path,
+        SocketAddr::from(([127, 0, 0, 1], conn.port)), method, path,
         &[("Authorization", auth.as_str()), ("Accept", "application/json")],
-        &payload,
-        (limits, None),
-        can_send,
-    )
-    .map_err(map_darkbloom_http_error)?;
-    let (status, body_bytes) = (resp.status, resp.body);
-
-    if !(200..300).contains(&status) {
-        let parsed = serde_json::from_slice::<Value>(&body_bytes).ok();
-        let detail = parsed
-            .as_ref()
-            .and_then(|p| p.get("error").or_else(|| p.get("message")))
-            .and_then(Value::as_str)
-            .map(|s| scrub_control_message(s, conn))
+        &payload, (limits, None), can_send,
+    ).map_err(map_darkbloom_http_error)?;
+    if !(200..300).contains(&resp.status) {
+        let detail = serde_json::from_slice::<Value>(&resp.body)
+            .ok()
+            .and_then(|p| p.get("error").or_else(|| p.get("message")).and_then(Value::as_str).map(str::to_owned))
+            .map(|s| scrub_control_message(&s, conn))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("Darkbloom control API returned HTTP {status}."));
-        return Err((status, "darkbloom_api_error", detail));
+            .unwrap_or_else(|| format!("Darkbloom control API returned HTTP {}.", resp.status));
+        return Err((resp.status, "darkbloom_api_error", detail));
     }
-
-    serde_json::from_slice::<Value>(&body_bytes).map_err(|_| {
-        (502, "darkbloom_bad_response", "Darkbloom control API returned malformed JSON.".into())
-    })
+    serde_json::from_slice::<Value>(&resp.body)
+        .map_err(|_| (502, "darkbloom_bad_response", "Darkbloom control API returned malformed JSON.".into()))
 }
 
-fn require_network_serving(
-    ctx: &DomainMcpCallContext,
-    feature: &str,
-) -> Result<(), (u16, &'static str, String)> {
-    let eff_profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
-    let egress = evaluate_egress_policy(
-        eff_profile,
-        ctx.offline_session_enforced,
-        false,
-        false,
-        EgressTransport::DirectPrivateCloudOnly,
-    );
+fn require_network_serving(ctx: &DomainMcpCallContext, feature: &str) -> Result<(), McpErr> {
+    let eff = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
+    let egress = evaluate_egress_policy(eff, ctx.offline_session_enforced, false, false, EgressTransport::DirectPrivateCloudOnly);
     if !egress.allowed {
         return Err((
-            403,
-            "network_gate_blocked",
+            403, "network_gate_blocked",
             format!(
                 "{feature} requires All modes (PrivateCloud) with Offline Session off ({}).",
                 egress.reason.unwrap_or(egress.code)
@@ -980,15 +709,9 @@ fn require_network_serving(
 }
 
 fn is_model_downloaded(state: &Value, model_id: &str) -> bool {
-    state
-        .get("models")
-        .and_then(Value::as_array)
-        .is_some_and(|arr| {
-            arr.iter().any(|m| {
-                m.get("id").and_then(Value::as_str) == Some(model_id)
-                    && m.get("downloaded").and_then(Value::as_bool) == Some(true)
-            })
-        })
+    state["models"].as_array().is_some_and(|arr| {
+        arr.iter().any(|m| m["id"].as_str() == Some(model_id) && m["downloaded"].as_bool() == Some(true))
+    })
 }
 
 pub fn dispatch_darkbloom_mcp_tool(
@@ -997,7 +720,7 @@ pub fn dispatch_darkbloom_mcp_tool(
     name: &str,
     args: &Value,
     ctx: &DomainMcpCallContext,
-) -> Result<Value, (u16, &'static str, String)> {
+) -> Result<Value, McpErr> {
     dispatch_darkbloom_mcp_tool_with_action_check(home_dir, name, args, ctx, || true)
 }
 
@@ -1008,31 +731,17 @@ pub fn dispatch_darkbloom_mcp_tool_with_action_check(
     args: &Value,
     ctx: &DomainMcpCallContext,
     mut can_send: impl FnMut() -> bool,
-) -> Result<Value, (u16, &'static str, String)> {
-    let eff_profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
-    let egress = evaluate_egress_policy(
-        eff_profile,
-        ctx.offline_session_enforced,
-        false,
-        false,
-        EgressTransport::DirectPrivateCloudOnly,
-    );
+) -> Result<Value, McpErr> {
+    let eff = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
+    let egress = evaluate_egress_policy(eff, ctx.offline_session_enforced, false, false, EgressTransport::DirectPrivateCloudOnly);
+    let a = McpArgs(args);
 
     // Enforce clearnet policy BEFORE probing ~/.darkbloom/desktop/connection.json so
     // LocalOnly / AnonCloud / Offline Session always receive 403 network_gate_blocked.
-    match name {
-        "cloak_darkbloom_earnings" => {
-            require_network_serving(ctx, "Darkbloom cloud earnings & insights")?;
-        }
-        "cloak_darkbloom_autopilot" => {
-            if let Some(act) = args.get("action").and_then(Value::as_str) {
-                match act {
-                    "resume" => require_network_serving(ctx, "Resuming Darkbloom Autopilot")?,
-                    "sync" => require_network_serving(ctx, "Syncing Darkbloom Autopilot pool")?,
-                    _ => {}
-                }
-            }
-        }
+    match (name, a.opt_str_raw("action")) {
+        ("cloak_darkbloom_earnings", _) => require_network_serving(ctx, "Darkbloom cloud earnings & insights")?,
+        ("cloak_darkbloom_autopilot", Some("resume")) => require_network_serving(ctx, "Resuming Darkbloom Autopilot")?,
+        ("cloak_darkbloom_autopilot", Some("sync")) => require_network_serving(ctx, "Syncing Darkbloom Autopilot pool")?,
         _ => {}
     }
 
@@ -1041,191 +750,122 @@ pub fn dispatch_darkbloom_mcp_tool_with_action_check(
         let conn = match load_connection(home_dir) {
             Ok(c) => c,
             Err((503, "darkbloom_not_running", _)) => {
-                return Ok(offline_status_payload(installed, eff_profile, ctx.offline_session_enforced, &egress));
+                return Ok(offline_status_payload(installed, eff, ctx.offline_session_enforced, &egress));
             }
             Err(err) => return Err(err),
         };
         let state = match loopback_json_request_checked(&conn, "GET", "/control/v1/state", None, &mut can_send) {
             Ok(st) => st,
             Err((503, "darkbloom_unreachable", _)) => {
-                return Ok(offline_status_payload(installed, eff_profile, ctx.offline_session_enforced, &egress));
+                return Ok(offline_status_payload(installed, eff, ctx.offline_session_enforced, &egress));
             }
             Err(err) => return Err(err),
         };
-        let active_models: Vec<Value> = state
-            .get("models")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|m| {
-                        m.get("serving").and_then(Value::as_bool) == Some(true)
-                            || m.get("loaded").and_then(Value::as_bool) == Some(true)
-                    })
-                    .map(|m| json!({
-                        "id": m.get("id").and_then(Value::as_str).unwrap_or(""),
-                        "displayName": m.get("displayName").or_else(|| m.get("name")).and_then(Value::as_str).unwrap_or(""),
-                        "serving": m.get("serving").and_then(Value::as_bool).unwrap_or(false),
-                        "loaded": m.get("loaded").and_then(Value::as_bool).unwrap_or(false),
-                        "registration": m.get("registration"),
-                    }))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let action_graph = build_action_graph(
-            true,
-            Some(&state),
-            eff_profile,
-            ctx.offline_session_enforced,
-            egress.allowed,
-        );
+        let active_models: Vec<Value> = state["models"].as_array().map(|arr| {
+            arr.iter()
+                .filter(|m| m["serving"].as_bool() == Some(true) || m["loaded"].as_bool() == Some(true))
+                .map(|m| json!({
+                    "id": m["id"].as_str().unwrap_or(""),
+                    "displayName": m.get("displayName").or_else(|| m.get("name")).and_then(Value::as_str).unwrap_or(""),
+                    "serving": m["serving"].as_bool().unwrap_or(false),
+                    "loaded": m["loaded"].as_bool().unwrap_or(false),
+                    "registration": m.get("registration"),
+                }))
+                .collect()
+        }).unwrap_or_default();
+        let action_graph = build_action_graph(true, Some(&state), eff, ctx.offline_session_enforced, egress.allowed);
         return Ok(json!({
-            "domain": "darkbloom",
-            "installed": true,
-            "daemonRunning": true,
-            "securityProfile": eff_profile.as_str(),
-            "offlineSessionEnforced": ctx.offline_session_enforced,
-            "networkServingAllowed": egress.allowed,
-            "egress": egress,
+            "domain": "darkbloom", "installed": true, "daemonRunning": true,
+            "securityProfile": eff.as_str(), "offlineSessionEnforced": ctx.offline_session_enforced,
+            "networkServingAllowed": egress.allowed, "egress": egress,
             "daemon": {
-                "pid": conn.pid,
-                "instance": conn.instance,
-                "version": state.get("version").and_then(Value::as_str),
-                "state": state.get("state"),
-                "linked": state.get("linked"),
-                "providerStatus": state.get("providerStatus"),
-                "providerName": state.get("providerName"),
-                "readiness": state.get("readiness"),
-                "pair": state.get("pair"),
-                "machine": state.get("machine"),
-                "memory": state.get("memory"),
-                "autopilot": state.get("autopilot"),
-                "endpointBaseUrl": state.get("endpoint").and_then(|e| e.get("baseUrl")),
-                "activeModels": active_models,
-                "activity": state.get("activity"),
-                "metrics": state.get("metrics"),
+                "pid": conn.pid, "instance": conn.instance, "version": state["version"].as_str(),
+                "state": state.get("state"), "linked": state.get("linked"),
+                "providerStatus": state.get("providerStatus"), "providerName": state.get("providerName"),
+                "readiness": state.get("readiness"), "pair": state.get("pair"),
+                "machine": state.get("machine"), "memory": state.get("memory"),
+                "autopilot": state.get("autopilot"), "endpointBaseUrl": state.pointer("/endpoint/baseUrl"),
+                "activeModels": active_models, "activity": state.get("activity"), "metrics": state.get("metrics"),
             },
             "actionGraph": action_graph,
         }));
     }
 
     let conn = load_connection(home_dir)?;
-
     match name {
         "cloak_darkbloom_models" => {
-            let only_downloaded = args.get("onlyDownloaded").and_then(Value::as_bool).unwrap_or(false);
-            let want_net = args.get("includeNetworkEarnings").and_then(Value::as_bool).unwrap_or(true);
+            let only_dl = a.bool_or("onlyDownloaded", false);
+            let want_net = a.bool_or("includeNetworkEarnings", true);
             let state = loopback_json_request_checked(&conn, "GET", "/control/v1/state", None, &mut can_send)?;
             let network = if want_net && egress.allowed {
                 optional_loopback_get(&conn, "/control/v1/network", &mut can_send)?
             } else {
                 None
             };
-            let models: Vec<Value> = state
-                .get("models")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|m| !only_downloaded || m.get("downloaded").and_then(Value::as_bool) == Some(true))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+            let models: Vec<Value> = state["models"].as_array().map(|arr| {
+                arr.iter().filter(|m| !only_dl || m["downloaded"].as_bool() == Some(true)).cloned().collect()
+            }).unwrap_or_default();
             Ok(json!({
-                "domain": "darkbloom",
-                "networkServingAllowed": egress.allowed,
-                "pinBudgetGb": state.get("memory").and_then(|m| m.get("pinBudgetGb")),
-                "chip": state.get("machine").and_then(|m| m.get("chip")),
-                "count": models.len(),
-                "models": models,
+                "domain": "darkbloom", "networkServingAllowed": egress.allowed,
+                "pinBudgetGb": state.pointer("/memory/pinBudgetGb"), "chip": state.pointer("/machine/chip"),
+                "count": models.len(), "models": models,
                 "networkEarnings": network.as_ref().and_then(|n| n.get("model_earnings").or_else(|| n.get("modelEarnings"))),
             }))
         }
         "cloak_darkbloom_hardware" => {
-            let include_cooling = args.get("includeCooling").and_then(Value::as_bool).unwrap_or(true);
             let hardware = loopback_json_request_checked(&conn, "GET", "/control/v1/hardware", None, &mut can_send)?;
-            let cooling = if include_cooling {
+            let cooling = if a.bool_or("includeCooling", true) {
                 optional_loopback_get(&conn, "/control/v1/cooling", &mut can_send)?
             } else {
                 None
             };
-            Ok(json!({
-                "domain": "darkbloom",
-                "hardware": hardware,
-                "cooling": cooling,
-            }))
+            Ok(json!({ "domain": "darkbloom", "hardware": hardware, "cooling": cooling }))
         }
         "cloak_darkbloom_earnings" => {
-            let window = match args.get("window").and_then(Value::as_str).unwrap_or("7d") {
+            let window = match a.opt_str_raw("window").unwrap_or("7d") {
                 "30d" => "insights-month",
                 "7d" => "insights-week",
-                other => {
-                    return Err((400, "invalid_window", format!("Unsupported insights window '{other}' (expected '7d' or '30d').")));
-                }
+                other => return Err((
+                    400, "invalid_window",
+                    format!("Unsupported insights window '{other}' (expected '7d' or '30d')."),
+                )),
             };
-            let include_history = args.get("includeHistory").and_then(Value::as_bool).unwrap_or(false);
             let cloud = loopback_json_request_checked(&conn, "GET", "/control/v1/cloud", None, &mut can_send)?;
             let insights = optional_loopback_get(&conn, &format!("/control/v1/{window}"), &mut can_send)?;
-            let history = if include_history {
+            let history = if a.bool_or("includeHistory", false) {
                 optional_loopback_get(&conn, "/control/v1/request-history", &mut can_send)?
             } else {
                 None
             };
             Ok(json!({
-                "domain": "darkbloom",
-                "window": if window == "insights-month" { "30d" } else { "7d" },
-                "cloud": cloud,
-                "insights": insights,
-                "requestHistory": history,
+                "domain": "darkbloom", "window": if window == "insights-month" { "30d" } else { "7d" },
+                "cloud": cloud, "insights": insights, "requestHistory": history,
             }))
         }
         "cloak_darkbloom_switch_model" => {
-            let model_raw = args
-                .get("model")
-                .and_then(Value::as_str)
+            let model_raw = a.opt_str_raw("model")
                 .ok_or_else(|| (400, "missing_model", "Field 'model' is required.".into()))?;
             let model = validate_model_id(model_raw)?;
             let state = loopback_json_request_checked(&conn, "GET", "/control/v1/state", None, &mut can_send)?;
             let downloaded = is_model_downloaded(&state, &model);
-            let dry_run = args.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
-            if dry_run {
+            if a.bool_or("dryRun", false) {
                 return Ok(json!({
-                    "domain": "darkbloom",
-                    "dryRun": true,
-                    "action": "switch",
-                    "models": [model],
-                    "downloaded": downloaded,
+                    "domain": "darkbloom", "dryRun": true, "action": "switch",
+                    "models": [model], "downloaded": downloaded,
                 }));
             }
             if !downloaded {
-                let code = if egress.allowed { "model_not_downloaded" } else { "network_gate_blocked" };
-                let status = if egress.allowed { 400 } else { 403 };
-                return Err((
-                    status,
-                    code,
-                    format!("Model '{model}' is not downloaded on this Mac and cannot be hot-switched."),
-                ));
+                let (status, code) = if egress.allowed { (400, "model_not_downloaded") } else { (403, "network_gate_blocked") };
+                return Err((status, code, format!("Model '{model}' is not downloaded on this Mac and cannot be hot-switched.")));
             }
             let action_id = Uuid::new_v4().to_string();
-            let ack = loopback_json_request_checked(
-                &conn,
-                "POST",
-                "/control/v1/actions",
-                Some(&json!({ "id": action_id, "action": "switch", "models": [model] })),
-                &mut can_send,
-            )?;
+            let payload = json!({ "id": action_id, "action": "switch", "models": [model] });
+            let ack = loopback_json_request_checked(&conn, "POST", "/control/v1/actions", Some(&payload), &mut can_send)?;
             check_action_ack(&ack, &conn)?;
-            Ok(json!({
-                "domain": "darkbloom",
-                "action": "switch",
-                "actionId": action_id,
-                "model": model,
-                "ack": ack,
-            }))
+            Ok(json!({ "domain": "darkbloom", "action": "switch", "actionId": action_id, "model": model, "ack": ack }))
         }
         "cloak_darkbloom_autopilot" => {
-            let action_raw = args
-                .get("action")
-                .and_then(Value::as_str)
+            let action_raw = a.opt_str_raw("action")
                 .ok_or_else(|| (400, "missing_action", "Field 'action' is required.".into()))?;
             let action_id = Uuid::new_v4().to_string();
             let payload = match action_raw {
@@ -1240,24 +880,21 @@ pub fn dispatch_darkbloom_mcp_tool_with_action_check(
                     json!({ "id": action_id, "action": "autopilot_models" })
                 }
                 "pin" | "unpin" => {
-                    let raw_list = args
-                        .get("models")
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| (400, "missing_models", "Field 'models' (non-empty array) is required for pin/unpin.".into()))?;
+                    let raw_list = args.get("models").and_then(Value::as_array).ok_or_else(|| {
+                        (400, "missing_models", "Field 'models' (non-empty array) is required for pin/unpin.".into())
+                    })?;
                     if raw_list.is_empty() || raw_list.len() > 16 {
                         return Err((400, "invalid_models", "Field 'models' must contain 1..=16 model IDs.".into()));
                     }
-                    let mut validated = Vec::with_capacity(raw_list.len());
-                    for item in raw_list {
+                    let validated: Vec<String> = raw_list.iter().map(|item| {
                         let s = item.as_str().ok_or_else(|| (400, "invalid_models", "All model IDs must be strings.".into()))?;
-                        validated.push(validate_model_id(s)?);
-                    }
+                        validate_model_id(s)
+                    }).collect::<Result<_, _>>()?;
                     if action_raw == "pin" && !egress.allowed {
                         let state = loopback_json_request_checked(&conn, "GET", "/control/v1/state", None, &mut can_send)?;
                         if let Some(missing) = validated.iter().find(|m| !is_model_downloaded(&state, m)) {
                             return Err((
-                                403,
-                                "network_gate_blocked",
+                                403, "network_gate_blocked",
                                 format!("Pinning undownloaded model '{missing}' requires All modes (PrivateCloud) with Offline Session off."),
                             ));
                         }
@@ -1268,18 +905,11 @@ pub fn dispatch_darkbloom_mcp_tool_with_action_check(
                         "models": validated,
                     })
                 }
-                other => {
-                    return Err((400, "invalid_action", format!("Unsupported Autopilot action '{other}'.")));
-                }
+                other => return Err((400, "invalid_action", format!("Unsupported Autopilot action '{other}'."))),
             };
             let ack = loopback_json_request_checked(&conn, "POST", "/control/v1/actions", Some(&payload), &mut can_send)?;
             check_action_ack(&ack, &conn)?;
-            Ok(json!({
-                "domain": "darkbloom",
-                "action": action_raw,
-                "actionId": action_id,
-                "ack": ack,
-            }))
+            Ok(json!({ "domain": "darkbloom", "action": action_raw, "actionId": action_id, "ack": ack }))
         }
         _ => Err((404, "unknown_tool", format!("Unknown Darkbloom MCP tool '{name}'."))),
     }

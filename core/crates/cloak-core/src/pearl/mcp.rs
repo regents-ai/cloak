@@ -6,6 +6,8 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
+use crate::app_platform::mcp_tool_def;
+use crate::integration_kit::{McpArgs, McpProp, McpToolSpec, build_mcp_tools};
 use crate::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
 use crate::security_profile::SecurityProfile;
 
@@ -17,20 +19,13 @@ use super::{
 };
 
 pub const PEARL_MCP_READ_TOOLS: &[&str] = &[
-    "cloak_pearl_status",
-    "cloak_pearl_list_models",
-    "cloak_pearl_validate_json",
-    "cloak_pearl_check_tool_call",
-    "cloak_pearl_audit_receipts",
+    "cloak_pearl_status", "cloak_pearl_list_models", "cloak_pearl_validate_json",
+    "cloak_pearl_check_tool_call", "cloak_pearl_audit_receipts",
 ];
 
 pub const PEARL_MCP_TOOLS: &[&str] = &[
-    "cloak_pearl_status",
-    "cloak_pearl_list_models",
-    "cloak_pearl_validate_json",
-    "cloak_pearl_check_tool_call",
-    "cloak_pearl_propose_run",
-    "cloak_pearl_audit_receipts",
+    "cloak_pearl_status", "cloak_pearl_list_models", "cloak_pearl_validate_json",
+    "cloak_pearl_check_tool_call", "cloak_pearl_propose_run", "cloak_pearl_audit_receipts",
 ];
 
 pub struct PearlMcpDispatchContext<'a> {
@@ -50,9 +45,6 @@ struct Blocker {
 }
 
 impl Blocker {
-    fn new(code: &'static str, summary: impl Into<String>, next: impl Into<String>, route: &'static str) -> Self {
-        Self { code, summary: summary.into(), next: next.into(), route }
-    }
     fn as_action(&self, action: &'static str) -> Value {
         json!({
             "action": action, "blockerCode": self.code, "whoCanUnblock": "human",
@@ -67,9 +59,6 @@ impl Blocker {
     }
 }
 
-/// Evaluates the full Pearl prerequisite chain and returns a deterministic readiness +
-/// action-graph report so both humans and agents know what is callable now and the single
-/// next step to unblock inference.
 pub fn evaluate_pearl_readiness(
     ctx: &PearlMcpDispatchContext<'_>,
     state: &PearlPersistedState,
@@ -80,7 +69,7 @@ pub fn evaluate_pearl_readiness(
     let spend = pearl_active_spend_summary(ctx.data_dir, now);
     let mut blockers: Vec<Blocker> = Vec::new();
     let mut add = |code, summary: String, next: String, route| {
-        blockers.push(Blocker::new(code, summary, next, route));
+        blockers.push(Blocker { code, summary, next, route });
     };
     if ctx.offline_session_enforced {
         add("offline_blocked", "Strict Offline Session is active — Pearl cloud requests are paused.".into(),
@@ -101,7 +90,7 @@ pub fn evaluate_pearl_readiness(
         add("tor_stopped", "Pearl is set to route through Tor, and Tor is stopped.".into(),
             "Start Tor in Cloak or switch Pearl to Direct HTTPS in Cloak → Work → Pearl.".into(), "work.pearl");
     }
-    let models = state.cached_catalog.as_ref().map(|c| c.models.as_slice()).unwrap_or(&[]);
+    let models = state.cached_catalog.as_ref().map_or(&[][..], |c| c.models.as_slice());
     if models.is_empty() {
         add("catalog_empty", "No live Pearl models are cached yet.".into(),
             "Open Cloak → Work → Pearl and click Refresh Models (GET /models) to load live models.".into(), "work.pearl");
@@ -115,7 +104,9 @@ pub fn evaluate_pearl_readiness(
                 "Choose a currently available model in Cloak → Work → Pearl (zero silent fallback).".into(), "work.pearl");
         }
     }
-    if profile.daily_spend_cap_micro_usd > 0 && spend.effective_today_micro_usd >= profile.daily_spend_cap_micro_usd {
+    if profile.daily_spend_cap_micro_usd > 0
+        && spend.effective_today_micro_usd >= profile.daily_spend_cap_micro_usd
+    {
         add("spend_cap_reached", "Local daily Pearl spend cap has been reached for today (UTC).".into(),
             "Raise the local Daily Cap in Cloak → Work → Pearl or wait for the UTC midnight reset.".into(), "work.pearl");
     }
@@ -125,7 +116,7 @@ pub fn evaluate_pearl_readiness(
     });
     let primary = blockers.first();
     let propose_blk = blockers.iter().find(|b| !matches!(b.code, "model_unselected" | "model_not_in_catalog"));
-    let mut callable: Vec<&'static str> = vec![
+    let mut callable = vec![
         "cloak_pearl_status", "cloak_pearl_validate_json",
         "cloak_pearl_check_tool_call", "cloak_pearl_audit_receipts",
     ];
@@ -134,15 +125,16 @@ pub fn evaluate_pearl_readiness(
 
     let mut blocked_actions: Vec<Value> = Vec::new();
     if let Some(b) = refresh_blk { blocked_actions.push(b.as_action("refresh_models")); }
-    if models.is_empty() && let Some(b) = refresh_blk.or_else(|| blockers.iter().find(|b| b.code == "catalog_empty")) {
+    if models.is_empty()
+        && let Some(b) = refresh_blk.or_else(|| blockers.iter().find(|b| b.code == "catalog_empty"))
+    {
         blocked_actions.push(b.as_action("cloak_pearl_list_models"));
     }
     if ctx.is_remote_lease {
-        blocked_actions.push(Blocker::new(
-            "remote_lease_read_only", "",
-            "Pearl run proposals are local-only; use offline read/validation tools over remote leases.",
-            "work.pearl",
-        ).as_action("cloak_pearl_propose_run"));
+        blocked_actions.push(Blocker {
+            code: "remote_lease_read_only", summary: String::new(), route: "work.pearl",
+            next: "Pearl run proposals are local-only; use offline read/validation tools over remote leases.".into(),
+        }.as_action("cloak_pearl_propose_run"));
     } else if let Some(b) = propose_blk {
         blocked_actions.push(b.as_action("cloak_pearl_propose_run"));
     }
@@ -162,62 +154,54 @@ pub fn evaluate_pearl_readiness(
     })
 }
 
-fn tool_def(name: &str, desc: &str, required: &[&str], props: Value) -> Value {
-    crate::app_platform::mcp_tool_def(name, desc, props, required, true)
-}
-
 pub fn pearl_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        tool_def(
+    let mut defs = build_mcp_tools(&[
+        McpToolSpec::strict(
             "cloak_pearl_status",
             "Inspect Pearl connection posture, residency, Store prompts declaration, spend caps, and action graph.",
-            &[], json!({}),
+            &[], &[],
         ),
-        tool_def(
+        McpToolSpec::strict(
             "cloak_pearl_list_models",
             "List dynamic Pearl models from the cached live GET /models catalog with search and capability filter.",
-            &[],
-            json!({
-                "query": {"type": "string", "description": "Optional case-insensitive substring filter on model ID."},
-                "capability": {"type": "string", "description": "Filter: chat, completions, vision, tools, reasoning, structuredJson."}
-            }),
+            &[
+                McpProp::str("query", "Optional case-insensitive substring filter on model ID."),
+                McpProp::str("capability", "Filter: chat, completions, vision, tools, reasoning, structuredJson."),
+            ], &[],
         ),
-        tool_def(
-            "cloak_pearl_validate_json",
-            "Locally validate a JSON payload against a bounded JSON Schema (returns 'validated by Cloak').",
-            &["candidate", "schema"],
-            json!({
-                "candidate": {"description": "JSON value (or JSON-encoded string) to validate."},
-                "schema": {"type": "object", "description": "JSON Schema object (max depth 32, bounded regex patterns)."}
-            }),
-        ),
-        tool_def(
+    ]);
+    defs.push(mcp_tool_def(
+        "cloak_pearl_validate_json",
+        "Locally validate a JSON payload against a bounded JSON Schema (returns 'validated by Cloak').",
+        json!({
+            "candidate": {"description": "JSON value (or JSON-encoded string) to validate."},
+            "schema": {"type": "object", "description": "JSON Schema object (max depth 32, bounded regex patterns)."}
+        }),
+        &["candidate", "schema"], true,
+    ));
+    defs.extend(build_mcp_tools(&[
+        McpToolSpec::strict(
             "cloak_pearl_check_tool_call",
             "Canonicalize, schema-check, secret-scan, and risk-gate a proposed Pearl tool call before execution.",
-            &["name", "arguments"],
-            json!({
-                "name": {"type": "string"},
-                "arguments": {"type": "string", "description": "JSON-encoded tool call arguments."},
-                "schema": {"type": "object", "description": "Optional JSON Schema for tool arguments."}
-            }),
+            &[
+                McpProp::str_plain("name"),
+                McpProp::str("arguments", "JSON-encoded tool call arguments."),
+                McpProp::obj("schema", "Optional JSON Schema for tool arguments."),
+            ], &["name", "arguments"],
         ),
-        tool_def(
+        McpToolSpec::strict(
             "cloak_pearl_propose_run",
             "Validate a proposed Pearl run against catalog, residency, profile, Tor, Privacy Shield, and spend caps.",
+            &[McpProp::str_plain("model"), McpProp::str_plain("prompt"), McpProp::int_min("estimated_micro_usd", 0, None)],
             &["model", "prompt"],
-            json!({
-                "model": {"type": "string"},
-                "prompt": {"type": "string"},
-                "estimated_micro_usd": {"type": "integer"}
-            }),
         ),
-        tool_def(
+        McpToolSpec::strict(
             "cloak_pearl_audit_receipts",
             "Return recent redacted Pearl usage receipts and today's estimated spend.",
-            &[],
-            json!({ "limit": {"type": "integer", "description": "Max receipts to return (1..100, default 20)."} }),
+            &[McpProp::int("limit", "Max receipts to return (1..100, default 20).")], &[],
         ),
-    ]
+    ]));
+    defs
 }
 
 pub fn dispatch_pearl_mcp_tool(
@@ -232,9 +216,11 @@ pub fn dispatch_pearl_mcp_tool(
     }
     let state = load_pearl_state(ctx.data_dir);
     let profile = &state.profile;
-    let effective_profile = if ctx.offline_session_enforced { SecurityProfile::LocalOnly } else { ctx.security_profile };
+    let eff = if ctx.offline_session_enforced { SecurityProfile::LocalOnly } else { ctx.security_profile };
     let now = Utc::now();
     let readiness = evaluate_pearl_readiness(ctx, &state, now);
+    let a = McpArgs(args);
+
     match name {
         "cloak_pearl_status" => {
             let spend = pearl_active_spend_summary(ctx.data_dir, now);
@@ -242,11 +228,11 @@ pub fn dispatch_pearl_mcp_tool(
                 .then(|| profile.daily_spend_cap_micro_usd.saturating_sub(spend.effective_today_micro_usd));
             let sel_ok = profile.selected_model_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 .is_some_and(|sel| state.cached_catalog.as_ref().is_some_and(|c| c.models.iter().any(|m| m.id == sel)));
-            let agents: Vec<Value> = PEARL_CODING_AGENTS.iter().map(|(id, name, _)| json!({ "id": id, "name": name })).collect();
+            let agents: Vec<Value> = PEARL_CODING_AGENTS.iter().map(|(id, n, _)| json!({ "id": id, "name": n })).collect();
             Ok(json!({
                 "provider": "pearl", "offlineSessionEnforced": ctx.offline_session_enforced,
-                "allowedBySecurityProfile": !ctx.offline_session_enforced && enforce_pearl_profile(effective_profile).is_ok(),
-                "securityProfile": effective_profile.as_str(), "hasApiKey": ctx.has_api_key,
+                "allowedBySecurityProfile": !ctx.offline_session_enforced && enforce_pearl_profile(eff).is_ok(),
+                "securityProfile": eff.as_str(), "hasApiKey": ctx.has_api_key,
                 "residency": profile.residency, "residencyLabel": profile.residency.label(),
                 "residencyValid": profile.resolved_base_url().is_ok(), "resolvedBaseUrl": profile.resolved_base_url().ok(),
                 "storePrompts": profile.store_prompts, "storePromptsNotice": profile.store_prompts.honesty_label(),
@@ -263,8 +249,8 @@ pub fn dispatch_pearl_mcp_tool(
             }))
         }
         "cloak_pearl_list_models" => {
-            let q = args.get("query").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
-            let cap = args.get("capability").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase());
+            let q = a.opt_str("query").map(str::to_ascii_lowercase).unwrap_or_default();
+            let cap = a.opt_str("capability").map(str::to_ascii_lowercase);
             let Some(snap) = state.cached_catalog else {
                 let fallback = "No cached Pearl catalog yet. Connect and refresh GET /models first.";
                 return Ok(json!({
@@ -287,27 +273,27 @@ pub fn dispatch_pearl_mcp_tool(
         "cloak_pearl_validate_json" => {
             let schema = args.get("schema").ok_or_else(|| PearlError::BadRequest("Missing 'schema' object.".into()))?;
             let cand_val = match args.get("candidate").ok_or_else(|| PearlError::BadRequest("Missing 'candidate'.".into()))? {
-                Value::String(s) => serde_json::from_str::<Value>(s).map_err(|e| PearlError::SchemaInvalid(format!("Invalid JSON string: {e}")))?,
+                Value::String(s) => serde_json::from_str::<Value>(s)
+                    .map_err(|e| PearlError::SchemaInvalid(format!("Invalid JSON string: {e}")))?,
                 other => other.clone(),
             };
             serde_json::to_value(validate_json_against_schema(&cand_val, schema)).map_err(|e| PearlError::Storage(e.to_string()))
         }
         "cloak_pearl_check_tool_call" => {
-            let tool_name = args.get("name").and_then(Value::as_str).ok_or_else(|| PearlError::BadRequest("Missing 'name' string.".into()))?;
-            let tool_args = args.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+            let tool_name = a.opt_str_raw("name").ok_or_else(|| PearlError::BadRequest("Missing 'name' string.".into()))?;
+            let tool_args = a.opt_str_raw("arguments").unwrap_or("{}");
             serde_json::to_value(canonicalize_and_gate_tool_call(tool_name, tool_args, args.get("schema")))
                 .map_err(|e| PearlError::Storage(e.to_string()))
         }
         "cloak_pearl_propose_run" => {
-            enforce_pearl_profile(effective_profile)?;
+            enforce_pearl_profile(eff)?;
             if !ctx.has_api_key { return Err(PearlError::NotConfigured); }
             let base = profile.resolved_base_url()?;
             if profile.via_tor && !ctx.tor_running { return Err(PearlError::TorRequired); }
-            let model = args.get("model").and_then(Value::as_str).unwrap_or("").trim();
-            if model.is_empty() {
-                return Err(PearlError::BadRequest("Specify an explicit Pearl model ID from cloak_pearl_list_models.".into()));
-            }
-            let prompt = args.get("prompt").and_then(Value::as_str).unwrap_or("");
+            let model = a.opt_str("model").ok_or_else(|| {
+                PearlError::BadRequest("Specify an explicit Pearl model ID from cloak_pearl_list_models.".into())
+            })?;
+            let prompt = a.opt_str_raw("prompt").unwrap_or("");
             let secrets = PrivacyShield::detect_secrets(prompt);
             if !secrets.is_empty() {
                 let kinds: Vec<String> = secrets.into_iter().map(|s| s.kind).collect();
@@ -317,7 +303,7 @@ pub fn dispatch_pearl_mcp_tool(
                 PearlError::ModelNotFound(format!("{model} (no live Pearl catalog cached yet — refresh GET /models first)"))
             })?;
             let rec = resolve_model_strict(snap, model)?;
-            let est = args.get("estimated_micro_usd").and_then(Value::as_u64).unwrap_or(50_000);
+            let est = a.opt_u64("estimated_micro_usd").unwrap_or(50_000);
             let spend = pearl_active_spend_summary(ctx.data_dir, now);
             let cap_decision = check_pearl_spend_cap(profile, spend.effective_today_micro_usd, est);
             if let PearlSpendCapDecision::Blocked { reason } = cap_decision {
@@ -328,14 +314,15 @@ pub fn dispatch_pearl_mcp_tool(
                 "status": "pendingHumanApproval", "requiresOwnerAuth": ctx.is_remote_lease || est >= 500_000,
                 "model": rec.id, "residency": profile.residency, "residencyHost": preview.residency_host,
                 "viaTor": profile.via_tor, "transportLabel": preview.transport_label,
-                "privacyMaskedCount": preview.masked_pii_count, "estimatedCachedSavingsPct": preview.estimated_cached_savings_pct,
+                "privacyMaskedCount": preview.masked_pii_count,
+                "estimatedCachedSavingsPct": preview.estimated_cached_savings_pct,
                 "localAiCostMicroUsd": 0, "endpoint": format!("{base}/chat/completions"),
                 "storePromptsNotice": profile.store_prompts.honesty_label(),
                 "estimatedMicroUsd": est, "capDecision": cap_decision,
             }))
         }
         "cloak_pearl_audit_receipts" => {
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).clamp(1, 100) as usize;
+            let limit = a.clamped_usize("limit", 20, 1, 100);
             let spend = pearl_active_spend_summary(ctx.data_dir, now);
             let custom = profile.custom_base_url.as_deref();
             let items: Vec<Value> = state.recent_receipts.iter().take(limit).filter_map(|r| {

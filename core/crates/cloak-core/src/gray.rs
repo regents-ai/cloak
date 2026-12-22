@@ -17,12 +17,11 @@ use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::app_platform::OwnerOnlyJournal;
+use crate::integration_kit::{IntegrationHttp, TypedStore};
 use crate::provider_registry::ProviderRegistry;
 use crate::regents_work::validate_tor_socks_proxy;
 use crate::security_profile::SecurityProfile;
 use crate::taskmarket_tempo::TorSocksResolver;
-use crate::work_http::{read_bounded_bytes, retry_after_seconds};
 
 pub const GRAY_API_ORIGIN: &str = "https://api.gray.ai";
 pub const GRAY_CONSOLE_ORIGIN: &str = "https://gray.ai";
@@ -63,14 +62,7 @@ const MAX_URL_BYTES: usize = 2048;
 const MAX_KEY_BYTES: usize = 8192;
 
 const RESERVED_TLDS: &[&str] = &[
-    "invalid",
-    "local",
-    "internal",
-    "localhost",
-    "test",
-    "example",
-    "arpa",
-    "onion",
+    "invalid", "local", "internal", "localhost", "test", "example", "arpa", "onion",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -171,51 +163,27 @@ impl GrayRoutingHeaderConfig {
     pub fn build_header_json(&self) -> Result<String, String> {
         let mut obj = Map::new();
         obj.insert("mode".into(), json!(self.mode.as_str()));
-        if self.trusted_hosts {
-            obj.insert("trusted_hosts".into(), json!(true));
-        }
-        if self.exclude_relay_changes {
-            obj.insert("relay_changes".into(), json!("exclude"));
-        }
-        if !self.allow_fallbacks {
-            obj.insert("allow_fallbacks".into(), json!(false));
-        }
-        if !self.session_affinity {
-            obj.insert("affinity".into(), json!("off"));
-        }
-        if !self.only_refs.is_empty() {
-            let mut clean = Vec::with_capacity(self.only_refs.len());
-            for raw in &self.only_refs {
-                let t = raw.trim().to_ascii_lowercase();
-                if t.is_empty() {
-                    continue;
-                }
-                if !is_valid_gray_ref_hex(&t) {
-                    return Err(format!(
-                        "Invalid Gray route/supplier ref '{}': must be exactly 64 hex characters.",
-                        raw.trim()
-                    ));
-                }
-                clean.push(t);
+        if self.trusted_hosts { obj.insert("trusted_hosts".into(), json!(true)); }
+        if self.exclude_relay_changes { obj.insert("relay_changes".into(), json!("exclude")); }
+        if !self.allow_fallbacks { obj.insert("allow_fallbacks".into(), json!(false)); }
+        if !self.session_affinity { obj.insert("affinity".into(), json!("off")); }
+        let mut clean = Vec::with_capacity(self.only_refs.len());
+        for raw in &self.only_refs {
+            let t = raw.trim().to_ascii_lowercase();
+            if t.is_empty() { continue; }
+            if !is_valid_gray_ref_hex(&t) {
+                return Err(format!("Invalid Gray route/supplier ref '{}': must be exactly 64 hex characters.", raw.trim()));
             }
-            if !clean.is_empty() {
-                obj.insert("only".into(), json!(clean));
-            }
+            clean.push(t);
         }
-        if self.max_input_microusd_per_million.is_some()
-            || self.max_output_microusd_per_million.is_some()
-        {
+        if !clean.is_empty() { obj.insert("only".into(), json!(clean)); }
+        if self.max_input_microusd_per_million.is_some() || self.max_output_microusd_per_million.is_some() {
             let mut mp = Map::new();
-            if let Some(v) = self.max_input_microusd_per_million {
-                mp.insert("input_microusd_per_million".into(), json!(v));
-            }
-            if let Some(v) = self.max_output_microusd_per_million {
-                mp.insert("output_microusd_per_million".into(), json!(v));
-            }
+            if let Some(v) = self.max_input_microusd_per_million { mp.insert("input_microusd_per_million".into(), json!(v)); }
+            if let Some(v) = self.max_output_microusd_per_million { mp.insert("output_microusd_per_million".into(), json!(v)); }
             obj.insert("max_price".into(), Value::Object(mp));
         }
-        serde_json::to_string(&Value::Object(obj))
-            .map_err(|e| format!("Could not encode x-gray-routing JSON: {e}"))
+        serde_json::to_string(&Value::Object(obj)).map_err(|e| format!("Could not encode x-gray-routing JSON: {e}"))
     }
 }
 
@@ -369,47 +337,27 @@ fn parse_pricing_val(v: &Value) -> GrayModelPricing {
 
 fn string_vec(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
 }
 
 fn parse_usd_decimal_to_micro(v: &Value) -> Option<u64> {
-    if let Some(n) = v.as_u64() {
-        return n.checked_mul(1_000_000);
-    }
+    if let Some(n) = v.as_u64() { return n.checked_mul(1_000_000); }
     let text = match v {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
         _ => return None,
     };
-    if text.starts_with('-') || text.is_empty() {
-        return None;
-    }
-    let (whole_s, frac_s) = match text.split_once('.') {
-        Some((w, f)) => (w, f),
-        None => (text.as_str(), ""),
-    };
-    let whole: u64 = if whole_s.is_empty() {
-        0
-    } else {
-        whole_s.parse().ok()?
-    };
+    if text.starts_with('-') || text.is_empty() { return None; }
+    let (whole_s, frac_s) = text.split_once('.').unwrap_or((text.as_str(), ""));
+    let whole: u64 = if whole_s.is_empty() { 0 } else { whole_s.parse().ok()? };
     let mut frac_buf = String::with_capacity(6);
     for ch in frac_s.chars().take(6) {
-        if !ch.is_ascii_digit() {
-            return None;
-        }
+        if !ch.is_ascii_digit() { return None; }
         frac_buf.push(ch);
     }
-    while frac_buf.len() < 6 {
-        frac_buf.push('0');
-    }
-    let frac: u64 = frac_buf.parse().ok()?;
-    whole.checked_mul(1_000_000)?.checked_add(frac)
+    while frac_buf.len() < 6 { frac_buf.push('0'); }
+    whole.checked_mul(1_000_000)?.checked_add(frac_buf.parse().ok()?)
 }
 
 struct GrayModelMeta {
@@ -418,6 +366,23 @@ struct GrayModelMeta {
     context_length: Option<u64>,
     max_completion_tokens: Option<u64>,
     protocols: Vec<String>,
+}
+
+fn parse_provider_offer(p: &Value) -> Option<GrayProviderOffer> {
+    let pid = p["id"].as_str()?;
+    let sup = p["supplier"].as_str().unwrap_or("");
+    let short = sup.get(..8).unwrap_or(pid.get(..8).unwrap_or("unknown"));
+    Some(GrayProviderOffer {
+        id: pid.to_string(),
+        supplier: sup.to_string(),
+        supplier_label: format!("Provider {short}"),
+        protocol: p["protocol"].as_str().unwrap_or("open_ai_chat").to_string(),
+        confidential: p["confidential"].as_bool().unwrap_or(false),
+        capabilities: string_vec(p.get("capabilities")),
+        verification_status: p.pointer("/verification/status").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
+        compatibility_status: p.pointer("/verification/compatibility").and_then(Value::as_str).unwrap_or("not_checked").to_string(),
+        pricing: p.get("pricing").map(parse_pricing_val).unwrap_or_default(),
+    })
 }
 
 /// Parses and merges live Gray `/api/v1/catalog`, `/v1/models`, and `/api/v1/incidents` payloads.
@@ -433,166 +398,57 @@ pub fn parse_gray_catalog_snapshot(
     if let Some(bytes) = models_json {
         match serde_json::from_slice::<Value>(bytes) {
             Ok(root) => {
-                if let Some(arr) = root.get("data").and_then(Value::as_array) {
-                    for entry in arr {
-                        let Some(id) = entry.get("id").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let disp = entry
-                            .get("display_name")
-                            .or_else(|| entry.get("name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or(id)
-                            .to_string();
-                        let owner = entry
-                            .get("owned_by")
-                            .and_then(Value::as_str)
-                            .unwrap_or_else(|| id.split('/').next().unwrap_or("gray"))
-                            .to_string();
-                        let ctx =
-                            entry
-                                .get("context_length")
-                                .and_then(Value::as_u64)
-                                .or_else(|| {
-                                    entry
-                                        .pointer("/top_provider/context_length")
-                                        .and_then(Value::as_u64)
-                                });
-                        let max_out = entry
-                            .pointer("/top_provider/max_completion_tokens")
-                            .and_then(Value::as_u64);
-                        let protos: Vec<String> = entry
-                            .get("endpoints")
-                            .and_then(Value::as_array)
-                            .map(|eps| {
-                                let mut set = BTreeSet::new();
-                                for ep in eps {
-                                    if let Some(p) = ep.get("protocol").and_then(Value::as_str) {
-                                        set.insert(p.to_string());
-                                    }
-                                }
-                                set.into_iter().collect()
-                            })
-                            .unwrap_or_default();
-                        meta_by_id.insert(
-                            id.to_string(),
-                            GrayModelMeta {
-                                display_name: disp,
-                                owner,
-                                context_length: ctx,
-                                max_completion_tokens: max_out,
-                                protocols: protos,
-                            },
-                        );
-                    }
+                for entry in root["data"].as_array().into_iter().flatten() {
+                    let Some(id) = entry["id"].as_str() else { continue; };
+                    let protos: Vec<String> = entry["endpoints"].as_array().map(|eps| {
+                        eps.iter().filter_map(|e| e["protocol"].as_str().map(str::to_string))
+                            .collect::<BTreeSet<_>>().into_iter().collect()
+                    }).unwrap_or_default();
+                    let disp = entry.get("display_name").or_else(|| entry.get("name"))
+                        .and_then(Value::as_str).unwrap_or(id);
+                    meta_by_id.insert(id.to_string(), GrayModelMeta {
+                        display_name: disp.to_string(),
+                        owner: entry["owned_by"].as_str().unwrap_or_else(|| id.split('/').next().unwrap_or("gray")).to_string(),
+                        context_length: entry["context_length"].as_u64()
+                            .or_else(|| entry.pointer("/top_provider/context_length").and_then(Value::as_u64)),
+                        max_completion_tokens: entry.pointer("/top_provider/max_completion_tokens").and_then(Value::as_u64),
+                        protocols: protos,
+                    });
                 }
             }
             Err(_) => warnings.push("v1/models returned unreadable JSON".into()),
         }
     }
 
-    let mut models = Vec::new();
-    let mut seen_ids = BTreeSet::new();
+    let (mut models, mut seen_ids) = (Vec::new(), BTreeSet::new());
     if let Some(bytes) = catalog_json {
         match serde_json::from_slice::<Value>(bytes) {
             Ok(root) => {
-                if let Some(arr) = root.get("models").and_then(Value::as_array) {
-                    for entry in arr {
-                        let Some(id) = entry.get("id").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        seen_ids.insert(id.to_string());
-                        let meta = meta_by_id.get(id);
-                        let providers: Vec<GrayProviderOffer> = entry
-                            .get("providers")
-                            .and_then(Value::as_array)
-                            .map(|ps| {
-                                ps.iter()
-                                    .filter_map(|p| {
-                                        let pid = p.get("id").and_then(Value::as_str)?;
-                                        let sup =
-                                            p.get("supplier").and_then(Value::as_str).unwrap_or("");
-                                        let short = sup
-                                            .get(..8)
-                                            .unwrap_or(pid.get(..8).unwrap_or("unknown"));
-                                        Some(GrayProviderOffer {
-                                            id: pid.to_string(),
-                                            supplier: sup.to_string(),
-                                            supplier_label: format!("Provider {short}"),
-                                            protocol: p
-                                                .get("protocol")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("open_ai_chat")
-                                                .to_string(),
-                                            confidential: p
-                                                .get("confidential")
-                                                .and_then(Value::as_bool)
-                                                .unwrap_or(false),
-                                            capabilities: string_vec(p.get("capabilities")),
-                                            verification_status: p
-                                                .pointer("/verification/status")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("not_checked")
-                                                .to_string(),
-                                            compatibility_status: p
-                                                .pointer("/verification/compatibility")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("not_checked")
-                                                .to_string(),
-                                            pricing: p
-                                                .get("pricing")
-                                                .map(parse_pricing_val)
-                                                .unwrap_or_default(),
-                                        })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let mut caps = BTreeSet::new();
-                        for p in &providers {
-                            for c in &p.capabilities {
-                                caps.insert(c.clone());
-                            }
-                        }
-                        let mut protos = string_vec(entry.get("protocols"));
-                        if protos.is_empty()
-                            && let Some(m) = meta
-                        {
-                            protos = m.protocols.clone();
-                        }
-                        let provider_count = entry
-                            .get("provider_count")
-                            .and_then(Value::as_u64)
-                            .and_then(|n| u32::try_from(n).ok())
-                            .unwrap_or(providers.len() as u32);
-                        models.push(GrayCatalogModel {
-                            id: id.to_string(),
-                            display_name: meta
-                                .map(|m| m.display_name.clone())
-                                .unwrap_or_else(|| id.to_string()),
-                            owned_by: meta
-                                .map(|m| m.owner.clone())
-                                .unwrap_or_else(|| id.split('/').next().unwrap_or("gray").into()),
-                            available: entry
-                                .get("available")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(provider_count > 0),
-                            model_checked: entry
-                                .get("model_checked")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
-                            provider_count,
-                            protocols: protos,
-                            context_length: meta.and_then(|m| m.context_length),
-                            max_completion_tokens: meta.and_then(|m| m.max_completion_tokens),
-                            capabilities: caps.into_iter().collect(),
-                            pricing: entry
-                                .get("pricing")
-                                .map(parse_pricing_val)
-                                .unwrap_or_default(),
-                            providers,
-                        });
-                    }
+                for entry in root["models"].as_array().into_iter().flatten() {
+                    let Some(id) = entry["id"].as_str() else { continue; };
+                    seen_ids.insert(id.to_string());
+                    let meta = meta_by_id.get(id);
+                    let providers: Vec<GrayProviderOffer> = entry["providers"].as_array()
+                        .map(|ps| ps.iter().filter_map(parse_provider_offer).collect()).unwrap_or_default();
+                    let caps: Vec<String> = providers.iter().flat_map(|p| p.capabilities.iter().cloned())
+                        .collect::<BTreeSet<_>>().into_iter().collect();
+                    let mut protos = string_vec(entry.get("protocols"));
+                    if protos.is_empty() && let Some(m) = meta { protos = m.protocols.clone(); }
+                    let provider_count = entry["provider_count"].as_u64()
+                        .and_then(|n| u32::try_from(n).ok()).unwrap_or(providers.len() as u32);
+                    models.push(GrayCatalogModel {
+                        id: id.to_string(),
+                        display_name: meta.map_or_else(|| id.to_string(), |m| m.display_name.clone()),
+                        owned_by: meta.map_or_else(|| id.split('/').next().unwrap_or("gray").into(), |m| m.owner.clone()),
+                        available: entry["available"].as_bool().unwrap_or(provider_count > 0),
+                        model_checked: entry["model_checked"].as_bool().unwrap_or(false),
+                        provider_count, protocols: protos,
+                        context_length: meta.and_then(|m| m.context_length),
+                        max_completion_tokens: meta.and_then(|m| m.max_completion_tokens),
+                        capabilities: caps,
+                        pricing: entry.get("pricing").map(parse_pricing_val).unwrap_or_default(),
+                        providers,
+                    });
                 }
             }
             Err(_) => warnings.push("catalog returned unreadable JSON".into()),
@@ -600,57 +456,29 @@ pub fn parse_gray_catalog_snapshot(
     }
 
     for (id, meta) in meta_by_id {
-        if seen_ids.contains(&id) {
-            continue;
-        }
+        if seen_ids.contains(&id) { continue; }
         models.push(GrayCatalogModel {
-            id,
-            display_name: meta.display_name,
-            owned_by: meta.owner,
-            available: true,
-            protocols: meta.protocols,
-            context_length: meta.context_length,
-            max_completion_tokens: meta.max_completion_tokens,
-            ..Default::default()
+            id, display_name: meta.display_name, owned_by: meta.owner, available: true,
+            protocols: meta.protocols, context_length: meta.context_length,
+            max_completion_tokens: meta.max_completion_tokens, ..Default::default()
         });
     }
-
     models.sort_by(|a, b| {
-        b.available
-            .cmp(&a.available)
-            .then_with(|| b.model_checked.cmp(&a.model_checked))
-            .then_with(|| a.id.cmp(&b.id))
+        b.available.cmp(&a.available).then_with(|| b.model_checked.cmp(&a.model_checked)).then_with(|| a.id.cmp(&b.id))
     });
 
     let mut incidents = Vec::new();
     if let Some(bytes) = incidents_json {
         if let Ok(root) = serde_json::from_slice::<Value>(bytes) {
-            if let Some(arr) = root.get("incidents").and_then(Value::as_array) {
-                for item in arr {
-                    let title = item
-                        .get("title")
-                        .or_else(|| item.get("summary"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Active incident")
-                        .to_string();
-                    incidents.push(GrayIncidentSummary {
-                        id: item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        title,
-                        status: item
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("open")
-                            .to_string(),
-                        updated_at: item
-                            .get("updated_at")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    });
-                }
+            for item in root["incidents"].as_array().into_iter().flatten() {
+                let title = item.get("title").or_else(|| item.get("summary"))
+                    .and_then(Value::as_str).unwrap_or("Active incident").to_string();
+                incidents.push(GrayIncidentSummary {
+                    id: item["id"].as_str().unwrap_or("").to_string(),
+                    title,
+                    status: item["status"].as_str().unwrap_or("open").to_string(),
+                    updated_at: item["updated_at"].as_str().map(str::to_string),
+                });
             }
         } else {
             warnings.push("incidents returned unreadable JSON".into());
@@ -658,48 +486,30 @@ pub fn parse_gray_catalog_snapshot(
     }
 
     GrayCatalogSnapshot {
-        models,
-        incidents,
-        disclosures: GrayDisclosureFacts::default(),
-        rate_limit_retry_after_secs,
-        warnings,
-        fetched_at,
+        models, incidents, disclosures: GrayDisclosureFacts::default(),
+        rate_limit_retry_after_secs, warnings, fetched_at,
     }
 }
 
-const GRAY_MISSING_TOR_MSG: &str = "Tor routing is enabled for MegaETH Gray.ai and Tor is stopped. Start Tor or turn off Tor routing.";
+const GRAY_MISSING_TOR_MSG: &str =
+    "Tor routing is enabled for MegaETH Gray.ai and Tor is stopped. Start Tor or turn off Tor routing.";
 
-fn build_gray_http_client(
-    via_tor: bool,
-    tor_socks_proxy: Option<&str>,
-) -> Result<(Client, TorSocksResolver), String> {
+fn build_gray_http_client(via_tor: bool, tor_socks_proxy: Option<&str>) -> Result<(Client, TorSocksResolver), String> {
     validate_tor_socks_proxy(via_tor, tor_socks_proxy, GRAY_MISSING_TOR_MSG)?;
     let resolver = TorSocksResolver::new(tor_socks_proxy.map(str::to_string));
     let client = resolver.build_http_client(
-        via_tor,
-        Duration::from_secs(20),
-        None,
-        GRAY_MISSING_TOR_MSG,
-        |e| e,
-        |e| format!("Could not initialize Gray HTTP client: {e}"),
+        via_tor, Duration::from_secs(20), None, GRAY_MISSING_TOR_MSG,
+        |e| e, |e| format!("Could not initialize Gray HTTP client: {e}"),
     )?;
     Ok((client, resolver))
 }
 
-fn ensure_gray_network_allowed(
-    profile: SecurityProfile,
-    offline_session_enforced: bool,
-) -> Result<(), String> {
+fn ensure_gray_network_allowed(profile: SecurityProfile, offline_session_enforced: bool) -> Result<(), String> {
     if offline_session_enforced {
-        return Err(
-            "Offline Session is active — MegaETH Gray.ai network requests are paused.".into(),
-        );
+        return Err("Offline Session is active — MegaETH Gray.ai network requests are paused.".into());
     }
     if profile != SecurityProfile::PrivateCloud {
-        return Err(
-            "MegaETH Gray.ai requires Cloud allowed. Disabled under Local only and zkAPI only."
-                .into(),
-        );
+        return Err("MegaETH Gray.ai requires Cloud allowed. Disabled under Local only and zkAPI only.".into());
     }
     Ok(())
 }
@@ -715,25 +525,19 @@ pub async fn fetch_gray_catalog_snapshot(
     ensure_gray_network_allowed(profile, offline_session_enforced)?;
     let reg = ProviderRegistry::bundled();
     for url in [GRAY_CATALOG_URL, GRAY_MODELS_URL, GRAY_INCIDENTS_URL] {
-        reg.validate_url("gray", url)
-            .map_err(|e| format!("Origin check blocked Gray URL: {e}"))?;
+        reg.validate_url("gray", url).map_err(|e| format!("Origin check blocked Gray URL: {e}"))?;
     }
     let (client, _tor_resolver) = build_gray_http_client(via_tor, tor_socks_proxy)?;
 
     async fn get_one(client: &Client, url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
-        let mut resp = client
-            .get(url)
-            .header("accept", "application/json")
-            .send()
-            .await
+        let mut resp = client.get(url).header("accept", "application/json").send().await
             .map_err(|e| format!("network error: {e}"))?;
         let status = resp.status().as_u16();
-        let ra = retry_after_seconds(resp.headers());
+        let ra = IntegrationHttp::retry_after_secs(resp.headers());
         if (300..400).contains(&status) {
             return Err("redirect refused (origin-pinned transport)".into());
         }
-        let body = read_bounded_bytes(&mut resp, MAX_TELEMETRY_BYTES)
-            .await
+        let body = IntegrationHttp::read_bounded(&mut resp, MAX_TELEMETRY_BYTES).await
             .map_err(|_| "response exceeded 2 MiB safety cap or failed to read".to_string())?;
         Ok((status, ra, body))
     }
@@ -752,30 +556,13 @@ pub async fn fetch_gray_catalog_snapshot(
             None
         }
         Ok((code, _, body)) if (200..300).contains(&code) => Some(body),
-        Ok((code, _, _)) => {
-            warnings.push(format!("{name} returned HTTP {code}"));
-            None
-        }
-        Err(err) => {
-            warnings.push(format!("{name} unavailable ({err})"));
-            None
-        }
+        Ok((code, _, _)) => { warnings.push(format!("{name} returned HTTP {code}")); None }
+        Err(err) => { warnings.push(format!("{name} unavailable ({err})")); None }
     };
-
-    let (cat_b, mod_b, inc_b) = (
-        take(cat_r, "catalog"),
-        take(mod_r, "models"),
-        take(inc_r, "incidents"),
-    );
-    if cat_b.is_none() && mod_b.is_none() {
-        return Err(warnings.join("; "));
-    }
+    let (cat_b, mod_b, inc_b) = (take(cat_r, "catalog"), take(mod_r, "models"), take(inc_r, "incidents"));
+    if cat_b.is_none() && mod_b.is_none() { return Err(warnings.join("; ")); }
     Ok(parse_gray_catalog_snapshot(
-        cat_b.as_deref(),
-        mod_b.as_deref(),
-        inc_b.as_deref(),
-        warnings,
-        retry_after,
+        cat_b.as_deref(), mod_b.as_deref(), inc_b.as_deref(), warnings, retry_after,
         Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     ))
 }
@@ -791,26 +578,18 @@ pub async fn fetch_gray_key_status(
 ) -> Result<GrayKeyStatus, String> {
     ensure_gray_network_allowed(profile, offline_session_enforced)?;
     let key = api_key.trim();
-    if key.is_empty() {
-        return Err("Save your Gray API key (gray_key_...) first.".into());
-    }
-    ProviderRegistry::bundled()
-        .validate_url("gray", GRAY_KEY_URL)
+    if key.is_empty() { return Err("Save your Gray API key (gray_key_...) first.".into()); }
+    ProviderRegistry::bundled().validate_url("gray", GRAY_KEY_URL)
         .map_err(|e| format!("Origin check blocked Gray key URL: {e}"))?;
     let (client, _tor_resolver) = build_gray_http_client(via_tor, tor_socks_proxy)?;
-    let mut resp = client
-        .get(GRAY_KEY_URL)
-        .header("accept", "application/json")
-        .header("authorization", format!("Bearer {key}"))
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach Gray /v1/key: {e}"))?;
+    let mut resp = client.get(GRAY_KEY_URL)
+        .header("accept", "application/json").header("authorization", format!("Bearer {key}"))
+        .send().await.map_err(|e| format!("Could not reach Gray /v1/key: {e}"))?;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
         return Err("Gray /v1/key redirect refused (origin-pinned transport).".into());
     }
-    let body = read_bounded_bytes(&mut resp, 256 * 1024)
-        .await
+    let body = IntegrationHttp::read_bounded(&mut resp, 256 * 1024).await
         .map_err(|_| "Gray /v1/key response exceeded safety cap.".to_string())?;
     if !(200..300).contains(&status) {
         return Err(match status {
@@ -823,32 +602,14 @@ pub async fn fetch_gray_key_status(
     let val: Value = serde_json::from_slice(&body)
         .map_err(|_| "Gray /v1/key returned unreadable JSON.".to_string())?;
     let data = val.get("data").unwrap_or(&val);
-    let balance = data
-        .get("balance_microusd")
-        .and_then(Value::as_u64)
-        .or_else(|| data.get("balance").and_then(parse_usd_decimal_to_micro));
-    let limit_rem = data
-        .get("limit_remaining_microusd")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            data.get("limit_remaining")
-                .and_then(parse_usd_decimal_to_micro)
-        });
     Ok(GrayKeyStatus {
-        name: data
-            .get("name")
-            .or_else(|| data.get("label"))
-            .and_then(Value::as_str)
-            .unwrap_or("Gray API Key")
-            .to_string(),
-        balance_micro_usd: balance,
-        limit_remaining_micro_usd: limit_rem,
-        limit_reset_unix: data.get("limit_reset").and_then(Value::as_u64),
-        trusted_hosts_only: data
-            .get("trusted_hosts_only")
-            .or_else(|| data.get("trusted_hosts"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        name: data.get("name").or_else(|| data.get("label")).and_then(Value::as_str).unwrap_or("Gray API Key").to_string(),
+        balance_micro_usd: data["balance_microusd"].as_u64().or_else(|| data.get("balance").and_then(parse_usd_decimal_to_micro)),
+        limit_remaining_micro_usd: data["limit_remaining_microusd"].as_u64()
+            .or_else(|| data.get("limit_remaining").and_then(parse_usd_decimal_to_micro)),
+        limit_reset_unix: data["limit_reset"].as_u64(),
+        trusted_hosts_only: data.get("trusted_hosts_only").or_else(|| data.get("trusted_hosts"))
+            .and_then(Value::as_bool).unwrap_or(false),
         allowed_models: string_vec(data.get("models")),
         fetched_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     })
@@ -856,24 +617,14 @@ pub async fn fetch_gray_key_status(
 
 /// Strictly side-effect-free read of cached Gray catalog snapshot (never creates files).
 pub fn load_cached_gray_catalog_snapshot(data_dir: &Path) -> Option<GrayCatalogSnapshot> {
-    let path = data_dir.join("gray").join("catalog_cache.json");
-    OwnerOnlyJournal::<GrayCatalogSnapshot>::new(path)
-        .load_read_only()
-        .ok()
-        .filter(|s| !s.fetched_at.is_empty())
+    TypedStore::<GrayCatalogSnapshot>::new(data_dir.join("gray/catalog_cache.json"))
+        .load_read_only().ok().filter(|s| !s.fetched_at.is_empty())
 }
 
 /// Atomically persists a freshly fetched Gray catalog snapshot with owner-only permissions.
-pub fn save_cached_gray_catalog_snapshot(
-    data_dir: &Path,
-    snapshot: &GrayCatalogSnapshot,
-) -> Result<(), String> {
-    let path = data_dir.join("gray").join("catalog_cache.json");
-    OwnerOnlyJournal::<GrayCatalogSnapshot>::new(path)
-        .mutate(|slot| {
-            *slot = snapshot.clone();
-            Ok(())
-        })
+pub fn save_cached_gray_catalog_snapshot(data_dir: &Path, snapshot: &GrayCatalogSnapshot) -> Result<(), String> {
+    TypedStore::<GrayCatalogSnapshot>::new(data_dir.join("gray/catalog_cache.json"))
+        .mutate(|slot| { *slot = snapshot.clone(); Ok(()) })
         .map_err(|e| e.to_string())
 }
 
@@ -910,37 +661,26 @@ impl GrayProviderProtocol {
         (Self::Videos, "OpenAI Videos v2.5"),
     ];
 
-    pub const fn as_str(self) -> &'static str {
+    const fn meta(self) -> (&'static str, bool, &'static str) {
         match self {
-            Self::OpenAiChat => "open_ai_chat",
-            Self::OpenAiResponses => "open_ai_responses",
-            Self::AnthropicMessages => "anthropic_messages",
-            Self::Gemini => "gemini",
-            Self::AwsBedrock => "aws_bedrock",
-            Self::Embeddings => "embeddings",
-            Self::Images => "images",
-            Self::ImageEdits => "image_edits",
-            Self::Speech => "speech",
-            Self::Transcriptions => "transcriptions",
-            Self::Translations => "translations",
-            Self::Videos => "open_ai_videos",
-            Self::Rerank => "rerank",
+            Self::OpenAiChat => ("open_ai_chat", false, "/v1/chat/completions"),
+            Self::OpenAiResponses => ("open_ai_responses", false, "/v1/responses"),
+            Self::AnthropicMessages => ("anthropic_messages", false, "/v1/messages"),
+            Self::Gemini => ("gemini", false, "/v1beta/models/<model>:generateContent"),
+            Self::AwsBedrock => ("aws_bedrock", false, "/model/<url-encoded-arn>/converse"),
+            Self::Embeddings => ("embeddings", true, "/v1/embeddings"),
+            Self::Images => ("images", true, "/v1/images/generations"),
+            Self::ImageEdits => ("image_edits", true, "/v1/images/edits"),
+            Self::Speech => ("speech", true, "/v1/audio/speech"),
+            Self::Transcriptions => ("transcriptions", true, "/v1/audio/transcriptions"),
+            Self::Translations => ("translations", true, "/v1/audio/translations"),
+            Self::Videos => ("open_ai_videos", true, "/v1/videos"),
+            Self::Rerank => ("rerank", true, "/v1/rerank"),
         }
     }
-
-    pub const fn is_section13(self) -> bool {
-        matches!(
-            self,
-            Self::Embeddings
-                | Self::Images
-                | Self::ImageEdits
-                | Self::Speech
-                | Self::Transcriptions
-                | Self::Translations
-                | Self::Videos
-                | Self::Rerank
-        )
-    }
+    pub const fn as_str(self) -> &'static str { self.meta().0 }
+    pub const fn is_section13(self) -> bool { self.meta().1 }
+    fn default_suffix(self) -> &'static str { self.meta().2 }
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -957,24 +697,6 @@ impl GrayProviderProtocol {
             "videos" | "open_ai_videos" => Self::Videos,
             "rerank" => Self::Rerank,
             _ => Self::OpenAiChat,
-        }
-    }
-
-    fn default_suffix(self) -> &'static str {
-        match self {
-            Self::OpenAiChat => "/v1/chat/completions",
-            Self::OpenAiResponses => "/v1/responses",
-            Self::AnthropicMessages => "/v1/messages",
-            Self::Gemini => "/v1beta/models/<model>:generateContent",
-            Self::AwsBedrock => "/model/<url-encoded-arn>/converse",
-            Self::Embeddings => "/v1/embeddings",
-            Self::Images => "/v1/images/generations",
-            Self::ImageEdits => "/v1/images/edits",
-            Self::Speech => "/v1/audio/speech",
-            Self::Transcriptions => "/v1/audio/transcriptions",
-            Self::Translations => "/v1/audio/translations",
-            Self::Videos => "/v1/videos",
-            Self::Rerank => "/v1/rerank",
         }
     }
 }
@@ -1066,9 +788,7 @@ fn is_valid_gray_public_host(host: &str) -> Result<(), String> {
         return Err("Host must be 1–253 characters (Clause 9.3).".into());
     }
     if host.parse::<IpAddr>().is_ok() || host.starts_with('[') {
-        return Err(
-            "Host must be a public domain name, never an IP address (Clauses 1.2 & 9.3).".into(),
-        );
+        return Err("Host must be a public domain name, never an IP address (Clauses 1.2 & 9.3).".into());
     }
     if host != host.to_ascii_lowercase() {
         return Err("Host must be lowercase ASCII (Clause 9.3).".into());
@@ -1077,91 +797,57 @@ fn is_valid_gray_public_host(host: &str) -> Result<(), String> {
     if labels.len() < 2 {
         return Err("Host must have at least two DNS labels (Clause 9.3).".into());
     }
-    let tld = *labels.last().unwrap_or(&"");
-    if !tld.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) {
+    if !labels.last().copied().unwrap_or("").bytes().next().is_some_and(|b| b.is_ascii_lowercase()) {
         return Err("Top-level domain must start with a lowercase letter (Clause 9.3).".into());
     }
     for label in &labels {
         let ok = (1..=63).contains(&label.len())
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !ok {
-            return Err(format!("Invalid DNS label '{label}' (Clause 9.3)."));
-        }
+            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !ok { return Err(format!("Invalid DNS label '{label}' (Clause 9.3).")); }
     }
     if host == "gray.ai" || host.ends_with(".gray.ai") {
         return Err("Host must not be under Gray's own domain gray.ai (Clauses 1.2 & 9.3).".into());
     }
     for reserved in RESERVED_TLDS {
         if host == *reserved || host.ends_with(&format!(".{reserved}")) {
-            return Err(format!(
-                "Reserved domain '.{reserved}' is refused (Clause 9.3)."
-            ));
+            return Err(format!("Reserved domain '.{reserved}' is refused (Clause 9.3)."));
         }
     }
     Ok(())
 }
 
 fn parse_bedrock_region_from_host(host: &str) -> Option<&str> {
-    let rest = host.strip_prefix("bedrock-runtime.")?;
-    let region = rest.strip_suffix(".amazonaws.com")?;
+    let region = host.strip_prefix("bedrock-runtime.")?.strip_suffix(".amazonaws.com")?;
     (!region.is_empty() && !region.contains('.')).then_some(region)
 }
 
 fn parse_bedrock_region_from_arn(arn: &str) -> Option<&str> {
     let mut parts = arn.trim().split(':');
     let (p0, p1, p2, region) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if p0 == "arn" && p1.starts_with("aws") && p2 == "bedrock" && !region.is_empty() {
-        Some(region)
-    } else {
-        None
-    }
+    (p0 == "arn" && p1.starts_with("aws") && p2 == "bedrock" && !region.is_empty()).then_some(region)
 }
 
 /// Validates a Direct API provider endpoint offline against Gray Inference API Standard v2.9.
-pub fn validate_gray_provider_endpoint(
-    input: &GrayEndpointValidationInput,
-) -> GrayEndpointValidationReport {
+pub fn validate_gray_provider_endpoint(input: &GrayEndpointValidationInput) -> GrayEndpointValidationReport {
     let mut report = GrayEndpointValidationReport::default();
     let mut push = |clause: &str, passed: bool, level: &str, msg: String| {
         if !passed {
-            if level == "must" {
-                report
-                    .blocking_issues
-                    .push(format!("Clause {clause}: {msg}"));
-            } else {
-                report.advisories.push(format!("Clause {clause}: {msg}"));
-            }
+            let line = format!("Clause {clause}: {msg}");
+            if level == "must" { report.blocking_issues.push(line); } else { report.advisories.push(line); }
         }
-        report.checks.push(GrayClauseCheck {
-            clause: clause.into(),
-            passed,
-            level: level.into(),
-            message: msg,
-        });
+        report.checks.push(GrayClauseCheck { clause: clause.into(), passed, level: level.into(), message: msg });
     };
 
     let raw = input.base_url.trim();
     if raw.is_empty() {
-        push(
-            "1.1",
-            false,
-            "must",
-            "Enter your public HTTPS API base URL (e.g. https://api.example.com/v1).".into(),
-        );
+        push("1.1", false, "must", "Enter your public HTTPS API base URL (e.g. https://api.example.com/v1).".into());
         return report;
     }
-
-    // Convenience: detect AWS Bedrock application inference profile ARN pasted in base URL.
     let (effective_url, effective_arn) = if raw.starts_with("arn:") {
         if let Some(region) = parse_bedrock_region_from_arn(raw) {
-            (
-                format!("https://bedrock-runtime.{region}.amazonaws.com"),
-                Some(raw.to_string()),
-            )
+            (format!("https://bedrock-runtime.{region}.amazonaws.com"), Some(raw.to_string()))
         } else {
             push("1.1", false, "must", "Unrecognized ARN; paste a valid AWS Bedrock inference profile ARN or https:// base URL.".into());
             return report;
@@ -1171,242 +857,123 @@ pub fn validate_gray_provider_endpoint(
     };
 
     let len_ok = effective_url.len() <= MAX_URL_BYTES;
-    push(
-        "1.4",
-        len_ok,
-        "must",
-        if len_ok {
-            "Base URL length within 2048-byte bound.".into()
-        } else {
-            format!("Base URL exceeds {MAX_URL_BYTES} bytes.")
-        },
-    );
+    push("1.4", len_ok, "must", if len_ok {
+        "Base URL length within 2048-byte bound.".into()
+    } else {
+        format!("Base URL exceeds {MAX_URL_BYTES} bytes.")
+    });
 
     let parsed = match Url::parse(&effective_url) {
         Ok(u) => u,
-        Err(e) => {
-            push("1.1", false, "must", format!("Malformed base URL: {e}"));
-            return report;
-        }
+        Err(e) => { push("1.1", false, "must", format!("Malformed base URL: {e}")); return report; }
     };
 
     let https_ok = parsed.scheme() == "https";
-    push(
-        "1.1",
-        https_ok,
-        "must",
-        if https_ok {
-            "Uses https:// transport.".into()
-        } else {
-            "Base URL must start with https://.".into()
-        },
-    );
+    push("1.1", https_ok, "must",
+        if https_ok { "Uses https:// transport." } else { "Base URL must start with https://." }.into());
 
     let port_ok = parsed.port().is_none() || parsed.port() == Some(443);
-    push(
-        "1.5/9.2",
-        port_ok,
-        "must",
-        if port_ok {
-            "Uses default port 443 (required by Gray's Intel TDX confidential VM).".into()
-        } else {
-            format!(
-                "Port {} is refused; Gray's confidential VM connects to port 443 only.",
-                parsed.port().unwrap_or(0)
-            )
-        },
-    );
+    push("1.5/9.2", port_ok, "must", if port_ok {
+        "Uses default port 443 (required by Gray's Intel TDX confidential VM).".into()
+    } else {
+        format!("Port {} is refused; Gray's confidential VM connects to port 443 only.", parsed.port().unwrap_or(0))
+    });
 
-    let has_azure_ver = parsed
-        .query()
-        .is_some_and(|q| q.to_ascii_lowercase().contains("api-version"));
-    let clean_url_ok = parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none();
-    push(
-        if has_azure_ver { "8.3/1.4" } else { "1.4/9.2" },
-        clean_url_ok,
-        "must",
-        if clean_url_ok {
-            "No embedded credentials, query string, or URL fragment.".into()
-        } else if has_azure_ver {
-            "Azure OpenAI ?api-version deployment URLs are unsupported (Clause 8.3).".into()
-        } else {
-            "Base URL must omit username, password, query (?...), and fragment (#...).".into()
-        },
-    );
+    let has_azure_ver = parsed.query().is_some_and(|q| q.to_ascii_lowercase().contains("api-version"));
+    let clean_url_ok = parsed.username().is_empty() && parsed.password().is_none()
+        && parsed.query().is_none() && parsed.fragment().is_none();
+    push(if has_azure_ver { "8.3/1.4" } else { "1.4/9.2" }, clean_url_ok, "must", if clean_url_ok {
+        "No embedded credentials, query string, or URL fragment."
+    } else if has_azure_ver {
+        "Azure OpenAI ?api-version deployment URLs are unsupported (Clause 8.3)."
+    } else {
+        "Base URL must omit username, password, query (?...), and fragment (#...)."
+    }.into());
 
     let host = parsed.host_str().unwrap_or("");
-    let raw_host_slice = effective_url
-        .strip_prefix("https://")
-        .or_else(|| effective_url.strip_prefix("http://"))
-        .unwrap_or("")
-        .split(['/', '?', '#', ':'])
-        .next()
-        .unwrap_or(host);
+    let raw_host_slice = effective_url.strip_prefix("https://").or_else(|| effective_url.strip_prefix("http://"))
+        .unwrap_or("").split(['/', '?', '#', ':']).next().unwrap_or(host);
     match is_valid_gray_public_host(raw_host_slice) {
-        Ok(()) => push(
-            "1.2/9.3",
-            true,
-            "must",
-            format!("Valid lowercase public domain '{host}'."),
-        ),
+        Ok(()) => push("1.2/9.3", true, "must", format!("Valid lowercase public domain '{host}'.")),
         Err(msg) => push("1.2/9.3", false, "must", msg),
     }
 
     let is_bedrock = input.protocol == GrayProviderProtocol::AwsBedrock
-        || host.starts_with("bedrock-runtime.")
-        || host.contains("bedrock-mantle.");
+        || host.starts_with("bedrock-runtime.") || host.contains("bedrock-mantle.");
     report.is_bedrock = is_bedrock;
-
     if is_bedrock {
         let mantle_bad = host.contains("bedrock-mantle");
-        if mantle_bad {
-            push(
-                "9.1",
-                false,
-                "must",
-                "bedrock-mantle endpoints are not supported by Gray.".into(),
-            );
-        }
+        if mantle_bad { push("9.1", false, "must", "bedrock-mantle endpoints are not supported by Gray.".into()); }
         if let Some(region) = parse_bedrock_region_from_host(host) {
-            let unsupported_region = region.starts_with("cn-") || region.starts_with("us-gov-");
-            push(
-                "9.1",
-                !unsupported_region,
-                "must",
-                if unsupported_region {
-                    format!("AWS Bedrock region '{region}' (China/GovCloud) is unsupported.")
-                } else {
-                    format!("Commercial AWS Bedrock region '{region}' detected.")
-                },
-            );
-            if let Some(arn) = effective_arn
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && let Some(arn_region) = parse_bedrock_region_from_arn(arn)
+            let unsupported = region.starts_with("cn-") || region.starts_with("us-gov-");
+            push("9.1", !unsupported, "must", if unsupported {
+                format!("AWS Bedrock region '{region}' (China/GovCloud) is unsupported.")
+            } else {
+                format!("Commercial AWS Bedrock region '{region}' detected.")
+            });
+            if let Some(arn_region) = effective_arn.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                .and_then(parse_bedrock_region_from_arn)
             {
-                let match_ok = arn_region == region;
-                push(
-                    "9.1",
-                    match_ok,
-                    "must",
-                    if match_ok {
-                        format!(
-                            "Bedrock profile ARN region ({arn_region}) matches endpoint region."
-                        )
-                    } else {
-                        format!(
-                            "Bedrock ARN region '{arn_region}' does not match base URL region '{region}'."
-                        )
-                    },
-                );
+                let ok = arn_region == region;
+                push("9.1", ok, "must", if ok {
+                    format!("Bedrock profile ARN region ({arn_region}) matches endpoint region.")
+                } else {
+                    format!("Bedrock ARN region '{arn_region}' does not match base URL region '{region}'.")
+                });
             }
         } else if !mantle_bad {
-            push(
-                "9.1",
-                false,
-                "must",
-                "AWS Bedrock address must be https://bedrock-runtime.<region>.amazonaws.com."
-                    .into(),
-            );
+            push("9.1", false, "must", "AWS Bedrock address must be https://bedrock-runtime.<region>.amazonaws.com.".into());
         }
         if input.key_starts_with_bedrock_short_term {
-            push(
-                "3.2",
-                false,
-                "must",
-                "Short-term Bedrock keys (bedrock-api-key-...) expire in <=12h and are refused; use a long-term Bedrock API key.".into(),
-            );
+            push("3.2", false, "must", concat!(
+                "Short-term Bedrock keys (bedrock-api-key-...) expire in <=12h and are refused; ",
+                "use a long-term Bedrock API key."
+            ).into());
         }
     }
 
-    // Clause 3.1 / 3.2: auth header compatibility & key shape
     let auth_ok = if input.protocol.is_section13() || is_bedrock {
         input.auth_header == GrayProviderAuthHeader::AuthorizationBearer
     } else {
         match input.auth_header {
             GrayProviderAuthHeader::AuthorizationBearer => true,
-            GrayProviderAuthHeader::AnthropicApiKey => {
-                input.protocol == GrayProviderProtocol::AnthropicMessages
-            }
+            GrayProviderAuthHeader::AnthropicApiKey => input.protocol == GrayProviderProtocol::AnthropicMessages,
             GrayProviderAuthHeader::GeminiApiKey => input.protocol == GrayProviderProtocol::Gemini,
         }
     };
-    push(
-        "3.1",
-        auth_ok,
-        "must",
-        if auth_ok {
-            format!(
-                "Auth header '{}' matches protocol {}.",
-                input.auth_header.header_name(),
-                input.protocol.as_str()
-            )
-        } else {
-            format!(
-                "Protocol '{}' requires Authorization: Bearer (or its own protocol header).",
-                input.protocol.as_str()
-            )
-        },
-    );
+    push("3.1", auth_ok, "must", if auth_ok {
+        format!("Auth header '{}' matches protocol {}.", input.auth_header.header_name(), input.protocol.as_str())
+    } else {
+        format!("Protocol '{}' requires Authorization: Bearer (or its own protocol header).", input.protocol.as_str())
+    });
 
     if let Some(klen) = input.key_byte_len {
         let key_ok = klen > 0 && klen <= MAX_KEY_BYTES && !input.key_has_control_chars;
-        push(
-            "3.2",
-            key_ok,
-            "must",
-            if key_ok {
-                "Dedicated API key length and character set valid.".into()
-            } else {
-                format!("API key must be 1..={MAX_KEY_BYTES} bytes with no control characters.")
-            },
-        );
+        push("3.2", key_ok, "must", if key_ok {
+            "Dedicated API key length and character set valid.".into()
+        } else {
+            format!("API key must be 1..={MAX_KEY_BYTES} bytes with no control characters.")
+        });
     }
 
-    // Clause 1.7 / 9.4: request path + Clause 7.1 model list URL
     let base_path = parsed.path();
-    let derived_req = if let Some(custom) = input
-        .custom_model_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let derived_req = if let Some(custom) = input.custom_model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let lower = custom.to_ascii_lowercase();
         let bad_seg = custom.split('/').any(|s| s == "." || s == "..")
-            || lower.contains("%2e")
-            || lower.contains("%2f")
-            || custom.contains('?')
-            || custom.contains('{')
-            || custom.contains('}');
+            || lower.contains("%2e") || lower.contains("%2f")
+            || custom.contains('?') || custom.contains('{') || custom.contains('}');
         let base_prefix = base_path.trim_end_matches('/');
-        let under_base = base_prefix.is_empty()
-            || custom == base_prefix
-            || custom
-                .strip_prefix(base_prefix)
-                .is_some_and(|r| r.starts_with('/'));
-        let path_ok =
-            custom.starts_with('/') && custom.len() <= MAX_URL_BYTES && !bad_seg && under_base;
-        push(
-            "1.7/9.4",
-            path_ok,
-            "must",
-            if path_ok {
-                format!("Custom request path '{custom}' is valid under base path.")
-            } else {
-                "Custom model path must start with '/', stay under base URL path, and omit query/placeholders/dot-segments.".into()
-            },
-        );
+        let under_base = base_prefix.is_empty() || custom == base_prefix
+            || custom.strip_prefix(base_prefix).is_some_and(|r| r.starts_with('/'));
+        let path_ok = custom.starts_with('/') && custom.len() <= MAX_URL_BYTES && !bad_seg && under_base;
+        push("1.7/9.4", path_ok, "must", if path_ok {
+            format!("Custom request path '{custom}' is valid under base path.")
+        } else {
+            "Custom model path must start with '/', stay under base URL path, and omit query/placeholders/dot-segments.".into()
+        });
         custom.to_string()
     } else {
-        let eff_proto = if is_bedrock {
-            GrayProviderProtocol::AwsBedrock
-        } else {
-            input.protocol
-        };
+        let eff_proto = if is_bedrock { GrayProviderProtocol::AwsBedrock } else { input.protocol };
         let p = join_base_and_suffix(base_path, eff_proto.default_suffix());
         push("1.7", true, "must", format!("Default request path: {p}"));
         p
@@ -1415,39 +982,23 @@ pub fn validate_gray_provider_endpoint(
 
     if !is_bedrock && https_ok && port_ok {
         let origin = format!("https://{host}");
-        let models_url = match input.protocol {
-            GrayProviderProtocol::Gemini => {
-                format!(
-                    "{origin}{}?pageSize=1000",
-                    join_base_and_suffix(base_path, "/v1beta/models")
-                )
-            }
-            GrayProviderProtocol::AnthropicMessages => {
-                format!(
-                    "{origin}{}?limit=1000",
-                    join_base_and_suffix(base_path, "/v1/models")
-                )
-            }
+        report.derived_models_list_url = Some(match input.protocol {
+            GrayProviderProtocol::Gemini => format!("{origin}{}?pageSize=1000", join_base_and_suffix(base_path, "/v1beta/models")),
+            GrayProviderProtocol::AnthropicMessages => format!("{origin}{}?limit=1000", join_base_and_suffix(base_path, "/v1/models")),
             _ => format!("{origin}{}", join_base_and_suffix(base_path, "/v1/models")),
-        };
-        report.derived_models_list_url = Some(models_url);
+        });
     }
 
-    report.advisories.push(
+    report.advisories.extend([
         concat!(
             "Clause 2.4 & 4.3: Ensure both buffered & streamed responses honor ",
             "max_tokens/max_completion_tokens and include usage (stream_options.include_usage: true)."
-        )
-        .into(),
-    );
-    report.advisories.push(
+        ).into(),
         concat!(
             "Clause 9.5: Requests come from Gray's Intel TDX VM & checks from Cloudflare ",
             "(no fixed source IPs; public CA TLS & zero 3xx redirects required)."
-        )
-        .into(),
-    );
-
+        ).into(),
+    ]);
     report.ready_to_connect = report.blocking_issues.is_empty();
     report
 }
@@ -1477,94 +1028,57 @@ pub async fn probe_gray_provider_endpoint(
     ensure_gray_network_allowed(profile, offline_session_enforced)?;
     let report = validate_gray_provider_endpoint(input);
     if !report.ready_to_connect {
-        return Err(format!(
-            "Fix Standard v2.9 blocking checks first: {}",
-            report.blocking_issues.join(" | ")
-        ));
+        return Err(format!("Fix Standard v2.9 blocking checks first: {}", report.blocking_issues.join(" | ")));
     }
     let Some(models_url) = report.derived_models_list_url else {
-        return Err(
-            "AWS Bedrock uses Converse ARN paths rather than GET /v1/models; run the 8-step Joint Test Run in your AWS account.".into(),
-        );
+        return Err(concat!(
+            "AWS Bedrock uses Converse ARN paths rather than GET /v1/models; ",
+            "run the 8-step Joint Test Run in your AWS account."
+        ).into());
     };
     let (client, _tor_resolver) = build_gray_http_client(via_tor, tor_socks_proxy)?;
     let mut req = client.get(&models_url).header("accept", "application/json");
     let key = api_key.trim();
     if !key.is_empty() {
         req = match input.auth_header {
-            GrayProviderAuthHeader::AuthorizationBearer => {
-                req.header("authorization", format!("Bearer {key}"))
-            }
+            GrayProviderAuthHeader::AuthorizationBearer => req.header("authorization", format!("Bearer {key}")),
             GrayProviderAuthHeader::AnthropicApiKey => req.header("x-api-key", key),
             GrayProviderAuthHeader::GeminiApiKey => req.header("x-goog-api-key", key),
         };
     }
     let started = Instant::now();
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| format!("TLS / connection check failed (Clause 1.3/9.5): {e}"))?;
+    let mut resp = req.send().await.map_err(|e| format!("TLS / connection check failed (Clause 1.3/9.5): {e}"))?;
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = resp.status().as_u16();
     if (300..400).contains(&status) {
         return Ok(GrayEndpointProbeResult {
-            url_probed: models_url,
-            http_status: status,
-            latency_ms,
-            redirect_free: false,
-            models_discovered: 0,
-            sample_models: Vec::new(),
-            summary: format!(
-                "Failed Clause 1.6: endpoint returned HTTP {status} redirect (Gray follows no 3xx)."
-            ),
+            url_probed: models_url, http_status: status, latency_ms, redirect_free: false,
+            models_discovered: 0, sample_models: Vec::new(),
+            summary: format!("Failed Clause 1.6: endpoint returned HTTP {status} redirect (Gray follows no 3xx)."),
         });
     }
-    let body = read_bounded_bytes(&mut resp, MAX_TELEMETRY_BYTES)
-        .await
+    let body = IntegrationHttp::read_bounded(&mut resp, MAX_TELEMETRY_BYTES).await
         .map_err(|_| "Model list response exceeded 2 MiB safety cap.".to_string())?;
-    let mut sample_models = Vec::new();
-    let mut count = 0usize;
+    let (mut sample_models, mut count) = (Vec::new(), 0usize);
     if (200..300).contains(&status)
         && let Ok(val) = serde_json::from_slice::<Value>(&body)
+        && let Some(items) = val.get("data").or_else(|| val.get("models")).and_then(Value::as_array)
     {
-        let arr = val
-            .get("data")
-            .or_else(|| val.get("models"))
-            .and_then(Value::as_array);
-        if let Some(items) = arr {
-            count = items.len();
-            for item in items.iter().take(12) {
-                if let Some(id) = item
-                    .get("id")
-                    .or_else(|| item.get("name"))
-                    .and_then(Value::as_str)
-                {
-                    sample_models.push(id.to_string());
-                }
-            }
-        }
+        count = items.len();
+        sample_models.extend(items.iter().take(12).filter_map(|it| {
+            it.get("id").or_else(|| it.get("name")).and_then(Value::as_str).map(str::to_string)
+        }));
     }
     let summary = if (200..300).contains(&status) {
-        format!(
-            "Passed TLS & no-redirect check (HTTP {status} in {latency_ms} ms; {count} models listed)."
-        )
+        format!("Passed TLS & no-redirect check (HTTP {status} in {latency_ms} ms; {count} models listed).")
     } else if status == 401 || status == 403 {
-        format!(
-            "TLS & no-redirect OK, but endpoint rejected credential (HTTP {status} — check Clause 3.1 header & key)."
-        )
+        format!("TLS & no-redirect OK, but endpoint rejected credential (HTTP {status} — check Clause 3.1 header & key).")
     } else {
-        format!(
-            "TLS & no-redirect OK, model list returned HTTP {status} (Clause 7.1 is optional; models can be entered by hand)."
-        )
+        format!("TLS & no-redirect OK, model list returned HTTP {status} (Clause 7.1 is optional; models can be entered by hand).")
     };
     Ok(GrayEndpointProbeResult {
-        url_probed: models_url,
-        http_status: status,
-        latency_ms,
-        redirect_free: true,
-        models_discovered: count,
-        sample_models,
-        summary,
+        url_probed: models_url, http_status: status, latency_ms, redirect_free: true,
+        models_discovered: count, sample_models, summary,
     })
 }
 
@@ -1583,36 +1097,22 @@ pub struct GrayMatchedSelfRoute {
 }
 
 /// Finds all live public catalog routes matching a 64-hex `provider_ref` or `supplier_ref`.
-pub fn find_routes_for_ref(
-    snapshot: &GrayCatalogSnapshot,
-    ref_hex: &str,
-) -> Result<Vec<GrayMatchedSelfRoute>, String> {
+pub fn find_routes_for_ref(snapshot: &GrayCatalogSnapshot, ref_hex: &str) -> Result<Vec<GrayMatchedSelfRoute>, String> {
     let needle = ref_hex.trim().to_ascii_lowercase();
     if !is_valid_gray_ref_hex(&needle) {
-        return Err(
-            "Enter a 64-character hex provider_ref or supplier_ref from Gray Console → Models."
-                .into(),
-        );
+        return Err("Enter a 64-character hex provider_ref or supplier_ref from Gray Console → Models.".into());
     }
-    let mut hits = Vec::new();
-    for m in &snapshot.models {
-        for p in &m.providers {
-            if p.id.eq_ignore_ascii_case(&needle) || p.supplier.eq_ignore_ascii_case(&needle) {
-                hits.push(GrayMatchedSelfRoute {
-                    model_id: m.id.clone(),
-                    provider_ref: p.id.clone(),
-                    supplier_ref: p.supplier.clone(),
-                    supplier_label: p.supplier_label.clone(),
-                    protocol: p.protocol.clone(),
-                    verification_status: p.verification_status.clone(),
-                    confidential: p.confidential,
-                    test_model_pin: format!("{}@{}", m.id, p.id),
-                    test_routing_header: format!(r#"x-gray-routing: {{"only":["{}"]}}"#, p.id),
-                });
+    Ok(snapshot.models.iter().flat_map(|m| {
+        m.providers.iter().filter(|p| p.id.eq_ignore_ascii_case(&needle) || p.supplier.eq_ignore_ascii_case(&needle)).map(|p| {
+            GrayMatchedSelfRoute {
+                model_id: m.id.clone(), provider_ref: p.id.clone(), supplier_ref: p.supplier.clone(),
+                supplier_label: p.supplier_label.clone(), protocol: p.protocol.clone(),
+                verification_status: p.verification_status.clone(), confidential: p.confidential,
+                test_model_pin: format!("{}@{}", m.id, p.id),
+                test_routing_header: format!(r#"x-gray-routing: {{"only":["{}"]}}"#, p.id),
             }
-        }
-    }
-    Ok(hits)
+        })
+    }).collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1659,16 +1159,10 @@ pub struct GrayRoutePlanInput<'a> {
 
 /// Builds secret-free Cloak Incognito + multi-protocol Gray coding-agent recipes.
 pub fn build_gray_agent_route_plan(input: GrayRoutePlanInput<'_>) -> GrayAgentRoutePlan {
-    let model = input
-        .model_id
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "cloak-local")
-        .unwrap_or(GRAY_DEFAULT_MODEL)
-        .to_string();
+    let model = input.model_id.map(str::trim).filter(|m| !m.is_empty() && *m != "cloak-local")
+        .unwrap_or(GRAY_DEFAULT_MODEL).to_string();
     let base_url = format!("http://127.0.0.1:{}/v1", input.door_port);
-    let routing_json = input
-        .routing
-        .build_header_json()
+    let routing_json = input.routing.build_header_json()
         .unwrap_or_else(|_| r#"{"mode":"standard","trusted_hosts":true}"#.into());
     let block_reason = if input.offline_session_enforced {
         Some("Offline Session is active — disable Offline Session to reach MegaETH Gray.ai.".into())
@@ -1684,102 +1178,56 @@ pub fn build_gray_agent_route_plan(input: GrayRoutePlanInput<'_>) -> GrayAgentRo
         "export OPENAI_BASE_URL=\"{base_url}\"\nexport OPENAI_API_KEY=\"<Cloak Connected App token>\"\nexport OPENAI_MODEL=\"{model}\""
     );
     let lane_verify_snippet = format!(
-        concat!(
-            "curl -fsSLO {url}\n",
-            "node gray-lane-verify-{ver}.mjs check <x-receipt-id> ",
-            "--request request.json --response response.bin"
-        ),
-        url = GRAY_LANE_VERIFY_URL,
-        ver = GRAY_LANE_VERIFY_VERSION,
+        "curl -fsSLO {GRAY_LANE_VERIFY_URL}\nnode gray-lane-verify-{GRAY_LANE_VERIFY_VERSION}.mjs \
+         check <x-receipt-id> --request request.json --response response.bin"
     );
-
+    let recipe = |id: &str, label: &str, snippet: String, note: &str| GrayHarnessRecipe {
+        id: id.into(), label: label.into(), snippet, note: note.into(),
+    };
     let all_recipes = vec![
-        GrayHarnessRecipe {
-            id: "cloak-incognito".into(),
-            label: "Any Coding Agent via Cloak Incognito (3-OS)".into(),
-            snippet: env_snippet.clone(),
-            note: concat!(
+        recipe(
+            "cloak-incognito", "Any Coding Agent via Cloak Incognito (3-OS)", env_snippet.clone(),
+            concat!(
                 "Masks secrets on macOS, Windows, and Linux via Cloak Privacy Shield before ",
                 "reaching Gray's Intel TDX gateway. Your gray_key_... stays in OS Keychain/Keyring."
-            )
-            .into(),
-        },
-        GrayHarnessRecipe {
-            id: "claude-code".into(),
-            label: "Claude Code (Anthropic Messages on Gray)".into(),
-            snippet: format!(
-                concat!(
-                    "ANTHROPIC_BASE_URL=\"{anth}\"\n",
-                    "# Preferred: route via Cloak Incognito ({base_url}) or configure ~/.config/gray/claude-settings.json\n",
-                    "# Active x-gray-routing header: {routing}"
-                ),
-                anth = GRAY_ANTHROPIC_BASE,
-                base_url = base_url,
-                routing = routing_json,
             ),
-            note: "Gray serves Anthropic Messages natively (/v1/messages) with adaptive thinking and trusted-hosts enforcement.".into(),
-        },
-        GrayHarnessRecipe {
-            id: "codex".into(),
-            label: "Codex CLI (OpenAI Responses / Cloak Door)".into(),
-            snippet: format!(
-                concat!(
-                    "[model_providers.cloak_gray]\nname = \"Cloak (MegaETH Gray.ai)\"\n",
-                    "base_url = \"{base}\"\nenv_key = \"CLOAK_APP_KEY\"\nwire_api = \"chat\"\n\n",
-                    "model_provider = \"cloak_gray\"\nmodel = \"{model}\""
-                ),
-                base = base_url,
-                model = model,
+        ),
+        recipe(
+            "claude-code", "Claude Code (Anthropic Messages on Gray)",
+            format!(
+                "ANTHROPIC_BASE_URL=\"{GRAY_ANTHROPIC_BASE}\"\n\
+                 # Preferred: route via Cloak Incognito ({base_url}) or configure ~/.config/gray/claude-settings.json\n\
+                 # Active x-gray-routing header: {routing_json}"
             ),
-            note: concat!(
-                "Routes Codex through Cloak Privacy Shield & spend guardrails; ",
-                "for direct OpenAI Responses use https://api.gray.ai/v1."
-            )
-            .into(),
-        },
-        GrayHarnessRecipe {
-            id: "verify-receipt".into(),
-            label: "Verify Signed TEE Receipt (gray-lane-verify)".into(),
-            snippet: lane_verify_snippet.clone(),
-            note: "Independently verifies x-receipt-id enclave attestation & transit integrity within 30 days (Node 22+).".into(),
-        },
+            "Gray serves Anthropic Messages natively (/v1/messages) with adaptive thinking and trusted-hosts enforcement.",
+        ),
+        recipe(
+            "codex", "Codex CLI (OpenAI Responses / Cloak Door)",
+            format!(
+                "[model_providers.cloak_gray]\nname = \"Cloak (MegaETH Gray.ai)\"\n\
+                 base_url = \"{base_url}\"\nenv_key = \"CLOAK_APP_KEY\"\nwire_api = \"chat\"\n\n\
+                 model_provider = \"cloak_gray\"\nmodel = \"{model}\""
+            ),
+            "Routes Codex through Cloak Privacy Shield & spend guardrails; for direct OpenAI Responses use https://api.gray.ai/v1.",
+        ),
+        recipe(
+            "verify-receipt", "Verify Signed TEE Receipt (gray-lane-verify)", lane_verify_snippet.clone(),
+            "Independently verifies x-receipt-id enclave attestation & transit integrity within 30 days (Node 22+).",
+        ),
     ];
 
-    let recipes = input
-        .harness_filter
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .map(|f| {
-            let hits: Vec<_> = all_recipes
-                .iter()
-                .filter(|r| {
-                    r.id.to_ascii_lowercase().contains(&f)
-                        || r.label.to_ascii_lowercase().contains(&f)
-                })
-                .cloned()
-                .collect();
-            if hits.is_empty() {
-                all_recipes.clone()
-            } else {
-                hits
-            }
-        })
-        .unwrap_or(all_recipes);
+    let recipes = input.harness_filter.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).map(|f| {
+        let hits: Vec<_> = all_recipes.iter()
+            .filter(|r| r.id.to_ascii_lowercase().contains(&f) || r.label.to_ascii_lowercase().contains(&f))
+            .cloned().collect();
+        if hits.is_empty() { all_recipes.clone() } else { hits }
+    }).unwrap_or(all_recipes);
 
     GrayAgentRoutePlan {
-        route: "gray".into(),
-        model_id: model,
-        cloak_base_url: base_url,
-        routing_header_json: routing_json,
-        allowed_by_posture: block_reason.is_none(),
-        block_reason,
-        api_key_configured: input.api_key_configured,
-        privacy_shield_enabled: input.privacy_shield_enabled,
-        tor_requested: input.via_tor,
-        tor_running: input.tor_running,
-        env_snippet,
-        lane_verify_snippet,
-        recipes,
+        route: "gray".into(), model_id: model, cloak_base_url: base_url, routing_header_json: routing_json,
+        allowed_by_posture: block_reason.is_none(), block_reason, api_key_configured: input.api_key_configured,
+        privacy_shield_enabled: input.privacy_shield_enabled, tor_requested: input.via_tor,
+        tor_running: input.tor_running, env_snippet, lane_verify_snippet, recipes,
     }
 }
 
