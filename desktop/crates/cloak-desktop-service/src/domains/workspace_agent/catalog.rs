@@ -85,6 +85,23 @@ pub struct LocalPickerModel {
     pub imported: bool,
 }
 
+/// Returns whether a local model is tool-capable for Nanocode / Agent runs on `llama_build`
+/// (`None` assumes Cloak's bundled `llama.cpp b13595` runtime, which includes PR `#35283` so
+/// Muse Glimmer 1.5 30B is tool-capable on `>= b13580`).
+pub fn local_model_supports_tools(model_id: &str, llama_build: Option<u32>) -> bool {
+    crate::domains::frontier_local_models::supports_tool_calling(model_id, llama_build)
+}
+
+impl LocalPickerModel {
+    /// Returns whether this local picker entry is runnable on this host and tool-capable for
+    /// Nanocode (exposing Muse Glimmer 1.5 30B on `llama.cpp >= b13580`, satisfied by `b13595`).
+    pub fn supports_nanocode_tools(&self, llama_build: Option<u32>) -> bool {
+        self.runnable_on_host
+            && local_model_supports_tools(&self.model_id, llama_build)
+            && local_model_supports_tools(&self.manifest_name, llama_build)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingModelRecommendation {
     pub model_id: String,

@@ -9,9 +9,9 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-TAG = "b13468"
+TAG = "b13595"
 ARCHIVE = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/llama-{TAG}-bin-win-vulkan-x64.zip"
-ARCHIVE_SHA = "c735ad82548d49a98ea5f43cc486fba2e73c4e9077bf6bb7db9234c6c4cd50d3"
+ARCHIVE_SHA = "90c48700f271e845940181e5ae383be1c3ccc216081f09619ab53b63b3999159"
 LICENSE = f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{TAG}/LICENSE"
 LICENSE_SHA = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 SERVER = {"llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",

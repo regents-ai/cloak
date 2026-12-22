@@ -18,6 +18,44 @@ use thiserror::Error;
 
 const DEFAULT_LLAMA_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Shardio's hardened Muse Glimmer 1.5 coding template (`llama.cpp b13595` unified Muse parser).
+pub const MUSE_GLIMMER_CODING_TEMPLATE: &str =
+    include_str!("../templates/muse-glimmer-1.5-coding.jinja");
+const MUSE_GLIMMER_TEMPLATE_FILENAME: &str = "muse-glimmer-1.5-coding.jinja";
+
+/// Stages [`MUSE_GLIMMER_CODING_TEMPLATE`] owner-only (`0600` / owner DACL, symlink-safe) so
+/// `llama-server --jinja --chat-template-file` launches Muse Glimmer 1.5 with hardened escaping,
+/// `none`/`minimal -> low` reasoning fallback, and ATEM tool-call formatting.
+pub fn ensure_muse_glimmer_coding_template_file() -> Option<PathBuf> {
+    let primary = cloak_core::storage::default_runtime_dir()
+        .join("templates")
+        .join(MUSE_GLIMMER_TEMPLATE_FILENAME);
+    if stage_template_owner_only(&primary).is_ok() {
+        return Some(primary);
+    }
+    let fallback = std::env::temp_dir()
+        .join(format!("cloak-templates-{}", std::process::id()))
+        .join(MUSE_GLIMMER_TEMPLATE_FILENAME);
+    stage_template_owner_only(&fallback).ok().map(|()| fallback)
+}
+
+fn stage_template_owner_only(path: &Path) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        cloak_core::storage::reject_symlink_path(parent)?;
+    }
+    cloak_core::storage::reject_symlink_path(path)?;
+    let expected = MUSE_GLIMMER_CODING_TEMPLATE.as_bytes();
+    let max_bytes = (expected.len() as u64).saturating_add(1024);
+    if let Ok(Some(existing)) =
+        cloak_core::storage::read_bounded_regular_file_if_present(path, max_bytes, "chat template")
+        && existing == expected
+    {
+        cloak_core::storage::set_owner_only_file_permissions(path)?;
+        return Ok(());
+    }
+    cloak_core::storage::write_owner_only_atomically(path, expected)
+}
+
 #[derive(Debug, Error)]
 pub enum LlamaRuntimeError {
     #[error("{}", Reason::PartMissing)]
@@ -151,8 +189,14 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         flag(&mut args, "--models-max", "0".into());
         flag(&mut args, "--models-memory-margin", margin_mib.to_string());
     }
-    let spec_disabled = cfg.native_speculation_active || cfg.draft_max == Some(0)
-        || cfg.spec_type.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("none"));
+    // Keep CUDA speculation disabled by default for NemoChonk until greedy/tool parity passes.
+    let spec_disabled = cfg.native_speculation_active
+        || cfg.draft_max == Some(0)
+        || cfg
+            .spec_type
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("none"))
+        || (is_nemochonk && gpu_backend == GpuBackend::Cuda);
     if !spec_disabled {
         if let Some(draft) = &cfg.draft_model_path { flag(&mut args, "--model-draft", draft.to_string_lossy().into_owned()); }
         if let Some(dmax) = cfg.draft_max { flag(&mut args, "--spec-draft-n-max", dmax.max(1).to_string()); }
@@ -162,7 +206,7 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
     if let Some(effort) = cfg.reasoning_effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         flag(&mut args, "--reasoning-effort", effort.to_owned());
     } else if is_glimmer && cfg.chat_template.is_none() {
-        // Glimmer 1.5's embedded template defaults to xhigh; use low by default for snappy chat.
+        // Glimmer 1.5's template defaults to xhigh; use low by default for snappy chat/coding.
         flag(&mut args, "--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#.into());
     }
     if cfg.engram_ssd_streaming {
@@ -180,6 +224,11 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         flag(&mut args, "--chat-template-file", t.file.to_string_lossy().into_owned());
         flag(&mut args, "--chat-template-kwargs", t.kwargs.clone());
         flag(&mut args, "--reasoning-format", "none".into());
+    } else if is_glimmer {
+        args.push("--jinja".into());
+        if let Some(template_path) = ensure_muse_glimmer_coding_template_file() {
+            flag(&mut args, "--chat-template-file", template_path.to_string_lossy().into_owned());
+        }
     }
     args
 }

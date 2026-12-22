@@ -36,7 +36,7 @@ Options:
   --channel dev|prod         Select channel isolation (default: dev)
   --no-install               Stage and verify in a temp AppDir without installing
   --no-helpers               Skip building/staging bundled helper sidecars
-  --no-llama                 Skip staging bundled llama-server (b13468)
+  --no-llama                 Skip staging bundled llama-server (b13595; rocm uses b13468)
   --llama-backend <backend>  Linux llama-server backend: vulkan (default), cpu, cuda-12.8, rocm
   --with-wallet              Require building/staging cloak-wallet into usr/lib/regents-cloak/
   --no-wallet                Skip building/staging cloak-wallet
@@ -266,7 +266,7 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
       chmod 0755 "$LLAMA_DEST/llama-server"
       STAGED_LLAMA_SERVER=1
     elif [ -f "$ROOT/scripts/linux/stage-llama.py" ]; then
-      echo "==> Staging pinned llama-server b13468 (${LLAMA_BACKEND}) -> usr/lib/regents-cloak/llama-runtime/"
+      echo "==> Staging pinned llama-server b13595 (${LLAMA_BACKEND}) -> usr/lib/regents-cloak/llama-runtime/"
       python3 "$ROOT/scripts/linux/stage-llama.py" "$LLAMA_DEST" --backend "$LLAMA_BACKEND"
       STAGED_LLAMA_SERVER=1
     fi
