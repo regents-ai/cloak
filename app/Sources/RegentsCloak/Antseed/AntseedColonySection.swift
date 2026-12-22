@@ -187,7 +187,7 @@ struct AntseedColonySection: View {
 
     private var pool: some View {
         @Bindable var worker = mode.colony
-        let importBtn = Button("Import Join File (.command)…") { openJoinFilePanel() }
+        let importBtn = Button("Import Join File (.command / .zip)…") { openJoinFilePanel() }
             .fixedSize().accessibilityIdentifier("colony.importJoin")
         let probeControls: some View = Group {
             if worker.probingPool {
@@ -557,14 +557,26 @@ struct AntseedColonySection: View {
     }
 
     private func openJoinFilePanel() {
+        let commandType = UTType(filenameExtension: "command") ?? .shellScript
         guard let url = CloakFilePanel.pickModal(CloakFilePanel.open(
             title: "Import Antseed Colony Join File",
-            message: "Cloak reads pool flags as plain text and never executes the .command script.",
-            types: [.plainText, .shellScript, .data]
+            message: "Select a .command Join file or its .zip archive. Cloak reads pool flags as data and never executes shell scripts.",
+            types: [commandType, .shellScript, .plainText, .zip]
         )) else { return }
         do {
-            let text = try String(contentsOf: url, encoding: .utf8)
-            if let err = worker.importJoinCommand(text) {
+            let vals = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            if vals.isRegularFile == false {
+                joinImportMessage = "Selected item is not a regular file."
+                joinImportIsError = true
+                return
+            }
+            if let size = vals.fileSize, size > ColonyPlan.maxJoinArchiveBytes {
+                joinImportMessage = "Join file exceeds the 256 KiB safety limit."
+                joinImportIsError = true
+                return
+            }
+            let data = try Data(contentsOf: url)
+            if let err = worker.importJoinFileData(data) {
                 joinImportMessage = err
                 joinImportIsError = true
             } else {

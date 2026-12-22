@@ -330,6 +330,7 @@ private struct ChatDetailPane: View {
                     }
                 }
             } else {
+                CloakBackButton()
                 Button { selection.toggleChatDrawer() } label: { Image(systemName: "sidebar.left").font(.body).foregroundStyle(selection.chatDrawerOpen ? Color.accentColor : .secondary).frame(width: 26, height: 26) }
                     .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93)).fixedSize().tip(selection.chatDrawerOpen ? "Hide Conversation Sidebar (⌘⌥S)" : "Show Conversation Sidebar (⌘⌥S)").accessibilityLabel(selection.chatDrawerOpen ? "Hide Conversation Sidebar" : "Show Conversation Sidebar")
                 workspaceModeSelector

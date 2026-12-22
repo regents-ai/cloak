@@ -452,11 +452,31 @@ struct CloudProviderTopBar: View {
 
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { tray(false); Spacer(minLength: 12); RegentsAgentsButton(); NetworkTrafficSigil() }
-                HStack(spacing: 6) { tray(true); Spacer(minLength: 6); RegentsAgentsButton(); NetworkTrafficSigil() }
+                HStack(spacing: 12) {
+                    CloakBackButton()
+                    tray(false)
+                    Spacer(minLength: 12)
+                    RegentsAgentsButton()
+                    NetworkTrafficSigil()
+                }
+                HStack(spacing: 6) {
+                    CloakBackButton()
+                    tray(true)
+                    Spacer(minLength: 6)
+                    RegentsAgentsButton()
+                    NetworkTrafficSigil()
+                }
                 VStack(alignment: .leading, spacing: 6) {
-                    tray(true).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 6) { Spacer(minLength: 0); RegentsAgentsButton(); NetworkTrafficSigil() }
+                    HStack(spacing: 6) {
+                        CloakBackButton()
+                        tray(true)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        RegentsAgentsButton()
+                        NetworkTrafficSigil()
+                    }
                 }
             }.padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 0, maxWidth: .infinity).background(.bar)
             Divider()
@@ -472,6 +492,7 @@ struct SettingsSubTabBar<Tab: Hashable & Identifiable>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
+                if showsTrafficSigil { CloakBackButton() }
                 ViewThatFits(in: .horizontal) {
                     tabStrip(horizontalPadding: 10)
                     tabStrip(horizontalPadding: 6)

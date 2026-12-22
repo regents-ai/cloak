@@ -210,6 +210,7 @@ final class MainWindowSelection {
         get { nav.sphere }
         set {
             guard nav.sphere != newValue else { return }
+            recordBackSnapshot(explicitReturn: nil)
             Speed.untilDrawn("main sphere \(newValue.rawValue)"); nav.sphere = newValue
             if newValue == .chat { nav.chatDrawerOpen = true }
             if nav.returnLink?.sphere == newValue { nav.returnLink = nil }
@@ -218,22 +219,68 @@ final class MainWindowSelection {
     var returnLink: CloakReturnLink? { get { nav.returnLink } set { nav.returnLink = newValue } }
     var poppedOutConversationID: UUID? { get { nav.poppedOutConversationID } set { nav.poppedOutConversationID = newValue } }
     var chatDrawerOpen: Bool { get { nav.chatDrawerOpen } set { nav.chatDrawerOpen = newValue } }
+    var canGoBack: Bool { nav.canGoBack }
+    var backLabel: String? { nav.backLabel }
+
+    private func currentLocationSnapshot() -> CloakReturnLink {
+        let localPageRaw = nav.sphere == .local ? AppDelegate.current?.localWorkspaceSelection.page?.rawValue : nil
+        let workTabRaw = nav.sphere == .localWork ? localWorkTab.rawValue : nil
+        let appsTabRaw = nav.sphere == .connectedApps ? connectedAppsTab.rawValue : nil
+        let cloudRaw = nav.sphere == .cloudAndCredits ? AppDelegate.current?.settingsSelection.cloudProvider.rawValue : nil
+        let label: String = switch nav.sphere {
+        case .localWork: localWorkTab == .overview ? "Work" : localWorkTab.rawValue
+        case .connectedApps: connectedAppsTab.rawValue
+        case .local: AppDelegate.current?.localWorkspaceSelection.page?.rawValue ?? nav.sphere.fullTitle
+        case .cloudAndCredits:
+            if let tab = AppDelegate.current?.settingsSelection.cloudProvider, tab != .wallets { tab.title } else { nav.sphere.fullTitle }
+        default: nav.sphere.fullTitle
+        }
+        return CloakReturnLink(
+            sphere: nav.sphere,
+            localPageRaw: localPageRaw,
+            localWorkTabRaw: workTabRaw,
+            connectedAppsTabRaw: appsTabRaw,
+            cloudProviderRaw: cloudRaw,
+            label: label
+        )
+    }
+
+    private func recordBackSnapshot(explicitReturn: CloakReturnLink?) {
+        nav.pushBack(explicitReturn ?? currentLocationSnapshot())
+    }
+
     func navigate(to destination: CloakSphere, returnTo: CloakReturnLink? = nil, privateRail rail: PrivateFundsRail = .defaultRail) {
+        if nav.sphere != destination {
+            recordBackSnapshot(explicitReturn: returnTo)
+            Speed.untilDrawn("main sphere \(destination.rawValue)")
+        }
         if destination == .privateFunds { privateRail = rail }
-        if nav.sphere != destination { Speed.untilDrawn("main sphere \(destination.rawValue)") }
         nav.navigate(to: destination, returnTo: returnTo)
     }
     func openChat(returnTo: CloakReturnLink? = nil) {
-        if nav.sphere != .chat { Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)") }
+        if nav.sphere != .chat {
+            recordBackSnapshot(explicitReturn: returnTo)
+            Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)")
+        }
         nav.openChat(returnTo: returnTo)
     }
     func handleChatRailClick(isDoubleClick: Bool, enteredChatOnFirstClick: inout Bool) {
-        if !isDoubleClick && nav.sphere != .chat { Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)") }
+        if !isDoubleClick && nav.sphere != .chat {
+            recordBackSnapshot(explicitReturn: nil)
+            Speed.untilDrawn("main sphere \(CloakSphere.chat.rawValue)")
+        }
         nav.handleChatRailClick(isDoubleClick: isDoubleClick, enteredChatOnFirstClick: &enteredChatOnFirstClick)
     }
     @discardableResult func followReturnLink() -> CloakReturnLink? {
         if nav.returnLink?.sphere == .privateFunds { privateRail = .defaultRail }
         let link = nav.followReturnLink(); if let link { Speed.untilDrawn("return to \(link.sphere.rawValue)") }; return link
+    }
+    @discardableResult func goBack() -> CloakReturnLink? {
+        let nextSphere = nav.returnLink?.sphere ?? nav.backStack.last?.sphere
+        if nextSphere == .privateFunds { privateRail = .defaultRail }
+        let link = nav.goBack()
+        if let link { Speed.untilDrawn("back to \(link.sphere.rawValue)") }
+        return link
     }
     func toggleChatDrawer() { chatDrawerOpen.toggle() }
 }
@@ -281,11 +328,18 @@ struct MainWorkspaceView: View {
                 }
             }
             if flags == .command, key == "[" {
-                if selection.followReturnLink() != nil { return true }
+                if let link = selection.followReturnLink() {
+                    restoreReturnedSubSelection(link, selection: selection)
+                    return true
+                }
                 if selection.sphere == .cloudAndCredits, AppDelegate.current?.settingsSelection.cloudProvider != .wallets { AppDelegate.current?.settingsSelection.cloudProvider = .wallets; return true }
                 if selection.sphere == .localWork, selection.localWorkTab != .overview { selection.localWorkTab = .overview; return true }
                 if selection.sphere == .privateFunds, selection.privateRail != .overview {
                     selection.privateRail = .overview
+                    return true
+                }
+                if let link = selection.goBack() {
+                    restoreReturnedSubSelection(link, selection: selection)
                     return true
                 }
             }
@@ -302,7 +356,54 @@ struct MainWorkspaceView: View {
         return window
     }
 
+    private var backAction: (@MainActor () -> Void)? {
+        guard selection.canGoBack else { return nil }
+        return { @MainActor in performNavigateBack() }
+    }
+
     var body: some View {
+        workspaceLayout
+            .cloakThemeSurface(settings)
+            .environment(\.cloakNavigateBack, backAction)
+            .environment(\.cloakBackLabel, selection.backLabel)
+            .textSelection(.enabled)
+            .onChange(of: settings.hiddenSpheres) { _, _ in
+                if !settings.isSphereVisible(.privateFunds) {
+                    PrivateFundsLifecycle.shared.deactivateAll(reason: .sphereHidden) { selection.privateRail = .defaultRail }
+                }
+                if !settings.isSphereVisible(selection.sphere) { selection.navigate(to: .chat) }
+            }
+            .onChange(of: settings.offlineSessionEnforced) { _, _ in localSelection.cachedNotebookStore?.handlePolicyChange() }
+            .onChange(of: settings.securityProfile) { _, _ in localSelection.cachedNotebookStore?.handlePolicyChange() }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading).buttonStyle(.cloakPush)
+            .sheet(item: $selection.activeSheet) { sheet in
+                Group {
+                    switch sheet {
+                    case .agents(let id): RegentsAgentsPanel(settings: settings, selection: selection, initialID: id)
+                    case .credits: CreditsView(onClose: { selection.activeSheet = nil }).frame(minWidth: 520, minHeight: 460)
+                    case .trustProofs:
+                        TrustProofsSheet(
+                            supervisor: supervisor,
+                            near: near,
+                            door: door,
+                            payer: chat.payer,
+                            settings: settings,
+                            chatReceipts: { AppDelegate.current?.chatSentCloudReceipts ?? [] },
+                            onClose: { selection.activeSheet = nil }
+                        )
+                        .frame(minWidth: 640, minHeight: 500)
+                    }
+                }
+                .textSelection(.enabled)
+            }
+            .bugReportCornerButton()
+            .boundlessTourOverlay(settings: settings)
+            #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+            .modifier(BreakUIToggleChrome())
+            #endif
+    }
+
+    private var workspaceLayout: some View {
         GeometryReader { geo in
             let narrowCollapse = settings.sidebarBehavior == .autoCollapse && geo.size.width < 940
             let showRail = !narrowCollapse || railPeekOpen
@@ -351,38 +452,46 @@ struct MainWorkspaceView: View {
             }
             .onChange(of: narrowCollapse) { _, isNarrow in if !isNarrow { railPeekOpen = false } }
         }
-        .cloakThemeSurface(settings)
-        .textSelection(.enabled)
-        .onChange(of: settings.hiddenSpheres) { _, _ in
-            if !settings.isSphereVisible(.privateFunds) {
-                PrivateFundsLifecycle.shared.deactivateAll(reason: .sphereHidden) { selection.privateRail = .defaultRail }
-            }
-            if !settings.isSphereVisible(selection.sphere) { selection.navigate(to: .chat) }
+    }
+
+    private static func restoreReturnedSubSelection(_ link: CloakReturnLink, selection: MainWindowSelection) {
+        if link.sphere == .local, let raw = link.localPageRaw, let page = LocalWorkspaceView.Page(rawValue: raw) {
+            AppDelegate.current?.localWorkspaceSelection.page = page
         }
-        .onChange(of: settings.offlineSessionEnforced) { _, _ in localSelection.cachedNotebookStore?.handlePolicyChange() }
-        .onChange(of: settings.securityProfile) { _, _ in localSelection.cachedNotebookStore?.handlePolicyChange() }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading).buttonStyle(.cloakPush)
-        .sheet(item: $selection.activeSheet) { sheet in
-            Group {
-                switch sheet {
-                case .agents(let id): RegentsAgentsPanel(settings: settings, selection: selection, initialID: id)
-                case .credits: CreditsView(onClose: { selection.activeSheet = nil }).frame(minWidth: 520, minHeight: 460)
-                case .trustProofs: TrustProofsSheet(supervisor: supervisor, near: near, door: door, payer: chat.payer, settings: settings, chatReceipts: { AppDelegate.current?.chatSentCloudReceipts ?? [] }, onClose: { selection.activeSheet = nil }).frame(minWidth: 640, minHeight: 500)
-                }
-            }
-            .textSelection(.enabled)
+        if link.sphere == .localWork, let raw = link.localWorkTabRaw, let tab = LocalWorkTab(rawValue: raw) {
+            selection.localWorkTab = tab
         }
-        .bugReportCornerButton()
-        .boundlessTourOverlay(settings: settings)
-        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
-        .modifier(BreakUIToggleChrome())
-        #endif
+        if link.sphere == .connectedApps, let raw = link.connectedAppsTabRaw, let tab = ConnectedAppsTab(rawValue: raw) {
+            selection.connectedAppsTab = tab
+        }
+        if link.sphere == .cloudAndCredits, let raw = link.cloudProviderRaw, let tab = SettingsView.CloudProviderTab(rawValue: raw) {
+            AppDelegate.current?.settingsSelection.cloudProvider = tab
+        }
+    }
+
+    private func applyReturnedSubSelection(_ link: CloakReturnLink) {
+        if link.sphere == .local, let raw = link.localPageRaw, let page = LocalWorkspaceView.Page(rawValue: raw) {
+            localSelection.page = page
+        }
+        if link.sphere == .localWork, let raw = link.localWorkTabRaw, let tab = LocalWorkTab(rawValue: raw) {
+            selection.localWorkTab = tab
+        }
+        if link.sphere == .connectedApps, let raw = link.connectedAppsTabRaw, let tab = ConnectedAppsTab(rawValue: raw) {
+            selection.connectedAppsTab = tab
+        }
+        if link.sphere == .cloudAndCredits, let raw = link.cloudProviderRaw, let tab = SettingsView.CloudProviderTab(rawValue: raw) {
+            settingsSelection.cloudProvider = tab
+        }
     }
 
     private func followReturn() {
         guard let link = selection.followReturnLink() else { return }
-        if link.sphere == .local, let raw = link.localPageRaw, let page = LocalWorkspaceView.Page(rawValue: raw) { localSelection.page = page }
-        if link.sphere == .localWork, let raw = link.localWorkTabRaw, let tab = LocalWorkTab(rawValue: raw) { selection.localWorkTab = tab }
+        applyReturnedSubSelection(link)
+    }
+
+    private func performNavigateBack() {
+        guard let link = selection.goBack() else { return }
+        applyReturnedSubSelection(link)
     }
 
     @ViewBuilder private func sphereContent(for sphere: CloakSphere) -> some View {
@@ -547,6 +656,49 @@ private struct ReturnBreadcrumbBar: View {
             Button(action: onDismiss) { Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 20, height: 20) }
                 .buttonStyle(.tactile(Circle(), pressScale: 0.92, hoverOpacity: 0.10)).accessibilityLabel("Dismiss return bar")
         }.padding(.horizontal, 16).padding(.vertical, 7).background(Color.accentColor.opacity(0.06))
+    }
+}
+
+private struct CloakNavigateBackKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Void)? = nil
+}
+
+private struct CloakBackLabelKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    var cloakNavigateBack: (@MainActor () -> Void)? {
+        get { self[CloakNavigateBackKey.self] }
+        set { self[CloakNavigateBackKey.self] = newValue }
+    }
+
+    var cloakBackLabel: String? {
+        get { self[CloakBackLabelKey.self] }
+        set { self[CloakBackLabelKey.self] = newValue }
+    }
+}
+
+struct CloakBackButton: View {
+    @Environment(\.cloakNavigateBack) private var navigateBack
+    @Environment(\.cloakBackLabel) private var backLabel
+
+    var body: some View {
+        if let navigateBack {
+            let tipText = backLabel.map { "Back to \($0) (⌘[)" } ?? "Back (⌘[)"
+            let a11yText = backLabel.map { "Back to \($0)" } ?? "Back"
+            Button(action: navigateBack) {
+                Image(systemName: "arrow.left")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.tactile(cornerRadius: 6, pressScale: 0.93, hoverOpacity: 0.08))
+            .fixedSize()
+            .tip(tipText)
+            .accessibilityLabel(a11yText)
+            .accessibilityIdentifier("cloak.nav.back")
+        }
     }
 }
 

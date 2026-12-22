@@ -355,16 +355,32 @@ public final class ColonyWorker {
         case .failure(let err):
             return err.localizedDescription
         case .success(let imported):
-            if let pool = imported.pool { plan.pool = pool }
-            if let svc = imported.service { plan.service = svc }
-            if let pin = imported.pin { plan.pin = pin }
-            if let rpc = imported.rpcURL { plan.customRPC = rpc }
-            if let ch = imported.channelsOverride { plan.channelsOverride = ch }
-            if let chain = imported.chain { plan.chain = chain }
-            if let free = imported.freePerHour { plan.freePerHour = free }
-            savePlan()
+            applyJoinImport(imported)
             return nil
         }
+    }
+
+    /// Imports validated pool settings from raw `.command`/`.sh`/`.txt` or `.zip` Join file bytes.
+    @discardableResult
+    public func importJoinFileData(_ data: Data) -> String? {
+        switch ColonyPlan.parseJoinFileData(data) {
+        case .failure(let err):
+            return err.localizedDescription
+        case .success(let imported):
+            applyJoinImport(imported)
+            return nil
+        }
+    }
+
+    private func applyJoinImport(_ imported: ColonyJoinImport) {
+        if let pool = imported.pool { plan.pool = pool }
+        if let svc = imported.service { plan.service = svc }
+        if let pin = imported.pin { plan.pin = pin }
+        if let rpc = imported.rpcURL { plan.customRPC = rpc }
+        if let ch = imported.channelsOverride { plan.channelsOverride = ch }
+        if let chain = imported.chain { plan.chain = chain }
+        if let free = imported.freePerHour { plan.freePerHour = free }
+        savePlan()
     }
 
     public func applyOffer(_ offer: ColonyOffer) {

@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 /// One explicit service mapping for the built-in Antseed Colony worker.
@@ -154,15 +155,199 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
         return ColonyContractConfig.defaultRPCURLs(for: chain)
     }
 
+    public static let maxJoinTextBytes = 64 * 1024
+    public static let maxJoinArchiveBytes = 256 * 1024
+    private static let maxJoinZipEntries = 64
+    private static let maxStaticShellVars = 64
+
+    /// Pure-data parser for Antseed `.command`/`.sh`/`.txt` join files or `.zip` archives.
+    /// Reads only bounded in-memory bytes and never writes to disk or executes shell code.
+    public static func parseJoinFileData(_ data: Data) -> Result<ColonyJoinImport, ColonyJoinImportError> {
+        guard !data.isEmpty else { return .failure(.empty) }
+        guard data.count <= maxJoinArchiveBytes else {
+            return .failure(.invalidField("Join file exceeds the 256 KiB safety limit."))
+        }
+        let isZip = data.count >= 4 && data[0] == 0x50 && data[1] == 0x4B
+            && ((data[2] == 0x03 && data[3] == 0x04) || (data[2] == 0x05 && data[3] == 0x06))
+        if isZip {
+            switch extractJoinCommand(fromZipData: data) {
+            case .failure(let err): return .failure(err)
+            case .success(let text): return parseJoinCommand(text)
+            }
+        }
+        guard data.count <= maxJoinTextBytes else {
+            return .failure(.invalidField("Join text file exceeds the 64 KiB safety limit."))
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            return .failure(.invalidField("Join file must be UTF-8 text (.command/.sh/.txt) or a .zip archive."))
+        }
+        return parseJoinCommand(text)
+    }
+
+    /// Bounded in-memory ZIP extractor for Antseed Colony Join `.zip` archives.
+    /// Enforces entry count, uncompressed byte cap, CRC-32 integrity, traversal, and symlink checks.
+    public static func extractJoinCommand(fromZipData data: Data) -> Result<String, ColonyJoinImportError> {
+        guard data.count >= 22 else { return .failure(.invalidField("Join zip archive is truncated.")) }
+        guard data.count <= maxJoinArchiveBytes else {
+            return .failure(.invalidField("Join zip archive exceeds the 256 KiB limit."))
+        }
+        let bytes = Array(data)
+        let searchStart = max(0, bytes.count - (22 + 65_535))
+        var eocdOff: Int?
+        var scan = bytes.count - 22
+        while scan >= searchStart {
+            if readLE32(bytes, scan) == 0x0605_4B50 {
+                eocdOff = scan
+                break
+            }
+            if scan == 0 { break }
+            scan -= 1
+        }
+        guard let eocd = eocdOff else {
+            return .failure(.invalidField("File is not a valid ZIP archive."))
+        }
+        let entryCount = Int(readLE16(bytes, eocd + 10) ?? 0)
+        let cdSize = Int(readLE32(bytes, eocd + 12) ?? 0)
+        let cdOffset = Int(readLE32(bytes, eocd + 16) ?? 0)
+        guard entryCount > 0, entryCount <= maxJoinZipEntries else {
+            return .failure(.invalidField("Join zip archive has an unsupported number of entries."))
+        }
+        guard cdOffset >= 0, cdSize >= 0, cdOffset + cdSize <= eocd else {
+            return .failure(.invalidField("Join zip archive central directory is malformed."))
+        }
+
+        struct Candidate {
+            let priority: Int
+            let method: UInt16
+            let crc32: UInt32
+            let compSize: Int
+            let uncompSize: Int
+            let localOff: Int
+        }
+        var chosen: Candidate?
+        var commandCount = 0
+        var pos = cdOffset
+        for _ in 0..<entryCount {
+            guard readLE32(bytes, pos) == 0x0201_4B50 else {
+                return .failure(.invalidField("Join zip archive central directory entry is malformed."))
+            }
+            let verMade = readLE16(bytes, pos + 4) ?? 0
+            let flags = readLE16(bytes, pos + 8) ?? 0
+            let method = readLE16(bytes, pos + 10) ?? 0
+            let crc32 = readLE32(bytes, pos + 16) ?? 0
+            let compSize = Int(readLE32(bytes, pos + 20) ?? 0)
+            let uncompSize = Int(readLE32(bytes, pos + 24) ?? 0)
+            let nameLen = Int(readLE16(bytes, pos + 28) ?? 0)
+            let extraLen = Int(readLE16(bytes, pos + 30) ?? 0)
+            let commentLen = Int(readLE16(bytes, pos + 32) ?? 0)
+            let extAttrs = readLE32(bytes, pos + 38) ?? 0
+            let localOff = Int(readLE32(bytes, pos + 42) ?? 0)
+            let nameStart = pos + 46
+            let nextPos = nameStart + nameLen + extraLen + commentLen
+            guard nextPos <= cdOffset + cdSize else {
+                return .failure(.invalidField("Join zip archive entry bounds are invalid."))
+            }
+            guard let name = String(bytes: bytes[nameStart..<(nameStart + nameLen)], encoding: .utf8) else {
+                return .failure(.invalidField("Join zip archive contains non-UTF-8 entry names."))
+            }
+            pos = nextPos
+            guard isSafeZipEntryPath(name) else {
+                return .failure(.invalidField("Rejected unsafe path entry inside Join zip archive."))
+            }
+            let base = name.split(separator: "/").last.map(String.init) ?? name
+            if name.hasSuffix("/") || name.hasPrefix("__MACOSX/") || base.hasPrefix("._") { continue }
+            let unixMode = (extAttrs >> 16) & 0o170_000
+            if (verMade >> 8) == 3 && unixMode == 0o120_000 {
+                return .failure(.invalidField("Rejected symlink entry inside Join zip archive."))
+            }
+            let low = base.lowercased()
+            let priority: Int
+            if low.hasSuffix(".command") {
+                commandCount += 1
+                if commandCount > 1 {
+                    return .failure(.invalidField("Join zip archive contains multiple .command files."))
+                }
+                priority = 1
+            } else if low.hasSuffix(".sh") || low.hasSuffix(".txt") {
+                priority = 2
+            } else {
+                continue
+            }
+            if (flags & 0x0001) != 0 {
+                return .failure(.invalidField("Encrypted Join zip archives are not supported."))
+            }
+            if method != 0 && method != 8 {
+                return .failure(.invalidField("Unsupported ZIP compression method (\(method))."))
+            }
+            guard compSize <= maxJoinArchiveBytes, uncompSize <= maxJoinTextBytes else {
+                return .failure(.invalidField("Join script inside zip exceeds the 64 KiB safety limit."))
+            }
+            if chosen == nil || priority < chosen!.priority {
+                chosen = Candidate(
+                    priority: priority, method: method, crc32: crc32,
+                    compSize: compSize, uncompSize: uncompSize, localOff: localOff
+                )
+            }
+        }
+        guard let cand = chosen else {
+            return .failure(.invalidField("No .command Join file found inside that .zip archive."))
+        }
+        guard readLE32(bytes, cand.localOff) == 0x0403_4B50 else {
+            return .failure(.invalidField("Join zip local file header is malformed."))
+        }
+        let lNameLen = Int(readLE16(bytes, cand.localOff + 26) ?? 0)
+        let lExtraLen = Int(readLE16(bytes, cand.localOff + 28) ?? 0)
+        let dataStart = cand.localOff + 30 + lNameLen + lExtraLen
+        let dataEnd = dataStart + cand.compSize
+        guard dataStart >= 0, dataEnd <= bytes.count else {
+            return .failure(.invalidField("Join zip entry payload exceeds archive bounds."))
+        }
+
+        let extracted: [UInt8]
+        if cand.method == 0 {
+            extracted = Array(bytes[dataStart..<dataEnd])
+        } else {
+            let cap = min(cand.uncompSize + 1, maxJoinTextBytes + 1)
+            var outBuf = [UInt8](repeating: 0, count: max(cap, 1))
+            let decodedCount: Int = bytes[dataStart..<dataEnd].withUnsafeBufferPointer { src in
+                outBuf.withUnsafeMutableBufferPointer { dst in
+                    guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return 0 }
+                    return compression_decode_buffer(
+                        dstBase, dst.count, srcBase, src.count, nil, COMPRESSION_ZLIB
+                    )
+                }
+            }
+            guard decodedCount > 0 || cand.uncompSize == 0 else {
+                return .failure(.invalidField("Could not decompress Join script from zip archive."))
+            }
+            extracted = Array(outBuf.prefix(decodedCount))
+        }
+        guard extracted.count <= maxJoinTextBytes, extracted.count == cand.uncompSize else {
+            return .failure(.invalidField("Join script size inside zip did not match its header."))
+        }
+        guard crc32IEEE(extracted) == cand.crc32 else {
+            return .failure(.invalidField("Join script inside zip failed CRC-32 integrity verification."))
+        }
+        guard let text = String(bytes: extracted, encoding: .utf8) else {
+            return .failure(.invalidField("Join script inside zip is not valid UTF-8 text."))
+        }
+        return .success(text)
+    }
+
     /// Pure-data parser for Antseed `.command` join files or pasted CLI flags.
-    /// Never executes shell code and rejects command substitution syntax in flag values.
+    /// Resolves static literal variable assignments (`POOL='...'`) purely as data; never executes
+    /// shell code, never reads host environment variables, and rejects command substitution syntax.
     public static func parseJoinCommand(_ rawText: String) -> Result<ColonyJoinImport, ColonyJoinImportError> {
         let joined = rawText.replacingOccurrences(of: "\\\r\n", with: " ")
             .replacingOccurrences(of: "\\\n", with: " ")
+        var staticVars: [String: String] = [:]
         var tokens: [String] = []
         for rawLine in joined.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
+            if staticVars.count < maxStaticShellVars, let (k, v) = parseStaticShellAssignment(line) {
+                staticVars[k] = v
+            }
             tokens.append(contentsOf: tokenizeShellLine(line))
         }
         guard !tokens.isEmpty else { return .failure(.empty) }
@@ -172,10 +357,16 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
         while idx < tokens.count {
             let tok = tokens[idx]
             func nextVal() -> String? {
-                if let eq = tok.firstIndex(of: "=") { return String(tok[tok.index(after: eq)...]) }
-                guard idx + 1 < tokens.count else { return nil }
-                idx += 1
-                return tokens[idx]
+                let raw: String?
+                if let eq = tok.firstIndex(of: "=") {
+                    raw = String(tok[tok.index(after: eq)...])
+                } else if idx + 1 < tokens.count {
+                    idx += 1
+                    raw = tokens[idx]
+                } else {
+                    raw = nil
+                }
+                return raw.map { expandStaticShellVars($0, vars: staticVars) }
             }
             let flag = tok.split(separator: "=", maxSplits: 1).first.map(String.init) ?? tok
             switch flag {
@@ -212,17 +403,39 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
             case "--no-serve-free":
                 result.freePerHour = 0
             default:
+                let expanded = expandStaticShellVars(tok, vars: staticVars)
                 if result.pool == nil,
-                   (tok.hasPrefix("wss://") || tok.hasPrefix("ws://127.0.0.1") || tok.hasPrefix("ws://localhost")) {
-                    result.pool = tok
+                   (expanded.hasPrefix("wss://") || expanded.hasPrefix("ws://127.0.0.1") || expanded.hasPrefix("ws://localhost")) {
+                    result.pool = expanded
                 }
             }
             idx += 1
         }
 
+        if (result.pool?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let v = staticVars["POOL"], !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.pool = v
+        }
+        if (result.rpcURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let v = staticVars["RPC"], !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.rpcURL = v
+        }
+        if (result.channelsOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let v = staticVars["CHANNELS"], !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.channelsOverride = v
+        }
+        if (result.service?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let v = staticVars["SERVICE"], !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.service = v
+        }
+        if (result.pin?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+           let v = staticVars["MODEL"], !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.pin = v
+        }
+
         // Reject shell substitution markers in extracted values
         let extracted = [result.pool, result.rpcURL, result.channelsOverride, result.service, result.pin].compactMap { $0 }
-        for val in extracted where val.contains("$(") || val.contains("`") || val.contains(";") || val.contains("|") {
+        for val in extracted where containsUnsafeShellSyntax(val) {
             return .failure(.unsafeSyntax)
         }
         guard let poolRaw = result.pool?.trimmingCharacters(in: .whitespacesAndNewlines), !poolRaw.isEmpty else {
@@ -238,6 +451,8 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
             if let err = probe.rpcProblem { return .failure(.invalidField(err)) }
             result.rpcURL = rpc
             if result.chain == nil, rpc.lowercased().contains("sepolia") { result.chain = .test }
+        } else {
+            result.rpcURL = nil
         }
         if let ch = result.channelsOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !ch.isEmpty {
             probe.channelsOverride = ch
@@ -246,19 +461,158 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
             if result.chain == nil, ch.lowercased() == ColonyContractConfig.baseSepoliaChannels.lowercased() {
                 result.chain = .test
             }
+        } else {
+            result.channelsOverride = nil
         }
         if let svc = result.service?.trimmingCharacters(in: .whitespacesAndNewlines), !svc.isEmpty {
             probe.service = svc
             if let err = probe.serviceProblem { return .failure(.invalidField(err)) }
             result.service = svc
+        } else {
+            result.service = nil
         }
         if let pin = result.pin?.trimmingCharacters(in: .whitespacesAndNewlines), !pin.isEmpty {
             let cleanPin = pin.split(separator: "#", maxSplits: 1).first.map(String.init) ?? pin
             probe.pin = cleanPin
             if let err = probe.pinProblem { return .failure(.invalidField(err)) }
             result.pin = cleanPin
+        } else {
+            result.pin = nil
         }
         return .success(result)
+    }
+
+    private static func isShellIdent(_ name: Substring) -> Bool {
+        guard !name.isEmpty, name.count <= 64, let first = name.first else { return false }
+        let firstOK = first.isASCII && (first.isLetter || first == "_")
+        return firstOK && name.dropFirst().allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+    }
+
+    private static func containsUnsafeShellSyntax(_ val: String) -> Bool {
+        val.contains("$(") || val.contains("`") || val.contains(";") || val.contains("|")
+    }
+
+    private static func parseStaticShellAssignment(_ line: String) -> (String, String)? {
+        var rest = Substring(line.trimmingCharacters(in: .whitespaces))
+        if rest.hasPrefix("export"), let next = rest.dropFirst(6).first, next.isWhitespace {
+            rest = rest.dropFirst(6).drop(while: \.isWhitespace)
+        }
+        guard let eq = rest.firstIndex(of: "=") else { return nil }
+        let lhs = rest[..<eq]
+        guard isShellIdent(lhs) else { return nil }
+        let rhs = rest[rest.index(after: eq)...].drop(while: \.isWhitespace)
+        let value: String
+        if rhs.first == "'" {
+            let after = rhs.dropFirst()
+            guard let end = after.firstIndex(of: "'") else { return nil }
+            let trailing = after[after.index(after: end)...].drop(while: \.isWhitespace)
+            guard trailing.isEmpty || trailing.first == "#" else { return nil }
+            value = String(after[..<end])
+        } else if rhs.first == "\"" {
+            let after = rhs.dropFirst()
+            guard let end = after.firstIndex(of: "\"") else { return nil }
+            let trailing = after[after.index(after: end)...].drop(while: \.isWhitespace)
+            guard trailing.isEmpty || trailing.first == "#" else { return nil }
+            let inner = String(after[..<end])
+            guard !inner.contains("\\") else { return nil }
+            value = inner
+        } else {
+            let bare = rhs.prefix { !$0.isWhitespace }
+            let forbidden: Set<Character> = ["'", "\"", "\\", "(", ")", "&", "<", ">"]
+            guard !bare.contains(where: forbidden.contains) else { return nil }
+            value = String(bare)
+        }
+        guard value.count <= 4096,
+              !value.contains("$"), !value.contains("`"), !value.contains(";"), !value.contains("|"),
+              !value.contains("\r"), !value.contains("\n"), !value.contains("\0") else {
+            return nil
+        }
+        return (String(lhs), value)
+    }
+
+    private static func expandStaticShellVars(_ raw: String, vars: [String: String]) -> String {
+        guard !vars.isEmpty, raw.contains("$"), !containsUnsafeShellSyntax(raw) else { return raw }
+        let chars = Array(raw)
+        var out = ""
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "$" {
+                if i + 1 < chars.count && chars[i + 1] == "{" {
+                    if let close = chars[(i + 2)...].firstIndex(of: "}") {
+                        let name = String(chars[(i + 2)..<close])
+                        if isShellIdent(Substring(name)), let val = vars[name] {
+                            out.append(val)
+                            i = close + 1
+                            continue
+                        }
+                    }
+                } else if i + 1 < chars.count && chars[i + 1].isASCII && (chars[i + 1].isLetter || chars[i + 1] == "_") {
+                    var end = i + 2
+                    while end < chars.count && chars[end].isASCII && (chars[end].isLetter || chars[end].isNumber || chars[end] == "_") {
+                        end += 1
+                    }
+                    let name = String(chars[(i + 1)..<end])
+                    if let val = vars[name] {
+                        out.append(val)
+                        i = end
+                        continue
+                    }
+                }
+            }
+            out.append(chars[i])
+            i += 1
+        }
+        return out
+    }
+
+    private static func normalizeShellTokens(_ rawTokens: [String]) -> [String] {
+        var out: [String] = []
+        out.reserveCapacity(rawTokens.count)
+        for tok in rawTokens {
+            if tok.contains("$(") {
+                out.append(tok)
+                continue
+            }
+            var s = Substring(tok)
+            if let range = s.range(of: "=("), isShellIdent(s[..<range.lowerBound]) {
+                s = s[range.upperBound...]
+            }
+            while s.first == "(" { s = s.dropFirst() }
+            while s.last == ")" { s = s.dropLast() }
+            if !s.isEmpty { out.append(String(s)) }
+        }
+        return out
+    }
+
+    private static func readLE16(_ b: [UInt8], _ off: Int) -> UInt16? {
+        guard off >= 0, off + 2 <= b.count else { return nil }
+        return UInt16(b[off]) | (UInt16(b[off + 1]) << 8)
+    }
+
+    private static func readLE32(_ b: [UInt8], _ off: Int) -> UInt32? {
+        guard off >= 0, off + 4 <= b.count else { return nil }
+        return UInt32(b[off])
+            | (UInt32(b[off + 1]) << 8)
+            | (UInt32(b[off + 2]) << 16)
+            | (UInt32(b[off + 3]) << 24)
+    }
+
+    private static func isSafeZipEntryPath(_ name: String) -> Bool {
+        guard !name.isEmpty, !name.contains("\0"), !name.hasPrefix("/"), !name.hasPrefix("\\"),
+              !name.contains(":") else { return false }
+        return !name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains("..")
+    }
+
+    private static func crc32IEEE(_ bytes: [UInt8]) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for byte in bytes {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                let mask = UInt32(bitPattern: -Int32(crc & 1))
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask)
+            }
+        }
+        return ~crc
     }
 
     private static func tokenizeShellLine(_ line: String) -> [String] {
@@ -292,7 +646,7 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
             }
         }
         if !cur.isEmpty { out.append(cur) }
-        return out
+        return normalizeShellTokens(out)
     }
 }
 
