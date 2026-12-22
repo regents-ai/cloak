@@ -372,6 +372,20 @@ pub fn cloud_route_next_in_cycle(route: DoorRoute) -> DoorRoute {
     TRAY_CYCLE_CLOUD_ROUTES[idx]
 }
 
+pub(super) fn next_allowed_route(
+    current: DoorRoute,
+    profile: cloak_core::security_profile::SecurityProfile,
+) -> DoorRoute {
+    let mut next = current;
+    for _ in TRAY_CYCLE_CLOUD_ROUTES {
+        next = cloud_route_next_in_cycle(next);
+        if profile.allows_route(next) {
+            return next;
+        }
+    }
+    current
+}
+
 pub fn cloud_route_uses_tor_toggle(route: DoorRoute) -> bool {
     matches!(
         route,
@@ -1330,8 +1344,11 @@ impl DesktopService {
             ranked_routes,
             selected_route,
             route_label: cloud_route_short_label(selected_route).into(),
-            next_route_label: cloud_route_short_label(cloud_route_next_in_cycle(selected_route))
-                .into(),
+            next_route_label: cloud_route_short_label(next_allowed_route(
+                selected_route,
+                effective_profile,
+            ))
+            .into(),
             token_tor,
             tor_available,
             can_toggle_tor,

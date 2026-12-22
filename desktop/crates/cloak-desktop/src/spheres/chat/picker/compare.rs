@@ -381,7 +381,7 @@ pub(super) fn render_compare_strip(
     if !open {
         return None;
     }
-    let clear = (!live_specs.is_empty()).then(|| {
+    let clear = (!ctx.ui.read(cx).s.picker_compare.is_empty()).then(|| {
         ctx.ui_act("chat-picker-cmp-clear", "Clear", Btn::Ghost, |u| {
             u.s.picker_compare.clear()
         })
@@ -421,15 +421,18 @@ pub(super) fn render_compare_strip(
             let r = sp.route;
             let (rid, mid, name) = (r.route_id, sp.model_id.clone(), sp.display_name.clone());
             let blocked = blocked_reason(r, prof, off);
-            let rm_mid = mid.clone();
+            let remaining: Vec<_> = live_specs
+                .iter()
+                .filter(|s| (s.route.route_id, &s.model_id) != (rid, &mid))
+                .map(|s| (s.route.route_id.to_owned(), s.model_id.clone()))
+                .collect();
             let rm = ctx
                 .ui_act(
                     format!("chat-picker-cmp-rm-{rid}-{mid}"),
                     "Remove",
                     Btn::Ghost,
                     move |u| {
-                        u.s.picker_compare
-                            .retain(|(cr, cm)| !(cr.as_str() == rid && cm == &rm_mid));
+                        u.s.picker_compare.clone_from(&remaining);
                     },
                 )
                 .accessibility_label(format!(

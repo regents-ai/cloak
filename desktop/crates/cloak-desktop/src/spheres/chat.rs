@@ -44,6 +44,7 @@ use cloak_core::spend_guard::format_micro_usd;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_desktop_service::domains::external_mcp::WorkspaceMcpTools;
 use cloak_desktop_service::domains::voice::{DictationState, PlaybackState, VoicePackState};
+use cloak_desktop_service::domains::workspace_agent::catalog::route_by_id;
 use cloak_desktop_service::domains::workspace_agent::project_commit::ReviewState;
 use cloak_desktop_service::domains::workspace_agent::{
     ReasoningEffort, compute_context_usage_estimate, normalize_search_text,
@@ -820,6 +821,7 @@ fn render_top_workspace_bar(
         .unwrap_or_else(|| "No Project".into());
     let (usage_lbl, credits_lbl) = toolbar_usage_credits(t, cloud_ok);
     let (wid_sb, ctx_p) = (win_id.clone(), ctx.clone());
+    let picker_group = route_by_id(&eff).provider_group;
 
     let picker = marked_btn(
         "chat-open-model-picker",
@@ -827,7 +829,7 @@ fn render_top_workspace_bar(
         format!("{mlbl} ▾"),
         false,
         false,
-        move |_, _, cx| ctx_p.toggle_picker(cx),
+        move |_, w, cx| ctx_p.toggle_picker(picker_group, w, cx),
     )
     .when(tips, |b| {
         b.tooltip(PICKER_SPEC.tooltip_text(Some("cloak mcp-bridge"), Some(&models_ep)))
@@ -1186,7 +1188,10 @@ fn render_chat_workbench(
         .gap_2p5()
         .overflow_y_scroll()
         .when(welcome, |el| el.flex_1())
-        .when(!welcome, |el| el.flex_shrink_0().max_h(relative(0.4)))
+        .when(!welcome, |el| {
+            let height = if picker_open { 1.0 } else { 0.4 };
+            el.flex_shrink_0().max_h(relative(height))
+        })
         .children(items);
     let mut scroll = v_flex()
         .id("chat-transcript-scroll")
@@ -2096,13 +2101,14 @@ fn render_composer_footer_bar(
         .map(|t| Format::end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
         .unwrap_or_else(|| "Select model".into());
     let ctx_p = ctx.clone();
+    let picker_group = route_by_id(eff).provider_group;
     let mpill = marked_btn(
         "chat-composer-model-pill",
         chat_route_brand_mark(eff, 12.0, cx),
         mname,
         false,
         false,
-        move |_, _, cx| ctx_p.toggle_picker(cx),
+        move |_, w, cx| ctx_p.toggle_picker(picker_group, w, cx),
     )
     .tooltip("Choose local or cloud model");
     let draft = vc.chat_input.read(cx).value().to_string();

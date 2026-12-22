@@ -30,7 +30,6 @@ use cloak_ui_kit::{Btn, Format, NoticeTone, SearchInput, SectionTabs, ThemeToken
 use gpui_kit::component::{
     ActiveTheme as _, h_flex,
     input::{Input, InputState},
-    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -88,8 +87,8 @@ fn spec_bar(
         let cmp = ctx
             .act(
                 format!("pick-cmp-{rid}-{}", s.model_id),
-                if in_cmp { "Comparing" } else { "Compare" },
-                Btn::active_kind(in_cmp),
+                if in_cmp { "Remove" } else { "Compare" },
+                Btn::Ghost,
                 move |c, _, cx| c.ui_set(cx, |u| u.s.toggle_picker_compare(rid, &cm, &live_k)),
             )
             .accessibility_label(if in_cmp {
@@ -102,6 +101,9 @@ fn spec_bar(
             });
         h_flex()
             .items_center()
+            .max_w_full()
+            .min_w_0()
+            .flex_wrap()
             .rounded(px(ThemeTokens::RADIUS_INPUT))
             .border_1()
             .border_color(if in_cmp {
@@ -351,7 +353,7 @@ pub(crate) fn render_two_part_route_picker(
                 && !esc_inp.read(cx).is_composing()
             {
                 if esc_inp.read(cx).value().is_empty() {
-                    esc_ctx.toggle_picker(cx);
+                    esc_ctx.toggle_picker(grp, w, cx);
                     let focus = esc_ctx.parent.read(cx).window_focus.clone();
                     w.focus(&focus, cx);
                 } else {
@@ -384,8 +386,8 @@ pub(crate) fn render_two_part_route_picker(
             cx.notify();
         })
     });
-    let done = ctx.ui_act("chat-picker-close", "Done", Btn::Ghost, |u| {
-        u.s.picker_open = false
+    let done = ctx.act("chat-picker-close", "Done", Btn::Ghost, move |c, w, cx| {
+        c.toggle_picker(grp, w, cx);
     });
     let mut cards: Vec<AnyElement> = Vec::new();
     for (r_ref, specs) in &all_by_route {
@@ -432,8 +434,8 @@ pub(crate) fn render_two_part_route_picker(
             .child(
                 UiSurface::bar()
                     .justify_between()
-                    .child(UiSurface::heading_xs(heading))
-                    .child(UiSurface::quiet(meta, cx)),
+                    .child(UiSurface::heading_xs(heading).min_w_0().max_w_full())
+                    .child(UiSurface::quiet(meta, cx).min_w_0().max_w_full()),
             )
             .child(UiSurface::quiet(r.retention_summary, cx));
         if r.route_id == "local" && !has_local {
@@ -486,14 +488,10 @@ pub(crate) fn render_two_part_route_picker(
         &ctx,
         cx,
     );
-    let sub = Some(
-        "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.".into(),
-    );
-    let scroll_h = if cmp_strip.is_some() { 220. } else { 260. };
     UiSurface::titled_card(
         "chat-two-part-route-picker",
         "Models & providers",
-        sub,
+        None,
         Some(done.into_any_element()),
         cx,
     )
@@ -511,14 +509,7 @@ pub(crate) fn render_two_part_route_picker(
         ))
     })
     .when_some(cmp_strip, |c, el| c.child(el))
-    .child(
-        v_flex()
-            .id("chat-picker-routes-scroll")
-            .max_h(px(scroll_h))
-            .gap_1p5()
-            .overflow_y_scroll()
-            .children(cards),
-    )
+    .children(cards)
 }
 
 pub(crate) fn render_route_lock_banner(
@@ -919,7 +910,9 @@ impl RenderOnce for MissingModelCard {
                 let summary = format!("{} · {}", self.guidance.display_name, Format::bytes(self.guidance.size_bytes));
                 (summary, "Download source", &self.guidance.download_url)
             };
-            card = card.child(UiSurface::row_wrap().child(UiSurface::quiet(summary, cx)).child(details_btn));
+            card = card.child(UiSurface::row_wrap()
+                .child(UiSurface::quiet(summary, cx).min_w_0().max_w_full())
+                .child(details_btn));
             if let Some(r) = rec.as_ref() {
                 card = card.children(model_download_details(r, rec_active, online_ok, cx));
             }

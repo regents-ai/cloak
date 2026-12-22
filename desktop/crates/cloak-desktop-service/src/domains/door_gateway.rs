@@ -3,7 +3,7 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
-use super::boundless_sessions::{CloudRouteChange, cloud_route_next_in_cycle};
+use super::boundless_sessions::{CloudRouteChange, next_allowed_route};
 
 mod backups;
 pub mod connected_apps;
@@ -2991,13 +2991,14 @@ impl DesktopService {
             let (route, previous) = {
                 let mut g = self.lock_inner();
                 let previous = g.boundless.selected_route(default, suspended);
+                let profile = wire_to_profile(&g.meta.security_profile);
                 let route = match change {
                     CloudRouteChange::Enable(target) => {
                         target.filter(|r| r.is_cloud()).unwrap_or(previous)
                     }
                     CloudRouteChange::Disable => DoorRoute::Local,
                     CloudRouteChange::Select(route) => route,
-                    CloudRouteChange::Cycle => cloud_route_next_in_cycle(previous),
+                    CloudRouteChange::Cycle => next_allowed_route(previous, profile),
                 };
                 let stage = matches!(
                     change,
@@ -3005,9 +3006,7 @@ impl DesktopService {
                 ) && (suspended || !default.is_cloud());
                 let disallowed = g.meta.offline_session_enforced
                     || (!stage && g.meta.apps_paused)
-                    || wire_to_profile(&g.meta.security_profile)
-                        .route_refusal(route)
-                        .is_some();
+                    || !profile.allows_route(route);
                 if g.meta.locked || rt.is_readonly_or_closed() || (route.is_cloud() && disallowed) {
                     return Err(ServiceError::ExecutionBlocked(
                         "Review Connected Apps before switching.".into(),

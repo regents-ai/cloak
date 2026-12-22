@@ -640,12 +640,14 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         for (action, label) in &state.cloud_choices {
             rows.push(item(*action, label.clone(), true, ""));
         }
-        rows.push(item(
-            CycleCloudProvider,
-            format!("Next Provider · {next_name}"),
-            true,
-            "",
-        ));
+        if next_name != route_name {
+            rows.push(item(
+                CycleCloudProvider,
+                format!("Next Provider · {next_name}"),
+                true,
+                "",
+            ));
+        }
         rows.push(item(
             ToggleCloudTor,
             cloud_tor_label.into(),

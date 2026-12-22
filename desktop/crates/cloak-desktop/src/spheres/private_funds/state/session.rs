@@ -55,13 +55,20 @@ impl PrivateFundsUiState {
         );
         #[cfg(not(feature = "pack-private-crypto"))]
         let (monerium_direct, aztec_sandbox) = (false, false);
-        if (restricted && (initial || !was_restricted)) || became_locked {
+        if (restricted && (initial || !was_restricted))
+            || became_locked
+            || (!initial
+                && !became_unlocked
+                && self.sync.service_generation != sess.service_generation)
+        {
             let notice = if sess.offline_session_enforced {
                 "Offline Session enforced: rails and previews cleared."
             } else if sess.security_profile == SecurityProfile::LocalOnly {
                 "Local only active: rails and previews cleared."
+            } else if sess.locked {
+                "Private Funds locked. Previews and approvals cleared."
             } else {
-                "Private Funds locked: viewing keys, previews, and approvals cleared."
+                "Session changed. Review pending requests again."
             };
             self.force_volatile_teardown(Some(notice), true);
         } else if became_unlocked {
@@ -93,21 +100,27 @@ impl PrivateFundsUiState {
                     self.aztec.mark_snapshot_stale(false);
                 }
             }
+        } else if restricted || sess.locked {
+            self.runtime.status_gen = None;
+            self.cancel_pending_reviews();
+            self.clear_sensitive_operations();
+            self.disconnect_rails();
+            if sess.locked {
+                self.active_modal = ActivePrivateModal::None;
+                self.pending_modal_focus = false;
+            }
         } else if binding_changed || profile_changed {
             let notice =
                 binding_changed.then_some("Access changed. Review pending requests again.");
             self.force_volatile_teardown(notice, false);
-            if tor_dropped {
+            if profile_changed {
+                self.runtime = WalletRuntimeState::default();
+            } else if tor_dropped {
                 self.runtime
                     .clear_tor_custody_session(monerium_direct, aztec_sandbox);
             } else {
+                self.runtime.status_gen = None;
                 self.runtime.status_loaded = false;
-                if profile_changed {
-                    self.runtime
-                        .all
-                        .rails
-                        .retain(|r| r.rail == PrivateFundsRailId::PqaiEthereum);
-                }
             }
             #[cfg(feature = "pack-private-crypto")]
             {
@@ -136,7 +149,8 @@ impl PrivateFundsUiState {
             if !active_non_tor {
                 self.set_status("Tor disconnected. Quotes paused.");
             }
-        } else if tor_restored && !restricted && !sess.locked {
+        } else if tor_restored {
+            self.runtime.status_gen = None;
             self.runtime.status_loaded = false;
             if self.status_banner.as_deref() == Some("Tor disconnected. Quotes paused.") {
                 self.status_banner = None;
@@ -180,15 +194,6 @@ impl PrivateFundsUiState {
                 {
                     self.monerium.mark_reload_pending();
                 }
-            }
-        } else if restricted || sess.locked {
-            self.runtime.status_gen = None;
-            self.cancel_pending_reviews();
-            self.clear_sensitive_operations();
-            self.disconnect_rails();
-            if sess.locked {
-                self.active_modal = ActivePrivateModal::None;
-                self.pending_modal_focus = false;
             }
         }
         if self.active_modal != ActivePrivateModal::SeedRecovery

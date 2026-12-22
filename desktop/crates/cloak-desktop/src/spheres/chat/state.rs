@@ -548,7 +548,7 @@ impl ChatCtx {
         self.parent
             .update(cx, |ws, cx| _ = ws.apply_deep_link(link, w, cx));
     }
-    pub fn toggle_picker(&self, cx: &mut App) {
+    pub fn toggle_picker(&self, group: &'static str, w: &mut Window, cx: &mut App) {
         let open = !self.ui.read(cx).s.picker_open;
         let load = open.then(|| {
             self.service.workspace_refresh_local_models_async();
@@ -568,12 +568,16 @@ impl ChatCtx {
                 });
             })
         });
-        self.ui_set(cx, |u| {
+        self.ui.update(cx, |u, cx| {
+            u.picker_group = group;
+            u.picker_search_input
+                .update(cx, |s, cx| s.set_value("", w, cx));
             u.s.picker_load = load;
             u.s.picker_pearl = None;
             u.s.picker_open = open;
             u.s.show_model_catalog = false;
             u.s.compact_controls_open = false;
+            cx.notify();
         });
     }
     pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
@@ -1028,7 +1032,15 @@ impl ChatUiState {
             let _ = svc.voice_stop_dictation();
         }
         self.s.last_synced_dictated_draft.clear();
-        for i in [&self.excerpt_input, &self.folder_input] {
+        self.s.picker_open = false;
+        self.s.picker_load = None;
+        self.s.picker_compare_open = false;
+        self.s.picker_compare.clear();
+        for i in [
+            &self.excerpt_input,
+            &self.folder_input,
+            &self.picker_search_input,
+        ] {
             i.update(cx, |s, cx| s.set_value("", w, cx));
         }
         self.s.folder_picker_open = false;
