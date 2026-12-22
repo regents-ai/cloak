@@ -4,18 +4,8 @@ use cloak_desktop_service::{
     ConversationThread, StagedPatch, ThreadSidebarSummary, WorkspaceMessage,
 };
 use cloak_ui_kit::BreakUiMode;
-const WORST_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
-const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
-const WORST_CJK_RTL: &str = cloak_ui_kit::BreakUiHarness::WORST_CJK_RTL;
-const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
-const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
-const WORST_SHORT_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SHORT_NAME;
-const WORST_SUFFIX_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SUFFIX_NAME;
-const WORST_MARKUP: &str = cloak_ui_kit::BreakUiHarness::WORST_MARKUP;
-const WORST_MULTILINE: &str = cloak_ui_kit::BreakUiHarness::WORST_MULTILINE;
 use std::sync::Arc;
 
-/// Projected view data rendered by the Chat & Agent workspace (either Live or BreakUI).
 #[derive(Debug, Clone)]
 pub(crate) struct ChatRenderData {
     pub thread_key: String,
@@ -27,10 +17,10 @@ pub(crate) struct ChatRenderData {
 }
 
 #[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
-pub(crate) fn synth_huge_message(index: usize) -> WorkspaceMessage {
+pub(crate) fn synth_huge_message(i: usize) -> WorkspaceMessage {
     WorkspaceMessage {
-        id: (index as u64) + 1,
-        role: if index.is_multiple_of(2) {
+        id: (i as u64) + 1,
+        role: if i.is_multiple_of(2) {
             "user"
         } else {
             "assistant"
@@ -60,43 +50,39 @@ mod fixtures {
         AgentRunState, ChatMode, GuestCheckState, StagedFileEdit, StagedFileStatus,
         ToolChronologyItem, TurnPreferenceAudit, build_unified_diff,
     };
+    use cloak_ui_kit::BreakUiHarness as H;
 
-    pub(crate) fn synth_huge_message(index: usize) -> WorkspaceMessage {
-        let is_user = index.is_multiple_of(2);
-        let turn = index / 2 + 1;
+    pub(crate) fn synth_huge_message(i: usize) -> WorkspaceMessage {
+        let (is_u, turn) = (i.is_multiple_of(2), i / 2 + 1);
+        let content = if is_u {
+            format!("Turn #{turn}: Verify `reconciliation_v12.rs` and SHA-256 preconditions.")
+        } else {
+            format!(
+                "Reply #{turn}: Checked locally (`workshop.md:{}`).",
+                (i % 40) + 1
+            )
+        };
         WorkspaceMessage {
-            id: (index as u64) + 1,
-            role: if is_user { "user" } else { "assistant" }.into(),
-            content: if is_user {
-                format!("Turn #{turn}: Verify `reconciliation_v12.rs` and SHA-256 preconditions.")
-            } else {
-                format!(
-                    "Reply #{turn}: Checked locally (`workshop.md:{}`).",
-                    (index % 40) + 1
-                )
-            },
-            mode: if index.is_multiple_of(4) {
+            id: (i as u64) + 1,
+            role: if is_u { "user" } else { "assistant" }.into(),
+            content,
+            mode: if i.is_multiple_of(4) {
                 ChatMode::Agent
             } else {
                 ChatMode::Ask
             },
-            citations: if !is_user && index.is_multiple_of(5) {
-                vec![format!("src/settlement_{turn}.rs:{}", (index % 80) + 1)]
+            citations: if !is_u && i.is_multiple_of(5) {
+                vec![format!("src/settlement_{turn}.rs:{}", (i % 80) + 1)]
             } else {
                 Vec::new()
             },
             streaming: false,
-            created_at: format!(
-                "{:02}:{:02}:{:02}",
-                (index / 3600) % 24,
-                (index / 60) % 60,
-                index % 60
-            ),
+            created_at: format!("{:02}:{:02}:{:02}", (i / 3600) % 24, (i / 60) % 60, i % 60),
             completion_status: None,
         }
     }
 
-    fn build_huge_multifile_patch() -> StagedPatch {
+    fn build_huge_patch() -> StagedPatch {
         let edits = (0..8)
             .map(|i| {
                 let rel = format!("packages/northwind/src/reconciliation_{i:02}.rs");
@@ -104,12 +90,12 @@ mod fixtures {
                 let prop = format!("pub const V_{i}: &str = \"saturday_2pm\";\n");
                 let unified_diff = build_unified_diff(&rel, &orig, &prop);
                 StagedFileEdit {
-                    rel_path: rel.clone(),
                     summary: format!("{rel} · updated"),
                     base_sha256: format!("{i:064x}"),
                     proposed_sha256: format!("{:064x}", i + 100),
                     original_text: orig,
                     proposed_text: prop,
+                    rel_path: rel,
                     unified_diff,
                     selected: true,
                     status: StagedFileStatus::Pending,
@@ -127,7 +113,7 @@ mod fixtures {
             candidate_digest: "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
                 .into(),
             guest_check: GuestCheckState::Unavailable {
-                host_os: std::env::consts::OS.to_owned(),
+                host_os: std::env::consts::OS.into(),
                 reason: "No signed Linux guest pack installed yet.".into(),
                 setup_link: "cloak://local/offline".into(),
             },
@@ -137,101 +123,108 @@ mod fixtures {
         }
     }
 
+    fn wrap(
+        k: &str,
+        b: ConversationThread,
+        n: usize,
+        huge: bool,
+        p: Option<StagedPatch>,
+    ) -> ChatRenderData {
+        ChatRenderData {
+            thread_key: k.into(),
+            thread_summaries: vec![b.to_sidebar_summary()],
+            active_thread: Some(Arc::new(b)),
+            virtual_message_count: n,
+            is_huge_virtual_10k: huge,
+            huge_patch_override: p,
+        }
+    }
+
     pub(crate) fn build_worst_case_data(
-        live_active: Option<&Arc<ConversationThread>>,
+        live: Option<&Arc<ConversationThread>>,
         mode: BreakUiMode,
     ) -> Option<ChatRenderData> {
-        match mode {
-            BreakUiMode::Normal => None,
-            BreakUiMode::Empty => Some(ChatRenderData {
+        if mode == BreakUiMode::Empty {
+            return Some(ChatRenderData {
                 thread_key: "breakui:empty".into(),
                 thread_summaries: Vec::new(),
                 active_thread: None,
                 virtual_message_count: 0,
                 is_huge_virtual_10k: false,
                 huge_patch_override: None,
-            }),
+            });
+        }
+        let mut b = live
+            .filter(|_| mode != BreakUiMode::Normal)?
+            .as_ref()
+            .clone();
+        match mode {
             BreakUiMode::One => {
-                let mut base = live_active?.as_ref().clone();
-                base.id = "thr-breakui-one".into();
-                base.title = "Jo".into();
-                base.messages = Arc::from(vec![synth_huge_message(0)]);
-                base.staged_patch = None;
-                base.run_state = AgentRunState::Ready;
-                let summary = base.to_sidebar_summary();
-                Some(ChatRenderData {
-                    thread_key: "breakui:one".into(),
-                    thread_summaries: vec![summary],
-                    active_thread: Some(Arc::new(base)),
-                    virtual_message_count: 1,
-                    is_huge_virtual_10k: false,
-                    huge_patch_override: None,
-                })
+                b.id = "thr-breakui-one".into();
+                b.title = "Jo".into();
+                b.messages = Arc::from(vec![synth_huge_message(0)]);
+                b.staged_patch = None;
+                b.run_state = AgentRunState::Ready;
+                Some(wrap("breakui:one", b, 1, false, None))
             }
             BreakUiMode::WorstCase => {
-                let mut base = live_active?.as_ref().clone();
-                base.id = "thr-breakui-worst".into();
-                base.title = format!(
-                    "{WORST_SHORT_NAME} · {WORST_ZWJ_EMOJI} · {WORST_VIETNAMESE} · {WORST_NAME} · {WORST_EMAIL} · {WORST_CJK_RTL}"
+                b.id = "thr-breakui-worst".into();
+                b.title = format!(
+                    "{} · {} · {} · {} · {} · {}",
+                    H::WORST_SHORT_NAME,
+                    H::WORST_ZWJ_EMOJI,
+                    H::WORST_VIETNAMESE,
+                    H::WORST_NAME,
+                    H::WORST_EMAIL,
+                    H::WORST_CJK_RTL
                 );
-                base.mode = ChatMode::Agent;
-                base.run_state = AgentRunState::NeedsReview {
+                b.mode = ChatMode::Agent;
+                b.run_state = AgentRunState::NeedsReview {
                     reason: "External edit detected during review. Nothing was saved.".into(),
                 };
-                base.messages = Arc::from(vec![
+                let c0 = format!(
+                    "{} · {} · {} · {}",
+                    H::WORST_SUFFIX_NAME,
+                    H::WORST_EMAIL,
+                    H::WORST_MARKUP,
+                    H::WORST_MULTILINE
+                );
+                b.messages = Arc::from(vec![
                     WorkspaceMessage {
-                        content: format!(
-                            "{WORST_SUFFIX_NAME} · {WORST_EMAIL} · {WORST_MARKUP} · {WORST_MULTILINE}"
-                        ),
+                        content: c0,
                         ..synth_huge_message(0)
                     },
                     synth_huge_message(1),
                 ]);
-                let mut patch = build_huge_multifile_patch();
-                if let Some(first) = patch.edits.first_mut() {
-                    first.status = StagedFileStatus::ConflictStale;
+                let mut p = build_huge_patch();
+                if let Some(f) = p.edits.first_mut() {
+                    f.status = StagedFileStatus::ConflictStale;
                 }
-                base.staged_patch = Some(patch.clone());
-                base.preference_audit = TurnPreferenceAudit {
+                b.staged_patch = Some(p.clone());
+                b.preference_audit = TurnPreferenceAudit {
                     preference_revision: 42,
-                    included_items: vec![format!("Concise diffs ({WORST_NAME})")],
+                    included_items: vec![format!("Concise diffs ({})", H::WORST_NAME)],
                     excluded_items: vec!["External-only (ExcludedByPolicy)".into()],
                     available_count: 14,
                     truncated: true,
                 };
-                base.tool_chronology = vec![ToolChronologyItem {
+                b.tool_chronology = vec![ToolChronologyItem {
                     timestamp: "23:59:59".into(),
                     kind: "conflict".into(),
                     detail: "Refused apply due to external disk hash mismatch.".into(),
                 }];
-                let summary = base.to_sidebar_summary();
-                Some(ChatRenderData {
-                    thread_key: "breakui:worst".into(),
-                    thread_summaries: vec![summary],
-                    active_thread: Some(Arc::new(base)),
-                    virtual_message_count: 2,
-                    is_huge_virtual_10k: false,
-                    huge_patch_override: Some(patch),
-                })
+                Some(wrap("breakui:worst", b, 2, false, Some(p)))
             }
             BreakUiMode::Huge => {
-                let mut base = live_active?.as_ref().clone();
-                base.id = "thr-breakui-10k".into();
-                base.title = "10,000-Message Virtualized Thread · Stress Test".into();
-                base.mode = ChatMode::Agent;
-                let patch = build_huge_multifile_patch();
-                base.staged_patch = Some(patch.clone());
-                base.run_state = AgentRunState::ReviewReady;
-                let summary = base.to_sidebar_summary();
-                Some(ChatRenderData {
-                    thread_key: "breakui:huge-10k".into(),
-                    thread_summaries: vec![summary],
-                    active_thread: Some(Arc::new(base)),
-                    virtual_message_count: 10_000,
-                    is_huge_virtual_10k: true,
-                    huge_patch_override: Some(patch),
-                })
+                b.id = "thr-breakui-10k".into();
+                b.title = "10,000-Message Virtualized Thread · Stress Test".into();
+                b.mode = ChatMode::Agent;
+                let p = build_huge_patch();
+                b.staged_patch = Some(p.clone());
+                b.run_state = AgentRunState::ReviewReady;
+                Some(wrap("breakui:huge-10k", b, 10_000, true, Some(p)))
             }
+            BreakUiMode::Normal | BreakUiMode::Empty => None,
         }
     }
 }

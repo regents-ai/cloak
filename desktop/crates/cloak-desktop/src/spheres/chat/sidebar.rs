@@ -1,128 +1,113 @@
-//! Encrypted multi-conversation sidebar: search, new, switch (preserving per-thread draft &
-//! scroll offset), inline rename, pin, fork with fresh permissions, compact, export Markdown,
-//! tombstoned delete, and clear saved vs unsaved badges (`PRD §4.1, §11.1`).
+//! Encrypted multi-conversation sidebar (`PRD §4.1, §11.1`).
 
 use super::popout::{self, PopOutCommand};
-use super::state::{ChatCtx, ChatViewCtx};
+use super::state::{ChatCtx, ChatViewCtx, h_between};
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
     Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{h_flex, input::Input, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{h_flex, input::Input};
 use gpui_kit::*;
 
-fn finish_thread_switch(
-    ctx: &ChatCtx,
-    next_id: String,
-    full_width: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if full_width {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cmd {
+    PopOut,
+    Pin,
+    Rename,
+    Fork,
+    Compact,
+    Export,
+    Delete,
+}
+
+const CMDS: &[(&str, &str, Cmd)] = &[
+    ("chat-thread-rename", "Rename", Cmd::Rename),
+    ("chat-thread-fork", "Fork", Cmd::Fork),
+    ("chat-thread-compact", "Compact", Cmd::Compact),
+    ("chat-thread-export", "Export", Cmd::Export),
+    ("chat-thread-delete", "Delete", Cmd::Delete),
+];
+
+fn finish_switch(ctx: &ChatCtx, next_id: String, fw: bool, w: &mut Window, cx: &mut App) {
+    if fw {
         ctx.ui.update(cx, |u, _| u.sidebar_open = false);
     }
-    ctx.switch_thread(next_id, window, cx);
+    ctx.switch_thread(next_id, w, cx);
 }
 
 pub(crate) fn render_thread_sidebar(
     threads: &[ThreadSidebarSummary],
-    active_thread: Option<&ConversationThread>,
-    full_width: bool,
-    view_ctx: &ChatViewCtx<'_>,
+    active: Option<&ConversationThread>,
+    fw: bool,
+    vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let active_id = active_thread.map(|t| t.id.as_str()).unwrap_or("");
-    let ctx = view_ctx.ctx();
-    let ui_read = view_ctx.ui.read(cx);
-    let query = ui_read.search_input.read(cx).value().to_string();
-    let q_norm = normalize_search_text(&query);
-    let renaming_id = ui_read.renaming_thread_id.clone();
-    let search_input = ui_read.search_input.clone();
-    let rename_input = ui_read.rename_input.clone();
-    let cached_match_ids = (!view_ctx.parent.read(cx).is_any_break_ui_active(cx))
-        .then_some(ui_read.search_cache_matched_ids.as_ref())
+    let active_id = active.map_or("", |t| t.id.as_str());
+    let ctx = vc.ctx();
+    let ui = vc.ui.read(cx);
+    let q = normalize_search_text(&ui.search_input.read(cx).value());
+    let cached = (!vc.parent.read(cx).is_any_break_ui_active(cx))
+        .then_some(ui.search.matched_ids.as_ref())
         .flatten();
-
-    let filtered: Vec<&ThreadSidebarSummary> = threads
+    let filtered: Vec<_> = threads
         .iter()
         .filter(|t| {
-            if q_norm.is_empty() {
-                return true;
-            }
-            if let Some(ids) = cached_match_ids {
-                return ids.contains(&t.id);
-            }
-            [&t.title, &t.selected_model, &t.search_preview]
-                .iter()
-                .any(|s| normalize_search_text(s).contains(&q_norm))
+            q.is_empty()
+                || cached.map_or_else(
+                    || {
+                        [&t.title, &t.selected_model, &t.search_preview]
+                            .iter()
+                            .any(|s| normalize_search_text(s).contains(&q))
+                    },
+                    |ids| ids.contains(&t.id),
+                )
         })
         .collect();
 
-    // Derive active thread banner & toggle STRICTLY from the selected thread's own `saved` flag!
-    let active_saved = active_thread
-        .map(|t| t.saved)
-        .unwrap_or(view_ctx.ws.save_history_enabled);
-    let active_save_error = active_thread
-        .and_then(|t| t.persistence_error.as_deref())
-        .or(view_ctx.ws.active_gate_store.last_error.as_deref());
-    let tid_save = active_id.to_owned();
-
-    let filtered_count = filtered.len();
-    let new_btn = ctx.act(
-        "chat-sidebar-new",
-        "+ New",
-        Btn::Primary,
-        move |ctx, w, cx| {
-            ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-            if let Some((next_id, _)) = ctx.service.workspace_new_thread(ChatMode::Ask, None) {
-                finish_thread_switch(ctx, next_id, full_width, w, cx);
+    // Strictly derive active thread save banner/toggle from the selected thread's own `saved` flag.
+    let saved = active.map_or(vc.ws.save_history_enabled, |t| t.saved);
+    let save_err = active.and_then(|t| t.persistence_error.as_deref()).or(vc
+        .ws
+        .active_gate_store
+        .last_error
+        .as_deref());
+    let (lbl, tone) = match (save_err.is_some(), saved) {
+        (true, _) => ("This chat: Save error (RAM)", NoticeTone::ErrorRed),
+        (false, true) => ("This chat: Encrypted", NoticeTone::LiveGreen),
+        (false, false) => ("This chat: Unsaved (RAM)", NoticeTone::Neutral),
+    };
+    let tid_s = active_id.to_owned();
+    let toggle = ctx.btn(
+        "chat-toggle-save-history",
+        Format::pick(saved, "Turn off", "Save"),
+        Btn::Ghost,
+        vc.ws.paranoid_mode,
+        move |c, w, cx| {
+            if !tid_s.is_empty() {
+                c.saved_work
+                    .update(cx, |e, cx| e.set_saved(&tid_s, !saved, w, cx));
             }
+            c.notify(cx);
         },
     );
-
-    let (save_label, save_tone) = if active_save_error.is_some() {
-        ("This chat: Save error (RAM)", NoticeTone::ErrorRed)
-    } else if active_saved {
-        ("This chat: Encrypted", NoticeTone::LiveGreen)
-    } else {
-        ("This chat: Unsaved (RAM)", NoticeTone::Neutral)
-    };
-    let save_status = UiSurface::col()
+    let def_note = Format::pick(
+        vc.ws.save_history_enabled,
+        "New chats default: Encrypted",
+        "New chats default: Unsaved (RAM)",
+    );
+    let footer = UiSurface::col()
         .gap_1()
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .justify_between()
-                .gap_1()
-                .child(StatusPill::label(save_label, save_tone, cx).flex_1())
-                .child(ctx.btn(
-                    "chat-toggle-save-history",
-                    Format::pick(active_saved, "Turn off", "Save"),
-                    Btn::Ghost,
-                    view_ctx.ws.paranoid_mode,
-                    move |ctx, w, cx| {
-                        if !tid_save.is_empty() {
-                            ctx.saved_work
-                                .update(cx, |e, cx| e.set_saved(&tid_save, !active_saved, w, cx));
-                        }
-                        ctx.notify(cx);
-                    },
-                )),
+            h_between(4.)
+                .child(StatusPill::label(lbl, tone, cx).flex_1())
+                .child(toggle),
         )
-        .child(UiSurface::quiet(
-            Format::pick(
-                view_ctx.ws.save_history_enabled,
-                "New chats default: Encrypted",
-                "New chats default: Unsaved (RAM)",
-            ),
-            cx,
-        ));
+        .child(UiSurface::quiet(def_note, cx));
 
-    let rows: Vec<AnyElement> = if filtered.is_empty() {
+    let count = filtered.len();
+    let renaming = ui.s.renaming_thread_id.as_deref();
+    let rows: Vec<AnyElement> = if count == 0 {
         vec![
             UiSurface::quiet("No matching conversations.", cx)
                 .p_2()
@@ -132,12 +117,12 @@ pub(crate) fn render_thread_sidebar(
         filtered
             .into_iter()
             .map(|t| {
-                render_thread_row(
+                render_row(
                     t,
                     active_id,
-                    renaming_id.as_deref() == Some(t.id.as_str()),
-                    &rename_input,
-                    full_width,
+                    renaming == Some(t.id.as_str()),
+                    &ui.rename_input,
+                    fw,
                     &ctx,
                     cx,
                 )
@@ -145,228 +130,212 @@ pub(crate) fn render_thread_sidebar(
             })
             .collect()
     };
-
+    let new_btn = ctx.act(
+        "chat-sidebar-new",
+        "+ New",
+        Btn::Primary,
+        move |c, w, cx| {
+            c.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            if let Some((next_id, _)) = c.service.workspace_new_thread(ChatMode::Ask, None) {
+                finish_switch(c, next_id, fw, w, cx);
+            }
+        },
+    );
     SidebarShell::new("chat-thread-sidebar")
         .width(244.0)
-        .full_width(full_width)
+        .full_width(fw)
         .title(format!(
             "Chats ({})",
-            Format::plural(filtered_count, "thread", "threads")
+            Format::plural(count, "thread", "threads")
         ))
         .header_action(new_btn)
         .search(SearchInput::field(
             "chat-sidebar-search",
-            &search_input,
+            &ui.search_input,
             None,
             cx,
         ))
         .items(rows)
-        .footer(save_status)
+        .footer(footer)
         .render(cx)
 }
 
-fn render_thread_row(
+fn run_cmd(
+    cmd: Cmd,
+    (tid, title): (&str, &str),
+    inp: &Entity<gpui_kit::component::input::InputState>,
+    fw: bool,
+    ctx: &ChatCtx,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    match cmd {
+        Cmd::PopOut => ctx.parent.update(cx, |ws, cx| {
+            _ = popout::execute_popout_command(
+                ws,
+                PopOutCommand::PopOutOrFocus(tid.to_owned()),
+                w,
+                cx,
+            )
+        }),
+        Cmd::Pin => {
+            let _ = ctx.service.workspace_toggle_pin_thread(tid);
+            ctx.notify(cx);
+        }
+        Cmd::Rename => {
+            inp.update(cx, |i, cx| i.set_value(title.to_owned(), w, cx));
+            ctx.ui_set(cx, |u| u.s.renaming_thread_id = Some(tid.to_owned()));
+        }
+        Cmd::Fork => {
+            ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let next = ctx
+                .service
+                .workspace_fork_thread(tid, None)
+                .active_thread_id;
+            finish_switch(ctx, next, fw, w, cx);
+        }
+        Cmd::Compact => {
+            let _ = ctx.service.workspace_compact_active_thread();
+            ctx.notify(cx);
+        }
+        Cmd::Export => {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                ctx.service.workspace_export_active_markdown(),
+            ));
+            ctx.toast("Copied conversation Markdown to clipboard.", cx);
+        }
+        Cmd::Delete => {
+            ctx.saved_work.update(cx, |e, cx| e.delete(tid, w, cx));
+            ctx.notify(cx);
+        }
+    }
+}
+
+fn render_row(
     t: &ThreadSidebarSummary,
     active_id: &str,
-    is_renaming: bool,
-    rename_input: &Entity<gpui_kit::component::input::InputState>,
-    full_width: bool,
+    renaming: bool,
+    rename_inp: &Entity<gpui_kit::component::input::InputState>,
+    fw: bool,
     ctx: &ChatCtx,
     cx: &App,
 ) -> Stateful<Div> {
-    let is_active = t.id == active_id;
-    let is_popped_out = popout::is_thread_popped_out(&t.id, cx);
+    let active = t.id == active_id;
+    let popped = popout::is_thread_popped_out(&t.id, cx);
+    let tok = ThemeTokens::of(cx);
     let badge = if t.persistence_error.is_some() {
         "Save error"
-    } else if is_popped_out {
+    } else if popped {
         "Popped out"
-    } else if t.saved {
-        "Saved"
     } else {
-        "Unsaved"
+        Format::pick(t.saved, "Saved", "Unsaved")
     };
-    let select_label = format!(
+    let title = format!(
         "{}{}",
         Format::pick(t.pinned, "★ ", ""),
         Format::end_truncate(&t.title, 28)
     );
-    let tid = t.id.clone();
-    let prev_id = active_id.to_owned();
-
-    let tokens = ThemeTokens::of(cx);
-    v_flex()
-        .id(format!("chat-thread-row-{}", t.id))
-        .w_full()
-        .min_w_0()
+    let (tid, prev) = (t.id.clone(), active_id.to_owned());
+    let sel = ctx
+        .act(
+            format!("chat-select-{}", t.id),
+            title,
+            Btn::Ghost,
+            move |c, w, cx| {
+                if tid == prev {
+                    if fw {
+                        c.ui_set(cx, |u| u.sidebar_open = false);
+                    }
+                    return;
+                }
+                c.saved_work.update(cx, |e, cx| e.sync(w, cx));
+                let next = c.service.workspace_select_thread(&tid).active_thread_id;
+                finish_switch(c, next, fw, w, cx);
+            },
+        )
+        .flex_1();
+    let meta = UiSurface::quiet(
+        format!("{badge} · {} · {}", t.run_state_label, t.updated_at),
+        cx,
+    )
+    .w_full()
+    .min_w_0()
+    .font_features(ThemeTokens::tabular_nums());
+    let mut card = UiSurface::rounded(format!("chat-thread-row-{}", t.id), cx)
         .p_2()
         .gap_1()
-        .rounded(px(ThemeTokens::RADIUS_ROW))
-        .border_1()
-        .border_color(if is_active {
-            tokens.accent.opacity(0.28)
+        .border_color(if active {
+            tok.accent.opacity(0.28)
         } else {
-            tokens.border_subtle
+            tok.border_subtle
         })
-        .bg(if is_active {
-            tokens.nav_active_bg
+        .bg(if active {
+            tok.nav_active_bg
         } else {
-            tokens.canvas
+            tok.canvas
         })
         .child(
+            h_between(4.)
+                .child(sel)
+                .child(UiSurface::quiet(t.mode.label(), cx).flex_shrink_0()),
+        )
+        .child(meta);
+    if renaming {
+        let r_inp = rename_inp.clone();
+        let tid_c = t.id.clone();
+        let save = ctx.act("chat-rename-save", "Save", Btn::Primary, move |c, _, cx| {
+            let _ = c
+                .service
+                .workspace_rename_thread(&tid_c, &r_inp.read(cx).value());
+            c.ui_set(cx, |u| u.s.renaming_thread_id = None);
+            c.notify(cx);
+        });
+        card = card.child(
             h_flex()
                 .w_full()
                 .min_w_0()
-                .items_center()
-                .justify_between()
                 .gap_1()
-                .child(
-                    ctx.act(
-                        format!("chat-select-{}", t.id),
-                        select_label,
-                        Btn::Ghost,
-                        move |ctx, w, cx| {
-                            if tid == prev_id {
-                                if full_width {
-                                    ctx.ui.update(cx, |u, cx| {
-                                        u.sidebar_open = false;
-                                        cx.notify();
-                                    });
-                                }
-                                return;
-                            }
-                            ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                            let next_id =
-                                ctx.service.workspace_select_thread(&tid).active_thread_id;
-                            finish_thread_switch(ctx, next_id, full_width, w, cx);
-                        },
-                    )
-                    .flex_1(),
-                )
-                .child(UiSurface::quiet(t.mode.label(), cx).flex_shrink_0()),
-        )
-        .child(
-            UiSurface::quiet(
-                format!("{badge} · {} · {}", t.run_state_label, t.updated_at),
-                cx,
-            )
-            .w_full()
-            .min_w_0()
-            .font_features(ThemeTokens::tabular_nums()),
-        )
-        .when(is_renaming, |card| {
-            let r_inp = rename_input.clone();
-            let tid_commit = t.id.clone();
-            card.child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .items_center()
-                    .child(Input::new(&r_inp).id("chat-rename-input").flex_1())
-                    .child(ctx.act(
-                        "chat-rename-save",
-                        "Save",
-                        Btn::Primary,
-                        move |ctx, _, cx| {
-                            let val = r_inp.read(cx).value().to_string();
-                            let _ = ctx.service.workspace_rename_thread(&tid_commit, &val);
-                            ctx.ui.update(cx, |u, cx| {
-                                u.renaming_thread_id = None;
-                                cx.notify();
-                            });
-                            ctx.notify(cx);
-                        },
-                    )),
-            )
-        })
-        .when(is_active, |card| {
-            let tid_pop = t.id.clone();
-            let tid_pin = t.id.clone();
-            let tid_ren = t.id.clone();
-            let tid_fork = t.id.clone();
-            let tid_del = t.id.clone();
-            let r_inp = rename_input.clone();
-            let cur_title = t.title.clone();
-            let pop_kind = if is_popped_out {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            };
-            card.child(
-                UiSurface::bar()
-                    .gap_1()
-                    .child(ctx.act(
-                        format!("chat-thread-popout-{tid_pop}"),
-                        Format::pick(is_popped_out, "Focus Window", "Pop Out"),
-                        pop_kind,
-                        move |ctx, w, cx| {
-                            let id = tid_pop.clone();
-                            ctx.parent.update(cx, |ws, cx| {
-                                let _ = popout::execute_popout_command(
-                                    ws,
-                                    PopOutCommand::PopOutOrFocus(id),
-                                    w,
-                                    cx,
-                                );
-                            });
-                        },
-                    ))
-                    .child(ctx.act(
-                        "chat-thread-pin",
-                        Format::pick(t.pinned, "Unpin", "Pin"),
-                        Btn::Ghost,
-                        move |ctx, _, cx| {
-                            let _ = ctx.service.workspace_toggle_pin_thread(&tid_pin);
-                            ctx.notify(cx);
-                        },
-                    ))
-                    .child(ctx.act(
-                        "chat-thread-rename",
-                        "Rename",
-                        Btn::Ghost,
-                        move |ctx, w, cx| {
-                            r_inp.update(cx, |inp, cx| inp.set_value(cur_title.clone(), w, cx));
-                            ctx.ui.update(cx, |u, cx| {
-                                u.renaming_thread_id = Some(tid_ren.clone());
-                                cx.notify();
-                            });
-                        },
-                    ))
-                    .child(
-                        ctx.act("chat-thread-fork", "Fork", Btn::Ghost, move |ctx, w, cx| {
-                            ctx.saved_work.update(cx, |e, cx| e.sync(w, cx));
-                            let next_id = ctx
-                                .service
-                                .workspace_fork_thread(&tid_fork, None)
-                                .active_thread_id;
-                            finish_thread_switch(ctx, next_id, full_width, w, cx);
-                        }),
-                    )
-                    .child(ctx.act(
-                        "chat-thread-compact",
-                        "Compact",
-                        Btn::Ghost,
-                        |ctx, _, cx| {
-                            let _ = ctx.service.workspace_compact_active_thread();
-                            ctx.notify(cx);
-                        },
-                    ))
-                    .child(
-                        ctx.act("chat-thread-export", "Export", Btn::Ghost, |ctx, _, cx| {
-                            let md = ctx.service.workspace_export_active_markdown();
-                            cx.write_to_clipboard(ClipboardItem::new_string(md));
-                            ctx.toast("Copied conversation Markdown to clipboard.", cx);
-                        }),
-                    )
-                    .child(ctx.act(
-                        "chat-thread-delete",
-                        "Delete",
-                        Btn::Danger,
-                        move |ctx, w, cx| {
-                            ctx.saved_work.update(cx, |e, cx| e.delete(&tid_del, w, cx));
-                            ctx.notify(cx);
-                        },
-                    )),
-            )
-        })
+                .items_center()
+                .child(Input::new(rename_inp).id("chat-rename-input").flex_1())
+                .child(save),
+        );
+    }
+    if active {
+        let mk = |id: String, lbl: &'static str, kind: Btn, cmd: Cmd| {
+            let tid = t.id.clone();
+            let ttl = t.title.clone();
+            let inp = rename_inp.clone();
+            ctx.act(id, lbl, kind, move |c, w, cx| {
+                run_cmd(cmd, (&tid, &ttl), &inp, fw, c, w, cx)
+            })
+        };
+        let mut bar = UiSurface::bar()
+            .gap_1()
+            .child(mk(
+                format!("chat-thread-popout-{}", t.id),
+                Format::pick(popped, "Focus Window", "Pop Out"),
+                if popped { Btn::Primary } else { Btn::Ghost },
+                Cmd::PopOut,
+            ))
+            .child(mk(
+                "chat-thread-pin".into(),
+                Format::pick(t.pinned, "Unpin", "Pin"),
+                Btn::Ghost,
+                Cmd::Pin,
+            ));
+        for &(id, lbl, cmd) in CMDS {
+            bar = bar.child(mk(
+                id.into(),
+                lbl,
+                if cmd == Cmd::Delete {
+                    Btn::Danger
+                } else {
+                    Btn::Ghost
+                },
+                cmd,
+            ));
+        }
+        card = card.child(bar);
+    }
+    card
 }
