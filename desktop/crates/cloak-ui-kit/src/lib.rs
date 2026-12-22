@@ -96,6 +96,7 @@ mod controls;
 mod motion;
 mod shell;
 mod tokens;
+mod value_card;
 mod workbenches;
 
 pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
@@ -112,6 +113,7 @@ pub use tokens::{
     PrivacyBadgeTone, QrCard, QrMatrix, SHOW_BREAK_UI, SphereViewRegistry, TextareaCapGuard,
     ThemeTokens, WindowStateStore, WindowStore, WindowStoreGlobal, a11y_id_from_element_id,
 };
+pub use value_card::{LocalAiCard, ValueCard};
 pub use workbenches::{
     CatalogWorkbench, FormPageBuilder, GalleryGrid, LedgerWorkbench, StreamWorkbench,
     VaultWorkbench,

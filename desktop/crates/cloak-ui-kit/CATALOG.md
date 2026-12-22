@@ -23,7 +23,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | `VaultWorkbench` | Self-custody rail shell (`-> Stateful<Div>`) with `sidebar`, `compact_bar`, `top_toolbar`, `header`, `balance_strip`, `notices`, `asset_section`, `tx_section`, `modal`, and `confirm_drawer` (`Wallets`, `Privacy Pools v2`, `Zcash`, `Tacit`, `Monerium`, `Swaps/Bridges`, `SEAL`, `Aztec`, `Zama`). |
 | `StreamWorkbench` | 3-pane stream workbench: optional `left_sidebar` + `header`/`sub_bar`/`notices`/`stream_body`/`link_preview`/`composer` + optional `right_drawer` (`Chat`, `Nanocode`, `Notebooks`). |
 
-## Layer 3 — Composable Rows, Meters & Controls (`controls.rs`)
+## Layer 3 — Composable Rows, Meters & Controls (`controls.rs`, `value_card.rs`)
 | Primitive | Purpose |
 | :--- | :--- |
 | `Row` | Declarative row builder (`kv`, `kv_sub`, `custom`, `sub`, `action`, `view_action`, `switch`, `view_switch`, `check`, `selectable`, `input`, `input_action`, `textarea`, `secret_input`, `copy_value`, `detail_badge`, `field_strip`). |
@@ -31,6 +31,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | `ProgressRow` | GPU-painted progress ring (`0..=1`, `NaN`/`Inf`-safe) + title/subtitle + right-aligned tabular percent/score. |
 | `LuminousProgressRing` / `TransferRingCard` | GPU-animated comet progress ring (`motion.rs`) on `gpui_kit::base::motion::spring` + `AnimationExt`: cobalt sweep + bloom, halftone dot-matrix comet plume, indeterminate mode, spring `100% → ✓` completion morph, `reduce_motion` & zero-cost idle. |
 | `MetricStrip` / `MetricItem` | Responsive KPI strip with tabular numerals, truncation safety, and `.primary()` emphasis. |
+| `ValueCard` / `LocalAiCard` | A square illustration and one action for the whole card. Add `LocalAiCard::new("local-ai")` to a column to walk through a prompt, local processing and a reply. From `desktop`, run `cargo run -p cloak-ui-kit --example value_card`. Use `-- --dark --reduce-motion` to preview the static artwork. |
 | `MeterCard` | Compact telemetry card: `MeterCard::linear` (Spend Guard / VRAM), `MeterCard::histogram` (24-bin), `MeterCard::bar`. |
 | `VirtualList` | Framed virtualized list (`fixed`, `flex`, `uniform`, `uniform_or_empty`, `row`, `selectable_row`, `or_empty`). |
 | `StatusPill` | Calm inline indicator (`StatusPill::label`, `StatusPill::dot`, `StatusPill::privacy`). |
