@@ -212,11 +212,6 @@ impl DesktopService {
             meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
             meta_dirty = true;
         }
-        if !fixture_mode && meta.locked {
-            meta.locked = false;
-            meta.lock_reason = None;
-            meta_dirty = true;
-        }
         let private_unlock_monotonic = if fixture_mode {
             None
         } else if let Some(until) = meta.private_unlocked_until_unix {

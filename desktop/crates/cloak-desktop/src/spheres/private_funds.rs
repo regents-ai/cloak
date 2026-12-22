@@ -901,7 +901,7 @@ impl WorkspaceWindow {
     ) {
         let _ = self
             .service
-            .handle_lifecycle_event(LifecycleEvent::SessionLock);
+            .handle_lifecycle_event(LifecycleEvent::LockPrivate);
         self.active_review = None;
         self.refresh_all_stores(cx);
         let (sess, win_id) = (self.session.read(cx).clone(), self.window_id.clone());
