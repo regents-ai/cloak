@@ -137,6 +137,11 @@ fn usd_details(fields: impl IntoIterator<Item = (&'static str, Option<f64>)>) ->
         .collect()
 }
 
+fn has_bounded_file(path: &Path, label: &str) -> bool {
+    read_bounded_regular_file_if_present(path, MAX_VAULT_FILE_BYTES, label)
+        .is_ok_and(|b| b.is_some())
+}
+
 /// Strictly side-effect-free inspection of `<data_dir>/credentials.enc` and Orbio OAuth status.
 pub(super) fn inspect_credentials_vault_readonly(
     data_dir: &Path,
@@ -164,11 +169,7 @@ pub(super) fn inspect_credentials_vault_readonly(
         Ok(None) => {}
         Err(err) => snap.vault_error = Some(err),
     }
-    let has_sealed = |name: &str| {
-        read_bounded_regular_file_if_present(&data_dir.join(name), MAX_VAULT_FILE_BYTES, name)
-            .is_ok_and(|b| b.is_some())
-    };
-    if has_sealed("orbio-oauth.sealed") {
+    if has_bounded_file(&data_dir.join("orbio-oauth.sealed"), "orbio-oauth.sealed") {
         let status = OrbioOAuthManager::new(data_dir.to_path_buf()).status(profile);
         snap.orbio_oauth_state = Some(
             match status.state {
@@ -184,7 +185,10 @@ pub(super) fn inspect_credentials_vault_readonly(
             snap.orbio_balance_label = Some(format!("${bal:.2} Orbio credit"));
         }
     }
-    snap.opengradient_auth_present = has_sealed("opengradient-auth.sealed");
+    snap.opengradient_auth_present = has_bounded_file(
+        &data_dir.join("opengradient-auth.sealed"),
+        "opengradient-auth.sealed",
+    );
     snap
 }
 
@@ -193,8 +197,8 @@ fn write_provider_api_key_in(
     route_id: &str,
     raw_key: Option<SecretBuf>,
 ) -> Result<Option<String>, String> {
-    let clean = match raw_key {
-        Some(raw) => {
+    let clean = raw_key
+        .map(|raw| {
             let trimmed = raw.trim();
             ensure!(
                 !trimmed.is_empty(),
@@ -204,20 +208,17 @@ fn write_provider_api_key_in(
                 !trimmed.chars().any(char::is_control),
                 "API key must not contain control or newline characters."
             );
-            Some(trimmed.to_owned())
-        }
-        None => None,
-    };
+            Ok::<_, String>(trimmed.to_owned())
+        })
+        .transpose()?;
     with_vault_lock(data_dir, |path| {
-        let mut store = match clean.as_deref() {
+        let mut store = match clean {
             Some(_) => EncryptedCredentialStore::open(path, SecretStore::new(data_dir))
                 .map_err(redacted_error)?,
-            None => {
-                let Some(s) = open_existing_vault(data_dir)? else {
-                    return Ok(None);
-                };
-                s
-            }
+            None => match open_existing_vault(data_dir)? {
+                Some(s) => s,
+                None => return Ok(None),
+            },
         };
         let mask = clean.as_deref().map(mask_secret_hint);
         store
@@ -229,11 +230,9 @@ fn write_provider_api_key_in(
 
 fn extract_http_error_summary(status: u16, body: &[u8]) -> String {
     let parsed = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
-        v.pointer("/error/message")
-            .or_else(|| v.get("message"))
-            .or_else(|| v.get("detail"))
-            .or_else(|| v.get("error"))
-            .and_then(nonempty_json_str)
+        ["/error/message", "/message", "/detail", "/error"]
+            .into_iter()
+            .find_map(|p| v.pointer(p).and_then(nonempty_json_str))
             .map(redact_diagnostic_text)
     });
     let detail = parsed.unwrap_or_else(|| match status {
@@ -282,15 +281,13 @@ fn parse_venice_rate_limits_body(
             tpm: r.tpm,
         })
         .collect();
-    Some((
-        VeniceLiveSnapshot {
-            diem_balance: valid_amount(parsed.diem_balance).map(|f| format!("{f:.2} DIEM")),
-            usd_balance: valid_amount(parsed.usd_balance).map(|f| format!("${f:.2}")),
-            rates,
-            stamp,
-        },
-        parsed.access_permitted,
-    ))
+    let snap = VeniceLiveSnapshot {
+        diem_balance: valid_amount(parsed.diem_balance).map(|f| format!("{f:.2} DIEM")),
+        usd_balance: valid_amount(parsed.usd_balance).map(|f| format!("${f:.2}")),
+        rates,
+        stamp,
+    };
+    Some((snap, parsed.access_permitted))
 }
 
 fn parse_openrouter_key_summary(json: &Value) -> (String, Option<String>) {
@@ -300,8 +297,8 @@ fn parse_openrouter_key_summary(json: &Value) -> (String, Option<String>) {
         .and_then(nonempty_json_str)
         .map(redact_diagnostic_text);
     let num = |k: &str| {
-        let v = data.get(k)?;
-        v.as_f64().or_else(|| v.as_str()?.parse().ok())
+        data.get(k)
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
     };
     let mut parts = usd_details([
         ("Remaining", num("limit_remaining")),
@@ -322,9 +319,7 @@ fn extract_https_host(url: &str) -> Option<String> {
     let host = url
         .trim()
         .strip_prefix("https://")?
-        .split('/')
-        .next()?
-        .split(':')
+        .split(['/', ':'])
         .next()?
         .trim();
     (!host.is_empty()).then(|| host.to_owned())
@@ -333,9 +328,9 @@ fn extract_https_host(url: &str) -> Option<String> {
 fn count_models_in_json(body: &[u8]) -> Option<usize> {
     let val: Value = serde_json::from_slice(body).ok()?;
     val.get("data")
-        .and_then(Value::as_array)
-        .or_else(|| val.get("models").and_then(Value::as_array))
-        .or_else(|| val.as_array())
+        .or_else(|| val.get("models"))
+        .unwrap_or(&val)
+        .as_array()
         .map(Vec::len)
 }
 
@@ -461,33 +456,29 @@ async fn probe_blackthorn_live(
     };
     let policy_ok = bundle.verified && bundle.sigstore_verified;
     let mut notes = Vec::new();
-    if policy_ok {
-        let path = cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir);
-        if reject_symlink_path(&path).is_ok() {
-            if let Err(err) = cloak_core::mutate_blackthorn_state(&ctx.data_dir, |st| {
-                st.last_attestation = Some(bundle.clone());
-                Ok(())
-            }) {
-                notes.push(format!("Could not save the proof. {}", redacted_error(err)));
-            }
-        } else {
-            notes.push("Could not save the proof. Check the Blackthorn storage path.".into());
-        }
-    } else {
+    if !policy_ok {
         notes.push(bundle.summary.clone());
+    } else if reject_symlink_path(&cloak_core::blackthorn::blackthorn_state_path(
+        &ctx.data_dir,
+    ))
+    .is_err()
+    {
+        notes.push("Could not save the proof. Check the Blackthorn storage path.".into());
+    } else if let Err(err) = cloak_core::mutate_blackthorn_state(&ctx.data_dir, |st| {
+        st.last_attestation = Some(bundle.clone());
+        Ok(())
+    }) {
+        notes.push(format!("Could not save the proof. {}", redacted_error(err)));
     }
     let cli_report = if ctx.via_tor {
         None
     } else {
-        match super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir.clone(), ctx.stamp)
+        super::blackthorn::verify_hardware(&ctx.runtime, ctx.data_dir.clone(), ctx.stamp)
             .await
-        {
-            Ok(report) => report,
-            Err(err) => {
+            .unwrap_or_else(|err| {
                 notes.push(format!("Hardware check unavailable. {err}"));
                 None
-            }
-        }
+            })
     };
     let bridge_probe = match probe_blackthorn_bridge(profile, offline, ctx.blackthorn_port).await {
         Ok(probe) => {
@@ -504,14 +495,11 @@ async fn probe_blackthorn_live(
     };
     let cli_ok = cli_report.as_ref().is_none_or(|r| r.verified);
     let bridge_ok = bridge_probe.as_ref().is_some_and(|b| b.reachable);
-    let summary = if !policy_ok {
-        "Blackthorn policy verification failed"
-    } else if !cli_ok {
-        "Policy & Sigstore verified · Hardware verification failed"
-    } else if bridge_ok {
-        "Policy, Sigstore & bridge verified"
-    } else {
-        "Policy & Sigstore verified · Start Local Bridge to chat"
+    let summary = match (policy_ok, cli_ok, bridge_ok) {
+        (false, ..) => "Blackthorn policy verification failed",
+        (_, false, _) => "Policy & Sigstore verified · Hardware verification failed",
+        (_, _, true) => "Policy, Sigstore & bridge verified",
+        _ => "Policy & Sigstore verified · Start Local Bridge to chat",
     };
     let mut out = ctx.report(policy_ok && cli_ok, summary, Some(notes.join(" ")));
     out.blackthorn_attestation = Some(bundle);
@@ -755,13 +743,13 @@ async fn probe_provider_health_inner(
                 )
                 .await
                 .map_err(|e| ctx.diag("NEAR hardware attestation appraisal failed", e))?;
-            let key_short = Format::middle_truncate(&proof.model_key, 20);
-            let tls_short = Format::middle_truncate(&proof.gateway_tls_key_sha256, 20);
             let mut out = ctx.ok(
                 format!("NEAR hardware enclave verified ({summary})"),
                 Some(format!(
-                    "model {model} · modelKey {key_short} · gatewayTlsSha256 {tls_short} · \
-                     Proves enclave server & key, not model weights or host non-retention."
+                    "model {model} · modelKey {} · gatewayTlsSha256 {} · \
+                     Proves enclave server & key, not model weights or host non-retention.",
+                    Format::middle_truncate(&proof.model_key, 20),
+                    Format::middle_truncate(&proof.gateway_tls_key_sha256, 20),
                 )),
             );
             out.near_verified = true;
@@ -814,16 +802,16 @@ async fn probe_provider_health_inner(
                 fp.clone(),
                 chrono::Utc::now(),
             ) && let Ok(Some(store)) = open_existing_vault(&ctx.data_dir)
-                && let Some(current_key) = store.provider_api_key(ctx.route_id)
+                && let Some(cur_key) = store.provider_api_key(ctx.route_id)
             {
                 let exp_custom = (residency == PearlResidency::EnterpriseCustom).then_some(base);
-                let current_fp = key_fingerprint_prefix(current_key);
+                let cur_fp = key_fingerprint_prefix(cur_key);
                 let _ = commit_pearl_catalog_if_matching(
                     &ctx.data_dir,
                     residency,
                     exp_custom,
                     &fp,
-                    Some(&current_fp),
+                    Some(&cur_fp),
                     snap,
                 );
             }
@@ -893,12 +881,12 @@ fn provider_error_card(radius: f32, cx: &App) -> Div {
 }
 
 fn tor_blocked_banner(provider: &str, cx: &App) -> Div {
-    PostureBanner::new(
+    PostureBanner::note(
         NoticeTone::SecurityOrange,
         format!("{provider} Tor routing enabled, but Tor is stopped"),
+        "Requests stop cleanly instead of falling back to direct HTTPS.",
+        cx,
     )
-    .body("Requests stop cleanly instead of falling back to direct HTTPS.")
-    .render(cx)
 }
 
 fn pearl_draft_text(ui: &CloudUiState, cx: &App) -> String {
@@ -1186,7 +1174,13 @@ impl WorkspaceWindow {
         {
             let sub = cx.observe(&self.session, |this, s, cx| {
                 let snap = s.read(cx).clone();
-                let eff = if snap.offline_session_enforced {
+                let (ep, sg, off, tor) = (
+                    snap.policy_epoch,
+                    snap.service_generation,
+                    snap.offline_session_enforced,
+                    snap.tor_available,
+                );
+                let eff = if off {
                     SecurityProfile::LocalOnly
                 } else {
                     snap.security_profile
@@ -1194,20 +1188,8 @@ impl WorkspaceWindow {
                 let st = this.cloud_state_mut(cx);
                 let prev_locked = st.last_observed_locked;
                 let mut changed = false;
-                if st.needs_reconcile(
-                    snap.policy_epoch,
-                    snap.service_generation,
-                    eff,
-                    snap.offline_session_enforced,
-                    snap.tor_available,
-                ) {
-                    st.reconcile_posture_persistent(
-                        snap.policy_epoch,
-                        snap.service_generation,
-                        eff,
-                        snap.offline_session_enforced,
-                        snap.tor_available,
-                    );
+                if st.needs_reconcile(ep, sg, eff, off, tor) {
+                    st.reconcile_posture_persistent(ep, sg, eff, off, tor);
                     changed = true;
                 }
                 if snap.locked {
@@ -2101,17 +2083,18 @@ impl WorkspaceWindow {
             |this, cx| this.trigger_cloud_vault_scan(true, cx),
             cx,
         )];
+        let existing = ui.provider_key_inputs.get(route_id).cloned();
         if accepts_key {
-            let existing = ui.provider_key_inputs.get(route_id).cloned();
+            let edit_lbl = Format::pick(
+                existing.is_some(),
+                "Focus Key Field",
+                Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
+            );
             let controls = UiSurface::row_wrap()
                 .gap_1()
                 .child(Btn::of(
                     format!("cloud-key-edit-{}", key.id()),
-                    Format::pick(
-                        existing.is_some(),
-                        "Focus Key Field",
-                        Format::pick(saved_mask.is_some(), "Rotate API Key…", "Add API Key…"),
-                    ),
+                    edit_lbl,
                     Btn::Ghost,
                     live_disabled,
                     cx.listener(move |this, _, w, cx| {
@@ -2171,6 +2154,30 @@ impl WorkspaceWindow {
             ));
             if let Some(inp) = existing.filter(|_| !live_disabled) {
                 let save_inp = inp.clone();
+                let save_btn = Btn::of(
+                    format!("cloud-key-save-{}", key.id()),
+                    Format::pick(ui.provider_key.busy, "Saving…", "Save to SecretStore"),
+                    Btn::Primary,
+                    sess_locked || ui.provider_key.busy,
+                    cx.listener(move |this, _, w, cx| {
+                        let raw = SecretBuf::new(save_inp.read(cx).value().to_string());
+                        save_inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+                        this.change_provider_key_action(route_id, Some(raw), cx);
+                    }),
+                );
+                let close_inp = inp.clone();
+                let close_btn = Btn::act(
+                    format!("cloud-key-close-{}", key.id()),
+                    "Close",
+                    Btn::Ghost,
+                    cx.listener(move |this, _, w, cx| {
+                        close_inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+                        this.cloud_state_mut(cx)
+                            .provider_key_inputs
+                            .remove(route_id);
+                        cx.notify();
+                    }),
+                );
                 rows.push(
                     v_flex()
                         .id(format!("cloud-key-editor-{}", key.id()))
@@ -2183,35 +2190,7 @@ impl WorkspaceWindow {
                                 .mask_toggle()
                                 .w_full(),
                         )
-                        .child(Btn::pair(
-                            Btn::of(
-                                format!("cloud-key-save-{}", key.id()),
-                                Format::pick(
-                                    ui.provider_key.busy,
-                                    "Saving…",
-                                    "Save to SecretStore",
-                                ),
-                                Btn::Primary,
-                                sess_locked || ui.provider_key.busy,
-                                cx.listener(move |this, _, w, cx| {
-                                    let raw = SecretBuf::new(save_inp.read(cx).value().to_string());
-                                    save_inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
-                                    this.change_provider_key_action(route_id, Some(raw), cx);
-                                }),
-                            ),
-                            Btn::act(
-                                format!("cloud-key-close-{}", key.id()),
-                                "Close",
-                                Btn::Ghost,
-                                cx.listener(move |this, _, w, cx| {
-                                    inp.update(cx, |s, cx| s.set_value(String::new(), w, cx));
-                                    this.cloud_state_mut(cx)
-                                        .provider_key_inputs
-                                        .remove(route_id);
-                                    cx.notify();
-                                }),
-                            ),
-                        ))
+                        .child(Btn::pair(save_btn, close_btn))
                         .into_any_element(),
                 );
             }
@@ -2287,7 +2266,7 @@ impl WorkspaceWindow {
                 let detail = r
                     .detail
                     .unwrap_or_else(|| "Verified live against endpoint.".into());
-                el.child(PostureBanner::new(tone, r.summary).body(detail).render(cx))
+                el.child(PostureBanner::note(tone, r.summary, detail, cx))
             })
             .child(UiSurface::group_rows(
                 format!("vault-health-{}", key.id()),
@@ -2375,7 +2354,9 @@ impl WorkspaceWindow {
                 el.child(
                     provider_error_card(10., cx)
                         .py_2p5()
-                        .child(UiSurface::heading_xs("Worst-Case Upstream Error & Long Model ID Stress Check"))
+                        .child(UiSurface::heading_xs(
+                            "Worst-Case Upstream Error & Long Model ID Stress Check",
+                        ))
                         .child(UiSurface::selectable_text(
                             "cloud-worst-error-diag",
                             "HTTP 503 upstream_zdr_pool_exhausted: \
@@ -2393,14 +2374,15 @@ impl WorkspaceWindow {
                     note
                 };
                 let tone = if schema.platform_supported { NoticeTone::Neutral } else { NoticeTone::SecurityOrange };
-                el.child(PostureBanner::new(tone, "Platform & Runtime Scope").body(note).render(cx))
+                el.child(PostureBanner::note(tone, "Platform & Runtime Scope", note, cx))
             })
             .when(def_opt.is_none(), |el| {
-                el.child(
-                    PostureBanner::new(NoticeTone::SecurityOrange, format!("Route '{active_id}' unavailable"))
-                        .body("This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.")
-                        .render(cx),
-                )
+                el.child(PostureBanner::note(
+                    NoticeTone::SecurityOrange,
+                    format!("Route '{active_id}' unavailable"),
+                    "This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.",
+                    cx,
+                ))
             })
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
             .child(self.render_provider_vault_and_health_group(panel, cx))
@@ -2630,17 +2612,13 @@ impl WorkspaceWindow {
                 );
                 return UiSurface::col()
                     .when(ui.chutes_e2ee_enabled, |el| {
-                        el.child(
-                            PostureBanner::new(
-                                NoticeTone::SecurityOrange,
-                                "Attested ML-KEM-768 E2EE blocks requests until wired",
-                            )
-                            .body(
-                                "Live ML-KEM-768 E2EE negotiation is not yet active; Cloak stops \
-                                 Chutes requests instead of silently downgrading to HTTPS.",
-                            )
-                            .render(cx),
-                        )
+                        el.child(PostureBanner::note(
+                            NoticeTone::SecurityOrange,
+                            "Attested ML-KEM-768 E2EE blocks requests until wired",
+                            "Live ML-KEM-768 E2EE negotiation is not yet active; Cloak stops \
+                             Chutes requests instead of silently downgrading to HTTPS.",
+                            cx,
+                        ))
                     })
                     .child(UiSurface::group_rows("chutes-panel", [row], cx))
                     .into_any_element();
@@ -2660,14 +2638,31 @@ impl WorkspaceWindow {
                     ),
                 ],
             ),
-            K::Phala => (
-                "phala-panel",
-                vec![Info(
-                    "Attested Gateway & Signed Per-Reply Receipts",
-                    "Check the signed receipt for each reply. The provider sets retention terms.",
-                    "Verify per reply",
-                )],
-            ),
+            K::Phala | K::DeepInfra | K::AkashMl => {
+                let (gid, title, sub, val) = match key {
+                    K::Phala => (
+                        "phala-panel",
+                        "Attested Gateway & Signed Per-Reply Receipts",
+                        "Check the signed receipt for each reply. The provider sets retention terms.",
+                        "Verify per reply",
+                    ),
+                    K::DeepInfra => (
+                        "deepinfra-panel",
+                        "DeepInfra Direct API",
+                        "Direct hosted models document ZDR with exceptions; third-party models are \
+                         excluded and not filtered automatically.",
+                        "Direct HTTPS",
+                    ),
+                    _ => (
+                        "akashml-panel",
+                        "AkashML Managed Credits",
+                        "Transient inputs carry up to a 30-day error-log retention exception \
+                         (not strict ZDR). No AKT wallet required.",
+                        "Direct HTTPS",
+                    ),
+                };
+                (gid, vec![Info(title, sub, val)])
+            }
             K::Boundless => match ui.boundless_method {
                 BoundlessMethod::Base if panel.schema.platform_supported => {
                     return self.render_boundless_panel(cx);
@@ -2679,24 +2674,6 @@ impl WorkspaceWindow {
                 BoundlessMethod::Tempo => return self.render_boundless_tempo_extras(cx),
                 BoundlessMethod::ApiKey => return self.render_boundless_api_key_panel(cx),
             },
-            K::DeepInfra => (
-                "deepinfra-panel",
-                vec![Info(
-                    "DeepInfra Direct API",
-                    "Direct hosted models document ZDR with exceptions; third-party models are \
-                     excluded and not filtered automatically.",
-                    "Direct HTTPS",
-                )],
-            ),
-            K::AkashMl => (
-                "akashml-panel",
-                vec![Info(
-                    "AkashML Managed Credits",
-                    "Transient inputs carry up to a 30-day error-log retention exception \
-                     (not strict ZDR). No AKT wallet required.",
-                    "Direct HTTPS",
-                )],
-            ),
             K::Orbio => (
                 "orbio-panel",
                 vec![
@@ -2965,10 +2942,8 @@ impl WorkspaceWindow {
         let mut rows = vec![
             Row::sub(
                 "Hardware + Ed25519 Proof Inspector",
-                concat!(
-                    "Runs full Intel TDX + NVIDIA GPU TEE appraisal via bundled cloak-near ",
-                    "(proves enclave server & key, not model weights or host non-retention)."
-                ),
+                "Runs full Intel TDX + NVIDIA GPU TEE appraisal via bundled cloak-near \
+                 (proves enclave server & key, not model weights or host non-retention).",
                 Btn::pair(
                     panel.probe_button(
                         "near-verify-proof-btn",
@@ -3052,19 +3027,31 @@ impl WorkspaceWindow {
                                     p.gpus,
                                     Format::pick(p.hybrid_pqc, " · PQ-TLS", ""),
                                 )))
-                                .child(mono("near-stage1-model-key".into(), "modelKey", &p.model_key, cx))
-                                .child(mono("near-stage1-tls-sha".into(), "gatewayTlsSha256", &p.gateway_tls_key_sha256, cx))
+                                .child(mono(
+                                    "near-stage1-model-key".into(),
+                                    "modelKey",
+                                    &p.model_key,
+                                    cx,
+                                ))
+                                .child(mono(
+                                    "near-stage1-tls-sha".into(),
+                                    "gatewayTlsSha256",
+                                    &p.gateway_tls_key_sha256,
+                                    cx,
+                                ))
                         })
                         .when(!live_turns.is_empty(), |inner| {
                             inner
-                                .child(UiSurface::row_wrap().children(live_turns.iter().enumerate().map(|(ix, (tid, ts, model, _))| {
-                                    turn_choice(
-                                        format!("near-live-turn-{ix}"),
-                                        format!("{tid} · {} · {ts}", Format::end_truncate(model, 24)),
-                                        ix,
-                                        cx,
-                                    )
-                                })))
+                                .child(UiSurface::row_wrap().children(
+                                    live_turns.iter().enumerate().map(|(ix, (tid, ts, model, _))| {
+                                        turn_choice(
+                                            format!("near-live-turn-{ix}"),
+                                            format!("{tid} · {} · {ts}", Format::end_truncate(model, 24)),
+                                            ix,
+                                            cx,
+                                        )
+                                    }),
+                                ))
                                 .when_some(live_turn, |detail_el, (tid, ts, model, p)| {
                                     let opt_fields = [
                                         ("signer", "signingAddress", p.signing_address.as_deref()),
@@ -3125,30 +3112,27 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
+        let tone = if verified {
+            NoticeTone::LiveGreen
+        } else {
+            NoticeTone::InfoBlue
+        };
         UiSurface::col()
             .when(tor_blocked, |el| {
                 el.child(tor_blocked_banner("NEAR AI", cx))
             })
-            .child(
-                PostureBanner::new(
-                    if verified {
-                        NoticeTone::LiveGreen
-                    } else {
-                        NoticeTone::InfoBlue
-                    },
-                    Format::pick(
-                        verified,
-                        "Two-Stage E2EE v4 · Stage 1 Hardware Enclave Verified",
-                        "Two-Stage E2EE v4 · Stage 1 Enclave Appraisal Pending",
-                    ),
-                )
-                .body(
-                    "Verify Now runs full Intel TDX + NVIDIA GPU TEE appraisal in cloak-near; \
-                     Ed25519 response signatures verify per turn (proves enclave server & key, \
-                     not model weights or host non-retention).",
-                )
-                .render(cx),
-            )
+            .child(PostureBanner::note(
+                tone,
+                Format::pick(
+                    verified,
+                    "Two-Stage E2EE v4 · Stage 1 Hardware Enclave Verified",
+                    "Two-Stage E2EE v4 · Stage 1 Enclave Appraisal Pending",
+                ),
+                "Verify Now runs full Intel TDX + NVIDIA GPU TEE appraisal in cloak-near; \
+                 Ed25519 response signatures verify per turn (proves enclave server & key, \
+                 not model weights or host non-retention).",
+                cx,
+            ))
             .child(UiSurface::group_rows("near-10x-controls", rows, cx))
     }
 
@@ -3296,9 +3280,10 @@ impl WorkspaceWindow {
         mutate: impl FnOnce(&mut PearlConnectionProfile),
     ) -> bool {
         let (dir, seed) = (self.service.data_dir(), self.service.door_route_settings());
+        let missing = !has_bounded_file(&pearl_state_path(&dir), "pearl_state.json");
         match mutate_pearl_state(&dir, |state| {
             let p = &mut state.profile;
-            if pearl_state_path(&dir).symlink_metadata().is_err() {
+            if missing {
                 p.residency = seed.pearl_residency;
                 p.custom_base_url = seed.pearl_custom_base_url;
                 p.via_tor = seed.pearl_tor;
@@ -3561,8 +3546,7 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         }
-        v_flex()
-            .gap_3()
+        UiSurface::col()
             .when(tor_blocked, |el| el.child(tor_blocked_banner("Pearl", cx)))
             .child(MetricStrip::tuples(
                 [(
@@ -3588,13 +3572,13 @@ impl WorkspaceWindow {
                     Btn::Ghost,
                     sess_locked,
                 ),
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, _, w, cx| {
                     this.navigate_destination(
                         CloakDestination::Work {
                             sub: WorkSubRoute::Pearl,
                             item_id: None,
                         },
-                        window,
+                        w,
                         cx,
                     );
                 }),
@@ -3787,17 +3771,13 @@ impl WorkspaceWindow {
             ),
         ]);
         UiSurface::col()
-            .child(
-                PostureBanner::new(
-                    NoticeTone::Neutral,
-                    "Cloud Client (3-OS) vs MLX Host (macOS Apple Silicon)",
-                )
-                .body(
-                    "Weight hashes are verified, but compute integrity proofs and relay-blind \
-                     encryption are currently unavailable. Serving hosts read plaintext prompts.",
-                )
-                .render(cx),
-            )
+            .child(PostureBanner::note(
+                NoticeTone::Neutral,
+                "Cloud Client (3-OS) vs MLX Host (macOS Apple Silicon)",
+                "Weight hashes are verified, but compute integrity proofs and relay-blind \
+                 encryption are currently unavailable. Serving hosts read plaintext prompts.",
+                cx,
+            ))
             .child(UiSurface::group_rows("malibu-10x-panel", rows, cx))
     }
 }

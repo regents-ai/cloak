@@ -396,6 +396,16 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
         }
     }
 
+    pub fn banner(
+        &mut self,
+        tone: NoticeTone,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+    ) {
+        let el = PostureBanner::note(tone, title, body, self.cx);
+        self.free(el);
+    }
+
     pub fn kv(&mut self, k: impl Into<SharedString>, v: impl Into<SharedString>) {
         let el = Row::kv(k, None, v, self.cx);
         self.el(el);
@@ -526,6 +536,18 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
     ) {
         let el = self.mk_spec(spec, on, locked, ctrl);
         self.el(el);
+    }
+
+    pub fn spec_act(
+        &mut self,
+        spec: &'static SettingSpec,
+        on: bool,
+        locked: bool,
+        dis: bool,
+        f: fn(bool) -> A,
+    ) {
+        let sw = self.sw_act(spec.element_id, on, dis, spec.title, f).small();
+        self.spec(spec, on, locked, sw);
     }
 
     pub fn spec_sw(

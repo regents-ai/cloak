@@ -2420,11 +2420,7 @@ async fn copy_reviewed(
 
 fn save_copy(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create_new(true).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut f = opts.open(path)?;
+    let mut f = cloak_core::storage::create_new_owner_only_file(path)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()
 }

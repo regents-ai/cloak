@@ -16,7 +16,9 @@ use cloak_desktop_service::{
     AgentRunState, ConversationThread, GuestCheckState, ProjectGrant, StagedFileEdit,
     StagedFileStatus, StagedPatch, compute_check_binding, is_check_report_stale,
 };
-use cloak_ui_kit::{ActionBar, Btn, Format, NoticeTone, SHOW_BREAK_UI, SectionTabs, UiSurface};
+use cloak_ui_kit::{
+    ActionBar, Btn, Format, NoticeTone, PostureBanner, SHOW_BREAK_UI, SectionTabs, UiSurface,
+};
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
@@ -46,10 +48,6 @@ fn ui_toggle(
             cx.notify();
         })
     })
-}
-
-fn note_banner(tone: NoticeTone, title: impl Into<SharedString>, body: String, cx: &App) -> Div {
-    banner(tone, title, Some(body), None, cx)
 }
 
 fn review_status_banner(
@@ -115,7 +113,7 @@ without overwriting external edits."
             ),
         ),
     };
-    note_banner(tone, title, detail, cx)
+    PostureBanner::note(tone, title, detail, cx)
 }
 
 pub(crate) fn render_review_card(
@@ -867,15 +865,10 @@ Unselected project files and external dependencies are excluded.",
     );
     let recipes = CheckRecipe::ALL.iter().copied().map(|r| {
         let inc = (r.uses_node() && !has_js) || (r == CheckRecipe::Notebook && !has_nb);
-        let k = if recipe == r {
-            Btn::Primary
-        } else {
-            Btn::Ghost
-        };
         let b = ctx.btn(
             format!("chat-guest-recipe-{r:?}"),
             r.label(),
-            k,
+            Btn::active_kind(recipe == r),
             inc,
             move |c, _, cx| {
                 let _ = c.service.workspace_set_guest_check_options(r, cmp_on);
@@ -979,21 +972,19 @@ fn report_excerpts(rep: &CheckReport, stale: bool, show_scope: bool, cx: &App) -
     let t = cx.theme();
     let mut bx = UiSurface::col().id("chat-guest-check-report-box").gap_1p5();
     if rep.sources_changed {
-        bx = bx.child(note_banner(
+        bx = bx.child(PostureBanner::note(
             NoticeTone::SecurityOrange,
             "Project files changed after this check snapshot was prepared",
             "Disk files drifted after this snapshot was prepared. \
-Click Review again before applying."
-                .into(),
+Click Review again before applying.",
             cx,
         ));
     } else if stale {
-        bx = bx.child(note_banner(
+        bx = bx.child(PostureBanner::note(
             NoticeTone::SecurityOrange,
             STALE_TITLE,
             "Kept for reference only. Run checks again to evaluate \
-the current selection and folder access."
-                .into(),
+the current selection and folder access.",
             cx,
         ));
     }

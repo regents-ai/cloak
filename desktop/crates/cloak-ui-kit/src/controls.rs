@@ -85,6 +85,21 @@ pub(crate) fn tab_trunc(text: impl Into<SharedString>, max_px: f32, cx: &App) ->
         .truncate()
 }
 
+pub(crate) fn a11y_btn(id: impl Into<ElementId>) -> Button {
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    Button::new(el_id).when_some(a11y_id, |b, aid| b.accessibility_id(aid))
+}
+
+fn a11y_input(id: impl Into<ElementId>, state: &Entity<InputState>) -> Input {
+    let el_id: ElementId = id.into();
+    let a11y_id = a11y_id_from_element_id(&el_id);
+    Input::new(state)
+        .id(el_id)
+        .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+        .w_full()
+}
+
 fn make_switch(
     spec: (impl Into<ElementId>, bool, bool),
     a11y: SharedString,
@@ -136,7 +151,7 @@ pub enum Btn {
 }
 
 impl Btn {
-    const fn active_kind(active: bool) -> Self {
+    pub const fn active_kind(active: bool) -> Self {
         if active { Self::Primary } else { Self::Ghost }
     }
 
@@ -145,13 +160,7 @@ impl Btn {
         kind: Self,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        let el_id: ElementId = id.into();
-        let a11y_id = crate::tokens::a11y_id_from_element_id(&el_id);
-        let b = Button::new(el_id)
-            .xsmall()
-            .wrap_safe()
-            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
-            .on_click(on_click);
+        let b = a11y_btn(id).xsmall().wrap_safe().on_click(on_click);
         match kind {
             Self::Primary => b.primary(),
             Self::Ghost => b.ghost(),
@@ -415,22 +424,18 @@ impl UiSurface {
             .on_change(on_change)
     }
 
+    pub fn padded(el: impl IntoElement) -> Div {
+        div().px_3().py_2().child(el)
+    }
+
     pub fn input_bar(
         id: impl Into<ElementId>,
         input: Option<&Entity<InputState>>,
         action: impl IntoElement,
     ) -> Div {
-        let el_id: ElementId = id.into();
-        let a11y_id = crate::tokens::a11y_id_from_element_id(&el_id);
         Self::bar()
             .when_some(input, |el, inp| {
-                let field = div().flex_grow_min(120.).child(
-                    Input::new(inp)
-                        .id(el_id)
-                        .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
-                        .w_full(),
-                );
-                el.child(field)
+                el.child(div().flex_grow_min(120.).child(a11y_input(id, inp)))
             })
             .child(shrink0(action))
     }
@@ -481,15 +486,9 @@ impl UiSurface {
         state: &Entity<InputState>,
         disabled: bool,
     ) -> Div {
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
-        div().flex_grow_min(safe_px(min_w_px, 120.0)).child(
-            Input::new(state)
-                .id(el_id)
-                .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
-                .disabled(disabled)
-                .w_full(),
-        )
+        div()
+            .flex_grow_min(safe_px(min_w_px, 120.0))
+            .child(a11y_input(id, state).disabled(disabled))
     }
 
     pub fn masked_input(
@@ -497,16 +496,9 @@ impl UiSurface {
         state: &Entity<InputState>,
         disabled: bool,
     ) -> Div {
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
-        div().flex_grow_min(140.0).child(
-            Input::new(state)
-                .id(el_id)
-                .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
-                .mask_toggle()
-                .disabled(disabled)
-                .w_full(),
-        )
+        div()
+            .flex_grow_min(140.0)
+            .child(a11y_input(id, state).mask_toggle().disabled(disabled))
     }
 
     pub fn labeled_input(
@@ -517,19 +509,10 @@ impl UiSurface {
         cx: &App,
     ) -> Div {
         let label: SharedString = label.into();
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
         v_col(4.)
             .flex_grow_min(140.0)
             .child(Self::quiet_trunc(label.clone(), cx).font_medium())
-            .child(
-                Input::new(state)
-                    .id(el_id)
-                    .aria_label(label)
-                    .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
-                    .disabled(disabled)
-                    .w_full(),
-            )
+            .child(a11y_input(id, state).aria_label(label).disabled(disabled))
     }
 
     pub fn kv_inline_chips<K: Into<SharedString>, V: Into<SharedString>>(
@@ -1237,10 +1220,7 @@ impl VirtualList {
         build_list: impl FnOnce(&mut C) -> E,
     ) -> AnyElement {
         if empty {
-            PostureBanner::new(NoticeTone::Neutral, title)
-                .body(body)
-                .render(cx)
-                .into_any_element()
+            PostureBanner::note(NoticeTone::Neutral, title, body, cx).into_any_element()
         } else {
             build_list(cx).into_any_element()
         }
@@ -1382,12 +1362,17 @@ impl PostureBanner {
             .when(has_footer, |el| el.child(foot))
     }
 
+    pub fn note(
+        tone: NoticeTone,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        cx: &App,
+    ) -> Div {
+        Self::new(tone, title).body(body).render(cx)
+    }
+
     pub fn padded(self, cx: &App) -> AnyElement {
-        div()
-            .px_3()
-            .py_2()
-            .child(self.render(cx))
-            .into_any_element()
+        UiSurface::padded(self.render(cx)).into_any_element()
     }
 
     pub fn stack(
@@ -1682,11 +1667,7 @@ impl SearchInput {
         cx: &App,
     ) -> Div {
         let tokens = ThemeTokens::of(cx);
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
-        let input = Input::new(state)
-            .id(el_id)
-            .when_some(a11y_id, |i, aid| i.accessibility_id(aid))
+        let input = a11y_input(id, state)
             .appearance(false)
             .cleanable(true)
             .small()
@@ -1747,14 +1728,11 @@ impl CopySecretButton {
         tip: SharedString,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Button {
-        let el_id: ElementId = id.into();
-        let a11y_id = a11y_id_from_element_id(&el_id);
-        Button::new(el_id)
+        a11y_btn(id)
             .ghost()
             .xsmall()
             .wrap_safe()
             .disabled(disabled)
-            .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
             .accessibility_label(a11y)
             .tooltip(tip)
             .on_click(on_click)
@@ -1942,41 +1920,38 @@ pub enum TierCooldown {
 
 impl TierCooldown {
     pub fn pill(&self, cx: &App) -> Div {
-        match self {
-            Self::Ready => StatusPill::label("Ready", NoticeTone::LiveGreen, cx),
-            Self::Healthy => StatusPill::label("Healthy", NoticeTone::LiveGreen, cx),
-            Self::Idle => StatusPill::label("Idle", NoticeTone::Neutral, cx),
-            Self::Busy { remaining, detail } => {
-                let text = match detail {
+        let with_opt = |base: &str, extra: Option<&SharedString>| match extra {
+            Some(r) if !r.is_empty() => format!("{base} · {r}").into(),
+            _ => SharedString::from(base.to_owned()),
+        };
+        let (text, tone): (SharedString, NoticeTone) = match self {
+            Self::Ready => ("Ready".into(), NoticeTone::LiveGreen),
+            Self::Healthy => ("Healthy".into(), NoticeTone::LiveGreen),
+            Self::Idle => ("Idle".into(), NoticeTone::Neutral),
+            Self::Busy { remaining, detail } => (
+                match detail {
                     Some(d) if !d.is_empty() => format!("Busy · {remaining} ({d})"),
                     _ => format!("Busy · {remaining}"),
-                };
-                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
-            }
-            Self::FundingRequired { remaining } => {
-                let text = match remaining {
-                    Some(r) if !r.is_empty() => format!("Funding required · {r}"),
-                    _ => "Funding required".into(),
-                };
-                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
-            }
-            Self::Unavailable { remaining } => {
-                let text = match remaining {
-                    Some(r) if !r.is_empty() => format!("Temporarily unavailable · {r}"),
-                    _ => "Temporarily unavailable".into(),
-                };
-                StatusPill::label(text, NoticeTone::ErrorRed, cx)
-            }
-            Self::Cooldown { remaining, reason } => {
-                let text = match reason {
-                    Some(r) if !r.is_empty() => format!("Cooldown {remaining} · {r}"),
-                    _ => format!("Cooldown {remaining}"),
-                };
-                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
-            }
-            Self::Degraded(msg) => StatusPill::label(msg.clone(), NoticeTone::ErrorRed, cx),
-            Self::Disabled => StatusPill::label("Disabled", NoticeTone::Neutral, cx),
-        }
+                }
+                .into(),
+                NoticeTone::SecurityOrange,
+            ),
+            Self::FundingRequired { remaining } => (
+                with_opt("Funding required", remaining.as_ref()),
+                NoticeTone::SecurityOrange,
+            ),
+            Self::Unavailable { remaining } => (
+                with_opt("Temporarily unavailable", remaining.as_ref()),
+                NoticeTone::ErrorRed,
+            ),
+            Self::Cooldown { remaining, reason } => (
+                with_opt(&format!("Cooldown {remaining}"), reason.as_ref()),
+                NoticeTone::SecurityOrange,
+            ),
+            Self::Degraded(msg) => (msg.clone(), NoticeTone::ErrorRed),
+            Self::Disabled => ("Disabled".into(), NoticeTone::Neutral),
+        };
+        StatusPill::label(text, tone, cx)
     }
 }
 
@@ -1996,22 +1971,26 @@ builder_struct! {
     }
 }
 
+fn waterfall_chip(label: impl Into<SharedString>, bold: bool, tokens: ThemeTokens) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1p5()
+        .py_0p5()
+        .rounded(px(ThemeTokens::RADIUS_INPUT))
+        .bg(tokens.nav_active_bg)
+        .text_xs()
+        .when_else(bold, |d| d.font_semibold(), |d| d.font_medium())
+        .font_features(ThemeTokens::tabular_nums())
+        .text_color(tokens.fg)
+        .child(label.into())
+}
+
 impl WaterfallEntry {
     fn render_row(self, cx: &App) -> AnyElement {
         let tokens = ThemeTokens::of(cx);
-        let weight_chip = self.weight_pct.map(|pct| {
-            div()
-                .flex_shrink_0()
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(ThemeTokens::RADIUS_INPUT))
-                .bg(tokens.nav_active_bg)
-                .text_xs()
-                .font_medium()
-                .font_features(ThemeTokens::tabular_nums())
-                .text_color(tokens.fg)
-                .child(format!("{}%", pct.min(100)))
-        });
+        let weight_chip = self
+            .weight_pct
+            .map(|pct| waterfall_chip(format!("{}%", pct.min(100)), false, tokens));
         let left = h_row(8.)
             .flex_grow_min(140.)
             .when_some(self.mark, |r, m| r.child(shrink0(m)))
@@ -2081,17 +2060,7 @@ impl WaterfallTier {
     fn render_card(self, cx: &App) -> Stateful<Div> {
         let tokens = ThemeTokens::of(cx);
         let rows_id: ElementId = format!("{}-rows", self.id).into();
-        let tier_tag = div()
-            .flex_shrink_0()
-            .px_1p5()
-            .py_0p5()
-            .rounded(px(ThemeTokens::RADIUS_INPUT))
-            .bg(tokens.nav_active_bg)
-            .text_xs()
-            .font_semibold()
-            .font_features(ThemeTokens::tabular_nums())
-            .text_color(tokens.fg)
-            .child(format!("Tier {}", self.tier_index));
+        let tier_tag = waterfall_chip(format!("Tier {}", self.tier_index), true, tokens);
         let strategy_pill = StatusPill::label(self.strategy.label(), NoticeTone::InfoBlue, cx);
         let head_left = v_col(2.).flex_grow_min(140.).child(
             h_row(6.)

@@ -255,11 +255,11 @@ impl RenderOnce for CatalogWorkbench {
             self.compact,
         );
         v_col(10.)
-            .when_some(self.header, |el, h| el.child(h))
+            .children(self.header)
             .children(self.notices)
-            .when_some(self.metrics, |el, m| el.child(m))
+            .children(self.metrics)
             .child(top)
-            .when_some(extra_bar, |el, b| el.child(b))
+            .children(extra_bar)
             .child(body)
     }
 }
@@ -647,19 +647,16 @@ impl LedgerWorkbench {
         let content = master_detail(list_body, self.detail_pane, self.detail_width, self.compact);
         let main = compact_scroll(self.main_id, self.compact)
             .h_full()
-            .when_some(self.compact_bar.filter(|_| self.compact), |c, bar| {
-                c.child(bar)
-            })
-            .when_some(self.header, |c, h| c.child(h))
+            .children(self.compact_bar.filter(|_| self.compact))
+            .children(self.header)
             .children(self.notices)
-            .when_some(self.metrics, |c, m| c.child(m))
-            .when_some(self.facet_bar, |c, f| c.child(f))
-            .when_some(self.toolbar, |c, t| c.child(t))
+            .children(self.metrics)
+            .children(self.facet_bar)
+            .children(self.toolbar)
             .child(content)
-            .when_some(self.action_bar, |c, a| c.child(a))
-            .when_some(self.footer, |c, f| c.child(f));
-        split_shell(self.shell_id, self.compact, self.sidebar, main)
-            .when_some(self.drawer, |r, d| r.child(d))
+            .children(self.action_bar)
+            .children(self.footer);
+        split_shell(self.shell_id, self.compact, self.sidebar, main).children(self.drawer)
     }
 }
 
@@ -686,23 +683,18 @@ builder_struct! {
 
 impl VaultWorkbench {
     pub fn render(self) -> Stateful<Div> {
-        let pane = v_flex()
-            .flex_fill()
-            .when_some(self.top_toolbar, |c, bar| c.child(bar))
-            .child(
-                compact_scroll(self.main_id, self.compact)
-                    .when_some(self.compact_bar.filter(|_| self.compact), |c, bar| {
-                        c.child(bar)
-                    })
-                    .when_some(self.header, |c, h| c.child(h))
-                    .when_some(self.balance_strip, |c, b| c.child(b))
-                    .children(self.notices)
-                    .when_some(self.modal, |c, m| c.child(m))
-                    .when_some(self.confirm_drawer, |c, d| c.child(d))
-                    .when_some(self.asset_section, |c, a| c.child(a))
-                    .when_some(self.tx_section, |c, tx| c.child(tx))
-                    .children(self.children),
-            );
+        let pane = v_flex().flex_fill().children(self.top_toolbar).child(
+            compact_scroll(self.main_id, self.compact)
+                .children(self.compact_bar.filter(|_| self.compact))
+                .children(self.header)
+                .children(self.balance_strip)
+                .children(self.notices)
+                .children(self.modal)
+                .children(self.confirm_drawer)
+                .children(self.asset_section)
+                .children(self.tx_section)
+                .children(self.children),
+        );
         split_shell(self.shell_id, self.compact, self.sidebar, pane)
     }
 }
@@ -749,17 +741,16 @@ impl StreamWorkbench {
         let center = v_flex()
             .flex_fill()
             .bg(ThemeTokens::of(cx).canvas)
-            .when_some(self.header, |c, h| c.child(h))
-            .when_some(self.sub_bar, |c, b| c.child(b))
+            .children(self.header)
+            .children(self.sub_bar)
             .children(self.notices)
             .when_some(self.stream_body, |c, body| {
                 c.child(div().flex_1().min_h_0().w_full().min_w_0().child(body))
             })
-            .when_some(self.link_preview_bar, |c, bar| c.child(bar))
+            .children(self.link_preview_bar)
             .when_some(self.composer, |c, comp| {
                 c.child(div().w_full().min_w_0().flex_shrink_0().child(comp))
             });
-        split_shell(self.id, false, self.left_sidebar, center)
-            .when_some(self.right_drawer, |r, d| r.child(d))
+        split_shell(self.id, false, self.left_sidebar, center).children(self.right_drawer)
     }
 }

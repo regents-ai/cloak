@@ -26,7 +26,7 @@ use cloak_platform::{
 };
 use cloak_ui_kit::{
     ActionBar, BrandMark, BreakUiMode as BM, Btn, ConfirmSheet, EmptyState, Format, LucideIcon,
-    NoticeTone, PostureBanner, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    NoticeTone, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -249,12 +249,15 @@ impl WorkspaceWindow {
                     self.trigger_update_download_and_verify(rel, cx);
                 }
             }
-            PriAct::OpenReleaseNotes => {
-                let url = match updater_snapshot(cx).state {
-                    UpdaterState::UpdateAvailable(rel) => rel
-                        .notes_url
-                        .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned()),
-                    _ => RELEASES_PAGE_URL.to_owned(),
+            PriAct::OpenReleaseNotes | PriAct::OpenUrl(_) => {
+                let url = match act {
+                    PriAct::OpenUrl(u) => u.to_owned(),
+                    _ => match updater_snapshot(cx).state {
+                        UpdaterState::UpdateAvailable(rel) => rel
+                            .notes_url
+                            .unwrap_or_else(|| RELEASES_PAGE_URL.to_owned()),
+                        _ => RELEASES_PAGE_URL.to_owned(),
+                    },
                 };
                 let off = self.session.read(cx).offline_session_enforced;
                 let _ = self.open_shared_external_browser_confirm(
@@ -273,16 +276,6 @@ impl WorkspaceWindow {
                     self.sync_native_tray_state(cx);
                     cx.notify();
                 }
-            }
-            PriAct::OpenUrl(url) => {
-                let off = self.session.read(cx).offline_session_enforced;
-                let _ = self.open_shared_external_browser_confirm(
-                    ExternalConfirmOrigin::Settings,
-                    url,
-                    off,
-                    w,
-                    cx,
-                );
             }
             PriAct::Tray(a) => self.execute_tray_action(a, w, cx),
             PriAct::OpenLocalModels => self.in_workspace(w, cx, |ws, w, cx| {
@@ -434,6 +427,15 @@ impl WorkspaceWindow {
             blocked,
             PriAct::CheckUpdate,
         );
+        let cancel_spec = |msg: &'static str| {
+            vec![(
+                "updater-cancel",
+                "Cancel",
+                BStyle::Ghost,
+                false,
+                PriAct::CancelUpdate(msg),
+            )]
+        };
         let (title, line, specs): (String, String, Vec<BtnSpec>) = match &snap.state {
             _ if manual => (
                 "Cloak Updates".into(),
@@ -464,13 +466,7 @@ impl WorkspaceWindow {
             UpdaterState::Checking => (
                 "Checking for updates…".into(),
                 String::new(),
-                vec![(
-                    "updater-cancel",
-                    "Cancel",
-                    BStyle::Ghost,
-                    false,
-                    PriAct::CancelUpdate("Update check cancelled."),
-                )],
+                cancel_spec("Update check cancelled."),
             ),
             UpdaterState::UpToDate { latest, .. } => (
                 "Cloak is up to date".into(),
@@ -525,13 +521,7 @@ impl WorkspaceWindow {
                 (
                     "Downloading update…".into(),
                     prog,
-                    vec![(
-                        "updater-cancel",
-                        "Cancel",
-                        BStyle::Ghost,
-                        false,
-                        PriAct::CancelUpdate("Update download cancelled."),
-                    )],
+                    cancel_spec("Update download cancelled."),
                 )
             }
             UpdaterState::Verifying { release } => (
@@ -540,13 +530,7 @@ impl WorkspaceWindow {
                     "Verifying signature & SHA-256 for v{}…",
                     release.display_version()
                 ),
-                vec![(
-                    "updater-cancel",
-                    "Cancel",
-                    BStyle::Ghost,
-                    false,
-                    PriAct::CancelUpdate("Update verification cancelled."),
-                )],
+                cancel_spec("Update verification cancelled."),
             ),
             UpdaterState::Verified {
                 release,
@@ -1727,10 +1711,7 @@ impl WorkspaceWindow {
         );
 
         if let Some(m) = error {
-            let b = PostureBanner::new(NoticeTone::SecurityOrange, "Shortcut Refused")
-                .body(m)
-                .render(p.cx);
-            p.free(b);
+            p.banner(NoticeTone::SecurityOrange, "Shortcut Refused", m);
         }
         p.sec(
             "settings-group-global-shortcuts",
@@ -1832,10 +1813,7 @@ impl WorkspaceWindow {
             ("Close Review or Help", "Esc", "Esc"),
         ]);
         if let Some(m) = conflict {
-            let b = PostureBanner::new(NoticeTone::SecurityOrange, "OS Global Hotkey Conflict")
-                .body(m)
-                .render(p.cx);
-            p.free(b);
+            p.banner(NoticeTone::SecurityOrange, "OS Global Hotkey Conflict", m);
         }
         let badge = StatusPill::label(status.status_label, tone, p.cx)
             .id("settings-hotkey-backend-status")
