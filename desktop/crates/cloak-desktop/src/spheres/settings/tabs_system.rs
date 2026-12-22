@@ -268,8 +268,8 @@ impl WorkspaceWindow {
             SysAct::SetMigPlatform(pl) => self.update_settings_ui(cx, |u| u.migration_platform = pl),
             SysAct::SetMigLocked(v) => self.update_settings_ui(cx, |u| u.migration_sim_locked = v),
             SysAct::RunMigration(sim) => {
-                let base = if sim {
-                    self.service.db_path().parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf()
+                let base = if sim || crate::updater::current_bundle_identity(cx).is_dev {
+                    self.service.data_dir()
                 } else {
                     cloak_core::storage::default_data_dir()
                 };
@@ -1032,7 +1032,7 @@ impl WorkspaceWindow {
             async move {
                 if svc.door_gateway_snapshot().paranoid.enabled {
                     let _ = svc.door_gateway_set_paranoid_mode(false);
-                    let _ = svc.workspace_set_default_save_history(defaults.save_chat_history);
+                    let _ = svc.workspace_set_default_save_history(false);
                 }
                 svc.door_gateway_apply_config(DoorGatewayConfig {
                     port: Some(cloak_core::DEFAULT_DOOR_PORT),

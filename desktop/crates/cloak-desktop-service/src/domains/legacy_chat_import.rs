@@ -378,10 +378,16 @@ impl DesktopService {
     pub fn import_legacy_chat_history(
         &self,
         source: &LegacyChatSource,
+        generation: u64,
     ) -> Result<LegacyChatImportReport, LegacyImportError> {
         let batch = read_legacy_batch_readonly(source)?;
         let (workspace_root, committed) = {
-            let mut g = self.inner.lock().expect("service lock");
+            let mut g = self.lock_chat_history();
+            if g.meta.locked || g.meta.service_generation != generation {
+                return Err(LegacyImportError::GateStore(
+                    "Session changed. Reopen chat import.".into(),
+                ));
+            }
             let ws_root = g.workspace_agent.workspace_root.clone();
             let store = &mut g.workspace_agent.gate_store;
             let candidate_ids: Vec<_> = batch
@@ -460,9 +466,11 @@ fn seed_save_chat_history_if_absent(workspace_root: &Path, saving: bool) -> io::
                 Some((file, _)) => serde_json::from_reader(file)?,
                 None => serde_json::Map::new(),
             };
-        if prefs.contains_key("saveChatHistory") || prefs.contains_key("save_chat_history") {
+        let is_recorded = |key: &str| prefs.get(key).is_some_and(|v| !v.is_null());
+        if is_recorded("saveChatHistory") || is_recorded("save_chat_history") {
             return Ok(false);
         }
+        prefs.remove("save_chat_history");
         prefs.insert("saveChatHistory".into(), Value::Bool(saving));
         write_owner_only_atomically(&path, &serde_json::to_vec_pretty(&prefs)?)?;
         Ok(true)
@@ -1147,36 +1155,34 @@ fn read_macos_conversations_readonly(
         batch.skip_file(dir, e);
         return Ok(batch);
     }
+    let mut files = Vec::new();
+    if let Some(conv_dir) = &conv_dir {
+        let read_err = |e| LegacyImportError::Source(format!("read {}: {e}", conv_dir.display()));
+        for entry in fs::read_dir(conv_dir).map_err(read_err)? {
+            let entry = entry.map_err(read_err)?;
+            if !entry
+                .file_name()
+                .as_encoded_bytes()
+                .ends_with(b".conversation")
+            {
+                continue;
+            }
+            let path = entry.path();
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() => files.push((path, meta.len())),
+                Ok(_) => batch.skip_file(&path, "expected a regular conversation file"),
+                Err(e) => batch.skip_file(&path, e),
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
-    read_macos_chat_saving(source_dir, key_source, conv_dir.is_some(), &mut batch);
+    read_macos_chat_saving(source_dir, key_source, !files.is_empty(), &mut batch);
     #[cfg(not(target_os = "macos"))]
-    if conv_dir.is_some()
+    if !files.is_empty()
         && fs::symlink_metadata(source_dir.join("sh.regents.cloak.plist"))
             .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
     {
         batch.chat_saving_preference = Some(true);
-    }
-    let Some(conv_dir) = conv_dir else {
-        return Ok(batch);
-    };
-
-    let mut files = Vec::new();
-    let read_err = |e| LegacyImportError::Source(format!("read {}: {e}", conv_dir.display()));
-    for entry in fs::read_dir(&conv_dir).map_err(read_err)? {
-        let entry = entry.map_err(read_err)?;
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .ends_with(b".conversation")
-        {
-            continue;
-        }
-        let path = entry.path();
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => files.push((path, meta.len())),
-            Ok(_) => batch.skip_file(&path, "expected a regular conversation file"),
-            Err(e) => batch.skip_file(&path, e),
-        }
     }
     if files.is_empty() {
         return Ok(batch);

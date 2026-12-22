@@ -420,7 +420,13 @@ pub struct PersistedSettings {
     pub launch_at_login: bool,
     #[serde(default)]
     pub local_voice_auto_speak: bool,
-    pub save_chat_history: bool,
+    // None means no choice yet. A clean 0.11.x import may supply the first value.
+    #[serde(
+        default,
+        alias = "save_chat_history",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub save_chat_history: Option<bool>,
     pub auto_check_updates: bool,
     pub color_scheme: ColorSchemePref,
     pub interface_style: InterfaceStylePref,
@@ -467,7 +473,7 @@ impl Default for PersistedSettings {
             app_icon_visibility: default_icon_visibility(),
             launch_at_login: false,
             local_voice_auto_speak: false,
-            save_chat_history: false,
+            save_chat_history: None,
             auto_check_updates: false,
             color_scheme: ColorSchemePref::Auto,
             interface_style: InterfaceStylePref::Glass,
@@ -1084,6 +1090,7 @@ impl SettingsUiState {
         );
         *prefs = PersistedSettings {
             onboarding_completed: done,
+            save_chat_history: Some(false),
             tour_dismissed: tour,
             shortcuts_seen: sc_seen,
             model_preferences: Some(Default::default()),
@@ -1517,7 +1524,7 @@ impl SettingsGlobal {
                     g.hotkey_errors = next_err;
                 }
             }
-            match save_persisted_settings(&pk, &cand) {
+            match save_persisted_settings(&pk, &mut cand) {
                 Ok(()) => {
                     let na = cand.appearance();
                     if na != prev.appearance() {
@@ -1932,10 +1939,12 @@ fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
         Ok(Some(bytes)) => serde_json::from_slice::<PersistedSettings>(&bytes).or_else(|err| {
             if let Ok(serde_json::Value::Object(m)) = serde_json::from_slice(&bytes)
                 && m.len() == 1
-                && let Some(serde_json::Value::Bool(s)) = m.get("saveChatHistory")
+                && let Some(serde_json::Value::Bool(s)) = m
+                    .get("saveChatHistory")
+                    .or_else(|| m.get("save_chat_history"))
             {
                 return Ok(PersistedSettings {
-                    save_chat_history: *s,
+                    save_chat_history: Some(*s),
                     ..Default::default()
                 });
             }
@@ -1950,12 +1959,17 @@ fn load_persisted_settings(path: &Path) -> Result<PersistedSettings, String> {
     }
 }
 
-fn save_persisted_settings(path: &Path, prefs: &PersistedSettings) -> std::io::Result<()> {
+fn save_persisted_settings(path: &Path, prefs: &mut PersistedSettings) -> std::io::Result<()> {
     cloak_core::storage::reject_symlink_path(path)?;
-    let bytes = serde_json::to_vec_pretty(prefs)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     cloak_core::storage::with_file_lock(path, || {
         cloak_core::storage::reject_symlink_path(path)?;
+        // An import may have finished while this window was editing another setting.
+        if prefs.save_chat_history.is_none() {
+            prefs.save_chat_history = load_persisted_settings(path)
+                .map_err(std::io::Error::other)?
+                .save_chat_history;
+        }
+        let bytes = serde_json::to_vec_pretty(prefs)?;
         cloak_core::storage::write_owner_only_atomically(path, &bytes)
     })
 }

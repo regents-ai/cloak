@@ -39,7 +39,9 @@ use cloak_core::{
 };
 use cloak_desktop_service::{
     DesktopService, LifecycleEvent, SecretsBrokerPolicyUpdate, SecretsBrokerRuntimeSnapshot,
-    domains::legacy_chat_import::{LegacyChatImportReport, LegacyChatSource, LegacyStoreKind},
+    domains::legacy_chat_import::{
+        LegacyChatImportReport, LegacyChatSource, LegacyImportError, LegacyStoreKind,
+    },
 };
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format as Fmt, InputCap, MetricStrip,
@@ -1478,34 +1480,25 @@ impl WorkspaceWindow {
             return;
         };
         let dir = (!path_override.trim().is_empty()).then(|| PathBuf::from(path_override.trim()));
-        if let Some(ref explicit) = dir
-            && !explicit.exists()
-        {
-            let msg = format!(
-                "Selected legacy path does not exist: {}",
-                explicit.display()
-            );
-            return self.update_local_ui(cx, |s| {
-                s.legacy_import_report = None;
-                s.legacy_import_error = Some(msg.clone());
-                s.status_notice = Some(msg);
-            });
-        }
-        let source = LegacyChatSource::detect_for_dir(dir, kind_override, false);
-        let (svc, db_path) = (self.service.clone(), self.service.db_path().to_path_buf());
-        let notice = format!(
-            "Inspecting {} at {} (read-only on source)…",
-            source.store_kind().label(),
-            source.source_dir().display()
-        );
+        let dev = crate::updater::current_bundle_identity(cx).is_dev;
+        let (svc, db_path) = (self.service.clone(), self.service.db_path());
         self.spawn_bg(
             (expected_svc_gen, true, |s| &mut s.legacy_import_gen),
             move |s| {
                 s.legacy_import_running = true;
                 s.legacy_import_error = None;
-                s.status_notice = Some(notice);
+                s.legacy_import_report = None;
+                s.status_notice = Some("Reading chat history…".into());
             },
-            move || svc.import_legacy_chat_history(&source),
+            move || {
+                let dir = dir.or_else(|| dev.then(|| svc.data_dir()));
+                if let Some(path) = &dir {
+                    path.metadata()
+                        .map_err(|err| LegacyImportError::Source(err.to_string()))?;
+                }
+                let source = LegacyChatSource::detect_for_dir(dir, kind_override, dev);
+                svc.import_legacy_chat_history(&source, expected_svc_gen)
+            },
             move |_, s, res, allowed, ui_cx| {
                 s.legacy_import_running = false;
                 if !allowed {
@@ -1568,8 +1561,13 @@ impl WorkspaceWindow {
         );
         let path_btn = path_inp.clone();
         let active_save = self.service.workspace_agent_snapshot().save_history_enabled;
-        let def_dir = mid(&default_data_dir().display().to_string(), 62);
-        let run_lbl = Fmt::pick(running, "Importing…", "Import Legacy Chats");
+        let def_dir = if crate::updater::current_bundle_identity(cx).is_dev {
+            self.service.data_dir()
+        } else {
+            default_data_dir()
+        };
+        let def_dir = mid(&def_dir.display().to_string(), 62);
+        let run_lbl = Fmt::pick(running, "Importing…", "Import chats");
         let mut form = page_form(
             "local-archive-page",
             "Backup, Restore & Chat Import",
@@ -1580,23 +1578,21 @@ impl WorkspaceWindow {
         )
         .section_sub(
             "legacy-chat-import-group",
-            "Legacy Chat History Continuity (0.11.x -> Encrypted Storage)",
-            "Imports macOS .conversation (ChaCha20-Poly1305) and Windows/Linux \
-             chat-history.sqlite3 losslessly with deterministic IDs (zero duplicates on \
-             re-run). Never generates a replacement key over locked or unreadable stores.",
+            "Chats from Cloak 0.11.x",
+            "Copies chats into encrypted storage. The originals stay untouched.",
             cx,
         )
         .row(self.local_choice_row(
-            "Legacy Store Format",
-            "Auto-detect chooses the format present in the folder (or current OS default).",
+            "Source format",
+            "Choose a format or let Cloak detect it.",
             ("legacy-import-kind", KINDS, kind),
             |st, k| st.legacy_import_kind = k,
             cx,
         ))
         .when_some(path_inp, |f, inp| {
             f.input(
-                "Legacy 0.11.x Folder (Read-Only)",
-                format!("Blank uses default OS path: {def_dir}"),
+                "Source folder",
+                format!("Default folder · {def_dir}"),
                 "legacy-chat-import-path-input",
                 &inp,
                 false,
@@ -1604,10 +1600,8 @@ impl WorkspaceWindow {
             )
         })
         .view_action(
-            "Import Legacy Encrypted Chat History",
-            "Preserves message order, timestamps, roles, continued_from links, \
-             attachments, and unsaved drafts. On first clean import, seeds your \
-             new-chat saving default only if no local choice is saved yet.",
+            "Chat history",
+            "Keeps your current saving preference if you’ve set one.",
             (
                 "legacy-chat-import-run-btn",
                 run_lbl,
@@ -3114,7 +3108,7 @@ fn render_legacy_import_report(rep: LegacyChatImportReport, active_save: bool, c
         let title = format!("Locked or Unreadable Legacy History ({cnt} preserved untouched)");
         let body = "These encrypted entries could not be unlocked — they are distinct from empty \
                     history. Source files were kept untouched and no replacement key was generated. \
-                    Unlock your OS Keychain / Secret Service / DPAPI account and click Import Legacy Chats again.";
+                    Unlock your OS Keychain / Secret Service / DPAPI account and click Import chats again.";
         let rows = rep.unreadable_entries.into_iter().map(|u| {
             let t = format!(
                 "Unreadable {} ({})",

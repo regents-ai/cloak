@@ -1166,10 +1166,10 @@ impl WorkspaceWindow {
         let paranoid = door.paranoid.enabled;
         p.spec_sw(
             &cloak_core::ui_settings_spec::SETTING_SAVE_CHAT_HISTORY,
-            !paranoid && prefs.save_chat_history,
+            !paranoid && prefs.save_chat_history.unwrap_or_default(),
             paranoid,
             dis || paranoid,
-            |pr, v| pr.save_chat_history = v,
+            |pr, v| pr.save_chat_history = Some(v),
         );
 
         let voice = self.service.voice_snapshot();
