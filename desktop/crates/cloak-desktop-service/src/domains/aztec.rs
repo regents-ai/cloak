@@ -1,15 +1,6 @@
 //! `Private → Aztec` + `zk.money` + Revolut zkTLS desktop service domain.
-//!
-//! Security & lifecycle invariants:
-//! - Spawns `cloak-aztec-helper` strictly inside 3-OS zero-network confinement (macOS
-//!   `/usr/bin/sandbox-exec (deny network*)`, Linux `bwrap --unshare-net`, Windows AppContainer).
-//! - SQLCipher DB key is sealed in OS Keychain / DPAPI / Secret Service via `SecretStore` and
-//!   passed strictly over stdin (never CLI args or env vars).
-//! - Every `broker_http` and `zk.money`/Oxide L1 `eth_call` routes through `cloak-core`'s
-//!   `TorSocksResolver` (`no_proxy()`, `redirect::Policy::none()`) with zero clearnet fallback.
-//! - Revolut zkTLS proof intake executes REAL cryptographic verification (`verify_zktls_proof`)
-//!   and never trusts unverified client booleans.
-//! - Unconditional teardown on lock, sleep, offline, `LocalOnly`, Tor loss, rail switch, or drop.
+//! Zero-network 3-OS confinement, OS-sealed SQLCipher key over stdin, Tor-only broker HTTP,
+//! real cryptographic Revolut zkTLS proof verification, and unconditional teardown.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,14 +30,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
+use crate::domains::agent_home::resolve_live_policy_for_mutation;
 use crate::domains::types::{PresenceEvidence, ServiceError};
 use crate::domains::wallet_review::confined_worker::{
     ConfinedStdioChild, ConfinedWorkerSpec, is_regular_non_symlink, load_or_create_sealed_32b_hex,
     parse_broker_headers, spawn_confined_zero_net_worker,
 };
 use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
-use crate::service::{DesktopService, wire_to_profile};
+use crate::domains::wallet_review::{WorkerFrameAction, run_confined_json_rpc, worker_reply_err};
+use crate::service::DesktopService;
 
 const AZTEC_DB_KEY_FILE: &str = "aztec/db-key.enc";
 const AZTEC_DB_KEY_AAD: &[u8] = b"regents-cloak/aztec-db-key/v1";
@@ -54,29 +46,16 @@ const MAX_HELPER_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BACKUP_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_BROKER_SUBCALLS_PER_OP: usize = 32;
 
-fn default_zero() -> String {
-    "0".into()
+macro_rules! def_str {
+    ($($name:ident => $val:expr),* $(,)?) => { $(fn $name() -> String { $val.into() })* };
 }
+def_str!(
+    default_zero => "0", default_dai => "DAI", default_prepared => "prepared",
+    default_authwit => "AuthWit", default_active => "active",
+    default_send => "send", default_pending => "pending",
+);
 fn default_18() -> u8 {
     18
-}
-fn default_dai() -> String {
-    "DAI".into()
-}
-fn default_prepared() -> String {
-    "prepared".into()
-}
-fn default_authwit() -> String {
-    "AuthWit".into()
-}
-fn default_active() -> String {
-    "active".into()
-}
-fn default_send() -> String {
-    "send".into()
-}
-fn default_pending() -> String {
-    "pending".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,7 +109,6 @@ pub struct AztecTxView {
     pub updated_at: String,
 }
 
-/// Secret-free snapshot of `Private → Aztec` + `zk.money` + Revolut zkTLS state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AztecServiceSnapshot {
@@ -186,8 +164,8 @@ impl AztecRuntimeSlot {
     fn bridge_account(&self, network: AztecNetwork) -> Result<&str, ServiceError> {
         self.account_address
             .as_deref()
-            .filter(|addr| {
-                !addr.is_empty()
+            .filter(|a| {
+                !a.is_empty()
                     && self.network == network
                     && self.account_open
                     && self.child.is_some()
@@ -198,15 +176,12 @@ impl AztecRuntimeSlot {
                 )
             })
     }
-
     pub(crate) fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self::default()))
     }
-
     pub(crate) fn is_running(&self) -> bool {
         self.child.is_some()
     }
-
     fn teardown(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.write_line(
@@ -215,9 +190,7 @@ impl AztecRuntimeSlot {
             );
             c.terminate();
         }
-        self.account_open = false;
-        self.account_address = None;
-        self.account_type = None;
+        (self.account_open, self.account_address, self.account_type) = (false, None, None);
         self.balances.clear();
         self.pending_claims.clear();
         self.authwits.clear();
@@ -233,7 +206,7 @@ impl Drop for AztecRuntimeSlot {
 }
 
 fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
-    let bin_name = if cfg!(windows) {
+    let bin = if cfg!(windows) {
         "cloak-aztec-helper.exe"
     } else {
         "cloak-aztec-helper"
@@ -246,17 +219,15 @@ fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
         }
     }
     let mut cands = vec![
-        data_dir
-            .join("runtime-packs/anon_funds_aztec")
-            .join(bin_name),
-        data_dir.join("packs/anon_funds_aztec").join(bin_name),
-        data_dir.join("binaries").join(bin_name),
+        data_dir.join("runtime-packs/anon_funds_aztec").join(bin),
+        data_dir.join("packs/anon_funds_aztec").join(bin),
+        data_dir.join("binaries").join(bin),
     ];
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        cands.push(dir.join(bin_name));
-        cands.push(dir.join("../Resources/anon_funds_aztec").join(bin_name));
+        cands.push(dir.join(bin));
+        cands.push(dir.join("../Resources/anon_funds_aztec").join(bin));
     }
     cands.into_iter().find(|p| is_regular_non_symlink(p))
 }
@@ -268,55 +239,35 @@ fn aztec_db_path(data_dir: &Path, network: AztecNetwork) -> PathBuf {
     ))
 }
 
-fn load_or_create_aztec_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
-    load_or_create_sealed_32b_hex(
-        data_dir,
-        "aztec",
-        AZTEC_DB_KEY_FILE,
-        AZTEC_DB_KEY_AAD,
-        "Aztec DB key",
-    )
-}
-
-fn spawn_confined_aztec_helper(
-    binary: &Path,
-    data_dir: &Path,
-) -> Result<ConfinedStdioChild, String> {
-    let aztec_dir = data_dir.join("aztec");
-    spawn_confined_zero_net_worker(&ConfinedWorkerSpec {
-        label: "Aztec helper",
-        pack_name: "anon_funds_aztec",
-        executable: binary,
-        extra_verified_files: &[],
-        args: Vec::new(),
-        env: &[],
-        writable_dir: Some(&aztec_dir),
-        allow_macos_fork: true,
-        linux_empty_scratch_name: None,
-        win_max_processes: 2,
-        win_max_memory_bytes: 1024 * 1024 * 1024,
-        win_allow_dynamic_code: false,
-    })
+fn check_backup_args(passphrase: &str, path: &Path, label: &str) -> Result<(), ServiceError> {
+    if passphrase.len() < 12 {
+        return Err(ServiceError::ExecutionBlocked(
+            "Backup passphrase must be at least 12 characters.".into(),
+        ));
+    }
+    reject_symlink_path(path)
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe {label}: {e}")))
 }
 
 fn parse_view_vec<T: serde::de::DeserializeOwned>(val: &Value, key: &str) -> Option<Vec<T>> {
-    let arr = val.get(key)?.as_array()?;
     Some(
-        arr.iter()
-            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+        val.get(key)?
+            .as_array()?
+            .iter()
+            .filter_map(|i| serde_json::from_value(i.clone()).ok())
             .collect(),
     )
 }
 
 fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
-    if let Some(addr) = val.get("accountAddress").and_then(Value::as_str) {
-        slot.account_address = Some(addr.to_owned());
+    if let Some(a) = val.get("accountAddress").and_then(Value::as_str) {
+        slot.account_address = Some(a.to_owned());
     }
-    if let Some(kind) = val.get("accountType").and_then(Value::as_str) {
-        slot.account_type = Some(kind.to_owned());
+    if let Some(k) = val.get("accountType").and_then(Value::as_str) {
+        slot.account_type = Some(k.to_owned());
     }
-    if let Some(blk) = val.get("syncedBlock").and_then(Value::as_u64) {
-        slot.synced_block = blk;
+    if let Some(b) = val.get("syncedBlock").and_then(Value::as_u64) {
+        slot.synced_block = b;
     }
     if let Some(st) = val.get("status").and_then(Value::as_str) {
         slot.needs_reconcile = matches!(st, "reconciling" | "outcome_unknown");
@@ -335,133 +286,111 @@ fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
     }
 }
 
+fn pending_handoff_count(sessions: &[AztecZkTlsHandoffSession], now_ts: i64) -> usize {
+    sessions
+        .iter()
+        .filter(|h| !h.effective_status(now_ts).is_terminal())
+        .count()
+}
+fn funded_balance_count(balances: &[AztecTokenBalanceView]) -> usize {
+    balances
+        .iter()
+        .filter(|b| b.balance_atomic.trim().parse::<u128>().unwrap_or(0) > 0)
+        .count()
+}
+
 impl DesktopService {
     pub fn teardown_aztec_runtime(&self, _reason: &str) {
         if let Ok(mut slot) = self.aztec_runtime.lock() {
             slot.teardown();
         }
-        let data_dir = self.data_dir();
-        let mut summary = load_aztec_status_read_only(&data_dir);
+        let dir = self.data_dir();
+        let mut summary = load_aztec_status_read_only(&dir);
         if summary.account_open {
             summary.account_open = false;
             summary.updated_at = Some(Utc::now().to_rfc3339());
-            let _ = save_aztec_status_summary(&data_dir, summary);
+            let _ = save_aztec_status_summary(&dir, summary);
         }
     }
 
     fn persist_aztec_status_from_slot(&self, slot: &AztecRuntimeSlot) {
-        let data_dir = self.data_dir();
-        let has_wallet = aztec_db_path(&data_dir, slot.network).is_file() || slot.account_open;
-        let summary = AztecPersistedStatusSummary {
-            schema_version: 1,
-            network: slot.network,
-            has_wallet,
-            account_open: slot.account_open,
-            needs_reconcile: slot.needs_reconcile,
-            funded_token_count: slot
-                .balances
-                .iter()
-                .filter(|b| b.balance_atomic.trim().parse::<u128>().unwrap_or(0) > 0)
-                .count(),
-            pending_claim_count: slot.pending_claims.len(),
-            active_authwit_count: slot
-                .authwits
-                .iter()
-                .filter(|a| a.status == "active")
-                .count(),
-            oxide_verified: slot.oxide.as_ref().is_some_and(|o| o.pcr0_matches_on_chain),
-            last_verified_pcr0_hash: slot
-                .oxide
-                .as_ref()
-                .map(|o| o.on_chain_pcr0_hash_hex.clone()),
-            updated_at: Some(Utc::now().to_rfc3339()),
-        };
-        let _ = save_aztec_status_summary(&data_dir, summary);
+        let dir = self.data_dir();
+        let _ = save_aztec_status_summary(
+            &dir,
+            AztecPersistedStatusSummary {
+                schema_version: 1,
+                network: slot.network,
+                has_wallet: aztec_db_path(&dir, slot.network).is_file() || slot.account_open,
+                account_open: slot.account_open,
+                needs_reconcile: slot.needs_reconcile,
+                funded_token_count: funded_balance_count(&slot.balances),
+                pending_claim_count: slot.pending_claims.len(),
+                active_authwit_count: slot
+                    .authwits
+                    .iter()
+                    .filter(|a| a.status == "active")
+                    .count(),
+                oxide_verified: slot.oxide.as_ref().is_some_and(|o| o.pcr0_matches_on_chain),
+                last_verified_pcr0_hash: slot
+                    .oxide
+                    .as_ref()
+                    .map(|o| o.on_chain_pcr0_hash_hex.clone()),
+                updated_at: Some(Utc::now().to_rfc3339()),
+            },
+        );
     }
 
     /// Strictly side-effect-free snapshot of Aztec + `zk.money` + Revolut zkTLS state.
     pub fn aztec_snapshot(&self, network: AztecNetwork) -> AztecServiceSnapshot {
-        let data_dir = self.data_dir();
-        let (locked, profile, offline, sgen, epoch) = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                g.meta.locked,
-                wire_to_profile(&g.meta.security_profile),
-                g.meta.offline_session_enforced,
-                g.meta.service_generation,
-                g.meta.policy_epoch,
-            )
-        };
-        let tor_available = probe_private_funds_tor_socks(&data_dir).is_some();
-        let helper_staged = locate_aztec_helper_binary(&data_dir).is_some();
-        let has_wallet = aztec_db_path(&data_dir, network).is_file();
-        let handoffs = load_aztec_handoff_journal_read_only(&data_dir)
+        let dir = self.data_dir();
+        let (locked, profile, offline, sgen, epoch) = self.wallet_posture_meta();
+        let (tor_available, helper_staged) = (
+            probe_private_funds_tor_socks(&dir).is_some(),
+            locate_aztec_helper_binary(&dir).is_some(),
+        );
+        let handoffs = load_aztec_handoff_journal_read_only(&dir)
             .map(|j| j.sessions)
             .unwrap_or_default();
-        let now_ts = Utc::now().timestamp();
-        let pending_handoff_count = handoffs
-            .iter()
-            .filter(|h| !h.effective_status(now_ts).is_terminal())
-            .count();
-
+        let pending_handoff_count = pending_handoff_count(&handoffs, Utc::now().timestamp());
         let slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-        let helper_running = slot.child.is_some();
-        let same_net = slot.network == network;
-        let account_open = !locked && same_net && slot.account_open;
-        let balances = if account_open {
-            slot.balances.clone()
-        } else {
-            Vec::new()
-        };
-        let pending_claims = if account_open {
-            slot.pending_claims.clone()
-        } else {
-            Vec::new()
-        };
-        let authwits = if account_open {
-            slot.authwits.clone()
-        } else {
-            Vec::new()
-        };
-        let recent_txs = if account_open {
-            slot.recent_txs.clone()
-        } else {
-            Vec::new()
-        };
-        let oxide = slot.oxide.clone();
-        let needs_reconcile = same_net && slot.needs_reconcile;
-        let synced_block = if same_net { slot.synced_block } else { 0 };
-        let account_address = if account_open {
-            slot.account_address.clone()
-        } else {
-            None
-        };
-        let account_type = if account_open {
-            slot.account_type.clone()
-        } else {
-            None
-        };
+        let same = slot.network == network;
+        let open = !locked && same && slot.account_open;
+        let (balances, pending_claims, authwits, recent_txs, account_address, account_type) =
+            if open {
+                (
+                    slot.balances.clone(),
+                    slot.pending_claims.clone(),
+                    slot.authwits.clone(),
+                    slot.recent_txs.clone(),
+                    slot.account_address.clone(),
+                    slot.account_type.clone(),
+                )
+            } else {
+                Default::default()
+            };
+        let (helper_running, oxide, needs_reconcile, synced_block) = (
+            slot.child.is_some(),
+            slot.oxide.clone(),
+            same && slot.needs_reconcile,
+            if same { slot.synced_block } else { 0 },
+        );
         drop(slot);
-
-        let online = !locked && !offline && profile != SecurityProfile::LocalOnly;
-        let input = AztecActionGraphInput {
+        let has_wallet = aztec_db_path(&dir, network).is_file() || open;
+        let action_graph = AztecActionGraph::evaluate(&AztecActionGraphInput {
             network,
-            online,
+            online: !locked && !offline && profile != SecurityProfile::LocalOnly,
             offline_session_enforced: offline,
             tor_available,
             pack_installed: helper_staged,
             pack_busy: false,
             has_local_helper_binary: helper_staged,
-            has_wallet: has_wallet || account_open,
-            account_open,
+            has_wallet,
+            account_open: open,
             needs_reconcile,
             p256_local_key_missing: false,
             prover_active: false,
             has_verified_bridge_tokens: true,
-            funded_token_count: balances
-                .iter()
-                .filter(|b| b.balance_atomic.trim().parse::<u128>().unwrap_or(0) > 0)
-                .count(),
+            funded_token_count: funded_balance_count(&balances),
             pending_claim_count: pending_claims.len(),
             claiming_bridge_count: 0,
             active_authwit_count: authwits.iter().filter(|a| a.status == "active").count(),
@@ -470,15 +399,13 @@ impl DesktopService {
             proving: false,
             oxide_verified: oxide.as_ref().is_some_and(|o| o.pcr0_matches_on_chain),
             pending_handoff_count,
-        };
-        let action_graph = AztecActionGraph::evaluate(&input);
-
+        });
         AztecServiceSnapshot {
             network,
             helper_staged,
             helper_running,
-            has_wallet: has_wallet || account_open,
-            account_open,
+            has_wallet,
+            account_open: open,
             account_address,
             account_type,
             needs_reconcile,
@@ -506,43 +433,31 @@ impl DesktopService {
                 "Aztec mainnet L2 signing is locked off until security audit completes.".into(),
             ));
         }
-        let data_dir = self.data_dir();
-        let (locked, profile, offline) = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                g.meta.locked,
-                wire_to_profile(&g.meta.security_profile),
-                g.meta.offline_session_enforced,
-            )
-        };
+        let dir = self.data_dir();
+        let (locked, profile, offline, _, _) = self.wallet_posture_meta();
         if locked {
             return Err(ServiceError::ExecutionBlocked(
                 "Unlock Cloak before running Aztec wallet actions.".into(),
             ));
         }
-        if !needs_net {
-            return Ok(probe_private_funds_tor_socks(&data_dir));
-        }
-        if offline {
+        if needs_net && offline {
             return Err(ServiceError::ExecutionBlocked(
                 "Aztec network actions are blocked while Offline Session is active.".into(),
             ));
         }
-        if network == AztecNetwork::Sandbox {
-            return Ok(probe_private_funds_tor_socks(&data_dir));
+        if !needs_net || network == AztecNetwork::Sandbox {
+            return Ok(probe_private_funds_tor_socks(&dir));
         }
         if profile == SecurityProfile::LocalOnly {
             return Err(ServiceError::ExecutionBlocked(
                 "Aztec Testnet requires Private Cloud or Anon Cloud with Tor.".into(),
             ));
         }
-        let tor = probe_private_funds_tor_socks(&data_dir).ok_or_else(|| {
+        probe_private_funds_tor_socks(&dir).map(Some).ok_or_else(|| {
             ServiceError::ExecutionBlocked(
-                "Start Private Funds Tor before connecting to Aztec Testnet (clearnet fallback blocked)."
-                    .into(),
+                "Start Private Funds Tor before connecting to Aztec Testnet (clearnet fallback blocked).".into(),
             )
-        })?;
-        Ok(Some(tor))
+        })
     }
 
     fn call_aztec_helper_op(
@@ -552,17 +467,32 @@ impl DesktopService {
         params: Value,
         tor_proxy: Option<String>,
     ) -> Result<Value, ServiceError> {
-        let data_dir = self.data_dir();
-        let bin = locate_aztec_helper_binary(&data_dir).ok_or_else(|| {
+        let dir = self.data_dir();
+        let bin = locate_aztec_helper_binary(&dir).ok_or_else(|| {
             ServiceError::ExecutionBlocked(
                 "Install the SHA-256-verified anon_funds_aztec runtime pack first.".into(),
             )
         })?;
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
         if slot.child.is_none() {
-            let child = spawn_confined_aztec_helper(&bin, &data_dir)
-                .map_err(ServiceError::ExecutionBlocked)?;
-            slot.child = Some(child);
+            let aztec_dir = dir.join("aztec");
+            slot.child = Some(
+                spawn_confined_zero_net_worker(&ConfinedWorkerSpec {
+                    label: "Aztec helper",
+                    pack_name: "anon_funds_aztec",
+                    executable: &bin,
+                    extra_verified_files: &[],
+                    args: Vec::new(),
+                    env: &[],
+                    writable_dir: Some(&aztec_dir),
+                    allow_macos_fork: true,
+                    linux_empty_scratch_name: None,
+                    win_max_processes: 2,
+                    win_max_memory_bytes: 1024 * 1024 * 1024,
+                    win_allow_dynamic_code: false,
+                })
+                .map_err(ServiceError::ExecutionBlocked)?,
+            );
             slot.network = network;
             if slot.route_epoch.is_empty() {
                 slot.route_epoch = Uuid::new_v4().to_string();
@@ -592,153 +522,117 @@ impl DesktopService {
             "op": op,
             "params": params,
         });
-        let req_bytes = serde_json::to_vec(&req)
-            .map_err(|e| ServiceError::Worker(format!("Failed encoding Aztec IPC request: {e}")))?;
-
         let Some(child) = slot.child.as_mut() else {
             return Err(ServiceError::Worker("Aztec helper is not running.".into()));
         };
-        if let Err(err) = child.write_line(&req_bytes, "Aztec helper") {
-            slot.teardown();
-            return Err(ServiceError::Worker(err));
-        }
-
         let mut broker_calls = 0usize;
-        loop {
-            let raw = match child.read_line_bounded(MAX_HELPER_LINE_BYTES, "Aztec helper") {
-                Ok(b) => b,
-                Err(err) => {
-                    slot.teardown();
-                    return Err(ServiceError::Worker(err));
+        let res = run_confined_json_rpc(
+            child,
+            "Aztec helper",
+            MAX_HELPER_LINE_BYTES,
+            &req,
+            |frame| match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+                "broker_http" => {
+                    broker_calls += 1;
+                    if broker_calls > MAX_BROKER_SUBCALLS_PER_OP {
+                        return WorkerFrameAction::TeardownErr(
+                            "Aztec helper exceeded broker_http subcall limit.".into(),
+                        );
+                    }
+                    let bid = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    let reply = match self.runtime_bridge().block_on(execute_aztec_broker_http(
+                        tor_resolver.as_ref(),
+                        network,
+                        frame.get("role").and_then(Value::as_str).unwrap_or(""),
+                        frame
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .unwrap_or("POST"),
+                        frame.get("url").and_then(Value::as_str).unwrap_or(""),
+                        &parse_broker_headers(frame),
+                        frame.get("bodyBase64").and_then(Value::as_str),
+                    )) {
+                        Ok(ok) => json!({ "type": "broker_http_reply", "id": bid, "ok": ok }),
+                        Err(msg) => {
+                            worker_reply_err("broker_http_reply", bid, "broker_blocked", msg)
+                        }
+                    };
+                    WorkerFrameAction::Reply(reply)
                 }
-            };
-            let frame: Value = serde_json::from_slice(&raw).map_err(|_| {
-                ServiceError::Worker("Aztec helper returned malformed JSON frame.".into())
-            })?;
-            let msg_type = frame.get("type").and_then(Value::as_str).unwrap_or("");
-            if msg_type == "broker_http" {
-                broker_calls += 1;
-                if broker_calls > MAX_BROKER_SUBCALLS_PER_OP {
-                    slot.teardown();
-                    return Err(ServiceError::Worker(
-                        "Aztec helper exceeded broker_http subcall limit.".into(),
-                    ));
+                "response" => {
+                    if matches!(
+                        op,
+                        "Balances" | "PrepareBridgeDeposit" | "ClaimBridgeDeposit"
+                    ) && frame.get("opId").and_then(Value::as_str) != Some(op_id.as_str())
+                    {
+                        return WorkerFrameAction::TeardownErr(
+                            "The Aztec reply did not match this request.".into(),
+                        );
+                    }
+                    WorkerFrameAction::Done(
+                        if frame.get("ok").and_then(Value::as_bool) == Some(true) {
+                            Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+                        } else {
+                            let msg = frame
+                                .get("error")
+                                .and_then(|e| e.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Aztec helper refused the request.");
+                            Err(ServiceError::Worker(msg.to_owned()))
+                        },
+                    )
                 }
-                let bid = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
-                let role = frame.get("role").and_then(Value::as_str).unwrap_or("");
-                let method = frame
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("POST");
-                let url = frame.get("url").and_then(Value::as_str).unwrap_or("");
-                let body_b64 = frame.get("bodyBase64").and_then(Value::as_str);
-                let headers = parse_broker_headers(&frame);
-                let tor_ref = tor_resolver.as_ref();
-                let res = self.runtime_bridge().block_on(execute_aztec_broker_http(
-                    tor_ref, network, role, method, url, &headers, body_b64,
-                ));
-                let reply = match res {
-                    Ok(ok) => json!({ "type": "broker_http_reply", "id": bid, "ok": ok }),
-                    Err(msg) => json!({
-                        "type": "broker_http_reply",
-                        "id": bid,
-                        "error": { "code": "broker_blocked", "message": msg }
-                    }),
-                };
-                let reply_bytes = serde_json::to_vec(&reply).map_err(|e| {
-                    ServiceError::Worker(format!("Failed encoding broker reply: {e}"))
-                })?;
-                if let Err(err) = child.write_line(&reply_bytes, "Aztec helper") {
-                    slot.teardown();
-                    return Err(ServiceError::Worker(err));
-                }
-                continue;
+                _ => WorkerFrameAction::Ignore,
+            },
+        );
+        res.map_err(|(td, err)| {
+            if td {
+                slot.teardown();
             }
-            if msg_type == "progress" {
-                continue;
-            }
-            if msg_type == "response" {
-                if matches!(
-                    op,
-                    "Balances" | "PrepareBridgeDeposit" | "ClaimBridgeDeposit"
-                ) && frame.get("opId").and_then(Value::as_str) != Some(op_id.as_str())
-                {
-                    slot.teardown();
-                    return Err(ServiceError::Worker(
-                        "The Aztec reply did not match this request.".into(),
-                    ));
-                }
-                if frame.get("ok").and_then(Value::as_bool) == Some(true) {
-                    return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
-                }
-                let msg = frame
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Aztec helper refused the request.");
-                return Err(ServiceError::Worker(msg.to_owned()));
-            }
-        }
+            err
+        })
     }
 
-    pub fn aztec_create_account(
+    fn aztec_open_with_db(
         &self,
         network: AztecNetwork,
-        account_type: &str,
+        op: &str,
+        extra: &[(&str, Value)],
+        flags: [bool; 3],
     ) -> Result<AztecServiceSnapshot, ServiceError> {
+        let [require_existing_db, mark_reconcile, fetch_balances] = flags;
         let tor = self.require_aztec_unlocked(network, false)?;
-        let data_dir = self.data_dir();
-        let db_path = aztec_db_path(&data_dir, network);
-        let db_key_hex = load_or_create_aztec_db_key_hex(&data_dir)?;
-        let res = self.call_aztec_helper_op(
-            network,
-            "CreateAccount",
-            json!({
-                "dbPath": db_path.to_string_lossy(),
-                "dbKeyHex": db_key_hex,
-                "accountType": account_type,
-            }),
-            tor,
-        )?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            slot.network = network;
-            slot.account_open = true;
-            parse_balances_into_slot(&mut slot, &res);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
-    }
-
-    pub fn aztec_open_account(
-        &self,
-        network: AztecNetwork,
-    ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, false)?;
-        let data_dir = self.data_dir();
-        let db_path = aztec_db_path(&data_dir, network);
-        if !db_path.is_file() {
+        let dir = self.data_dir();
+        let db_path = aztec_db_path(&dir, network);
+        if require_existing_db && !db_path.is_file() {
             return Err(ServiceError::ExecutionBlocked(
                 "No Aztec account exists yet for this network. Create or restore one first.".into(),
             ));
         }
-        let db_key_hex = load_or_create_aztec_db_key_hex(&data_dir)?;
-        let res = self.call_aztec_helper_op(
-            network,
-            "OpenAccount",
-            json!({
-                "dbPath": db_path.to_string_lossy(),
-                "dbKeyHex": db_key_hex,
-            }),
-            tor.clone(),
+        let db_key_hex = load_or_create_sealed_32b_hex(
+            &dir,
+            "aztec",
+            AZTEC_DB_KEY_FILE,
+            AZTEC_DB_KEY_AAD,
+            "Aztec DB key",
         )?;
-        let bal = self
-            .call_aztec_helper_op(network, "Balances", json!({}), tor)
-            .ok();
+        let mut params = json!({ "dbPath": db_path.to_string_lossy(), "dbKeyHex": db_key_hex });
+        if let Some(obj) = params.as_object_mut() {
+            for (k, v) in extra {
+                obj.insert((*k).to_owned(), v.clone());
+            }
+        }
+        let res = self.call_aztec_helper_op(network, op, params, tor.clone())?;
+        let bal = fetch_balances
+            .then(|| {
+                self.call_aztec_helper_op(network, "Balances", json!({}), tor)
+                    .ok()
+            })
+            .flatten();
         {
             let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            slot.network = network;
-            slot.account_open = true;
+            (slot.network, slot.account_open) = (network, true);
+            slot.needs_reconcile |= mark_reconcile;
             parse_balances_into_slot(&mut slot, &res);
             if let Some(ref b) = bal {
                 parse_balances_into_slot(&mut slot, b);
@@ -751,16 +645,30 @@ impl DesktopService {
         Ok(self.aztec_snapshot(network))
     }
 
+    pub fn aztec_create_account(
+        &self,
+        network: AztecNetwork,
+        account_type: &str,
+    ) -> Result<AztecServiceSnapshot, ServiceError> {
+        self.aztec_open_with_db(
+            network,
+            "CreateAccount",
+            &[("accountType", json!(account_type))],
+            [false, false, false],
+        )
+    }
+
+    pub fn aztec_open_account(
+        &self,
+        network: AztecNetwork,
+    ) -> Result<AztecServiceSnapshot, ServiceError> {
+        self.aztec_open_with_db(network, "OpenAccount", &[], [true, false, true])
+    }
+
     pub fn aztec_lock_account(&self, network: AztecNetwork) -> AztecServiceSnapshot {
         let _ = self.call_aztec_helper_op(network, "LockAccount", json!({}), None);
         self.teardown_aztec_runtime("owner lock");
         self.aztec_snapshot(network)
-    }
-
-    fn apply_aztec_balances_to_slot(&self, bal: &Value) {
-        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-        parse_balances_into_slot(&mut slot, bal);
-        self.persist_aztec_status_from_slot(&slot);
     }
 
     fn aztec_refresh_balances(
@@ -770,8 +678,7 @@ impl DesktopService {
         record_claims: bool,
         best_effort: bool,
     ) -> Result<(), ServiceError> {
-        let res = self.call_aztec_helper_op(network, "Balances", json!({}), tor);
-        let bal = match res {
+        let bal = match self.call_aztec_helper_op(network, "Balances", json!({}), tor) {
             Ok(b) => b,
             Err(_) if best_effort => return Ok(()),
             Err(e) => return Err(e),
@@ -779,22 +686,23 @@ impl DesktopService {
         if record_claims {
             self.record_aztec_claims(network, &bal)?;
         }
-        self.apply_aztec_balances_to_slot(&bal);
+        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        parse_balances_into_slot(&mut slot, &bal);
+        self.persist_aztec_status_from_slot(&slot);
         Ok(())
     }
 
     fn aztec_op_and_refresh(
         &self,
         network: AztecNetwork,
-        needs_net: bool,
         op: &str,
         params: Value,
-        record_claims: bool,
-        best_effort_refresh: bool,
+        flags: [bool; 3],
     ) -> Result<AztecServiceSnapshot, ServiceError> {
+        let [needs_net, record_claims, best_effort] = flags;
         let tor = self.require_aztec_unlocked(network, needs_net)?;
         let _ = self.call_aztec_helper_op(network, op, params, tor.clone())?;
-        self.aztec_refresh_balances(network, tor, record_claims, best_effort_refresh)?;
+        self.aztec_refresh_balances(network, tor, record_claims, best_effort)?;
         Ok(self.aztec_snapshot(network))
     }
 
@@ -804,11 +712,9 @@ impl DesktopService {
     ) -> Result<AztecServiceSnapshot, ServiceError> {
         self.aztec_op_and_refresh(
             network,
-            true,
             "SyncState",
             json!({ "offline": false }),
-            true,
-            false,
+            [true, true, false],
         )
     }
 
@@ -816,7 +722,7 @@ impl DesktopService {
         &self,
         network: AztecNetwork,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        self.aztec_op_and_refresh(network, true, "Reconcile", json!({}), true, false)
+        self.aztec_op_and_refresh(network, "Reconcile", json!({}), [true, true, false])
     }
 
     pub fn aztec_send_shielded(
@@ -824,19 +730,13 @@ impl DesktopService {
         req: &AztecSendRequest,
         presence: &PresenceEvidence,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.require_wallet_unlocked()?;
-            if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
-                return Err(ServiceError::PresenceFailed(
-                    "Fresh verified OS owner presence is required before signing an Aztec transfer."
-                        .into(),
-                ));
-            }
-        }
+        self.verify_owner_presence(
+            presence,
+            "Fresh verified OS owner presence is required before signing an Aztec transfer.",
+        )?;
         let tor = self.require_aztec_unlocked(req.network, true)?;
-        let prep = self.call_aztec_helper_op(
-            req.network,
+        let call = |op, p| self.call_aztec_helper_op(req.network, op, p, tor.clone());
+        let prep = call(
             "PrepareAction",
             json!({
                 "recipient": req.recipient.trim(),
@@ -844,39 +744,27 @@ impl DesktopService {
                 "amountAtomic": req.amount_atomic.trim(),
                 "memo": req.memo.as_deref().unwrap_or(""),
             }),
-            tor.clone(),
         )?;
-        let review_id = prep
-            .get("reviewId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ServiceError::Worker("Aztec helper PrepareAction missing reviewId.".into())
-            })?;
-        let approval_token = prep
-            .get("approvalToken")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                ServiceError::Worker("Aztec helper PrepareAction missing approvalToken.".into())
-            })?;
-        let auth = self.call_aztec_helper_op(
-            req.network,
+        let need_str = |k: &str| {
+            prep.get(k).and_then(Value::as_str).ok_or_else(|| {
+                ServiceError::Worker(format!("Aztec helper PrepareAction missing {k}."))
+            })
+        };
+        let (review_id, approval_token) = (need_str("reviewId")?, need_str("approvalToken")?);
+        let auth = call(
             "AuthorizePayment",
             json!({ "reviewId": review_id, "approvalToken": approval_token }),
-            tor.clone(),
         )?;
-        let auth_ticket = auth
+        let ticket = auth
             .get("authorizationTicket")
             .and_then(Value::as_str)
             .unwrap_or(review_id);
-        let signed = self.call_aztec_helper_op(
-            req.network,
+        let signed = call(
             "SignAndPersist",
-            json!({ "reviewId": review_id, "authorizationTicket": auth_ticket }),
-            tor.clone(),
+            json!({ "reviewId": review_id, "authorizationTicket": ticket }),
         )?;
         let tx_id = signed.get("txId").and_then(Value::as_str).unwrap_or("");
-        let submit_res =
-            self.call_aztec_helper_op(req.network, "Submit", json!({ "txId": tx_id }), tor.clone());
+        let submit_res = call("Submit", json!({ "txId": tx_id }));
         // Always refresh balances even after a Submit error so `needsReconcile` updates immediately.
         let _ = self.aztec_refresh_balances(req.network, tor, false, true);
         submit_res?;
@@ -891,11 +779,9 @@ impl DesktopService {
     ) -> Result<AztecServiceSnapshot, ServiceError> {
         self.aztec_op_and_refresh(
             network,
-            false,
             "PrepareBridgeDeposit",
             json!({ "symbol": token_symbol.trim(), "amountAtomic": amount_atomic.trim() }),
-            false,
-            true,
+            [false, false, true],
         )
     }
 
@@ -921,7 +807,7 @@ impl DesktopService {
             {
                 continue;
             }
-            let mut matches = claims.iter().filter(|entry| session.matches_claim(entry));
+            let mut matches = claims.iter().filter(|e| session.matches_claim(e));
             if let Some(entry) = matches.next()
                 && matches.next().is_none()
                 && entry["claimId"]
@@ -929,7 +815,7 @@ impl DesktopService {
                     .is_some_and(|id| !id.trim().is_empty())
                 && claims
                     .iter()
-                    .filter(|other| other["claimId"] == entry["claimId"])
+                    .filter(|o| o["claimId"] == entry["claimId"])
                     .count()
                     == 1
             {
@@ -950,16 +836,19 @@ impl DesktopService {
         network: AztecNetwork,
         claim_id: &str,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let tor = self.require_aztec_unlocked(network, true)?;
-        let dir = self.data_dir();
-        let claim_id = claim_id.trim();
+        let (tor, dir, claim_id) = (
+            self.require_aztec_unlocked(network, true)?,
+            self.data_dir(),
+            claim_id.trim(),
+        );
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
         let address = slot.bridge_account(network)?;
         let journal = load_aztec_handoff_journal_read_only(&dir)
             .map_err(|e| ServiceError::Worker(e.to_string()))?;
-        let linked = journal.sessions.iter().find(|session| {
-            session.network == network.wire_name() && session.claim_id.as_deref() == Some(claim_id)
-        });
+        let linked = journal
+            .sessions
+            .iter()
+            .find(|s| s.network == network.wire_name() && s.claim_id.as_deref() == Some(claim_id));
         let claiming = if let Some(session) = linked {
             if !session.matches_account(address) {
                 return Err(ServiceError::ExecutionBlocked(
@@ -1005,15 +894,13 @@ impl DesktopService {
     ) -> Result<AztecServiceSnapshot, ServiceError> {
         self.aztec_op_and_refresh(
             network,
-            false,
             "GrantAuthWit",
             json!({
                 "callerAddress": caller_address.trim(),
                 "actionLabel": action_label.trim(),
                 "ttlSecs": ttl_secs.clamp(60, 86_400),
             }),
-            false,
-            true,
+            [false, false, true],
         )
     }
 
@@ -1024,11 +911,9 @@ impl DesktopService {
     ) -> Result<AztecServiceSnapshot, ServiceError> {
         self.aztec_op_and_refresh(
             network,
-            false,
             "RevokeAuthWit",
             json!({ "id": authwit_id.trim() }),
-            false,
-            true,
+            [false, false, true],
         )
     }
 
@@ -1038,14 +923,7 @@ impl DesktopService {
         passphrase: &str,
         out_path: &Path,
     ) -> Result<PathBuf, ServiceError> {
-        if passphrase.len() < 12 {
-            return Err(ServiceError::ExecutionBlocked(
-                "Backup passphrase must be at least 12 characters.".into(),
-            ));
-        }
-        reject_symlink_path(out_path).map_err(|e| {
-            ServiceError::ExecutionBlocked(format!("Unsafe backup output path: {e}"))
-        })?;
+        check_backup_args(passphrase, out_path, "backup output path")?;
         let tor = self.require_aztec_unlocked(network, false)?;
         let res = self.call_aztec_helper_op(
             network,
@@ -1066,13 +944,7 @@ impl DesktopService {
         passphrase: &str,
         backup_path: &Path,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        if passphrase.len() < 12 {
-            return Err(ServiceError::ExecutionBlocked(
-                "Backup passphrase must be at least 12 characters.".into(),
-            ));
-        }
-        reject_symlink_path(backup_path)
-            .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe backup path: {e}")))?;
+        check_backup_args(passphrase, backup_path, "backup path")?;
         let raw = read_bounded_regular_file_if_present(
             backup_path,
             MAX_BACKUP_FILE_BYTES,
@@ -1080,70 +952,44 @@ impl DesktopService {
         )
         .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not read backup: {e}")))?
         .ok_or_else(|| ServiceError::ExecutionBlocked("Backup file not found.".into()))?;
-        let envelope_b64 = encode_standard_base64(&raw);
-        let tor = self.require_aztec_unlocked(network, false)?;
-        let data_dir = self.data_dir();
-        let db_path = aztec_db_path(&data_dir, network);
-        let db_key_hex = load_or_create_aztec_db_key_hex(&data_dir)?;
-        let res = self.call_aztec_helper_op(
+        self.aztec_open_with_db(
             network,
             "RestoreBackup",
-            json!({
-                "dbPath": db_path.to_string_lossy(),
-                "dbKeyHex": db_key_hex,
-                "passphrase": passphrase,
-                "envelopeBase64": envelope_b64,
-            }),
-            tor,
-        )?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            slot.network = network;
-            slot.account_open = true;
-            slot.needs_reconcile = true;
-            parse_balances_into_slot(&mut slot, &res);
-            self.persist_aztec_status_from_slot(&slot);
-        }
-        Ok(self.aztec_snapshot(network))
+            &[
+                ("passphrase", json!(passphrase)),
+                ("envelopeBase64", json!(encode_standard_base64(&raw))),
+            ],
+            [false, true, false],
+        )
     }
 
-    // -----------------------------------------------------------------------
-    // zk.money v6 + Oxide live L1 verification & offline link/quote tools
-    // -----------------------------------------------------------------------
+    fn aztec_tor_resolver(&self, missing_msg: &str) -> Result<TorSocksResolver, ServiceError> {
+        let tor = self
+            .require_aztec_unlocked(AztecNetwork::Testnet, true)?
+            .ok_or_else(|| ServiceError::ExecutionBlocked(missing_msg.into()))?;
+        Ok(TorSocksResolver::new(Some(tor)))
+    }
 
     pub fn aztec_resolve_zkmoney_handle(
         &self,
         raw_handle: &str,
     ) -> Result<ZkMoneyHandleLookup, ServiceError> {
-        let tor_str = self
-            .require_aztec_unlocked(AztecNetwork::Testnet, true)?
-            .ok_or_else(|| {
-                ServiceError::ExecutionBlocked("Tor is required for zk.money handle lookup.".into())
-            })?;
-        let tor = TorSocksResolver::new(Some(tor_str));
+        let tor = self.aztec_tor_resolver("Tor is required for zk.money handle lookup.")?;
         self.runtime_bridge()
             .block_on(resolve_zkmoney_handle_tor(&tor, raw_handle, None))
             .map_err(ServiceError::Worker)
     }
 
     pub fn aztec_verify_oxide_enclave(&self) -> Result<ZkMoneyOxideVerification, ServiceError> {
-        let tor_str = self
-            .require_aztec_unlocked(AztecNetwork::Testnet, true)?
-            .ok_or_else(|| {
-                ServiceError::ExecutionBlocked(
-                    "Tor is required for Oxide AWS Nitro PCR0 verification.".into(),
-                )
-            })?;
-        let tor = TorSocksResolver::new(Some(tor_str));
+        let tor =
+            self.aztec_tor_resolver("Tor is required for Oxide AWS Nitro PCR0 verification.")?;
         let verified = self
             .runtime_bridge()
             .block_on(verify_oxide_enclave_and_portal_tor(&tor, None))
             .map_err(ServiceError::Worker)?;
-        {
-            let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            slot.oxide = Some(verified.clone());
-            self.persist_aztec_status_from_slot(&slot);
-        }
+        let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        slot.oxide = Some(verified.clone());
+        self.persist_aztec_status_from_slot(&slot);
         Ok(verified)
     }
 
@@ -1163,12 +1009,12 @@ impl DesktopService {
         asset: ZkMoneyFundingAsset,
         amount_decimal: &str,
     ) -> Result<ZkMoneyFundingQuote, ServiceError> {
-        let portal_cap = self.aztec_runtime.lock().ok().and_then(|s| {
-            s.oxide
-                .as_ref()
-                .and_then(|o| o.portal_tx_cap_atomic.clone())
-        });
-        ZkMoneyFundingQuote::evaluate(asset, amount_decimal, portal_cap.as_deref())
+        let cap = self
+            .aztec_runtime
+            .lock()
+            .ok()
+            .and_then(|s| s.oxide.as_ref()?.portal_tx_cap_atomic.clone());
+        ZkMoneyFundingQuote::evaluate(asset, amount_decimal, cap.as_deref())
             .map_err(ServiceError::ExecutionBlocked)
     }
 
@@ -1203,47 +1049,28 @@ impl DesktopService {
         })
     }
 
-    // -----------------------------------------------------------------------
-    // Revolut → zkTLS Handoff & `cloak-handoff` Companion Callback Dispatch
-    // -----------------------------------------------------------------------
-
     pub fn aztec_companion_summary(&self) -> AztecCompanionSummary {
-        let data_dir = self.data_dir();
-        let (locked, profile, offline) = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                g.meta.locked,
-                wire_to_profile(&g.meta.security_profile),
-                g.meta.offline_session_enforced,
-            )
-        };
+        let dir = self.data_dir();
+        let (locked, profile, offline, _, _) = self.wallet_posture_meta();
         let online = !offline && profile != SecurityProfile::LocalOnly;
-        let tor_available = probe_private_funds_tor_socks(&data_dir).is_some();
-        let helper_staged = locate_aztec_helper_binary(&data_dir).is_some();
+        let (tor_available, helper_staged) = (
+            probe_private_funds_tor_socks(&dir).is_some(),
+            locate_aztec_helper_binary(&dir).is_some(),
+        );
         let (network, pxe_ready) = self
             .aztec_runtime
             .lock()
             .map(|s| (s.network, s.child.is_some() && s.account_open))
             .unwrap_or((AztecNetwork::Testnet, false));
-        let now_ts = Utc::now().timestamp();
-        let pending = load_aztec_handoff_journal_read_only(&data_dir)
-            .map(|j| {
-                j.sessions
-                    .iter()
-                    .filter(|s| !s.effective_status(now_ts).is_terminal())
-                    .count()
-            })
+        let pending = load_aztec_handoff_journal_read_only(&dir)
+            .map(|j| pending_handoff_count(&j.sessions, Utc::now().timestamp()))
             .unwrap_or(0);
-        let status = if !online {
-            "offline"
-        } else if locked {
-            "locked"
-        } else if !helper_staged {
-            "pack_pending"
-        } else if pxe_ready {
-            "ready"
-        } else {
-            "not_configured"
+        let status = match (online, locked, helper_staged, pxe_ready) {
+            (false, _, _, _) => "offline",
+            (_, true, _, _) => "locked",
+            (_, _, false, _) => "pack_pending",
+            (_, _, _, true) => "ready",
+            _ => "not_configured",
         };
         AztecCompanionSummary {
             status: status.into(),
@@ -1251,10 +1078,11 @@ impl DesktopService {
             is_preview_network: network.is_preview(),
             pxe_ready,
             tor_posture: if online && tor_available {
-                "connected".into()
+                "connected"
             } else {
-                "offline".into()
-            },
+                "offline"
+            }
+            .into(),
             shielded_balance_text: None,
             revolut_rail_enabled: online && tor_available && helper_staged && !locked,
             pending_handoff_count: pending,
@@ -1306,8 +1134,8 @@ impl DesktopService {
         session_id: &str,
         presence: &PresenceEvidence,
     ) -> Result<AztecZkTlsHandoffSession, ServiceError> {
-        let data_dir = self.data_dir();
-        let journal = load_aztec_handoff_journal_read_only(&data_dir)
+        let dir = self.data_dir();
+        let journal = load_aztec_handoff_journal_read_only(&dir)
             .map_err(|e| ServiceError::Worker(e.to_string()))?;
         let session = journal
             .sessions
@@ -1340,19 +1168,12 @@ impl DesktopService {
             }
             account
         };
-        let live_posture = {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.require_wallet_unlocked()?;
-            if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
-                return Err(ServiceError::PresenceFailed(
-                    "Fresh verified OS owner presence is required to settle a Revolut zkTLS handoff."
-                        .into(),
-                ));
-            }
-            live_posture_from_meta(&g.meta)
-        };
+        let live_posture = self.verify_owner_presence(
+            presence,
+            "Fresh verified OS owner presence is required to settle a Revolut zkTLS handoff.",
+        )?;
         let now = Utc::now();
-        let live_policy = resolve_live_policy_for_mutation(&data_dir, live_posture, now)
+        let live_policy = resolve_live_policy_for_mutation(&dir, live_posture, now)
             .map_err(ServiceError::ExecutionBlocked)?;
         let intent = AztecZkTlsApprovalIntent {
             session_id: session.session_id.clone(),
@@ -1365,7 +1186,7 @@ impl DesktopService {
             max_cost_micro_usd: (session.fiat_amount_minor.max(0) as u64).saturating_mul(10_000),
         };
         let binding = mint_aztec_handoff_approval_binding(
-            &data_dir,
+            &dir,
             &intent,
             &live_policy,
             self.owner_principal_id,
@@ -1381,7 +1202,7 @@ impl DesktopService {
             ));
         }
         let proving = approve_aztec_handoff_in_journal(
-            &data_dir,
+            &dir,
             session_id,
             &account,
             &binding,
@@ -1390,7 +1211,6 @@ impl DesktopService {
             Utc::now(),
         )
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-
         let prepared = self.request_aztec_helper(
             &mut slot,
             net,
@@ -1404,7 +1224,7 @@ impl DesktopService {
             tor,
         )?;
         record_aztec_handoff_settlement(
-            &data_dir,
+            &dir,
             &proving,
             AztecClaimUpdate::Prepared(&prepared),
             Utc::now(),
@@ -1416,13 +1236,7 @@ impl DesktopService {
         &self,
         session_id: &str,
     ) -> Result<AztecZkTlsHandoffSession, ServiceError> {
-        let locked = self
-            .inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .meta
-            .locked;
-        if locked {
+        if self.wallet_posture_meta().0 {
             return Err(ServiceError::ExecutionBlocked(
                 "Unlock Cloak before declining Aztec handoffs.".into(),
             ));
@@ -1431,8 +1245,6 @@ impl DesktopService {
             .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
     }
 
-    /// Dispatches Go `cloak-handoff` `companion-next` callbacks for `/v1/wallets/aztec/handoffs*`
-    /// and returns `(http_status_code, json_body_bytes)`.
     pub fn handle_companion_aztec_request(
         &self,
         operation: &str,
@@ -1440,107 +1252,96 @@ impl DesktopService {
         raw_payload: Option<&Value>,
         desktop_fp: Option<&str>,
     ) -> (u16, Vec<u8>) {
-        let json_reply = |code: u16, val: Value| {
+        fn reply_json<T: Serialize>(code: u16, val: T) -> (u16, Vec<u8>) {
             (
                 code,
                 serde_json::to_vec(&val).unwrap_or_else(|_| b"{}".to_vec()),
             )
+        }
+        fn parse_body<T: serde::de::DeserializeOwned>(raw: Option<&Value>) -> Option<T> {
+            serde_json::from_value(raw?.clone()).ok()
+        }
+        let err = |code: u16, e: &str, msg: String| {
+            reply_json(code, json!({ "error": e, "message": msg }))
         };
-        let err_reply = |code: u16, err: &str, msg: String| {
-            json_reply(code, json!({ "error": err, "message": msg }))
-        };
-        let summary = self.aztec_companion_summary();
-        let data_dir = self.data_dir();
+        let (summary, dir) = (self.aztec_companion_summary(), self.data_dir());
         match operation {
             "aztec-handoffs-list" => {
-                let handoffs = load_aztec_handoff_journal_read_only(&data_dir)
+                let handoffs = load_aztec_handoff_journal_read_only(&dir)
                     .map(|j| j.sessions)
                     .unwrap_or_default();
-                let resp = AztecZkTlsHandoffListResponse {
-                    handoffs,
-                    network: summary.network,
-                    is_preview_network: summary.is_preview_network,
-                    pxe_ready: summary.pxe_ready,
-                    tor_posture: summary.tor_posture,
-                    revolut_rail_enabled: summary.revolut_rail_enabled,
-                };
-                json_reply(200, serde_json::to_value(resp).unwrap_or(Value::Null))
+                reply_json(
+                    200,
+                    AztecZkTlsHandoffListResponse {
+                        handoffs,
+                        network: summary.network,
+                        is_preview_network: summary.is_preview_network,
+                        pxe_ready: summary.pxe_ready,
+                        tor_posture: summary.tor_posture,
+                        revolut_rail_enabled: summary.revolut_rail_enabled,
+                    },
+                )
             }
             "aztec-handoff-get" => {
                 let Some(sid) = session_id else {
-                    return err_reply(400, "invalid_request", "Missing sessionId.".into());
+                    return err(400, "invalid_request", "Missing sessionId.".into());
                 };
-                let found = load_aztec_handoff_journal_read_only(&data_dir)
+                match load_aztec_handoff_journal_read_only(&dir)
                     .ok()
                     .and_then(|j| {
                         j.sessions
                             .into_iter()
                             .find(|s| s.session_id.eq_ignore_ascii_case(sid))
-                    });
-                match found {
-                    Some(s) => json_reply(200, serde_json::to_value(s).unwrap_or(Value::Null)),
-                    None => err_reply(404, "not_found", "Aztec handoff session not found.".into()),
+                    }) {
+                    Some(s) => reply_json(200, s),
+                    None => err(404, "not_found", "Aztec handoff session not found.".into()),
                 }
             }
             "aztec-handoff-create" => {
                 let Some(fp) = desktop_fp else {
-                    return err_reply(
+                    return err(
                         400,
                         "pairing_required",
                         "Pair Regents Mobile before creating an Aztec handoff QR.".into(),
                     );
                 };
-                let Some(req) = raw_payload
-                    .cloned()
-                    .and_then(|v| serde_json::from_value::<AztecZkTlsCreateRequest>(v).ok())
-                else {
-                    return err_reply(
+                let Some(req) = parse_body::<AztecZkTlsCreateRequest>(raw_payload) else {
+                    return err(
                         400,
                         "invalid_request",
                         "Invalid Aztec handoff create payload.".into(),
                     );
                 };
                 match self.aztec_create_handoff(&req, fp) {
-                    Ok(created) => {
-                        json_reply(201, serde_json::to_value(created).unwrap_or(Value::Null))
-                    }
-                    Err(e) => err_reply(400, "handoff_create_failed", e.to_string()),
+                    Ok(created) => reply_json(201, created),
+                    Err(e) => err(400, "handoff_create_failed", e.to_string()),
                 }
             }
             "aztec-handoff-proof" => {
-                let Some(mut sub) = raw_payload
-                    .cloned()
-                    .and_then(|v| serde_json::from_value::<AztecZkTlsProofSubmission>(v).ok())
-                else {
-                    return err_reply(
+                let Some(mut sub) = parse_body::<AztecZkTlsProofSubmission>(raw_payload) else {
+                    return err(
                         400,
                         "invalid_request",
                         "Invalid Aztec zkTLS proof submission payload.".into(),
                     );
                 };
-                if let Some(sid) = session_id
-                    && !sub.session_id.eq_ignore_ascii_case(sid)
-                {
-                    return err_reply(
-                        400,
-                        "session_mismatch",
-                        "Path sessionId does not match proof submission sessionId.".into(),
-                    );
-                }
-                if sub.session_id.is_empty()
-                    && let Some(sid) = session_id
-                {
-                    sub.session_id = sid.to_owned();
-                }
-                // Always enforce real cryptographic proof verification with zero bypasses.
-                match self.aztec_submit_handoff_proof(&sub, &ZkTlsVerifyConfig::default()) {
-                    Ok(updated) => {
-                        json_reply(200, serde_json::to_value(updated).unwrap_or(Value::Null))
+                if let Some(sid) = session_id {
+                    if sub.session_id.is_empty() {
+                        sub.session_id = sid.to_owned();
+                    } else if !sub.session_id.eq_ignore_ascii_case(sid) {
+                        return err(
+                            400,
+                            "session_mismatch",
+                            "Path sessionId does not match proof submission sessionId.".into(),
+                        );
                     }
-                    Err(e) => err_reply(422, "zktls_verification_failed", e.to_string()),
+                }
+                match self.aztec_submit_handoff_proof(&sub, &ZkTlsVerifyConfig::default()) {
+                    Ok(updated) => reply_json(200, updated),
+                    Err(e) => err(422, "zktls_verification_failed", e.to_string()),
                 }
             }
-            _ => err_reply(
+            _ => err(
                 404,
                 "unknown_operation",
                 format!("Unsupported op '{operation}'."),

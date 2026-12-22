@@ -40,15 +40,12 @@ use self::custody_bridge::LiveAttemptDispatchResult;
 fn blocked(msg: impl Into<String>) -> ServiceError {
     ServiceError::ExecutionBlocked(msg.into())
 }
-
 fn worker_err(msg: impl Into<String>) -> ServiceError {
     ServiceError::Worker(msg.into())
 }
-
 fn inconsistent(msg: impl Into<String>) -> ServiceError {
     ServiceError::AccountingInconsistency(msg.into())
 }
-
 fn stale_err(expected_rev: u64, got_rev: u64, expected_gen: u64, got_gen: u64) -> ServiceError {
     ServiceError::StaleRevisionOrGeneration {
         expected_rev,
@@ -57,12 +54,10 @@ fn stale_err(expected_rev: u64, got_rev: u64, expected_gen: u64, got_gen: u64) -
         got_gen,
     }
 }
-
 fn is_zcash_plan(plan: &ReviewPlanV1) -> bool {
     plan.chain_context.rail_kind == RailKind::ZcashShielded
         || plan.operation_kind.starts_with("zcash.")
 }
-
 fn is_pool_plan(plan: &ReviewPlanV1) -> bool {
     plan.chain_context.rail_kind == RailKind::PrivacyPools
         || plan.operation_kind.starts_with("ppv2.")
@@ -87,12 +82,12 @@ impl DispatchFaultInjector {
 impl ServiceInner {
     pub(super) fn require_wallet_unlocked(&self) -> Result<(), ServiceError> {
         if self.meta.locked {
-            return Err(ServiceError::Locked(
-                self.meta
-                    .lock_reason
-                    .clone()
-                    .unwrap_or_else(|| "Locked".into()),
-            ));
+            let reason = self
+                .meta
+                .lock_reason
+                .clone()
+                .unwrap_or_else(|| "Locked".into());
+            return Err(ServiceError::Locked(reason));
         }
         Ok(())
     }
@@ -122,15 +117,13 @@ impl ServiceInner {
             self.presence_lock_epoch,
             self.fixture_mode,
         );
-        if !valid {
-            return false;
-        }
-        presence.simulated
-            || if consume {
-                self.pending_presence_nonces.remove(&presence.nonce)
-            } else {
-                self.pending_presence_nonces.contains(&presence.nonce)
-            }
+        valid
+            && (presence.simulated
+                || if consume {
+                    self.pending_presence_nonces.remove(&presence.nonce)
+                } else {
+                    self.pending_presence_nonces.contains(&presence.nonce)
+                })
     }
 
     fn record_attempt_stage(
@@ -162,9 +155,7 @@ impl ServiceInner {
                 .db_path
                 .parent()
                 .unwrap_or(&self.workspace_agent.workspace_root);
-            cloak_core::monerium::load_monerium_config_read_only(dir)
-                .map(|c| c.use_tor)
-                .unwrap_or(true)
+            cloak_core::monerium::load_monerium_config_read_only(dir).map_or(true, |c| c.use_tor)
         } else {
             true
         };
@@ -275,9 +266,94 @@ fn pending_observations(refs: &[String], status: TxStatus, message: &str) -> Vec
         .collect()
 }
 
+pub(crate) enum WorkerFrameAction {
+    Done(Result<serde_json::Value, ServiceError>),
+    Reply(serde_json::Value),
+    Ignore,
+    TeardownErr(String),
+}
+
+pub(crate) fn worker_reply_err(
+    kind: &str,
+    id: u64,
+    code: &str,
+    msg: impl Into<String>,
+) -> serde_json::Value {
+    serde_json::json!({ "type": kind, "id": id, "error": { "code": code, "message": msg.into() } })
+}
+
+pub(crate) fn run_confined_json_rpc(
+    child: &mut confined_worker::ConfinedStdioChild,
+    label: &str,
+    max_bytes: usize,
+    req: &serde_json::Value,
+    mut on_frame: impl FnMut(&serde_json::Value) -> WorkerFrameAction,
+) -> Result<serde_json::Value, (bool, ServiceError)> {
+    let req_bytes = serde_json::to_vec(req).map_err(|e| {
+        (
+            false,
+            worker_err(format!("Failed encoding {label} request: {e}")),
+        )
+    })?;
+    child
+        .write_line(&req_bytes, label)
+        .map_err(|e| (true, worker_err(e)))?;
+    loop {
+        let raw = child
+            .read_line_bounded(max_bytes, label)
+            .map_err(|e| (true, worker_err(e)))?;
+        let frame: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| {
+            (
+                false,
+                worker_err(format!("{label} returned malformed JSON.")),
+            )
+        })?;
+        match on_frame(&frame) {
+            WorkerFrameAction::Done(res) => return res.map_err(|e| (false, e)),
+            WorkerFrameAction::TeardownErr(msg) => return Err((true, worker_err(msg))),
+            WorkerFrameAction::Ignore => continue,
+            WorkerFrameAction::Reply(val) => {
+                let bytes = serde_json::to_vec(&val).map_err(|e| {
+                    (
+                        false,
+                        worker_err(format!("Failed encoding {label} reply: {e}")),
+                    )
+                })?;
+                child
+                    .write_line(&bytes, label)
+                    .map_err(|e| (true, worker_err(e)))?;
+            }
+        }
+    }
+}
+
 impl DesktopService {
     fn wallet_lock(&self) -> std::sync::MutexGuard<'_, ServiceInner> {
         self.inner.lock().expect("service lock")
+    }
+
+    pub(crate) fn wallet_posture_meta(&self) -> (bool, SecurityProfile, bool, u64, u64) {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.meta.locked,
+            wire_to_profile(&g.meta.security_profile),
+            g.meta.offline_session_enforced,
+            g.meta.service_generation,
+            g.meta.policy_epoch,
+        )
+    }
+
+    pub(crate) fn verify_owner_presence(
+        &self,
+        presence: &PresenceEvidence,
+        msg: &str,
+    ) -> Result<crate::domains::agent_home::AgentHomePosture, ServiceError> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.require_wallet_unlocked()?;
+        if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
+            return Err(ServiceError::PresenceFailed(msg.into()));
+        }
+        Ok(crate::domains::agent_home::live_posture_from_meta(&g.meta))
     }
 
     /// Step 1: Admit and prepare proposal with strict idempotency key checking.
@@ -290,17 +366,21 @@ impl DesktopService {
     ) -> Result<InboxProposalRef, ServiceError> {
         let plan_digest = plan.canonical_digest_sha256()?;
         let mut g = self.wallet_lock();
-        match g
-            .ledger
-            .lookup_idempotency(caller_id, idempotency_key, &plan_digest)?
-        {
-            IdempotencyLookup::ExactMatch { proposal_id, .. } => {
-                return Ok(inbox_item(&g.wallet_proposal(&proposal_id)?));
+        if let Some(id) =
+            match g
+                .ledger
+                .lookup_idempotency(caller_id, idempotency_key, &plan_digest)?
+            {
+                IdempotencyLookup::ExactMatch { proposal_id, .. } => Some(proposal_id),
+                IdempotencyLookup::Conflict {
+                    existing_proposal_id,
+                } => {
+                    return Err(ServiceError::IdempotencyConflict(existing_proposal_id));
+                }
+                IdempotencyLookup::Fresh => None,
             }
-            IdempotencyLookup::Conflict {
-                existing_proposal_id,
-            } => return Err(ServiceError::IdempotencyConflict(existing_proposal_id)),
-            IdempotencyLookup::Fresh => {}
+        {
+            return Ok(inbox_item(&g.wallet_proposal(&id)?));
         }
 
         let rec = ProposalRecord {
@@ -342,7 +422,6 @@ impl DesktopService {
         Ok(inbox)
     }
 
-    /// Mutates a proposal to a new revision (e.g., `p1` rev 7 -> rev 8), invalidating prior review.
     pub fn mutate_proposal(
         &self,
         proposal_id: &str,
@@ -374,7 +453,6 @@ impl DesktopService {
         build_owner_projection_locked(&g, &rec)
     }
 
-    /// On-demand authorized owner detail projection (refused when wallet surface is locked).
     pub fn open_owner_review(
         &self,
         proposal_id: &str,
@@ -384,7 +462,6 @@ impl DesktopService {
         build_owner_projection_locked(&g, &g.wallet_proposal(proposal_id)?)
     }
 
-    /// Caller-scoped projection — returns None if `requesting_caller_id` does not own `proposal_id`.
     pub fn get_caller_status(
         &self,
         requesting_caller_id: &str,
@@ -403,24 +480,17 @@ impl DesktopService {
         ))
     }
 
-    /// Checks whether a live custody execution worker is attached before authorizing or reserving holds.
     pub fn ensure_custody_ready(&self) -> Result<(), ServiceError> {
         self.ensure_custody_ready_for_rail(RailKind::Evm)
     }
 
     fn ensure_custody_ready_for_rail(&self, rail: RailKind) -> Result<(), ServiceError> {
-        {
-            let g = self.wallet_lock();
-            if g.fixture_mode {
-                return ensure_fixture_custody_ready_locked(&g);
-            }
+        if self.wallet_lock().fixture_mode {
+            return ensure_fixture_custody_ready_locked(&self.wallet_lock());
         }
         self.check_production_custody_ready_for_rail(rail)
     }
 
-    /// Steps 2–7: Authoritative owner decision (Decline or simulated Confirm) with CAS,
-    /// `ApprovalBindingV3` revalidation, atomic host reservation, two-phase worker prep,
-    /// serialized dispatch claim, and per-tx observation/reconciliation.
     pub fn submit_owner_decision(
         &self,
         req: &DecisionRequest,
@@ -436,19 +506,18 @@ impl DesktopService {
                 || g.meta.service_generation != req.expected_generation
             {
                 let live_gen = g.meta.service_generation;
-                let msg = format!(
-                    "Ignored stale decision for {} rev {} gen {} (live rev {} gen {}).",
-                    req.proposal_id,
-                    req.expected_revision,
-                    req.expected_generation,
-                    rec.revision,
-                    live_gen
-                );
                 g.audit(
                     &req.proposal_id,
                     req.expected_revision,
                     "stale_callback_ignored",
-                    &msg,
+                    &format!(
+                        "Ignored stale decision for {} rev {} gen {} (live rev {} gen {}).",
+                        req.proposal_id,
+                        req.expected_revision,
+                        req.expected_generation,
+                        rec.revision,
+                        live_gen
+                    ),
                 );
                 return Err(stale_err(
                     rec.revision,
@@ -475,8 +544,7 @@ impl DesktopService {
             if rec.decision_winner.is_some() || rec.review_state != "awaiting_review" {
                 return Err(ServiceError::DecisionAlreadyRecorded);
             }
-            let policy = build_policy_snapshot(&g.meta)?;
-            let positions = g.ledger.list_positions()?;
+            let (policy, positions) = (build_policy_snapshot(&g.meta)?, g.ledger.list_positions()?);
             let valid =
                 g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, false);
             (
@@ -491,12 +559,10 @@ impl DesktopService {
 
         if req.choice == OwnerChoice::Decline {
             let mut g = self.wallet_lock();
-            let Some(ev) =
-                g.ledger
-                    .commit_decline_cas(&rec.proposal_id, rec.revision, winner_window_id)?
-            else {
-                return Err(ServiceError::DecisionAlreadyRecorded);
-            };
+            let ev = g
+                .ledger
+                .commit_decline_cas(&rec.proposal_id, rec.revision, winner_window_id)?
+                .ok_or(ServiceError::DecisionAlreadyRecorded)?;
             let updated = g.wallet_proposal(&rec.proposal_id)?;
             g.notify_wallet(
                 ev.sequence,
@@ -556,11 +622,12 @@ impl DesktopService {
                 }));
             }
         }
-        // Verify custody readiness BEFORE reserving SQLite balance holds or committing authorization.
         self.ensure_custody_ready_for_rail(rec.plan.chain_context.rail_kind)?;
 
-        let now = Utc::now();
-        let cost = estimate_plan_micro_usd(&rec.plan, &positions_snap);
+        let (now, cost) = (
+            Utc::now(),
+            estimate_plan_micro_usd(&rec.plan, &positions_snap),
+        );
         let binding = build_approval_binding(
             &rec.plan.operation_kind,
             rec.plan.chain_context.caip2.clone(),
@@ -570,9 +637,8 @@ impl DesktopService {
             req.challenge_nonce.clone(),
             (presence.owner_principal_id, presence.device_id.clone(), now),
         );
-        fn reval_err(e: impl std::fmt::Display) -> ServiceError {
-            ServiceError::ApprovalRevalidation(e.to_string())
-        }
+        let reval_err =
+            |e: Box<dyn std::fmt::Display>| ServiceError::ApprovalRevalidation(e.to_string());
         verify_approval_binding_for_execution(
             &binding,
             &ExecutionRevalidationInput {
@@ -586,13 +652,16 @@ impl DesktopService {
                 now,
             },
         )
-        .map_err(reval_err)?;
+        .map_err(|e| reval_err(Box::new(e)))?;
 
-        let binding_jcs = String::from_utf8(binding.canonical_jcs_bytes().map_err(reval_err)?)
-            .map_err(reval_err)?;
+        let binding_jcs = String::from_utf8(
+            binding
+                .canonical_jcs_bytes()
+                .map_err(|e| reval_err(Box::new(e)))?,
+        )
+        .map_err(|e| reval_err(Box::new(e)))?;
         let (_, decision_sig_sha256) =
             decision_signing_payload(&binding_jcs, DecisionKind::Approved);
-
         let attempt_id = format!(
             "att-{}-r{}-{}",
             rec.proposal_id,
@@ -633,8 +702,7 @@ impl DesktopService {
                     "Owner presence expired or was already consumed before commit.".into(),
                 ));
             }
-
-            let mut committed_attempt = None;
+            let mut committed = None;
             for _ in 0..4 {
                 if let Some(live_rec) = g.ledger.get_proposal(&rec.proposal_id)? {
                     if live_rec.grant_revoked {
@@ -696,7 +764,7 @@ impl DesktopService {
                             g.pending_presence_nonces.remove(&presence.nonce);
                         }
                         g.meta = new_meta;
-                        committed_attempt = Some(attempt);
+                        committed = Some(attempt);
                         break;
                     }
                     AuthorizeCommitOutcome::DecisionAlreadyRecorded => {
@@ -705,7 +773,7 @@ impl DesktopService {
                     AuthorizeCommitOutcome::AccountingConflict => continue,
                 }
             }
-            committed_attempt.ok_or_else(|| {
+            committed.ok_or_else(|| {
                 inconsistent(
                     "Concurrent accounting updates prevented atomic reservation; please retry.",
                 )
@@ -881,20 +949,11 @@ impl DesktopService {
     ) -> Result<OwnerReviewProjection, ServiceError> {
         let mut g = self.wallet_lock();
         let mut att = g.wallet_attempt(attempt_id)?;
+        let rec = g.wallet_proposal(&att.proposal_id)?;
         let mut positions = g.ledger.list_positions()?;
-        if att.held_positions.is_empty() {
-            let (p_hold, f_hold) = (
-                format!("hold-principal-{attempt_id}"),
-                format!("hold-fee-{attempt_id}"),
-            );
-            for pos in &mut positions {
-                pos.release_hold(&p_hold);
-                pos.release_hold(&f_hold);
-            }
-        } else {
-            for binding in &att.held_positions {
-                let _ = release_hold_exact(&mut positions, binding);
-            }
+        ensure_held_bindings_populated(&mut att, &rec.plan);
+        for binding in &att.held_positions {
+            let _ = release_hold_exact(&mut positions, binding);
         }
         att.stage = "failed".into();
         att.last_error = Some(reason.to_owned());
@@ -910,7 +969,7 @@ impl DesktopService {
             ),
         )?;
         g.notify_operation(ev.sequence, &att);
-        build_owner_projection_locked(&g, &g.wallet_proposal(&att.proposal_id)?)
+        build_owner_projection_locked(&g, &rec)
     }
 
     fn record_attempt_outcome_unknown(
@@ -1595,6 +1654,19 @@ fn find_bound_position_idx(positions: &[Position], b: &HeldPositionBinding) -> O
     })
 }
 
+fn require_bound_position_idx(
+    positions: &[Position],
+    b: &HeldPositionBinding,
+    ctx: &str,
+) -> Result<usize, ServiceError> {
+    find_bound_position_idx(positions, b).ok_or_else(|| {
+        inconsistent(format!(
+            "Missing position {ctx}on account {} asset {}:{}.",
+            b.account_id, b.chain_ref, b.asset_id
+        ))
+    })
+}
+
 fn apply_settled_deduction_exact(
     positions: &mut [Position],
     binding: &mut HeldPositionBinding,
@@ -1603,12 +1675,7 @@ fn apply_settled_deduction_exact(
     if binding.settled_amount.is_some() {
         return Ok(None);
     }
-    let idx = find_bound_position_idx(positions, binding).ok_or_else(|| {
-        inconsistent(format!(
-            "Missing position for account {} asset {}:{}.",
-            binding.account_id, binding.chain_ref, binding.asset_id
-        ))
-    })?;
+    let idx = require_bound_position_idx(positions, binding, "")?;
     let pos = &mut positions[idx];
     if !pos.holds.iter().any(|h| h.hold_id == binding.hold_id) {
         return Err(inconsistent(format!(
@@ -1637,12 +1704,7 @@ fn restore_reorged_hold_exact(
     let Some(prev) = binding.settled_amount.take() else {
         return Ok(None);
     };
-    let idx = find_bound_position_idx(positions, binding).ok_or_else(|| {
-        inconsistent(format!(
-            "Missing position for reorg restore on account {} asset {}:{}.",
-            binding.account_id, binding.chain_ref, binding.asset_id
-        ))
-    })?;
+    let idx = require_bound_position_idx(positions, binding, "for reorg restore ")?;
     let pos = &mut positions[idx];
     let restored = pos
         .observed
@@ -1900,6 +1962,53 @@ impl DesktopService {
         private_funds_policy::build_clear_sign_plan(req, &policy, sgen)
     }
 
+    /// Probing Private Funds Tor proxy reachability + whether a local Tor binary is installed.
+    pub fn probe_private_funds_tor_readiness(&self) -> (Option<String>, bool) {
+        (
+            custody_bridge::probe_private_funds_tor_socks(&self.data_dir()),
+            cloak_core::tor::locate_tor_binary().is_some(),
+        )
+    }
+
+    /// Executes a Tor-routed Tacit STARFISH V2 live status fetch (or ERC-8810 PQ check) inside the service layer.
+    pub fn tacit_fetch_live_network(
+        &self,
+        profile: SecurityProfile,
+        offline: bool,
+        tor: Option<&str>,
+        pq_address: Option<&str>,
+        req_id: &str,
+    ) -> Result<
+        Result<
+            cloak_core::starfish_live::PqCoverageReport,
+            cloak_core::starfish_live::StarfishLiveSnapshot,
+        >,
+        String,
+    > {
+        let rt = self.runtime_bridge();
+        match pq_address {
+            Some(addr) => rt
+                .block_on(cloak_core::starfish_live::fetch_pq_coverage(
+                    profile,
+                    offline,
+                    tor,
+                    addr,
+                    Some(req_id),
+                ))
+                .map(Ok)
+                .map_err(|e| e.message),
+            None => rt
+                .block_on(cloak_core::starfish_live::fetch_starfish_live_status(
+                    profile,
+                    offline,
+                    tor,
+                    Some(req_id),
+                ))
+                .map(Err)
+                .map_err(|e| e.message),
+        }
+    }
+
     /// Reads `<data_dir>/wallet/agent-proposals.json` strictly read-only (never mutating the file)
     /// and admits any new validated local MCP wallet proposals into the durable Wallet Review
     /// inbox idempotently via `admit_proposal` so agents can trigger human Clear-Sign review.
@@ -1956,25 +2065,26 @@ fn parse_agent_wallet_proposal_row(
         parse_eip55_or_hex_address, parse_hex_bytes_strict,
     };
     let str_opt = |k: &str| {
-        row.get(k)
-            .and_then(serde_json::Value::as_str)
+        row.get(k)?
+            .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
     let u64_or = |k: &str, d: u64| row.get(k).and_then(serde_json::Value::as_u64).unwrap_or(d);
-    let proposal_id = str_opt("proposalId")?.to_owned();
-    let caller_id = str_opt("callerId")?.to_owned();
+    let nz_addr = |k: &str| {
+        let b = parse_eip55_or_hex_address(str_opt(k)?).ok()?;
+        (b != [0u8; 20]).then(|| eip55_checksum(&b))
+    };
+    let (proposal_id, caller_id, kind) = (
+        str_opt("proposalId")?.to_owned(),
+        str_opt("callerId")?.to_owned(),
+        str_opt("kind")?,
+    );
     let caller_label = str_opt("callerLabel")
         .unwrap_or("Local MCP Agent")
         .to_owned();
     let idem_key = str_opt("idempotencyKey").unwrap_or(&proposal_id).to_owned();
-    let kind = str_opt("kind")?;
-    let chain_id = u64_or("chainId", 1);
-    let target_bytes = parse_eip55_or_hex_address(str_opt("targetAddress")?).ok()?;
-    if target_bytes == [0u8; 20] {
-        return None;
-    }
-    let target_addr = eip55_checksum(&target_bytes);
+    let (chain_id, target_addr) = (u64_or("chainId", 1), nz_addr("targetAddress")?);
     let value_wei = U256::from_canonical_dec_str(str_opt("valueWei").unwrap_or("0")).ok()?;
     let calldata_hex = str_opt("calldataHex").unwrap_or("0x");
     let calldata = parse_hex_bytes_strict(calldata_hex).ok()?;
@@ -1989,28 +2099,19 @@ fn parse_agent_wallet_proposal_row(
             s.chars().take(240).collect::<String>(),
         )
     });
-
     let caip2 = format!("eip155:{chain_id}");
-    let is_mainnet = matches!(
-        chain_id,
-        1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
-    );
-    let network_class = if chain_id == 31_337 {
-        NetworkClass::LocalTestnet
-    } else if is_mainnet {
-        NetworkClass::Mainnet
-    } else {
-        NetworkClass::PublicTestnet
+    let network_class = match chain_id {
+        31_337 => NetworkClass::LocalTestnet,
+        c if private_funds_policy::is_known_mainnet_chain(c) => NetworkClass::Mainnet,
+        _ => NetworkClass::PublicTestnet,
     };
-    let (op_kind, headline, semantics, mut risks, mut acks) = match kind {
+    let (op_kind, headline, semantics) = match kind {
         "erc20_revoke" => {
-            let sp_bytes = parse_eip55_or_hex_address(row.get("spenderAddress")?.as_str()?).ok()?;
-            if sp_bytes == [0u8; 20] {
-                return None;
-            }
-            let spender = eip55_checksum(&sp_bytes);
-            let sym = token_symbol.unwrap_or("ERC20").to_owned();
-            let dec = token_decimals.unwrap_or(18);
+            let (spender, sym, dec) = (
+                nz_addr("spenderAddress")?,
+                token_symbol.unwrap_or("ERC20").to_owned(),
+                token_decimals.unwrap_or(18),
+            );
             let zero_amt = AssetAmount {
                 asset_id: format!("erc20:{}", target_addr.to_ascii_lowercase()),
                 chain_ref: caip2.clone(),
@@ -2032,20 +2133,16 @@ fn parse_agent_wallet_proposal_row(
                     remaining_rights_summary: format!("Sets {sym} allowance for {spender} to 0."),
                     is_unlimited: false,
                 },
-                Vec::new(),
-                Vec::new(),
             )
         }
         "safe_exec" => {
-            let safe_bytes = parse_eip55_or_hex_address(str_opt("safeAddress")?).ok()?;
-            if safe_bytes == [0u8; 20] {
-                return None;
-            }
-            let safe_addr = eip55_checksum(&safe_bytes);
-            let safe_op = u8::try_from(u64_or("safeOperation", 0)).unwrap_or(0);
-            let safe_nonce = u64_or("safeNonce", 0);
-            let zero = "0x0000000000000000000000000000000000000000".to_owned();
-            let stx = SafeTxInputCore {
+            let safe_addr = nz_addr("safeAddress")?;
+            let (safe_op, safe_nonce) = (
+                u8::try_from(u64_or("safeOperation", 0)).unwrap_or(0),
+                u64_or("safeNonce", 0),
+            );
+            let z = "0x0000000000000000000000000000000000000000".to_owned();
+            let hashes = compute_safe_tx_hashes_pure(&SafeTxInputCore {
                 chain_id,
                 safe_address: safe_addr.clone(),
                 to: target_addr.clone(),
@@ -2055,11 +2152,11 @@ fn parse_agent_wallet_proposal_row(
                 safe_tx_gas: "0".into(),
                 base_gas: "0".into(),
                 gas_price: "0".into(),
-                gas_token: zero.clone(),
-                refund_receiver: zero,
+                gas_token: z.clone(),
+                refund_receiver: z,
                 nonce: safe_nonce,
-            };
-            let hashes = compute_safe_tx_hashes_pure(&stx).ok()?;
+            })
+            .ok()?;
             if safe_op == 1 && !hashes.pinned_multisend_call_only {
                 return None;
             }
@@ -2084,8 +2181,6 @@ fn parse_agent_wallet_proposal_row(
                     policy_summary:
                         "Proposed by local MCP agent; verify live Safe nonce and effects.".into(),
                 }),
-                Vec::new(),
-                Vec::new(),
             )
         }
         "evm_call" => {
@@ -2094,14 +2189,6 @@ fn parse_agent_wallet_proposal_row(
             } else {
                 "0x".into()
             };
-            let val_amt = AssetAmount {
-                asset_id: "native:eth".into(),
-                chain_ref: caip2.clone(),
-                display_symbol: Some("ETH".into()),
-                decimals: 18,
-                atomic_decimal: value_wei.to_dec_string(),
-                precision: PrecisionProvenance::VerifiedRegistry,
-            };
             (
                 "evm.eoa.call".to_owned(),
                 format!("Agent EVM call to {target_addr}"),
@@ -2109,10 +2196,15 @@ fn parse_agent_wallet_proposal_row(
                     target_address: target_addr.clone(),
                     selector_hex,
                     calldata_byte_len: calldata.len(),
-                    value_amount: val_amt,
+                    value_amount: AssetAmount {
+                        asset_id: "native:eth".into(),
+                        chain_ref: caip2.clone(),
+                        display_symbol: Some("ETH".into()),
+                        decimals: 18,
+                        atomic_decimal: value_wei.to_dec_string(),
+                        precision: PrecisionProvenance::VerifiedRegistry,
+                    },
                 },
-                Vec::new(),
-                Vec::new(),
             )
         }
         _ => return None,
@@ -2127,17 +2219,16 @@ fn parse_agent_wallet_proposal_row(
         token_decimals,
     )
     .ok();
-    if let Some(ref dec) = decoded {
-        for r in &dec.risks {
-            if r.requires_ack {
-                acks.push(RequiredAcknowledgment {
-                    ack_id: format!("risk_{:?}", r.code),
-                    label: r.title.clone(),
-                    risk_code: r.code,
-                });
-            }
-            risks.push(r.clone());
+    let (mut risks, mut acks) = (Vec::new(), Vec::new());
+    for r in decoded.iter().flat_map(|d| &d.risks) {
+        if r.requires_ack {
+            acks.push(RequiredAcknowledgment {
+                ack_id: format!("risk_{:?}", r.code),
+                label: r.title.clone(),
+                risk_code: r.code,
+            });
         }
+        risks.push(r.clone());
     }
     if risks.is_empty() {
         risks.push(ReviewRisk {
@@ -2148,15 +2239,15 @@ fn parse_agent_wallet_proposal_row(
             requires_ack: false,
         });
     }
-    let mut caps = BTreeMap::new();
-    caps.insert(
+    let caps = BTreeMap::from([(
         op_kind.clone(),
         OperationCapability {
             supported: true,
             reason: None,
             remedy: None,
         },
-    );
+    )]);
+    let dec_sum = decoded.as_ref().map(|d| d.summary.clone());
     let plan = ReviewPlanV1 {
         schema_version: wallet_clear_sign_core::types::REVIEW_PLAN_SCHEMA_VERSION,
         purpose: wallet_clear_sign_core::types::REVIEW_PLAN_PURPOSE.into(),
@@ -2181,7 +2272,7 @@ fn parse_agent_wallet_proposal_row(
         },
         submitting_account: None,
         chain_context: ChainContext {
-            caip2: caip2.clone(),
+            caip2,
             rail_kind: RailKind::Evm,
             network_class,
             chain_name: format!("EVM Chain {chain_id}"),
@@ -2199,16 +2290,10 @@ fn parse_agent_wallet_proposal_row(
         effects: vec![TypedEffect {
             index: 0,
             action: op_kind,
-            counterparty_label: decoded
-                .as_ref()
-                .map(|d| d.summary.clone())
-                .unwrap_or_else(|| target_addr.clone()),
+            counterparty_label: dec_sum.clone().unwrap_or_else(|| target_addr.clone()),
             counterparty_address: target_addr,
             amount: None,
-            summary: decoded
-                .as_ref()
-                .map(|d| d.summary.clone())
-                .unwrap_or_else(|| "Inspect calldata before signing.".into()),
+            summary: dec_sum.unwrap_or_else(|| "Inspect calldata before signing.".into()),
             verified_local_decode: decoded.is_some(),
         }],
         max_fees: Vec::new(),
@@ -2309,19 +2394,7 @@ pub mod private_funds_policy {
             Self::GnosisVpn,
             Self::NativeSignerDefi,
         ];
-        pub const RAILS_ONLY: &'static [Self] = &[
-            Self::PrivacyPoolsV2,
-            Self::Railgun,
-            Self::Zcash,
-            Self::PqaiEthereum,
-            Self::Tacit,
-            Self::Seal,
-            Self::Aztec,
-            Self::Zama,
-            Self::Monerium,
-            Self::GnosisVpn,
-            Self::NativeSignerDefi,
-        ];
+        pub const RAILS_ONLY: &'static [Self] = Self::ALL.split_first().unwrap().1;
 
         pub const fn key(self) -> &'static str {
             PRIVATE_RAIL_SPECS[self as usize].key
@@ -2370,239 +2443,209 @@ pub mod private_funds_policy {
         pub list_empty: &'static str,
     }
 
-    macro_rules! rail_spec {
-        (
-            $id:expr, $key:expr, $title:expr, $short:expr, $net:expr,
-            $tp:expr, $locked:expr, $sum:expr, $disc:expr, $agent:expr, $lh:expr, $le:expr $(,)?
-        ) => {
-            PrivateRailSpec {
-                id: $id,
+    macro_rules! rail_specs {
+        ($(($id:ident, $key:literal, $title:literal, $short:literal, $net:literal, $tp:ident,
+            $lk:expr, $sum:literal, $disc:literal, $ag:literal, $lh:expr, $le:literal)),* $(,)?) => {
+            [$(PrivateRailSpec {
+                id: PrivateFundsRailId::$id,
                 key: $key,
                 title: $title,
                 short_label: $short,
                 network_label: $net,
-                transport_policy: $tp,
-                mainnet_compile_locked: $locked,
+                transport_policy: PrivateTransportPolicy::$tp,
+                mainnet_compile_locked: $lk,
                 summary: $sum,
                 privacy_disclosure: $disc,
-                agent_context: $agent,
+                agent_context: $ag,
                 list_heading: $lh,
                 list_empty: $le,
-            }
+            }),*]
         };
     }
 
-    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 12] = {
-        use PrivateFundsRailId::*;
-        use PrivateTransportPolicy::*;
-        [
-            rail_spec!(
-                Overview,
-                "overview",
-                "Private Funds Overview",
-                "Overview",
-                "11 Unified Rails",
-                MandatoryTor,
-                false,
-                "View balances, check rail status, fund AI, and manage encrypted vault backups.",
-                "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
-                concat!(
-                    "Unified Private Funds overview across 11 rails: balances, rail health, ",
-                    "Relay.link swaps/funding/bridge, and .cloakvault recovery.",
-                ),
-                None,
-                "",
-            ),
-            rail_spec!(
-                PrivacyPoolsV2,
-                "privacy-pools-v2",
-                "Privacy Pools v2 (0xbow)",
-                "Privacy Pools v2",
-                "Base · ETH · Sepolia",
-                MandatoryTor,
-                false,
-                "Shield, transfer, and withdraw privately over Tor with compliance screening.",
-                "Per-tx isolated Tor circuits and bulk-only screening; Ragequit exits publicly.",
-                concat!(
-                    "0xbow Privacy Pools v2 on Base/ETH/Sepolia: Tor-only shield/transfer/",
-                    "relayed withdraw, bulk ASP screening, .eth ENS, and public Ragequit.",
-                ),
-                Some("Shielded Notes & Activity"),
-                "Zero Privacy Pools v2 notes on this network",
-            ),
-            rail_spec!(
-                Railgun,
-                "railgun",
-                "RAILGUN (0zk)",
-                "RAILGUN",
-                "Mainnet Opt-In · Tor",
-                MandatoryTor,
-                false,
-                "Private EVM balances, shielded sends, and owner-approved viewing keys over Tor.",
-                "Viewing keys require owner presence and clear immediately on lock or rail switch.",
-                concat!(
-                    "RAILGUN 0zk via Kohaku: shielded balances, local Proof-of-Innocence (PoI), ",
-                    "ENS linkability guard, and ephemeral viewing keys.",
-                ),
-                Some("Shielded Activity & PoI Recovery"),
-                "No RAILGUN shielded activity recorded",
-            ),
-            rail_spec!(
-                Zcash,
-                "zcash",
-                "Zcash (ZEC)",
-                "Zcash (ZEC)",
-                "Testnet Beta · Orchard",
-                MandatoryTor,
-                ZCASH_MAINNET_LOCKED,
-                "Shielded-only Zcash wallet with unified private addresses over Tor.",
-                "Shielded addresses only; separate 24-word vault locks when Tor stops or goes offline.",
-                concat!(
-                    "Pinned cloak-zcash-wallet sidecar using Orchard Unified Addresses and exact ",
-                    "zatoshis; zero transparent t-addresses; mainnet compile-locked.",
-                ),
-                Some("Orchard Notes & Activity"),
-                "No shielded ZEC notes synced yet",
-            ),
-            rail_spec!(
-                PqaiEthereum,
-                "pqai-ethereum",
-                "PQAI Ethereum",
-                "PQAI Ethereum",
-                "hegota-devnet-0 · EIP-8182",
-                OfflineDevnetPreview,
-                PQAI_MAINNET_LOCKED,
-                "Offline preview for post-quantum Ethereum devnet testing and dry-run transactions.",
-                "Public mainnets and testnets are locked off; devnet preview only.",
-                concat!(
-                    "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame ",
-                    "dry-runs; Mainnet (1), Base (8453), Sepolia (11155111) compile-locked off.",
-                ),
-                Some("Tracked PQ Profiles & Devnets"),
-                "No PQAI devnet profiles",
-            ),
-            rail_spec!(
-                Tacit,
-                "tacit",
-                "Tacit (STARFISH V2)",
-                "Tacit",
-                "STARFISH V2 · ERC-8810",
-                MandatoryTor,
-                false,
-                "Private Tor-only bookmarks, recovery advisories, and post-quantum backup checks.",
-                "All network reads stay on Tor; never uses direct internet connections.",
-                concat!(
-                    "0600 journal, Tor-verified STARFISH V2 bookmarks, exodus advisories, ",
-                    "4-chain ERC-8810 PQ backup checks, CreateX vanity miner, hash-based Ziren ",
-                    "proofs & hybrid ML-KEM-768 memos.",
-                ),
-                Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
-                "No STARFISH V2 bookmarks recovered",
-            ),
-            rail_spec!(
-                Seal,
-                "seal-sepolia",
-                "SEAL (Sepolia)",
-                "SEAL (Sepolia)",
-                "Sepolia Preview · Hash-Based SNARK",
-                MandatoryTor,
-                SEAL_MAINNET_LOCKED,
-                "Testnet preview for private payments, 12 Sepolia positions, and Aave Earn over Tor.",
-                "Mainnet is locked off; 0600 encrypted backups verify against the pinned SEAL runtime.",
-                concat!(
-                    "Sepolia hash-based SNARK pool (zero ASPs, 12 positions), Aave V3 Earn, ",
-                    "peer payments, and 0600 encrypted backups against pinned seal-mono-repo deployment.",
-                ),
-                Some("Private Cash, Aave Earn & Peer Payments"),
-                "No Sepolia SEAL positions synced",
-            ),
-            rail_spec!(
-                Aztec,
-                "aztec-zkmoney",
-                "Aztec · zk.money · Revolut zkTLS",
-                "Aztec · zkTLS",
-                "Sandbox / Testnet Alpha",
-                MandatoryTor,
-                AZTEC_MAINNET_LOCKED,
-                "Testnet preview for Aztec private notes, backups, and mobile zkTLS handoff.",
-                "Mainnet is locked off; banking secrets, card numbers, and account IDs are blocked.",
-                concat!(
-                    "Preview Aztec notes, .cloakaztec encrypted backup, and 4-step Revolut -> ",
-                    "zkTLS mobile handoff with strict PII/wire-sim blocking.",
-                ),
-                Some("Aztec Notes & Mobile Handoffs"),
-                "No Aztec notes or handoff sessions",
-            ),
-            rail_spec!(
-                Zama,
-                "zama-sepolia",
-                "Zama (v1 Sepolia)",
-                "Zama",
-                "Sepolia Preview · All Modes",
-                AllModesOnly,
-                ZAMA_MAINNET_LOCKED,
-                "Testnet preview for confidential token balances with hidden amounts.",
-                "Amounts stay encrypted while wallet addresses stay public; requires All modes.",
-                concat!(
-                    "Zama fhEVM v1 Sepolia: confidential ERC-20 wrap, 2-phase unwrap ",
-                    "reconciliation, and 3-category ACL grants; requires PrivateCloud (All modes).",
-                ),
-                Some("Confidential Operations & Access Grants"),
-                "No Zama operations or grants recorded",
-            ),
-            rail_spec!(
-                Monerium,
-                "monerium-sepa",
-                "Monerium (SEPA IBAN ↔ EURe)",
-                "Monerium",
-                "Sandbox Default · API v2",
-                AllModesOnly,
-                false,
-                "Connect a self-custody euro IBAN to move between bank transfers and on-chain EURe.",
-                "Identity-linked bank account requires All modes and Private Funds Tor; defaults to Sandbox until you opt into Live.",
-                concat!(
-                    "Monerium API v2: OAuth PKCE + SIWE over mandatory Tor, IBAN MOD-97 validation, ",
-                    "exact EUR cents, durable daily cap, and ERC-7730 clear-signing.",
-                ),
-                Some("SEPA Instant Orders & Reconciliation"),
-                "No Monerium orders recorded",
-            ),
-            rail_spec!(
-                GnosisVpn,
-                "gnosis-vpn-hopr",
-                "Gnosis VPN (HOPR Mixnet)",
-                "Gnosis VPN",
-                "HOPR Mixnet · Gnosis",
-                HoprMixnetIndependent,
-                false,
-                "Route traffic through the decentralized HOPR mixnet using a verified local client.",
-                "HOPR mixnet is separate from Cloak Tor, requires All modes, and stops when Offline.",
-                concat!(
-                    "SHA-256 pinned gnosis_vpn-{ctl,root,worker} sidecars, HOPR exit selection, ",
-                    "Safe/wxHOPR/PIX funding checks, independent of Cloak Tor.",
-                ),
-                Some("HOPR Mixnet Exit Destinations"),
-                "No HOPR exit destinations discovered",
-            ),
-            rail_spec!(
-                NativeSignerDefi,
-                "native-signer-defi",
-                "Native Signer & Local DeFi",
-                "Signer & DeFi",
-                "Safe v1.4.1 · ERC-7730",
-                MandatoryTor,
-                false,
-                "Review and sign transactions clearly, revoke token approvals, and connect USB hardware wallets.",
-                "Every transaction is decoded locally in native UI before you approve it.",
-                concat!(
-                    "4-state Allowance Revoker, Safe v1.4.1 + Zodiac spend caps, 4 local DeFi ",
-                    "modules, USB HID Ledger/Trezor framing, ERC-7730 clear-signing, zero webview.",
-                ),
-                None,
-                "",
-            ),
-        ]
-    };
+    pub const PRIVATE_RAIL_SPECS: [PrivateRailSpec; 12] = rail_specs![
+        (
+            Overview,
+            "overview",
+            "Private Funds Overview",
+            "Overview",
+            "11 Unified Rails",
+            MandatoryTor,
+            false,
+            "View balances, check rail status, fund AI, and manage encrypted vault backups.",
+            "Private Funds enforces its own Tor policy and locks on switch, leave, or offline.",
+            "Unified Private Funds overview across 11 rails: balances, rail health, \
+             Relay.link swaps/funding/bridge, and .cloakvault recovery.",
+            None,
+            ""
+        ),
+        (
+            PrivacyPoolsV2,
+            "privacy-pools-v2",
+            "Privacy Pools v2 (0xbow)",
+            "Privacy Pools v2",
+            "Base · ETH · Sepolia",
+            MandatoryTor,
+            false,
+            "Shield, transfer, and withdraw privately over Tor with compliance screening.",
+            "Per-tx isolated Tor circuits and bulk-only screening; Ragequit exits publicly.",
+            "0xbow Privacy Pools v2 on Base/ETH/Sepolia: Tor-only shield/transfer/relayed \
+             withdraw, bulk ASP screening, .eth ENS, and public Ragequit.",
+            Some("Shielded Notes & Activity"),
+            "Zero Privacy Pools v2 notes on this network"
+        ),
+        (
+            Railgun,
+            "railgun",
+            "RAILGUN (0zk)",
+            "RAILGUN",
+            "Mainnet Opt-In · Tor",
+            MandatoryTor,
+            false,
+            "Private EVM balances, shielded sends, and owner-approved viewing keys over Tor.",
+            "Viewing keys require owner presence and clear immediately on lock or rail switch.",
+            "RAILGUN 0zk via Kohaku: shielded balances, local Proof-of-Innocence (PoI), \
+             ENS linkability guard, and ephemeral viewing keys.",
+            Some("Shielded Activity & PoI Recovery"),
+            "No RAILGUN shielded activity recorded"
+        ),
+        (
+            Zcash,
+            "zcash",
+            "Zcash (ZEC)",
+            "Zcash (ZEC)",
+            "Testnet Beta · Orchard",
+            MandatoryTor,
+            ZCASH_MAINNET_LOCKED,
+            "Shielded-only Zcash wallet with unified private addresses over Tor.",
+            "Shielded addresses only; separate 24-word vault locks when Tor stops or goes offline.",
+            "Pinned cloak-zcash-wallet sidecar using Orchard Unified Addresses and exact \
+             zatoshis; zero transparent t-addresses; mainnet compile-locked.",
+            Some("Orchard Notes & Activity"),
+            "No shielded ZEC notes synced yet"
+        ),
+        (
+            PqaiEthereum,
+            "pqai-ethereum",
+            "PQAI Ethereum",
+            "PQAI Ethereum",
+            "hegota-devnet-0 · EIP-8182",
+            OfflineDevnetPreview,
+            PQAI_MAINNET_LOCKED,
+            "Offline preview for post-quantum Ethereum devnet testing and dry-run transactions.",
+            "Public mainnets and testnets are locked off; devnet preview only.",
+            "Hegota devnet-0 (Chain 705632405, EIP-8141) and offline EIP-8182 6-frame dry-runs; \
+             Mainnet (1), Base (8453), Sepolia (11155111) compile-locked off.",
+            Some("Tracked PQ Profiles & Devnets"),
+            "No PQAI devnet profiles"
+        ),
+        (
+            Tacit,
+            "tacit",
+            "Tacit (STARFISH V2)",
+            "Tacit",
+            "STARFISH V2 · ERC-8810",
+            MandatoryTor,
+            false,
+            "Private Tor-only bookmarks, recovery advisories, and post-quantum backup checks.",
+            "All network reads stay on Tor; never uses direct internet connections.",
+            "0600 journal, Tor-verified STARFISH V2 bookmarks, exodus advisories, 4-chain \
+             ERC-8810 PQ backup checks, CreateX vanity miner, hash-based Ziren proofs & \
+             hybrid ML-KEM-768 memos.",
+            Some("Tor-Verified Bookmarks & ERC-8810 PQ"),
+            "No STARFISH V2 bookmarks recovered"
+        ),
+        (
+            Seal,
+            "seal-sepolia",
+            "SEAL (Sepolia)",
+            "SEAL (Sepolia)",
+            "Sepolia Preview · Hash-Based SNARK",
+            MandatoryTor,
+            SEAL_MAINNET_LOCKED,
+            "Testnet preview for private payments, 12 Sepolia positions, and Aave Earn over Tor.",
+            "Mainnet is locked off; 0600 encrypted backups verify against the pinned SEAL runtime.",
+            "Sepolia hash-based SNARK pool (zero ASPs, 12 positions), Aave V3 Earn, peer \
+             payments, and 0600 encrypted backups against pinned seal-mono-repo deployment.",
+            Some("Private Cash, Aave Earn & Peer Payments"),
+            "No Sepolia SEAL positions synced"
+        ),
+        (
+            Aztec,
+            "aztec-zkmoney",
+            "Aztec · zk.money · Revolut zkTLS",
+            "Aztec · zkTLS",
+            "Sandbox / Testnet Alpha",
+            MandatoryTor,
+            AZTEC_MAINNET_LOCKED,
+            "Testnet preview for Aztec private notes, backups, and mobile zkTLS handoff.",
+            "Mainnet is locked off; banking secrets, card numbers, and account IDs are blocked.",
+            "Preview Aztec notes, .cloakaztec encrypted backup, and 4-step Revolut -> zkTLS \
+             mobile handoff with strict PII/wire-sim blocking.",
+            Some("Aztec Notes & Mobile Handoffs"),
+            "No Aztec notes or handoff sessions"
+        ),
+        (
+            Zama,
+            "zama-sepolia",
+            "Zama (v1 Sepolia)",
+            "Zama",
+            "Sepolia Preview · All Modes",
+            AllModesOnly,
+            ZAMA_MAINNET_LOCKED,
+            "Testnet preview for confidential token balances with hidden amounts.",
+            "Amounts stay encrypted while wallet addresses stay public; requires All modes.",
+            "Zama fhEVM v1 Sepolia: confidential ERC-20 wrap, 2-phase unwrap reconciliation, \
+             and 3-category ACL grants; requires PrivateCloud (All modes).",
+            Some("Confidential Operations & Access Grants"),
+            "No Zama operations or grants recorded"
+        ),
+        (
+            Monerium,
+            "monerium-sepa",
+            "Monerium (SEPA IBAN ↔ EURe)",
+            "Monerium",
+            "Sandbox Default · API v2",
+            AllModesOnly,
+            false,
+            "Connect a self-custody euro IBAN to move between bank transfers and on-chain EURe.",
+            "Identity-linked bank account requires All modes and Private Funds Tor; defaults to Sandbox until you opt into Live.",
+            "Monerium API v2: OAuth PKCE + SIWE over mandatory Tor, IBAN MOD-97 validation, \
+             exact EUR cents, durable daily cap, and ERC-7730 clear-signing.",
+            Some("SEPA Instant Orders & Reconciliation"),
+            "No Monerium orders recorded"
+        ),
+        (
+            GnosisVpn,
+            "gnosis-vpn-hopr",
+            "Gnosis VPN (HOPR Mixnet)",
+            "Gnosis VPN",
+            "HOPR Mixnet · Gnosis",
+            HoprMixnetIndependent,
+            false,
+            "Route traffic through the decentralized HOPR mixnet using a verified local client.",
+            "HOPR mixnet is separate from Cloak Tor, requires All modes, and stops when Offline.",
+            "SHA-256 pinned gnosis_vpn-{ctl,root,worker} sidecars, HOPR exit selection, \
+             Safe/wxHOPR/PIX funding checks, independent of Cloak Tor.",
+            Some("HOPR Mixnet Exit Destinations"),
+            "No HOPR exit destinations discovered"
+        ),
+        (
+            NativeSignerDefi,
+            "native-signer-defi",
+            "Native Signer & Local DeFi",
+            "Signer & DeFi",
+            "Safe v1.4.1 · ERC-7730",
+            MandatoryTor,
+            false,
+            "Review and sign transactions clearly, revoke token approvals, and connect USB hardware wallets.",
+            "Every transaction is decoded locally in native UI before you approve it.",
+            "4-state Allowance Revoker, Safe v1.4.1 + Zodiac spend caps, 4 local DeFi modules, \
+             USB HID Ledger/Trezor framing, ERC-7730 clear-signing, zero webview.",
+            None,
+            ""
+        ),
+    ];
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -2960,7 +3003,7 @@ pub mod private_funds_policy {
         pub token_symbol: Option<String>,
     }
 
-    const fn is_known_mainnet_chain(chain_id: u64) -> bool {
+    pub(super) const fn is_known_mainnet_chain(chain_id: u64) -> bool {
         matches!(
             chain_id,
             1 | 10 | 56 | 100 | 137 | 250 | 324 | 8453 | 42161 | 43114 | 59144
@@ -3179,6 +3222,972 @@ pub mod private_funds_policy {
             safe_tx: req.safe_tx.clone(),
             token_symbol: req.token_symbol.clone(),
         })
+    }
+}
+
+/// Reads a bounded, non-symlink STARFISH V2 archive file from disk.
+pub fn read_starfish_archive_file(path: &std::path::Path) -> Result<String, String> {
+    let bytes = cloak_core::storage::read_bounded_regular_file_if_present(
+        path,
+        cloak_core::starfish::MAX_ARCHIVE_BYTES as u64,
+        "STARFISH archive",
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Choose a file.".to_owned())?;
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+/// Locates and SHA-256-verifies a pinned sidecar binary against the bundled manifest.
+pub fn locate_and_verify_sidecar_binary(
+    env_var: &str,
+    names: &[&str],
+    data_dir: &std::path::Path,
+    subdirs: &[&str],
+) -> Result<std::path::PathBuf, String> {
+    use cloak_core::sidecar_integrity::{
+        locate_bundled_manifest, locate_installed_sidecar, verify_sidecar_against_manifest,
+        verify_sidecar_before_spawn,
+    };
+    fn regular_file(p: &std::path::Path) -> Option<std::fs::Metadata> {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(|m| !m.file_type().is_symlink() && m.is_file() && m.len() > 0)
+    }
+    fn valid_exec(p: &std::path::Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            regular_file(p).is_some_and(|m| {
+                let mode = m.permissions().mode();
+                (mode & 0o002) == 0 && (mode & 0o111) != 0
+            })
+        }
+        #[cfg(not(unix))]
+        regular_file(p).is_some()
+    }
+    let label = names.first().copied().unwrap_or("sidecar");
+    let manifest = std::env::current_exe()
+        .ok()
+        .and_then(|e| locate_bundled_manifest(Some(&e)));
+    let path = locate_installed_sidecar(env_var, names, subdirs, subdirs, &[], false)
+        .filter(|p| regular_file(p).is_some())
+        .or_else(|| {
+            manifest.as_ref()?;
+            subdirs.iter().find_map(|sub| {
+                names
+                    .iter()
+                    .map(|n| data_dir.join(sub).join(n))
+                    .find(|p| regular_file(p).is_some())
+            })
+        })
+        .ok_or_else(|| {
+            format!("{label} not installed (checked signed install dirs and {env_var}).")
+        })?;
+    let display = path.display();
+    if !valid_exec(&path) {
+        return Err(format!(
+            "{label} at {display} is not a non-empty, owner-safe executable file."
+        ));
+    }
+    let mp = manifest.ok_or_else(|| {
+        format!(
+            "{label} found at {display}, but no bundled manifest.json SHA-256 pin is available."
+        )
+    })?;
+    verify_sidecar_against_manifest(&path, &mp)
+        .and_then(|()| verify_sidecar_before_spawn(&path))
+        .map_err(|e| format!("Sidecar SHA-256 verification failed for {display}: {e}"))?;
+    Ok(path)
+}
+
+/// Pure service-layer backend for SEAL Sepolia (disk store, binary verification, confined worker).
+pub mod seal_backend {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use cloak_core::integration_kit::TypedStore;
+    use cloak_core::models::detect_system_memory_gib;
+    use cloak_core::seal::{
+        PROVER_MIN_HEADROOM_BYTES, SEPOLIA_DEFAULT_RPC_URL, SealAction, SealBackupReceipt,
+        SealBalanceSnapshot, SealPositionSpec, registry_snapshot_with_reserved,
+    };
+    use cloak_core::seal_exec::{
+        SealExecuteRequest, SealExecuteResult, SealSignerStatus, SealVerifiedBinary,
+        cancel_active_executions, cancel_work_dir_executions, execute_confined,
+        load_seal_signer_key, prepare_owner_only_dir, provision_seal_signer,
+        seal_confinement_summary, seal_signer_status, verify_backup_file, verify_pinned_binary,
+    };
+    use cloak_core::security_profile::SecurityProfile;
+    use cloak_core::sidecar_integrity::{
+        env_override_binary, locate_bundled_manifest, verify_sidecar_against_manifest,
+    };
+    use cloak_core::trust_bundle::sha256_file_hex;
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+    use wallet_clear_sign_core::{U256, format_exact_decimal};
+
+    use super::confined_worker::is_regular_non_symlink;
+    use super::custody_bridge::probe_private_funds_tor_socks;
+    use super::private_funds_policy::SealBackupGate;
+    use crate::domains::types::ServiceSnapshot;
+    use crate::service::DesktopService;
+
+    pub const QUOTE_TTL: Duration = Duration::from_secs(120);
+    pub const SEAL_PACK_ID: &str = "anon_funds_seal";
+    pub type ResolvedSealBinary = (SealVerifiedBinary, SealBinarySource);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SealBinarySource {
+        RuntimePack,
+        LocalPin,
+        DevEnv,
+    }
+
+    impl SealBinarySource {
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::RuntimePack => "Signed anon_funds_seal pack",
+                Self::LocalPin => "Pinned local seal binary",
+                Self::DevEnv => "Dev CLOAK_SEAL_BIN override",
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct SealDeploymentBackup {
+        pub path: String,
+        pub sha256_hex: String,
+        pub mode_octal: String,
+        pub verified_by_binary_sha256: String,
+        pub verified_at_unix: u64,
+        pub stale_reason: Option<String>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    pub struct SealRailDiskState {
+        pub schema_version: u32,
+        pub binary_path: Option<String>,
+        pub binary_sha256: Option<String>,
+        pub backups_by_deployment: BTreeMap<String, SealDeploymentBackup>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SealQuoteKind {
+        Deposit,
+        Convert,
+        Withdraw,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct SealBoundQuote {
+        pub kind: SealQuoteKind,
+        pub position_id: String,
+        pub dest_position_id: Option<String>,
+        pub amount_atomic: String,
+        pub recipient_lower: Option<String>,
+        pub quoted_out_atomic: String,
+        pub min_out_atomic: String,
+        pub out_decimals: u8,
+        pub out_symbol: String,
+        pub created_at: Instant,
+    }
+
+    impl SealBoundQuote {
+        pub fn is_fresh(
+            &self,
+            kind: SealQuoteKind,
+            pos: &str,
+            dest: Option<&str>,
+            amt: &str,
+            recip: Option<&str>,
+        ) -> bool {
+            self.kind == kind
+                && self.position_id.eq_ignore_ascii_case(pos)
+                && self.dest_position_id.as_deref() == dest
+                && self.amount_atomic == amt
+                && self.recipient_lower.as_deref() == recip
+                && self.created_at.elapsed() < QUOTE_TTL
+        }
+
+        fn from_action(action: &SealAction, data: &Value) -> Option<(Self, String)> {
+            let (kind, pos, dst, amt, recip, meta_id, keys) = match action {
+                SealAction::Deposit {
+                    position,
+                    amount_atomic,
+                    execute: false,
+                    ..
+                } => (
+                    SealQuoteKind::Deposit,
+                    position.as_str(),
+                    None,
+                    amount_atomic.as_str(),
+                    None,
+                    position.as_str(),
+                    ("shares", "minShares"),
+                ),
+                SealAction::Convert {
+                    source,
+                    destination,
+                    shares,
+                    execute: false,
+                    ..
+                } => (
+                    SealQuoteKind::Convert,
+                    source.as_str(),
+                    Some(destination.as_str()),
+                    shares.as_str(),
+                    None,
+                    destination.as_str(),
+                    ("destinationShares", "minShares"),
+                ),
+                SealAction::Withdraw {
+                    position,
+                    shares,
+                    recipient_evm,
+                    execute: false,
+                    ..
+                } => (
+                    SealQuoteKind::Withdraw,
+                    position.as_str(),
+                    None,
+                    shares.as_str(),
+                    recipient_evm.as_deref(),
+                    position.as_str(),
+                    ("assets", "minAssets"),
+                ),
+                _ => return None,
+            };
+            let p = find_pos(meta_id)?;
+            let q = Self {
+                kind,
+                position_id: pos.to_owned(),
+                dest_position_id: dst.map(str::to_owned),
+                amount_atomic: amt.to_owned(),
+                recipient_lower: recip.map(str::to_ascii_lowercase),
+                quoted_out_atomic: review_str(data, keys.0)?,
+                min_out_atomic: review_str(data, keys.1)?,
+                out_decimals: p.decimals,
+                out_symbol: p.symbol.clone(),
+                created_at: Instant::now(),
+            };
+            let (qv, mv, lbl) = (
+                fmt_atomic(&q.quoted_out_atomic, p.decimals),
+                fmt_atomic(&q.min_out_atomic, p.decimals),
+                pos_label(&p),
+            );
+            let msg = match kind {
+                SealQuoteKind::Deposit => {
+                    format!("Deposit quote ready: {qv} → min {mv} shares (valid 120s).")
+                }
+                SealQuoteKind::Convert => {
+                    format!("Conversion quote ready: {qv} → min {mv} {lbl} shares (valid 120s).")
+                }
+                SealQuoteKind::Withdraw => {
+                    format!(
+                        "Withdrawal quote ready: {qv} {} (min {mv}, valid 120s).",
+                        p.symbol
+                    )
+                }
+            };
+            Some((q, msg))
+        }
+    }
+
+    #[derive(Clone)]
+    pub enum SealJob {
+        LoadDisk,
+        PickAndPinBinary(String),
+        ProvisionSigner,
+        VerifyBackupFile,
+        ImportWords(String),
+        Exec(SealAction),
+    }
+
+    fn action_meta(action: &SealAction) -> (&'static str, bool, bool, bool) {
+        use SealAction as A;
+        let step = |e, a, b| (if e { a } else { b }, true, e, e);
+        match action {
+            A::Balance => ("Syncing Sepolia balances…", true, false, false),
+            A::AccountNew { .. } => ("Creating SEAL account…", true, false, true),
+            A::AccountImportWords { .. } => ("Restoring from 24 words…", true, false, false),
+            A::AccountImportBackup { .. } => ("Importing encrypted backup…", true, false, false),
+            A::AccountExport { .. } => ("Exporting 0600 backup…", false, false, false),
+            A::PaymentImport { .. } => ("Importing payment file…", true, false, true),
+            A::Deposit { execute: e, .. } => {
+                step(*e, "Executing deposit…", "Quoting Sepolia deposit…")
+            }
+            A::Convert { execute: e, .. } => {
+                step(*e, "Proving conversion…", "Quoting Cash ↔ Aave…")
+            }
+            A::Withdraw { execute: e, .. } => {
+                step(*e, "Proving withdrawal…", "Quoting withdrawal…")
+            }
+            A::Consolidate { execute: e, .. } => {
+                step(*e, "Consolidating notes…", "Planning consolidation…")
+            }
+            A::PaymentSend { execute: e, .. } => {
+                step(*e, "Proving private payment…", "Checking private send…")
+            }
+            A::PaymentClaim { .. } => ("Claiming payment…", true, true, true),
+            A::PaymentReclaim { .. } => ("Reclaiming payment…", true, true, true),
+            A::RfqPrecommitment { .. } => ("Generating RFQ precommitment…", true, false, true),
+            _ => ("Running SEAL action…", true, false, false),
+        }
+    }
+
+    impl SealJob {
+        pub fn meta(&self) -> (&'static str, bool, bool) {
+            match self {
+                Self::LoadDisk => ("Checking SEAL state…", false, false),
+                Self::PickAndPinBinary(_) => ("Pinning local SEAL binary…", false, false),
+                Self::ProvisionSigner => ("Creating Sepolia signer…", false, false),
+                Self::VerifyBackupFile => ("Verifying backup file…", false, false),
+                Self::ImportWords(_) => ("Restoring from 24 words…", true, false),
+                Self::Exec(a) => {
+                    let (l, net, lease, _) = action_meta(a);
+                    (l, net, lease)
+                }
+            }
+        }
+        pub fn open_prompt(&self) -> Option<&'static str> {
+            match self {
+                Self::PickAndPinBinary(_) => Some("Select local seal binary"),
+                Self::VerifyBackupFile => Some("Select encrypted SEAL backup"),
+                Self::Exec(SealAction::AccountImportBackup { .. }) => {
+                    Some("Import encrypted SEAL backup")
+                }
+                Self::Exec(SealAction::PaymentImport { .. }) => Some("Import SEAL payment file"),
+                _ => None,
+            }
+        }
+        pub fn is_export_backup(&self) -> bool {
+            matches!(self, Self::Exec(SealAction::AccountExport { .. }))
+        }
+        pub fn marks_stale(&self) -> bool {
+            matches!(self, Self::Exec(a) if action_meta(a).3)
+        }
+        fn presence_prompt(&self) -> Option<String> {
+            use SealAction as A;
+            match self {
+                Self::ProvisionSigner => {
+                    Some("Create a dedicated SEAL Sepolia signer key in Cloak.".into())
+                }
+                Self::ImportWords(_) => Some("Restore SEAL Sepolia account from 24 words.".into()),
+                Self::Exec(a) => match a {
+                    A::AccountNew { .. } => {
+                        Some("Create a new SEAL Sepolia account (24 recovery words).".into())
+                    }
+                    A::AccountImportBackup { .. } => {
+                        Some("Import encrypted SEAL backup into your Sepolia wallet.".into())
+                    }
+                    A::AccountExport { .. } => {
+                        Some("Export encrypted 0600 SEAL Sepolia backup file.".into())
+                    }
+                    A::PaymentImport { .. } => {
+                        Some("Import a private SEAL payment file into your Sepolia wallet.".into())
+                    }
+                    A::Deposit {
+                        position,
+                        execute: true,
+                        ..
+                    } => Some(format!(
+                        "Execute public Sepolia deposit into {}.",
+                        pos_lbl(position)
+                    )),
+                    A::Convert {
+                        source,
+                        destination,
+                        execute: true,
+                        ..
+                    } => Some(format!(
+                        "Prove and execute SEAL {} → {} conversion.",
+                        pos_lbl(source),
+                        pos_lbl(destination)
+                    )),
+                    A::Withdraw {
+                        position,
+                        execute: true,
+                        ..
+                    } => Some(format!(
+                        "Prove and execute public withdrawal from {}.",
+                        pos_lbl(position)
+                    )),
+                    A::Consolidate {
+                        position,
+                        execute: true,
+                    } => Some(format!(
+                        "Prove and consolidate SEAL notes in {}.",
+                        pos_lbl(position)
+                    )),
+                    A::PaymentSend {
+                        position,
+                        direct_final,
+                        execute: true,
+                        ..
+                    } => {
+                        let mode = if *direct_final {
+                            "final direct"
+                        } else {
+                            "7-day reclaimable"
+                        };
+                        Some(format!(
+                            "Prove and send {mode} SEAL payment in {}.",
+                            pos_lbl(position)
+                        ))
+                    }
+                    A::PaymentClaim { .. } => {
+                        Some("Prove and claim incoming SEAL payment on Sepolia.".into())
+                    }
+                    A::PaymentReclaim { .. } => {
+                        Some("Prove and reclaim expired SEAL payment on Sepolia.".into())
+                    }
+                    A::RfqPrecommitment { position } => Some(format!(
+                        "Generate SEAL RFQ precommitment for {}.",
+                        pos_lbl(position)
+                    )),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub struct SealJobOutcome {
+        pub disk: Option<SealRailDiskState>,
+        pub binary: Option<ResolvedSealBinary>,
+        pub binary_note: Option<String>,
+        pub signer: Option<SealSignerStatus>,
+        pub balances: Option<SealBalanceSnapshot>,
+        pub own_seal_address: Option<String>,
+        pub recovery_words: Option<String>,
+        pub quote: Option<SealBoundQuote>,
+        pub dry_run_summary: Option<String>,
+        pub payment_file: Option<String>,
+        pub rfq_precommitment: Option<String>,
+        pub status_msg: Option<String>,
+        pub clear_words_draft: bool,
+    }
+
+    struct ProverLeaseGuard {
+        svc: DesktopService,
+        lease_id: u64,
+    }
+    impl Drop for ProverLeaseGuard {
+        fn drop(&mut self) {
+            let _ = self.svc.acknowledge_prover_quiescence(self.lease_id);
+        }
+    }
+
+    pub fn work_dir(dir: &Path) -> PathBuf {
+        dir.join("seal-sepolia")
+    }
+    fn disk_store(dir: &Path) -> TypedStore<SealRailDiskState> {
+        TypedStore::new(work_dir(dir).join("rail-state.json"))
+    }
+    pub fn strip_sha(raw: &str) -> &str {
+        let t = raw.trim();
+        t.strip_prefix("sha256:").unwrap_or(t)
+    }
+    pub fn host_ram_bytes() -> u64 {
+        detect_system_memory_gib()
+            .unwrap_or(16)
+            .saturating_mul(1_073_741_824)
+    }
+    pub fn deployment_id() -> String {
+        registry_snapshot_with_reserved(host_ram_bytes(), 0)
+            .pins
+            .deployment_id
+    }
+    fn find_pos(id: &str) -> Option<SealPositionSpec> {
+        registry_snapshot_with_reserved(host_ram_bytes(), 0)
+            .pins
+            .positions
+            .into_iter()
+            .find(|p| p.id.eq_ignore_ascii_case(id))
+    }
+    fn pos_lbl(id: &str) -> String {
+        find_pos(id).map_or_else(|| id.to_owned(), |p| pos_label(&p))
+    }
+    pub fn load_disk(dir: &Path) -> SealRailDiskState {
+        disk_store(dir).load_read_only().unwrap_or_default()
+    }
+    pub fn confinement_summary() -> String {
+        seal_confinement_summary()
+    }
+    pub fn cancel_active(network_only: bool) {
+        let _ = cancel_active_executions(network_only);
+    }
+    pub fn cancel_work_dir(dir: &Path, network_only: bool) {
+        let _ = cancel_work_dir_executions(&work_dir(dir), network_only);
+    }
+    pub fn fmt_atomic(raw: &str, dec: u8) -> String {
+        U256::from_canonical_dec_str(raw.trim())
+            .map_or_else(|_| raw.to_owned(), |u| format_exact_decimal(u, dec, true))
+    }
+    pub fn pos_label(p: &SealPositionSpec) -> String {
+        format!(
+            "{} {}",
+            p.symbol,
+            if p.mode == "aave" { "Aave" } else { "Cash" }
+        )
+    }
+    fn review_str(d: &Value, k: &str) -> Option<String> {
+        d.get("review")
+            .and_then(|r| r.get(k))
+            .or_else(|| d.get(k))?
+            .as_str()
+            .map(str::to_owned)
+    }
+    fn payment_addr(d: &Value) -> Option<String> {
+        let s = d
+            .get("paymentAddress")
+            .or_else(|| d.get("account")?.get("paymentAddress"))?
+            .as_str()?
+            .trim();
+        s.starts_with("SEAL_").then(|| s.to_owned())
+    }
+    fn mutate_disk(
+        dir: &Path,
+        f: impl FnOnce(&mut SealRailDiskState),
+    ) -> Result<SealRailDiskState, String> {
+        let _ = prepare_owner_only_dir(&work_dir(dir)).map_err(|e| e.message)?;
+        disk_store(dir)
+            .mutate_typed(
+                |st| {
+                    st.schema_version = 1;
+                    f(st);
+                    Ok((true, ()))
+                },
+                |e| format!("Refused symlink SEAL state file: {e}"),
+                |e| format!("Cannot save SEAL state: {e}"),
+            )
+            .map(|(u, ())| u)
+    }
+    pub fn backup_gate_for(disk: &SealRailDiskState, dep: &str) -> SealBackupGate {
+        let Some(b) = disk.backups_by_deployment.get(dep) else {
+            return SealBackupGate::NotExported;
+        };
+        if b.stale_reason.is_none()
+            && let Ok(v) =
+                SealBackupGate::verify_with_binary(&b.verified_by_binary_sha256, &b.sha256_hex)
+        {
+            return v;
+        }
+        if !b.path.trim().is_empty() {
+            SealBackupGate::ExportedUnverified {
+                backup_path: b.path.clone(),
+            }
+        } else {
+            SealBackupGate::NotExported
+        }
+    }
+    fn verify_bin(
+        path: &str,
+        sha: &str,
+        src: SealBinarySource,
+    ) -> Result<Option<ResolvedSealBinary>, String> {
+        Ok(Some((
+            verify_pinned_binary(path, sha).map_err(|e| e.message)?,
+            src,
+        )))
+    }
+    fn resolve_binary(
+        dir: &Path,
+        disk: &SealRailDiskState,
+    ) -> Result<Option<ResolvedSealBinary>, String> {
+        let name = if cloak_platform::PlatformCapabilities::current().is_windows() {
+            "seal.exe"
+        } else {
+            "seal"
+        };
+        if let Some(mp) = std::env::current_exe()
+            .ok()
+            .and_then(|e| locate_bundled_manifest(Some(&e)))
+        {
+            for sub in ["runtime-packs/anon_funds_seal", "packs/anon_funds_seal"] {
+                let c = dir.join(sub).join(name);
+                if is_regular_non_symlink(&c) && verify_sidecar_against_manifest(&c, &mp).is_ok() {
+                    let sha = sha256_file_hex(&c)
+                        .map_err(|e| format!("Could not hash {SEAL_PACK_ID} binary: {e}"))?;
+                    return verify_bin(&c.to_string_lossy(), &sha, SealBinarySource::RuntimePack);
+                }
+            }
+        }
+        fn trim_opt(o: &Option<String>) -> Option<&str> {
+            o.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        }
+        if let (Some(p), Some(sha)) = (trim_opt(&disk.binary_path), trim_opt(&disk.binary_sha256)) {
+            return verify_bin(p, sha, SealBinarySource::LocalPin);
+        }
+        if let Some(env_bin) = env_override_binary("CLOAK_SEAL_BIN") {
+            let raw = std::env::var("CLOAK_SEAL_BIN_SHA256").unwrap_or_default();
+            let clean = strip_sha(&raw);
+            if clean.is_empty() {
+                return Err(
+                    "CLOAK_SEAL_BIN is set, but CLOAK_SEAL_BIN_SHA256 is missing a 64-hex pin."
+                        .into(),
+                );
+            }
+            return verify_bin(&env_bin.to_string_lossy(), clean, SealBinarySource::DevEnv);
+        }
+        Ok(None)
+    }
+    fn need_binary(dir: &Path) -> Result<SealVerifiedBinary, String> {
+        resolve_binary(dir, &load_disk(dir))?
+            .map(|(b, _)| b)
+            .ok_or_else(|| {
+                "Install the signed anon_funds_seal pack or pin a verified local seal binary first."
+                    .into()
+            })
+    }
+    pub fn seal_fence(
+        svc: &DesktopService,
+        (sgen, epoch, is_net): (u64, u64, bool),
+    ) -> Option<ServiceSnapshot> {
+        svc.snapshot().ok().filter(|s| {
+            let open = !s.locked
+                && !s.offline_session_enforced
+                && s.security_profile != SecurityProfile::LocalOnly;
+            !s.locked
+                && (s.service_generation, s.policy_epoch) == (sgen, epoch)
+                && (!is_net || (open && s.tor_available))
+        })
+    }
+    fn mark_stale(dir: &Path, dep: &str, reason: &str) -> Option<SealRailDiskState> {
+        mutate_disk(dir, |st| {
+            if let Some(e) = st.backups_by_deployment.get_mut(dep) {
+                e.stale_reason = Some(reason.to_owned());
+            }
+        })
+        .ok()
+    }
+    fn record_backup(
+        dir: &Path,
+        dep: &str,
+        rec: &SealBackupReceipt,
+        sha: &str,
+    ) -> Result<SealRailDiskState, String> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let entry = SealDeploymentBackup {
+            path: rec.path.clone(),
+            sha256_hex: rec.sha256_hex.clone(),
+            mode_octal: rec.mode_octal.clone(),
+            verified_by_binary_sha256: sha.to_owned(),
+            verified_at_unix: ts,
+            stale_reason: None,
+        };
+        mutate_disk(dir, |st| {
+            st.backups_by_deployment.insert(dep.to_owned(), entry);
+        })
+    }
+    fn build_exec_outcome(
+        action: &SealAction,
+        needs_lease: bool,
+        res: SealExecuteResult,
+        disk: Option<SealRailDiskState>,
+    ) -> SealJobOutcome {
+        let mut out = SealJobOutcome {
+            disk,
+            balances: res.balances,
+            own_seal_address: payment_addr(&res.data),
+            recovery_words: res.recovery_words,
+            payment_file: res.payment_file_path,
+            clear_words_draft: matches!(action, SealAction::AccountImportWords { .. }),
+            ..Default::default()
+        };
+        if let Some((q, msg)) = SealBoundQuote::from_action(action, &res.data) {
+            (out.quote, out.status_msg) = (Some(q), Some(msg));
+            return out;
+        }
+        out.status_msg = match action {
+            SealAction::Balance => {
+                Some("Synced SEAL Sepolia balances and pending payments over Tor.".into())
+            }
+            SealAction::AccountNew { .. } => Some(
+                "Created SEAL Sepolia account. Copy your 24 recovery words now and export a 0600 backup."
+                    .into(),
+            ),
+            SealAction::AccountImportWords { .. } => Some(
+                "Restored SEAL account from 24 words. Import your encrypted backup to restore memos and RFQ legs."
+                    .into(),
+            ),
+            SealAction::AccountImportBackup { .. } => Some(
+                if res.data.get("imported").and_then(Value::as_bool) == Some(false) {
+                    "Backup opened, but contained no records for this Sepolia deployment (imported: false)."
+                } else {
+                    "Imported encrypted SEAL backup records into your Sepolia wallet."
+                }
+                .into(),
+            ),
+            SealAction::AccountExport { .. } => res.backup_receipt.map(|rec| {
+                let h = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
+                format!("Exported and verified 0600 backup ({} bytes, sha256:{h}…).", rec.bytes)
+            }),
+            SealAction::Consolidate { position, execute: false } => find_pos(position).map(|p| {
+                let n = res.data.pointer("/review/notes").and_then(Value::as_u64).unwrap_or(0);
+                let sh = fmt_atomic(&review_str(&res.data, "shares").unwrap_or_default(), p.decimals);
+                let s = format!("Consolidate dry-run: {n} notes ({sh} {}) ready in {}.", p.symbol, pos_label(&p));
+                out.dry_run_summary = Some(s.clone());
+                s
+            }),
+            SealAction::PaymentSend { position, direct_final, execute: false, .. } => {
+                find_pos(position).map(|p| {
+                    let sh = fmt_atomic(&review_str(&res.data, "shares").unwrap_or_default(), p.decimals);
+                    let mode = if *direct_final { "final direct" } else { "7-day reclaimable" };
+                    let s = format!("Dry-run OK: {sh} {} ({}, {mode}). No transaction broadcast.", p.symbol, pos_label(&p));
+                    out.dry_run_summary = Some(s.clone());
+                    s
+                })
+            }
+            SealAction::RfqPrecommitment { position } => {
+                out.rfq_precommitment = res
+                    .data
+                    .get("precommitmentHex")
+                    .or_else(|| res.data.get("precommitment"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Some(format!(
+                    "Created RFQ receiving precommitment for {}. Export an updated 0600 backup.",
+                    pos_lbl(position)
+                ))
+            }
+            SealAction::PaymentImport { .. } => {
+                Some("Imported private SEAL payment file and synced balances.".into())
+            }
+            _ if needs_lease => {
+                let sfx = res.data.get("txHash").and_then(Value::as_str).map_or_else(String::new, |h| {
+                    let short = if h.len() > 18 {
+                        format!("{}…{}", &h[..10], &h[h.len() - 6..])
+                    } else {
+                        h.to_owned()
+                    };
+                    format!(" (tx {short})")
+                });
+                Some(format!("SEAL Sepolia transaction confirmed{sfx}. Export an updated 0600 backup."))
+            }
+            _ => None,
+        };
+        out
+    }
+
+    pub async fn execute_seal_job(
+        svc: DesktopService,
+        job: SealJob,
+        fence_key: (u64, u64, bool),
+        picked_new: Option<PathBuf>,
+        picked_open: Option<PathBuf>,
+    ) -> Result<Option<SealJobOutcome>, String> {
+        let (dir, dep, (_, is_net, needs_lease)) = (svc.data_dir(), deployment_id(), job.meta());
+        let wdir = work_dir(&dir);
+        let live = seal_fence(&svc, fence_key)
+            .ok_or("Session or Tor policy changed; SEAL action cancelled.")?;
+        let prompt = job.presence_prompt();
+        if let Some(ref p) = prompt {
+            svc.confirm_seal_action(p.clone(), fence_key.0).await?;
+            seal_fence(&svc, fence_key).ok_or("Session changed after owner confirmation.")?;
+        }
+        let need_path = |p: Option<&PathBuf>, m: &'static str| {
+            Ok::<_, String>(p.ok_or(m)?.to_string_lossy().into_owned())
+        };
+        let marks_stale = job.marks_stale();
+        let (mut action, words) = match job {
+            SealJob::LoadDisk => {
+                let disk = load_disk(&dir);
+                let signer = seal_signer_status(&dir, &wdir).ok();
+                let (binary, binary_note) = match resolve_binary(&dir, &disk) {
+                    Ok(b) => (b, None),
+                    Err(e) => (None, Some(e)),
+                };
+                return Ok(Some(SealJobOutcome {
+                    disk: Some(disk),
+                    binary,
+                    binary_note,
+                    signer,
+                    ..Default::default()
+                }));
+            }
+            SealJob::PickAndPinBinary(exp_sha) => {
+                let path = need_path(picked_open.as_ref(), "Select a local seal binary.")?;
+                let v = verify_pinned_binary(&path, &strip_sha(&exp_sha).to_ascii_lowercase())
+                    .map_err(|e| e.message)?;
+                let disk = mutate_disk(&dir, |st| {
+                    st.binary_path = Some(v.executable_path.clone());
+                    st.binary_sha256 = Some(v.sha256_hex.clone());
+                })?;
+                return Ok(Some(SealJobOutcome {
+                    disk: Some(disk),
+                    status_msg: Some(format!(
+                        "Pinned verified SEAL binary (sha256:{}…).",
+                        &v.sha256_hex[..12]
+                    )),
+                    binary: Some((v, SealBinarySource::LocalPin)),
+                    ..Default::default()
+                }));
+            }
+            SealJob::ProvisionSigner => {
+                let status = provision_seal_signer(&dir, &wdir).map_err(|e| e.message)?;
+                let addr = status.address.clone().unwrap_or_default();
+                return Ok(Some(SealJobOutcome {
+                    signer: Some(status),
+                    status_msg: Some(format!(
+                        "Created dedicated SEAL Sepolia signer {addr}. Fund with Sepolia ETH/tokens to deposit."
+                    )),
+                    ..Default::default()
+                }));
+            }
+            SealJob::VerifyBackupFile => {
+                let path = need_path(picked_open.as_ref(), "Select an encrypted SEAL backup.")?;
+                let bin = need_binary(&dir)?;
+                let rec = verify_backup_file(&path).map_err(|e| e.message)?;
+                if !u32::from_str_radix(&rec.mode_octal, 8).is_ok_and(|m| (m & 0o077) == 0) {
+                    return Err(format!(
+                        "Refused backup (mode {}): owner-only 0600 permissions required.",
+                        rec.mode_octal
+                    ));
+                }
+                let disk = record_backup(&dir, &dep, &rec, &bin.sha256_hex)?;
+                let h = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
+                return Ok(Some(SealJobOutcome {
+                    disk: Some(disk),
+                    status_msg: Some(format!(
+                        "Verified encrypted 0600 SEAL backup ({} bytes, sha256:{h}…).",
+                        rec.bytes
+                    )),
+                    ..Default::default()
+                }));
+            }
+            SealJob::ImportWords(w) => (
+                SealAction::AccountImportWords {
+                    words_file: String::new(),
+                },
+                Some(w),
+            ),
+            SealJob::Exec(a) => (a, None),
+        };
+        let bin = need_binary(&dir)?;
+        let Some((_, key)) = load_seal_signer_key(&dir, &wdir).map_err(|e| e.message)? else {
+            return Err("Create a dedicated SEAL Sepolia signer in Overview first.".into());
+        };
+        let tor_proxy = is_net
+            .then(|| {
+                probe_private_funds_tor_socks(&dir)
+                    .ok_or("Cloak's isolated Tor SOCKS transport is not reachable.")
+            })
+            .transpose()?;
+        let _guard = needs_lease
+            .then(|| {
+                svc.acquire_prover_lease("seal-prover", PROVER_MIN_HEADROOM_BYTES)
+                    .map(|l| ProverLeaseGuard {
+                        svc: svc.clone(),
+                        lease_id: l.lease_id,
+                    })
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?;
+        let reserved = svc.prover_reserved_bytes().saturating_sub(if needs_lease {
+            PROVER_MIN_HEADROOM_BYTES
+        } else {
+            0
+        });
+        let bkp_dest = matches!(action, SealAction::AccountExport { .. })
+            .then(|| {
+                need_path(
+                    picked_new.as_ref(),
+                    "Choose a destination for the 0600 SEAL backup.",
+                )
+            })
+            .transpose()?;
+        match &mut action {
+            SealAction::AccountImportBackup { input_path } => {
+                *input_path = need_path(picked_open.as_ref(), "Select a SEAL backup file.")?;
+            }
+            SealAction::PaymentImport { input_path } => {
+                *input_path = need_path(picked_open.as_ref(), "Select a SEAL payment file.")?;
+            }
+            _ => {}
+        }
+        let mk_req = |act, recovery_words, backup_dest_path, touch_id_confirmed, timeout| {
+            SealExecuteRequest {
+                action: act,
+                binary_path: bin.executable_path.clone(),
+                expected_binary_sha256: bin.sha256_hex.clone(),
+                work_dir: wdir.to_string_lossy().into_owned(),
+                security_profile: live.security_profile,
+                offline_session_enforced: live.offline_session_enforced,
+                tor_socks_proxy: tor_proxy.clone(),
+                rpc_url: SEPOLIA_DEFAULT_RPC_URL.into(),
+                signer_key_hex: Some(key.as_str().to_owned()),
+                recovery_words,
+                backup_dest_path,
+                touch_id_confirmed,
+                host_ram_bytes: Some(host_ram_bytes()),
+                active_governor_bytes: Some(reserved),
+                timeout_secs: Some(timeout),
+            }
+        };
+        let rt = svc.runtime_bridge().handle().clone();
+        let req = mk_req(
+            action.clone(),
+            words,
+            bkp_dest,
+            prompt.is_some(),
+            if needs_lease { 180 } else { 90 },
+        );
+        let res = match rt
+            .spawn(execute_confined(req))
+            .await
+            .map_err(|_| "SEAL worker task panicked.")?
+        {
+            Ok(r) => r,
+            Err(e) => {
+                if e.code == "seal_post_broadcast_error" {
+                    let _ = mark_stale(
+                        &dir,
+                        &dep,
+                        "Post-broadcast interruption — export a fresh 0600 backup.",
+                    );
+                }
+                return Err(e.message);
+            }
+        };
+        let mut own_addr = payment_addr(&res.data);
+        if matches!(action, SealAction::Balance)
+            && own_addr.is_none()
+            && seal_fence(&svc, fence_key).is_some()
+            && let Ok(Ok(r)) = rt
+                .spawn(execute_confined(mk_req(
+                    SealAction::AccountAddress,
+                    None,
+                    None,
+                    false,
+                    45,
+                )))
+                .await
+        {
+            own_addr = payment_addr(&r.data);
+        }
+        let updated_disk = if let Some(ref rec) = res.backup_receipt {
+            record_backup(&dir, &dep, rec, &bin.sha256_hex).ok()
+        } else if res.broadcast_attempted || marks_stale {
+            mark_stale(
+                &dir,
+                &dep,
+                "Activity occurred after last export — export a fresh 0600 backup.",
+            )
+        } else {
+            None
+        };
+        let mut out = build_exec_outcome(&action, needs_lease, res, updated_disk);
+        if out.own_seal_address.is_none() {
+            out.own_seal_address = own_addr;
+        }
+        Ok(Some(out))
     }
 }
 

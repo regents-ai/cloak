@@ -3,16 +3,10 @@
 //! and volatile secret zeroization.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cloak_core::bridge::BridgeAsset;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::sidecar_integrity::{
-    locate_bundled_manifest, locate_installed_sidecar, verify_sidecar_against_manifest,
-    verify_sidecar_before_spawn,
-};
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     AllRailsRuntimeStatus, AllocatedEphemeralRecipient, EnsResolutionResult, EphemeralVaultStatus,
     LeanPcsStatusSummary, LiveClearSignDispatchOutcome, LiveDefiState, LiveHardwareDevice,
@@ -157,55 +151,61 @@ pub enum LocalDefiModule {
     Ens,
 }
 
+type DefiAction = (&'static str, &'static str);
+const DEFI_META: [(&str, &str, &str, &[DefiAction]); 4] = [
+    (
+        "morpho",
+        "Morpho",
+        "MetaMorpho Vault Earn deposit/withdraw with exact atomic units.",
+        &[
+            ("earn_deposit", "Earn Deposit"),
+            ("earn_withdraw", "Earn Withdraw"),
+        ],
+    ),
+    (
+        "stake_eth",
+        "Stake ETH",
+        "Lido stETH / wstETH and Rocket Pool rETH staking over Tor.",
+        &[
+            ("lido_stake", "Lido Stake ETH"),
+            ("lido_wrap", "Wrap stETH"),
+            ("lido_unwrap", "Unwrap wstETH"),
+            ("rocketpool_stake", "Rocket Pool"),
+        ],
+    ),
+    (
+        "cow_orders",
+        "CoW TWAP",
+        "CoW TWAP / Ladder standing orders (requires Safe ERC-1271).",
+        &[
+            ("create_twap", "Create TWAP (Safe)"),
+            ("cancel_order", "Cancel Order (Safe)"),
+        ],
+    ),
+    (
+        "ens",
+        "ENS",
+        "ENS primary reverse name, forward address, and text records over Tor.",
+        &[
+            ("resolve", "Resolve (Tor)"),
+            ("set_primary_name", "Set Primary Name"),
+            ("set_addr", "Set Address"),
+        ],
+    ),
+];
+
 impl LocalDefiModule {
     pub const fn wire_name(self) -> &'static str {
-        match self {
-            Self::Morpho => "morpho",
-            Self::StakeEth => "stake_eth",
-            Self::LadderCowTwap => "cow_orders",
-            Self::Ens => "ens",
-        }
+        DEFI_META[self as usize].0
     }
-
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Morpho => "Morpho",
-            Self::StakeEth => "Stake ETH",
-            Self::LadderCowTwap => "CoW TWAP",
-            Self::Ens => "ENS",
-        }
+        DEFI_META[self as usize].1
     }
     pub const fn description(self) -> &'static str {
-        match self {
-            Self::Morpho => "MetaMorpho Vault Earn deposit/withdraw with exact atomic units.",
-            Self::StakeEth => "Lido stETH / wstETH and Rocket Pool rETH staking over Tor.",
-            Self::LadderCowTwap => "CoW TWAP / Ladder standing orders (requires Safe ERC-1271).",
-            Self::Ens => "ENS primary reverse name, forward address, and text records over Tor.",
-        }
+        DEFI_META[self as usize].2
     }
-
     pub const fn actions(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Self::Morpho => &[
-                ("earn_deposit", "Earn Deposit"),
-                ("earn_withdraw", "Earn Withdraw"),
-            ],
-            Self::StakeEth => &[
-                ("lido_stake", "Lido Stake ETH"),
-                ("lido_wrap", "Wrap stETH"),
-                ("lido_unwrap", "Unwrap wstETH"),
-                ("rocketpool_stake", "Rocket Pool"),
-            ],
-            Self::LadderCowTwap => &[
-                ("create_twap", "Create TWAP (Safe)"),
-                ("cancel_order", "Cancel Order (Safe)"),
-            ],
-            Self::Ens => &[
-                ("resolve", "Resolve (Tor)"),
-                ("set_primary_name", "Set Primary Name"),
-                ("set_addr", "Set Address"),
-            ],
-        }
+        DEFI_META[self as usize].3
     }
 }
 
@@ -235,8 +235,7 @@ pub fn copy_owned_secret_to_clipboard(
     let target = make_clipboard_digest(secret);
     let clip_seq = with_window_state(cx, window_id, |s| {
         s.owned_clipboard_seq = s.owned_clipboard_seq.saturating_add(1);
-        s.owned_clipboard_digest = Some(target);
-        s.pending_clipboard_scrub = false;
+        (s.owned_clipboard_digest, s.pending_clipboard_scrub) = (Some(target), false);
         s.owned_clipboard_seq
     });
     cx.write_to_clipboard(ClipboardItem::new_string(secret.to_owned()));
@@ -344,7 +343,7 @@ impl<'a, 'b> InputBinder<'a, 'b> {
         init: &str,
         cap: usize,
         masked: bool,
-        on_change: fn(&mut PrivateFundsUiState, String),
+        on_change: impl Fn(&mut PrivateFundsUiState, String) + 'static,
     ) -> Entity<InputState> {
         let ent = self.cx.new(|cx| {
             let mut st =
@@ -371,7 +370,7 @@ impl<'a, 'b> InputBinder<'a, 'b> {
         ph: &'static str,
         init: &str,
         cap: usize,
-        on_change: fn(&mut PrivateFundsUiState, String),
+        on_change: impl Fn(&mut PrivateFundsUiState, String) + 'static,
     ) -> Entity<InputState> {
         self.field(ph, init, cap, false, on_change)
     }
@@ -381,15 +380,26 @@ impl<'a, 'b> InputBinder<'a, 'b> {
         ph: &'static str,
         init: &str,
         cap: usize,
-        on_change: fn(&mut PrivateFundsUiState, String),
+        on_change: impl Fn(&mut PrivateFundsUiState, String) + 'static,
     ) -> Entity<InputState> {
         self.field(ph, init, cap, true, on_change)
+    }
+
+    pub(super) fn indexed<const N: usize>(
+        &mut self,
+        specs: &[(&'static str, usize, bool, &'static str); N],
+        drafts: &[String; N],
+        on_edit: fn(&mut PrivateFundsUiState, usize, String),
+    ) -> [Entity<InputState>; N] {
+        std::array::from_fn(|i| {
+            let (ph, cap, secret, _) = specs[i];
+            self.field(ph, &drafts[i], cap, secret, move |s, v| on_edit(s, i, v))
+        })
     }
 
     pub(super) fn focus_handle(&self) -> FocusHandle {
         self.cx.focus_handle()
     }
-
     pub(super) fn finish(self) -> Vec<Subscription> {
         self.subs
     }
@@ -424,74 +434,54 @@ pub(super) fn sync_input_pairs(
     }
 }
 
-fn regular_file(path: &Path) -> Option<fs::Metadata> {
-    fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| !m.file_type().is_symlink() && m.is_file() && m.len() > 0)
+pub(super) type IndexedInputsPick<'a, const N: usize> = (
+    &'a mut bool,
+    Option<&'a [Entity<InputState>; N]>,
+    &'a [String; N],
+);
+
+pub(super) fn sync_indexed_inputs<const N: usize>(
+    window: &mut Window,
+    cx: &mut Context<WorkspaceWindow>,
+    window_id: &str,
+    pick: fn(&mut PrivateFundsUiState) -> IndexedInputsPick<'_, N>,
+) {
+    let pairs = with_window_state(cx, window_id, |s| {
+        let (pending, ins, drafts) = pick(s);
+        *pending = false;
+        let ins = ins?;
+        Some(std::array::from_fn::<_, N, _>(|i| {
+            (ins[i].clone(), drafts[i].clone())
+        }))
+    });
+    sync_input_pairs(window, cx, pairs.into_iter().flatten());
 }
 
-fn is_valid_executable_file(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        regular_file(path).is_some_and(|m| {
-            let mode = m.permissions().mode();
-            (mode & 0o002) == 0 && (mode & 0o111) != 0
-        })
+pub(super) fn apply_indexed_draft<const N: usize>(
+    specs: &[(&str, usize, bool, &str); N],
+    drafts: &mut [String; N],
+    idx: usize,
+    val: String,
+) {
+    let (_, cap, secret, _) = specs[idx];
+    if secret {
+        replace_secret(&mut drafts[idx], val, cap);
+    } else {
+        drafts[idx] = val;
     }
-    #[cfg(not(unix))]
-    regular_file(path).is_some()
 }
 
-fn find_regular_in_dirs(data_dir: &Path, subdirs: &[&str], names: &[&str]) -> Option<PathBuf> {
-    subdirs.iter().find_map(|sub| {
-        names
-            .iter()
-            .map(|n| data_dir.join(sub).join(n))
-            .find(|p| regular_file(p).is_some())
-    })
-}
-
-fn find_sidecar(
-    env: &str,
-    names: &[&str],
-    dirs: &[&str],
-    data_dir: Option<&Path>,
-) -> Option<PathBuf> {
-    locate_installed_sidecar(env, names, dirs, dirs, &[], false)
-        .filter(|p| regular_file(p).is_some())
-        .or_else(|| find_regular_in_dirs(data_dir?, dirs, names))
-}
-
-pub fn locate_and_verify_sidecar_binary(
-    env_var: &str,
-    names: &[&str],
-    data_dir: &Path,
-    subdirs: &[&str],
-) -> Result<PathBuf, String> {
-    let label = names.first().copied().unwrap_or("sidecar");
-    let manifest = std::env::current_exe()
-        .ok()
-        .and_then(|e| locate_bundled_manifest(Some(&e)));
-    let path = find_sidecar(env_var, names, subdirs, manifest.as_ref().map(|_| data_dir))
-        .ok_or_else(|| {
-            format!("{label} not installed (checked signed install dirs and {env_var}).")
-        })?;
-    let display = path.display();
-    if !is_valid_executable_file(&path) {
-        return Err(format!(
-            "{label} at {display} is not a non-empty, owner-safe executable file."
-        ));
+pub(super) fn wipe_indexed_secrets<const N: usize>(
+    specs: &[(&str, usize, bool, &str); N],
+    drafts: &mut [String; N],
+    pending_sync: &mut bool,
+) {
+    for (i, &(_, _, secret, _)) in specs.iter().enumerate() {
+        if secret && !drafts[i].is_empty() {
+            wipe_secret_string(&mut drafts[i]);
+            *pending_sync = true;
+        }
     }
-    let mp = manifest.ok_or_else(|| {
-        format!(
-            "{label} found at {display}, but no bundled manifest.json SHA-256 pin is available."
-        )
-    })?;
-    verify_sidecar_against_manifest(&path, &mp)
-        .and_then(|()| verify_sidecar_before_spawn(&path))
-        .map_err(|e| format!("Sidecar SHA-256 verification failed for {display}: {e}"))?;
-    Ok(path)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -734,15 +724,14 @@ impl PrivateFundsUiState {
         use PrivateFundsSubRoute as Route;
         let lower = sub.map(|s| s.trim().to_ascii_lowercase());
         let slug = lower.as_deref();
-        let modal = match slug {
+        if let Some(m) = match slug {
             Some("allowances") => Some(Modal::AllowanceManager),
             Some("hardware") => Some(Modal::HardwareSigner),
             Some("audit" | "vaultsaudit" | "vaults-audit") => Some(Modal::PrivacyAudit),
             Some("clear-sign" | "clearsign") => Some(Modal::ClearSign),
             Some("seed" | "vault" | "recovery" | "backup") => Some(Modal::SeedRecovery),
             _ => None,
-        };
-        if let Some(m) = modal {
+        } {
             self.focus_modal(m);
             return None;
         }
@@ -764,11 +753,8 @@ impl PrivateFundsUiState {
         let switched = target_rail.filter(|t| *t != self.active_rail);
         if let Some(target) = switched {
             self.force_volatile_teardown(None, true);
-            self.active_modal = Modal::None;
-            self.status_banner = None;
-            self.error_banner = None;
-            self.active_rail = target;
-            self.pending_input_sync = Some(target);
+            (self.active_modal, self.status_banner, self.error_banner) = (Modal::None, None, None);
+            (self.active_rail, self.pending_input_sync) = (target, Some(target));
         }
         if target_rail == Some(PrivateFundsRailId::Overview) {
             self.select_overview(match slug {
@@ -787,12 +773,10 @@ impl PrivateFundsUiState {
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.error_banner = None;
-        self.status_banner = Some(msg.into());
+        (self.error_banner, self.status_banner) = (None, Some(msg.into()));
     }
     pub fn set_error(&mut self, msg: impl Into<String>) {
-        self.status_banner = None;
-        self.error_banner = Some(msg.into());
+        (self.status_banner, self.error_banner) = (None, Some(msg.into()));
     }
     pub(super) fn select_import_chain(&mut self, chain_id: u64) {
         if self.recovery.evm_chain_id != chain_id {
@@ -806,10 +790,12 @@ impl PrivateFundsUiState {
         if prev != next {
             self.clear_sensitive_operations();
             self.dismiss_clear_sign();
-            self.cs.dispatch_gen = None;
-            self.cs.mutated_banner = None;
-            self.cs.dry_run_confirmed = false;
-            self.cs.staged_effect = None;
+            (
+                self.cs.dispatch_gen,
+                self.cs.mutated_banner,
+                self.cs.dry_run_confirmed,
+                self.cs.staged_effect,
+            ) = (None, None, false, None);
         }
     }
 
@@ -820,8 +806,7 @@ impl PrivateFundsUiState {
         self.aztec.cancel_in_flight();
         self.zama.cancel_in_flight();
         self.discard_pool_review();
-        self.tor_probe_gen = None;
-        self.runtime.status_gen = None;
+        (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
         self.discard_quote();
         self.ui_generation = self.ui_generation.saturating_add(1);
@@ -856,46 +841,43 @@ impl PrivateFundsUiState {
     }
 
     pub fn apply_rails_runtime_status(&mut self, status: AllRailsRuntimeStatus) {
-        if self.runtime.public_address != status.wallet_opened_address
-            || self.runtime.chain_id != status.wallet_chain_id
-            || self.runtime.all.wallet_session != status.wallet_session
+        let rt = &mut self.runtime;
+        if rt.public_address != status.wallet_opened_address
+            || rt.chain_id != status.wallet_chain_id
+            || rt.all.wallet_session != status.wallet_session
         {
             super::modals::clear_wallet_reviews(self);
         }
-        if self.runtime.zcash_unified_address != status.zcash_unified_address
+        let rt = &mut self.runtime;
+        if rt.zcash_unified_address != status.zcash_unified_address
             && matches!(self.wallet_views.pending, Some((WalletRead::Reconcile, _)))
         {
             self.wallet_views.pending = None;
         }
-        self.runtime.zcash_spendable_zatoshis = status.zcash_spendable_zatoshis;
-        self.runtime.zcash_synced_height = status.zcash_synced_height;
-        self.runtime.zcash_tip_height = status.zcash_tip_height;
-        self.runtime
-            .zcash_unified_address
+        rt.zcash_spendable_zatoshis = status.zcash_spendable_zatoshis;
+        rt.zcash_synced_height = status.zcash_synced_height;
+        rt.zcash_tip_height = status.zcash_tip_height;
+        rt.zcash_unified_address
             .clone_from(&status.zcash_unified_address);
         if status.zcash_unified_address.is_some() || !status.zcash_pending_txids.is_empty() {
-            self.runtime
-                .zcash_unknown_outcome_txs
+            rt.zcash_unknown_outcome_txs
                 .clone_from(&status.zcash_pending_txids);
         }
-        self.runtime
-            .public_address
-            .clone_from(&status.wallet_opened_address);
-        self.runtime
-            .private_address
+        rt.public_address.clone_from(&status.wallet_opened_address);
+        rt.private_address
             .clone_from(&status.wallet_private_address);
-        self.runtime.chain_id = status.wallet_chain_id;
+        rt.chain_id = status.wallet_chain_id;
         self.preview.zama_wrapper_valid =
             status.zama_wrapper_valid && !self.preview.zama_wrapper_revoked;
         self.preview.zama_interrupted_reconcile_count = status.zama_interrupted_count;
         if let Some(ref zc) = status.zcash_sidecar {
-            self.runtime.zcash_pack_installed = zc.staged && zc.verified;
+            rt.zcash_pack_installed = zc.staged && zc.verified;
         }
         if let Some(ref ws) = status.wallet_sidecar {
             self.hw.sidecar_staged = Some(ws.staged && ws.verified);
         }
-        self.runtime.status_loaded = true;
-        self.runtime.all = status;
+        rt.status_loaded = true;
+        rt.all = status;
     }
 
     pub fn clear_revealed_secrets(&mut self) {
@@ -951,10 +933,12 @@ impl PrivateFundsUiState {
         self.cs.staged_effect = effect.map(|e| (plan.revision, e));
         self.cs.plan = Some(plan);
         self.cs.acks.clear();
-        self.cs.mutated_banner = None;
-        self.cs.dry_run_confirmed = false;
-        self.cs.live_receipt = None;
-        self.error_banner = None;
+        (
+            self.cs.mutated_banner,
+            self.cs.dry_run_confirmed,
+            self.cs.live_receipt,
+            self.error_banner,
+        ) = (None, false, None, None);
         self.focus_modal(ActivePrivateModal::ClearSign);
     }
 
@@ -998,11 +982,15 @@ impl PrivateFundsUiState {
 
     pub(super) fn clear_pool(&mut self) {
         self.discard_pool_review();
-        self.ppv2.readiness = None;
-        self.ppv2.unknown_outcome_pending = false;
-        self.ppv2.allocated_ephemeral = None;
-        self.preview.railgun_snapshot = None;
-        self.preview.railgun_artifacts = None;
+        (
+            self.ppv2.readiness,
+            self.ppv2.unknown_outcome_pending,
+            self.ppv2.allocated_ephemeral,
+        ) = (None, false, None);
+        (
+            self.preview.railgun_snapshot,
+            self.preview.railgun_artifacts,
+        ) = (None, None);
         if matches!(
             self.active_rail,
             PrivateFundsRailId::PrivacyPoolsV2 | PrivateFundsRailId::Railgun
@@ -1037,20 +1025,20 @@ impl PrivateFundsUiState {
     pub fn invalidate_clear_sign(&mut self, reason: &str) {
         self.discard_pool_review();
         self.discard_quote();
-        self.cs.staged_effect = None;
-        self.cs.live_receipt = None;
-        self.cs.dispatch_gen = None;
+        (
+            self.cs.staged_effect,
+            self.cs.live_receipt,
+            self.cs.dispatch_gen,
+        ) = (None, None, None);
         if self.cs.plan.is_some() {
             self.cs.acks.clear();
-            self.cs.dry_run_confirmed = false;
-            self.cs.mutated_banner = Some(reason.to_owned());
+            (self.cs.dry_run_confirmed, self.cs.mutated_banner) = (false, Some(reason.to_owned()));
         }
     }
 
     pub fn sync_with_session(&mut self, sess: &AppSession) {
         if self.active_modal != ActivePrivateModal::PrivacyAudit {
-            self.wallet_views.vaults = None;
-            self.wallet_views.sweep = None;
+            (self.wallet_views.vaults, self.wallet_views.sweep) = (None, None);
             if matches!(
                 self.wallet_views.pending,
                 Some((WalletRead::Vaults | WalletRead::Sweep(_), _))
@@ -1086,8 +1074,8 @@ impl PrivateFundsUiState {
         let was_restricted =
             self.sync.offline || self.sync.profile == Some(SecurityProfile::LocalOnly);
         let binding_changed = !initial
-            && (self.sync.service_generation != sess.service_generation
-                || self.sync.policy_epoch != sess.policy_epoch);
+            && (self.sync.service_generation, self.sync.policy_epoch)
+                != (sess.service_generation, sess.policy_epoch);
         let became_locked = sess.locked && !self.sync.locked;
         if (restricted && (initial || !was_restricted))
             || became_locked
@@ -1182,10 +1170,12 @@ impl PrivateFundsUiState {
         self.fixture_vaults.clear();
     }
     fn cancel_pending_reviews(&mut self) {
-        self.tor_probe_gen = None;
-        self.allow.scan_gen = None;
-        self.cs.dispatch_gen = None;
-        self.ens_resolve_gen = None;
+        (
+            self.tor_probe_gen,
+            self.allow.scan_gen,
+            self.cs.dispatch_gen,
+            self.ens_resolve_gen,
+        ) = (None, None, None, None);
         self.cs.acks.clear();
         self.cs.staged_effect = None;
     }
@@ -1193,22 +1183,28 @@ impl PrivateFundsUiState {
         self.bump_generation();
         self.clear_pool();
         self.cancel_pending_reviews();
-        self.ppv2.ens_resolved = None;
-        self.ens_last_result = None;
-        self.preview.lean_pcs_status = None;
+        (
+            self.ppv2.ens_resolved,
+            self.ens_last_result,
+            self.preview.lean_pcs_status,
+        ) = (None, None, None);
         self.cs.dry_run_confirmed = false;
     }
     fn clear_sensitive_operations(&mut self) {
         self.clear_pool();
-        self.hw.scan_gen = None;
-        self.safe_state_gen = None;
-        self.defi_read_gen = None;
-        self.defi_plan_gen = None;
-        self.recovery.busy_gen = None;
-        self.preview.railgun_vk_busy_gen = None;
+        (
+            self.hw.scan_gen,
+            self.safe_state_gen,
+            self.defi_read_gen,
+            self.defi_plan_gen,
+        ) = (None, None, None, None);
+        (
+            self.recovery.busy_gen,
+            self.preview.railgun_vk_busy_gen,
+            self.cs.live_receipt,
+        ) = (None, None, None);
         self.clear_revealed_secrets();
         self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
-        self.cs.live_receipt = None;
     }
     fn disconnect_rails(&mut self) {
         self.dismiss_clear_sign();
@@ -1222,7 +1218,7 @@ impl PrivateFundsUiState {
             .cs
             .plan
             .as_ref()
-            .is_some_and(|p| p.service_generation != generation || p.policy_epoch != epoch)
+            .is_some_and(|p| (p.service_generation, p.policy_epoch) != (generation, epoch))
         {
             self.cs.mutated_banner =
                 Some("Posture or generation changed — acknowledgments cleared.".into());
@@ -1245,23 +1241,30 @@ impl PrivateFundsUiState {
             self.overview_tab = OverviewTab::Balances;
             self.clear_overview_drafts();
             self.hw = HardwareState::default();
-            self.recovery.status_note = None;
-            self.recovery.last_backup = None;
+            (self.recovery.status_note, self.recovery.last_backup) = (None, None);
             self.recovery.restore_path_draft.clear();
             self.dry_run_records.clear();
-            self.preview.zama_wrapper_valid = false;
-            self.preview.zama_wrapper_revoked = false;
-            self.preview.zama_interrupted_reconcile_count = 0;
+            (
+                self.preview.zama_wrapper_valid,
+                self.preview.zama_wrapper_revoked,
+                self.preview.zama_interrupted_reconcile_count,
+            ) = (false, false, 0);
             self.runtime = WalletRuntimeState::default();
-            self.safe_address_draft.clear();
-            self.memo_draft.clear();
-            self.safe_live_state = None;
-            self.safe_state_status = None;
-            self.safe_passkey_signer_draft.clear();
-            self.defi_live_state = None;
-            self.defi_status = None;
-            self.custom_allowance_token_draft.clear();
-            self.custom_allowance_spender_draft.clear();
+            (
+                self.safe_live_state,
+                self.safe_state_status,
+                self.defi_live_state,
+                self.defi_status,
+            ) = (None, None, None, None);
+            for s in [
+                &mut self.safe_address_draft,
+                &mut self.memo_draft,
+                &mut self.safe_passkey_signer_draft,
+                &mut self.custom_allowance_token_draft,
+                &mut self.custom_allowance_spender_draft,
+            ] {
+                s.clear();
+            }
         } else {
             self.flag_stale_plan(self.sync.service_generation, self.sync.policy_epoch);
         }
@@ -1271,15 +1274,26 @@ impl PrivateFundsUiState {
     }
 
     fn clear_overview_drafts(&mut self) {
-        self.filter_query.clear();
-        self.amount_draft.clear();
-        self.recipient_draft.clear();
+        for s in [
+            &mut self.filter_query,
+            &mut self.amount_draft,
+            &mut self.recipient_draft,
+        ] {
+            s.clear();
+        }
         self.pending_input_sync = Some(self.active_rail);
     }
 
+    fn edit_invalidate(&mut self, label: &str) {
+        self.invalidate_clear_sign(&format!(
+            "{label} edited — re-stage clear-sign preview before confirming."
+        ));
+    }
+
     fn create_inputs(&mut self, mut b: InputBinder<'_, '_>) -> Vec<Subscription> {
+        let mut t = |ph, val: &str, cap, f: fn(&mut Self, String)| b.text(ph, val, cap, f);
         let inputs = SharedInputs {
-            filter: b.text(
+            filter: t(
                 "Filter rows, hashes, or exits…",
                 &self.filter_query,
                 256,
@@ -1289,63 +1303,66 @@ impl PrivateFundsUiState {
                     s.filter_query = v.chars().take(120).collect();
                 },
             ),
-            amount: b.text("Exact amount (e.g. 25.00)", &self.amount_draft, 64, |s, v| {
-                if s.active_rail == PrivateFundsRailId::PrivacyPoolsV2 && s.amount_draft == v {
-                    return;
-                }
-                s.amount_draft = v;
-                s.invalidate_clear_sign(
-                    "Amount edited — re-stage clear-sign preview before confirming.",
-                );
-            }),
-            recipient: b.text(
+            amount: t(
+                "Exact amount (e.g. 25.00)",
+                &self.amount_draft,
+                64,
+                |s, v| {
+                    if s.active_rail != PrivateFundsRailId::PrivacyPoolsV2 || s.amount_draft != v {
+                        s.amount_draft = v;
+                        s.edit_invalidate("Amount");
+                    }
+                },
+            ),
+            recipient: t(
                 "0x address or .eth name…",
                 &self.recipient_draft,
                 256,
                 |s, v| {
                     s.recipient_draft = v;
-                    s.preview.railgun_self_link_warning = None;
-                    s.ppv2.ens_resolved = None;
-                    s.ens_resolve_gen = None;
-                    s.invalidate_clear_sign(
-                        "Recipient edited — re-stage clear-sign preview before confirming.",
-                    );
+                    (
+                        s.preview.railgun_self_link_warning,
+                        s.ppv2.ens_resolved,
+                        s.ens_resolve_gen,
+                    ) = (None, None, None);
+                    s.edit_invalidate("Recipient");
                 },
             ),
-            memo: b.text("Memo / param (0x or text)…", &self.memo_draft, 256, |s, v| {
-                s.memo_draft = v;
-                s.invalidate_clear_sign("Param edited — re-stage clear-sign preview before confirming.");
-            }),
-            safe_addr: b.text(
+            memo: t(
+                "Memo / param (0x or text)…",
+                &self.memo_draft,
+                256,
+                |s, v| {
+                    s.memo_draft = v;
+                    s.edit_invalidate("Param");
+                },
+            ),
+            safe_addr: t(
                 "Safe v1.4.1 address (0x…)",
                 &self.safe_address_draft,
                 128,
                 |s, v| {
                     s.safe_address_draft = v;
                     s.safe_live_state = None;
-                    s.invalidate_clear_sign(
-                        "Safe address edited — re-stage clear-sign preview before confirming.",
-                    );
+                    s.edit_invalidate("Safe address");
                 },
             ),
-            safe_passkey_signer: b.text(
+            safe_passkey_signer: t(
                 "SafeWebAuthnSigner contract (0x…)",
                 &self.safe_passkey_signer_draft,
                 128,
                 |s, v| {
                     s.safe_passkey_signer_draft = v;
-                    s.invalidate_clear_sign(
-                        "Safe passkey signer edited — re-stage clear-sign preview before confirming.",
-                    );
+                    s.edit_invalidate("Safe passkey signer");
                 },
             ),
-            custom_token: b.text(
+            custom_token: t(
                 "Custom ERC-20 token (0x…)",
                 &self.custom_allowance_token_draft,
                 128,
                 |s, v| s.custom_allowance_token_draft = v,
             ),
-            custom_spender: b.text(
+            custom_spender: t(
                 "Custom spender (0x…)",
                 &self.custom_allowance_spender_draft,
                 128,

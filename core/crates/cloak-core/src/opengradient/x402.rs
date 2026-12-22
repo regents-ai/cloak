@@ -21,10 +21,12 @@ use super::{
 use crate::{
     credentials::WalletSigningKey,
     integration_kit::{
-        EvmRpcClient, IntegrationHttp, TxReceiptOutcome, addr_to_word, encode_erc20_allowance,
+        EvmRpcClient, IntegrationHttp, TxReceiptOutcome, addr_to_word,
+        classify_tx_receipt_status as kit_classify_tx_receipt_status, encode_erc20_allowance,
         encode_erc20_approve, encode_erc20_balance_of, encode_hex_0x, extract_rpc_result_str,
         parse_hex_u64, strip_0x,
     },
+    spend_guard::OperationLifecycleStage,
     surplus::{
         SURPLUS_PERMIT2_CONTRACT, SURPLUS_UPTO_PERMIT2_PROXY, decimal_uint256_from_bytes,
         parse_decimal_uint256_be, permit2_witness_transfer_digest, sign_base_permit2_digest,
@@ -213,6 +215,18 @@ pub struct OpenGradientPaymentGuard {
 
 impl OpenGradientPaymentGuard {
     pub fn is_expired(&self, now_unix: u64) -> bool { now_unix >= self.expires_at_unix }
+
+    pub fn lifecycle_stage(&self, now_unix: u64) -> OperationLifecycleStage {
+        if self.is_expired(now_unix) {
+            OperationLifecycleStage::NeedsReconciliation
+        } else {
+            OperationLifecycleStage::PossiblySent
+        }
+    }
+
+    pub fn blocks_retry(&self, now_unix: u64) -> bool {
+        self.lifecycle_stage(now_unix).blocks_retry()
+    }
 }
 
 /// Fetches Base Mainnet `$OPG` balance, Permit2 allowance, and ETH gas balance via JSON-RPC.
@@ -296,6 +310,5 @@ pub async fn send_bounded_opg_permit2_approve(
 /// Classifies an `eth_getTransactionReceipt` `result` object: `None` if pending/null,
 /// `Some(true)` if mined with status `0x1`, or `Some(false)` if mined and reverted.
 pub fn classify_tx_receipt_status(receipt_result: &Value) -> Option<bool> {
-    let status = receipt_result.as_object()?.get("status")?.as_str()?.trim();
-    Some(status.eq_ignore_ascii_case("0x1") || status == "1")
+    kit_classify_tx_receipt_status(receipt_result)
 }

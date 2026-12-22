@@ -18,6 +18,7 @@ use crate::approval_contract::{
 use crate::integration_kit::{ApprovalBindingDraft, TypedStore, mint_pending_approval_binding};
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
+use crate::spend_guard::OperationLifecycleStage;
 use crate::zama::policy::{
     ZamaError, ZamaNetwork, evaluate_zama_egress, validate_evm_address,
     validate_positive_atomic_u128, validate_tx_hash,
@@ -69,6 +70,19 @@ pub enum ZamaOperationPhase {
 }
 
 impl ZamaOperationPhase {
+    pub const fn lifecycle_stage(self) -> OperationLifecycleStage {
+        match self {
+            Self::Preparing => OperationLifecycleStage::Prepared,
+            Self::AwaitingApproval => OperationLifecycleStage::Approved,
+            Self::Submitted
+            | Self::Confirming
+            | Self::WaitingForFinalization
+            | Self::ReadyToFinish => OperationLifecycleStage::PossiblySent,
+            Self::Complete => OperationLifecycleStage::Verified,
+            Self::Failed | Self::Cancelled | Self::Expired => OperationLifecycleStage::Cancelled,
+        }
+    }
+
     pub const fn is_in_flight(self) -> bool {
         matches!(
             self,
@@ -126,6 +140,17 @@ pub struct ZamaOperationRecord {
     pub error_message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl ZamaOperationRecord {
+    pub const fn lifecycle_stage(&self) -> OperationLifecycleStage {
+        let stage = self.phase.lifecycle_stage();
+        if self.needs_reconcile_on_reopen && !stage.is_terminal() {
+            OperationLifecycleStage::NeedsReconciliation
+        } else {
+            stage
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,19 +261,42 @@ pub fn has_verified_valid_wrapper(journal: &ZamaJournal, network: ZamaNetwork, w
     })
 }
 
-pub fn mark_interrupted_ops_for_reconcile(journal: &mut ZamaJournal, now: DateTime<Utc>) -> usize {
-    let (mut marked, now_str) = (0usize, now.to_rfc3339());
+fn mark_interrupted_inner(journal: &mut ZamaJournal, now_str: &str, only_unmarked: bool) -> usize {
+    let mut marked = 0usize;
     for op in &mut journal.operations {
-        if matches!(
+        let in_flight = matches!(
             op.phase,
-            ZamaOperationPhase::Submitted | ZamaOperationPhase::Confirming | ZamaOperationPhase::WaitingForFinalization
-        ) {
+            ZamaOperationPhase::Submitted
+                | ZamaOperationPhase::Confirming
+                | ZamaOperationPhase::WaitingForFinalization
+        );
+        if in_flight && (!only_unmarked || !op.needs_reconcile_on_reopen) {
             op.needs_reconcile_on_reopen = true;
-            op.updated_at = now_str.clone();
+            op.updated_at = now_str.to_owned();
             marked += 1;
         }
     }
     marked
+}
+
+pub fn mark_interrupted_ops_for_reconcile(journal: &mut ZamaJournal, now: DateTime<Utc>) -> usize {
+    mark_interrupted_inner(journal, &now.to_rfc3339(), false)
+}
+
+/// Explicit startup-only crash recovery: flags interrupted in-flight operations for reconciliation
+/// without performing any writes during read-only loads.
+pub fn reconcile_zama_interrupted_on_startup(
+    data_dir: &Path,
+    now: DateTime<Utc>,
+) -> Result<usize, ZamaError> {
+    let (now_str, mut marked) = (now.to_rfc3339(), 0usize);
+    journal_store(data_dir)
+        .read_or_reconcile(|j| {
+            marked = mark_interrupted_inner(j, &now_str, true);
+            marked > 0
+        })
+        .map_err(|e| ZamaError::JournalIo(e.to_string()))?;
+    Ok(marked)
 }
 
 fn mutate_zama_journal<R>(data_dir: &Path, f: impl FnOnce(&mut ZamaJournal) -> io::Result<R>) -> Result<R, ZamaError> {
@@ -429,7 +477,7 @@ impl ZamaApprovalIntent {
                 | ZamaOperationKind::SetOperator
                 | ZamaOperationKind::RevokeOperator
         ) {
-            let _ = validate_positive_atomic_u128(&self.plaintext_amount_atomic, "amountAtomic")?;
+            validate_positive_atomic_u128(&self.plaintext_amount_atomic, "amountAtomic")?;
         }
         let prepared = self.prepared_tx_digest.trim();
         ensure_reval(
@@ -658,7 +706,7 @@ pub fn execute_verified_zama_action(
         })?
     };
     if let Some(ref prop_id) = req.source_proposal_id {
-        let _ = update_zama_proposal_status(data_dir, prop_id, ZamaProposalStatus::Approved);
+        update_zama_proposal_status(data_dir, prop_id, ZamaProposalStatus::Approved)?;
     }
     Ok(ZamaAuthorizeOutcome { approval_binding_digest: binding_digest, operation })
 }
@@ -682,8 +730,8 @@ pub fn build_zama_agent_proposal(
     now: DateTime<Utc>,
 ) -> Result<ZamaAgentProposal, ZamaError> {
     let (wrapper, target) = (validate_evm_address(wrapper_address, "wrapperAddress")?, validate_evm_address(recipient, "recipient")?);
-    let _ = validate_positive_atomic_u128(amount_atomic, "amountAtomic")?;
-    let _ = validate_positive_atomic_u128(max_fee_wei, "maxFeeWei")?;
+    validate_positive_atomic_u128(amount_atomic, "amountAtomic")?;
+    validate_positive_atomic_u128(max_fee_wei, "maxFeeWei")?;
     let posture_hash = compute_posture_hash(profile, offline_enforced, policy_epoch);
     let digests = mint_two_step_jcs_digests(
         "zama", "confidential_transfer", policy_epoch, &posture_hash,

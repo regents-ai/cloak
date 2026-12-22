@@ -74,14 +74,9 @@ impl ManagedBlackthornBridge {
 
     fn current(&self, generation: u64) -> Result<MutexGuard<'_, ManagedBridgeInner>, String> {
         let inner = self.lock();
-        if inner.op_gen != generation {
-            return Err(CANCELLED.into());
-        }
-        Ok(inner)
-    }
-
-    fn require_child(&self, generation: u64) -> Result<(), String> {
-        require_child(&mut *self.current(generation)?)
+        (inner.op_gen == generation)
+            .then_some(inner)
+            .ok_or_else(|| CANCELLED.into())
     }
 
     pub(crate) fn stop(&self) {
@@ -96,10 +91,12 @@ impl ManagedBlackthornBridge {
                 None => self.lock(),
             };
             inner.op_gen = inner.op_gen.saturating_add(1);
-            inner.managed_port = None;
-            inner.external_reachable = false;
+            (
+                inner.managed_port,
+                inner.external_reachable,
+                inner.last_error,
+            ) = (None, false, error);
             inner.live_models.clear();
-            inner.last_error = error;
             inner.stderr_tail = Arc::default();
             (inner.child.take(), inner.job.take(), inner.op_gen)
         };
@@ -125,8 +122,7 @@ fn terminate(child: Option<Child>, job: Option<ProcessJobObject>) {
 }
 
 fn drain_stderr(mut pipe: ChildStderr, tail: Arc<Mutex<String>>) {
-    let mut bytes = [0; 4 * 1024];
-    let mut used = 0;
+    let (mut bytes, mut used) = ([0; 4 * 1024], 0);
     while used < bytes.len() {
         match pipe.read(&mut bytes[used..]) {
             Ok(0) => return,
@@ -135,10 +131,9 @@ fn drain_stderr(mut pipe: ChildStderr, tail: Arc<Mutex<String>>) {
             Err(_) => return,
         }
         let raw = String::from_utf8_lossy(&bytes[..used]);
-        let trimmed = raw.trim();
-        let lower = trimmed.to_ascii_lowercase();
+        let (trimmed, lower) = (raw.trim(), raw.trim().to_ascii_lowercase());
         let mut hint = if ["login", "token", "unauthorized"]
-            .into_iter()
+            .iter()
             .any(|s| lower.contains(s))
         {
             "save your API key above or run `blackthorn login`.".into()
@@ -162,13 +157,15 @@ fn reap_if_exited(inner: &mut ManagedBridgeInner) {
         .as_mut()
         .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
     {
-        inner.child = None;
-        inner.job = None;
-        inner.managed_port = None;
+        (inner.child, inner.job, inner.managed_port) = (None, None, None);
         if inner.last_error.is_none() {
             inner.last_error = read_hint(&inner.stderr_tail);
         }
     }
+}
+
+fn first_line(s: Option<&str>) -> Option<&str> {
+    s.and_then(|t| t.lines().next())
 }
 
 fn require_child(inner: &mut ManagedBridgeInner) -> Result<(), String> {
@@ -177,12 +174,12 @@ fn require_child(inner: &mut ManagedBridgeInner) -> Result<(), String> {
         return Ok(());
     }
     let hint = read_hint(&inner.stderr_tail).or_else(|| inner.last_error.clone());
-    let error = match hint.as_deref().and_then(|s| s.lines().next()) {
-        Some(line) => format!("Blackthorn bridge exited: {line}"),
-        None => "Blackthorn bridge exited before it was ready.".into(),
-    };
-    inner.last_error = Some(error.clone());
-    Err(error)
+    let err = first_line(hint.as_deref()).map_or_else(
+        || "Blackthorn bridge exited before it was ready.".into(),
+        |line| format!("Blackthorn bridge exited: {line}"),
+    );
+    inner.last_error = Some(err.clone());
+    Err(err)
 }
 
 fn unchecked_cli() -> BlackthornCliInfo {
@@ -205,8 +202,8 @@ fn saved_api_key(data_dir: &Path, fixture_mode: bool) -> Option<WalletSigningKey
     if fixture_mode || reject_symlink_path(&cred_path).is_err() || !cred_path.is_file() {
         return None;
     }
-    let store = EncryptedCredentialStore::open(cred_path, SecretStore::new(data_dir)).ok()?;
-    store
+    EncryptedCredentialStore::open(cred_path, SecretStore::new(data_dir))
+        .ok()?
         .provider_api_key("blackthorn")
         .map(|k| WalletSigningKey::new(k.to_string()))
 }
@@ -246,7 +243,6 @@ impl DesktopService {
         Arc::clone(&self.lock_inner().blackthorn_bridge)
     }
 
-    /// Uses only the in-memory configuration, process handle and cached discovery results.
     pub fn blackthorn_bridge_status(&self) -> BlackthornBridgeStatus {
         let port = self.door_route_settings().blackthorn_port;
         let bridge = self.blackthorn_bridge();
@@ -288,8 +284,7 @@ impl DesktopService {
         generation: u64,
         managed_start: bool,
     ) -> Result<(), String> {
-        let bridge = self.blackthorn_bridge();
-        let settings = self.door_route_settings();
+        let (bridge, settings) = (self.blackthorn_bridge(), self.door_route_settings());
         if settings.blackthorn_port != port {
             return Err(CANCELLED.into());
         }
@@ -316,14 +311,14 @@ impl DesktopService {
         let path = blackthorn_state_path(&data_dir);
         let saved = reject_symlink_path(&path).is_ok()
             && cloak_core::mutate_blackthorn_state(&data_dir, |state| {
-                if bridge.lock().op_gen != generation {
+                if bridge.lock().op_gen != generation
+                    || (path.exists() && state.config.bridge_port != port)
+                {
                     return Err(BlackthornError::InvalidConfig(CANCELLED.into()));
                 }
                 if !path.exists() {
                     state.config.bridge_port = port;
                     state.config.via_tor_attestation = settings.blackthorn_tor;
-                } else if state.config.bridge_port != port {
-                    return Err(BlackthornError::InvalidConfig(CANCELLED.into()));
                 }
                 state.last_bridge_models = models;
                 state.last_bridge_checked_at = Some(Utc::now().to_rfc3339());
@@ -346,27 +341,28 @@ impl DesktopService {
                 state.last_bridge_models.clear();
                 state.last_bridge_checked_at = None;
             }
-            state.config.bridge_port = port;
-            state.config.via_tor_attestation = via_tor;
+            (state.config.bridge_port, state.config.via_tor_attestation) = (port, via_tor);
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-        let rt = self.door_rt();
-        let mut changed_port = false;
+        let (rt, mut changed_port) = (self.door_rt(), false);
         let cfg = rt.door_state.update_config(|cfg| {
             changed_port = cfg.blackthorn_port != port;
-            cfg.blackthorn_port = port;
-            cfg.blackthorn_tor = via_tor;
+            (cfg.blackthorn_port, cfg.blackthorn_tor) = (port, via_tor);
         });
         rt.composite.sync_from_config(&cfg);
-        let managed = self.blackthorn_bridge().lock().managed_port;
-        if changed_port || managed.is_some_and(|p| p != port) {
+        if changed_port
+            || self
+                .blackthorn_bridge()
+                .lock()
+                .managed_port
+                .is_some_and(|p| p != port)
+        {
             self.stop_blackthorn_bridge();
         }
         Ok(())
     }
 
-    /// Run on a blocking worker. Discovery, credential access and readiness checks can take seconds.
     pub fn start_blackthorn_bridge_blocking(
         &self,
         expected_generation: u64,
@@ -376,15 +372,11 @@ impl DesktopService {
         let initial_gen = bridge.lock().op_gen;
         let check_posture = || -> Result<(), String> {
             let s = self.snapshot().map_err(|e| e.to_string())?;
-            if s.locked
-                || s.service_generation != expected_generation
-                || s.policy_epoch != expected_epoch
-                || s.offline_session_enforced
-                || s.security_profile != SecurityProfile::PrivateCloud
-            {
-                return Err(CANCELLED.into());
-            }
-            Ok(())
+            let ok = !s.locked
+                && (s.service_generation, s.policy_epoch) == (expected_generation, expected_epoch)
+                && !s.offline_session_enforced
+                && s.security_profile == SecurityProfile::PrivateCloud;
+            ok.then_some(()).ok_or_else(|| CANCELLED.into())
         };
         check_posture()?;
         let port = self.door_route_settings().blackthorn_port;
@@ -425,18 +417,19 @@ impl DesktopService {
                 terminate(Some(child), job);
                 return Err(CANCELLED.into());
             }
-            inner.child = Some(child);
-            inner.job = job;
-            inner.managed_port = Some(port);
+            (inner.child, inner.job, inner.managed_port) = (Some(child), job, Some(port));
             inner.stderr_tail = Arc::clone(&tail);
         }
+        let check_child = || -> Result<(), String> {
+            check_posture()?;
+            require_child(&mut *bridge.current(my_gen)?)
+        };
         let deadline = Instant::now() + START_TIMEOUT;
         let result = (|| -> Result<BlackthornBridgeStatus, String> {
             let mut next = Instant::now() + POLL_INTERVAL;
             loop {
                 thread::sleep(next.min(deadline).saturating_duration_since(Instant::now()));
-                check_posture()?;
-                bridge.require_child(my_gen)?;
+                check_child()?;
                 let now = Instant::now();
                 if now >= deadline {
                     break;
@@ -450,20 +443,16 @@ impl DesktopService {
                 if response.reachable {
                     check_posture()?;
                     self.apply_blackthorn_probe(port, true, response.models, my_gen, true)?;
-                    check_posture()?;
-                    let status = self.blackthorn_bridge_status();
-                    bridge.require_child(my_gen)?;
-                    return Ok(status);
+                    check_child()?;
+                    return Ok(self.blackthorn_bridge_status());
                 }
             }
-            check_posture()?;
-            bridge.require_child(my_gen)?;
-            let mut err = "Blackthorn bridge did not respond within 10 seconds.".to_owned();
-            if let Some(line) = read_hint(&tail).as_deref().and_then(|s| s.lines().next()) {
-                err.push(' ');
-                err.push_str(line);
-            }
-            Err(err)
+            check_child()?;
+            let hint = read_hint(&tail);
+            let extra = first_line(hint.as_deref()).map_or_else(String::new, |l| format!(" {l}"));
+            Err(format!(
+                "Blackthorn bridge did not respond within 10 seconds.{extra}"
+            ))
         })();
         if let Err(error) = &result {
             bridge.stop_current(Some(my_gen), (error != CANCELLED).then(|| error.clone()))?;

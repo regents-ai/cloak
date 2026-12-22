@@ -152,16 +152,15 @@ pub fn hardware_devices_for_mode(mode: BreakUiMode) -> Vec<HardwareDeviceRow> {
     };
     rows.iter()
         .map(|row| {
-            let mut p = row.split('|');
-            let mut next = || p.next().unwrap_or("");
+            let p: Vec<&'static str> = row.split('|').collect();
             HardwareDeviceRow {
-                id: next(),
-                model: next(),
-                transport: next(),
-                firmware: next(),
-                allowed: next() == "1",
-                verified: next() == "1",
-                note: next(),
+                id: p[0],
+                model: p[1],
+                transport: p[2],
+                firmware: p[3],
+                allowed: p[4] == "1",
+                verified: p[5] == "1",
+                note: p[6],
             }
         })
         .collect()
@@ -169,27 +168,19 @@ pub fn hardware_devices_for_mode(mode: BreakUiMode) -> Vec<HardwareDeviceRow> {
 
 pub fn allowances_for_mode(base: &[AllowanceItem], mode: BreakUiMode) -> Vec<AllowanceItem> {
     use AllowanceBadgeState::*;
-    const ONE: &[&str] = &[concat!(
-        "allow-permit2-usdc|USDC|6|0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48|",
-        "Uniswap Permit2|0x000000000022D473030F116dDEE9F6B43aC78BA3|Unlimited USDC|u"
-    )];
+    const ONE: &[&str] = &[
+        "allow-permit2-usdc|USDC|6|0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48|\
+         Uniswap Permit2|0x000000000022D473030F116dDEE9F6B43aC78BA3|Unlimited USDC|u",
+    ];
     const WORST: &[&str] = &[
-        concat!(
-            "allow-worst-1|USDC.e|6|0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913|",
-            "Aleksandra Wiśniewska-Kowalczyk Vault\u{202E}evil|",
-            "0xdeadbeef00000000000000000000000000000000|",
-            "115,792,089,237,316,195,423,570 USDC.e|u"
-        ),
-        concat!(
-            "allow-worst-2|wstETH|18|0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0|",
-            "northwind-treasury.long-subdomain.eth|",
-            "0x9641d764fc13c8B624c04430C7356C1C7C8102e2|",
-            "0.000000000000000001 wstETH|p"
-        ),
-        concat!(
-            "allow-worst-3|J|18|0x1111111111111111111111111111111111111111|",
-            "Jo|0x2222222222222222222222222222222222222222|0 J|r"
-        ),
+        "allow-worst-1|USDC.e|6|0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913|\
+         Aleksandra Wiśniewska-Kowalczyk Vault\u{202E}evil|\
+         0xdeadbeef00000000000000000000000000000000|115,792,089,237,316,195,423,570 USDC.e|u",
+        "allow-worst-2|wstETH|18|0x7f39C581F595B53c5cb19bD0b3f8dA6c935E2Ca0|\
+         northwind-treasury.long-subdomain.eth|\
+         0x9641d764fc13c8B624c04430C7356C1C7C8102e2|0.000000000000000001 wstETH|p",
+        "allow-worst-3|J|18|0x1111111111111111111111111111111111111111|\
+         Jo|0x2222222222222222222222222222222222222222|0 J|r",
     ];
     let parse = |rows: &[&str]| {
         Format::pipe_parse(rows, 8, |p| AllowanceItem {
@@ -211,7 +202,7 @@ pub fn allowances_for_mode(base: &[AllowanceItem], mode: BreakUiMode) -> Vec<All
     match mode {
         BreakUiMode::Normal => base.to_vec(),
         BreakUiMode::Empty => Vec::new(),
-        BreakUiMode::One if !base.is_empty() => base.iter().take(1).cloned().collect(),
+        BreakUiMode::One if !base.is_empty() => base[..1].to_vec(),
         BreakUiMode::One => parse(ONE),
         BreakUiMode::WorstCase => parse(WORST),
         BreakUiMode::Huge => (0..1_284usize)
@@ -304,31 +295,34 @@ fn transaction_badge(tx: &TxObservation) -> (&'static str, NoticeTone) {
 
 pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, ServiceError> {
     let mut entries = Vec::new();
+    let mut push = |source, network, updated, row| {
+        entries.push(ActivityEntry {
+            source,
+            network,
+            updated,
+            row,
+        });
+    };
     for item in service.snapshot()?.inbox {
-        let review = service.open_owner_review(&item.proposal_id)?;
-        let Some(op) = review.operation else { continue };
-        let network = review.plan.chain_context.network_class.persistent_badge();
-        let headline = sanitize_untrusted(&review.plan.headline);
-        let title = format!("{network} · {headline}");
+        let rev = service.open_owner_review(&item.proposal_id)?;
+        let Some(op) = rev.operation else { continue };
+        let net = rev.plan.chain_context.network_class.persistent_badge();
+        let title = format!("{net} · {}", sanitize_untrusted(&rev.plan.headline));
         if op.transactions.is_empty()
             && matches!(
                 op.execution_stage.as_str(),
                 "outcome_unknown" | "reorged_missing" | "submitted" | "dispatch_claimed"
             )
         {
-            entries.push(ActivityEntry {
-                source: "Transactions",
-                network,
-                updated: item.updated_at_rfc3339,
-                row: PrivateListRow::new(
-                    format!("activity-{}-operation", item.proposal_id),
-                    title,
-                    wallet_clear_sign_core::types::UNCERTAIN_DISPATCH_MESSAGE,
-                    "",
-                    activity_outcome_badge(ActivityOutcome::OutcomeUnknown),
-                    None,
-                ),
-            });
+            let row = PrivateListRow::new(
+                format!("activity-{}-operation", item.proposal_id),
+                title,
+                wallet_clear_sign_core::types::UNCERTAIN_DISPATCH_MESSAGE,
+                "",
+                activity_outcome_badge(ActivityOutcome::OutcomeUnknown),
+                None,
+            );
+            push("Transactions", net, item.updated_at_rfc3339, row);
             continue;
         }
         for (i, tx) in op.transactions.into_iter().enumerate() {
@@ -336,53 +330,43 @@ pub fn wallet_activity(service: &DesktopService) -> Result<Vec<ActivityEntry>, S
                 .fee_charged
                 .as_ref()
                 .and_then(|f| f.format_with_unit(DisplayLocale::EnUs).ok())
-                .map(|f| format!("Fee {f}"))
-                .unwrap_or_default();
-            entries.push(ActivityEntry {
-                source: "Transactions",
-                network,
-                updated: item.updated_at_rfc3339.clone(),
-                row: PrivateListRow::new(
-                    format!("activity-{}-{i}", item.proposal_id),
-                    title.clone(),
-                    sanitize_untrusted(&tx.tx_ref),
-                    fee,
-                    transaction_badge(&tx),
-                    None,
-                ),
-            });
+                .map_or_else(String::new, |f| format!("Fee {f}"));
+            let row = PrivateListRow::new(
+                format!("activity-{}-{i}", item.proposal_id),
+                title.clone(),
+                sanitize_untrusted(&tx.tx_ref),
+                fee,
+                transaction_badge(&tx),
+                None,
+            );
+            push("Transactions", net, item.updated_at_rfc3339.clone(), row);
         }
     }
-    let review_net = if service.is_fixture_mode() {
-        "Fixture"
-    } else {
-        ""
-    };
+    let review_net = Format::pick(service.is_fixture_mode(), "Fixture", "");
     let orders = service.monerium_activity()?;
-    for intent in &orders {
-        entries.push(ActivityEntry {
-            source: "Reviews",
-            network: intent.environment.display_name(),
-            row: monerium_intent_row(intent, false),
-            updated: intent.updated_at.clone(),
-        });
+    for i in &orders {
+        push(
+            "Reviews",
+            i.environment.display_name(),
+            i.updated_at.clone(),
+            monerium_intent_row(i, false),
+        );
     }
     for rec in service.list_clear_sign_outcomes() {
-        if rec.rail_key == "Monerium"
-            && orders.iter().any(|order| order.intent_id == rec.attempt_id)
-        {
+        if rec.rail_key == "Monerium" && orders.iter().any(|o| o.intent_id == rec.attempt_id) {
             continue;
         }
-        entries.push(ActivityEntry {
-            source: if rec.outcome == ActivityOutcome::PreviewDryRun {
-                "Previews"
-            } else {
-                "Reviews"
-            },
-            network: review_net,
-            row: live_clear_sign_row(&rec, false),
-            updated: rec.updated_at,
-        });
+        let src = Format::pick(
+            rec.outcome == ActivityOutcome::PreviewDryRun,
+            "Previews",
+            "Reviews",
+        );
+        push(
+            src,
+            review_net,
+            rec.updated_at.clone(),
+            live_clear_sign_row(&rec, false),
+        );
     }
     entries.sort_by(|a, b| b.updated.cmp(&a.updated));
     Ok(entries)
@@ -461,50 +445,33 @@ fn live_honest_rows(
     if rail == PrivateFundsRailId::Monerium
         && let Some(ref snap) = st.monerium.snapshot
     {
-        rows.retain(|row| {
-            !snap
-                .journal
-                .intents
+        let intents = &snap.journal.intents;
+        rows.retain(|r| !intents.iter().any(|i| i.intent_id == r.id));
+        rows.extend(intents.iter().map(|i| monerium_intent_row(i, hidden)));
+        use cloak_core::monerium::{MoneriumOrderKind as K, MoneriumOrderState as S};
+        for o in &snap.journal.orders {
+            if intents
                 .iter()
-                .any(|intent| intent.intent_id == row.id)
-        });
-        rows.extend(
-            snap.journal
-                .intents
-                .iter()
-                .map(|order| monerium_intent_row(order, hidden)),
-        );
-        for order in &snap.journal.orders {
-            if snap
-                .journal
-                .intents
-                .iter()
-                .any(|intent| intent.monerium_order_id.as_deref() == Some(order.id.as_str()))
+                .any(|i| i.monerium_order_id.as_deref() == Some(o.id.as_str()))
             {
                 continue;
             }
-            use cloak_core::monerium::{MoneriumOrderKind as K, MoneriumOrderState as S};
-            let incoming = order.kind == K::Issue;
-            let badge = match order.state {
+            let inc = o.kind == K::Issue;
+            let badge = match o.state {
                 S::Processed => ("Processed", NoticeTone::LiveGreen),
                 S::Placed => ("Placed", NoticeTone::InfoBlue),
                 S::Pending => ("Pending", NoticeTone::SecurityOrange),
                 S::Rejected => ("Rejected", NoticeTone::ErrorRed),
             };
-            let title = if incoming {
-                "Incoming SEPA → EURe"
-            } else {
-                "Outgoing EURe → SEPA"
-            };
-            let cp_name = order
+            let title = Format::pick(inc, "Incoming SEPA → EURe", "Outgoing EURe → SEPA");
+            let cp = o
                 .counterpart
                 .as_ref()
-                .map(|c| sanitize_untrusted(&c.details.name))
-                .filter(|s| !s.is_empty());
+                .map(|c| sanitize_untrusted(&c.details.name));
             let detail = [
-                cp_name,
-                order.memo.as_deref().map(sanitize_untrusted),
-                Some(order.chain.clone()),
+                cp,
+                o.memo.as_deref().map(sanitize_untrusted),
+                Some(o.chain.clone()),
             ]
             .into_iter()
             .flatten()
@@ -512,11 +479,11 @@ fn live_honest_rows(
             .collect::<Vec<_>>()
             .join(" · ");
             let amt = mask_if_shielded(
-                &format!("{}€{}", if incoming { "+" } else { "−" }, order.amount),
+                &format!("{}€{}", Format::pick(inc, "+", "−"), o.amount),
                 hidden,
             );
             rows.push(PrivateListRow::new(
-                format!("monerium-order-{}", order.id),
+                format!("monerium-order-{}", o.id),
                 title,
                 mask_if_shielded(&detail, hidden),
                 amt,
@@ -528,11 +495,11 @@ fn live_honest_rows(
     rows.extend(
         st.dry_run_records
             .iter()
-            .filter(|rec| rail == PrivateFundsRailId::Overview || rec.rail == rail)
-            .map(|rec| {
+            .filter(|r| rail == PrivateFundsRailId::Overview || r.rail == rail)
+            .map(|r| {
                 PrivateListRow::activity(
-                    &rec.id,
-                    [&rec.headline, &rec.detail, &rec.amount_display],
+                    &r.id,
+                    [&r.headline, &r.detail, &r.amount_display],
                     ActivityOutcome::PreviewDryRun,
                     hidden,
                 )

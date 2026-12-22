@@ -32,7 +32,7 @@ use crate::workspace::WorkspaceWindow;
 use super::RailClearSignSpec;
 use super::models::{activity_outcome_badge, allowances_for_mode, hardware_devices_for_mode};
 use super::rail_panels::{ppv2_chain_meta, railgun_chain_meta};
-use super::shell::choice_bar;
+use super::shell::{choice_bar, flex_in};
 use super::state::{
     ActivePrivateModal, AllowanceItem, PrivateFundsUiState, SAFE_ZODIAC_CAP_MICRO_USD,
     StagedConfirmEffect, WalletRead, copy_owned_secret_to_clipboard, ensure_window_inputs,
@@ -417,6 +417,81 @@ fn clear_sign_outcome_banner(
     PostureBanner::new(tone, title).body(detail).render(cx)
 }
 
+fn pool_quote_missing_msg(
+    st: &PrivateFundsUiState,
+    plan: &PrivateClearSignPlan,
+    preview: bool,
+    live_ready: bool,
+    stale: bool,
+) -> Option<&'static str> {
+    if preview {
+        return None;
+    }
+    match plan.rail {
+        PrivateFundsRailId::PrivacyPoolsV2
+            if !live_ready
+                || plan.prepared_pool.is_none()
+                || stale
+                || st.ppv2.unknown_outcome_pending =>
+        {
+            Some("Refresh the wallet and prepare a fresh review.")
+        }
+        PrivateFundsRailId::Railgun if !live_ready || plan.prepared_railgun.is_none() || stale => {
+            Some("Sync RAILGUN and prepare a fresh quote before sending.")
+        }
+        _ => None,
+    }
+}
+
+struct SeedMeta {
+    pfx: &'static str,
+    rev_t: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    cid: &'static str,
+    clbl: &'static str,
+    oid: &'static str,
+    olbl: &'static str,
+    lbl: &'static str,
+    words: usize,
+    create_prompt: &'static str,
+    open_prompt: &'static str,
+    word_err: &'static str,
+}
+
+const SEED_META: [SeedMeta; 2] = [
+    SeedMeta {
+        pfx: "pf-seed-evm",
+        rev_t: "12-Word EVM Shielded Seed (Volatile RAM Only)",
+        title: "12-Word EVM Shielded Seed (cloak-wallet)",
+        detail: "Generated via verified custody sidecar; zero plaintext seed written to disk or logs.",
+        cid: "pf-seed-evm-create",
+        clbl: "Create 12-Word Seed",
+        oid: "pf-seed-evm-import",
+        olbl: "Import & Open (Tor)",
+        lbl: "12-word phrase",
+        words: 12,
+        create_prompt: "Confirm it is you to generate a 12-word EVM shielded seed.",
+        open_prompt: "Confirm it is you to import and open a 12-word EVM wallet over Tor.",
+        word_err: "Enter an exact 12-word EVM recovery phrase above first.",
+    },
+    SeedMeta {
+        pfx: "pf-seed-zcash",
+        rev_t: "24-Word Zcash Orchard Seed (Volatile RAM Only)",
+        title: "24-Word Zcash Orchard Seed (cloak-zcash-wallet)",
+        detail: "Isolated Zcash Orchard mnemonic (separate from EVM; transparent t-addresses blocked).",
+        cid: "pf-seed-zcash-create",
+        clbl: "Create 24-Word Seed",
+        oid: "pf-seed-zcash-restore",
+        olbl: "Restore 24-Word (Tor)",
+        lbl: "24-word Zcash phrase",
+        words: 24,
+        create_prompt: "Confirm it is you to create an isolated 24-word Zcash Orchard seed.",
+        open_prompt: "Confirm it is you to restore a 24-word Zcash Orchard wallet over Tor.",
+        word_err: "Enter an exact 24-word Zcash recovery phrase above first.",
+    },
+];
+
 fn clear_sign_field_rows(
     st: &PrivateFundsUiState,
     plan: &PrivateClearSignPlan,
@@ -452,62 +527,56 @@ fn clear_sign_field_rows(
             &plan.amount_display,
             cx,
         ),
-        plain_sel_row("pf-cs-target", t_lbl, t_val, cx),
-        plain_sel_row(
+    ];
+    let mut add_sel = |items: &[(&'static str, &'static str, &str)]| {
+        for &(id, title, val) in items {
+            rows.push(plain_sel_row(id, title, val, cx));
+        }
+    };
+    add_sel(&[
+        ("pf-cs-target", t_lbl, t_val),
+        (
             "pf-cs-jcs-digest",
             "RFC 8785 JCS Digest",
             &plan.plan_jcs_sha256,
-            cx,
         ),
-    ];
+    ]);
     let fmt_exp = |ts: i64| {
         chrono::DateTime::from_timestamp(ts, 0).map_or_else(|| ts.to_string(), |t| t.to_rfc3339())
     };
     if let Some(q) = pool {
         if let Some(rec) = &q.recipient {
-            rows.push(plain_sel_row("pf-pool-recipient", "Recipient", rec, cx));
+            add_sel(&[("pf-pool-recipient", "Recipient", rec)]);
         }
-        for (id, title, val) in [
-            (
-                "pf-pool-fee",
-                "Fee",
-                format!("{} {}", q.fee_decimal, q.fee_symbol),
-            ),
-            ("pf-pool-expiry", "Expires", fmt_exp(q.expires_at_unix)),
-            ("pf-pool-op", "Wallet operation", q.op_id.clone()),
-            (
-                "pf-pool-hash",
-                "Wallet plan SHA-256",
-                Format::middle_truncate(&q.plan_sha256, 24),
-            ),
-        ] {
-            rows.push(plain_sel_row(id, title, val, cx));
-        }
+        let fee = format!("{} {}", q.fee_decimal, q.fee_symbol);
+        let exp = fmt_exp(q.expires_at_unix);
+        let hash = Format::middle_truncate(&q.plan_sha256, 24);
+        add_sel(&[
+            ("pf-pool-fee", "Fee", &fee),
+            ("pf-pool-expiry", "Expires", &exp),
+            ("pf-pool-op", "Wallet operation", &q.op_id),
+            ("pf-pool-hash", "Wallet plan SHA-256", &hash),
+        ]);
     } else if let Some(rg) = railgun {
         if let Some(rec) = &rg.recipient {
-            rows.push(plain_sel_row("pf-rg-recipient", "Recipient", rec, cx));
+            add_sel(&[("pf-rg-recipient", "Recipient", rec)]);
         }
-        for (id, title, val) in [
-            ("pf-rg-mode", "Broadcast mode", rg.broadcast_mode.clone()),
+        let exp = fmt_exp(rg.expires_at_unix);
+        add_sel(&[
+            ("pf-rg-mode", "Broadcast mode", &rg.broadcast_mode),
             (
                 "pf-rg-proto-fee",
                 "Protocol fee (atomic)",
-                rg.protocol_fee_atomic.clone(),
+                &rg.protocol_fee_atomic,
             ),
-            (
-                "pf-rg-arrives",
-                "Arrives (atomic)",
-                rg.arrives_atomic.clone(),
-            ),
+            ("pf-rg-arrives", "Arrives (atomic)", &rg.arrives_atomic),
             (
                 "pf-rg-net-fee",
                 "Max network fee (wei)",
-                rg.network_fee_wei.clone(),
+                &rg.network_fee_wei,
             ),
-            ("pf-rg-expiry", "Quote expires", fmt_exp(rg.expires_at_unix)),
-        ] {
-            rows.push(plain_sel_row(id, title, val, cx));
-        }
+            ("pf-rg-expiry", "Quote expires", &exp),
+        ]);
     } else if let Some(ref dec) = plan.decoded_call {
         let act = Format::pick(dec.blind_calldata_warning, "Blind calldata", &dec.action);
         rows.push(Row::kv_sub(
@@ -759,14 +828,7 @@ impl WorkspaceWindow {
         let preview = self.service.is_fixture_mode() || self.is_any_break_ui_active(cx);
         let live = !preview && sidecar && is_live_custody_op(&plan.operation_kind);
         let busy = st.cs.dispatch_gen.is_some();
-        let needs_pool = !preview
-            && ((plan.rail == PrivateFundsRailId::PrivacyPoolsV2
-                && (!sidecar
-                    || plan.prepared_pool.is_none()
-                    || g.stale
-                    || st.ppv2.unknown_outcome_pending))
-                || (plan.rail == PrivateFundsRailId::Railgun
-                    && (!sidecar || plan.prepared_railgun.is_none() || g.stale)));
+        let needs_pool = pool_quote_missing_msg(st, plan, preview, sidecar, g.stale).is_some();
         let (eff, rec) = plan_outcome(&self.service, plan, st.cs.live_receipt.as_ref());
         let pend_rev = matches!(
             &st.cs.staged_effect,
@@ -1044,18 +1106,8 @@ impl WorkspaceWindow {
             }
             let use_live =
                 !preview && s.wallet_sidecar_ready() && is_live_custody_op(&p.operation_kind);
-            if p.rail == PrivateFundsRailId::PrivacyPoolsV2
-                && !preview
-                && (!use_live || p.prepared_pool.is_none() || s.ppv2.unknown_outcome_pending)
-            {
-                s.set_error("Refresh the wallet and prepare a fresh review.");
-                return None;
-            }
-            if p.rail == PrivateFundsRailId::Railgun
-                && !preview
-                && (!use_live || p.prepared_railgun.is_none())
-            {
-                s.set_error("Sync RAILGUN and prepare a fresh quote before sending.");
+            if let Some(msg) = pool_quote_missing_msg(s, &p, preview, use_live, false) {
+                s.set_error(msg);
                 return None;
             }
             if !use_live {
@@ -1328,6 +1380,7 @@ impl WorkspaceWindow {
         let mode = self.break_ui_mode(cx);
         let (scanning, preview) = (st.hw.scan_gen.is_some(), mode != BreakUiMode::Normal);
         let mut rows = Vec::new();
+        let id_row = |id: String, row: AnyElement| div().id(id).child(row).into_any_element();
         let count = if preview {
             let devs = hardware_devices_for_mode(mode);
             for d in &devs {
@@ -1336,17 +1389,13 @@ impl WorkspaceWindow {
                     Format::pick(d.verified, "USB Verified", "Manual verify"),
                     "Blocked",
                 );
-                rows.push(
-                    div()
-                        .id(format!("hw-dev-{}", d.id))
-                        .child(Row::kv_sub(
-                            format!("{} · {}", d.model, d.transport),
-                            format!("{} — {}", d.firmware, d.note),
-                            badge,
-                            cx,
-                        ))
-                        .into_any_element(),
+                let row = Row::kv_sub(
+                    format!("{} · {}", d.model, d.transport),
+                    format!("{} — {}", d.firmware, d.note),
+                    badge,
+                    cx,
                 );
+                rows.push(id_row(format!("hw-dev-{}", d.id), row));
             }
             devs.len()
         } else if st.hw.live_devices.is_empty() {
@@ -1403,17 +1452,13 @@ impl WorkspaceWindow {
                 } else {
                     StatusPill::label("Blocked", NoticeTone::ErrorRed, cx).into_any_element()
                 };
-                rows.push(
-                    div()
-                        .id(format!("hw-dev-{i}"))
-                        .child(Row::sub(
-                            format!("{} {} · {}", d.vendor, d.model, d.transport),
-                            sub,
-                            right,
-                            cx,
-                        ))
-                        .into_any_element(),
+                let row = Row::sub(
+                    format!("{} {} · {}", d.vendor, d.model, d.transport),
+                    sub,
+                    right,
+                    cx,
                 );
+                rows.push(id_row(format!("hw-dev-{i}"), row));
             }
             st.hw.live_devices.len()
         };
@@ -1559,10 +1604,8 @@ impl WorkspaceWindow {
         );
         let custom_strip = if let Some(inputs) = st.inputs.as_ref() {
             Row::field_strip([
-                UiSurface::flex_input("pf-allow-tok-in", 120., &inputs.custom_token, false)
-                    .into_any_element(),
-                UiSurface::flex_input("pf-allow-sp-in", 120., &inputs.custom_spender, false)
-                    .into_any_element(),
+                flex_in("pf-allow-tok-in", 120., &inputs.custom_token),
+                flex_in("pf-allow-sp-in", 120., &inputs.custom_spender),
                 Btn::of(
                     "pf-allow-scan-custom-tor",
                     Format::pick(scanning, "Scanning…", "Scan Custom (Tor)"),
@@ -1794,37 +1837,15 @@ impl WorkspaceWindow {
         off: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (phrase, pfx, rev_t, title, detail, cid, clbl, style, oid, olbl) = if zc {
-            (
-                &st.recovery.zcash_seed,
-                "pf-seed-zcash",
-                "24-Word Zcash Orchard Seed (Volatile RAM Only)",
-                "24-Word Zcash Orchard Seed (cloak-zcash-wallet)",
-                "Isolated Zcash Orchard mnemonic (separate from EVM; transparent t-addresses blocked).",
-                "pf-seed-zcash-create",
-                "Create 24-Word Seed",
-                Btn::Ghost,
-                "pf-seed-zcash-restore",
-                "Restore 24-Word (Tor)",
-            )
+        let m = &SEED_META[usize::from(zc)];
+        let phrase = if zc {
+            &st.recovery.zcash_seed
         } else {
-            (
-                &st.recovery.evm_seed,
-                "pf-seed-evm",
-                "12-Word EVM Shielded Seed (Volatile RAM Only)",
-                "12-Word EVM Shielded Seed (cloak-wallet)",
-                "Generated via verified custody sidecar; zero plaintext seed written to disk or logs.",
-                "pf-seed-evm-create",
-                "Create 12-Word Seed",
-                Btn::Primary,
-                "pf-seed-evm-import",
-                "Import & Open (Tor)",
-            )
+            &st.recovery.evm_seed
         };
         if let Some(phrase) = phrase {
-            let lbl = Format::pick(zc, "24-word Zcash phrase", "12-word phrase");
             let copy = Btn::view(
-                format!("{pfx}-copy"),
+                format!("{}-copy", m.pfx),
                 "Copy (Auto-Scrub)",
                 Btn::Ghost,
                 off,
@@ -1834,18 +1855,17 @@ impl WorkspaceWindow {
                         s.recovery_seed_mut(zc).clone().map(ZeroizingText::new)
                     }) {
                         copy_owned_secret_to_clipboard(cx, &wid, &t.service, &sec);
-                        t.seed_note(
-                            &format!(
-                                "Copied {lbl} to Cloak-owned clipboard (auto-scrubs in 30s or on close/lock)."
-                            ),
-                            cx,
+                        let msg = format!(
+                            "Copied {} to Cloak-owned clipboard (auto-scrubs in 30s or on close/lock).",
+                            m.lbl
                         );
+                        t.seed_note(&msg, cx);
                     }
                 },
                 cx,
             );
             let hide = Btn::view(
-                format!("{pfx}-hide"),
+                format!("{}-hide", m.pfx),
                 "Hide & Wipe",
                 Btn::Danger,
                 false,
@@ -1854,14 +1874,14 @@ impl WorkspaceWindow {
                     t.pf_update(cx, |s| {
                         wipe_opt_secret(s.recovery_seed_mut(zc));
                         s.recovery.status_note =
-                            Some(format!("Wiped {lbl} from RAM and owned clipboard."));
+                            Some(format!("Wiped {} from RAM and owned clipboard.", m.lbl));
                     });
                 },
                 cx,
             );
             return Row::selectable(
-                format!("{pfx}-revealed"),
-                rev_t,
+                format!("{}-revealed", m.pfx),
+                m.rev_t,
                 phrase.clone(),
                 true,
                 Btn::pair(copy, hide),
@@ -1869,37 +1889,25 @@ impl WorkspaceWindow {
             );
         }
         let mk = Btn::view(
-            cid,
-            clbl,
-            style,
+            m.cid,
+            m.clbl,
+            if zc { Btn::Ghost } else { Btn::Primary },
             gated,
             move |t: &mut Self, cx| {
-                let prompt = Format::pick(
-                    zc,
-                    "Confirm it is you to create an isolated 24-word Zcash Orchard seed.",
-                    "Confirm it is you to generate a 12-word EVM shielded seed.",
-                );
-                t.run_seed_job(prompt, false, SeedJob::Create { zcash: zc }, cx);
+                t.run_seed_job(m.create_prompt, false, SeedJob::Create { zcash: zc }, cx);
             },
             cx,
         );
         let open = Btn::view(
-            oid,
-            olbl,
+            m.oid,
+            m.olbl,
             Btn::Ghost,
             gated || !tor,
             move |t: &mut Self, cx| {
                 let phrase = t.take_secret_draft(|s| &mut s.recovery.import_draft, true, cx);
-                if phrase.split_whitespace().count() != if zc { 24 } else { 12 } {
+                if phrase.split_whitespace().count() != m.words {
                     drop(phrase);
-                    return t.seed_note(
-                        Format::pick(
-                            zc,
-                            "Enter an exact 24-word Zcash recovery phrase above first.",
-                            "Enter an exact 12-word EVM recovery phrase above first.",
-                        ),
-                        cx,
-                    );
+                    return t.seed_note(m.word_err, cx);
                 }
                 let (chain_id, import_gen) = if zc {
                     (0, None)
@@ -1909,26 +1917,17 @@ impl WorkspaceWindow {
                     });
                     (c, Some(g))
                 };
-                let prompt = Format::pick(
-                    zc,
-                    "Confirm it is you to restore a 24-word Zcash Orchard wallet over Tor.",
-                    "Confirm it is you to import and open a 12-word EVM wallet over Tor.",
-                );
-                t.run_seed_job(
-                    prompt,
-                    true,
-                    SeedJob::Open {
-                        zcash: zc,
-                        phrase,
-                        chain_id,
-                        import_gen,
-                    },
-                    cx,
-                );
+                let job = SeedJob::Open {
+                    zcash: zc,
+                    phrase,
+                    chain_id,
+                    import_gen,
+                };
+                t.run_seed_job(m.open_prompt, true, job, cx);
             },
             cx,
         );
-        Row::sub(title, detail, Btn::pair(mk, open), cx)
+        Row::sub(m.title, m.detail, Btn::pair(mk, open), cx)
     }
 
     fn render_seed_recovery_modal(
@@ -2072,8 +2071,7 @@ impl WorkspaceWindow {
                         false,
                     )
                     .into_any_element(),
-                    UiSurface::flex_input("pf-vault-path-input", 180., &inp.vault_path, false)
-                        .into_any_element(),
+                    flex_in("pf-vault-path-input", 180., &inp.vault_path),
                 ]);
         } else {
             p = p.field_strip([self.edit_inputs(

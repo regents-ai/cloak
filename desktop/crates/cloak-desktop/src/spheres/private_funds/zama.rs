@@ -26,9 +26,10 @@ use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
 use super::rail_panels::RailPanel;
+use super::shell::{defer_pf, flex_in, indexed_strip, open_inputs_row};
 use super::state::{
-    InputBinder, PrivateFundsUiState, ensure_rail_inputs, replace_secret, sync_input_pairs,
-    with_window_state,
+    InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
+    wipe_indexed_secrets, with_window_state,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -72,18 +73,9 @@ const ZAMA_SPECS: [(&str, usize, bool, &str); 8] = [
     ("Expiry hours (default 24)", 12, false, "24"),
 ];
 
-fn set_z<const I: usize>(s: &mut PrivateFundsUiState, v: String) {
-    let (_, cap, secret, _) = ZAMA_SPECS[I];
-    if secret {
-        replace_secret(&mut s.zama.drafts[I], v, cap);
-    } else {
-        s.zama.drafts[I] = v;
-    }
+fn on_zama_edit(s: &mut PrivateFundsUiState, idx: usize, v: String) {
+    apply_indexed_draft(&ZAMA_SPECS, &mut s.zama.drafts, idx, v);
 }
-
-const ZAMA_SETTERS: [fn(&mut PrivateFundsUiState, String); 8] = [
-    set_z::<0>, set_z::<1>, set_z::<2>, set_z::<3>, set_z::<4>, set_z::<5>, set_z::<6>, set_z::<7>,
-];
 
 #[derive(Clone)]
 pub(super) struct ZamaUiState {
@@ -124,12 +116,7 @@ impl ZamaUiState {
     }
 
     pub(super) fn clear_secrets(&mut self) {
-        for idx in [Z_IMPORT, Z_RELAYER] {
-            if !self.drafts[idx].is_empty() {
-                wipe_secret_string(&mut self.drafts[idx]);
-                self.pending_sync_inputs = true;
-            }
-        }
+        wipe_indexed_secrets(&ZAMA_SPECS, &mut self.drafts, &mut self.pending_sync_inputs);
         if let Some(ref mut snap) = self.snapshot {
             snap.volatile_balances.clear();
         }
@@ -139,25 +126,23 @@ impl ZamaUiState {
         self.cancel_in_flight();
         self.clear_secrets();
         if hard {
-            self.snapshot = None;
-            self.snapshot_loaded = false;
-            self.pending_sync_inputs = true;
+            (
+                self.snapshot,
+                self.snapshot_loaded,
+                self.pending_sync_inputs,
+            ) = (None, false, true);
             self.drafts[Z_RECIP].clear();
         }
     }
 
     pub(super) fn apply_snapshot(&mut self, snap: ZamaServiceSnapshot) {
         if snap.network == self.network {
-            self.snapshot = Some(snap);
-            self.snapshot_loaded = true;
+            (self.snapshot, self.snapshot_loaded) = (Some(snap), true);
         }
     }
 
     fn create_inputs(&mut self, mut b: InputBinder<'_, '_>) -> Vec<Subscription> {
-        self.inputs = Some(std::array::from_fn(|i| {
-            let (ph, cap, secret, _) = ZAMA_SPECS[i];
-            b.field(ph, &self.drafts[i], cap, secret, ZAMA_SETTERS[i])
-        }));
+        self.inputs = Some(b.indexed(&ZAMA_SPECS, &self.drafts, on_zama_edit));
         b.finish()
     }
 }
@@ -169,13 +154,13 @@ pub(super) fn ensure_zama_inputs(w: &mut Window, cx: &mut Context<WorkspaceWindo
 }
 
 pub(super) fn sync_zama_inputs(w: &mut Window, cx: &mut Context<WorkspaceWindow>, wid: &str) {
-    let pairs = with_window_state(cx, wid, |s| {
-        s.zama.pending_sync_inputs = false;
-        let ins = s.zama.inputs.as_ref()?;
-        let out = std::array::from_fn::<_, 8, _>(|i| (ins[i].clone(), s.zama.drafts[i].clone()));
-        Some(out)
+    sync_indexed_inputs(w, cx, wid, |s| {
+        (
+            &mut s.zama.pending_sync_inputs,
+            s.zama.inputs.as_ref(),
+            &s.zama.drafts,
+        )
     });
-    sync_input_pairs(w, cx, pairs.into_iter().flatten());
 }
 
 #[derive(Clone)]
@@ -249,22 +234,25 @@ impl WorkspaceWindow {
         ok: &'static str,
         cx: &mut Context<Self>,
     ) {
-        self.pf_update(cx, |s| match r {
-            Ok(snap) => {
+        self.pf_apply_result(
+            r,
+            move |s, snap| {
                 s.zama.apply_snapshot(snap);
-                s.set_status(ok);
-            }
-            Err(e) => s.set_error(e.to_string()),
-        });
+                ok.into()
+            },
+            cx,
+        );
     }
 
     fn zama_refresh_snapshot(&self, cx: &mut Context<Self>) {
         let net = with_window_state(cx, &self.window_id, |s| s.zama.network);
-        let run = move |svc: DesktopService| svc.zama_snapshot(net);
-        let done = |t: &mut Self, snap, cx: &mut Context<Self>| {
-            t.pf_update(cx, |s| s.zama.apply_snapshot(snap));
-        };
-        self.pf_rail_bg(false, |s| &mut s.zama.busy_gen, run, done, cx);
+        self.pf_rail_bg(
+            false,
+            |s| &mut s.zama.busy_gen,
+            move |svc| svc.zama_snapshot(net),
+            |t, snap, cx| t.pf_update(cx, |s| s.zama.apply_snapshot(snap)),
+            cx,
+        );
     }
 
     fn z_bg(
@@ -276,52 +264,43 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let net = with_window_state(cx, &self.window_id, |s| s.zama.network);
-        let run = move |svc| work(svc, net);
-        let done = move |t: &mut Self, res, cx: &mut Context<Self>| {
-            t.z_snap(res, ok, cx);
-            t.refresh_private_rails_runtime_status(cx);
-        };
-        self.pf_rail_bg(false, |s| &mut s.zama.busy_gen, run, done, cx);
+        self.pf_rail_result_bg(
+            false,
+            |s| &mut s.zama.busy_gen,
+            true,
+            move |svc| work(svc, net),
+            move |s, snap| {
+                s.zama.apply_snapshot(snap);
+                ok.into()
+            },
+            cx,
+        );
     }
 
     fn z_exec(&self, prompt: String, req: ZamaActionRequest, cx: &mut Context<Self>) {
-        let Ok(live) = self.service.snapshot() else {
-            return;
-        };
-        let Some((ui_gen, seq, sender)) = with_window_state(cx, &self.window_id, |s| {
-            let sender = s.zama.snapshot.as_ref()?.wallet_address.clone()?;
-            let seq = s.next_async_seq();
-            s.zama.busy_gen = Some(seq);
-            Some((s.ui_generation, seq, sender))
+        let Some(sender) = with_window_state(cx, &self.window_id, |s| {
+            s.zama.snapshot.as_ref()?.wallet_address.clone()
         }) else {
             return;
         };
-        let fence = (
-            live.service_generation,
-            live.policy_epoch,
-            live.tor_available,
-        );
-        self.pf_presence_op(
+        let tor = self.service.snapshot().is_ok_and(|s| s.tor_available);
+        self.pf_rail_presence(
             prompt,
-            super::PresenceGate {
-                fence,
-                slot_of: |s| &mut s.zama.busy_gen,
-                ui_gen,
-                seq,
-            },
-            |_, _| true,
+            tor,
+            |s| &mut s.zama.busy_gen,
             move |svc, pres| svc.zama_execute_action(&req, &sender, &pres),
             |t, res, cx| {
-                t.pf_update(cx, |s| match res {
-                    Ok(op) => {
-                        let ph = op.phase.display_label();
-                        s.set_status(format!(
-                            "Zama {} broadcast ({ph}). Track confirmation in Activity.",
-                            op.asset_symbol
-                        ));
-                    }
-                    Err(e) => s.set_error(e.to_string()),
-                });
+                t.pf_apply_result(
+                    res,
+                    |_, op| {
+                        format!(
+                            "Zama {} broadcast ({}). Track confirmation in Activity.",
+                            op.asset_symbol,
+                            op.phase.display_label()
+                        )
+                    },
+                    cx,
+                );
                 t.zama_refresh_snapshot(cx);
             },
             cx,
@@ -390,13 +369,14 @@ impl WorkspaceWindow {
                 } else {
                     let r = self.service.zama_save_relayer_api_key(&sec);
                     wipe_secret_string(&mut sec);
-                    match r {
-                        Ok(()) => {
-                            let m = "Saved host-injected Zama relayer API key.";
-                            self.pf_update(cx, |s| s.set_status(m));
-                            self.zama_refresh_snapshot(cx);
-                        }
-                        Err(e) => self.pf_update(cx, |s| s.set_error(e.to_string())),
+                    let ok = r.is_ok();
+                    self.pf_apply_result(
+                        r,
+                        |_, ()| "Saved host-injected Zama relayer API key.".into(),
+                        cx,
+                    );
+                    if ok {
+                        self.zama_refresh_snapshot(cx);
                     }
                 }
             }
@@ -492,10 +472,7 @@ impl WorkspaceWindow {
         let (st, sess) = (panel.state, panel.session);
         let z = &st.zama;
         if !z.snapshot_loaded && z.busy_gen.is_none() {
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |t, cx| t.zama_refresh_snapshot(cx));
-            });
+            defer_pf(cx, |t, cx| t.zama_refresh_snapshot(cx));
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
         let set_tab =
@@ -531,9 +508,6 @@ impl WorkspaceWindow {
         };
         let pri = |id: &str, l, d, c| mk(id.into(), l, Btn::Primary, d, c);
         let act = |id: &str, l, d, c| mk(id.into(), l, Btn::Ghost, d, c);
-        let inp = |id: &'static str, w: f32, s: &Entity<InputState>| {
-            UiSurface::flex_input(id, w, s, false).into_any_element()
-        };
         let bar3 = |id: &'static str, a, b, c| {
             ActionBar::new(id)
                 .padded(true)
@@ -543,13 +517,8 @@ impl WorkspaceWindow {
                 .render(cx)
                 .into_any_element()
         };
-        let open_row = |ttl, sub: String, id: &'static str, l: &'static str| {
-            let cb = cx.listener(|t, _, w, cx| {
-                ensure_zama_inputs(w, cx, &t.window_id);
-                cx.notify();
-            });
-            Row::sub(ttl, sub, Btn::ghost(id, l, cb), cx)
-        };
+        let open_row =
+            |ttl, sub: String, id, l| open_inputs_row(ttl, sub, id, l, ensure_zama_inputs, cx);
 
         let wrap_sub = match verified {
             Some(w) if w.verification_status == WrapSt::VerifiedValid => {
@@ -638,9 +607,14 @@ impl WorkspaceWindow {
                     cx,
                 ));
                 if let Some(ref ins) = z.inputs {
-                    let r_in = inp("zama-act-recip", 210., &ins[Z_RECIP]);
-                    let a_in = inp("zama-act-amt", 160., &ins[Z_AMT]);
-                    r.push(Row::field_strip([r_in, a_in]));
+                    r.push(indexed_strip(
+                        ins,
+                        &[
+                            ("zama-act-recip", 210., Z_RECIP),
+                            ("zama-act-amt", 160., Z_AMT),
+                        ],
+                        [],
+                    ));
                     let aop = |k| C::Asset(k, wrap.clone(), holder.clone());
                     let b1 = act(
                         "zama-convert-pub",
@@ -661,24 +635,20 @@ impl WorkspaceWindow {
                         aop(Op::ConfidentialTransfer),
                     );
                     r.push(bar3("zama-asset-actions", b1, b2, b3));
-                    let p_in = inp("zama-imp-pk", 180., &ins[Z_IMPORT]);
-                    let p_b = act("zama-import-btn", "Import Key", wdis, C::Secret(Z_IMPORT));
-                    let w_in = inp("zama-watch-addr", 160., &ins[Z_WATCH]);
-                    let w_b = act("zama-watch-btn", "Watch-Only", wdis, C::Watch);
-                    let k_in = inp("zama-relayer-key", 160., &ins[Z_RELAYER]);
-                    let k_b = act(
-                        "zama-save-relayer",
-                        "Save Relayer Key",
-                        wdis,
-                        C::Secret(Z_RELAYER),
-                    );
                     r.push(Row::field_strip([
-                        p_in,
-                        p_b.into_any_element(),
-                        w_in,
-                        w_b.into_any_element(),
-                        k_in,
-                        k_b.into_any_element(),
+                        flex_in("zama-imp-pk", 180., &ins[Z_IMPORT]),
+                        act("zama-import-btn", "Import Key", wdis, C::Secret(Z_IMPORT))
+                            .into_any_element(),
+                        flex_in("zama-watch-addr", 160., &ins[Z_WATCH]),
+                        act("zama-watch-btn", "Watch-Only", wdis, C::Watch).into_any_element(),
+                        flex_in("zama-relayer-key", 160., &ins[Z_RELAYER]),
+                        act(
+                            "zama-save-relayer",
+                            "Save Relayer Key",
+                            wdis,
+                            C::Secret(Z_RELAYER),
+                        )
+                        .into_any_element(),
                     ]));
                 } else {
                     let s = "Open Zama inputs to wrap USDC, send cUSDC, convert back to public, or import a key.";
@@ -747,10 +717,15 @@ impl WorkspaceWindow {
                     cx,
                 )];
                 if let Some(ref ins) = z.inputs {
-                    let t_in = inp("zama-acc-target", 210., &ins[Z_TARGET]);
-                    let l_in = inp("zama-acc-label", 150., &ins[Z_LABEL]);
-                    let h_in = inp("zama-acc-hrs", 90., &ins[Z_HOURS]);
-                    r.push(Row::field_strip([t_in, l_in, h_in]));
+                    r.push(indexed_strip(
+                        ins,
+                        &[
+                            ("zama-acc-target", 210., Z_TARGET),
+                            ("zama-acc-label", 150., Z_LABEL),
+                            ("zama-acc-hrs", 90., Z_HOURS),
+                        ],
+                        [],
+                    ));
                     let aop = |k| C::Access(k, wrap.clone());
                     let b1 = act(
                         "zama-grant-spend",

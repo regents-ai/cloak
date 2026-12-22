@@ -1,37 +1,32 @@
 use super::rail_panels::{RailPanel, funds_session_open};
 use super::*;
-use cloak_core::starfish::{self, MAX_ARCHIVE_BYTES as LIMIT, QUANTUM_STATUS_NOTICE};
+use cloak_core::starfish::{self, QUANTUM_STATUS_NOTICE};
 use cloak_core::starfish_journal::{
     self, StarfishJournalView, StarfishOpPhase, StarfishOpRecord, StarfishRecoveredNote,
 };
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
-use cloak_desktop_service::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
+use cloak_desktop_service::domains::wallet_review::read_starfish_archive_file;
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, MetricItem, Row, UiSurface};
-use std::{io::Read, sync::Arc};
+use std::sync::Arc;
 
 fn read_archive(path: &Path) -> anyhow::Result<String> {
-    cloak_core::storage::reject_symlink_path(path)?;
-    let m = path.symlink_metadata()?;
-    anyhow::ensure!(m.is_file() && !m.is_symlink(), "Choose a file.");
-    let file = std::fs::File::open(path)?;
-    anyhow::ensure!(file.metadata()?.is_file(), "Choose a file.");
-    let raw = std::io::read_to_string(file.take((LIMIT + 1) as u64))?;
-    anyhow::ensure!(raw.len() <= LIMIT, "Choose an archive up to 1 MiB.");
-    Ok(raw)
+    read_starfish_archive_file(path).map_err(anyhow::Error::msg)
 }
 
 fn normalize_tor_proxy(raw: &str) -> &str {
     let s = raw.trim();
-    let path = s.strip_prefix("unix://").or(s.strip_prefix("unix:"));
-    path.unwrap_or(s)
+    s.strip_prefix("unix://")
+        .or_else(|| s.strip_prefix("unix:"))
+        .unwrap_or(s)
 }
 
 fn note_valuation_summary(
     note: &StarfishRecoveredNote,
     view: Option<&StarfishJournalView>,
 ) -> String {
-    if let Some(rows) = view.and_then(|v| v.valuations_by_bookmark.get(&note.bookmark))
-        && !rows.is_empty()
+    if let Some(rows) = view
+        .and_then(|v| v.valuations_by_bookmark.get(&note.bookmark))
+        .filter(|r| !r.is_empty())
     {
         return rows
             .iter()
@@ -48,21 +43,22 @@ fn note_valuation_summary(
     }
     note.totals
         .iter()
-        .map(|(asset, raw)| format!("{raw} {asset} share units"))
+        .map(|(a, raw)| format!("{raw} {a} share units"))
         .collect::<Vec<_>>()
         .join(" · ")
 }
 
 fn op_phase_label(phase: StarfishOpPhase) -> &'static str {
+    use StarfishOpPhase as P;
     match phase {
-        StarfishOpPhase::Staged => "Staged (V3)",
-        StarfishOpPhase::AwaitingExecution => "Awaiting Execution",
-        StarfishOpPhase::Submitted => "Submitted",
-        StarfishOpPhase::Executed => "Executed",
-        StarfishOpPhase::Confirmed => "Confirmed",
-        StarfishOpPhase::Cancelled => "Cancelled",
-        StarfishOpPhase::Failed => "Failed",
-        StarfishOpPhase::StalePosture => "Stale Posture",
+        P::Staged => "Staged (V3)",
+        P::AwaitingExecution => "Awaiting Execution",
+        P::Submitted => "Submitted",
+        P::Executed => "Executed",
+        P::Confirmed => "Confirmed",
+        P::Cancelled => "Cancelled",
+        P::Failed => "Failed",
+        P::StalePosture => "Stale Posture",
     }
 }
 
@@ -89,40 +85,31 @@ fn recovery_advisory(
     snap: Option<&Snapshot>,
     note_count: usize,
 ) -> (NoticeTone, &'static str, String) {
-    let title = "STARFISH V2 Exodus & Successor Advisory";
+    let (title, warn) = (
+        "STARFISH V2 Exodus & Successor Advisory",
+        NoticeTone::SecurityOrange,
+    );
     let Some((s, adv)) = snap.and_then(|s| {
-        starfish_journal::build_recovery_advisory(Some(s), note_count).map(|adv| (s, adv))
+        starfish_journal::build_recovery_advisory(Some(s), note_count).map(|a| (s, a))
     }) else {
         return (NoticeTone::InfoBlue, title, QUANTUM_STATUS_NOTICE.into());
     };
     if adv.ready_for_exodus {
-        (
-            NoticeTone::SecurityOrange,
-            "STARFISH V2 Escape Hatch Open",
-            adv.next_step,
-        )
+        (warn, "STARFISH V2 Escape Hatch Open", adv.next_step)
     } else if s.retired {
-        (
-            NoticeTone::SecurityOrange,
-            "Successor Migration",
-            adv.next_step,
-        )
+        (warn, "Successor Migration", adv.next_step)
     } else if adv.pool_frozen {
-        (
-            NoticeTone::SecurityOrange,
-            "STARFISH V2 Paused",
-            adv.next_step,
-        )
+        (warn, "STARFISH V2 Paused", adv.next_step)
     } else if adv.dropping_verifier.is_some() {
         let left = s.drop_at_unix.saturating_sub(s.fetched_at_unix);
         (
-            NoticeTone::SecurityOrange,
+            warn,
             "Verifier Drop",
             format!("7-day · {left}s left · {}", adv.next_step),
         )
     } else if !(s.ziren_active && s.sp1_active) {
         (
-            NoticeTone::SecurityOrange,
+            warn,
             "Reduced Verification",
             "A proof verifier leg is inactive on-chain.".into(),
         )
@@ -133,6 +120,11 @@ fn recovery_advisory(
             format!("Ziren WHIR + SP1 active · {}", adv.next_step),
         )
     }
+}
+
+fn vanity_is_better(cand: &VanityBatchResult, best: Option<&VanityBatchResult>) -> bool {
+    let key = |r: &VanityBatchResult| (r.leading_zero_bits, r.total_zero_bytes);
+    best.is_none_or(|b| key(cand) > key(b))
 }
 
 type Request = Option<(u64, Arc<str>)>;
@@ -166,8 +158,10 @@ enum Job {
 
 impl TacitUiState {
     pub(super) fn cancel_in_flight(&mut self) {
-        let pending = [self.live_req.take(), self.pq_req.take()];
-        for (_, id) in pending.into_iter().flatten() {
+        for (_, id) in [self.live_req.take(), self.pq_req.take()]
+            .into_iter()
+            .flatten()
+        {
             cancel_live_request(&id);
         }
         self.vault_req = None;
@@ -184,16 +178,12 @@ impl TacitUiState {
     fn apply_journal_view(&mut self, view: StarfishJournalView, reconciled: Option<usize>) {
         self.vault_loaded = true;
         if self.live_snapshot.is_none() {
-            self.live_snapshot = view.journal.last_live_snapshot.clone();
+            self.live_snapshot
+                .clone_from(&view.journal.last_live_snapshot);
         }
         self.archive_summary = journal_summary_line(&view, reconciled);
         self.journal_view = Some(view);
     }
-}
-
-fn vanity_is_better(res: &VanityBatchResult, best: Option<&VanityBatchResult>) -> bool {
-    let score = |r: &VanityBatchResult| (r.leading_zero_bits, r.total_zero_bytes);
-    best.is_none_or(|b| score(res) > score(b))
 }
 
 fn mine(s: &mut PrivateFundsUiState) {
@@ -224,26 +214,47 @@ enum Reply {
     Journal(StarfishJournalView, Option<usize>),
 }
 
+fn tacit_btn(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    dis: bool,
+    job: Job,
+    cx: &Context<WorkspaceWindow>,
+) -> gpui_kit::component::button::Button {
+    Btn::of(
+        id,
+        label,
+        Btn::Ghost,
+        dis,
+        cx.listener(move |t, _, _, cx| t.run_tacit(job.clone(), cx)),
+    )
+}
+
 impl WorkspaceWindow {
     fn run_tacit(&self, job: Job, cx: &mut Context<Self>) {
-        let (network, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
+        let (net, slot): (bool, fn(&mut TacitUiState) -> &mut Request) = match job {
             Job::Live => (true, |t| &mut t.live_req),
             Job::Pq => (true, |t| &mut t.pq_req),
             _ => (false, |t| &mut t.vault_req),
         };
         cx.notify();
-        let registry = cx.default_global::<state::PrivateFundsUiRegistry>();
-        let s = registry.0.entry_mut(&self.window_id);
-        if network && let Some((_, old)) = slot(&mut s.tacit).take() {
+        let s = cx
+            .default_global::<state::PrivateFundsUiRegistry>()
+            .0
+            .entry_mut(&self.window_id);
+        if net && let Some((_, old)) = slot(&mut s.tacit).take() {
             return cancel_live_request(&old);
         }
         let Ok(snap0) = self.service.snapshot() else {
             return;
         };
         let (sgen, epoch) = (snap0.service_generation, snap0.policy_epoch);
-        if snap0.locked || (network && (!funds_session_open(&snap0) || !snap0.tor_available)) {
-            let tor = "Unlock Private Funds and connect Tor first.";
-            return s.set_error(Format::pick(network, tor, "Unlock Private Funds first."));
+        if snap0.locked || (net && (!funds_session_open(&snap0) || !snap0.tor_available)) {
+            return s.set_error(Format::pick(
+                net,
+                "Unlock Private Funds and connect Tor first.",
+                "Unlock Private Funds first.",
+            ));
         }
         let addr = s.recipient_draft.trim().to_owned();
         if let (Job::Pq, Err(e)) = (&job, parse_address_strict(&addr, false)) {
@@ -259,18 +270,18 @@ impl WorkspaceWindow {
             svc.snapshot().ok().filter(|s| {
                 !s.locked
                     && (s.service_generation, s.policy_epoch) == (sgen, epoch)
-                    && (!network || (funds_session_open(s) && s.tor_available))
+                    && (!net || (funds_session_open(s) && s.tor_available))
             })
         };
-        let options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Archive".into()),
-        };
-        let picker = matches!(job, Job::Import).then(|| cx.prompt_for_paths(options));
+        let picker = matches!(job, Job::Import).then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import Archive".into()),
+            })
+        });
         let work = async move {
-            let dir = &svc.data_dir();
             let valid = || current(&svc).filter(|_| active.strong_count() > 0);
             let live = valid().ok_or("Session changed.")?;
             let reply = match job {
@@ -282,37 +293,38 @@ impl WorkspaceWindow {
                     let path = paths.first().ok_or("Select an archive.")?;
                     valid().ok_or("Session changed.")?;
                     let raw = read_archive(path).map_err(|e| e.to_string())?;
-                    let (_, _, view) = svc.tacit_ingest_archive(&raw).map_err(|e| e.message)?;
-                    Reply::Journal(view, None)
+                    Reply::Journal(
+                        svc.tacit_ingest_archive(&raw).map_err(|e| e.message)?.2,
+                        None,
+                    )
                 }
-                Job::Load => {
-                    let view = svc.tacit_journal_view().map_err(|e| e.message)?;
-                    Reply::Journal(view, None)
-                }
+                Job::Load => Reply::Journal(svc.tacit_journal_view().map_err(|e| e.message)?, None),
                 Job::Reconcile => {
-                    let (view, touched) = svc.tacit_reconcile_journal().map_err(|e| e.message)?;
-                    Reply::Journal(view, Some(touched))
+                    let (v, n) = svc.tacit_reconcile_journal().map_err(|e| e.message)?;
+                    Reply::Journal(v, Some(n))
                 }
-                Job::Remove(key) => {
-                    let view = svc.tacit_remove_note(&key).map_err(|e| e.message)?;
-                    Reply::Journal(view, None)
+                Job::Remove(k) => {
+                    Reply::Journal(svc.tacit_remove_note(&k).map_err(|e| e.message)?, None)
                 }
                 Job::Live | Job::Pq => {
-                    let endpoint = probe_private_funds_tor_socks(dir);
-                    let tor = endpoint.as_deref().map(normalize_tor_proxy);
-                    let (rt, rid) = (svc.runtime_bridge(), Some(id.as_str()));
-                    let (profile, off) = (live.security_profile, live.offline_session_enforced);
-                    if matches!(job, Job::Pq) {
-                        let check = fetch_pq_coverage(profile, off, tor, &addr, rid);
-                        Reply::Coverage(rt.block_on(check).map_err(|e| e.message)?)
-                    } else {
-                        let fetch = fetch_starfish_live_status(profile, off, tor, rid);
-                        let snap = rt.block_on(fetch).map_err(|e| e.message)?;
-                        valid().ok_or("Request cancelled.")?;
-                        let view = svc
-                            .tacit_record_live_snapshot(snap.clone())
-                            .map_err(|e| e.message)?;
-                        Reply::Status(snap, view)
+                    let ep = svc.probe_private_funds_tor_readiness().0;
+                    let tor = ep.as_deref().map(normalize_tor_proxy);
+                    let pq = matches!(job, Job::Pq).then_some(addr.as_str());
+                    match svc.tacit_fetch_live_network(
+                        live.security_profile,
+                        live.offline_session_enforced,
+                        tor,
+                        pq,
+                        &id,
+                    )? {
+                        Ok(cov) => Reply::Coverage(cov),
+                        Err(snap) => {
+                            valid().ok_or("Request cancelled.")?;
+                            let v = svc
+                                .tacit_record_live_snapshot(snap.clone())
+                                .map_err(|e| e.message)?;
+                            Reply::Status(snap, v)
+                        }
                     }
                 }
             };
@@ -323,9 +335,10 @@ impl WorkspaceWindow {
             let _ = weak.update(cx, |this, cx| {
                 this.pf_update(cx, |s| {
                     let t = &mut s.tacit;
-                    let done = slot(t).take_if(|(q, _)| *q == seq);
-                    let valid = current(&this.service).is_some();
-                    if done.is_none() || s.ui_generation != ui_gen || !valid {
+                    if slot(t).take_if(|(q, _)| *q == seq).is_none()
+                        || s.ui_generation != ui_gen
+                        || current(&this.service).is_none()
+                    {
                         return;
                     }
                     match result {
@@ -334,9 +347,7 @@ impl WorkspaceWindow {
                             t.apply_journal_view(view, None);
                         }
                         Ok(Some(Reply::Coverage(r))) => t.pq_report = Some(r),
-                        Ok(Some(Reply::Journal(view, reconciled))) => {
-                            t.apply_journal_view(view, reconciled);
-                        }
+                        Ok(Some(Reply::Journal(view, n))) => t.apply_journal_view(view, n),
                         Ok(None) => return,
                         Err(e) => return s.set_error(e),
                     }
@@ -366,17 +377,10 @@ impl WorkspaceWindow {
         let ops: &[StarfishOpRecord] = view.map_or(&[], |v| v.journal.operations.as_slice());
         let mut rows = vec![self.rail_runtime_status_row(st, cx)];
         let mut metrics = Vec::new();
-        let c_lbl = Format::pick(t.contracts_expanded, "Hide Contracts", "Show Contracts");
-        let flip_c = |s: &mut PrivateFundsUiState| s.tacit.contracts_expanded ^= true;
-        let toggle = self.state_button("tacit-contracts", c_lbl, false, flip_c, cx);
-        let action = |id: &str, label: &'static str, disabled, job: Job| {
-            let run = cx.listener(move |this, _, _, cx| this.run_tacit(job.clone(), cx));
-            Btn::of(id.to_owned(), label, Btn::Ghost, disabled, run)
-        };
         let mut pools = "Check pool balances and limits over Tor.".to_owned();
         if let Some(s) = snap {
-            let legs = ["None", "Ziren", "SP1", "Ziren + SP1"];
-            let active = legs[s.ziren_active as usize + 2 * s.sp1_active as usize];
+            let active = ["None", "Ziren", "SP1", "Ziren + SP1"]
+                [s.ziren_active as usize + 2 * s.sp1_active as usize];
             metrics = vec![
                 MetricItem::new("Block Height", s.height.to_string())
                     .subtitle("STARFISH")
@@ -385,17 +389,28 @@ impl WorkspaceWindow {
                 MetricItem::new("Verifiers", active).subtitle("Active"),
                 MetricItem::new("Staked Seats", s.staked_seats.to_string()).subtitle("Seats"),
             ];
-            let checked = chrono::DateTime::from_timestamp(s.fetched_at_unix as i64, 0);
-            pools = format!("Last checked {}", checked.unwrap_or_default());
+            pools = format!(
+                "Last checked {}",
+                chrono::DateTime::from_timestamp(s.fetched_at_unix as i64, 0).unwrap_or_default()
+            );
             for p in &s.pools {
-                let (a, pl, cp) = (&p.symbol, &p.pool_formatted, &p.cap_formatted);
-                let (pr, yl) = (&p.share_price_formatted, &p.yield_formatted);
-                pools += &format!("\n{a} {pl}/{cp} · share {pr} · yield {yl}");
+                pools += &format!(
+                    "\n{} {}/{} · share {} · yield {}",
+                    p.symbol,
+                    p.pool_formatted,
+                    p.cap_formatted,
+                    p.share_price_formatted,
+                    p.yield_formatted
+                );
             }
         }
         let fetch = Format::pick(t.live_req.is_some(), "Cancel", "Fetch Live via Tor");
-        let live = action("tacit-live", fetch, blocked, Job::Live);
-        rows.push(Row::sub("STARFISH V2 Pools", pools, live, cx));
+        rows.push(Row::sub(
+            "STARFISH V2 Pools",
+            pools,
+            tacit_btn("tacit-live", fetch, blocked, Job::Live, cx),
+            cx,
+        ));
         let count = Format::pick(t.vault_loaded, &t.archive_summary, "Vault not loaded");
         let mut detail = format!("{count} · Archive checks exclude Ziren and SP1 proofs.");
         if t.contracts_expanded {
@@ -403,40 +418,50 @@ impl WorkspaceWindow {
                 detail += &format!("\n{} · {}", c.label, c.address);
             }
         }
+        let toggle = self.state_button(
+            "tacit-contracts",
+            Format::pick(t.contracts_expanded, "Hide Contracts", "Show Contracts"),
+            false,
+            |s| s.tacit.contracts_expanded ^= true,
+            cx,
+        );
+        let vault_btns = [
+            ("tacit-load", "Load Vault", Job::Load),
+            ("tacit-reconcile", "Reconcile", Job::Reconcile),
+            ("tacit-import", "Import Archive…", Job::Import),
+        ];
         let actions = UiSurface::bar()
-            .child(action("tacit-load", "Load Vault", locked, Job::Load))
-            .child(action(
-                "tacit-reconcile",
-                "Reconcile",
-                locked,
-                Job::Reconcile,
-            ))
-            .child(action(
-                "tacit-import",
-                "Import Archive…",
-                locked,
-                Job::Import,
-            ))
+            .children(vault_btns.map(|(id, l, j)| tacit_btn(id, l, locked, j, cx)))
             .child(toggle);
-        let ttl = "Bookmark Vault (0600) & Contracts";
         rows.push(Row::selectable(
             "tacit-pinned-contracts",
-            ttl,
+            "Bookmark Vault (0600) & Contracts",
             detail,
             false,
             actions,
             cx,
         ));
         for (i, note) in notes.iter().enumerate() {
-            let job = Job::Remove(note.bookmark.clone());
-            let rm = action(&format!("tacit-remove-{i}"), "Remove", locked, job);
             let dest = Format::middle_truncate(&note.destination, 16);
-            let t = format!("Block {} · Move {} · {dest}", note.block, note.position);
-            rows.push(Row::sub(t, note_valuation_summary(note, view), rm, cx));
+            let rm = tacit_btn(
+                format!("tacit-remove-{i}"),
+                "Remove",
+                locked,
+                Job::Remove(note.bookmark.clone()),
+                cx,
+            );
+            rows.push(Row::sub(
+                format!("Block {} · Move {} · {dest}", note.block, note.position),
+                note_valuation_summary(note, view),
+                rm,
+                cx,
+            ));
         }
         for op in ops.iter().take(8) {
-            let dest = Format::middle_truncate(&op.destination, 16);
-            let ph = op_phase_label(op.phase);
+            let (dest, ph) = (
+                Format::middle_truncate(&op.destination, 16),
+                op_phase_label(op.phase),
+            );
             let mut sub = format!(
                 "{} {} → {dest} · epoch {}",
                 op.amount_human, op.asset, op.approval_binding.policy_epoch
@@ -446,13 +471,20 @@ impl WorkspaceWindow {
             } else if let Some(ref err) = op.error_message {
                 sub += &format!(" · {err}");
             }
-            let key = format!("{} · {ph}", op.kind.op_key());
-            rows.push(Row::kv_sub(key, sub, ph, cx));
+            rows.push(Row::kv_sub(
+                format!("{} · {ph}", op.kind.op_key()),
+                sub,
+                ph,
+                cx,
+            ));
         }
         let addr = st.recipient_draft.trim();
         let mut pq = "Check an Ethereum address on four chains via Tor.".to_owned();
-        let same = |r: &&PqCoverageReport| r.account.eq_ignore_ascii_case(addr);
-        if let Some(r) = t.pq_report.as_ref().filter(same) {
+        if let Some(r) = t
+            .pq_report
+            .as_ref()
+            .filter(|r| r.account.eq_ignore_ascii_case(addr))
+        {
             pq = format!("{} / {} protected", r.protected_count, r.total_chains);
             if r.contested_count > 0 {
                 pq += &format!(" · {} contested", r.contested_count);
@@ -461,41 +493,57 @@ impl WorkspaceWindow {
                 pq += &format!("\n{}: {}", c.chain_name, c.status);
             }
         }
-        let pq_l = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
-        let check = action("tacit-pq", pq_l, blocked, Job::Pq);
-        rows.push(Row::sub("ERC-8810 PQ Backup", pq, check, cx));
-        rows.push(match &st.inputs {
-            Some(inp) => Row::field_strip([UiSurface::flex_input(
-                "tacit-address",
-                260.,
-                &inp.recipient,
-                false,
-            )
-            .into_any_element()]),
-            None => Row::field_strip([self.edit_inputs("tacit-edit", "Enter Address…", cx)]),
-        });
+        let pq_lbl = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
+        rows.push(Row::sub(
+            "ERC-8810 PQ Backup",
+            pq,
+            tacit_btn("tacit-pq", pq_lbl, blocked, Job::Pq, cx),
+            cx,
+        ));
+        rows.push(Row::field_strip([match &st.inputs {
+            Some(inp) => UiSurface::flex_input("tacit-address", 260., &inp.recipient, false)
+                .into_any_element(),
+            None => self.edit_inputs("tacit-edit", "Enter Address…", cx),
+        }]));
         let mut best = format!("Factory {CREATEX_FACTORY} · {} salts", t.vanity_iterations);
         if let Some(r) = &t.vanity_best {
-            let (bits, gas) = (r.leading_zero_bits, r.calldata_gas_saved);
-            let (addr, salt) = (&r.predicted_address, &r.salt);
-            best += &format!("\n{addr} · {bits} zero bits · ~{gas} gas saved\nSalt {salt}");
+            best += &format!(
+                "\n{} · {} zero bits · ~{} gas saved\nSalt {}",
+                r.predicted_address, r.leading_zero_bits, r.calldata_gas_saved, r.salt
+            );
         }
-        let step = self.state_button("tacit-vanity-step", "Mine 512 Salts", locked, mine, cx);
-        let (vid, vttl) = ("tacit-vanity-best-readout", "CreateX Vanity Salt Miner");
-        rows.push(Row::selectable(vid, vttl, best, true, step, cx));
-        let p_lbl = Format::pick(t.pool_mining_opt_in, "Pool Opt-In On", "Local Only");
-        let flip_p = |s: &mut PrivateFundsUiState| s.tacit.pool_mining_opt_in ^= true;
-        let pool = self.state_button("tacit-pool-optin", p_lbl, !can_pool, flip_p, cx);
+        let mine_btn = self.state_button("tacit-vanity-step", "Mine 512 Salts", locked, mine, cx);
+        rows.push(Row::selectable(
+            "tacit-vanity-best-readout",
+            "CreateX Vanity Salt Miner",
+            best,
+            true,
+            mine_btn,
+            cx,
+        ));
+        let pool = self.state_button(
+            "tacit-pool-optin",
+            Format::pick(t.pool_mining_opt_in, "Pool Opt-In On", "Local Only"),
+            !can_pool,
+            |s| s.tacit.pool_mining_opt_in ^= true,
+            cx,
+        );
         const DIRS: &[&str] = &["tacit", "binaries", ""];
-        let chk = |w: &Self| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS);
-        let rec = |s: &mut PrivateFundsUiState, ok| s.tacit.prover_binary_verified = ok;
-        let lbls = ("Binary Verified", "Verify Local Binary");
-        let flgs = (t.prover_binary_verified, Btn::Primary, locked);
-        let verify = self.verify_button("tacit-verify-prover", lbls, flgs, chk, rec, cx);
-        let sub = "Verifies the installed tacit-prover binary against the bundled SHA-256 \
-                   manifest. Subprocess launch is not enabled in GPUI yet.";
-        let buttons = Btn::pair(pool, verify);
-        rows.push(Row::sub("Local tacit-prover Binary", sub, buttons, cx));
+        let verify = self.verify_button(
+            "tacit-verify-prover",
+            ("Binary Verified", "Verify Local Binary"),
+            (t.prover_binary_verified, Btn::Primary, locked),
+            |w| w.verify_sidecar("CLOAK_TACIT_PROVER_BIN", "tacit-prover", DIRS),
+            |s, ok| s.tacit.prover_binary_verified = ok,
+            cx,
+        );
+        rows.push(Row::sub(
+            "Local tacit-prover Binary",
+            "Verifies the installed tacit-prover binary against the bundled SHA-256 manifest. \
+             Subprocess launch is not enabled in GPUI yet.",
+            Btn::pair(pool, verify),
+            cx,
+        ));
         let (tone, title, body) = recovery_advisory(snap, notes.len());
         FormPageBuilder::new("tacit-panel")
             .gap(12.)
