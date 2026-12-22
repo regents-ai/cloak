@@ -141,24 +141,20 @@ impl WorkspaceWindow {
         work: impl FnOnce(&DesktopService) -> McpBgResult + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let (locked, g) = {
-            let s = self.session.read(cx);
-            (s.locked, s.service_generation)
+        let Some((stamp, _, _)) = self.guard_apps_mutation(
+            super::PostureRequirement::UnlockedLocal,
+            "changing MCP servers",
+            cx,
+        ) else {
+            return;
         };
-        if locked {
-            return self.apps_note(
-                NoticeTone::SecurityOrange,
-                "Unlock Cloak before modifying external MCP servers.",
-                cx,
-            );
-        }
+        let g = stamp.service_generation;
         let st = self.apps_ui_mut(cx);
         if clear_cfg {
             st.mcp_config_server_id = None;
         }
         let slot = st.slot_mut(Slot::McpAction);
-        let seq = slot.next();
-        slot.busy = true;
+        let Some(seq) = slot.try_start() else { return };
         cx.notify();
         let svc = self.service.clone();
         spawn_bg_apply(
@@ -545,17 +541,19 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (snap, busy, locked) = (
-            &ui.external_mcp,
-            ui.slot(Slot::McpAction).busy,
-            stamp.locked,
-        );
+        let preview = self.is_any_break_ui_active(cx);
+        let locked = stamp.locked || preview;
+        let empty = ExternalMcpSnapshot::default();
+        let snap = if locked { &empty } else { &ui.external_mcp };
+        let busy = ui.slot(Slot::McpAction).busy;
         let catalog = if snap.catalog.is_empty() {
             cloak_core::external_mcp::popular_mcp_catalog()
         } else {
             snap.catalog.clone()
         };
-        let posture = if locked {
+        let posture = if preview {
+            None
+        } else if locked {
             Some((
                 NoticeTone::SecurityOrange,
                 "Cloak is locked",
@@ -570,8 +568,8 @@ impl WorkspaceWindow {
         } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
             Some((
                 NoticeTone::Neutral,
-                "Local-only posture active",
-                "Local stdio MCP servers (such as Zotero, Obsidian, and Filesystem) stay available; remote HTTPS servers are blocked.",
+                "Local only",
+                "Remote servers are unavailable.",
             ))
         } else {
             None
@@ -584,7 +582,7 @@ impl WorkspaceWindow {
             "mcp-hub-refresh-all",
             Format::pick(busy, "Working…", "Refresh All"),
             Btn::Ghost,
-            locked || busy,
+            locked || busy || snap.servers.is_empty(),
             |t, cx| {
                 t.run_mcp(
                     false,
@@ -613,9 +611,10 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let hdr = PageHeader::new("External MCP Hub").compact()
-            .subtitle("Connect local or remote MCP servers behind Cloak's automatic secret blocking, PII masking, and per-tool policies.")
-            .right(ref_all).render(cx);
+        let hdr = PageHeader::new("MCP Hub")
+            .compact()
+            .right(ref_all)
+            .render(cx);
         let manual = Btn::pair(
             Btn::v_win(
                 "mcp-hub-add-custom",

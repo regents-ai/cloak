@@ -453,13 +453,11 @@ impl WorkspaceWindow {
                 .disabled(dis)
             }));
         let preset_sub = if is_beginner {
-            "Focuses the sidebar on Chat, Local, Cloud, and Apps. All sections stay reachable via \
-             Search, Command Wheel, or Show All."
+            "Chat, Local, Cloud and Apps. Search still finds all sections."
         } else if is_all {
-            "Showing all workspaces in the sidebar. Switch to Beginner Mode to declutter anytime."
+            "All sections are visible."
         } else {
-            "Custom sidebar layout active. Keep customizing below, or restore all workspaces in \
-             one click."
+            "Custom selection."
         };
         let preset_ctrl = UiSurface::row_wrap()
             .gap_1()
@@ -530,7 +528,11 @@ impl WorkspaceWindow {
         });
     }
 
-    fn restore_all_sidebar_spheres(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn beginner_sidebar(&self, cx: &mut App) -> bool {
+        is_beginner_preset(&self.settings_entry(cx).1.hidden_spheres)
+    }
+
+    pub(crate) fn restore_all_sidebar_spheres(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.update_hidden_spheres(w, cx, |h| h.clear());
     }
 

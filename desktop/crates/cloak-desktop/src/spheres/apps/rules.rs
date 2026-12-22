@@ -188,20 +188,6 @@ impl WorkspaceWindow {
         );
     }
 
-    fn dispatch_cloud_tool_change(
-        &self,
-        tid: &'static str,
-        route: DoorRoute,
-        ch: ToolChange,
-        reg: Option<(Uuid, Uuid)>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(e) = self.service.cloud_routing_set_enabled(true, Some(route)) {
-            self.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-        }
-        self.dispatch_tool_change(tid, ch, reg, cx);
-    }
-
     fn dispatch_tool_change(
         &self,
         tid: &'static str,
@@ -543,16 +529,16 @@ impl WorkspaceWindow {
         let scan_lbl = Format::pick(
             scan_busy,
             "Scanning…",
-            Format::pick(ui.tools_scanned, "Re-scan PATH", "Scan PATH (Read-Only)"),
+            Format::pick(ui.tools_scanned, "Rescan", "Find Apps"),
         );
         let hero_sw = ui_sw(
             "apps-incognito-hero-switch",
-            "Toggle Cloak Incognito Conduit",
+            "Allow connected apps",
             (on, !can_mut),
             cx.listener(|t, c: &bool, _, cx| t.toggle_incognito(*c, cx)),
         );
         let hero_sub = format!(
-            "http://127.0.0.1:{port} · {} · {} wired",
+            "{} · localhost:{port} · {} configured",
             door_status_label(stamp, paused, &door),
             Format::plural(wired_n, "app", "apps")
         );
@@ -564,11 +550,8 @@ impl WorkspaceWindow {
             |t, cx| t.trigger_tool_scan_async(true, cx),
             cx,
         );
-        let wirer_hdr = PageHeader::new(format!("Coding Agents ({} supported)", tools.len()))
+        let wirer_hdr = PageHeader::new("Coding Agents")
             .compact()
-            .subtitle(
-                "Local and cloud wiring, Context MCP, and per-app rules with reversible backups.",
-            )
             .right(scan_btn)
             .render(cx);
         let cloud = self.service.cloud_routing_snapshot();
@@ -585,35 +568,48 @@ impl WorkspaceWindow {
         } else {
             Vec::new()
         };
-        let (unconn, agent_rows) =
-            self.coding_agent_rows(ui, tools, &cloud, (stamp, can_mut, paused), cx);
+        let (unconn, agent_rows) = self.coding_agent_rows(
+            ui,
+            tools,
+            &cloud,
+            (can_mut, paused, door.running && !stamp.offline),
+            cx,
+        );
         let batch_route = cloud.selected_route;
         let batch_lbl = cloud.route_label.clone();
-        let batch_dis = !can_mut || ui.slot(Slot::Wire).busy || cloud.blocked || stamp.offline;
+        let batch_dis = !can_mut || ui.slot(Slot::Wire).busy;
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
-            .sub("Cloak Incognito Conduit", hero_sub,
-                Btn::pair(UiSurface::quiet(Format::pick(on, "On", "Paused"), cx), hero_sw).gap_2(), cx)
+            .sub("Connected Apps", hero_sub, hero_sw, cx)
             .when(door.pause_save_pending, |b| {
                 let act = ("apps-pause-retry", "Retry", Btn::Primary, !can_mut);
-                b.view_action("Paused · Not saved", "Restarting Cloak may restore access.", act, |t, cx| {
-                    if let Err(e) = t.service.retry_door_pause_save() {
-                        t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                    }
-                    t.refresh_all_stores(cx);
-                }, cx)
+                b.view_action(
+                    "Paused · Not saved",
+                    "Restarting Cloak may restore access.",
+                    act,
+                    |t, cx| {
+                        if let Err(e) = t.service.retry_door_pause_save() {
+                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                        }
+                        t.refresh_all_stores(cx);
+                    },
+                    cx,
+                )
             })
-            .when(!on && !door.pause_save_pending, |b| {
-                let body = format!("All localhost:{port} requests from coding tools are paused until resumed.");
-                b.row(PostureBanner::new(NoticeTone::SecurityOrange, "Connected Apps paused").body(body).padded(cx))
+            .when(normal && !stamp.locked && !door.running && on, |b| {
+                b.when_some(door.last_error.as_deref(), |b, e| {
+                    b.row(
+                        PostureBanner::new(
+                            NoticeTone::SecurityOrange,
+                            "Couldn’t start Connected Apps",
+                        )
+                        .body(e.to_owned())
+                        .padded(cx),
+                    )
+                })
             })
-            .section_sub(
-                "apps-quick-connect-cloud-card",
-                "Cloud Routing",
-                "Route connected coding agents through Boundless or any cloud provider, with Tor and daily caps.",
-                cx,
-            );
+            .bare_section("apps-quick-connect-cloud-card", cx);
         page = self
             .add_quick_connect(page, ui, &cloud, (stamp, can_mut), window, cx)
             .standalone(wirer_hdr, cx)
@@ -627,32 +623,35 @@ impl WorkspaceWindow {
             )
             .bare_section("apps-14-wirers-group", cx)
             .empty_fallback("No coding tools detected on PATH yet.")
-            .when(!unconn.is_empty(), |b| {
-                let act = (
-                    "qc-connect-all-btn",
-                    format!("Connect All {} Detected to {batch_lbl}", unconn.len()),
-                    Btn::Primary,
-                    batch_dis,
-                );
-                b.view_action(
-                    "One-click batch setup",
-                    format!("Wires detected coding agents to {batch_lbl} with reversible backups."),
-                    act,
-                    move |t, cx| {
-                        let ids = unconn.clone();
-                        t.run_wire_op(
-                            "connecting detected coding agents",
-                            None,
-                            true,
-                            move |s, g, p, port| {
-                                execute_batch_cloud_connect(&s, g, ids, batch_route, &p, port)
-                            },
-                            cx,
-                        );
-                    },
-                    cx,
-                )
-            })
+            .when(
+                cloud.enabled && !cloud.blocked && door.running && !unconn.is_empty(),
+                |b| {
+                    let act = (
+                        "qc-connect-all-btn",
+                        format!("Connect to {batch_lbl}"),
+                        Btn::Primary,
+                        batch_dis,
+                    );
+                    b.view_action(
+                        Format::plural(unconn.len(), "compatible app", "compatible apps"),
+                        "Cloak backs up each configuration before connecting.",
+                        act,
+                        move |t, cx| {
+                            let ids = unconn.clone();
+                            t.run_wire_op(
+                                "connecting detected coding agents",
+                                None,
+                                true,
+                                move |s, g, p, port| {
+                                    execute_batch_cloud_connect(&s, g, ids, batch_route, &p, port)
+                                },
+                                cx,
+                            );
+                        },
+                        cx,
+                    )
+                },
+            )
             .rows(agent_rows);
         page = self
             .add_per_app_spending(page, ui, tools, (stamp, can_mut), window, cx)
@@ -972,16 +971,16 @@ impl WorkspaceWindow {
     ) -> FormPageBuilder {
         let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
         let status = if stamp.offline {
-            "Offline Session active — cloud routing disabled".to_owned()
+            "Off · Offline session".to_owned()
         } else if cloud.enabled {
             let tr = Format::pick(
                 cloud.token_tor,
-                Format::pick(cloud.tor_available, "Tor", "Tor (starting)"),
+                Format::pick(cloud.tor_available, "Tor", "Tor unavailable"),
                 "Cloud Direct",
             );
-            format!("On · {r_lbl} · {tr} · {}", cloud.allowance_label)
+            format!("{r_lbl} · {tr}")
         } else {
-            format!("Off · Local only (selected provider: {r_lbl})")
+            format!("Off · {r_lbl} selected")
         };
         let master_sw = ui_sw(
             "qc-master-cloud-switch",
@@ -1040,7 +1039,7 @@ impl WorkspaceWindow {
                 Format::pick(
                     ui.quick_connect_show_all_providers,
                     "Fewer",
-                    "All 23 Providers…",
+                    "All Providers…",
                 ),
                 |t, cx| {
                     t.update_apps_ui(cx, |st| {
@@ -1107,17 +1106,13 @@ impl WorkspaceWindow {
                 },
                 cx,
             ));
-        let prov_row = Row::new("Cloud provider")
-            .subtitle("Works across Boundless & every cloud rail in Cloak.")
+        let prov_row = Row::new("Provider")
             .stacked(true)
             .trailing(pills)
             .render(cx);
-        let allow_sub = format!(
-            "{} · Toggle Tor/Cloud or set per-app daily caps anytime.",
-            cloud.allowance_label
-        );
+        let allow_sub = cloud.allowance_label.clone();
         b = b
-            .sub(format!("Cloud Routing · {r_lbl}"), status, hdr_ctrl, cx)
+            .sub("Cloud Routing", status, hdr_ctrl, cx)
             .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
                 b.row(n)
             })
@@ -1141,7 +1136,7 @@ impl WorkspaceWindow {
             );
             b = b.input_action(
                 "Custom per-app daily cap (USD)",
-                "Checked integer decimal parser (e.g. 50 or 125.50).",
+                "USD per app, e.g. 50 or 125.50.",
                 "qc-custom-cap-input",
                 &inp,
                 btn,

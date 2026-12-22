@@ -983,13 +983,13 @@ pub fn door_status_label(
     door: &DoorGatewaySnapshot,
 ) -> &'static str {
     if stamp.locked || door.suspended {
-        "Locked — suspended until unlock"
+        "Locked"
     } else if stamp.offline {
-        "Offline — all network requests blocked"
+        "Offline"
     } else if paused {
-        "Paused — all app requests blocked"
+        "Paused"
     } else if door.running {
-        "Listening on loopback"
+        "Listening"
     } else {
         "Stopped"
     }
@@ -1795,7 +1795,7 @@ pub fn execute_tool_change(
             };
             return Err(format!("{err} (reverted {what})."));
         }
-        Ok(summary)
+        Ok((summary, key))
     };
     let route_cloud = |id, rev, route, daily_cap| {
         service.edit_connected_app(
@@ -1826,29 +1826,20 @@ pub fn execute_tool_change(
         ToolChange::WireCloud { route, daily_cap } => {
             let dir = backup_dir(false)?;
             let effective = cloud_route_effective_for_tool(spec.id, route);
-            let summary = with_key(&dir, false, &|key| {
+            let (summary, key) = with_key(&dir, false, &|key| {
                 wire_standard_tool(spec, &env, key, &dir, false)
             })?;
-            let key = wired_tool_key(spec.id, profile, home, true);
             let (apps, err) = service.connected_app_rules();
             if let Some(err) = err {
                 return Err(err);
             }
-            let app = key
-                .as_ref()
-                .and_then(|k| {
-                    apps.iter()
-                        .find(|a| a.effective.is_some() && a.saved.matches_key(k.as_str()))
-                })
-                .or_else(|| {
-                    apps.iter()
-                        .find(|a| a.effective.is_some() && a.saved.name == spec.name)
-                });
-            if let Some(app) = app {
-                route_cloud(app.saved.id, app.revision, effective, daily_cap)?;
-            }
+            let app = apps
+                .iter()
+                .find(|a| a.effective.is_some() && a.saved.matches_key(key.as_str()))
+                .ok_or("The connection changed. Rescan before choosing a provider.")?;
+            route_cloud(app.saved.id, app.revision, effective, daily_cap)?;
             Ok(format!(
-                "Connected {} to {}. {summary}",
+                "Configured {} for {}. {summary}",
                 spec.name,
                 cloud_route_short_label(effective)
             ))
@@ -1917,6 +1908,7 @@ pub fn execute_tool_change(
                 .map_err(|e| format!("Could not wire Hermes: {e}"))?;
                 Ok(with_hint(out.wire.summary, out.wire.launch_hint))
             })
+            .map(|(summary, _)| summary)
         }
         ToolChange::ContextMcp(enable) => {
             let dir = backup_dir(true)?;
@@ -1946,6 +1938,7 @@ pub fn execute_tool_change(
                     .map_err(|e| format!("Could not wire Context MCP for {}: {e}", spec.name))
                 }
             })
+            .map(|(summary, _)| summary)
         }
     }
 }
@@ -1958,7 +1951,6 @@ pub fn execute_batch_cloud_connect(
     profile: &str,
     port: u16,
 ) -> Result<String, String> {
-    let _ = svc.cloud_routing_set_enabled(true, Some(route));
     let (mut connected, mut errors) = (0usize, Vec::new());
     for tool_id in tool_ids {
         let change = ToolChange::WireCloud {

@@ -2491,6 +2491,20 @@ impl WorkspaceWindow {
             .gap_1p5()
             .items_center()
             .flex_wrap()
+            .when(
+                !sess.locked && !self.is_any_break_ui_active(cx) && self.beginner_sidebar(cx),
+                |row| {
+                    row.child(
+                        topbar_toggle_btn(
+                            ("topbar-exit-beginner", "Exit Beginner Mode", "Show All"),
+                            BrandMark::icon(LucideIcon::LayoutGrid, 13.).into_any_element(),
+                            (false, false, compact),
+                            cx.listener(|this, _, w, cx| this.restore_all_sidebar_spheres(w, cx)),
+                        )
+                        .tooltip("Exit Beginner Mode and show all sections"),
+                    )
+                },
+            )
             .child(quick_btn)
             .child(wheel_btn)
             .child(agents_btn)

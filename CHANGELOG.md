@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Connecting a coding app now leaves other apps’ routes and pause settings alone. Beginner Mode has a Show All shortcut.
 - Added the optional Peer Bridge pack. Handoffs require an enabled project. Approvals are recorded before delivery so an interrupted handoff stays under review.
 - Chat puts installed models first and lets you keep the current conversation when switching. Regents can open an isolated local draft. Coding agents have one list, and Work clears stale Antseed actions on return. Windows packaging respects the selected Tor folder.
 - Model Studio can inspect and import local GGUF files in Local Only. Chat remembers titles after interruption and formats completed replies, with code copying and confirmation before opening links.

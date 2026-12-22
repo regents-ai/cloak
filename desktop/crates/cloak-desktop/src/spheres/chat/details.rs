@@ -246,7 +246,7 @@ fn prefs_tab(t: &ConversationThread, cx: &App) -> Stateful<Div> {
     if t.exclude_personal_context {
         b = b.banner(
             NoticeTone::SecurityOrange,
-            "Isolated Work thread: Personal AI Profile & local memory are excluded.",
+            "Personal profile and local memory are excluded.",
             None,
             cx,
         );

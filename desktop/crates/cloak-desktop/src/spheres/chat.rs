@@ -1416,7 +1416,7 @@ fn collect_guidance_items(
         );
     }
     if let Some(tr) = t.filter(|t| t.exclude_personal_context || t.return_destination.is_some()) {
-        let mut lbl = "Isolated Work thread · Local only · Personal AI Profile excluded".to_owned();
+        let mut lbl = "Local only · Personal profile excluded".to_owned();
         if let Some(s) = tr.work_source_context.as_deref() {
             lbl.push_str(&format!(" · {s}"));
         }

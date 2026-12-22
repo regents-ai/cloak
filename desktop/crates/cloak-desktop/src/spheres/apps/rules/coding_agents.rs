@@ -40,7 +40,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tools: &[CodingToolUiRow],
         cloud: &CloudAgentRoutingSnapshot,
-        (stamp, can_mut, paused): (AppsPostureStamp, bool, bool),
+        (can_mut, paused, live): (bool, bool, bool),
         cx: &mut Context<Self>,
     ) -> (Vec<&'static str>, Vec<AnyElement>) {
         let mode = self.break_ui_mode(cx);
@@ -61,6 +61,9 @@ impl WorkspaceWindow {
                 t.detected
                     && !t.wired
                     && !t.wsl
+                    && !t.per_app_local_only
+                    && !t.per_app_paused
+                    && !t.removed
                     && t.id != "hermes"
                     && cloud_route_compatibility_for_app(t.id, route).compatible
             })
@@ -74,7 +77,7 @@ impl WorkspaceWindow {
                     ui,
                     tool,
                     cloud,
-                    (stamp, can_mut, paused, worst && i == 0),
+                    (can_mut, paused, live, worst && i == 0),
                     cx,
                 )
             })
@@ -87,7 +90,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         tool: &CodingToolUiRow,
         cloud: &CloudAgentRoutingSnapshot,
-        (stamp, can_mut, paused, worst_first): (AppsPostureStamp, bool, bool, bool),
+        (can_mut, paused, live, worst_first): (bool, bool, bool, bool),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
@@ -103,7 +106,12 @@ impl WorkspaceWindow {
             alt.unwrap_or(route)
         };
         let t_lbl = cloud_route_short_label(target);
-        let cloud_ready = tid != "hermes" && cloud.enabled && !cloud.blocked && !stamp.offline;
+        let cloud_ready = tid != "hermes"
+            && cloud.enabled
+            && !cloud.blocked
+            && !tool.per_app_local_only
+            && !tool.per_app_paused
+            && !tool.removed;
         let cloud_matched = tool.wired
             && compat.compatible
             && !tool.per_app_local_only
@@ -111,8 +119,10 @@ impl WorkspaceWindow {
             && tool.configured_route == Some(target);
         let (pill_lbl, pill_tone) = if tool.removed {
             ("Removed", NoticeTone::SecurityOrange)
-        } else if tool.per_app_paused {
+        } else if tool.wired && (paused || tool.per_app_paused) {
             ("Paused", NoticeTone::SecurityOrange)
+        } else if tool.wired && !live {
+            ("Configured", NoticeTone::Neutral)
         } else if tool.wired && tool.per_app_local_only {
             ("Local only", NoticeTone::InfoBlue)
         } else if tool.wired && cloud_ready && !compat.compatible {
@@ -127,7 +137,7 @@ impl WorkspaceWindow {
         } else if tool.detected {
             ("Detected", NoticeTone::Neutral)
         } else {
-            ("Not installed", NoticeTone::Neutral)
+            ("Not detected", NoticeTone::Neutral)
         };
         let mut detail = tool.subtitle(worst_first);
         if cloud_ready
@@ -140,82 +150,71 @@ impl WorkspaceWindow {
             detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
         }
         let busy_this = ui.wire_tool == Some(tid);
-        let (primary_kind, p_id, p_lbl, p_kind, p_dis, p_cloud, p_ch) =
-            if !tool.wired && cloud_ready {
-                let lbl = if busy_this {
-                    "Connecting…".into()
-                } else if !compat.compatible {
-                    format!("Connect via {t_lbl}")
-                } else {
-                    Format::pick(tool.detected, "Connect", "Wire Config").into()
-                };
-                (
-                    ToolPrimary::CloudConnect,
-                    format!("qc-connect-{tid}"),
-                    lbl,
-                    Btn::active_kind(tool.detected && compat.compatible),
-                    dis_w || (!compat.compatible && alt.is_none()),
-                    Some(target),
-                    ToolChange::WireCloud {
-                        route: target,
-                        daily_cap: None,
-                    },
-                )
-            } else if !tool.wired {
-                let lbl = Format::pick(
-                    busy_this,
-                    "Working…",
-                    Format::pick(tool.detected, "Connect", "Wire Config"),
-                );
-                (
-                    ToolPrimary::Wire,
-                    format!("wire-btn-{tid}"),
-                    lbl.into(),
-                    Btn::active_kind(tool.detected),
-                    dis_w,
-                    None,
-                    ToolChange::Wire(true, None),
-                )
-            } else if tool.per_app_paused && !paused && reg.is_some() && !tool.removed {
-                (
-                    ToolPrimary::Resume,
-                    format!("rule-pause-btn-{tid}"),
-                    "Resume".into(),
-                    Btn::Primary,
-                    dis_w,
-                    None,
-                    ToolChange::Rule(AppRuleEdit::Pause(false)),
-                )
-            } else if cloud_ready && !cloud_matched && reg.is_some() && !tool.removed {
-                (
-                    ToolPrimary::SwitchRoute,
-                    format!("qc-switch-{tid}"),
-                    format!("Use {t_lbl}"),
-                    Btn::active_kind(compat.compatible),
-                    dis_w || (!compat.compatible && alt.is_none()),
-                    Some(target),
-                    ToolChange::SwitchRoute { route: target },
-                )
+        let (primary_kind, p_id, p_lbl, p_kind, p_dis, p_ch) = if !tool.wired && cloud_ready {
+            let lbl = if busy_this {
+                "Connecting…".into()
             } else {
-                (
-                    ToolPrimary::Wire,
-                    format!("wire-btn-{tid}"),
-                    Format::pick(busy_this, "Working…", "Disconnect").into(),
-                    Btn::Ghost,
-                    dis_w,
-                    None,
-                    ToolChange::Wire(false, None),
-                )
+                format!("Connect via {t_lbl}")
             };
+            (
+                ToolPrimary::CloudConnect,
+                format!("qc-connect-{tid}"),
+                lbl,
+                Btn::active_kind(tool.detected && compat.compatible),
+                dis_w || (!compat.compatible && alt.is_none()),
+                ToolChange::WireCloud {
+                    route: target,
+                    daily_cap: None,
+                },
+            )
+        } else if !tool.wired {
+            let lbl = Format::pick(
+                busy_this,
+                "Working…",
+                Format::pick(tool.detected, "Connect", "Configure…"),
+            );
+            (
+                ToolPrimary::Wire,
+                format!("wire-btn-{tid}"),
+                lbl.into(),
+                Btn::active_kind(tool.detected),
+                dis_w,
+                ToolChange::Wire(true, None),
+            )
+        } else if tool.per_app_paused && !paused && reg.is_some() && !tool.removed {
+            (
+                ToolPrimary::Resume,
+                format!("rule-pause-btn-{tid}"),
+                "Resume".into(),
+                Btn::Primary,
+                dis_w,
+                ToolChange::Rule(AppRuleEdit::Pause(false)),
+            )
+        } else if cloud_ready && !cloud_matched && reg.is_some() && !tool.removed {
+            (
+                ToolPrimary::SwitchRoute,
+                format!("qc-switch-{tid}"),
+                format!("Use {t_lbl}"),
+                Btn::active_kind(compat.compatible),
+                dis_w || (!compat.compatible && alt.is_none()),
+                ToolChange::SwitchRoute { route: target },
+            )
+        } else {
+            (
+                ToolPrimary::Wire,
+                format!("wire-btn-{tid}"),
+                Format::pick(busy_this, "Working…", "Disconnect").into(),
+                Btn::Ghost,
+                dis_w,
+                ToolChange::Wire(false, None),
+            )
+        };
         let primary_btn = Btn::view(
             p_id,
             p_lbl,
             p_kind,
             p_dis,
-            move |t, cx| match p_cloud {
-                Some(r) => t.dispatch_cloud_tool_change(tid, r, p_ch.clone(), reg, cx),
-                None => t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
-            },
+            move |t, cx| t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
             cx,
         );
         let ctrl = UiSurface::row_wrap()
@@ -256,7 +255,7 @@ impl WorkspaceWindow {
                         let lbl = Format::pick(
                             busy_this,
                             "Working…",
-                            Format::pick(tool.wired, "Disconnect", "Wire Local"),
+                            Format::pick(tool.wired, "Disconnect", "Connect Locally"),
                         );
                         (
                             "wire",

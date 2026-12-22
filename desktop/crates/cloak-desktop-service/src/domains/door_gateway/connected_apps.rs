@@ -110,8 +110,6 @@ impl DesktopService {
                 AppRuleEdit::RouteCloud { route, daily_cap } => {
                     let policy = desired.as_mut().ok_or("This connection was removed.")?;
                     policy.route = Some(route);
-                    policy.local_only = false;
-                    policy.is_paused = false;
                     policy.pinned_to_menu_bar = true;
                     if let Some(cap) = daily_cap {
                         policy.daily_limit_micro_usd = Some(cap);
