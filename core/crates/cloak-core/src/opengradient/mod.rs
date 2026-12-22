@@ -1,10 +1,4 @@
-//! Pure-Rust dual-track OpenGradient integration for Regents Cloak:
-//! - Track 1 (`opengradient_private`): Confidential OHTTP (RFC 9180/9458 + chunked-OHTTP-08)
-//!   via `chat-api.memchat.io` / `chat-api.opengradient.ai` using Developer API Key or CLI-auth
-//!   session (no user wallet), with on-chain `TEERegistry` key resolution & local RSA-PSS verification.
-//! - Track 2 (`opengradient_verified`): Direct x402 inference to on-chain registered TEEs with
-//!   strict X.509 DER TLS certificate pinning, dedicated `WalletKind::OpenGradient` Base `$OPG`
-//!   Permit2 payments, `PRIVATE` (default) or `BATCH_HASHED` settlement, and local RSA-PSS verification.
+//! Pure-Rust dual-track OpenGradient integration for Regents Cloak.
 
 pub mod ohttp;
 pub mod registry;
@@ -17,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{storage::StorageError, surplus::SurplusError, task_grant::CostStatus};
+use crate::{integration_kit::IntegrationHttp, storage::StorageError, surplus::SurplusError, task_grant::CostStatus};
 
 pub const OG_DEVELOPER_OHTTP_PATH: &str = "/api/v1/developer/ohttp";
 pub const OG_CHAT_OHTTP_PATH: &str = "/api/v1/chat/ohttp";
@@ -27,17 +21,18 @@ pub const OG_REGISTRY_RPC_URL: &str = "https://ogevmdevnet.opengradient.ai";
 pub const OG_REGISTRY_CHAIN_ID: u64 = 10740;
 pub const OG_TEE_REGISTRY_ADDRESS: &str = "0x703cB174AEadB35D611858369B4b1111dC9Abda6";
 pub const OG_TEE_TYPE_LLM_PROXY: u8 = 0;
-pub const OG_DEFAULT_EXCLUDED_TEE_IDS: &[&str] = &[
-    "0x381a4c1d64f4b00791881b58ffaec635ce7a1b2d1af6af49ef1c162282e46edf",
-];
+pub const OG_DEFAULT_EXCLUDED_TEE_IDS: &[&str] = &["0x381a4c1d64f4b00791881b58ffaec635ce7a1b2d1af6af49ef1c162282e46edf"];
 pub const OG_BASE_MAINNET_RPC: &str = "https://base-rpc.publicnode.com";
 pub const OG_BASE_CHAIN_ID: u64 = 8453;
 pub const OG_BASE_NETWORK: &str = "eip155:8453";
 pub const OG_BASE_OPG_ADDRESS: &str = "0xFbC2051AE2265686a469421b2C5A2D5462FbF5eB";
 pub const OG_X402_PLACEHOLDER_KEY: &str = "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
 pub const OG_AMBIGUOUS_CHARGE_NOTICE: &str = "Result unknown · charge may have occurred.";
-pub const OG_UPSTREAM_DISCLOSURE: &str =
-    "OHTTP separates your account/IP from your prompt between relay and enclave, but commercial upstream model providers (OpenAI, Anthropic, Google, xAI) still receive plaintext from the proxy enclave.";
+pub const OG_UPSTREAM_DISCLOSURE: &str = concat!(
+    "OHTTP separates your account/IP from your prompt between relay and enclave, ",
+    "but commercial upstream model providers (OpenAI, Anthropic, Google, xAI) still receive ",
+    "plaintext from the proxy enclave."
+);
 
 #[derive(Debug, Error)]
 pub enum OpenGradientError {
@@ -118,16 +113,9 @@ impl OpenGradientError {
     pub fn is_definite_pre_dispatch(&self) -> bool {
         matches!(
             self,
-            Self::ProfileBlocked(_)
-                | Self::NotConfigured
-                | Self::WalletMissing
-                | Self::TorNotQualified(_)
-                | Self::DisallowedUrl(_)
-                | Self::Registry(_)
-                | Self::UnsupportedRequest(_)
-                | Self::PaymentUncertainPending(_)
-                | Self::BudgetRejected(_)
-                | Self::RefreshUncertain(_)
+            Self::ProfileBlocked(_) | Self::NotConfigured | Self::WalletMissing | Self::TorNotQualified(_)
+                | Self::DisallowedUrl(_) | Self::Registry(_) | Self::UnsupportedRequest(_)
+                | Self::PaymentUncertainPending(_) | Self::BudgetRejected(_) | Self::RefreshUncertain(_)
         )
     }
 }
@@ -149,12 +137,8 @@ pub enum OpenGradientSettlementMode {
 
 impl OpenGradientSettlementMode {
     pub const fn wire_value(self) -> &'static str {
-        match self {
-            Self::Private => "private",
-            Self::BatchHashed => "batch",
-        }
+        match self { Self::Private => "private", Self::BatchHashed => "batch" }
     }
-
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "private" => Some(Self::Private),
@@ -272,83 +256,57 @@ pub struct OpenGradientChatResult {
     pub receipt: OpenGradientProofReceipt,
 }
 
-fn parse_https_url_no_creds(
+fn check_https_url(
     raw: &str,
     reject_fragment: bool,
     reject_query: bool,
-) -> Result<(reqwest::Url, String), OpenGradientError> {
-    let url = reqwest::Url::parse(raw.trim()).map_err(|_| OpenGradientError::DisallowedUrl(raw.into()))?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || (reject_fragment && url.fragment().is_some())
-        || (reject_query && url.query().is_some())
+    pred: impl FnOnce(&reqwest::Url, &str) -> bool,
+) -> Result<reqwest::Url, OpenGradientError> {
+    let bad = || OpenGradientError::DisallowedUrl(raw.into());
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| bad())?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || (reject_fragment && url.fragment().is_some()) || (reject_query && url.query().is_some())
     {
-        return Err(OpenGradientError::DisallowedUrl(raw.into()));
+        return Err(bad());
     }
-    let host = url
-        .host_str()
-        .ok_or_else(|| OpenGradientError::DisallowedUrl(raw.into()))?
-        .trim_matches(|c| c == '[' || c == ']')
-        .to_ascii_lowercase();
-    Ok((url, host))
+    let host = url.host_str().ok_or_else(bad)?.trim_matches(['[', ']']).to_ascii_lowercase();
+    if pred(&url, &host) { Ok(url) } else { Err(bad()) }
 }
 
 pub fn validate_opengradient_relay_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower.contains("..") || lower.contains("%2e") || lower.contains("%2f") || lower.contains('\\') {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() || ["..", "%2e", "%2f", "\\"].iter().any(|s| low.contains(s)) {
         return Err(OpenGradientError::DisallowedUrl(raw.into()));
     }
-    let (url, host) = parse_https_url_no_creds(raw, true, false)?;
-    let host_ok = matches!(host.as_str(), "chat-api.memchat.io" | "chat-api.opengradient.ai");
-    let path_ok = matches!(url.path(), OG_DEVELOPER_OHTTP_PATH | OG_CHAT_OHTTP_PATH);
-    if host_ok && path_ok { Ok(url) } else { Err(OpenGradientError::DisallowedUrl(raw.into())) }
+    check_https_url(raw, true, false, |u, h| {
+        matches!(h, "chat-api.memchat.io" | "chat-api.opengradient.ai")
+            && matches!(u.path(), OG_DEVELOPER_OHTTP_PATH | OG_CHAT_OHTTP_PATH)
+    })
 }
 
 pub fn validate_registry_rpc_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
-    let (url, host) = parse_https_url_no_creds(raw, false, false)?;
-    if host == "ogevmdevnet.opengradient.ai" || host.ends_with(".opengradient.ai") {
-        Ok(url)
-    } else {
-        Err(OpenGradientError::DisallowedUrl(raw.into()))
-    }
+    check_https_url(raw, false, false, |_, h| h == "ogevmdevnet.opengradient.ai" || h.ends_with(".opengradient.ai"))
 }
 
 pub fn validate_supabase_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
-    let (url, host) = parse_https_url_no_creds(raw, true, true)?;
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return Err(OpenGradientError::DisallowedUrl(raw.into()));
-    }
-    let allowed = host.ends_with(".supabase.co")
-        || host == "opengradient.ai"
-        || host.ends_with(".opengradient.ai")
-        || host == "memchat.io"
-        || host.ends_with(".memchat.io");
-    if allowed { Ok(url) } else { Err(OpenGradientError::DisallowedUrl(raw.into())) }
+    check_https_url(raw, true, true, |_, h| {
+        h.parse::<std::net::IpAddr>().is_err()
+            && (h.ends_with(".supabase.co") || h == "opengradient.ai" || h.ends_with(".opengradient.ai")
+                || h == "memchat.io" || h.ends_with(".memchat.io"))
+    })
 }
 
 pub fn validate_tee_endpoint_url(raw: &str) -> Result<reqwest::Url, OpenGradientError> {
-    let (url, host) = parse_https_url_no_creds(raw, true, false)?;
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if crate::taskmarket_tempo::is_non_public_ip(ip) {
-            return Err(OpenGradientError::DisallowedUrl(raw.into()));
-        }
-    } else if host == "localhost" || host.ends_with(".local") || host.ends_with(".internal") {
-        return Err(OpenGradientError::DisallowedUrl(raw.into()));
-    }
-    Ok(url)
+    check_https_url(raw, true, false, |_, h| !IntegrationHttp::is_private_or_local_host(h))
 }
 
 pub fn format_wei_18(decimal_wei: &str) -> String {
     let t = decimal_wei.trim().trim_start_matches('0');
-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
-        return "0.0000 OPG".into();
-    }
-    let padded = if t.len() <= 18 { format!("{:0>19}", t) } else { t.to_string() };
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { return "0.0000 OPG".into(); }
+    let padded = if t.len() <= 18 { format!("{t:0>19}") } else { t.to_string() };
     let (whole, frac) = padded.split_at(padded.len() - 18);
-    let whole_trimmed = whole.trim_start_matches('0');
-    let w = if whole_trimmed.is_empty() { "0" } else { whole_trimmed };
-    format!("{w}.{} OPG", &frac[..4])
+    let w = whole.trim_start_matches('0');
+    format!("{}.{} OPG", if w.is_empty() { "0" } else { w }, &frac[..4])
 }
 
 fn opg_decimal_to_wei_inner(opg_str: &str, allow_zero: bool) -> Result<String, OpenGradientError> {
@@ -357,60 +315,45 @@ fn opg_decimal_to_wei_inner(opg_str: &str, allow_zero: bool) -> Result<String, O
         return Err(OpenGradientError::Payment("OPG amount must be a positive decimal number".into()));
     }
     let mut parts = s.split('.');
-    let whole = parts.next().unwrap_or("");
-    let frac = parts.next().unwrap_or("");
-    if parts.next().is_some()
-        || (whole.is_empty() && frac.is_empty())
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !frac.bytes().all(|b| b.is_ascii_digit())
-        || frac.len() > 18
+    let (whole, frac) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if parts.next().is_some() || (whole.is_empty() && frac.is_empty())
+        || !whole.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) || frac.len() > 18
     {
         return Err(OpenGradientError::Payment(format!("invalid OPG decimal amount '{opg_str}'")));
     }
     let combined = format!("{whole}{frac:0<18}");
     let trimmed = combined.trim_start_matches('0');
     if trimmed.is_empty() {
-        if allow_zero {
-            return Ok("0".into());
-        }
-        return Err(OpenGradientError::Payment("OPG amount must be greater than zero".into()));
+        return if allow_zero {
+            Ok("0".into())
+        } else {
+            Err(OpenGradientError::Payment("OPG amount must be greater than zero".into()))
+        };
     }
-    // Validate fits in uint256
     crate::surplus::parse_decimal_uint256_be(trimmed)?;
     Ok(trimmed.to_string())
 }
 
-pub fn opg_decimal_to_wei_string(opg_str: &str) -> Result<String, OpenGradientError> {
-    opg_decimal_to_wei_inner(opg_str, false)
-}
-
+pub fn opg_decimal_to_wei_string(opg_str: &str) -> Result<String, OpenGradientError> { opg_decimal_to_wei_inner(opg_str, false) }
 pub fn opg_decimal_to_wei_string_allowing_zero(opg_str: &str) -> Result<String, OpenGradientError> {
     opg_decimal_to_wei_inner(opg_str, true)
 }
 
 pub fn curated_opengradient_models() -> Vec<OpenGradientModelInfo> {
-    let rows = [
-        ("anthropic/claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", 200_000, true, true),
-        ("anthropic/claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", 200_000, true, true),
-        ("anthropic/claude-opus-4-6", "Claude Opus 4.6", "anthropic", 200_000, true, true),
-        ("openai/gpt-5", "GPT-5", "openai", 256_000, true, true),
-        ("openai/gpt-5-mini", "GPT-5 Mini", "openai", 256_000, true, true),
-        ("openai/gpt-5.4", "GPT-5.4", "openai", 256_000, true, true),
-        ("openai/o3", "o3", "openai", 200_000, true, true),
-        ("google/gemini-2.5-pro", "Gemini 2.5 Pro", "google", 1_000_000, true, true),
-        ("google/gemini-2.5-flash", "Gemini 2.5 Flash", "google", 1_000_000, true, true),
-        ("x-ai/grok-4", "Grok 4", "x-ai", 256_000, true, true),
+    const MODELS: &[(&str, &str, &str, u64)] = &[
+        ("anthropic/claude-haiku-4-5", "Claude Haiku 4.5", "anthropic", 200_000),
+        ("anthropic/claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", 200_000),
+        ("anthropic/claude-opus-4-6", "Claude Opus 4.6", "anthropic", 200_000),
+        ("openai/gpt-5", "GPT-5", "openai", 256_000),
+        ("openai/gpt-5-mini", "GPT-5 Mini", "openai", 256_000),
+        ("openai/gpt-5.4", "GPT-5.4", "openai", 256_000),
+        ("openai/o3", "o3", "openai", 200_000),
+        ("google/gemini-2.5-pro", "Gemini 2.5 Pro", "google", 1_000_000),
+        ("google/gemini-2.5-flash", "Gemini 2.5 Flash", "google", 1_000_000),
+        ("x-ai/grok-4", "Grok 4", "x-ai", 256_000),
     ];
-    rows.into_iter()
-        .map(|(id, name, prov, ctx, tools, structured)| OpenGradientModelInfo {
-            id: id.into(),
-            name: name.into(),
-            upstream_provider: prov.into(),
-            context_length: ctx,
-            supports_tools: tools,
-            supports_structured_outputs: structured,
-            ohttp_supported: true,
-            x402_supported: true,
-        })
-        .collect()
+    MODELS.iter().map(|&(id, name, prov, ctx)| OpenGradientModelInfo {
+        id: id.into(), name: name.into(), upstream_provider: prov.into(), context_length: ctx,
+        supports_tools: true, supports_structured_outputs: true, ohttp_supported: true, x402_supported: true,
+    }).collect()
 }
