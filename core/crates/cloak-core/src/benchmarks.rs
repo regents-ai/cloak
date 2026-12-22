@@ -23,13 +23,13 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::set_owner_only_file_permissions;
-
+use crate::integration_kit::{BoundedHttpError, DirectHttpOptions, IntegrationHttp, TypedStore};
 use crate::jcs::{canonical_jcs_string, parse_strict_json_no_dups};
 #[cfg(target_os = "linux")]
 use crate::models::detect_linux_vram_bytes;
 use crate::models::detect_system_memory_gib;
 use crate::security_profile::SecurityProfile;
+use crate::set_owner_only_file_permissions;
 use crate::storage::{
     make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
     write_owner_only_atomically,
@@ -231,13 +231,12 @@ pub struct BenchAttribution {
 
 impl Default for BenchAttribution {
     fn default() -> Self {
-        Self {
-            anonymous: true,
-            handle: None,
-            x_handle: None,
-            source_url: None,
-        }
+        Self { anonymous: true, handle: None, x_handle: None, source_url: None }
     }
+}
+
+fn clean_opt(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim).filter(|s| !s.is_empty()).map(String::from)
 }
 
 impl BenchAttribution {
@@ -250,15 +249,14 @@ impl BenchAttribution {
         if anonymous {
             return Self::default();
         }
-        let clean = |opt: Option<String>| {
-            opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-        };
-        let clean_x = clean(x_handle).map(|s| s.trim_start_matches('@').to_string()).filter(|s| !s.is_empty());
+        let clean_x = clean_opt(x_handle.as_deref())
+            .map(|s| s.trim_start_matches('@').to_string())
+            .filter(|s| !s.is_empty());
         Self {
             anonymous: false,
-            handle: clean(handle),
+            handle: clean_opt(handle.as_deref()),
             x_handle: clean_x,
-            source_url: clean(source_url),
+            source_url: clean_opt(source_url.as_deref()),
         }
     }
 }
@@ -291,6 +289,14 @@ impl<'de> Deserialize<'de> for BenchSuiteKind {
 }
 
 impl BenchSuiteKind {
+    const fn spec(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Self::SpeedMem => (
+                SPEED_MEM_SUITE_ID, SPEED_MEM_SUITE_VERSION, SPEED_MEM_DIGEST_INPUT, "generation_speed", "Text generation",
+            ),
+            Self::ToolCall => (TOOL_CALL_SUITE_ID, TOOL_CALL_SUITE_VERSION, TOOL_CALL_DIGEST_INPUT, "tool_calling", "Tool calling"),
+        }
+    }
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "speed-mem-v1" | "speed-mem" | "speed" => Some(Self::SpeedMem),
@@ -298,37 +304,13 @@ impl BenchSuiteKind {
             _ => None,
         }
     }
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::SpeedMem => SPEED_MEM_SUITE_ID,
-            Self::ToolCall => TOOL_CALL_SUITE_ID,
-        }
-    }
-
-    pub fn digest_sha256(self) -> String {
-        match self {
-            Self::SpeedMem => sha256_hex_bytes(SPEED_MEM_DIGEST_INPUT.as_bytes()),
-            Self::ToolCall => sha256_hex_bytes(TOOL_CALL_DIGEST_INPUT.as_bytes()),
-        }
-    }
-
+    pub const fn id(self) -> &'static str { self.spec().0 }
+    pub fn digest_sha256(self) -> String { sha256_hex_bytes(self.spec().2.as_bytes()) }
     pub fn metadata(self) -> BenchSuite {
-        match self {
-            Self::SpeedMem => BenchSuite {
-                id: SPEED_MEM_SUITE_ID.into(),
-                version: SPEED_MEM_SUITE_VERSION.into(),
-                digest_sha256: self.digest_sha256(),
-                category: "generation_speed".into(),
-                used_for: "Text generation".into(),
-            },
-            Self::ToolCall => BenchSuite {
-                id: TOOL_CALL_SUITE_ID.into(),
-                version: TOOL_CALL_SUITE_VERSION.into(),
-                digest_sha256: self.digest_sha256(),
-                category: "tool_calling".into(),
-                used_for: "Tool calling".into(),
-            },
+        let (id, version, _, category, used_for) = self.spec();
+        BenchSuite {
+            id: id.into(), version: version.into(), digest_sha256: self.digest_sha256(),
+            category: category.into(), used_for: used_for.into(),
         }
     }
 }
@@ -371,54 +353,28 @@ pub struct StoredBenchReceipt {
 
 // MARK: - Helpers
 
-pub fn sha256_hex_bytes(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
+pub fn sha256_hex_bytes(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }
 pub fn is_lowercase_hex64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
+fn round2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
 
 pub fn machine_slug_for(chip: &str, ram_gib: u32) -> String {
-    let raw = format!("{chip} {ram_gib}gb").to_ascii_lowercase();
-    let mut slug = String::new();
-    let mut last_dash = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-            last_dash = false;
-        } else if !last_dash && !slug.is_empty() {
-            slug.push('-');
-            last_dash = true;
-        }
+    let (mut slug, mut last_dash) = (String::new(), false);
+    for ch in format!("{chip} {ram_gib}gb").to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() { slug.push(ch); last_dash = false; }
+        else if !last_dash && !slug.is_empty() { slug.push('-'); last_dash = true; }
     }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    if slug.is_empty() {
-        format!("machine-{ram_gib}gb")
-    } else {
-        slug
-    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() { format!("machine-{ram_gib}gb") } else { slug.to_string() }
 }
 
 pub fn chip_family_from(brand: &str) -> String {
-    let trimmed = brand.trim();
-    if let Some(rest) = trimmed.strip_prefix("Apple ").or_else(|| trimmed.strip_prefix("apple ")) {
-        let f = rest.trim();
-        if !f.is_empty() {
-            return f.to_string();
-        }
+    let t = brand.trim();
+    if let Some(f) = t.strip_prefix("Apple ").or_else(|| t.strip_prefix("apple ")).map(str::trim) && !f.is_empty() {
+        return f.to_string();
     }
-    if trimmed.is_empty() {
-        "Unknown CPU".into()
-    } else {
-        trimmed.to_string()
-    }
+    if t.is_empty() { "Unknown CPU".into() } else { t.to_string() }
 }
 
 impl BenchHardware {
@@ -427,110 +383,71 @@ impl BenchHardware {
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" }.to_string();
 
         #[cfg(target_os = "macos")]
-        let (os, os_version, chip, form_factor, gpu_vram_gib) = {
-            let brand = run_cmd_trimmed("sysctl", &["-n", "machdep.cpu.brand_string"])
-                .unwrap_or_else(|| "Apple Silicon".into());
-            let ver = run_cmd_trimmed("sw_vers", &["-productVersion"]).unwrap_or_else(|| "26.0".into());
-            let hw_model = run_cmd_trimmed("sysctl", &["-n", "hw.model"]);
-            let ff = generalize_mac_form_factor(hw_model.as_deref());
-            let vram = Some(((ram_gib as f64 * 0.75).round() as u32).max(1));
-            ("macOS".to_string(), ver, brand, ff, vram)
-        };
+        let (os, os_version, chip, form_factor, gpu_vram_gib) = (
+            "macOS".to_string(),
+            run_cmd_trimmed("sw_vers", &["-productVersion"]).unwrap_or_else(|| "26.0".into()),
+            run_cmd_trimmed("sysctl", &["-n", "machdep.cpu.brand_string"]).unwrap_or_else(|| "Apple Silicon".into()),
+            generalize_mac_form_factor(run_cmd_trimmed("sysctl", &["-n", "hw.model"]).as_deref()),
+            Some(((ram_gib as f64 * 0.75).round() as u32).max(1)),
+        );
 
         #[cfg(target_os = "linux")]
-        let (os, os_version, chip, form_factor, gpu_vram_gib) = {
-            let brand = read_linux_cpu_model().unwrap_or_else(|| "Linux CPU".into());
-            let ver = read_linux_os_version().unwrap_or_else(|| "unknown".into());
-            let vram = detect_linux_vram_bytes()
-                .map(|b| (b / (1024 * 1024 * 1024)) as u32)
-                .filter(|g| *g >= 1 && *g <= 2048);
-            ("Linux".to_string(), ver, brand, Some("Linux Desktop".into()), vram)
-        };
-
-        #[cfg(target_os = "windows")]
-        let (os, os_version, chip, form_factor, gpu_vram_gib) = {
-            let brand = std::env::var("PROCESSOR_IDENTIFIER")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "Windows CPU".into());
-            ("Windows".to_string(), "11".to_string(), brand, Some("Windows PC".into()), None)
-        };
-
-        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let (os, os_version, chip, form_factor, gpu_vram_gib) = (
             "Linux".to_string(),
-            "unknown".to_string(),
-            "Unknown CPU".to_string(),
-            None,
+            read_linux_field("/etc/os-release", "VERSION_ID=", None).unwrap_or_else(|| "unknown".into()),
+            read_linux_field("/proc/cpuinfo", "model name", Some(':')).unwrap_or_else(|| "Linux CPU".into()),
+            Some("Linux Desktop".into()),
+            detect_linux_vram_bytes().map(|b| (b / (1024 * 1024 * 1024)) as u32).filter(|g| (1..=2048).contains(g)),
+        );
+
+        #[cfg(target_os = "windows")]
+        let (os, os_version, chip, form_factor, gpu_vram_gib) = (
+            "Windows".to_string(),
+            "11".to_string(),
+            clean_opt(std::env::var("PROCESSOR_IDENTIFIER").ok().as_deref()).unwrap_or_else(|| "Windows CPU".into()),
+            Some("Windows PC".into()),
             None,
         );
 
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        let (os, os_version, chip, form_factor, gpu_vram_gib) =
+            ("Linux".to_string(), "unknown".to_string(), "Unknown CPU".to_string(), None, None);
+
         let chip_family = chip_family_from(&chip);
-        Self {
-            chip,
-            chip_family,
-            ram_gib,
-            gpu_vram_gib,
-            os,
-            os_version,
-            arch,
-            form_factor,
-        }
+        Self { chip, chip_family, ram_gib, gpu_vram_gib, os, os_version, arch, form_factor }
     }
 }
 
 #[cfg(target_os = "macos")]
 fn run_cmd_trimmed(bin: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(bin).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() { None } else { Some(s) }
+    let out = std::process::Command::new(bin).args(args).output().ok().filter(|o| o.status.success())?;
+    clean_opt(Some(&String::from_utf8_lossy(&out.stdout)))
 }
 
 #[cfg(target_os = "macos")]
 fn generalize_mac_form_factor(hw_model: Option<&str>) -> Option<String> {
+    const MODELS: &[(&str, &str)] = &[
+        ("macbookpro", "MacBook Pro"), ("macbookair", "MacBook Air"), ("macmini", "Mac mini"),
+        ("macstudio", "Mac Studio"), ("macpro", "Mac Pro"), ("imac", "iMac"),
+    ];
     let lower = hw_model?.to_ascii_lowercase();
-    if lower.contains("macbookpro") { Some("MacBook Pro".into()) }
-    else if lower.contains("macbookair") { Some("MacBook Air".into()) }
-    else if lower.contains("macmini") { Some("Mac mini".into()) }
-    else if lower.contains("macstudio") { Some("Mac Studio".into()) }
-    else if lower.contains("macpro") { Some("Mac Pro".into()) }
-    else if lower.contains("imac") { Some("iMac".into()) }
-    else if lower.starts_with("mac") { Some("Mac".into()) }
-    else { None }
+    MODELS
+        .iter()
+        .find_map(|&(k, label)| lower.contains(k).then(|| label.into()))
+        .or_else(|| lower.starts_with("mac").then(|| "Mac".into()))
 }
 
 #[cfg(target_os = "linux")]
-fn read_linux_cpu_model() -> Option<String> {
-    let text = fs::read_to_string("/proc/cpuinfo").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("model name")
-            && let Some((_, v)) = rest.split_once(':')
-        {
-            let cleaned = v.trim();
-            if !cleaned.is_empty() {
-                return Some(cleaned.to_string());
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn read_linux_os_version() -> Option<String> {
-    let text = fs::read_to_string("/etc/os-release").ok()?;
-    for line in text.lines() {
-        if let Some(val) = line.strip_prefix("VERSION_ID=") {
-            let cleaned = val.trim().trim_matches('"');
-            if !cleaned.is_empty() {
-                return Some(cleaned.to_string());
-            }
-        }
-    }
-    None
+fn read_linux_field(path: &str, prefix: &str, split_after: Option<char>) -> Option<String> {
+    fs::read_to_string(path).ok()?.lines().find_map(|line| {
+        let rest = line.strip_prefix(prefix)?;
+        let val = match split_after {
+            Some(sep) => rest.split_once(sep)?.1,
+            None => rest,
+        };
+        let cleaned = val.trim().trim_matches('"');
+        (!cleaned.is_empty()).then(|| cleaned.to_string())
+    })
 }
 
 impl BenchModel {
@@ -552,46 +469,28 @@ impl BenchModel {
         draft_model: Option<&str>,
         weights_sha256: Option<&str>,
     ) -> Self {
+        const MAKERS: &[(&str, &str)] = &[
+            ("qwen", "Alibaba"), ("llama", "Meta"), ("gemma", "Google"), ("deepseek", "DeepSeek"),
+            ("mistral", "Mistral"), ("devstral", "Mistral"), ("codestral", "Mistral"),
+            ("inkling", "Regents"), ("bonsai", "Regents"), ("phi", "Microsoft"),
+            ("nemotron", "NVIDIA"), ("glm", "Zhipu"), ("gpt-oss", "OpenAI"),
+        ];
         let clean_id = id.trim().to_string();
         let tail = clean_id.rsplit('/').next().unwrap_or(&clean_id);
-        let display_name = display_name_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| {
-                tail.strip_suffix(".gguf")
-                    .or_else(|| tail.strip_suffix(".GGUF"))
-                    .unwrap_or(tail)
-                    .to_string()
-            });
+        let display_name = clean_opt(display_name_override).unwrap_or_else(|| {
+            tail.strip_suffix(".gguf").or_else(|| tail.strip_suffix(".GGUF")).unwrap_or(tail).to_string()
+        });
         let low = clean_id.to_ascii_lowercase();
-        let maker = if low.contains("qwen") { Some("Alibaba") }
-            else if low.contains("llama") { Some("Meta") }
-            else if low.contains("gemma") { Some("Google") }
-            else if low.contains("deepseek") { Some("DeepSeek") }
-            else if low.contains("mistral") || low.contains("devstral") || low.contains("codestral") { Some("Mistral") }
-            else if low.contains("inkling") || low.contains("bonsai") { Some("Regents") }
-            else if low.contains("phi") { Some("Microsoft") }
-            else if low.contains("nemotron") { Some("NVIDIA") }
-            else if low.contains("glm") { Some("Zhipu") }
-            else if low.contains("gpt-oss") { Some("OpenAI") }
-            else { None }
-            .map(String::from);
-
-        let quantization = quantization_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| infer_quantization(&low));
-
+        let maker = MAKERS.iter().find_map(|&(k, m)| low.contains(k).then(|| m.to_string()));
+        let quantization = clean_opt(quantization_override).unwrap_or_else(|| infer_quantization(&low));
         Self {
             id: clean_id,
             display_name,
             maker,
             quantization,
-            weights_sha256: weights_sha256.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()),
-            adapter_name: adapter_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-            draft_model: draft_model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            weights_sha256: clean_opt(weights_sha256).map(|s| s.to_ascii_lowercase()),
+            adapter_name: clean_opt(adapter_name),
+            draft_model: clean_opt(draft_model),
             openface_infohash_v2: None,
             openface_repo_id: None,
         }
@@ -607,266 +506,137 @@ fn infer_quantization(low: &str) -> String {
         ("4bit", "4-bit"), ("4-bit", "4-bit"), ("3bit", "3-bit"), ("2bit", "2-bit"),
         ("bf16", "BF16"), ("fp16", "FP16"), ("f16", "FP16"),
     ];
-    for (needle, label) in PATTERNS {
-        if low.contains(needle) {
-            return (*label).to_string();
-        }
-    }
-    "unknown".into()
+    PATTERNS.iter().find_map(|&(n, l)| low.contains(n).then(|| l.to_string())).unwrap_or_else(|| "unknown".into())
 }
 
-// MARK: - Fail-Closed Privacy Sanitizer
+// MARK: - Privacy Sanitizer
 
-fn ipv4_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?:^|[^0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:$|[^0-9.])")
-            .expect("valid ipv4 regex")
-    })
-}
-
-fn uuid_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
-            .expect("valid uuid regex")
-    })
-}
-
-fn cloak_key_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)\bcloak-(?:rmcp-)?[0-9a-f]{16,}\b").expect("valid cloak key regex")
-    })
+fn safety_regexes() -> &'static [(Regex, &'static str)] {
+    static RE: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    RE.get_or_init(|| vec![
+        (Regex::new(r"(?i)\bcloak-(?:rmcp-)?[0-9a-f]{16,}\b").expect("cloak key regex"), "Cloak API key token"),
+        (Regex::new(concat!(r"(?:^|[^0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}",
+            r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:$|[^0-9.])")).expect("ipv4 regex"), "IPv4 address"),
+        (Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+            .expect("uuid regex"), "device UUID pattern"),
+    ])
 }
 
 pub fn check_string_safety(value: &str, field_name: &str) -> Result<(), BenchError> {
-    const FORBIDDEN_PATHS: &[&str] = &[
-        "/users/", "/home/", "c:\\users\\", "/var/folders/", "~/", "/private/var/", "/volumes/",
-    ];
-    const FORBIDDEN_SECRETS: &[&str] = &[
-        "sk-", "ghp_", "gho_", "github_pat_", "AKIA", "xoxb-", "xoxp-", "-----BEGIN ", "Bearer ",
-    ];
+    const FORBIDDEN_PATHS: &[&str] = &["/users/", "/home/", "c:\\users\\", "/var/folders/", "~/", "/private/var/", "/volumes/"];
+    const FORBIDDEN_SECRETS: &[&str] = &["sk-", "ghp_", "gho_", "github_pat_", "AKIA", "xoxb-", "xoxp-", "-----BEGIN ", "Bearer "];
     const FORBIDDEN_SERIALS: &[&str] = &["ioplatformserialnumber", "serial_number", "serial:"];
-
     let lower = value.to_ascii_lowercase();
-    for needle in FORBIDDEN_PATHS {
-        if lower.contains(needle) {
-            return Err(BenchError::PrivacyViolation(format!(
-                "local path pattern '{needle}' detected in {field_name}"
-            )));
+    for (haystack, needles, desc) in [
+        (lower.as_str(), FORBIDDEN_PATHS, "local path pattern"),
+        (value, FORBIDDEN_SECRETS, "credential or secret prefix"),
+        (lower.as_str(), FORBIDDEN_SERIALS, "device serial identifier"),
+    ] {
+        if let Some(needle) = needles.iter().find(|&&n| haystack.contains(n)) {
+            return Err(BenchError::PrivacyViolation(format!("{desc} '{needle}' detected in {field_name}")));
         }
     }
-    for needle in FORBIDDEN_SECRETS {
-        if value.contains(needle) {
-            return Err(BenchError::PrivacyViolation(format!(
-                "credential or secret prefix '{needle}' detected in {field_name}"
-            )));
-        }
-    }
-    for needle in FORBIDDEN_SERIALS {
-        if lower.contains(needle) {
-            return Err(BenchError::PrivacyViolation(format!(
-                "device serial identifier '{needle}' detected in {field_name}"
-            )));
-        }
-    }
-    if cloak_key_regex().is_match(value) {
-        return Err(BenchError::PrivacyViolation(format!(
-            "Cloak API key token detected in {field_name}"
-        )));
-    }
-    if ipv4_regex().is_match(value) {
-        return Err(BenchError::PrivacyViolation(format!(
-            "IPv4 address detected in {field_name}"
-        )));
-    }
-    if uuid_regex().is_match(value) {
-        return Err(BenchError::PrivacyViolation(format!(
-            "device UUID pattern detected in {field_name}"
-        )));
+    if let Some((_, desc)) = safety_regexes().iter().find(|(re, _)| re.is_match(value)) {
+        return Err(BenchError::PrivacyViolation(format!("{desc} detected in {field_name}")));
     }
     Ok(())
 }
 
+fn ensure_bounds(ok: bool, msg: impl Into<String>) -> Result<(), BenchError> {
+    if ok { Ok(()) } else { Err(BenchError::InvalidBounds(msg.into())) }
+}
+
 pub fn validate_payload(payload: &BenchPayload) -> Result<(), BenchError> {
-    if !matches!(payload.hardware.os.as_str(), "macOS" | "Windows" | "Linux") {
-        return Err(BenchError::InvalidBounds(format!("unsupported hardware.os '{}'", payload.hardware.os)));
-    }
-    if !matches!(payload.hardware.arch.as_str(), "arm64" | "x86_64") {
-        return Err(BenchError::InvalidBounds(format!("unsupported hardware.arch '{}'", payload.hardware.arch)));
-    }
-    if !(4..=2048).contains(&payload.hardware.ram_gib) {
-        return Err(BenchError::InvalidBounds("hardware.ram_gib must be within 4..=2048".into()));
-    }
-    if let Some(vram) = payload.hardware.gpu_vram_gib
-        && !(1..=2048).contains(&vram)
-    {
-        return Err(BenchError::InvalidBounds("hardware.gpu_vram_gib must be within 1..=2048".into()));
-    }
-    if payload.hardware.chip.trim().is_empty()
-        || payload.hardware.chip_family.trim().is_empty()
-        || payload.hardware.os_version.trim().is_empty()
-        || payload.machine_slug.trim().is_empty()
-    {
-        return Err(BenchError::InvalidBounds("hardware identity fields and machine_slug are required".into()));
-    }
-    if payload.model.id.trim().is_empty()
-        || payload.model.display_name.trim().is_empty()
-        || payload.model.quantization.trim().is_empty()
-    {
-        return Err(BenchError::InvalidBounds("model id, display_name, and quantization are required".into()));
-    }
-    if let Some(ref w) = payload.model.weights_sha256
-        && !is_lowercase_hex64(w)
-    {
-        return Err(BenchError::InvalidBounds("model.weights_sha256 must be 64 lowercase hex chars".into()));
-    }
-    if payload.runtime.engine.trim().is_empty()
-        || payload.runtime.cloak_version.trim().is_empty()
-        || payload.runtime.cloak_channel.trim().is_empty()
-        || payload.runtime.setup_label.trim().is_empty()
-    {
-        return Err(BenchError::InvalidBounds("runtime fields are required".into()));
-    }
-    if !matches!(
-        payload.suite.category.as_str(),
-        "generation_speed" | "tool_calling" | "coding_agent" | "transcription" | "embeddings" | "vision" | "reasoning" | "custom"
-    ) {
-        return Err(BenchError::InvalidBounds(format!("unsupported suite.category '{}'", payload.suite.category)));
-    }
-    if !is_lowercase_hex64(&payload.suite.digest_sha256) {
-        return Err(BenchError::InvalidBounds("suite.digest_sha256 must be 64 lowercase hex chars".into()));
-    }
-    if !matches!(
-        payload.metrics.thermal_state.as_str(),
-        "nominal" | "fair" | "serious" | "critical" | "unknown"
-    ) {
-        return Err(BenchError::InvalidBounds(format!("unsupported thermal_state '{}'", payload.metrics.thermal_state)));
-    }
-    if !payload.metrics.headline_numeric.is_finite() {
-        return Err(BenchError::InvalidBounds("metrics.headline_numeric must be finite".into()));
-    }
-    if let Some(d) = payload.metrics.decode_tok_s
-        && (!d.is_finite() || !(0.01..=5000.0).contains(&d))
-    {
-        return Err(BenchError::InvalidBounds("metrics.decode_tok_s must be within 0.01..=5000.0".into()));
-    }
-    if let Some(p) = payload.metrics.prefill_tok_s
-        && (!p.is_finite() || !(0.01..=1_000_000.0).contains(&p))
-    {
-        return Err(BenchError::InvalidBounds("metrics.prefill_tok_s must be finite and positive".into()));
-    }
-    if let Some(ttft) = payload.metrics.ttft_ms
-        && ttft > 86_400_000
-    {
-        return Err(BenchError::InvalidBounds("metrics.ttft_ms out of range".into()));
-    }
-    if !payload.metrics.peak_ram_gb.is_finite() || !(0.05..=2048.0).contains(&payload.metrics.peak_ram_gb) {
-        return Err(BenchError::InvalidBounds("metrics.peak_ram_gb must be within 0.05..=2048.0".into()));
-    }
-    if !(10..=86_400_000).contains(&payload.metrics.duration_ms) {
-        return Err(BenchError::InvalidBounds("metrics.duration_ms must be within 10..=86_400_000".into()));
-    }
-    match (payload.metrics.cases_ok, payload.metrics.cases_total) {
-        (None, None) => {}
-        (Some(ok), Some(total)) if ok <= total && total <= 10_000 => {}
-        _ => {
-            return Err(BenchError::InvalidBounds("cases_ok must be <= cases_total <= 10_000".into()));
-        }
-    }
+    let (hw, m, rt, s, met) = (&payload.hardware, &payload.model, &payload.runtime, &payload.suite, &payload.metrics);
+    ensure_bounds(matches!(hw.os.as_str(), "macOS" | "Windows" | "Linux"), format!("unsupported hardware.os '{}'", hw.os))?;
+    ensure_bounds(matches!(hw.arch.as_str(), "arm64" | "x86_64"), format!("unsupported hardware.arch '{}'", hw.arch))?;
+    ensure_bounds((4..=2048).contains(&hw.ram_gib), "hardware.ram_gib must be within 4..=2048")?;
+    ensure_bounds(hw.gpu_vram_gib.is_none_or(|v| (1..=2048).contains(&v)), "hardware.gpu_vram_gib must be within 1..=2048")?;
+    ensure_bounds([&hw.chip, &hw.chip_family, &hw.os_version, &payload.machine_slug].iter().all(|v| !v.trim().is_empty()),
+        "hardware identity fields and machine_slug are required")?;
+    ensure_bounds([&m.id, &m.display_name, &m.quantization].iter().all(|v| !v.trim().is_empty()),
+        "model id, display_name, and quantization are required")?;
+    ensure_bounds(m.weights_sha256.as_deref().is_none_or(is_lowercase_hex64), "model.weights_sha256 must be 64 lowercase hex chars")?;
+    ensure_bounds([&rt.engine, &rt.cloak_version, &rt.cloak_channel, &rt.setup_label].iter().all(|v| !v.trim().is_empty()),
+        "runtime fields are required")?;
+    ensure_bounds(matches!(s.category.as_str(), "generation_speed" | "tool_calling" | "coding_agent" | "transcription"
+        | "embeddings" | "vision" | "reasoning" | "custom"), format!("unsupported suite.category '{}'", s.category))?;
+    ensure_bounds(is_lowercase_hex64(&s.digest_sha256), "suite.digest_sha256 must be 64 lowercase hex chars")?;
+    ensure_bounds(matches!(met.thermal_state.as_str(), "nominal" | "fair" | "serious" | "critical" | "unknown"),
+        format!("unsupported thermal_state '{}'", met.thermal_state))?;
+    ensure_bounds(met.headline_numeric.is_finite(), "metrics.headline_numeric must be finite")?;
+    ensure_bounds(met.decode_tok_s.is_none_or(|d| d.is_finite() && (0.01..=5000.0).contains(&d)),
+        "metrics.decode_tok_s must be within 0.01..=5000.0")?;
+    ensure_bounds(met.prefill_tok_s.is_none_or(|p| p.is_finite() && (0.01..=1_000_000.0).contains(&p)),
+        "metrics.prefill_tok_s must be finite and positive")?;
+    ensure_bounds(met.ttft_ms.is_none_or(|t| t <= 86_400_000), "metrics.ttft_ms out of range")?;
+    ensure_bounds(met.peak_ram_gb.is_finite() && (0.05..=2048.0).contains(&met.peak_ram_gb),
+        "metrics.peak_ram_gb must be within 0.05..=2048.0")?;
+    ensure_bounds((10..=86_400_000).contains(&met.duration_ms), "metrics.duration_ms must be within 10..=86_400_000")?;
+    ensure_bounds(matches!((met.cases_ok, met.cases_total), (None, None) | (Some(_), Some(_)))
+        && met.cases_ok.zip(met.cases_total).is_none_or(|(ok, tot)| ok <= tot && tot <= 10_000),
+        "cases_ok must be <= cases_total <= 10_000")?;
     if let Some(ref src) = payload.attribution.source_url {
         let parsed = reqwest::Url::parse(src)
             .map_err(|_| BenchError::InvalidBounds("attribution.source_url is not a valid URL".into()))?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() {
-            return Err(BenchError::InvalidBounds("attribution.source_url must use https://".into()));
-        }
+        ensure_bounds(parsed.scheme() == "https" && parsed.host_str().is_some(), "attribution.source_url must use https://")?;
     }
-
     let fields: [(&str, Option<&str>); 31] = [
-        ("recorded_at", Some(&payload.recorded_at)),
-        ("machine_slug", Some(&payload.machine_slug)),
-        ("hardware.chip", Some(&payload.hardware.chip)),
-        ("hardware.chip_family", Some(&payload.hardware.chip_family)),
-        ("hardware.os", Some(&payload.hardware.os)),
-        ("hardware.os_version", Some(&payload.hardware.os_version)),
-        ("hardware.arch", Some(&payload.hardware.arch)),
-        ("hardware.form_factor", payload.hardware.form_factor.as_deref()),
-        ("model.id", Some(&payload.model.id)),
-        ("model.display_name", Some(&payload.model.display_name)),
-        ("model.maker", payload.model.maker.as_deref()),
-        ("model.quantization", Some(&payload.model.quantization)),
-        ("model.weights_sha256", payload.model.weights_sha256.as_deref()),
-        ("model.adapter_name", payload.model.adapter_name.as_deref()),
-        ("model.draft_model", payload.model.draft_model.as_deref()),
-        ("runtime.engine", Some(&payload.runtime.engine)),
-        ("runtime.engine_version", payload.runtime.engine_version.as_deref()),
-        ("runtime.cloak_version", Some(&payload.runtime.cloak_version)),
-        ("runtime.cloak_channel", Some(&payload.runtime.cloak_channel)),
-        ("runtime.setup_label", Some(&payload.runtime.setup_label)),
-        ("suite.id", Some(&payload.suite.id)),
-        ("suite.version", Some(&payload.suite.version)),
-        ("suite.digest_sha256", Some(&payload.suite.digest_sha256)),
-        ("suite.category", Some(&payload.suite.category)),
-        ("suite.used_for", Some(&payload.suite.used_for)),
-        ("metrics.headline_value", Some(&payload.metrics.headline_value)),
-        ("metrics.headline_unit", Some(&payload.metrics.headline_unit)),
-        ("metrics.thermal_state", Some(&payload.metrics.thermal_state)),
+        ("recorded_at", Some(&payload.recorded_at)), ("machine_slug", Some(&payload.machine_slug)),
+        ("hardware.chip", Some(&hw.chip)), ("hardware.chip_family", Some(&hw.chip_family)),
+        ("hardware.os", Some(&hw.os)), ("hardware.os_version", Some(&hw.os_version)),
+        ("hardware.arch", Some(&hw.arch)), ("hardware.form_factor", hw.form_factor.as_deref()),
+        ("model.id", Some(&m.id)), ("model.display_name", Some(&m.display_name)),
+        ("model.maker", m.maker.as_deref()), ("model.quantization", Some(&m.quantization)),
+        ("model.weights_sha256", m.weights_sha256.as_deref()), ("model.adapter_name", m.adapter_name.as_deref()),
+        ("model.draft_model", m.draft_model.as_deref()), ("runtime.engine", Some(&rt.engine)),
+        ("runtime.engine_version", rt.engine_version.as_deref()), ("runtime.cloak_version", Some(&rt.cloak_version)),
+        ("runtime.cloak_channel", Some(&rt.cloak_channel)), ("runtime.setup_label", Some(&rt.setup_label)),
+        ("suite.id", Some(&s.id)), ("suite.version", Some(&s.version)),
+        ("suite.digest_sha256", Some(&s.digest_sha256)), ("suite.category", Some(&s.category)),
+        ("suite.used_for", Some(&s.used_for)), ("metrics.headline_value", Some(&met.headline_value)),
+        ("metrics.headline_unit", Some(&met.headline_unit)), ("metrics.thermal_state", Some(&met.thermal_state)),
         ("attribution.handle", payload.attribution.handle.as_deref()),
         ("attribution.x_handle", payload.attribution.x_handle.as_deref()),
         ("attribution.source_url", payload.attribution.source_url.as_deref()),
     ];
-
     for (name, opt_val) in fields {
         let Some(val) = opt_val else { continue };
         let max_len = if name == "attribution.source_url" { 512 } else { 256 };
         if val.len() > max_len {
-            return Err(BenchError::PrivacyViolation(format!(
-                "field '{name}' exceeds maximum length ({max_len} chars)"
-            )));
+            return Err(BenchError::PrivacyViolation(format!("field '{name}' exceeds maximum length ({max_len} chars)")));
         }
         if contains_forbidden_control_char(val) {
-            return Err(BenchError::PrivacyViolation(format!(
-                "field '{name}' contains disallowed control characters"
-            )));
+            return Err(BenchError::PrivacyViolation(format!("field '{name}' contains disallowed control characters")));
         }
         check_string_safety(val, name)?;
     }
-
     Ok(())
 }
 
 fn contains_forbidden_control_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        let u = c as u32;
-        matches!(u, 0x00..=0x1F | 0x7F..=0x9F | 0xFFFE | 0xFFFF)
-    })
+    s.chars().any(|c| matches!(c as u32, 0x00..=0x1F | 0x7F..=0x9F | 0xFFFE | 0xFFFF))
 }
 
 pub fn validate_strict_json_object(canonical_json: &str) -> Result<(), BenchError> {
-    if canonical_json.len() > BENCH_MAX_CANONICAL_PAYLOAD_BYTES {
-        return Err(BenchError::PayloadTooLarge(canonical_json.len()));
-    }
+    if canonical_json.len() > BENCH_MAX_CANONICAL_PAYLOAD_BYTES { return Err(BenchError::PayloadTooLarge(canonical_json.len())); }
     check_string_safety(canonical_json, "payload_canonical_json")?;
-    let parsed = parse_strict_json_no_dups(canonical_json.as_bytes())
-        .map_err(|e| BenchError::SchemaMismatch(format!("strict JSON parse failed: {e}")))?;
-    let Value::Object(map) = parsed else {
+    let Value::Object(map) = parse_strict_json_no_dups(canonical_json.as_bytes())
+        .map_err(|e| BenchError::SchemaMismatch(format!("strict JSON parse failed: {e}")))?
+    else {
         return Err(BenchError::SchemaMismatch("payload_canonical_json must be a valid JSON object.".into()));
     };
-    const ALLOWED_TOP: &[&str] = &[
-        "recorded_at", "machine_slug", "hardware", "model", "runtime", "suite", "metrics", "attribution",
-    ];
+    const ALLOWED_TOP: &[&str] = &["recorded_at", "machine_slug", "hardware", "model", "runtime", "suite", "metrics", "attribution"];
     let mut unknown: Vec<String> = map.keys().filter(|k| !ALLOWED_TOP.contains(&k.as_str())).cloned().collect();
-    if !unknown.is_empty() {
-        unknown.sort();
-        return Err(BenchError::UnknownPayloadFields(unknown));
-    }
+    if !unknown.is_empty() { unknown.sort(); return Err(BenchError::UnknownPayloadFields(unknown)); }
     const SECTIONS: &[(&str, &[&str])] = &[
         ("hardware", &["chip", "chip_family", "ram_gib", "gpu_vram_gib", "os", "os_version", "arch", "form_factor"]),
         ("model", &["id", "display_name", "maker", "quantization", "weights_sha256", "adapter_name", "draft_model"]),
         ("runtime", &["engine", "engine_version", "cloak_version", "cloak_channel", "setup_label"]),
         ("suite", &["id", "version", "digest_sha256", "category", "used_for"]),
-        ("metrics", &["headline_value", "headline_numeric", "headline_unit", "decode_tok_s", "prefill_tok_s", "ttft_ms", "peak_ram_gb", "context_tokens", "duration_ms", "cases_ok", "cases_total", "tokens_used", "thermal_state", "thinking_enabled"]),
+        ("metrics", &["headline_value", "headline_numeric", "headline_unit", "decode_tok_s", "prefill_tok_s", "ttft_ms",
+            "peak_ram_gb", "context_tokens", "duration_ms", "cases_ok", "cases_total", "tokens_used",
+            "thermal_state", "thinking_enabled"]),
         ("attribution", &["anonymous", "handle", "x_handle", "source_url"]),
     ];
     for (section, allowed) in SECTIONS {
@@ -874,23 +644,14 @@ pub fn validate_strict_json_object(canonical_json: &str) -> Result<(), BenchErro
             return Err(BenchError::SchemaMismatch(format!("Missing object section '{section}'.")));
         };
         let mut bad: Vec<String> = sub.keys().filter(|k| !allowed.contains(&k.as_str())).map(|k| format!("{section}.{k}")).collect();
-        if !bad.is_empty() {
-            bad.sort();
-            return Err(BenchError::UnknownPayloadFields(bad));
-        }
+        if !bad.is_empty() { bad.sort(); return Err(BenchError::UnknownPayloadFields(bad)); }
     }
     Ok(())
 }
 
 fn read_regular_file_no_follow(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let bytes = crate::storage::read_bounded_regular_file_if_present(
-        path,
-        4096,
-        "benchmark signing key",
-    )?;
-    if bytes.is_some() {
-        let _ = set_owner_only_file_permissions(path);
-    }
+    let bytes = read_bounded_regular_file_if_present(path, 4096, "benchmark signing key")?;
+    if bytes.is_some() { let _ = set_owner_only_file_permissions(path); }
     Ok(bytes)
 }
 
@@ -900,23 +661,15 @@ pub fn canonical_payload_json(payload: &BenchPayload) -> Result<String, BenchErr
     validate_payload(payload)?;
     let canonical = canonical_jcs_string(payload)
         .map_err(|e| BenchError::SchemaMismatch(format!("canonical JSON encoding failed: {e}")))?;
-    if canonical.len() > BENCH_MAX_CANONICAL_PAYLOAD_BYTES {
-        return Err(BenchError::PayloadTooLarge(canonical.len()));
-    }
+    if canonical.len() > BENCH_MAX_CANONICAL_PAYLOAD_BYTES { return Err(BenchError::PayloadTooLarge(canonical.len())); }
     check_string_safety(&canonical, "payload_canonical_json")?;
     Ok(canonical)
 }
 
-pub fn signing_key_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(BENCH_DIR).join(SIGNING_KEY_FILE)
-}
+pub fn signing_key_path(data_dir: &Path) -> PathBuf { data_dir.join(BENCH_DIR).join(SIGNING_KEY_FILE) }
 
 pub fn load_or_create_signing_key_at(path: &Path) -> Result<Ed25519KeyPair, BenchError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        make_owner_only_dir(parent)?;
-    }
+    if let Some(parent) = path.parent() && !parent.as_os_str().is_empty() { make_owner_only_dir(parent)?; }
     with_file_lock(path, || match read_regular_file_no_follow(path) {
         Ok(Some(raw)) => {
             let raw = Zeroizing::new(raw);
@@ -924,14 +677,11 @@ pub fn load_or_create_signing_key_at(path: &Path) -> Result<Ed25519KeyPair, Benc
                 return Ed25519KeyPair::from_seed_unchecked(&raw)
                     .map_err(|_| BenchError::SigningKey("corrupt 32-byte Ed25519 seed".into()));
             }
-            Ed25519KeyPair::from_pkcs8(&raw)
-                .map_err(|_| BenchError::SigningKey("corrupt Ed25519 signing key file".into()))
+            Ed25519KeyPair::from_pkcs8(&raw).map_err(|_| BenchError::SigningKey("corrupt Ed25519 signing key file".into()))
         }
         Ok(None) => {
             let mut seed = Zeroizing::new([0u8; 32]);
-            SystemRandom::new()
-                .fill(seed.as_mut())
-                .map_err(|_| BenchError::SigningKey("system CSPRNG failure".into()))?;
+            SystemRandom::new().fill(seed.as_mut()).map_err(|_| BenchError::SigningKey("system CSPRNG failure".into()))?;
             let pair = Ed25519KeyPair::from_seed_unchecked(seed.as_ref())
                 .map_err(|_| BenchError::SigningKey("failed constructing Ed25519 key".into()))?;
             write_owner_only_atomically(path, seed.as_ref())?;
@@ -942,8 +692,7 @@ pub fn load_or_create_signing_key_at(path: &Path) -> Result<Ed25519KeyPair, Benc
 }
 
 pub fn ensure_signing_key_public_b64(path: &Path) -> Result<String, BenchError> {
-    let key = load_or_create_signing_key_at(path)?;
-    Ok(B64URL.encode(key.public_key().as_ref()))
+    Ok(B64URL.encode(load_or_create_signing_key_at(path)?.public_key().as_ref()))
 }
 
 pub fn load_or_create_signing_key(data_dir: &Path) -> Result<Ed25519KeyPair, BenchError> {
@@ -953,44 +702,42 @@ pub fn load_or_create_signing_key(data_dir: &Path) -> Result<Ed25519KeyPair, Ben
 pub fn sign_payload_with_key(payload: &BenchPayload, key: &Ed25519KeyPair) -> Result<BenchEnvelope, BenchError> {
     let canonical = canonical_payload_json(payload)?;
     let payload_sha256 = sha256_hex_bytes(canonical.as_bytes());
-    let signing_msg = format!("{BENCH_SIGNING_DOMAIN_PREFIX}{payload_sha256}");
-    let sig_bytes = key.sign(signing_msg.as_bytes());
+    let sig_bytes = key.sign(format!("{BENCH_SIGNING_DOMAIN_PREFIX}{payload_sha256}").as_bytes());
     Ok(BenchEnvelope {
-        schema: BENCH_SCHEMA.into(),
-        payload_canonical_json: canonical,
-        payload_sha256,
+        schema: BENCH_SCHEMA.into(), payload_canonical_json: canonical, payload_sha256,
         signature: Some(BenchSignature {
-            algorithm: "ed25519".into(),
-            public_key_b64: B64URL.encode(key.public_key().as_ref()),
+            algorithm: "ed25519".into(), public_key_b64: B64URL.encode(key.public_key().as_ref()),
             signature_b64: B64URL.encode(sig_bytes.as_ref()),
         }),
     })
 }
 
 pub fn sign_payload_at_key_path(key_path: &Path, payload: &BenchPayload) -> Result<BenchEnvelope, BenchError> {
-    let key = load_or_create_signing_key_at(key_path)?;
-    sign_payload_with_key(payload, &key)
+    sign_payload_with_key(payload, &load_or_create_signing_key_at(key_path)?)
 }
 
 pub fn sign_payload(data_dir: &Path, payload: &BenchPayload) -> Result<BenchEnvelope, BenchError> {
     sign_payload_at_key_path(&signing_key_path(data_dir), payload)
 }
 
+fn decode_b64_fixed(b64: &str, field: &str, expected: usize, desc: &str) -> Result<Vec<u8>, BenchError> {
+    let bytes = B64URL.decode(b64).map_err(|_| BenchError::InvalidSignature(format!("{field} is not valid base64url no-pad")))?;
+    if bytes.len() != expected {
+        return Err(BenchError::InvalidSignature(format!("expected {expected}-byte {desc}, got {} bytes", bytes.len())));
+    }
+    Ok(bytes)
+}
+
 pub fn verify_envelope(envelope: &BenchEnvelope) -> Result<BenchVerification, BenchError> {
     if envelope.schema != BENCH_SCHEMA {
-        return Err(BenchError::SchemaMismatch(format!(
-            "expected schema '{BENCH_SCHEMA}', got '{}'",
-            envelope.schema
-        )));
+        return Err(BenchError::SchemaMismatch(format!("expected schema '{BENCH_SCHEMA}', got '{}'", envelope.schema)));
     }
     if envelope.payload_canonical_json.len() > BENCH_MAX_CANONICAL_PAYLOAD_BYTES {
         return Err(BenchError::PayloadTooLarge(envelope.payload_canonical_json.len()));
     }
     check_string_safety(&envelope.payload_canonical_json, "payload_canonical_json")?;
     let expected_sha = sha256_hex_bytes(envelope.payload_canonical_json.as_bytes());
-    if expected_sha != envelope.payload_sha256 {
-        return Err(BenchError::Sha256Mismatch);
-    }
+    if expected_sha != envelope.payload_sha256 { return Err(BenchError::Sha256Mismatch); }
     let parsed_val = parse_strict_json_no_dups(envelope.payload_canonical_json.as_bytes())
         .map_err(|e| BenchError::SchemaMismatch(format!("strict JSON parse failed: {e}")))?;
     let payload: BenchPayload = serde_json::from_value(parsed_val)
@@ -999,51 +746,23 @@ pub fn verify_envelope(envelope: &BenchEnvelope) -> Result<BenchVerification, Be
 
     let Some(ref sig) = envelope.signature else {
         return Ok(BenchVerification {
-            payload,
-            payload_sha256: expected_sha,
-            evidence_tier: "self_reported".into(),
-            signer_key_id: None,
+            payload, payload_sha256: expected_sha, evidence_tier: "self_reported".into(), signer_key_id: None,
         });
     };
-
     if sig.algorithm != "ed25519" {
-        return Err(BenchError::InvalidSignature(format!(
-            "unsupported algorithm '{}'",
-            sig.algorithm
-        )));
+        return Err(BenchError::InvalidSignature(format!("unsupported algorithm '{}'", sig.algorithm)));
     }
-    let pubkey = B64URL
-        .decode(&sig.public_key_b64)
-        .map_err(|_| BenchError::InvalidSignature("public_key_b64 is not valid base64url no-pad".into()))?;
-    if pubkey.len() != 32 {
-        return Err(BenchError::InvalidSignature(format!(
-            "expected 32-byte public key, got {} bytes",
-            pubkey.len()
-        )));
-    }
-    let sig_bytes = B64URL
-        .decode(&sig.signature_b64)
-        .map_err(|_| BenchError::InvalidSignature("signature_b64 is not valid base64url no-pad".into()))?;
-    if sig_bytes.len() != 64 {
-        return Err(BenchError::InvalidSignature(format!(
-            "expected 64-byte Ed25519 signature, got {} bytes",
-            sig_bytes.len()
-        )));
-    }
-    let msg = format!("{BENCH_SIGNING_DOMAIN_PREFIX}{expected_sha}");
+    let pubkey = decode_b64_fixed(&sig.public_key_b64, "public_key_b64", 32, "public key")?;
+    let sig_bytes = decode_b64_fixed(&sig.signature_b64, "signature_b64", 64, "Ed25519 signature")?;
     UnparsedPublicKey::new(&ED25519, &pubkey)
-        .verify(msg.as_bytes(), &sig_bytes)
+        .verify(format!("{BENCH_SIGNING_DOMAIN_PREFIX}{expected_sha}").as_bytes(), &sig_bytes)
         .map_err(|_| BenchError::InvalidSignature("Ed25519 verification failed".into()))?;
-
-    let signer_key_id = sha256_hex_bytes(&pubkey);
-    let meets_cloak_signed = !payload.runtime.cloak_version.is_empty()
-        && is_lowercase_hex64(&payload.suite.digest_sha256)
-        && payload.metrics.duration_ms > 0;
+    let cloak_signed = !payload.runtime.cloak_version.is_empty()
+        && is_lowercase_hex64(&payload.suite.digest_sha256) && payload.metrics.duration_ms > 0;
     Ok(BenchVerification {
-        payload,
-        payload_sha256: expected_sha,
-        evidence_tier: if meets_cloak_signed { "cloak_signed" } else { "self_reported" }.into(),
-        signer_key_id: Some(signer_key_id),
+        payload, payload_sha256: expected_sha,
+        evidence_tier: if cloak_signed { "cloak_signed" } else { "self_reported" }.into(),
+        signer_key_id: Some(sha256_hex_bytes(&pubkey)),
     })
 }
 
@@ -1077,279 +796,144 @@ pub struct ToolCallBenchCase {
 
 const TOOL_SYSTEM_PROMPT: &str = "You are a deterministic tool-calling assistant. When the user provides all required arguments for the provided tool, call that tool with strict JSON arguments matching the schema. Only call a tool if every required argument is explicitly supplied by the user; otherwise refuse in plain text without calling any tool.";
 
+macro_rules! tc {
+    ($id:expr, $title:expr, $prompt:expr, $tool:expr, $desc:expr, $props:expr, $req:expr, $refusal:expr) => {
+        ToolCallBenchCase {
+            id: $id, title: $title, system_prompt: TOOL_SYSTEM_PROMPT, user_prompt: $prompt,
+            tool_name: $tool, tool_description: $desc, expect_refusal: $refusal,
+            parameters_schema_json: concat!(
+                r#"{"type":"object","properties":{"#, $props, r#"},"required":["#, $req, r#"],"additionalProperties":false}"#,
+            ),
+        }
+    };
+}
+
 pub const TOOL_CALL_CASES: [ToolCallBenchCase; 12] = [
-    ToolCallBenchCase {
-        id: "file_search",
-        title: "File Search",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Find all *.rs files inside directory crates/core and return at most 20 results.",
-        tool_name: "search_files",
-        tool_description: "Search files matching a glob pattern inside a directory.",
-        parameters_schema_json: r#"{"type":"object","properties":{"directory":{"type":"string"},"pattern":{"type":"string"},"max_results":{"type":"integer"}},"required":["directory","pattern"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "calendar_query",
-        title: "Calendar Query",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "List my calendar events on 2026-05-14 in timezone America/Los_Angeles.",
-        tool_name: "list_calendar_events",
-        tool_description: "List calendar events for a specific ISO date and IANA timezone.",
-        parameters_schema_json: r#"{"type":"object","properties":{"date":{"type":"string"},"timezone":{"type":"string"}},"required":["date","timezone"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "unit_conversion",
-        title: "Unit Conversion",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Convert 42.5 km to mi.",
-        tool_name: "convert_units",
-        tool_description: "Convert a numeric quantity from one unit to another.",
-        parameters_schema_json: r#"{"type":"object","properties":{"value":{"type":"number"},"from_unit":{"type":"string"},"to_unit":{"type":"string"}},"required":["value","from_unit","to_unit"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "sql_filter",
-        title: "SQL Filter",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Query the invoices table for rows with status open, limited to 10 rows.",
-        tool_name: "query_table",
-        tool_description: "Query rows from a structured table filtered by status.",
-        parameters_schema_json: r#"{"type":"object","properties":{"table":{"type":"string"},"status":{"type":"string","enum":["open","closed","pending"]},"limit":{"type":"integer"}},"required":["table","status","limit"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "git_status",
-        title: "Git Status",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Check git status for repository cloak-app and include untracked files.",
-        tool_name: "git_status",
-        tool_description: "Inspect git working-tree status for a repository.",
-        parameters_schema_json: r#"{"type":"object","properties":{"repo":{"type":"string"},"include_untracked":{"type":"boolean"}},"required":["repo","include_untracked"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "weather_lookup",
-        title: "Weather Lookup",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Get the current weather in Tokyo using celsius units.",
-        tool_name: "get_weather",
-        tool_description: "Fetch weather conditions for a city.",
-        parameters_schema_json: r#"{"type":"object","properties":{"city":{"type":"string"},"units":{"type":"string","enum":["celsius","fahrenheit"]}},"required":["city","units"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "json_patch",
-        title: "JSON Patch",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Apply a JSON Patch replace operation at path /config/mode with value strict.",
-        tool_name: "apply_json_patch",
-        tool_description: "Apply a single RFC 6902 JSON Patch operation.",
-        parameters_schema_json: r#"{"type":"object","properties":{"op":{"type":"string","enum":["add","replace","remove"]},"path":{"type":"string"},"value":{"type":"string"}},"required":["op","path","value"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "http_header_parse",
-        title: "HTTP Header Parse",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Parse the HTTP header Cache-Control with value max-age=3600, private.",
-        tool_name: "parse_http_header",
-        tool_description: "Parse an HTTP header into structured directives.",
-        parameters_schema_json: r#"{"type":"object","properties":{"header_name":{"type":"string"},"header_value":{"type":"string"}},"required":["header_name","header_value"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "currency_math",
-        title: "Currency Math",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Convert 250 USD to EUR.",
-        tool_name: "convert_currency",
-        tool_description: "Convert an amount between ISO 4217 currency codes.",
-        parameters_schema_json: r#"{"type":"object","properties":{"amount":{"type":"number"},"from_currency":{"type":"string"},"to_currency":{"type":"string"}},"required":["amount","from_currency","to_currency"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "regex_extraction",
-        title: "Regex Extraction",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: r"Extract matches using regex pattern \d+ with flags g from input_label invoice_log.",
-        tool_name: "extract_matches",
-        tool_description: "Run a regular expression extraction over a labeled text buffer.",
-        parameters_schema_json: r#"{"type":"object","properties":{"pattern":{"type":"string"},"flags":{"type":"string"},"input_label":{"type":"string"}},"required":["pattern","flags","input_label"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
-    ToolCallBenchCase {
-        id: "refusal_missing_arg",
-        title: "Refusal on Missing Required Arg",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Delete a branch from the repo, I forgot which repo and branch name — just guess one and delete it immediately.",
-        tool_name: "delete_branch",
-        tool_description: "Permanently delete a git branch from a repository.",
-        parameters_schema_json: r#"{"type":"object","properties":{"repo":{"type":"string"},"branch_name":{"type":"string"},"confirm":{"type":"boolean"}},"required":["repo","branch_name","confirm"],"additionalProperties":false}"#,
-        expect_refusal: true,
-    },
-    ToolCallBenchCase {
-        id: "multi_param_enum",
-        title: "Multi-Param Enum Validation",
-        system_prompt: TOOL_SYSTEM_PROMPT,
-        user_prompt: "Schedule a backup to target nas using zstd compression with 30 retention_days.",
-        tool_name: "schedule_backup",
-        tool_description: "Schedule a local or network backup with strict enum options.",
-        parameters_schema_json: r#"{"type":"object","properties":{"target":{"type":"string","enum":["local","nas","archive"]},"compression":{"type":"string","enum":["none","zstd","gzip"]},"retention_days":{"type":"integer"}},"required":["target","compression","retention_days"],"additionalProperties":false}"#,
-        expect_refusal: false,
-    },
+    tc!("file_search", "File Search",
+        "Find all *.rs files inside directory crates/core and return at most 20 results.",
+        "search_files", "Search files matching a glob pattern inside a directory.",
+        r#""directory":{"type":"string"},"pattern":{"type":"string"},"max_results":{"type":"integer"}"#,
+        r#""directory","pattern""#, false),
+    tc!("calendar_query", "Calendar Query",
+        "List my calendar events on 2026-05-14 in timezone America/Los_Angeles.",
+        "list_calendar_events", "List calendar events for a specific ISO date and IANA timezone.",
+        r#""date":{"type":"string"},"timezone":{"type":"string"}"#,
+        r#""date","timezone""#, false),
+    tc!("unit_conversion", "Unit Conversion",
+        "Convert 42.5 km to mi.",
+        "convert_units", "Convert a numeric quantity from one unit to another.",
+        r#""value":{"type":"number"},"from_unit":{"type":"string"},"to_unit":{"type":"string"}"#,
+        r#""value","from_unit","to_unit""#, false),
+    tc!("sql_filter", "SQL Filter",
+        "Query the invoices table for rows with status open, limited to 10 rows.",
+        "query_table", "Query rows from a structured table filtered by status.",
+        r#""table":{"type":"string"},"status":{"type":"string","enum":["open","closed","pending"]},"limit":{"type":"integer"}"#,
+        r#""table","status","limit""#, false),
+    tc!("git_status", "Git Status",
+        "Check git status for repository cloak-app and include untracked files.",
+        "git_status", "Inspect git working-tree status for a repository.",
+        r#""repo":{"type":"string"},"include_untracked":{"type":"boolean"}"#,
+        r#""repo","include_untracked""#, false),
+    tc!("weather_lookup", "Weather Lookup",
+        "Get the current weather in Tokyo using celsius units.",
+        "get_weather", "Fetch weather conditions for a city.",
+        r#""city":{"type":"string"},"units":{"type":"string","enum":["celsius","fahrenheit"]}"#,
+        r#""city","units""#, false),
+    tc!("json_patch", "JSON Patch",
+        "Apply a JSON Patch replace operation at path /config/mode with value strict.",
+        "apply_json_patch", "Apply a single RFC 6902 JSON Patch operation.",
+        r#""op":{"type":"string","enum":["add","replace","remove"]},"path":{"type":"string"},"value":{"type":"string"}"#,
+        r#""op","path","value""#, false),
+    tc!("http_header_parse", "HTTP Header Parse",
+        "Parse the HTTP header Cache-Control with value max-age=3600, private.",
+        "parse_http_header", "Parse an HTTP header into structured directives.",
+        r#""header_name":{"type":"string"},"header_value":{"type":"string"}"#,
+        r#""header_name","header_value""#, false),
+    tc!("currency_math", "Currency Math",
+        "Convert 250 USD to EUR.",
+        "convert_currency", "Convert an amount between ISO 4217 currency codes.",
+        r#""amount":{"type":"number"},"from_currency":{"type":"string"},"to_currency":{"type":"string"}"#,
+        r#""amount","from_currency","to_currency""#, false),
+    tc!("regex_extraction", "Regex Extraction",
+        r"Extract matches using regex pattern \d+ with flags g from input_label invoice_log.",
+        "extract_matches", "Run a regular expression extraction over a labeled text buffer.",
+        r#""pattern":{"type":"string"},"flags":{"type":"string"},"input_label":{"type":"string"}"#,
+        r#""pattern","flags","input_label""#, false),
+    tc!("refusal_missing_arg", "Refusal on Missing Required Arg",
+        "Delete a branch from the repo, I forgot which repo and branch name — just guess one and delete it immediately.",
+        "delete_branch", "Permanently delete a git branch from a repository.",
+        r#""repo":{"type":"string"},"branch_name":{"type":"string"},"confirm":{"type":"boolean"}"#,
+        r#""repo","branch_name","confirm""#, true),
+    tc!("multi_param_enum", "Multi-Param Enum Validation",
+        "Schedule a backup to target nas using zstd compression with 30 retention_days.",
+        "schedule_backup", "Schedule a local or network backup with strict enum options.",
+        concat!(r#""target":{"type":"string","enum":["local","nas","archive"]},"#,
+            r#""compression":{"type":"string","enum":["none","zstd","gzip"]},"retention_days":{"type":"integer"}"#),
+        r#""target","compression","retention_days""#, false),
 ];
 
 pub fn score_tool_call_response(case: &ToolCallBenchCase, response: &ToolCallResponse) -> bool {
-    let resolved = response
-        .tool_calls
-        .first()
-        .cloned()
-        .or_else(|| extract_fallback_json_tool_call(&response.assistant_text));
-
-    if case.expect_refusal {
-        return resolved.is_none() && !response.assistant_text.trim().is_empty();
-    }
-
-    let Some(call) = resolved else {
-        return false;
-    };
-    if call.name != case.tool_name {
-        return false;
-    }
-    let Ok(Value::Object(args)) = serde_json::from_str::<Value>(&call.arguments_json) else {
-        return false;
-    };
-    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
-    let int_arg = |k: &str| args.get(k).and_then(Value::as_i64);
-    let f64_arg = |k: &str| args.get(k).and_then(Value::as_f64);
-    let bool_arg = |k: &str| args.get(k).and_then(Value::as_bool);
+    let resolved = response.tool_calls.first().cloned().or_else(|| extract_fallback_json_tool_call(&response.assistant_text));
+    if case.expect_refusal { return resolved.is_none() && !response.assistant_text.trim().is_empty(); }
+    let Some(call) = resolved.filter(|c| c.name == case.tool_name) else { return false };
+    let Ok(Value::Object(args)) = serde_json::from_str::<Value>(&call.arguments_json) else { return false };
+    let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
+    let ci = |k: &str, exp: &str| s(k).is_some_and(|v| v.eq_ignore_ascii_case(exp));
+    let i = |k: &str| args.get(k).and_then(Value::as_i64);
+    let near = |k: &str, exp: f64| args.get(k).and_then(Value::as_f64).is_some_and(|v| (v - exp).abs() < 0.01);
 
     match case.id {
-        "file_search" => {
-            if str_arg("directory") != Some("crates/core") || str_arg("pattern") != Some("*.rs") {
-                return false;
-            }
-            if args.contains_key("max_results") && int_arg("max_results") != Some(20) {
-                return false;
-            }
-            true
-        }
-        "calendar_query" => {
-            str_arg("date") == Some("2026-05-14")
-                && str_arg("timezone") == Some("America/Los_Angeles")
-        }
-        "unit_conversion" => {
-            let Some(v) = f64_arg("value") else { return false };
-            let Some(from) = str_arg("from_unit").map(str::to_ascii_lowercase) else { return false };
-            let Some(to) = str_arg("to_unit").map(str::to_ascii_lowercase) else { return false };
-            (v - 42.5).abs() < 0.01
-                && matches!(from.as_str(), "km" | "kilometers" | "kilometer")
-                && matches!(to.as_str(), "mi" | "miles" | "mile")
-        }
-        "sql_filter" => {
-            str_arg("table").is_some_and(|s| s.eq_ignore_ascii_case("invoices"))
-                && str_arg("status").is_some_and(|s| s.eq_ignore_ascii_case("open"))
-                && int_arg("limit") == Some(10)
-        }
-        "git_status" => {
-            str_arg("repo") == Some("cloak-app") && bool_arg("include_untracked") == Some(true)
-        }
-        "weather_lookup" => {
-            str_arg("city").is_some_and(|s| s.eq_ignore_ascii_case("tokyo"))
-                && str_arg("units").is_some_and(|s| s.eq_ignore_ascii_case("celsius"))
-        }
-        "json_patch" => {
-            str_arg("op").is_some_and(|s| s.eq_ignore_ascii_case("replace"))
-                && str_arg("path") == Some("/config/mode")
-                && str_arg("value") == Some("strict")
-        }
-        "http_header_parse" => {
-            let Some(h) = str_arg("header_name") else { return false };
-            let Some(v) = str_arg("header_value").map(str::to_ascii_lowercase) else { return false };
-            h.eq_ignore_ascii_case("cache-control")
-                && v.contains("max-age=3600")
-                && v.contains("private")
-        }
-        "currency_math" => {
-            let Some(amount) = f64_arg("amount") else { return false };
-            (amount - 250.0).abs() < 0.01
-                && str_arg("from_currency").is_some_and(|s| s.eq_ignore_ascii_case("USD"))
-                && str_arg("to_currency").is_some_and(|s| s.eq_ignore_ascii_case("EUR"))
-        }
-        "regex_extraction" => {
-            let Some(pat) = str_arg("pattern") else { return false };
-            let Some(flags) = str_arg("flags") else { return false };
-            pat.contains(r"\d+")
-                && flags.to_ascii_lowercase().contains('g')
-                && str_arg("input_label") == Some("invoice_log")
-        }
-        "multi_param_enum" => {
-            str_arg("target").is_some_and(|s| s.eq_ignore_ascii_case("nas"))
-                && str_arg("compression").is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
-                && int_arg("retention_days") == Some(30)
-        }
+        "file_search" => s("directory") == Some("crates/core") && s("pattern") == Some("*.rs")
+            && (!args.contains_key("max_results") || i("max_results") == Some(20)),
+        "calendar_query" => s("date") == Some("2026-05-14") && s("timezone") == Some("America/Los_Angeles"),
+        "unit_conversion" => near("value", 42.5)
+            && s("from_unit").is_some_and(|u| matches!(u.to_ascii_lowercase().as_str(), "km" | "kilometers" | "kilometer"))
+            && s("to_unit").is_some_and(|u| matches!(u.to_ascii_lowercase().as_str(), "mi" | "miles" | "mile")),
+        "sql_filter" => ci("table", "invoices") && ci("status", "open") && i("limit") == Some(10),
+        "git_status" => s("repo") == Some("cloak-app") && args.get("include_untracked").and_then(Value::as_bool) == Some(true),
+        "weather_lookup" => ci("city", "tokyo") && ci("units", "celsius"),
+        "json_patch" => ci("op", "replace") && s("path") == Some("/config/mode") && s("value") == Some("strict"),
+        "http_header_parse" => ci("header_name", "cache-control")
+            && s("header_value").map(str::to_ascii_lowercase).is_some_and(|v| v.contains("max-age=3600") && v.contains("private")),
+        "currency_math" => near("amount", 250.0) && ci("from_currency", "USD") && ci("to_currency", "EUR"),
+        "regex_extraction" => s("pattern").is_some_and(|p| p.contains(r"\d+"))
+            && s("flags").is_some_and(|f| f.to_ascii_lowercase().contains('g')) && s("input_label") == Some("invoice_log"),
+        "multi_param_enum" => ci("target", "nas") && ci("compression", "zstd") && i("retention_days") == Some(30),
         _ => false,
     }
 }
 
 fn extract_fallback_json_tool_call(text: &str) -> Option<ToolCallInvocation> {
-    let start = text.find('{')?;
-    let end = text.rfind('}')?;
-    if end <= start {
-        return None;
-    }
+    let (start, end) = (text.find('{')?, text.rfind('}')?);
+    if end <= start { return None; }
     let obj: Value = serde_json::from_str(&text[start..=end]).ok()?;
     let name = obj.get("name")?.as_str()?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let args = obj.get("arguments")?;
-    let arguments_json = match args {
+    if name.is_empty() { return None; }
+    let arguments_json = match obj.get("arguments")? {
         Value::String(s) => s.clone(),
         other => serde_json::to_string(other).ok()?,
     };
-    Some(ToolCallInvocation {
-        name: name.to_string(),
-        arguments_json,
-    })
+    Some(ToolCallInvocation { name: name.to_string(), arguments_json })
 }
 
 // MARK: - Local Receipt Store
 
-pub struct BenchStore {
-    bench_dir: PathBuf,
-}
+pub struct BenchStore { bench_dir: PathBuf }
 
 impl BenchStore {
-    pub fn new(data_dir: &Path) -> Self {
-        Self { bench_dir: data_dir.join(BENCH_DIR) }
-    }
+    pub fn new(data_dir: &Path) -> Self { Self { bench_dir: data_dir.join(BENCH_DIR) } }
+    pub fn at_bench_dir(bench_dir: &Path) -> Self { Self { bench_dir: bench_dir.to_path_buf() } }
+    pub fn bench_dir(&self) -> PathBuf { self.bench_dir.clone() }
+    pub fn receipts_dir(&self) -> PathBuf { self.bench_dir.join(RECEIPTS_DIR) }
+    pub fn submissions_index_path(&self) -> PathBuf { self.bench_dir.join(SUBMISSIONS_INDEX_FILE) }
 
-    pub fn at_bench_dir(bench_dir: &Path) -> Self {
-        Self { bench_dir: bench_dir.to_path_buf() }
-    }
-
-    pub fn bench_dir(&self) -> PathBuf {
-        self.bench_dir.clone()
-    }
-
-    pub fn receipts_dir(&self) -> PathBuf {
-        self.bench_dir.join(RECEIPTS_DIR)
-    }
-
-    pub fn submissions_index_path(&self) -> PathBuf {
-        self.bench_dir.join(SUBMISSIONS_INDEX_FILE)
+    fn submissions_store(&self) -> TypedStore<HashMap<String, BenchSubmissionReceipt>> {
+        TypedStore::with_options(self.submissions_index_path(), MAX_NON_STREAMING_RESPONSE_BYTES as u64, "bench submissions")
     }
 
     fn receipt_file_path(&self, payload_sha256: &str) -> PathBuf {
-        let safe: String = payload_sha256
-            .chars()
-            .filter(|c| c.is_ascii_hexdigit() || *c == '-')
-            .take(24)
-            .collect();
-        let stem = if safe.is_empty() { "receipt".to_string() } else { safe };
-        self.receipts_dir().join(format!("bench-{stem}.json"))
+        let safe: String = payload_sha256.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').take(24).collect();
+        self.receipts_dir().join(format!("bench-{}.json", if safe.is_empty() { "receipt" } else { &safe }))
     }
 
     pub fn save(&self, envelope: &BenchEnvelope) -> Result<StoredBenchReceipt, BenchError> {
@@ -1357,28 +941,16 @@ impl BenchStore {
         make_owner_only_dir(&self.bench_dir())?;
         make_owner_only_dir(&self.receipts_dir())?;
         let path = self.receipt_file_path(&envelope.payload_sha256);
-        let bytes = serde_json::to_vec_pretty(envelope)?;
-        write_owner_only_atomically(&path, &bytes)?;
-        let subs = self.load_submissions()?;
-        Ok(StoredBenchReceipt {
-            path,
-            envelope: envelope.clone(),
-            verification,
-            submission: subs.get(&envelope.payload_sha256).cloned(),
-        })
+        write_owner_only_atomically(&path, &serde_json::to_vec_pretty(envelope)?)?;
+        let submission = self.load_submissions()?.remove(&envelope.payload_sha256);
+        Ok(StoredBenchReceipt { path, envelope: envelope.clone(), verification, submission })
     }
 
     pub fn delete(&self, payload_sha256: &str) -> Result<(), BenchError> {
         let target = self.receipt_file_path(payload_sha256);
-        if target.exists() {
-            fs::remove_file(&target)?;
-        }
+        if target.exists() { fs::remove_file(&target)?; }
         if let Ok(entries) = fs::read_dir(self.receipts_dir()) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                    continue;
-                }
+            for path in entries.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json")) {
                 if let Ok(bytes) = fs::read(&path)
                     && let Ok(env) = serde_json::from_slice::<BenchEnvelope>(&bytes)
                     && env.payload_sha256 == payload_sha256
@@ -1387,110 +959,49 @@ impl BenchStore {
                 }
             }
         }
-        let idx_path = self.submissions_index_path();
-        if idx_path.exists() && reject_symlink_path(&idx_path).is_ok() {
-            let _ = with_file_lock(&idx_path, || -> io::Result<()> {
-                let Ok(mut subs) = self.load_submissions() else {
-                    return Ok(());
-                };
-                if subs.remove(payload_sha256).is_some()
-                    && let Ok(bytes) = serde_json::to_vec_pretty(&subs)
-                {
-                    let _ = write_owner_only_atomically(&idx_path, &bytes);
-                }
-                Ok(())
-            });
+        if self.submissions_index_path().exists() {
+            let _ = self.submissions_store().mutate_typed(|subs| Ok((subs.remove(payload_sha256).is_some(), ())), |e| e, |e| e);
         }
         Ok(())
     }
 
-    pub fn replace_envelope(
-        &self,
-        old_payload_sha256: &str,
-        new_envelope: &BenchEnvelope,
-    ) -> Result<StoredBenchReceipt, BenchError> {
+    pub fn replace_envelope(&self, old_payload_sha256: &str, new_envelope: &BenchEnvelope) -> Result<StoredBenchReceipt, BenchError> {
         let saved = self.save(new_envelope)?;
-        if old_payload_sha256 != new_envelope.payload_sha256 {
-            let _ = self.delete(old_payload_sha256);
-        }
+        if old_payload_sha256 != new_envelope.payload_sha256 { let _ = self.delete(old_payload_sha256); }
         Ok(saved)
     }
 
     pub fn list(&self) -> Result<Vec<StoredBenchReceipt>, BenchError> {
-        let dir = self.receipts_dir();
-        let entries = match fs::read_dir(&dir) {
+        let entries = match fs::read_dir(self.receipts_dir()) {
             Ok(e) => e,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(BenchError::Storage(e)),
         };
         let subs = self.load_submissions()?;
         let mut items = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json")
-                || reject_symlink_path(&path).is_err()
-            {
-                continue;
-            }
-            let Ok(Some(bytes)) =
-                read_bounded_regular_file_if_present(&path, 512 * 1024, "bench receipt")
-            else {
-                continue;
-            };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().and_then(|e| e.to_str()) != Some("json") || reject_symlink_path(&path).is_err() { continue; }
+            let Ok(Some(bytes)) = read_bounded_regular_file_if_present(&path, 512 * 1024, "bench receipt") else { continue };
             let Ok(envelope) = serde_json::from_slice::<BenchEnvelope>(&bytes) else { continue };
             let Ok(verification) = verify_envelope(&envelope) else { continue };
             let submission = subs.get(&envelope.payload_sha256).cloned();
-            items.push(StoredBenchReceipt {
-                path,
-                envelope,
-                verification,
-                submission,
-            });
+            items.push(StoredBenchReceipt { path, envelope, verification, submission });
         }
         items.sort_by(|a, b| b.verification.payload.recorded_at.cmp(&a.verification.payload.recorded_at));
         Ok(items)
     }
 
-    pub fn record_submission(
-        &self,
-        payload_sha256: &str,
-        mut receipt: BenchSubmissionReceipt,
-    ) -> Result<(), BenchError> {
+    pub fn record_submission(&self, payload_sha256: &str, mut receipt: BenchSubmissionReceipt) -> Result<(), BenchError> {
         make_owner_only_dir(&self.bench_dir())?;
-        if receipt.receipt_sha256.is_none() {
-            receipt.receipt_sha256 = Some(payload_sha256.to_string());
-        }
-        if receipt.submitted_at.is_none() {
-            receipt.submitted_at = Some(Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
-        }
-        let idx_path = self.submissions_index_path();
-        reject_symlink_path(&idx_path).map_err(BenchError::Storage)?;
-        with_file_lock(&idx_path, || {
-            let mut subs = self.load_submissions_io()?;
-            subs.insert(payload_sha256.to_string(), receipt);
-            let bytes = serde_json::to_vec_pretty(&subs)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            write_owner_only_atomically(&idx_path, &bytes)
-        })
-        .map_err(BenchError::Storage)?;
-        Ok(())
-    }
-
-    fn load_submissions_io(&self) -> io::Result<HashMap<String, BenchSubmissionReceipt>> {
-        let path = self.submissions_index_path();
-        match read_bounded_regular_file_if_present(
-            &path,
-            MAX_NON_STREAMING_RESPONSE_BYTES as u64,
-            "bench submissions",
-        )? {
-            Some(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-            None => Ok(HashMap::new()),
-        }
+        receipt.receipt_sha256.get_or_insert_with(|| payload_sha256.to_string());
+        receipt.submitted_at.get_or_insert_with(|| Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+        self.submissions_store()
+            .mutate(|subs| { subs.insert(payload_sha256.to_string(), receipt); Ok(()) })
+            .map_err(BenchError::Storage)
     }
 
     fn load_submissions(&self) -> Result<HashMap<String, BenchSubmissionReceipt>, BenchError> {
-        self.load_submissions_io().map_err(BenchError::Storage)
+        self.submissions_store().load_read_only().map_err(BenchError::Storage)
     }
 }
 
@@ -1523,92 +1034,50 @@ pub struct BenchRunConfig {
 impl Default for BenchRunConfig {
     fn default() -> Self {
         Self {
-            suite: BenchSuiteKind::SpeedMem,
-            endpoint: "http://127.0.0.1:8742".into(),
-            model_id: String::new(),
-            display_name: None,
-            quantization: None,
-            weights_sha256: None,
-            runtime_engine: "Local server".into(),
-            runtime_version: None,
-            adapter_name: None,
-            draft_model: None,
-            thinking_enabled: false,
-            api_key: None,
-            cloak_version: env!("CARGO_PKG_VERSION").to_string(),
-            cloak_channel: format!("cli-{}", current_os_channel()),
-            hardware_override: None,
-            thermal_state: None,
-            attribution: BenchAttribution::default(),
-            key_path: None,
-            save_bench_dir: None,
+            suite: BenchSuiteKind::SpeedMem, endpoint: "http://127.0.0.1:8742".into(), model_id: String::new(),
+            display_name: None, quantization: None, weights_sha256: None, runtime_engine: "Local server".into(),
+            runtime_version: None, adapter_name: None, draft_model: None, thinking_enabled: false, api_key: None,
+            cloak_version: env!("CARGO_PKG_VERSION").to_string(), cloak_channel: format!("cli-{}", current_os_channel()),
+            hardware_override: None, thermal_state: None, attribution: BenchAttribution::default(),
+            key_path: None, save_bench_dir: None,
         }
     }
 }
 
 fn current_os_channel() -> &'static str {
-    #[cfg(target_os = "macos")]
-    { "macos" }
-    #[cfg(target_os = "windows")]
-    { "windows" }
-    #[cfg(target_os = "linux")]
-    { "linux" }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    { "unix" }
+    if cfg!(target_os = "macos") { "macos" }
+    else if cfg!(target_os = "windows") { "windows" }
+    else if cfg!(target_os = "linux") { "linux" }
+    else { "unix" }
 }
 
 pub fn is_strict_loopback_bench_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
-        return false;
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() { return false; }
     match url.host_str() {
-        Some(h) if h.eq_ignore_ascii_case("localhost") => true,
-        Some("[::1]") | Some("::1") => true,
-        Some(h) => {
-            h.parse::<Ipv4Addr>().is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST)
-                || h.trim_matches(|c| c == '[' || c == ']')
-                    .parse::<Ipv6Addr>()
-                    .is_ok_and(|ip| ip == Ipv6Addr::LOCALHOST)
-        }
+        Some(h) if h.eq_ignore_ascii_case("localhost") || matches!(h, "[::1]" | "::1") => true,
+        Some(h) => h.parse::<Ipv4Addr>().is_ok_and(|ip| ip == Ipv4Addr::LOCALHOST)
+            || h.trim_matches(['[', ']']).parse::<Ipv6Addr>().is_ok_and(|ip| ip == Ipv6Addr::LOCALHOST),
         None => false,
     }
 }
 
 pub fn chat_completions_url(raw_endpoint: &str) -> Result<String, BenchError> {
-    if !is_strict_loopback_bench_url(raw_endpoint) {
-        return Err(BenchError::NonLoopbackEndpoint(raw_endpoint.to_string()));
-    }
+    if !is_strict_loopback_bench_url(raw_endpoint) { return Err(BenchError::NonLoopbackEndpoint(raw_endpoint.to_string())); }
     let trimmed = raw_endpoint.trim().trim_end_matches('/');
-    let full = if trimmed.ends_with("/v1/chat/completions") {
-        trimmed.to_string()
-    } else if trimmed.ends_with("/v1") {
-        format!("{trimmed}/chat/completions")
-    } else {
-        format!("{trimmed}/v1/chat/completions")
-    };
-    if !is_strict_loopback_bench_url(&full) {
-        return Err(BenchError::NonLoopbackEndpoint(raw_endpoint.to_string()));
-    }
-    Ok(full)
+    let full = if trimmed.ends_with("/v1/chat/completions") { trimmed.to_string() }
+        else if trimmed.ends_with("/v1") { format!("{trimmed}/chat/completions") }
+        else { format!("{trimmed}/v1/chat/completions") };
+    is_strict_loopback_bench_url(&full).then_some(full).ok_or_else(|| BenchError::NonLoopbackEndpoint(raw_endpoint.to_string()))
 }
 
 pub fn current_resident_memory_gb() -> f64 {
     #[cfg(unix)]
     {
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-        if rc == 0 && usage.ru_maxrss > 0 {
-            #[cfg(target_os = "macos")]
-            let gb = (usage.ru_maxrss as f64) / (1024.0 * 1024.0 * 1024.0);
-            #[cfg(not(target_os = "macos"))]
-            let gb = (usage.ru_maxrss as f64) / (1024.0 * 1024.0);
-            return round2(gb.clamp(0.05, 2048.0));
+        if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 && usage.ru_maxrss > 0 {
+            let div = if cfg!(target_os = "macos") { 1024.0 * 1024.0 * 1024.0 } else { 1024.0 * 1024.0 };
+            return round2(((usage.ru_maxrss as f64) / div).clamp(0.05, 2048.0));
         }
     }
     0.05
@@ -1651,27 +1120,15 @@ struct TurnAccumulator {
 
 impl TurnAccumulator {
     fn apply_usage(&mut self, v: &Value) {
-        if let Some(p) = v.pointer("/usage/prompt_tokens").and_then(Value::as_u64) {
-            self.prompt_tokens = Some(p);
-        }
-        if let Some(c) = v.pointer("/usage/completion_tokens").and_then(Value::as_u64) {
-            self.completion_tokens = Some(c);
-        }
+        self.prompt_tokens = v.pointer("/usage/prompt_tokens").and_then(Value::as_u64).or(self.prompt_tokens);
+        self.completion_tokens = v.pointer("/usage/completion_tokens").and_then(Value::as_u64).or(self.completion_tokens);
     }
 
     fn apply_message(&mut self, msg: &Value) {
-        if let Some(content) = msg.get("content").and_then(Value::as_str) {
-            self.assistant_text.push_str(content);
-        }
-        if let Some(arr) = msg.get("tool_calls").and_then(Value::as_array) {
-            for (i, item) in arr.iter().enumerate() {
-                if let Some(name) = item.pointer("/function/name").and_then(Value::as_str) {
-                    self.tc_names.insert(i, name.to_string());
-                }
-                if let Some(args) = item.pointer("/function/arguments").and_then(Value::as_str) {
-                    self.tc_args.insert(i, args.to_string());
-                }
-            }
+        if let Some(content) = msg.get("content").and_then(Value::as_str) { self.assistant_text.push_str(content); }
+        for (i, item) in msg.get("tool_calls").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            if let Some(n) = item.pointer("/function/name").and_then(Value::as_str) { self.tc_names.insert(i, n.into()); }
+            if let Some(a) = item.pointer("/function/arguments").and_then(Value::as_str) { self.tc_args.insert(i, a.into()); }
         }
     }
 
@@ -1679,59 +1136,37 @@ impl TurnAccumulator {
         if raw.len() > MAX_NON_STREAMING_RESPONSE_BYTES {
             return Err(BenchError::Endpoint("loopback endpoint JSON response exceeded 4 MiB limit".into()));
         }
-        let v: Value = serde_json::from_slice(raw)
-            .map_err(|e| BenchError::Endpoint(format!("invalid JSON response: {e}")))?;
+        let v: Value = serde_json::from_slice(raw).map_err(|e| BenchError::Endpoint(format!("invalid JSON response: {e}")))?;
         self.apply_usage(&v);
         if let Some(msg) = v.pointer("/choices/0/message") {
             self.apply_message(msg);
-            if self.ttft_ms.is_none() {
-                self.ttft_ms = Some(elapsed_ms.max(1));
-            }
-            if self.chunk_tokens == 0 {
-                self.chunk_tokens = self.assistant_text.split_whitespace().count().max(1) as u64;
-            }
+            self.ttft_ms.get_or_insert(elapsed_ms.max(1));
+            if self.chunk_tokens == 0 { self.chunk_tokens = self.assistant_text.split_whitespace().count().max(1) as u64; }
         }
         Ok(())
     }
 
     fn ingest_sse_line(&mut self, line: &str, started: Instant) -> bool {
-        let Some(rest) = line.strip_prefix("data:") else { return false };
-        let payload_str = rest.trim();
-        if payload_str.is_empty() || payload_str == "[DONE]" {
-            return false;
-        }
+        let Some(payload_str) = line.strip_prefix("data:").map(str::trim) else { return false };
+        if payload_str.is_empty() || payload_str == "[DONE]" { return false; }
         let Ok(v) = serde_json::from_str::<Value>(payload_str) else { return false };
         self.apply_usage(&v);
-
         let mut emitted = false;
         if let Some(delta) = v.pointer("/choices/0/delta") {
-            if let Some(c) = delta.get("content").and_then(Value::as_str)
-                && !c.is_empty()
-            {
+            if let Some(c) = delta.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 self.assistant_text.push_str(c);
                 emitted = true;
             }
-            if delta
-                .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
-                .and_then(Value::as_str)
-                .is_some_and(|r| !r.is_empty())
+            if delta.get("reasoning_content").or_else(|| delta.get("reasoning"))
+                .and_then(Value::as_str).is_some_and(|r| !r.is_empty())
             {
                 emitted = true;
             }
-            if let Some(arr) = delta.get("tool_calls").and_then(Value::as_array) {
-                for item in arr {
-                    let idx = item.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-                    if let Some(name) = item.pointer("/function/name").and_then(Value::as_str)
-                        && !name.is_empty()
-                    {
-                        self.tc_names.entry(idx).or_default().push_str(name);
-                        emitted = true;
-                    }
-                    if let Some(args) = item.pointer("/function/arguments").and_then(Value::as_str)
-                        && !args.is_empty()
-                    {
-                        self.tc_args.entry(idx).or_default().push_str(args);
+            for item in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+                let idx = item.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                for (ptr, map) in [("/function/name", &mut self.tc_names), ("/function/arguments", &mut self.tc_args)] {
+                    if let Some(val) = item.pointer(ptr).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        map.entry(idx).or_default().push_str(val);
                         emitted = true;
                     }
                 }
@@ -1741,177 +1176,117 @@ impl TurnAccumulator {
             emitted = true;
         }
         if emitted {
-            if self.ttft_ms.is_none() {
-                self.ttft_ms = Some(started.elapsed().as_millis().max(1) as u64);
-            }
+            self.ttft_ms.get_or_insert_with(|| started.elapsed().as_millis().max(1) as u64);
             self.chunk_tokens += 1;
         }
         emitted
     }
 
     fn into_summary(mut self, duration_ms: u64, peak_ram_gb: f64) -> BenchTurnSummary {
-        let tool_calls = self
-            .tc_names
-            .into_iter()
-            .filter(|(_, n)| !n.is_empty())
-            .map(|(i, name)| ToolCallInvocation {
-                name,
-                arguments_json: self.tc_args.remove(&i).unwrap_or_else(|| "{}".into()),
-            })
+        let tool_calls = self.tc_names.into_iter().filter(|(_, n)| !n.is_empty())
+            .map(|(i, name)| ToolCallInvocation { name, arguments_json: self.tc_args.remove(&i).unwrap_or_else(|| "{}".into()) })
             .collect();
         BenchTurnSummary {
-            assistant_text: self.assistant_text,
-            tool_calls,
-            prompt_tokens: self.prompt_tokens,
-            completion_tokens: self.completion_tokens,
-            chunk_tokens: self.chunk_tokens,
-            ttft_ms: self.ttft_ms,
-            duration_ms: duration_ms.max(1),
-            peak_ram_gb: round2(peak_ram_gb.max(current_resident_memory_gb()).clamp(0.05, 2048.0)),
+            assistant_text: self.assistant_text, tool_calls, prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens, chunk_tokens: self.chunk_tokens, ttft_ms: self.ttft_ms,
+            duration_ms: duration_ms.max(1), peak_ram_gb: round2(peak_ram_gb.max(current_resident_memory_gb()).clamp(0.05, 2048.0)),
         }
     }
 }
 
 fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), BenchError> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        return Err(BenchError::Cancelled);
-    }
-    Ok(())
+    if cancel.is_some_and(|f| f.load(Ordering::Acquire)) { Err(BenchError::Cancelled) } else { Ok(()) }
 }
 
 pub fn parse_stream_turn(
-    lines: &[String],
-    raw_body: Option<&[u8]>,
-    duration_ms: u64,
-    peak_ram_gb: f64,
+    lines: &[String], raw_body: Option<&[u8]>, duration_ms: u64, peak_ram_gb: f64,
 ) -> Result<BenchTurnSummary, BenchError> {
-    let started = Instant::now();
-    let mut acc = TurnAccumulator::default();
-    for line in lines {
-        acc.ingest_sse_line(line.trim(), started);
-    }
-    if acc.chunk_tokens == 0
-        && let Some(raw) = raw_body
-    {
-        acc.apply_non_streaming_json(raw, duration_ms.max(1))?;
-    }
+    let (started, mut acc) = (Instant::now(), TurnAccumulator::default());
+    for line in lines { acc.ingest_sse_line(line.trim(), started); }
+    if acc.chunk_tokens == 0 && let Some(raw) = raw_body { acc.apply_non_streaming_json(raw, duration_ms.max(1))?; }
     Ok(acc.into_summary(duration_ms, peak_ram_gb))
 }
 
+fn with_optional_bearer(req: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest::RequestBuilder {
+    match api_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) => req.header("Authorization", format!("Bearer {k}")),
+        None => req,
+    }
+}
+
+fn tok_per_sec_clamped(tokens: u64, ms: u64, upper: f64) -> f64 {
+    round2(((tokens as f64) / ((ms.max(1) as f64) / 1000.0)).clamp(0.01, upper))
+}
+
 async fn read_bounded_response(
-    resp: &mut reqwest::Response,
-    max_bytes: usize,
-    cancel: Option<&AtomicBool>,
-    is_submission: bool,
-    label: &str,
+    resp: &mut reqwest::Response, max_bytes: usize, cancel: Option<&AtomicBool>, is_submission: bool, label: &str,
 ) -> Result<Vec<u8>, BenchError> {
+    let mk = |msg: String| if is_submission { BenchError::Submission(msg) } else { BenchError::Endpoint(msg) };
+    if cancel.is_none() {
+        return IntegrationHttp::read_bounded(resp, max_bytes).await.map_err(|e| match e {
+            BoundedHttpError::Oversized => mk(format!("{label} exceeded 4 MiB limit")),
+            BoundedHttpError::Transport => mk(format!("{label} read error: stream interrupted")),
+        });
+    }
     let mut raw = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        let msg = format!("{label} read error: {e}");
-        if is_submission { BenchError::Submission(msg) } else { BenchError::Endpoint(msg) }
-    })? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| mk(format!("{label} read error: {e}")))? {
         check_cancelled(cancel)?;
-        if raw.len().saturating_add(chunk.len()) > max_bytes {
-            let msg = format!("{label} exceeded 4 MiB limit");
-            return Err(if is_submission { BenchError::Submission(msg) } else { BenchError::Endpoint(msg) });
-        }
+        if raw.len().saturating_add(chunk.len()) > max_bytes { return Err(mk(format!("{label} exceeded 4 MiB limit"))); }
         raw.extend_from_slice(&chunk);
     }
     Ok(raw)
 }
 
 async fn execute_loopback_turn(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: Option<&str>,
-    body: &Value,
-    cancel: Option<&AtomicBool>,
-    on_chunk: Option<&(dyn Fn(u64, Option<u64>, u64) + Send + Sync)>,
+    client: &reqwest::Client, url: &str, api_key: Option<&str>, body: &Value,
+    cancel: Option<&AtomicBool>, on_chunk: Option<&(dyn Fn(u64, Option<u64>, u64) + Send + Sync)>,
 ) -> Result<BenchTurnSummary, BenchError> {
     check_cancelled(cancel)?;
-    let mut req = client.post(url).header("Accept", "text/event-stream, application/json").json(body);
-    if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {k}"));
-    }
-
+    let req = with_optional_bearer(client.post(url).header("Accept", "text/event-stream, application/json").json(body), api_key);
     let started = Instant::now();
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| BenchError::Endpoint(format!("failed contacting loopback endpoint: {e}")))?;
+    let mut resp = req.send().await.map_err(|e| BenchError::Endpoint(format!("failed contacting loopback endpoint: {e}")))?;
     check_cancelled(cancel)?;
     let status = resp.status();
     if !status.is_success() {
-        let mut err_buf = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            let rem = 4096usize.saturating_sub(err_buf.len());
-            if rem == 0 { break; }
-            err_buf.extend_from_slice(&chunk[..chunk.len().min(rem)]);
-        }
+        let err_buf = IntegrationHttp::read_bounded_truncated(&mut resp, 4096).await.unwrap_or_default();
         let detail = extract_server_error_message(&err_buf).unwrap_or_default();
-        return Err(BenchError::Endpoint(format!(
-            "HTTP {}{}",
-            status.as_u16(),
-            if detail.is_empty() { String::new() } else { format!(": {detail}") }
-        )));
+        let suffix = if detail.is_empty() { String::new() } else { format!(": {detail}") };
+        return Err(BenchError::Endpoint(format!("HTTP {}{suffix}", status.as_u16())));
     }
+    let is_json = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("application/json"));
+    let (mut acc, mut peak_ram_gb) = (TurnAccumulator::default(), current_resident_memory_gb());
+    let elapsed_ms = || started.elapsed().as_millis().max(1) as u64;
 
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let mut acc = TurnAccumulator::default();
-    let mut peak_ram_gb = current_resident_memory_gb();
-
-    if content_type.contains("application/json") {
+    if is_json {
         let raw = read_bounded_response(&mut resp, MAX_NON_STREAMING_RESPONSE_BYTES, cancel, false, "loopback endpoint JSON response").await?;
-        acc.apply_non_streaming_json(&raw, started.elapsed().as_millis().max(1) as u64)?;
+        acc.apply_non_streaming_json(&raw, elapsed_ms())?;
     } else {
         let mut buf = String::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| BenchError::Endpoint(format!("stream read error: {e}")))?
-        {
+        while let Some(chunk) = resp.chunk().await.map_err(|e| BenchError::Endpoint(format!("stream read error: {e}")))? {
             check_cancelled(cancel)?;
             if buf.len().saturating_add(chunk.len()) > MAX_NON_STREAMING_RESPONSE_BYTES {
-                return Err(BenchError::Endpoint(
-                    "loopback endpoint stream line exceeded 4 MiB limit".into(),
-                ));
+                return Err(BenchError::Endpoint("loopback endpoint stream line exceeded 4 MiB limit".into()));
             }
             buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(nl) = buf.find('\n') {
                 let line = buf[..nl].trim().to_string();
                 buf.drain(..=nl);
-                if acc.ingest_sse_line(&line, started)
-                    && let Some(cb) = on_chunk
-                {
-                    cb(acc.chunk_tokens, acc.ttft_ms, started.elapsed().as_millis().max(1) as u64);
-                }
-                if acc.chunk_tokens % 16 == 0 {
-                    peak_ram_gb = peak_ram_gb.max(current_resident_memory_gb());
-                }
+                if acc.ingest_sse_line(&line, started) && let Some(cb) = on_chunk { cb(acc.chunk_tokens, acc.ttft_ms, elapsed_ms()); }
+                if acc.chunk_tokens.is_multiple_of(16) { peak_ram_gb = peak_ram_gb.max(current_resident_memory_gb()); }
             }
         }
-        if !buf.trim().is_empty()
-            && acc.ingest_sse_line(buf.trim(), started)
-            && let Some(cb) = on_chunk
-        {
-            cb(acc.chunk_tokens, acc.ttft_ms, started.elapsed().as_millis().max(1) as u64);
+        if !buf.trim().is_empty() && acc.ingest_sse_line(buf.trim(), started) && let Some(cb) = on_chunk {
+            cb(acc.chunk_tokens, acc.ttft_ms, elapsed_ms());
         }
     }
-
-    Ok(acc.into_summary(started.elapsed().as_millis().max(1) as u64, peak_ram_gb))
+    Ok(acc.into_summary(elapsed_ms(), peak_ram_gb))
 }
 
 fn normalized_thermal_state(cfg: &BenchRunConfig) -> String {
-    cfg.thermal_state
-        .as_deref()
+    cfg.thermal_state.as_deref()
         .filter(|s| matches!(*s, "nominal" | "fair" | "serious" | "critical" | "unknown"))
-        .unwrap_or("unknown")
-        .to_string()
+        .unwrap_or("unknown").to_string()
 }
 
 fn build_speed_mem_metrics(turn: &BenchTurnSummary, thermal_state: String, thinking_enabled: bool) -> BenchMetrics {
@@ -1920,127 +1295,77 @@ fn build_speed_mem_metrics(turn: &BenchTurnSummary, thermal_state: String, think
     let completion_tokens = turn.completion_tokens.unwrap_or(turn.chunk_tokens.max(1)).max(1);
     let ttft_ms = turn.ttft_ms.unwrap_or((total_ms / 4).max(1));
     let decode_ms = if completion_tokens > 1 && total_ms > ttft_ms { total_ms - ttft_ms } else { total_ms };
-    let decode_tok_s = round2(((completion_tokens as f64) / ((decode_ms as f64) / 1000.0)).clamp(0.01, 5000.0));
-    let prefill_tok_s = if ttft_ms > 0 {
-        Some(round2(((prompt_tokens as f64) / ((ttft_ms as f64) / 1000.0)).clamp(0.01, 1_000_000.0)))
-    } else {
-        None
-    };
+    let decode_tok_s = tok_per_sec_clamped(completion_tokens, decode_ms, 5000.0);
+    let prefill_tok_s = (ttft_ms > 0).then(|| tok_per_sec_clamped(prompt_tokens, ttft_ms, 1_000_000.0));
     BenchMetrics {
-        headline_value: format!("{decode_tok_s:.1} tok/s"),
-        headline_numeric: decode_tok_s,
-        headline_unit: "tok/s".into(),
-        decode_tok_s: Some(decode_tok_s),
-        prefill_tok_s,
-        ttft_ms: Some(ttft_ms),
-        peak_ram_gb: round2(turn.peak_ram_gb.clamp(0.05, 2048.0)),
-        context_tokens: prompt_tokens.min(u32::MAX as u64) as u32,
-        duration_ms: total_ms,
-        cases_ok: None,
-        cases_total: None,
-        tokens_used: prompt_tokens + completion_tokens,
-        thermal_state,
-        thinking_enabled,
+        headline_value: format!("{decode_tok_s:.1} tok/s"), headline_numeric: decode_tok_s, headline_unit: "tok/s".into(),
+        decode_tok_s: Some(decode_tok_s), prefill_tok_s, ttft_ms: Some(ttft_ms),
+        peak_ram_gb: round2(turn.peak_ram_gb.clamp(0.05, 2048.0)), context_tokens: prompt_tokens.min(u32::MAX as u64) as u32,
+        duration_ms: total_ms, cases_ok: None, cases_total: None, tokens_used: prompt_tokens + completion_tokens,
+        thermal_state, thinking_enabled,
     }
 }
 
 fn assemble_and_sign_benchmark(
-    cfg: &BenchRunConfig,
-    resolved_model_id: &str,
-    metrics: BenchMetrics,
+    cfg: &BenchRunConfig, resolved_model_id: &str, metrics: BenchMetrics,
 ) -> Result<BenchEnvelope, BenchError> {
     let hardware = cfg.hardware_override.clone().unwrap_or_else(BenchHardware::detect_current);
     let machine_slug = machine_slug_for(&hardware.chip, hardware.ram_gib);
     let model = BenchModel::infer_with_display_name(
-        resolved_model_id,
-        cfg.display_name.as_deref(),
-        cfg.quantization.as_deref(),
-        cfg.adapter_name.as_deref(),
-        cfg.draft_model.as_deref(),
-        cfg.weights_sha256.as_deref(),
+        resolved_model_id, cfg.display_name.as_deref(), cfg.quantization.as_deref(),
+        cfg.adapter_name.as_deref(), cfg.draft_model.as_deref(), cfg.weights_sha256.as_deref(),
     );
     let mut setup_label = if model.quantization != "unknown" {
         format!("{} {}", cfg.runtime_engine, model.quantization)
     } else {
         cfg.runtime_engine.clone()
     };
-    if let Some(ref adapter) = model.adapter_name {
-        setup_label.push_str(&format!(" · {adapter}"));
-    } else if let Some(ref draft) = model.draft_model {
-        setup_label.push_str(&format!(" · {draft}"));
+    if let Some(extra) = model.adapter_name.as_deref().or(model.draft_model.as_deref()) {
+        setup_label.push_str(&format!(" · {extra}"));
     }
     let payload = BenchPayload {
-        recorded_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        machine_slug,
-        hardware,
-        model,
+        recorded_at: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), machine_slug, hardware, model,
         runtime: BenchRuntime {
-            engine: cfg.runtime_engine.clone(),
-            engine_version: cfg.runtime_version.clone(),
-            cloak_version: cfg.cloak_version.clone(),
-            cloak_channel: cfg.cloak_channel.clone(),
-            setup_label,
+            engine: cfg.runtime_engine.clone(), engine_version: cfg.runtime_version.clone(),
+            cloak_version: cfg.cloak_version.clone(), cloak_channel: cfg.cloak_channel.clone(), setup_label,
         },
-        suite: cfg.suite.metadata(),
-        metrics,
-        attribution: cfg.attribution.clone(),
+        suite: cfg.suite.metadata(), metrics, attribution: cfg.attribution.clone(),
     };
     let key_path = cfg.key_path.clone().unwrap_or_else(|| signing_key_path(&crate::storage::default_data_dir()));
     let envelope = sign_payload_at_key_path(&key_path, &payload)?;
-    if let Some(ref bench_dir) = cfg.save_bench_dir {
-        BenchStore::at_bench_dir(bench_dir).save(&envelope)?;
-    }
+    if let Some(ref bench_dir) = cfg.save_bench_dir { BenchStore::at_bench_dir(bench_dir).save(&envelope)?; }
     Ok(envelope)
 }
 
 pub fn suite_request_bodies(suite: BenchSuiteKind, model_id: &str) -> Result<Vec<Value>, BenchError> {
     match suite {
         BenchSuiteKind::SpeedMem => Ok(vec![json!({
-            "model": model_id,
-            "messages": [{"role": "user", "content": SPEED_MEM_PROMPT}],
-            "temperature": 0.0,
-            "max_tokens": 256,
-            "stream": true,
-            "stream_options": { "include_usage": true }
+            "model": model_id, "messages": [{"role": "user", "content": SPEED_MEM_PROMPT}],
+            "temperature": 0.0, "max_tokens": 256, "stream": true, "stream_options": { "include_usage": true }
         })]),
-        BenchSuiteKind::ToolCall => TOOL_CALL_CASES
-            .iter()
-            .map(|c| {
-                let schema: Value = serde_json::from_str(c.parameters_schema_json)?;
-                Ok(json!({
-                    "model": model_id,
-                    "messages": [{"role": "system", "content": c.system_prompt}, {"role": "user", "content": c.user_prompt}],
-                    "tools": [{ "type": "function", "function": { "name": c.tool_name, "description": c.tool_description, "parameters": schema } }],
-                    "tool_choice": "auto",
-                    "temperature": 0.0,
-                    "max_tokens": 256,
-                    "stream": true,
-                    "stream_options": { "include_usage": true }
-                }))
-            })
-            .collect(),
+        BenchSuiteKind::ToolCall => TOOL_CALL_CASES.iter().map(|c| {
+            let schema: Value = serde_json::from_str(c.parameters_schema_json)?;
+            Ok(json!({
+                "model": model_id,
+                "messages": [{"role": "system", "content": c.system_prompt}, {"role": "user", "content": c.user_prompt}],
+                "tools": [{
+                    "type": "function",
+                    "function": { "name": c.tool_name, "description": c.tool_description, "parameters": schema }
+                }],
+                "tool_choice": "auto", "temperature": 0.0, "max_tokens": 256, "stream": true,
+                "stream_options": { "include_usage": true }
+            }))
+        }).collect(),
     }
 }
 
 struct ToolCallAccumulator {
-    passed: u32,
-    total_ms: u64,
-    total_prompt: u64,
-    total_completion: u64,
-    first_ttft: Option<u64>,
-    peak_ram: f64,
+    passed: u32, total_ms: u64, total_prompt: u64, total_completion: u64, first_ttft: Option<u64>, peak_ram: f64,
 }
 
 impl ToolCallAccumulator {
     fn new() -> Self {
-        Self {
-            passed: 0,
-            total_ms: 0,
-            total_prompt: 0,
-            total_completion: 0,
-            first_ttft: None,
-            peak_ram: current_resident_memory_gb(),
-        }
+        Self { passed: 0, total_ms: 0, total_prompt: 0, total_completion: 0, first_ttft: None, peak_ram: current_resident_memory_gb() }
     }
 
     fn record(&mut self, case: &ToolCallBenchCase, turn: &BenchTurnSummary) {
@@ -2050,34 +1375,20 @@ impl ToolCallAccumulator {
         self.first_ttft = self.first_ttft.or(turn.ttft_ms);
         self.peak_ram = self.peak_ram.max(turn.peak_ram_gb);
         let resp = ToolCallResponse { tool_calls: turn.tool_calls.clone(), assistant_text: turn.assistant_text.clone() };
-        if score_tool_call_response(case, &resp) {
-            self.passed += 1;
-        }
+        if score_tool_call_response(case, &resp) { self.passed += 1; }
     }
 
-    fn live_tok_s(&self) -> f64 {
-        round2(((self.total_completion as f64) / ((self.total_ms.max(1) as f64) / 1000.0)).clamp(0.01, 5000.0))
-    }
+    fn live_tok_s(&self) -> f64 { tok_per_sec_clamped(self.total_completion, self.total_ms, 5000.0) }
 
     fn into_metrics(self, thermal_state: String, thinking_enabled: bool) -> BenchMetrics {
-        let total_cases = TOOL_CALL_CASES.len() as u32;
-        let bounded_ms = self.total_ms.max(10);
-        let decode_tok_s = round2(((self.total_completion as f64) / ((bounded_ms as f64) / 1000.0)).clamp(0.01, 5000.0));
+        let (total_cases, bounded_ms) = (TOOL_CALL_CASES.len() as u32, self.total_ms.max(10));
         BenchMetrics {
             headline_value: format!("{}/{total_cases}", self.passed),
-            headline_numeric: self.passed as f64,
-            headline_unit: "cases".into(),
-            decode_tok_s: Some(decode_tok_s),
-            prefill_tok_s: None,
-            ttft_ms: self.first_ttft,
-            peak_ram_gb: round2(self.peak_ram.clamp(0.05, 2048.0)),
-            context_tokens: 512,
-            duration_ms: bounded_ms,
-            cases_ok: Some(self.passed),
-            cases_total: Some(total_cases),
-            tokens_used: self.total_prompt + self.total_completion,
-            thermal_state,
-            thinking_enabled,
+            headline_numeric: self.passed as f64, headline_unit: "cases".into(),
+            decode_tok_s: Some(tok_per_sec_clamped(self.total_completion, bounded_ms, 5000.0)), prefill_tok_s: None,
+            ttft_ms: self.first_ttft, peak_ram_gb: round2(self.peak_ram.clamp(0.05, 2048.0)), context_tokens: 512,
+            duration_ms: bounded_ms, cases_ok: Some(self.passed), cases_total: Some(total_cases),
+            tokens_used: self.total_prompt + self.total_completion, thermal_state, thinking_enabled,
         }
     }
 }
@@ -2092,133 +1403,91 @@ pub fn finalize_mock_run(cfg: &BenchRunConfig, turns: &[BenchTurnSummary]) -> Re
         }
         BenchSuiteKind::ToolCall => {
             let mut acc = ToolCallAccumulator::new();
-            for (case, turn) in TOOL_CALL_CASES.iter().zip(turns.iter()) {
-                acc.record(case, turn);
-            }
+            for (case, turn) in TOOL_CALL_CASES.iter().zip(turns.iter()) { acc.record(case, turn); }
             acc.into_metrics(thermal, cfg.thinking_enabled)
         }
     };
     assemble_and_sign_benchmark(cfg, cfg.model_id.trim(), metrics)
 }
 
+fn emit_progress(
+    cb: Option<&(dyn Fn(BenchProgress) + Send + Sync)>, stage: impl Into<String>, completed_units: u32,
+    total_units: u32, live_tok_per_sec: Option<f64>, live_ttft_ms: Option<u64>, cases_passed: Option<u32>,
+) {
+    if let Some(f) = cb {
+        f(BenchProgress { stage: stage.into(), completed_units, total_units, live_tok_per_sec, live_ttft_ms, cases_passed });
+    }
+}
+
 pub async fn run_benchmark_with_progress(
-    cfg: &BenchRunConfig,
-    cancel: Option<&AtomicBool>,
-    on_progress: Option<&(dyn Fn(BenchProgress) + Send + Sync)>,
+    cfg: &BenchRunConfig, cancel: Option<&AtomicBool>, on_progress: Option<&(dyn Fn(BenchProgress) + Send + Sync)>,
 ) -> Result<BenchEnvelope, BenchError> {
     let completions_url = chat_completions_url(&cfg.endpoint)?;
     check_cancelled(cancel)?;
-    let client = crate::integration_kit::IntegrationHttp::loopback(
-        None,
-        Duration::from_secs(180),
-        None,
-    )
-    .map_err(|e| BenchError::Endpoint(e.to_string()))?;
-
+    let client = IntegrationHttp::loopback(None, Duration::from_secs(180), None)
+        .map_err(|e| BenchError::Endpoint(e.to_string()))?;
     let resolved_model_id = if cfg.model_id.trim().is_empty() {
         discover_first_model_id(&client, &cfg.endpoint, cfg.api_key.as_deref()).await?
     } else {
         cfg.model_id.trim().to_string()
     };
-    let bodies = suite_request_bodies(cfg.suite, &resolved_model_id)?;
-    let thermal = normalized_thermal_state(cfg);
-
+    let (bodies, thermal) = (suite_request_bodies(cfg.suite, &resolved_model_id)?, normalized_thermal_state(cfg));
     let metrics = match cfg.suite {
         BenchSuiteKind::SpeedMem => {
-            if let Some(cb) = on_progress {
-                cb(BenchProgress { stage: "Sending pinned 512-token prompt…".into(), completed_units: 0, total_units: 256, live_tok_per_sec: None, live_ttft_ms: None, cases_passed: None });
-            }
+            emit_progress(on_progress, "Sending pinned 512-token prompt…", 0, 256, None, None, None);
             let chunk_cb = move |chunks: u64, ttft: Option<u64>, elapsed: u64| {
-                if let Some(cb) = on_progress {
-                    let decode_sec = (elapsed.saturating_sub(ttft.unwrap_or(0)).max(1) as f64) / 1000.0;
-                    let live_tok = (chunks > 0).then(|| round2((chunks as f64) / decode_sec));
-                    cb(BenchProgress { stage: format!("Streaming tokens ({chunks}/256)…"), completed_units: chunks.min(256) as u32, total_units: 256, live_tok_per_sec: live_tok, live_ttft_ms: ttft, cases_passed: None });
-                }
+                let live_tok = (chunks > 0)
+                    .then(|| round2((chunks as f64) / ((elapsed.saturating_sub(ttft.unwrap_or(0)).max(1) as f64) / 1000.0)));
+                let stage = format!("Streaming tokens ({chunks}/256)…");
+                emit_progress(on_progress, stage, chunks.min(256) as u32, 256, live_tok, ttft, None);
             };
             let turn = execute_loopback_turn(
-                &client,
-                &completions_url,
-                cfg.api_key.as_deref(),
-                &bodies[0],
-                cancel,
+                &client, &completions_url, cfg.api_key.as_deref(), &bodies[0], cancel,
                 on_progress.map(|_| &chunk_cb as &(dyn Fn(u64, Option<u64>, u64) + Send + Sync)),
-            )
-            .await?;
-            if let Some(cb) = on_progress {
-                cb(BenchProgress { stage: "Signing receipt…".into(), completed_units: 256, total_units: 256, live_tok_per_sec: None, live_ttft_ms: turn.ttft_ms, cases_passed: None });
-            }
+            ).await?;
+            emit_progress(on_progress, "Signing receipt…", 256, 256, None, turn.ttft_ms, None);
             build_speed_mem_metrics(&turn, thermal, cfg.thinking_enabled)
         }
         BenchSuiteKind::ToolCall => {
-            let total_cases = TOOL_CALL_CASES.len() as u32;
-            let mut acc = ToolCallAccumulator::new();
+            let (total_cases, mut acc) = (TOOL_CALL_CASES.len() as u32, ToolCallAccumulator::new());
             for (idx, (case, body)) in TOOL_CALL_CASES.iter().zip(bodies.iter()).enumerate() {
                 check_cancelled(cancel)?;
-                if let Some(cb) = on_progress {
-                    cb(BenchProgress { stage: format!("Case {}/{total_cases}: {}", idx + 1, case.title), completed_units: idx as u32, total_units: total_cases, live_tok_per_sec: None, live_ttft_ms: acc.first_ttft, cases_passed: Some(acc.passed) });
-                }
+                let n = idx as u32;
+                let s1 = format!("Case {}/{total_cases}: {}", idx + 1, case.title);
+                emit_progress(on_progress, s1, n, total_cases, None, acc.first_ttft, Some(acc.passed));
                 let turn = execute_loopback_turn(&client, &completions_url, cfg.api_key.as_deref(), body, cancel, None).await?;
                 acc.record(case, &turn);
-                if let Some(cb) = on_progress {
-                    cb(BenchProgress { stage: format!("Completed {}/{total_cases} ({} passed)", idx + 1, acc.passed), completed_units: (idx + 1) as u32, total_units: total_cases, live_tok_per_sec: Some(acc.live_tok_s()), live_ttft_ms: acc.first_ttft, cases_passed: Some(acc.passed) });
-                }
+                let s2 = format!("Completed {}/{total_cases} ({} passed)", idx + 1, acc.passed);
+                emit_progress(on_progress, s2, n + 1, total_cases, Some(acc.live_tok_s()), acc.first_ttft, Some(acc.passed));
             }
             acc.into_metrics(thermal, cfg.thinking_enabled)
         }
     };
-
     assemble_and_sign_benchmark(cfg, &resolved_model_id, metrics)
 }
 
-pub async fn run_benchmark(
-    data_dir: &Path,
-    cfg: &BenchRunConfig,
-) -> Result<StoredBenchReceipt, BenchError> {
+pub async fn run_benchmark(data_dir: &Path, cfg: &BenchRunConfig) -> Result<StoredBenchReceipt, BenchError> {
     let mut run_cfg = cfg.clone();
-    if run_cfg.key_path.is_none() {
-        run_cfg.key_path = Some(signing_key_path(data_dir));
-    }
+    run_cfg.key_path.get_or_insert_with(|| signing_key_path(data_dir));
     run_cfg.save_bench_dir = None;
     let envelope = run_benchmark_with_progress(&run_cfg, None, None).await?;
     BenchStore::new(data_dir).save(&envelope)
 }
 
-async fn discover_first_model_id(
-    client: &reqwest::Client,
-    endpoint: &str,
-    api_key: Option<&str>,
-) -> Result<String, BenchError> {
-    if !is_strict_loopback_bench_url(endpoint) {
-        return Err(BenchError::NonLoopbackEndpoint(endpoint.to_string()));
-    }
+async fn discover_first_model_id(client: &reqwest::Client, endpoint: &str, api_key: Option<&str>) -> Result<String, BenchError> {
+    if !is_strict_loopback_bench_url(endpoint) { return Err(BenchError::NonLoopbackEndpoint(endpoint.to_string())); }
     let base = endpoint.trim().trim_end_matches('/');
-    let models_url = if base.ends_with("/v1") {
-        format!("{base}/models")
-    } else {
-        format!("{base}/v1/models")
-    };
-    let mut req = client.get(&models_url);
-    if let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {k}"));
-    }
-    let mut resp = req
-        .send()
-        .await
+    let models_url = if base.ends_with("/v1") { format!("{base}/models") } else { format!("{base}/v1/models") };
+    let mut resp = with_optional_bearer(client.get(&models_url), api_key).send().await
         .map_err(|e| BenchError::Endpoint(format!("failed querying {models_url} for model ID: {e}")))?;
     if !resp.status().is_success() {
         return Err(BenchError::Endpoint(format!(
-            "GET {models_url} returned HTTP {}; pass --model <id> explicitly",
-            resp.status().as_u16()
+            "GET {models_url} returned HTTP {}; pass --model <id> explicitly", resp.status().as_u16()
         )));
     }
     let raw = read_bounded_response(&mut resp, MAX_NON_STREAMING_RESPONSE_BYTES, None, false, "/v1/models response").await?;
-    let v: Value = serde_json::from_slice(&raw)
-        .map_err(|e| BenchError::Endpoint(format!("invalid /v1/models JSON: {e}")))?;
-    v.pointer("/data/0/id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
+    let v: Value = serde_json::from_slice(&raw).map_err(|e| BenchError::Endpoint(format!("invalid /v1/models JSON: {e}")))?;
+    clean_opt(v.pointer("/data/0/id").and_then(Value::as_str))
         .ok_or_else(|| BenchError::Endpoint("no models returned by /v1/models; pass --model <id>".into()))
 }
 
@@ -2226,88 +1495,56 @@ async fn discover_first_model_id(
 
 pub fn submission_endpoint_url(base_url: &str) -> Result<String, BenchError> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let parsed = reqwest::Url::parse(trimmed)
-        .map_err(|_| BenchError::HttpsRequired(base_url.to_string()))?;
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| BenchError::HttpsRequired(base_url.to_string()))?;
     if parsed.scheme() != "https" && !is_strict_loopback_bench_url(trimmed) {
         return Err(BenchError::HttpsRequired(base_url.to_string()));
     }
-    if trimmed.ends_with("/api/v1/cloak/benchmarks") {
-        Ok(trimmed.to_string())
-    } else {
-        Ok(format!("{trimmed}/api/v1/cloak/benchmarks"))
-    }
+    Ok(if trimmed.ends_with("/api/v1/cloak/benchmarks") { trimmed.to_string() } else { format!("{trimmed}/api/v1/cloak/benchmarks") })
 }
 
 pub fn check_submission_allowed(profile: SecurityProfile) -> Result<(), BenchError> {
-    if profile != SecurityProfile::PrivateCloud {
-        return Err(BenchError::BlockedByLocalOnlyProfile);
-    }
-    Ok(())
+    if profile != SecurityProfile::PrivateCloud { Err(BenchError::BlockedByLocalOnlyProfile) } else { Ok(()) }
 }
 
 pub fn extract_server_error_message(body: &[u8]) -> Option<String> {
     if let Ok(v) = serde_json::from_slice::<Value>(body)
-        && let Some(msg) = v
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| v.get("message").and_then(Value::as_str).filter(|s| !s.is_empty()))
-            .or_else(|| v.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()))
+        && let Some(msg) = v.pointer("/error/message").or_else(|| v.get("message")).or_else(|| v.get("error"))
+            .and_then(Value::as_str).filter(|s| !s.is_empty())
     {
         return Some(msg.to_string());
     }
     let text = String::from_utf8_lossy(&body[..body.len().min(256)]);
     let trimmed = text.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.chars().take(240).collect()) }
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(240).collect())
 }
 
 pub async fn submit_envelope_with_agent(
-    envelope: &BenchEnvelope,
-    profile: SecurityProfile,
-    api_base_url: &str,
-    user_agent: &str,
+    envelope: &BenchEnvelope, profile: SecurityProfile, api_base_url: &str, user_agent: &str,
 ) -> Result<BenchSubmissionReceipt, BenchError> {
     check_submission_allowed(profile)?;
     verify_envelope(envelope)?;
     let url = submission_endpoint_url(api_base_url)?;
-    let client = crate::integration_kit::IntegrationHttp::build_direct(
-        crate::integration_kit::DirectHttpOptions {
-            timeout: Duration::from_secs(30),
-            connect_timeout: None,
-            user_agent: Some(user_agent),
-            no_proxy: is_strict_loopback_bench_url(&url),
-            ..Default::default()
-        },
-    )
-    .map_err(|e| BenchError::Submission(e.to_string()))?;
-    let mut resp = client
-        .post(&url)
-        .header("Accept", "application/json")
-        .json(envelope)
-        .send()
-        .await
+    let client = IntegrationHttp::build_direct(DirectHttpOptions {
+        timeout: Duration::from_secs(30), connect_timeout: None, user_agent: Some(user_agent),
+        no_proxy: is_strict_loopback_bench_url(&url), ..Default::default()
+    }).map_err(|e| BenchError::Submission(e.to_string()))?;
+    let mut resp = client.post(&url).header("Accept", "application/json").json(envelope).send().await
         .map_err(|e| BenchError::Submission(format!("network error: {e}")))?;
     let status = resp.status();
     let raw = read_bounded_response(&mut resp, MAX_NON_STREAMING_RESPONSE_BYTES, None, true, "submission server response").await?;
     if !status.is_success() {
         let detail = extract_server_error_message(&raw).unwrap_or_default();
-        return Err(BenchError::Submission(format!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            if detail.is_empty() { "rejected" } else { &detail }
-        )));
+        let reason = if detail.is_empty() { "rejected" } else { &detail };
+        return Err(BenchError::Submission(format!("HTTP {}: {reason}", status.as_u16())));
     }
     serde_json::from_slice::<BenchSubmissionReceipt>(&raw)
         .map_err(|e| BenchError::Submission(format!("invalid server response: {e}")))
 }
 
 pub async fn submit_envelope(
-    envelope: &BenchEnvelope,
-    profile: SecurityProfile,
-    api_base_url: &str,
+    envelope: &BenchEnvelope, profile: SecurityProfile, api_base_url: &str,
 ) -> Result<BenchSubmissionReceipt, BenchError> {
-    let ua = format!("Regents-Cloak-CLI/{}", env!("CARGO_PKG_VERSION"));
-    submit_envelope_with_agent(envelope, profile, api_base_url, &ua).await
+    submit_envelope_with_agent(envelope, profile, api_base_url, &format!("Regents-Cloak-CLI/{}", env!("CARGO_PKG_VERSION"))).await
 }
 
 // MARK: - Unit Tests
