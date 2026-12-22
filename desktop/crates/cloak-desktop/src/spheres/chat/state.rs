@@ -550,10 +550,27 @@ impl ChatCtx {
     }
     pub fn toggle_picker(&self, cx: &mut App) {
         let open = !self.ui.read(cx).s.picker_open;
-        if open {
+        let load = open.then(|| {
             self.service.workspace_refresh_local_models_async();
-        }
+            let dir = self.service.data_dir();
+            let ui = self.ui.downgrade();
+            cx.spawn(async move |cx| {
+                use cloak_desktop_service::domains::workspace_agent::catalog::cached_pearl_models;
+                let models = cx
+                    .background_executor()
+                    .spawn(async move { cached_pearl_models(&dir) })
+                    .await;
+                let _ = ui.update(cx, |u, cx| {
+                    if u.s.picker_open {
+                        u.s.picker_pearl = models;
+                        cx.notify();
+                    }
+                });
+            })
+        });
         self.ui_set(cx, |u| {
+            u.s.picker_load = load;
+            u.s.picker_pearl = None;
             u.s.picker_open = open;
             u.s.show_model_catalog = false;
             u.s.compact_controls_open = false;
@@ -896,6 +913,10 @@ pub(crate) struct ChatSessionUi {
     pub folder_picker_open: bool,
     pub compact_controls_open: bool,
     pub picker_open: bool,
+    picker_load: Option<Task<()>>,
+    pub picker_pearl: Option<Arc<[cloak_core::pearl::PearlModelRecord]>>,
+    pub picker_compare_open: bool,
+    pub picker_compare: Vec<(String, String)>,
     pub show_model_catalog: bool,
     pub show_model_import: bool,
     pub show_model_source: bool,
@@ -908,12 +929,38 @@ pub(crate) struct ChatSessionUi {
     pub hovered_link: Option<SharedString>,
 }
 
+impl ChatSessionUi {
+    pub fn toggle_picker_compare(
+        &mut self,
+        route_id: &str,
+        model_id: &str,
+        live: &[(String, String)],
+    ) {
+        if let Some(pos) = self
+            .picker_compare
+            .iter()
+            .position(|(r, m)| r.as_str() == route_id && m.as_str() == model_id)
+        {
+            self.picker_compare.remove(pos);
+            return;
+        }
+        self.picker_compare.retain(|k| live.iter().any(|l| l == k));
+        if self.picker_compare.len() >= 2 {
+            self.picker_compare.remove(0);
+        }
+        self.picker_compare
+            .push((route_id.to_owned(), model_id.to_owned()));
+        self.picker_compare_open = true;
+    }
+}
+
 pub(crate) struct ChatUiState {
     pub(super) scroller: TranscriptScroller,
     pub diff_state: Entity<DiffState>,
     pub diff_mode: DiffMode,
     pub diff_soft_wrap: bool,
     pub search_input: Entity<InputState>,
+    pub picker_search_input: Entity<InputState>,
     pub search: SearchCache,
     pub rename_input: Entity<InputState>,
     pub folder_input: Entity<InputState>,
@@ -945,6 +992,7 @@ impl ChatUiState {
             diff_mode: DiffMode::Unified,
             diff_soft_wrap: true,
             search_input: inp("Search conversations...", InputCap::NAME),
+            picker_search_input: inp("Search models or providers…", InputCap::NAME),
             search: SearchCache::default(),
             rename_input: inp("Rename conversation...", InputCap::NAME),
             folder_input: inp("Choose a project folder…", InputCap::PATH),
@@ -1013,6 +1061,7 @@ impl ChatUiState {
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
         for i in [
             &self.search_input,
+            &self.picker_search_input,
             &self.rename_input,
             &self.folder_input,
             &self.excerpt_input,

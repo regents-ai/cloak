@@ -8,7 +8,7 @@ use cloak_core::models::{
     PARALLEL_DOWNLOAD_THRESHOLD_BYTES, VerifiedInstallReceipt,
     delete_model_preserving_shared_sidecars, download_files_verified_with_cancel,
     find_curated_model, inspect_model_on_disk, is_safe_model_id, load_curated_catalog,
-    local_weight_search_roots, scan_installed_models,
+    local_weight_search_roots, scan_all_installed_models,
 };
 use cloak_core::security_profile::SecurityProfile;
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ pub fn scan_local_models_dir_readonly(models_dir: &Path) -> BTreeMap<String, Ins
         return BTreeMap::new();
     }
     let mut out = BTreeMap::new();
-    for status in scan_installed_models(models_dir, None).unwrap_or_default() {
+    for status in scan_all_installed_models(models_dir, None).unwrap_or_default() {
         if let Some(u) = status.unfiltered.as_ref()
             && (u.installed || u.downloaded_bytes > 0)
             && !out.contains_key(&u.spec.id)

@@ -20,9 +20,17 @@ mod voice;
 mod websites;
 
 pub(crate) use break_ui::WORST_LONG_NAME;
+pub(crate) use catalog::{build_local_model_catalog, detect_host_hardware};
 pub(crate) use content_tools::reject_windows_reparse_points;
+pub(crate) use model_download::ActiveModelDownload;
+pub(crate) use models_swarm::{
+    model_download_details, model_requirements, render_active_download_progress,
+};
 pub(crate) use notebooks::{notebook_trust_label, runtime_kind_label};
-pub(crate) use registry::{direct_downloads_allowed, render_virtual_rows};
+pub(crate) use registry::{
+    blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
+    render_virtual_rows, render_wrapped_url_row,
+};
 pub(crate) use state::{LocalUiState, ensure_local_inputs, local_ui_entity};
 
 use crate::spheres::local::registry::{

@@ -252,6 +252,8 @@ impl Render for WorkWorkbenchView {
     }
 }
 
+const WORK_LIST_ROW_H: f32 = 88.0;
+
 impl WorkWorkbenchView {
     fn detail_children(&self, sess: &AppSession, cx: &mut Cx) -> Vec<AnyElement> {
         let mut out = Vec::with_capacity(3);
@@ -285,11 +287,11 @@ impl WorkWorkbenchView {
                 .children(self.detail_children(sess, cx))
                 .into_any_element();
         }
+        let mut col = v_flex().id("work-split-body").w_full().min_w_0().gap_3();
+        if let Some(d) = self.proposal_drawer.clone() {
+            col = col.child(self.render_proposal_drawer(&d, sess, cx));
+        }
         if rows.is_empty() {
-            let mut col = v_flex().id("work-split-body").w_full().min_w_0().gap_3();
-            if let Some(d) = self.proposal_drawer.clone() {
-                col = col.child(self.render_proposal_drawer(&d, sess, cx));
-            }
             if let Some(r) = self.selected_row(cx) {
                 col = col.child(self.render_selected_row_detail(&r, cx));
             }
@@ -307,25 +309,13 @@ impl WorkWorkbenchView {
             }
             .into_any_element();
         }
-        let list = self.render_virtualized_list(rows, false, 0.0, rem_scale, cx);
-        let detail = v_flex()
-            .id("work-detail-column")
-            .flex_1()
-            .min_w(px(340.))
-            .max_w(px(520.))
-            .h_full()
-            .gap_3()
-            .overflow_y_scroll()
-            .children(self.detail_children(sess, cx));
-        h_flex()
-            .id("work-split-body")
-            .flex_1()
-            .min_h(px(320.))
-            .min_w_0()
-            .gap_3()
-            .overflow_hidden()
-            .child(list)
-            .child(detail)
+        let list_h =
+            ((rows.len().min(4) as f32) * WORK_LIST_ROW_H * rem_scale + 4.0).min(308.0 * rem_scale);
+        col = col.child(self.render_virtualized_list(rows, false, list_h, rem_scale, cx));
+        if let Some(r) = self.selected_row(cx) {
+            col = col.child(self.render_selected_row_detail(&r, cx));
+        }
+        col.child(self.render_domain_panel(sess, cx))
             .into_any_element()
     }
 
@@ -741,7 +731,7 @@ impl WorkWorkbenchView {
                 .into_any_element();
         }
 
-        let row_h = 88.0 * rem_scale;
+        let row_h = WORK_LIST_ROW_H * rem_scale;
         let sizes = Rc::new(vec![size(px(0.), px(row_h)); rows.len()]);
         let rows_rc = Rc::new(rows);
         let sel_id = self.selected_item_id.clone();
@@ -808,13 +798,7 @@ impl WorkWorkbenchView {
         .track_scroll(&self.scroll_handle)
         .size_full();
 
-        if fixed_h > 0.0 {
-            VirtualList::fixed("work-virtual-list-shell", fixed_h, vlist, cx).into_any_element()
-        } else {
-            VirtualList::flex("work-virtual-list-shell", 240.0, vlist, cx)
-                .h_full()
-                .into_any_element()
-        }
+        VirtualList::fixed("work-virtual-list-shell", fixed_h, vlist, cx).into_any_element()
     }
 
     fn render_selected_row_detail(&self, row: &WorkItemRow, cx: &mut Cx) -> impl IntoElement {

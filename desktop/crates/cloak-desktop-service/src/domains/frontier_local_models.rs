@@ -466,16 +466,17 @@ pub fn recommend_for_hardware_tier(
              24 GB systems also unlock Nemotron Cascade 3 30B-A3B (IQ4_NL / MLX).",
         ),
         _ => {
-            let (pick, featured): (&'static str, &'static [&'static str]) = if is_apple_silicon {
-                (QWEN35_4B_VMLX_ID, &[QWEN35_4B_VMLX_ID])
+            let featured: &'static [&'static str] = if is_apple_silicon {
+                &[QWEN35_4B_GGUF_ID, QWEN35_4B_VMLX_ID]
             } else {
-                (QWEN35_4B_GGUF_ID, &[QWEN35_4B_GGUF_ID])
+                &[QWEN35_4B_GGUF_ID]
             };
             (
-                pick,
-                pick,
+                QWEN35_4B_GGUF_ID,
+                QWEN35_4B_GGUF_ID,
                 featured,
-                "Under 16 GB uses compact tool+vision Qwen 3.5 4B to protect memory headroom.",
+                "Under 16 GB uses compact tool+vision Qwen 3.5 4B (GGUF) for built-in llama.cpp \
+                 support and memory headroom.",
             )
         }
     };
@@ -555,10 +556,10 @@ pub fn catalog_recommendation_priority(ram_gib: u32, is_apple_silicon: bool) -> 
     if ram_gib >= 16 {
         push_unique(INKLING_ORA_26_ID);
     }
+    push_unique(QWEN35_4B_GGUF_ID);
     if is_apple_silicon {
         push_unique(QWEN35_4B_VMLX_ID);
     }
-    push_unique(QWEN35_4B_GGUF_ID);
     push_unique("qwen3-4b");
     order
 }

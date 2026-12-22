@@ -5,10 +5,33 @@
 //! from `cloak_core::ProviderRegistry::bundled()` by stable `route_id` (never positional index).
 
 use cloak_core::models::{CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, load_curated_catalog};
+use cloak_core::pearl::{PearlModelRecord, PearlPersistedState, pearl_state_path};
 use cloak_core::provider_registry::{ProviderDefinition, ProviderRegistry, TorSupportPolicy};
 use cloak_core::security_profile::SecurityProfile;
+use cloak_core::storage::read_bounded_regular_file_if_present;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
+
+/// Read a bounded catalog without modifying the user's Pearl state.
+pub fn cached_pearl_models(
+    data_dir: &std::path::Path,
+) -> Option<std::sync::Arc<[PearlModelRecord]>> {
+    let bytes = read_bounded_regular_file_if_present(
+        &pearl_state_path(data_dir),
+        4 * 1024 * 1024,
+        "pearl_state.json",
+    )
+    .ok()??;
+    let state: PearlPersistedState = serde_json::from_slice(&bytes).ok()?;
+    let mut cat = state.cached_catalog?;
+    if cat.models.is_empty() {
+        return None;
+    }
+    let sel = state.profile.selected_model_id.as_deref();
+    cat.models.sort_by_key(|m| sel != Some(m.id.as_str()));
+    cat.models.truncate(24);
+    Some(cat.models.into())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RouteModelDef {

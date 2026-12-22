@@ -1,18 +1,37 @@
 //! 2-part Cloud Provider / Model Picker covering all 20+1 routes, quick brand strip,
 //! First-Turn Route Lock handoff banner, and Missing-Model inline guidance (`PRD §3.2, §4.1, §4.2, §7.3`).
 
+mod compare;
+
+use self::compare::{
+    CompareSpec, PickerLive, blocked_reason, load_live, pick_spec, render_compare_strip,
+    route_haystack, route_specs,
+};
 use super::chat_route_brand_mark;
 use super::state::{
     ChatCtx, ChatUiState, ChatViewCtx, banner, begin_chat_model_import, finish_chat_model_import,
     inset_box, is_chat_model_importing, marked_btn,
 };
-use cloak_core::pearl::{PearlPersistedState, pearl_state_path};
-use cloak_core::storage::read_bounded_regular_file_if_present;
-use cloak_desktop_service::domains::workspace_agent::catalog::{ROUTE_CATALOG, RouteCatalogDef};
+use crate::spheres::local::{
+    ActiveModelDownload, blocked_download_reason, build_local_model_catalog, detect_host_hardware,
+    direct_downloads_allowed, ensure_local_inputs, local_ui_entity, model_download_details,
+    model_requirements, render_active_download_progress, render_inline_mode_switch_bar,
+    render_wrapped_url_row,
+};
+use crate::state::AppSession;
+use cloak_core::models::DEFAULT_HUGGINGFACE_BASE_URL;
+use cloak_desktop_service::domains::workspace_agent::catalog::{
+    MissingModelRecommendation, ROUTE_CATALOG, RouteCatalogDef,
+};
+use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ConversationThread, LocalPickerModel};
-use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
-use cloak_ui_kit::{Btn, CopySecretButton, Format, NoticeTone, SectionTabs, UiSurface};
-use gpui_kit::component::{ActiveTheme as _, input::Input, v_flex};
+use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
+use cloak_ui_kit::{Btn, Format, NoticeTone, SearchInput, SectionTabs, ThemeTokens, UiSurface};
+use gpui_kit::component::{
+    ActiveTheme as _, h_flex,
+    input::{Input, InputState},
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -31,58 +50,72 @@ pub(super) fn blackthorn_model_choice(model_id: &str) -> (String, String) {
     )
 }
 
-struct Opt {
-    id: String,
-    lbl: String,
-    sel: bool,
-    route: &'static str,
-    mid: String,
-    name: String,
-    cloud: bool,
-    tip: Option<String>,
+struct PickerBarCtx<'a> {
+    searching: bool,
+    compare_open: bool,
+    live_cmp: &'a [(String, String)],
+    live: &'a PickerLive,
+    locked_or_break: bool,
 }
 
-fn opt_bar(opts: Vec<Opt>, allowed: bool, ctx: &ChatCtx) -> Div {
-    UiSurface::bar().gap_1().children(opts.into_iter().map(|o| {
-        let k = if o.sel { Btn::Primary } else { Btn::Ghost };
-        let (r, m, n, c) = (o.route, o.mid, o.name, o.cloud);
-        let b = ctx.btn(o.id, o.lbl, k, !allowed, move |ctx, _, cx| {
-            ctx.pick_route(r, &m, &n, c, cx)
+fn spec_bar(
+    specs: &[&CompareSpec],
+    blocked: Option<&'static str>,
+    p: &PickerBarCtx<'_>,
+    ctx: &ChatCtx,
+    cx: &App,
+) -> Div {
+    UiSurface::bar().gap_1().children(specs.iter().map(|s| {
+        let r = s.route;
+        let k = if s.selected { Btn::Primary } else { Btn::Ghost };
+        let (rid, m, n) = (r.route_id, s.model_id.clone(), s.display_name.clone());
+        let dis = blocked.is_some() || p.locked_or_break;
+        let pick_id = format!("pick-{rid}-{}", s.model_id);
+        let mut b = ctx.btn(pick_id, s.chip_label.clone(), k, dis, move |ctx, w, cx| {
+            pick_spec(ctx, rid, &m, &n, w, cx)
         });
-        match o.tip {
-            Some(tip) => b.tooltip(tip),
-            None => b,
+        if let Some(tip) = blocked.map(str::to_owned).or_else(|| s.chip_tip.clone()) {
+            b = b.tooltip(tip);
         }
+        if !p.compare_open {
+            return b.into_any_element();
+        }
+        let in_cmp = p
+            .live_cmp
+            .iter()
+            .any(|(cr, cm)| cr == rid && cm == &s.model_id);
+        let (cm, live_k) = (s.model_id.clone(), p.live_cmp.to_vec());
+        let cmp = ctx
+            .act(
+                format!("pick-cmp-{rid}-{}", s.model_id),
+                if in_cmp { "Comparing" } else { "Compare" },
+                Btn::active_kind(in_cmp),
+                move |c, _, cx| c.ui_set(cx, |u| u.s.toggle_picker_compare(rid, &cm, &live_k)),
+            )
+            .accessibility_label(if in_cmp {
+                format!(
+                    "Remove {} on {} from comparison",
+                    s.display_name, r.display_name
+                )
+            } else {
+                format!("Compare {} on {}", s.display_name, r.display_name)
+            });
+        h_flex()
+            .items_center()
+            .rounded(px(ThemeTokens::RADIUS_INPUT))
+            .border_1()
+            .border_color(if in_cmp {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
+            .child(b)
+            .child(cmp)
+            .into_any_element()
     }))
 }
 
-fn static_opts(t: &ConversationThread, r: &RouteCatalogDef) -> Vec<Opt> {
-    r.models
-        .iter()
-        .map(|m| {
-            let sel = t.selected_route_id == r.route_id
-                && (t.selected_model_id.as_deref() == Some(m.id)
-                    || (t.selected_model_id.is_none() && t.selected_model == m.display_name));
-            let cost = if m.input_micro_usd_per_1k == 0 {
-                "$0".into()
-            } else {
-                format!("{}/1k in", Format::usd_micros(m.input_micro_usd_per_1k))
-            };
-            Opt {
-                id: format!("pick-{}-{}", r.route_id, m.id),
-                lbl: format!("{} · {cost}", m.display_name),
-                sel,
-                route: r.route_id,
-                mid: m.id.into(),
-                name: m.display_name.into(),
-                cloud: r.is_cloud,
-                tip: None,
-            }
-        })
-        .collect()
-}
-
-fn local_badge(m: &LocalPickerModel) -> &'static str {
+pub(super) fn local_badge(m: &LocalPickerModel) -> &'static str {
     let mlx = m.engine.eq_ignore_ascii_case("mlx") || m.engine.eq_ignore_ascii_case("vmlx");
     match (m.running, m.imported, m.installed, m.runnable_on_host) {
         (true, ..) => "Running",
@@ -97,156 +130,55 @@ fn local_badge(m: &LocalPickerModel) -> &'static str {
     }
 }
 
-fn local_options(
-    t: &ConversationThread,
-    models: &[LocalPickerModel],
-    ok: bool,
-    ctx: &ChatCtx,
-    cx: &App,
-) -> AnyElement {
-    let expanded = ctx.ui.read(cx).s.show_model_catalog;
-    let mut choices = Vec::new();
-    let mut hidden = 0;
-    for m in models {
-        let sel = t.selected_route_id == "local"
-            && (t.selected_model_id.as_deref().is_some_and(|s| {
-                s.eq_ignore_ascii_case(&m.model_id)
-                    || (!m.imported
-                        && !m.manifest_name.is_empty()
-                        && s.eq_ignore_ascii_case(&m.manifest_name))
-            }) || (t.selected_model_id.is_none()
-                && !t.selected_model.trim().is_empty()
-                && t.selected_model == m.display_name));
-        if !sel && !m.installed && !m.running {
-            hidden += 1;
-            if !expanded {
-                continue;
-            }
-        }
-        choices.push(Opt {
-            id: format!("pick-local-{}", m.model_id),
-            lbl: format!(
-                "{} · {}",
-                Format::end_truncate(&m.display_name, 34),
-                local_badge(m)
-            ),
-            sel,
-            route: "local",
-            mid: m.model_id.clone(),
-            name: m.display_name.clone(),
-            cloud: false,
-            tip: Some(m.display_name.clone()),
-        });
-    }
-    opt_bar(choices, ok, ctx)
-        .id("chat-picker-live-local-models")
-        .when(hidden > 0, |bar| {
-            let label = if expanded {
-                "Show fewer".to_owned()
-            } else {
-                format!("Browse models ({hidden})")
-            };
-            bar.child(
-                ctx.act("chat-picker-catalog", label, Btn::Ghost, move |c, _, cx| {
-                    c.ui_set(cx, |ui| ui.s.show_model_catalog = !expanded);
-                }),
-            )
-        })
-        .into_any_element()
-}
-
-fn pearl_opts(t: &ConversationThread, vc: &ChatViewCtx<'_>) -> Option<Vec<Opt>> {
-    if vc.sess.locked {
-        return None;
-    }
-    let bytes = read_bounded_regular_file_if_present(
-        &pearl_state_path(&vc.service.data_dir()),
-        4 * 1024 * 1024,
-        "pearl_state.json",
-    )
-    .ok()??;
-    let state: PearlPersistedState = serde_json::from_slice(&bytes).ok()?;
-    let mut cat = state.cached_catalog?;
-    if cat.models.is_empty() {
-        return None;
-    }
-    let sel_id = state.profile.selected_model_id.as_deref();
-    cat.models.sort_by_key(|m| sel_id != Some(m.id.as_str()));
-    Some(
-        cat.models
-            .iter()
-            .take(24)
-            .map(|m| {
-                let sid = format!("pearl:{}", m.id);
-                let sel = t.selected_route_id == "pearl"
-                    && (t.selected_model_id.as_deref() == Some(sid.as_str())
-                        || t.selected_model_id.as_deref() == Some(m.id.as_str()));
-                let lbl = m
-                    .input_usd_per_mtok
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .map_or_else(|| m.id.clone(), |v| format!("{} · ${v:.2}/1M", m.id));
-                Opt {
-                    id: format!("pick-pearl-{}", m.id),
-                    lbl,
-                    sel,
-                    route: "pearl",
-                    mid: sid,
-                    name: m.id.clone(),
-                    cloud: true,
-                    tip: None,
-                }
-            })
-            .collect(),
-    )
-}
-
 fn route_models_el(
     t: &ConversationThread,
-    r: &RouteCatalogDef,
-    ok: bool,
-    vc: &ChatViewCtx<'_>,
+    r: &'static RouteCatalogDef,
+    specs: &[&CompareSpec],
+    blocked: Option<&'static str>,
+    p: &PickerBarCtx<'_>,
     ctx: &ChatCtx,
     cx: &App,
 ) -> AnyElement {
+    let ok = blocked.is_none();
     match r.route_id {
-        "local" => local_options(t, &vc.ws.local_models, ok, ctx, cx),
+        "local" => {
+            let expanded = p.searching || ctx.ui.read(cx).s.show_model_catalog;
+            let hidden = specs.iter().filter(|s| !s.visible_collapsed).count();
+            let shown: Vec<&CompareSpec> = specs
+                .iter()
+                .copied()
+                .filter(|s| expanded || s.visible_collapsed)
+                .collect();
+            spec_bar(&shown, blocked, p, ctx, cx)
+                .id("chat-picker-live-local-models")
+                .when(!p.searching && hidden > 0, |bar| {
+                    let label = if expanded {
+                        "Show fewer".to_owned()
+                    } else {
+                        format!("Browse models ({hidden})")
+                    };
+                    bar.child(
+                        ctx.act("chat-picker-catalog", label, Btn::Ghost, move |c, _, cx| {
+                            c.ui_set(cx, |ui| ui.s.show_model_catalog = !expanded);
+                        }),
+                    )
+                })
+                .into_any_element()
+        }
         "blackthorn" => {
-            let live = vc.service.blackthorn_live_models();
-            if live.is_empty() {
-                let setup = ctx.btn(
+            let mut bar = spec_bar(specs, blocked, p, ctx, cx);
+            if p.live.blackthorn.is_empty() {
+                bar = bar.child(ctx.btn(
                     "chat-picker-setup-blackthorn",
                     "Set up Blackthorn",
                     Btn::Ghost,
-                    !ok,
+                    !ok || p.locked_or_break,
                     |c, w, cx| c.deep_link("cloak://cloud/blackthorn", w, cx),
-                );
-                return opt_bar(static_opts(t, r), ok, ctx)
-                    .child(setup)
-                    .into_any_element();
+                ));
             }
-            let opts = live
-                .into_iter()
-                .map(|id| {
-                    let (mid, name) = blackthorn_model_choice(&id);
-                    let sel = t.selected_route_id == r.route_id
-                        && (t.selected_model_id.as_deref() == Some(mid.as_str())
-                            || (t.selected_model_id.is_none() && t.selected_model == name));
-                    Opt {
-                        id: format!("pick-{}-{mid}", r.route_id),
-                        lbl: format!("{id} · Live"),
-                        sel,
-                        route: r.route_id,
-                        mid,
-                        name,
-                        cloud: r.is_cloud,
-                        tip: Some(id),
-                    }
-                })
-                .collect();
-            opt_bar(opts, ok, ctx).into_any_element()
+            bar.into_any_element()
         }
         "pearl" => {
-            let opts = pearl_opts(t, vc).unwrap_or_else(|| static_opts(t, r));
             let refresh = ctx.nav_btn(
                 "chat-picker-refresh-pearl",
                 "Refresh Pearl Models",
@@ -255,71 +187,31 @@ fn route_models_el(
                     item_id: None,
                 },
             );
-            opt_bar(opts, ok, ctx).child(refresh).into_any_element()
+            spec_bar(specs, blocked, p, ctx, cx)
+                .child(refresh)
+                .into_any_element()
         }
-        "boundless_x402" | "boundless_key" => {
-            render_boundless_models(t, r.route_id, ok, vc, ctx, cx)
+        "boundless_x402" | "boundless_key"
+            if specs.is_empty() || !(p.compare_open || p.searching) =>
+        {
+            let c = ctx.clone();
+            let route = r.route_id;
+            let sel = (t.selected_route_id == route)
+                .then_some(t.selected_model_id.as_deref())
+                .flatten();
+            div()
+                .id(format!("picker-catalog-{route}"))
+                .child(ctx.parent.read(cx).boundless_model_rows(
+                    ctx.parent.clone(),
+                    ok && !p.locked_or_break,
+                    sel,
+                    move |id, w, cx| pick_spec(&c, route, id, id, w, cx),
+                    cx,
+                ))
+                .into_any_element()
         }
-        _ => opt_bar(static_opts(t, r), ok, ctx).into_any_element(),
+        _ => spec_bar(specs, blocked, p, ctx, cx).into_any_element(),
     }
-}
-
-fn render_boundless_models(
-    t: &ConversationThread,
-    route: &'static str,
-    ok: bool,
-    vc: &ChatViewCtx<'_>,
-    ctx: &ChatCtx,
-    cx: &App,
-) -> AnyElement {
-    let ctx_c = ctx.clone();
-    let inp = vc.chat_input.clone();
-    let prev = t.id.clone();
-    let handoff = matches!(t.selected_route_id.as_str(), "local" | "external_local");
-    let sel = (t.selected_route_id == route)
-        .then_some(t.selected_model_id.as_deref())
-        .flatten();
-    ctx.parent.read(cx).boundless_model_rows(
-        ctx.parent.clone(),
-        ok,
-        sel,
-        move |id, w, cx| {
-            let par = ctx_c.parent.read(cx);
-            if par.is_any_break_ui_active(cx)
-                || par.session.read(cx).locked
-                || inp.read(cx).is_composing()
-            {
-                return;
-            }
-            let draft = inp.read(cx).value().to_string();
-            if handoff {
-                ctx_c.saved_work.update(cx, |ed, cx| ed.sync(w, cx));
-                let next = ctx_c.service.workspace_start_new_chat_for_route_with_id(
-                    route,
-                    Some(id),
-                    id,
-                    None,
-                );
-                if next.active_thread_id == prev {
-                    return;
-                }
-                ctx_c.switch_thread(next.active_thread_id, w, cx);
-                if !draft.is_empty() {
-                    ctx_c
-                        .saved_work
-                        .update(cx, |ed, cx| ed.set_draft(draft, w, cx));
-                }
-            } else {
-                let _ =
-                    ctx_c
-                        .service
-                        .workspace_request_route_change_with_id(route, Some(id), id, true);
-            }
-            ctx_c.ui_set(cx, |u| u.s.picker_open = false);
-            ctx_c.notify(cx);
-        },
-        cx,
-    )
 }
 
 pub(crate) fn render_picker_brand_strip(
@@ -344,7 +236,14 @@ pub(crate) fn render_picker_brand_strip(
         .filter(|r| r.provider_group == group)
         .map(|r| {
             let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
-            let target = if r.route_id == "local" {
+            let target = if matches!(r.route_id, "boundless_x402" | "boundless_key") {
+                vc.parent
+                    .read(cx)
+                    .boundless_ui
+                    .catalog()
+                    .first()
+                    .map(|m| (m.id.clone(), m.id.clone()))
+            } else if r.route_id == "local" {
                 first_local.map(|m| (m.model_id.clone(), m.display_name.clone()))
             } else if r.route_id == "blackthorn"
                 && let Some(m) = vc.service.blackthorn_live_models().into_iter().next()
@@ -357,7 +256,6 @@ pub(crate) fn render_picker_brand_strip(
             };
             let c = ctx.clone();
             let rid = r.route_id;
-            let cloud = r.is_cloud;
             let mark = div()
                 .when(!ok, |d| d.opacity(0.45))
                 .child(chat_route_brand_mark(rid, 14.0, cx));
@@ -367,9 +265,9 @@ pub(crate) fn render_picker_brand_strip(
                 r.display_name,
                 rid == active,
                 !(ok && target.is_some()),
-                move |_, _, cx| {
+                move |_, w, cx| {
                     if let Some((mid, nm)) = target.as_ref() {
-                        c.pick_route(rid, mid, nm, cloud, cx);
+                        pick_spec(&c, rid, mid, nm, w, cx);
                     }
                 },
             )
@@ -392,12 +290,89 @@ pub(crate) fn render_two_part_route_picker(
     cx: &App,
 ) -> Stateful<Div> {
     let ctx = vc.ctx();
-    let grp = vc.ui.read(cx).picker_group;
+    let (grp, search_inp, compare_open, cmp_keys) = {
+        let u = vc.ui.read(cx);
+        (
+            u.picker_group,
+            u.picker_search_input.clone(),
+            u.s.picker_compare_open,
+            u.s.picker_compare.clone(),
+        )
+    };
+    let locked_or_break = vc.sess.locked || vc.parent.read(cx).is_any_break_ui_active(cx);
+    let raw_query = search_inp.read(cx).value().to_string();
+    let query = normalize_search_text(&raw_query);
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    let searching = !tokens.is_empty();
+    let live = load_live(vc, cx);
+    let all_by_route: Vec<(&'static RouteCatalogDef, Vec<CompareSpec>)> = ROUTE_CATALOG
+        .iter()
+        .map(|r| (r, route_specs(t, r, vc, &live)))
+        .collect();
+    let live_cmp_specs: Vec<&CompareSpec> = cmp_keys
+        .iter()
+        .filter_map(|(rid, mid)| {
+            all_by_route
+                .iter()
+                .find(|(r, _)| r.route_id == rid.as_str())
+                .and_then(|(_, specs)| specs.iter().find(|s| s.model_id == *mid))
+        })
+        .take(2)
+        .collect();
+    let live_cmp_keys: Vec<(String, String)> = live_cmp_specs
+        .iter()
+        .map(|s| (s.route.route_id.to_owned(), s.model_id.clone()))
+        .collect();
+    let bar_ctx = PickerBarCtx {
+        searching,
+        compare_open,
+        live_cmp: &live_cmp_keys,
+        live: &live,
+        locked_or_break,
+    };
     let has_local = vc
         .ws
         .local_models
         .iter()
         .any(|m| m.running || (m.installed && m.runnable_on_host));
+    let esc_inp = search_inp.clone();
+    let search_box = SearchInput::field("chat-picker-search", &search_inp, None, cx)
+        .id("chat-picker-search-wrap")
+        .flex_1()
+        .min_w(px(160.))
+        .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
+            let k = &ev.keystroke;
+            if k.key == "escape"
+                && !k.modifiers.platform
+                && !k.modifiers.control
+                && !k.modifiers.alt
+                && !k.modifiers.shift
+                && !esc_inp.read(cx).is_composing()
+                && !esc_inp.read(cx).value().is_empty()
+            {
+                esc_inp.update(cx, |s, cx| s.set_value("", w, cx));
+                cx.stop_propagation();
+            }
+        });
+    let mk_clear = |id: &'static str, lbl: &'static str| {
+        let inp = search_inp.clone();
+        ctx.act(id, lbl, Btn::Ghost, move |_, w, cx| {
+            inp.update(cx, |s, cx| s.set_value("", w, cx))
+        })
+    };
+    let clear_search =
+        (!raw_query.is_empty()).then(|| mk_clear("chat-picker-search-clear", "Clear"));
+    let cmp_lbl = if live_cmp_specs.is_empty() {
+        "Compare".to_owned()
+    } else {
+        format!("Compare ({}/2)", live_cmp_specs.len())
+    };
+    let cmp_toggle = ctx.ui_act(
+        "chat-picker-cmp-toggle",
+        cmp_lbl,
+        Btn::active_kind(compare_open),
+        |u| u.s.picker_compare_open = !u.s.picker_compare_open,
+    );
     let ui_g = vc.ui.clone();
     let tabs = SectionTabs::choices("chat-picker-grp", GROUPS, grp, move |g, _, cx| {
         ui_g.update(cx, |u, cx| {
@@ -408,51 +383,109 @@ pub(crate) fn render_two_part_route_picker(
     let done = ctx.ui_act("chat-picker-close", "Done", Btn::Ghost, |u| {
         u.s.picker_open = false
     });
-    let cards = ROUTE_CATALOG
-        .iter()
-        .filter(|r| r.provider_group == grp)
-        .map(|r| {
-            let ok = r.is_allowed(vc.sess.security_profile, vc.sess.offline_session_enforced);
-            let tags = r.privacy_tags.join(" · ");
-            let meta = if ok && r.route_id == "blackthorn" {
-                let port = vc.service.door_route_settings().blackthorn_port;
-                format!("{tags} · http://127.0.0.1:{port}/v1")
-            } else if ok {
-                format!("{tags} · {}", r.destination_host)
-            } else {
-                format!("Blocked in current profile · {tags}")
-            };
-            let mut bx = inset_box(cx)
+    let mut cards: Vec<AnyElement> = Vec::new();
+    for (r_ref, specs) in &all_by_route {
+        let r = *r_ref;
+        if !searching && r.provider_group != grp {
+            continue;
+        }
+        let hay = searching.then(|| route_haystack(r));
+        let matched: Vec<&CompareSpec> = specs
+            .iter()
+            .filter(|s| {
+                hay.as_ref()
+                    .is_none_or(|h| s.matches(h, &tokens, live.blackthorn_port))
+            })
+            .collect();
+        if searching
+            && matched.is_empty()
+            && (!specs.is_empty()
+                || !tokens
+                    .iter()
+                    .all(|tok| hay.as_deref().unwrap_or_default().contains(tok)))
+        {
+            continue;
+        }
+        let blocked = blocked_reason(
+            r,
+            vc.sess.security_profile,
+            vc.sess.offline_session_enforced,
+        );
+        let tags = r.privacy_tags.join(" · ");
+        let meta = if let Some(reason) = blocked {
+            format!("{reason} · {tags}")
+        } else if r.route_id == "blackthorn" {
+            format!("{tags} · http://127.0.0.1:{}/v1", live.blackthorn_port)
+        } else {
+            format!("{tags} · {}", r.destination_host)
+        };
+        let heading = if searching {
+            format!("{} · {}", r.display_name, r.provider_group)
+        } else {
+            r.display_name.to_owned()
+        };
+        let mut bx = inset_box(cx)
+            .child(
+                UiSurface::bar()
+                    .justify_between()
+                    .child(UiSurface::heading_xs(heading))
+                    .child(UiSurface::quiet(meta, cx)),
+            )
+            .child(UiSurface::quiet(r.retention_summary, cx));
+        if r.route_id == "local" && !has_local {
+            let open = ctx.act(
+                "chat-picker-open-local-models",
+                "Open Local Models",
+                Btn::Ghost,
+                open_local_models_with_chat_return,
+            );
+            let note = concat!(
+                "No local model installed yet. Download any curated model in ",
+                "Local → Models or import a GGUF file."
+            );
+            bx = bx.child(
+                UiSurface::bar()
+                    .justify_between()
+                    .child(UiSurface::quiet(note, cx).flex_1().min_w_0())
+                    .child(open),
+            );
+        }
+        bx = bx.child(route_models_el(t, r, &matched, blocked, &bar_ctx, &ctx, cx));
+        cards.push(bx.into_any_element());
+    }
+    if searching && cards.is_empty() {
+        let reset = mk_clear("chat-picker-search-reset", "Clear search");
+        cards.push(
+            inset_box(cx)
+                .id("chat-picker-search-empty")
                 .child(
                     UiSurface::bar()
                         .justify_between()
-                        .child(UiSurface::heading_xs(r.display_name))
-                        .child(UiSurface::quiet(meta, cx)),
+                        .child(UiSurface::quiet(
+                            format!(
+                                "No models or providers match \"{}\".",
+                                Format::end_truncate(raw_query.trim(), 48)
+                            ),
+                            cx,
+                        ))
+                        .child(reset),
                 )
-                .child(UiSurface::quiet(r.retention_summary, cx));
-            if r.route_id == "local" && !has_local {
-                let open = ctx.act(
-                    "chat-picker-open-local-models",
-                    "Open Local Models",
-                    Btn::Ghost,
-                    |c, w, cx| c.deep_link("cloak://local-models", w, cx),
-                );
-                let note = concat!(
-                    "No local model installed yet. Download any curated model in ",
-                    "Local → Models or import a GGUF file."
-                );
-                bx = bx.child(
-                    UiSurface::bar()
-                        .justify_between()
-                        .child(UiSurface::quiet(note, cx).flex_1().min_w_0())
-                        .child(open),
-                );
-            }
-            bx.child(route_models_el(t, r, ok, vc, &ctx, cx))
-        });
+                .into_any_element(),
+        );
+    }
+    let cmp_strip = render_compare_strip(
+        compare_open,
+        &live_cmp_specs,
+        live.blackthorn_port,
+        vc,
+        locked_or_break,
+        &ctx,
+        cx,
+    );
     let sub = Some(
         "Choose where inference runs. Changing routes after turn 1 starts a fresh chat.".into(),
     );
+    let scroll_h = if cmp_strip.is_some() { 220. } else { 260. };
     UiSurface::titled_card(
         "chat-two-part-route-picker",
         "Models & providers",
@@ -460,11 +493,25 @@ pub(crate) fn render_two_part_route_picker(
         Some(done.into_any_element()),
         cx,
     )
-    .child(tabs)
+    .child(
+        UiSurface::bar()
+            .gap_1p5()
+            .child(search_box)
+            .when_some(clear_search, |b, c| b.child(c))
+            .child(cmp_toggle),
+    )
+    .when(!searching, |c| c.child(tabs))
+    .when(searching, |c| {
+        c.child(UiSurface::quiet(
+            "Searching all provider groups · Esc clears search",
+            cx,
+        ))
+    })
+    .when_some(cmp_strip, |c, el| c.child(el))
     .child(
         v_flex()
             .id("chat-picker-routes-scroll")
-            .max_h(px(260.))
+            .max_h(px(scroll_h))
             .gap_1p5()
             .overflow_y_scroll()
             .children(cards),
@@ -648,17 +695,408 @@ fn start_offline_model_import(
     .detach();
 }
 
-pub(crate) fn render_missing_model_card(vc: &ChatViewCtx<'_>, cx: &App) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let offline = vc.sess.offline_session_enforced;
-    let rec = &vc.ws.missing_model_guidance;
+fn open_local_models_with_chat_return(c: &ChatCtx, w: &mut Window, cx: &mut App) {
+    c.parent.update(cx, |ws, cx| {
+        ws.navigate_with_return(
+            "Chat",
+            CloakDestination::Chat { item_id: None },
+            CloakDestination::Local {
+                sub: LocalSubRoute::Models,
+            },
+            w,
+            cx,
+        );
+    });
+}
+
+#[derive(IntoElement)]
+struct MissingModelCard {
+    ctx: ChatCtx,
+    guidance: MissingModelRecommendation,
+    sess: AppSession,
+    show_imp: bool,
+    show_details: bool,
+    imp_inp: Entity<InputState>,
+    wid: String,
+    in_break: bool,
+    importing: bool,
+    tid: Option<String>,
+}
+
+impl RenderOnce for MissingModelCard {
+    fn render(self, _w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let parent = self.ctx.parent.clone();
+        parent.update(cx, |ws, cx| {
+            let ui_ent = local_ui_entity(&self.wid, cx);
+            if !self.sess.locked && !self.in_break && !ui_ent.read(cx).local_models_dir_scanned {
+                ws.refresh_local_models_disk_status(cx);
+            }
+            let (observed, active_dl, active_dl_name, active_dl_url, blocked_label, status_notice) = {
+                let ui = ui_ent.read(cx);
+                (
+                    ui.observed_model_statuses.clone(),
+                    ui.active_download.as_ref().map(ActiveModelDownload::view),
+                    ui.active_download.as_ref().map(|a| a.display_name.clone()),
+                    ui.active_download
+                        .as_ref()
+                        .and_then(|a| a.spec.files.first())
+                        .map(|f| f.download_url(DEFAULT_HUGGINGFACE_BASE_URL)),
+                    ui.blocked_download_label.clone(),
+                    ui.status_notice.clone(),
+                )
+            };
+            let hw = detect_host_hardware();
+            let host_models = ws.host_readonly.read(cx).host.local_models.clone();
+            let rec = build_local_model_catalog(&host_models, &observed, &hw)
+                .into_iter()
+                .find(|m| m.recommended_for_host);
+            let online_ok = direct_downloads_allowed(
+                self.sess.security_profile,
+                self.sess.offline_session_enforced,
+            );
+            let blocked_reason = blocked_download_reason(
+                self.sess.security_profile,
+                self.sess.offline_session_enforced,
+            );
+            let rec_active = active_dl.as_ref().filter(|a| {
+                rec.as_ref()
+                    .is_some_and(|r| a.matches_model(&r.id, r.pinned_catalog_id.as_deref()))
+            });
+            let other_active = active_dl.as_ref().filter(|_| rec_active.is_none());
+
+            let dl_btn = rec.as_ref().map(|r| {
+                let (rec_id, rec_name) = (r.id.clone(), r.display_name.clone());
+                let is_cancelling = rec_active.is_some_and(|a| a.cancelling);
+                let can_start = !r.installed
+                    && r.pinned_catalog_id.is_some()
+                    && online_ok
+                    && other_active.is_none();
+                let disabled = self.sess.locked
+                    || self.in_break
+                    || is_cancelling
+                    || (rec_active.is_none() && !can_start);
+                let label = if r.installed {
+                    "Installed"
+                } else if is_cancelling {
+                    "Cancelling…"
+                } else if rec_active.is_some() {
+                    "Cancel"
+                } else if r.pinned_catalog_id.is_none() {
+                    "Manual import"
+                } else if r.has_partials {
+                    "Resume"
+                } else {
+                    "Download"
+                };
+                let kind =
+                    if rec_active.is_some() || (can_start && !self.sess.locked && !self.in_break) {
+                        Btn::Primary
+                    } else {
+                        Btn::Ghost
+                    };
+                let tip: SharedString = if self.sess.locked {
+                    "Unlock Cloak to download a local model".into()
+                } else if self.in_break {
+                    "Disabled while BreakUI preview is active".into()
+                } else if r.installed {
+                    "Model files are already present on disk".into()
+                } else if rec_active.is_some() {
+                    "Cancel active download (verified bytes stay on disk for resume)".into()
+                } else if other_active.is_some() {
+                    "Wait for or cancel the active download first".into()
+                } else if r.pinned_catalog_id.is_none() {
+                    "Copy the source URL or import files locally".into()
+                } else if !online_ok {
+                    blocked_reason.clone().into()
+                } else {
+                    format!("Download {} ({:.1} GB)", r.display_name, r.download_gb).into()
+                };
+                Btn::of(
+                    "chat-missing-model-download",
+                    label,
+                    kind,
+                    disabled,
+                    cx.listener(move |this, _, w, cx| {
+                        if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
+                            return;
+                        }
+                        ensure_local_inputs(&this.window_id, w, cx);
+                        this.handle_model_download_click(&rec_id, &rec_name, cx);
+                    }),
+                )
+                .tooltip(tip)
+            });
+            let open = Btn::of(
+                "chat-missing-model-open-local",
+                "Local Models",
+                if dl_btn.is_none() {
+                    Btn::Primary
+                } else {
+                    Btn::Ghost
+                },
+                self.sess.locked,
+                cx.listener(|this, _, w, cx| {
+                    this.navigate_with_return(
+                        "Chat",
+                        CloakDestination::Chat { item_id: None },
+                        CloakDestination::Local {
+                            sub: LocalSubRoute::Models,
+                        },
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .accessibility_label("Open Local Models")
+            .tooltip("Browse all local models (Return to Chat available)");
+            let tog = self.ctx.ui_act(
+                "chat-missing-model-import-toggle",
+                Format::pick(self.show_imp, "Hide import", "Import…"),
+                Btn::Ghost,
+                |u| u.s.show_model_import = !u.s.show_model_import,
+            );
+            let actions = UiSurface::row_wrap()
+                .children(dl_btn)
+                .child(open)
+                .child(tog)
+                .into_any_element();
+            let mut card = UiSurface::titled_card(
+                "chat-missing-model-card",
+                "Set up a local model",
+                None,
+                Some(actions),
+                cx,
+            );
+
+            if let Some(dl) = other_active {
+                let name = active_dl_name.unwrap_or_else(|| dl.spec_id.clone());
+                let cancel = Btn::of(
+                    "chat-missing-model-other-cancel",
+                    Format::pick(dl.cancelling, "Cancelling…", "Cancel"),
+                    Btn::Ghost,
+                    self.sess.locked || self.in_break || dl.cancelling,
+                    cx.listener(|this, _, _, cx| this.cancel_active_model_download(cx)),
+                );
+                let mut active_box = inset_box(cx)
+                    .child(
+                        UiSurface::bar()
+                            .justify_between()
+                            .child(UiSurface::heading_xs(format!("Downloading {name}")))
+                            .child(cancel),
+                    )
+                    .child(render_active_download_progress(dl, cx));
+                if let Some(url) = active_dl_url.as_deref() {
+                    active_box = active_box.child(render_wrapped_url_row(
+                        "chat-missing-model-active-url",
+                        "Download source",
+                        url,
+                        cx,
+                    ));
+                }
+                card = card.child(active_box);
+            }
+
+            let details_btn = self.ctx.ui_act(
+                "chat-model-source",
+                Format::pick(self.show_details, "Hide details", "Details"),
+                Btn::Ghost,
+                |u| u.s.show_model_source = !u.s.show_model_source,
+            );
+            if let Some(r) = rec.as_ref() {
+                let fits = hw.ram_gib >= r.min_ram_gib;
+                let summary = format!(
+                    "{} · {} · {}",
+                    r.display_name,
+                    model_requirements(r),
+                    Format::pick(fits, "Fits this machine", "Needs more RAM")
+                );
+                card = card
+                    .child(
+                        UiSurface::row_wrap()
+                            .child(UiSurface::quiet(summary, cx))
+                            .child(details_btn),
+                    )
+                    .children(model_download_details(r, rec_active, online_ok, cx))
+                    .child(render_wrapped_url_row(
+                        "chat-missing-model-url",
+                        Format::pick(
+                            r.pinned_catalog_id.is_some(),
+                            "Download source",
+                            "Model repo (manual import)",
+                        ),
+                        &r.download_url,
+                        cx,
+                    ));
+            } else {
+                let summary = format!(
+                    "{} · {}",
+                    self.guidance.display_name,
+                    Format::bytes(self.guidance.size_bytes)
+                );
+                card = card
+                    .child(
+                        UiSurface::row_wrap()
+                            .child(UiSurface::quiet(summary, cx))
+                            .child(details_btn),
+                    )
+                    .child(render_wrapped_url_row(
+                        "chat-missing-model-url",
+                        "Download source",
+                        &self.guidance.download_url,
+                        cx,
+                    ));
+            }
+
+            let rec_installed = rec.as_ref().is_some_and(|r| r.installed);
+            if !online_ok && !rec_installed && active_dl.is_none() {
+                if self.sess.locked || self.in_break {
+                    card = card.child(UiSurface::quiet(blocked_reason.clone(), cx));
+                } else {
+                    let target = blocked_label.as_deref().unwrap_or_else(|| {
+                        rec.as_ref()
+                            .filter(|r| r.pinned_catalog_id.is_some())
+                            .map_or("Local model downloads", |r| r.display_name.as_str())
+                    });
+                    card = card.child(render_inline_mode_switch_bar(
+                        "chat-missing-model-mode-switch",
+                        target,
+                        self.sess.security_profile,
+                        self.sess.offline_session_enforced,
+                        cx,
+                    ));
+                }
+            }
+
+            if active_dl.is_none()
+                && let Some(notice) = status_notice.filter(|n| online_ok || n != &blocked_reason)
+            {
+                let dismiss = Btn::close_icon(
+                    "chat-missing-model-notice-dismiss",
+                    "Dismiss status notice",
+                    12.,
+                    cx.listener(|this, _, _, cx| {
+                        this.update_local_ui(cx, |s| s.status_notice = None);
+                    }),
+                );
+                card = card.child(
+                    UiSurface::bar()
+                        .id("chat-missing-model-notice")
+                        .justify_between()
+                        .child(UiSurface::quiet(notice, cx).flex_1().min_w_0())
+                        .child(dismiss),
+                );
+            }
+
+            if self.show_imp {
+                let pick_dis = self.sess.locked || self.in_break;
+                let imp_dis = pick_dis || self.importing;
+                let tip = match (self.sess.locked, self.importing, pick_dis) {
+                    (true, ..) => "Unlock Cloak to browse for a model",
+                    (_, true, _) => "Wait for the current model import to finish",
+                    (_, _, true) => "Disabled while BreakUI preview is active",
+                    _ => "Choose a local .gguf file or MLX folder",
+                };
+                let wid_b = self.wid.clone();
+                let wid_s = self.wid.clone();
+                let inp_b = self.imp_inp.clone();
+                let inp_s = self.imp_inp.clone();
+                let tid_s = self.tid.clone();
+                let browse = self
+                    .ctx
+                    .btn(
+                        "chat-model-import-browse-btn",
+                        "Browse…",
+                        Btn::Ghost,
+                        imp_dis,
+                        move |c, w, cx| {
+                            let s = c.parent.read(cx).session.read(cx).clone();
+                            if !pick_dis
+                                && !s.locked
+                                && !is_chat_model_importing(
+                                    &wid_b,
+                                    s.locked,
+                                    s.service_generation,
+                                    cx,
+                                )
+                            {
+                                let opts = PathPromptOptions {
+                                    files: true,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Choose a .gguf model file or MLX folder".into()),
+                                };
+                                c.prompt_path_into_input(opts, inp_b.clone(), w, cx);
+                            }
+                        },
+                    )
+                    .accessibility_label("Browse for a .gguf model file or MLX folder")
+                    .tooltip(tip);
+                let submit = self.ctx.btn(
+                    "chat-model-import-submit",
+                    Format::pick(self.importing, "Importing…", "Import offline"),
+                    Btn::Primary,
+                    imp_dis,
+                    move |c, w, cx| {
+                        start_offline_model_import(
+                            c,
+                            wid_s.clone(),
+                            inp_s.clone(),
+                            tid_s.clone(),
+                            pick_dis,
+                            w,
+                            cx,
+                        );
+                    },
+                );
+                card = card.child(
+                    UiSurface::bar()
+                        .child(
+                            Input::new(&self.imp_inp)
+                                .id("chat-model-import-input")
+                                .flex_1()
+                                .min_w(px(140.)),
+                        )
+                        .child(browse)
+                        .child(submit),
+                );
+            }
+
+            if self.show_details {
+                let avail = Format::bytes(self.guidance.available_disk_bytes);
+                let detail = match rec.as_ref() {
+                    Some(r) => format!(
+                        "{} · {} · {} GB RAM ({}) · {} available",
+                        r.id, r.license, hw.ram_gib, hw.gpu_backend, avail
+                    ),
+                    None => format!(
+                        "{} · {} · {} available",
+                        self.guidance.model_id, self.guidance.quant_label, avail
+                    ),
+                };
+                card = card.child(UiSurface::quiet(detail, cx));
+                if let Some(r) = rec.as_ref()
+                    && !r.summary.is_empty()
+                {
+                    card = card.child(UiSurface::quiet(r.summary.clone(), cx));
+                } else if !self.guidance.alternative_models.is_empty() {
+                    card = card.child(UiSurface::quiet(
+                        format!(
+                            "Other models · {}",
+                            self.guidance.alternative_models.join(" · ")
+                        ),
+                        cx,
+                    ));
+                }
+            }
+            card
+        })
+    }
+}
+
+pub(crate) fn render_missing_model_card(vc: &ChatViewCtx<'_>, cx: &App) -> impl IntoElement {
     let ui = vc.ui.read(cx);
-    let show_imp = ui.s.show_model_import;
-    let imp_inp = ui.model_import_input.clone();
     let par = vc.parent.read(cx);
     let wid = par.window_id.clone();
-    let in_break = par.is_any_break_ui_active(cx);
-    let importing = is_chat_model_importing(&wid, vc.sess.locked, vc.sess.service_generation, cx);
     let tid = vc
         .ws
         .active_thread
@@ -666,153 +1104,16 @@ pub(crate) fn render_missing_model_card(vc: &ChatViewCtx<'_>, cx: &App) -> State
         .map(|t| t.id.clone())
         .filter(|s| !s.is_empty())
         .or_else(|| (!vc.ws.active_thread_id.is_empty()).then(|| vc.ws.active_thread_id.clone()));
-
-    let open = ctx
-        .btn(
-            "chat-missing-model-open-local",
-            Format::pick(offline, "Offline", "Local Models"),
-            Btn::Primary,
-            offline,
-            |c, w, cx| c.deep_link("cloak://local-models", w, cx),
-        )
-        .accessibility_label(Format::pick(
-            offline,
-            "Download blocked (Offline)",
-            "Open Local Models to install",
-        ))
-        .tooltip(Format::pick(
-            offline,
-            "Downloads are off during Offline Session",
-            "Open Local Models to install",
-        ));
-    let tog = ctx.ui_act(
-        "chat-missing-model-import-toggle",
-        Format::pick(show_imp, "Hide import", "Import…"),
-        Btn::Ghost,
-        |u| u.s.show_model_import = !u.s.show_model_import,
-    );
-    let mut card = UiSurface::titled_card(
-        "chat-missing-model-card",
-        "Set up a local model",
-        None,
-        Some(Btn::pair(open, tog).into_any_element()),
-        cx,
-    );
-    if offline {
-        card = card.child(UiSurface::quiet(rec.offline_blocked_reason, cx));
+    MissingModelCard {
+        ctx: vc.ctx(),
+        guidance: vc.ws.missing_model_guidance.clone(),
+        sess: vc.sess.clone(),
+        show_imp: ui.s.show_model_import,
+        show_details: ui.s.show_model_source,
+        imp_inp: ui.model_import_input.clone(),
+        in_break: par.is_any_break_ui_active(cx),
+        importing: is_chat_model_importing(&wid, vc.sess.locked, vc.sess.service_generation, cx),
+        wid,
+        tid,
     }
-    if show_imp {
-        let pick_dis = vc.sess.locked || in_break;
-        let imp_dis = pick_dis || importing;
-        let tip = match (vc.sess.locked, importing, pick_dis) {
-            (true, ..) => "Unlock Cloak to browse for a model",
-            (_, true, _) => "Wait for the current model import to finish",
-            (_, _, true) => "Disabled while BreakUI preview is active",
-            _ => "Choose a local .gguf file or MLX folder",
-        };
-        let wid_b = wid.clone();
-        let inp_b = imp_inp.clone();
-        let inp_s = imp_inp.clone();
-        let browse = ctx
-            .btn(
-                "chat-model-import-browse-btn",
-                "Browse…",
-                Btn::Ghost,
-                imp_dis,
-                move |c, w, cx| {
-                    let s = c.parent.read(cx).session.read(cx).clone();
-                    if !pick_dis
-                        && !s.locked
-                        && !is_chat_model_importing(&wid_b, s.locked, s.service_generation, cx)
-                    {
-                        let opts = PathPromptOptions {
-                            files: true,
-                            directories: true,
-                            multiple: false,
-                            prompt: Some("Choose a .gguf model file or MLX folder".into()),
-                        };
-                        c.prompt_path_into_input(opts, inp_b.clone(), w, cx);
-                    }
-                },
-            )
-            .accessibility_label("Browse for a .gguf model file or MLX folder")
-            .tooltip(tip);
-        let submit = ctx.btn(
-            "chat-model-import-submit",
-            Format::pick(importing, "Importing…", "Import offline"),
-            Btn::Primary,
-            imp_dis,
-            move |c, w, cx| {
-                start_offline_model_import(
-                    c,
-                    wid.clone(),
-                    inp_s.clone(),
-                    tid.clone(),
-                    pick_dis,
-                    w,
-                    cx,
-                );
-            },
-        );
-        card = card.child(
-            UiSurface::bar()
-                .child(
-                    Input::new(&imp_inp)
-                        .id("chat-model-import-input")
-                        .flex_1()
-                        .min_w(px(140.)),
-                )
-                .child(browse)
-                .child(submit),
-        );
-    }
-    let expanded = ui.s.show_model_source;
-    let source = ctx.ui_act(
-        "chat-model-source",
-        Format::pick(expanded, "Hide source", "Source"),
-        Btn::Ghost,
-        |u| u.s.show_model_source = !u.s.show_model_source,
-    );
-    let description = format!("{} · {}", rec.display_name, Format::bytes(rec.size_bytes));
-    card = card.child(
-        UiSurface::row_wrap()
-            .child(UiSurface::quiet(description, cx))
-            .child(source),
-    );
-    if !expanded {
-        return card;
-    }
-    let detail = format!(
-        "{} · {} · {} available",
-        rec.model_id,
-        rec.quant_label,
-        Format::bytes(rec.available_disk_bytes)
-    );
-    card = card.child(UiSurface::quiet(detail, cx));
-    if !rec.alternative_models.is_empty() {
-        card = card.child(UiSurface::quiet(
-            format!("Other models · {}", rec.alternative_models.join(" · ")),
-            cx,
-        ));
-    }
-    let url_box = inset_box(cx)
-        .child(UiSurface::quiet(
-            format!("Source URL ({}):", rec.sha256_prefix),
-            cx,
-        ))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .text_xs()
-                .text_color(cx.theme().link)
-                .child(rec.download_url.clone()),
-        )
-        .child(UiSurface::bar().child(CopySecretButton::labeled(
-            "chat-missing-model-copy-url",
-            "Copy full URL",
-            rec.download_url.clone(),
-            false,
-        )));
-    card.child(url_box)
 }

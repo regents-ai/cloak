@@ -6,7 +6,7 @@
 
 use chrono::Utc;
 use cloak_core::diagnostics::redact_diagnostic_text;
-use cloak_core::models::scan_installed_models;
+use cloak_core::models::scan_all_installed_models;
 use cloak_core::provider_catalog::SignedCatalog;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::CloakConfig;
@@ -1071,7 +1071,7 @@ pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapsho
     let models_dir = host_dir
         .map(|d| d.join("models"))
         .unwrap_or_else(|| PathBuf::from("/nonexistent-cloak-readonly-models"));
-    let local_models = scan_installed_models(&models_dir, None)
+    let local_models = scan_all_installed_models(&models_dir, None)
         .unwrap_or_default()
         .into_iter()
         .map(|st| ModelInventoryEntry {
@@ -1082,7 +1082,7 @@ pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapsho
             installed: st.installed,
             installed_bytes: st.installed_bytes,
             total_bytes: st.spec.total_bytes,
-            has_partials: st.has_partials,
+            has_partials: st.has_partials || (!st.installed && st.installed_bytes > 0),
             memory_gib_tenths: (st.spec.memory_gib * 10.0).round().max(0.0) as u32,
         })
         .collect();

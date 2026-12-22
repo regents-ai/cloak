@@ -74,6 +74,10 @@ pub(crate) struct BoundlessUi {
 }
 
 impl BoundlessUi {
+    pub(crate) fn catalog(&self) -> &[BoundlessModel] {
+        &self.models
+    }
+
     pub(crate) fn clear_sensitive(&mut self) {
         self.exported_wallet = None;
         self.export_error = None;

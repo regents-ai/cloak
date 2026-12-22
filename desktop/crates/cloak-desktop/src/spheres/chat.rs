@@ -1540,12 +1540,26 @@ fn collect_guidance_items(
 
 fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {
     let (ctx, missing) = (vc.ctx(), vc.ws.missing_local_model);
+    let juniper_ready = !missing || vc.service.is_fixture_mode();
+    let on_local = vc
+        .ws
+        .active_thread
+        .as_deref()
+        .is_none_or(|t| t.selected_route_id == "local");
     let sample = ctx
-        .act(
+        .btn(
             "chat-try-sample-juniper",
             Format::pick(tight, "Try Juniper", "Try a sample (Juniper Pottery)"),
-            Btn::Primary,
-            |c, w, cx| {
+            if juniper_ready {
+                Btn::Primary
+            } else {
+                Btn::Ghost
+            },
+            !juniper_ready,
+            move |c, w, cx| {
+                if !juniper_ready {
+                    return;
+                }
                 if let Ok(snap) = c.service.workspace_try_juniper_sample() {
                     c.saved_work.update(cx, |e, cx| {
                         e.bind(&snap.active_thread_id, w, cx);
@@ -1561,6 +1575,9 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
             },
         )
         .when(!tight, |b| b.small())
+        .when(!juniper_ready, |b| {
+            b.tooltip("Install or import a local model first")
+        })
         .when(tight, |b| {
             b.accessibility_label("Try a sample (Juniper Pottery)")
         });
@@ -1584,7 +1601,11 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
         });
-    let desc = "Ask a question or choose a folder to work with an agent.";
+    let desc = if !juniper_ready && on_local {
+        "Download or import a local model above, or choose a folder."
+    } else {
+        "Ask a question or choose a folder to work with an agent."
+    };
     EmptyState::new("chat-empty-state", "What would you like to work on?", desc)
         .centered()
         .action(acts)

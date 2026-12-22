@@ -1785,7 +1785,7 @@ impl WorkspaceWindow {
         self.start_model_download_request(req, cx);
     }
 
-    fn cancel_active_model_download(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_active_model_download(&mut self, cx: &mut Context<Self>) {
         let ent = local_ui_entity(&self.window_id, cx);
         let cancel_info = ent.update(cx, |s, cx| {
             let dl = s.active_download.as_mut()?;
@@ -3842,7 +3842,7 @@ fn stopped_download_notice(
     format!("{action} for {name}. {detail}")
 }
 
-fn render_active_download_progress(dl: &ActiveDownloadView, cx: &App) -> Div {
+pub(crate) fn render_active_download_progress(dl: &ActiveDownloadView, cx: &App) -> Div {
     let (pct, status_line) = active_download_line(dl);
     UiSurface::col()
         .gap_1()
@@ -3897,7 +3897,7 @@ fn model_download_button(
     })
 }
 
-fn model_download_details(
+pub(crate) fn model_download_details(
     model: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
     online_ok: bool,
@@ -3925,7 +3925,7 @@ fn model_download_details(
     ))
 }
 
-fn model_requirements(model: &LocalModelEntry) -> String {
+pub(crate) fn model_requirements(model: &LocalModelEntry) -> String {
     format!(
         "{} · {:.1} GB download · {:.1} GB RAM",
         model.engine, model.download_gb, model.working_memory_gb
