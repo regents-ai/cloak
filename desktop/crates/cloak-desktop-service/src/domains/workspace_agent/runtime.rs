@@ -1602,24 +1602,31 @@ pub fn resolve_effort_for_route(
         }
         return;
     }
-    let explicitly_disabled = obj
-        .get("chat_template_kwargs")
-        .and_then(|v| v.get("enable_thinking"))
-        .and_then(Value::as_bool)
-        == Some(false);
-    if explicitly_disabled {
-        return;
-    }
-    let budget = effort.local_thinking_budget_tokens();
-    obj.insert("reasoning_effort".into(), json!(effort.wire_value()));
-    obj.insert("reasoning_max_tokens".into(), json!(budget));
+    let glimmer = obj
+        .get("model")
+        .and_then(Value::as_str)
+        .is_some_and(cloak_door::llama_runtime::is_muse_glimmer_model);
     let kwargs = obj
         .entry("chat_template_kwargs")
         .or_insert_with(|| json!({}));
+    let disabled = kwargs.get("enable_thinking").and_then(Value::as_bool) == Some(false);
+    let budget = effort.local_thinking_budget_tokens();
     if let Some(map) = kwargs.as_object_mut() {
-        map.insert("enable_thinking".into(), json!(true));
-        map.insert("thinking_budget".into(), json!(budget));
+        if glimmer {
+            // The bundled Jinja template reads the effort from its own arguments.
+            let strength = if disabled { "low" } else { effort.wire_value() };
+            map.insert("reasoning_effort".into(), json!(strength));
+        }
+        if !disabled {
+            map.insert("enable_thinking".into(), json!(true));
+            map.insert("thinking_budget".into(), json!(budget));
+        }
     }
+    if disabled {
+        return;
+    }
+    obj.insert("reasoning_effort".into(), json!(effort.wire_value()));
+    obj.insert("reasoning_max_tokens".into(), json!(budget));
     if obj.contains_key("anthropic_version") || obj.contains_key("thinking") {
         obj.insert(
             "thinking".into(),
@@ -3341,6 +3348,7 @@ async fn execute_ask_async(
                         resolved_url: &resolved_url,
                         model_id: &model_id,
                         is_local_builtin: !endpoint.is_external,
+                        reasoning_effort,
                     },
                     messages,
                     mcp_tools,
@@ -4022,6 +4030,7 @@ struct LocalMcpEndpoint<'a> {
     resolved_url: &'a str,
     model_id: &'a str,
     is_local_builtin: bool,
+    reasoning_effort: ReasoningEffort,
 }
 
 async fn run_local_external_mcp_tool_loop(
@@ -4038,6 +4047,7 @@ async fn run_local_external_mcp_tool_loop(
         resolved_url,
         model_id,
         is_local_builtin,
+        reasoning_effort,
     } = ep;
     let mut observed_model: Option<String> = None;
     let mut total_prompt: Option<u64> = None;
@@ -4064,7 +4074,8 @@ async fn run_local_external_mcp_tool_loop(
         }
         let raw_body =
             serde_json::to_vec(&request).map_err(|e| AskFailure::NotSent(e.to_string()))?;
-        let (body, _) = service.apply_local_inference_request_policy(&raw_body);
+        let (policy_body, _) = service.apply_local_inference_request_policy(&raw_body);
+        let body = apply_local_reasoning_effort(&policy_body, reasoning_effort);
         set_thread_activity(
             target,
             format!(

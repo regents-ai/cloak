@@ -148,6 +148,14 @@ impl ManagedLlamaConfig {
     }
 }
 
+pub fn is_muse_glimmer_model(model_id: &str) -> bool {
+    matches!(
+        model_id,
+        MUSE_GLIMMER_15 | MUSE_GLIMMER_15_COMPACT | MUSE_GLIMMER_15_Q4_XL
+            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
+    )
+}
+
 /// Builds loopback-only `llama-server` CLI arguments (`--host 127.0.0.1`).
 pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend: GpuBackend) -> Vec<String> {
     let mut args = Vec::with_capacity(28);
@@ -166,11 +174,7 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
             flag(&mut args, "--lora", path_str);
         }
     }
-    let is_glimmer = matches!(
-        cfg.model_id.as_str(),
-        MUSE_GLIMMER_15 | MUSE_GLIMMER_15_COMPACT | MUSE_GLIMMER_15_Q4_XL
-            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
-    );
+    let is_glimmer = is_muse_glimmer_model(&cfg.model_id);
     let is_nemochonk = matches!(cfg.model_id.as_str(), MISTRAL_5_NEMOCHONK_MXFP4 | MISTRAL_5_NEMOCHONK_UD_Q4);
     // Let llama.cpp fit large frontier checkpoints across discrete GPU VRAM and host RAM;
     // Apple Silicon unified memory uses full Metal offload.

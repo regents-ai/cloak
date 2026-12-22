@@ -359,7 +359,7 @@ pub(crate) fn execute_popout_command(
     w: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) -> bool {
-    if ws.session.read(cx).locked {
+    if ws.session.read(cx).locked || ws.is_any_break_ui_active(cx) {
         return false;
     }
     let (tid, dock) = match cmd {

@@ -696,11 +696,9 @@ impl WorkspaceWindow {
             None => "OS tray: inactive (probe/fixture mode)".into(),
         };
         let tray_sub = format!(
-            "Tray: {} · {} pending · {} installed · {} bundled",
+            "{} · {} pending",
             store.tray.profile_label,
             Format::plural(store.tray.pending_inbox_count, "proposal", "proposals"),
-            Format::plural(store.tray.installed_model_count, "model", "models"),
-            Format::plural(store.tray.installed_pack_count, "pack", "packs"),
         );
         let tray_bar = UiSurface::row_wrap().gap_1().children(
             [
@@ -779,7 +777,11 @@ impl WorkspaceWindow {
         p.sec("settings-extra-tools", "Desktop Controls", None);
         p.srow("Desktop shortcuts", tray_sub, tray_bar);
         p.note("settings-tray-status", tray_note, true);
-        p.kv_sub("System", sys_sub, "GPUI 1.0");
+        p.kv_sub(
+            "System",
+            sys_sub,
+            concat!("Cloak ", env!("CARGO_PKG_VERSION")),
+        );
         if let Some(dl) = store.last_deep_link {
             p.note("settings-last-deeplink", dl, false);
         }

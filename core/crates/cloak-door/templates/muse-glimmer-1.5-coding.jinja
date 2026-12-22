@@ -2,6 +2,7 @@
 {%- set add_generation_prompt = add_generation_prompt | default(false) -%}
 {%- set raw_effort = reasoning_effort | default('xhigh', true) -%}
 {%- set reasoning_effort = 'low' if raw_effort in ['none', 'minimal'] else raw_effort -%}
+{%- set reasoning_effort = 'xhigh' if reasoning_effort == 'max' else reasoning_effort -%}
 {%- set cutoff_date = cutoff_date | default('2026-02-28') -%}
 {%- set current_date = current_date | default(strftime_now('%Y-%m-%d') if strftime_now is defined else none) -%}
 {%- set reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512} -%}

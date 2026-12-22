@@ -731,7 +731,9 @@ impl WorkspaceWindow {
         self.bind_shell_overlay_window_close(window, cx);
         let locked =
             self.session.read(cx).locked || self.service.snapshot().map_or(true, |s| s.locked);
-        if locked && !matches!(cmd, ShellCommand::LockNow) {
+        let preview = self.is_any_break_ui_active(cx)
+            && !matches!(cmd, ShellCommand::Navigate(_) | ShellCommand::Quit);
+        if (locked || preview) && !matches!(cmd, ShellCommand::LockNow) {
             self.dismiss_shell_overlays(window, cx);
             return false;
         }
@@ -941,7 +943,7 @@ impl WorkspaceWindow {
             return false;
         }
         let key = ev.keystroke.key.as_str();
-        if !ev.is_held && !self.is_quick_bar_open(cx) {
+        if !ev.is_held && !self.is_quick_bar_open(cx) && !self.is_any_break_ui_active(cx) {
             match (mods.alt, key) {
                 (false, "n" | "1") => {
                     return self.dispatch_shell_command(ShellCommand::NewLocalChat, window, cx);
