@@ -23,12 +23,13 @@ use crate::imd::models::{
     fmt_u64, is_outdated_daemon, network_block_reason, normalize_enrollment_status,
     normalize_evm_address, normalize_status, parse_valid_epoch_ms, parse_valid_rfc3339,
 };
+use crate::integration_kit::{BoundedHttpError, IntegrationHttp};
 use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 use crate::taskmarket::{BriefSafetyReport, scan_submission_bytes_for_safety, sha256_hex_bytes};
 use crate::taskmarket_tempo::TorSocksResolver;
-use crate::work_http::{BoundedReadError, CancelGuard, InFlightRegistry, read_bounded_bytes};
+use crate::work_http::{CancelGuard, InFlightRegistry};
 
 #[derive(Debug, Error)]
 pub enum ImdClientError {
@@ -83,8 +84,6 @@ pub trait ImdHttpTransport: Send + Sync {
 
 /// Retains `_resolver` for the transport lifetime so macOS/Linux `UnixTorBridge`
 /// stays alive across all sequential sub-requests (Watchdog P0 Tor-bridge drop fix).
-/// Delegates to `TorSocksResolver::build_http_client`, which pools direct HTTPS
-/// clients and builds fresh isolated SOCKS5 clients when `via_tor == true`.
 pub struct ReqwestImdTransport {
     _resolver: TorSocksResolver,
     client: reqwest::Client,
@@ -95,19 +94,14 @@ impl ReqwestImdTransport {
     pub fn new(via_tor: bool, tor_proxy: Option<String>) -> Result<Self, ImdClientError> {
         let resolver = TorSocksResolver::new(tor_proxy);
         let client = resolver.build_http_client(
-            via_tor,
-            Duration::from_secs(25),
-            Some("Regents-Cloak-IMD/1"),
+            via_tor, Duration::from_secs(25), Some("Regents-Cloak-IMD/1"),
             "Tor proxy unavailable. Start Tor to read public IMD data.",
-            ImdClientError::Blocked,
-            ImdClientError::Unreachable,
+            ImdClientError::Blocked, ImdClientError::Unreachable,
         )?;
         Ok(Self { _resolver: resolver, client, base_url: IMD_API_BASE_URL.into() })
     }
 
-    pub fn active_tor_proxy_url(&self) -> Option<String> {
-        self._resolver.resolve_proxy_url("").ok()
-    }
+    pub fn active_tor_proxy_url(&self) -> Option<String> { self._resolver.resolve_proxy_url("").ok() }
 }
 
 impl ImdHttpTransport for ReqwestImdTransport {
@@ -116,26 +110,15 @@ impl ImdHttpTransport for ReqwestImdTransport {
             if !path.starts_with('/') || path.contains("://") || path.contains("..") {
                 return Err(bad("invalid IMD path"));
             }
-            let mut resp = self
-                .client
-                .get(format!("{}{path}", self.base_url))
-                .send()
-                .await
+            let mut resp = self.client.get(format!("{}{path}", self.base_url)).send().await
                 .map_err(|e| ImdClientError::Unreachable(e.to_string()))?;
             let status = resp.status().as_u16();
-            let retry_after = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let body = read_bounded_bytes(&mut resp, MAX_RESPONSE_BODY_BYTES)
-                .await
-                .map_err(|e| match e {
-                    BoundedReadError::Oversized => bad("response exceeds 4 MiB cap"),
-                    BoundedReadError::Transport => {
-                        ImdClientError::Unreachable("failed reading IMD response body".into())
-                    }
-                })?;
+            let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()).map(str::to_string);
+            let body = IntegrationHttp::read_bounded(&mut resp, MAX_RESPONSE_BODY_BYTES).await.map_err(|e| match e {
+                BoundedHttpError::Oversized => bad("response exceeds 4 MiB cap"),
+                BoundedHttpError::Transport => ImdClientError::Unreachable("failed reading IMD response body".into()),
+            })?;
             Ok(ImdRawResponse { status, retry_after, body })
         })
     }
@@ -150,14 +133,8 @@ pub struct ImdNetworkPolicy {
 }
 
 impl ImdNetworkPolicy {
-    pub fn capabilities(
-        &self,
-        protocol: Option<u64>,
-        advertised: &[(String, String)],
-    ) -> ImdCapabilityMatrix {
-        ImdCapabilityMatrix::evaluate(
-            self.profile, self.offline, self.via_tor, self.tor_ready, protocol, advertised,
-        )
+    pub fn capabilities(&self, protocol: Option<u64>, advertised: &[(String, String)]) -> ImdCapabilityMatrix {
+        ImdCapabilityMatrix::evaluate(self.profile, self.offline, self.via_tor, self.tor_ready, protocol, advertised)
     }
 
     pub fn check_allowed(&self) -> Result<(), ImdClientError> {
@@ -170,9 +147,7 @@ impl ImdNetworkPolicy {
 
 static IN_FLIGHT: LazyLock<InFlightRegistry> = LazyLock::new(InFlightRegistry::new);
 
-pub fn cancel_imd_request(request_id: &str) {
-    IN_FLIGHT.cancel(request_id);
-}
+pub fn cancel_imd_request(request_id: &str) { IN_FLIGHT.cancel(request_id); }
 
 pub(crate) fn register_imd_request(
     request_id: Option<&str>,
@@ -185,19 +160,12 @@ pub(crate) fn register_imd_request(
 
 /// Clamps `Retry-After` (numeric seconds or RFC 7231 HTTP-date) to `[1, 900]` seconds (SM-5).
 pub fn parse_clamped_retry_after(raw: Option<&str>, now: DateTime<Utc>) -> (u64, DateTime<Utc>) {
-    let clamp_dt = |dt: DateTime<Utc>| {
-        dt.signed_duration_since(now).num_seconds().clamp(1, MAX_RETRY_AFTER_SECS as i64) as u64
-    };
+    let clamp_dt = |dt: DateTime<Utc>| dt.signed_duration_since(now).num_seconds().clamp(1, MAX_RETRY_AFTER_SECS as i64) as u64;
     let secs = match raw.map(str::trim).filter(|s| !s.is_empty()) {
         None => 60,
-        Some(s) => s
-            .parse::<u64>()
-            .map(|n| n.clamp(1, MAX_RETRY_AFTER_SECS))
+        Some(s) => s.parse::<u64>().map(|n| n.clamp(1, MAX_RETRY_AFTER_SECS))
             .or_else(|_| DateTime::parse_from_rfc2822(s).map(|dt| clamp_dt(dt.with_timezone(&Utc))))
-            .or_else(|_| {
-                NaiveDateTime::parse_from_str(s, "%a, %d %b %Y %H:%M:%S GMT")
-                    .map(|ndt| clamp_dt(ndt.and_utc()))
-            })
+            .or_else(|_| NaiveDateTime::parse_from_str(s, "%a, %d %b %Y %H:%M:%S GMT").map(|ndt| clamp_dt(ndt.and_utc())))
             .unwrap_or(60),
     };
     (secs, now + chrono::Duration::seconds(secs as i64))
@@ -215,65 +183,46 @@ pub struct ImdFetchResult {
 }
 
 fn bad(msg: &str) -> ImdClientError { ImdClientError::Incompatible(msg.into()) }
-fn req_str<'a>(v: &'a Value, k: &str) -> Result<&'a str, ImdClientError> {
-    v.get(k).and_then(Value::as_str).ok_or_else(|| bad(k))
-}
-fn opt_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-}
-fn req_u64(v: &Value, k: &str) -> Result<u64, ImdClientError> {
-    v.get(k).and_then(Value::as_u64).ok_or_else(|| bad(k))
-}
-fn req_bool(v: &Value, k: &str) -> Result<bool, ImdClientError> {
-    v.get(k).and_then(Value::as_bool).ok_or_else(|| bad(k))
-}
-fn req_uuid(v: &Value, k: &str) -> Result<Uuid, ImdClientError> {
-    Uuid::parse_str(req_str(v, k)?).map_err(|_| bad(k))
+fn req_str<'a>(v: &'a Value, k: &str) -> Result<&'a str, ImdClientError> { v.get(k).and_then(Value::as_str).ok_or_else(|| bad(k)) }
+fn opt_str<'a>(v: &'a Value, k: &str) -> Option<&'a str> { v.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) }
+fn req_u64(v: &Value, k: &str) -> Result<u64, ImdClientError> { v.get(k).and_then(Value::as_u64).ok_or_else(|| bad(k)) }
+fn opt_u64(v: &Value, k: &str) -> Option<u64> { v.get(k).and_then(Value::as_u64) }
+fn req_bool(v: &Value, k: &str) -> Result<bool, ImdClientError> { v.get(k).and_then(Value::as_bool).ok_or_else(|| bad(k)) }
+fn opt_bool(v: &Value, k: &str) -> Option<bool> { v.get(k).and_then(Value::as_bool) }
+fn req_uuid(v: &Value, k: &str) -> Result<Uuid, ImdClientError> { Uuid::parse_str(req_str(v, k)?).map_err(|_| bad(k)) }
+fn opt_job_route(v: &Value, k: &str) -> Option<ImdRoute> { opt_str(v, k).and_then(|s| Uuid::parse_str(s).ok()).map(ImdRoute::Job) }
+fn opt_arr<'a>(v: &'a Value, k: &str) -> Option<&'a Vec<Value>> { v.get(k).and_then(Value::as_array) }
+fn req_arr<'a>(v: &'a Value, k: &str, label: &str) -> Result<&'a Vec<Value>, ImdClientError> {
+    opt_arr(v, k).ok_or_else(|| bad(label))
 }
 fn fmt_utc(dt: DateTime<Utc>) -> String { dt.format("%Y-%m-%d %H:%M:%S UTC").to_string() }
 fn fmt_opt_time(v: &Value, k: &str, prefix: &str, fallback: &str) -> String {
-    opt_str(v, k)
-        .and_then(parse_valid_rfc3339)
-        .map(|d| format!("{prefix}{}", fmt_utc(d)))
-        .unwrap_or_else(|| fallback.into())
+    opt_str(v, k).and_then(parse_valid_rfc3339).map(|d| format!("{prefix}{}", fmt_utc(d))).unwrap_or_else(|| fallback.into())
 }
-fn count_word(n: u64, sing: &str, plur: &str) -> String {
-    format!("{} {}", fmt_u64(n), if n == 1 { sing } else { plur })
-}
+fn count_word(n: u64, sing: &str, plur: &str) -> String { format!("{} {}", fmt_u64(n), if n == 1 { sing } else { plur }) }
 fn fact(label: &str, value: impl Into<String>) -> ImdFactRow {
     ImdFactRow { label: label.into(), value: value.into(), tone: None, copyable: false }
 }
 fn copy_fact(label: &str, value: Option<&str>) -> ImdFactRow {
-    ImdFactRow {
-        label: label.into(),
-        value: value.unwrap_or("Unavailable").into(),
-        tone: None,
-        copyable: value.is_some(),
-    }
+    ImdFactRow { label: label.into(), value: value.unwrap_or("Unavailable").into(), tone: None, copyable: value.is_some() }
 }
 fn pill_fact(label: &str, value: impl Into<String>, tone: ImdTone) -> ImdFactRow {
     ImdFactRow { label: label.into(), value: value.into(), tone: Some(tone), copyable: false }
 }
 
-pub async fn fetch_imd_route<F>(
+pub async fn fetch_imd_route<F: Fn() -> ImdNetworkPolicy + Send + Sync>(
     transport: &dyn ImdHttpTransport,
     route: &ImdRoute,
     initial_policy: &ImdNetworkPolicy,
     live_policy: F,
     started_at: DateTime<Utc>,
-) -> Result<ImdFetchResult, ImdClientError>
-where
-    F: Fn() -> ImdNetworkPolicy + Send + Sync,
-{
-    // Advance the supplied UTC origin across all subrequests, including optional reads.
+) -> Result<ImdFetchResult, ImdClientError> {
     let start = Instant::now();
     let now = || started_at + start.elapsed();
     initial_policy.check_allowed()?;
     let check = || -> Result<(), ImdClientError> {
         let cur = live_policy();
-        if cur != *initial_policy {
-            return Err(ImdClientError::PolicyChanged);
-        }
+        if cur != *initial_policy { return Err(ImdClientError::PolicyChanged); }
         cur.check_allowed()
     };
 
@@ -283,32 +232,26 @@ where
     if protocol_version != IMD_PROTOCOL_VERSION {
         return Err(ImdClientError::UnsupportedProtocol(protocol_version));
     }
-    let advertised: Vec<(String, String)> =
-        get_opt_json(transport, "/requests/capabilities", &check, now)
-            .await?
-            .and_then(|v| v.get("actions").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|a| Some((opt_str(&a, "action")?.into(), opt_str(&a, "version")?.into())))
-            .collect();
+    let advertised: Vec<(String, String)> = get_opt_json(transport, "/requests/capabilities", &check, now)
+        .await?
+        .and_then(|v| opt_arr(&v, "actions").cloned())
+        .into_iter().flatten()
+        .filter_map(|a| Some((opt_str(&a, "action")?.into(), opt_str(&a, "version")?.into())))
+        .collect();
     let capabilities = initial_policy.capabilities(Some(protocol_version), &advertised);
 
     let page = match route {
         ImdRoute::Workers => build_workers(&get_json(transport, "/swarm", &check, now).await?)?,
         ImdRoute::Wallet(addr) => {
             let norm = normalize_evm_address(addr).ok_or_else(|| bad("wallet address"))?;
-            let path = format!("/pair/wallet/{norm}");
-            build_wallet(&norm, &get_json(transport, &path, &check, now).await?)?
+            build_wallet(&norm, &get_json(transport, &format!("/pair/wallet/{norm}"), &check, now).await?)?
         }
         ImdRoute::Worker(id) => {
-            let seat_path = format!("/seats/{id}?work=8&reviews=0&collaborators=0");
-            let seat = get_json(transport, &seat_path, &check, now).await?;
+            let seat = get_json(transport, &format!("/seats/{id}?work=8&reviews=0&collaborators=0"), &check, now).await?;
             let standing = get_opt_json(transport, &format!("/seats/{id}/standing"), &check, now).await?;
             build_worker(*id, &seat, standing.as_ref())?
         }
-        ImdRoute::Activity => {
-            build_activity(&get_json(transport, "/jobs?limit=20", &check, now).await?)?
-        }
+        ImdRoute::Activity => build_activity(&get_json(transport, "/jobs?limit=20", &check, now).await?)?,
         ImdRoute::Job(id) => {
             let base = format!("/jobs/{}", id.hyphenated());
             let job = get_json(transport, &base, &check, now).await?;
@@ -326,12 +269,8 @@ where
 
     let received = now();
     let received_at = received.to_rfc3339();
-    let as_of = page
-        .observed_at
-        .as_deref()
-        .and_then(parse_valid_rfc3339)
-        .map(|obs| obs.min(received).to_rfc3339())
-        .unwrap_or_else(|| received_at.clone());
+    let as_of = page.observed_at.as_deref().and_then(parse_valid_rfc3339)
+        .map(|obs| obs.min(received).to_rfc3339()).unwrap_or_else(|| received_at.clone());
     Ok(ImdFetchResult { protocol_version, version_commit, capabilities, page, received_at, as_of })
 }
 
@@ -344,18 +283,13 @@ async fn get_json<F: Fn() -> Result<(), ImdClientError>>(
     check_policy()?;
     let raw = transport.get(path).await?;
     check_policy()?;
-    if raw.body.len() > MAX_RESPONSE_BODY_BYTES {
-        return Err(bad("response exceeds 4 MiB cap"));
-    }
+    if raw.body.len() > MAX_RESPONSE_BODY_BYTES { return Err(bad("response exceeds 4 MiB cap")); }
     match raw.status {
         200 => serde_json::from_slice(&raw.body).map_err(|e| bad(&format!("decode {path}: {e}"))),
         404 => Err(ImdClientError::NotFound),
         429 | 503 if raw.status == 429 || raw.retry_after.is_some() => {
             let (secs, until) = parse_clamped_retry_after(raw.retry_after.as_deref(), now());
-            Err(ImdClientError::RateLimited {
-                retry_after_secs: secs,
-                retry_after_rfc3339: until.to_rfc3339(),
-            })
+            Err(ImdClientError::RateLimited { retry_after_secs: secs, retry_after_rfc3339: until.to_rfc3339() })
         }
         code => Err(ImdClientError::Http(code)),
     }
@@ -369,11 +303,7 @@ async fn get_opt_json<F: Fn() -> Result<(), ImdClientError>>(
 ) -> Result<Option<Value>, ImdClientError> {
     match get_json(transport, path, check_policy, now).await {
         Ok(val) => Ok(Some(val)),
-        Err(
-            err @ (ImdClientError::Cancelled
-            | ImdClientError::PolicyChanged
-            | ImdClientError::RateLimited { .. }),
-        ) => Err(err),
+        Err(err @ (ImdClientError::Cancelled | ImdClientError::PolicyChanged | ImdClientError::RateLimited { .. })) => Err(err),
         Err(_) => Ok(None),
     }
 }
@@ -389,70 +319,49 @@ fn build_workers(v: &Value) -> Result<ImdPageView, ImdClientError> {
     let mut seats = Vec::with_capacity(seats_obj.len());
     for (k, sv) in seats_obj {
         let id = req_u64(sv, "tokenId")?;
-        if k != &id.to_string() {
-            return Err(bad("mismatched swarm seat key"));
-        }
+        if k != &id.to_string() { return Err(bad("mismatched swarm seat key")); }
         seats.push((
-            req_bool(sv, "working")?,
-            opt_str(sv, "last").unwrap_or("").to_string(),
-            id,
-            req_u64(sv, "accepted")?,
-            req_u64(sv, "pending")?,
+            req_bool(sv, "working")?, opt_str(sv, "last").unwrap_or("").to_string(),
+            id, req_u64(sv, "accepted")?, req_u64(sv, "pending")?,
         ));
     }
     seats.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
     let summary = format!(
         "Swarm · {} online · {} working",
-        fmt_u64(req_u64(health, "agentsOnline")?),
-        fmt_u64(req_u64(health, "workingNow")?),
+        fmt_u64(req_u64(health, "agentsOnline")?), fmt_u64(req_u64(health, "workingNow")?),
     );
-    let rows = seats
-        .into_iter()
-        .map(|(w, _, id, acc, pend)| {
-            ImdListRow::new(
-                format!("Seat #{id}"),
-                format!("{} accepted · {} pending", fmt_u64(acc), fmt_u64(pend)),
-                if w { "Working" } else { "No active job" },
-                if w { ImdTone::Working } else { ImdTone::Off },
-                Some(ImdRoute::Worker(id)),
-            )
-        })
-        .collect();
+    let rows = seats.into_iter().map(|(w, _, id, acc, pend)| {
+        ImdListRow::new(
+            format!("Seat #{id}"), format!("{} accepted · {} pending", fmt_u64(acc), fmt_u64(pend)),
+            if w { "Working" } else { "No active job" }, if w { ImdTone::Working } else { ImdTone::Off },
+            Some(ImdRoute::Worker(id)),
+        )
+    }).collect();
     Ok(ImdPageView {
-        summary: summary.clone(),
-        observed_at: Some(observed.to_rfc3339()),
+        summary: summary.clone(), observed_at: Some(observed.to_rfc3339()),
         sections: vec![ImdPageSection::with_rows(summary, rows, Some("IMD listed no seats."))],
         ..Default::default()
     })
 }
 
 fn build_wallet(address: &str, v: &Value) -> Result<ImdPageView, ImdClientError> {
-    let tokens = v.get("tokens").and_then(Value::as_array).ok_or_else(|| bad("wallet.tokens"))?;
-    let (mut seen, mut rows, mut online, mut offline, mut unpaired) =
-        (HashSet::new(), Vec::new(), 0u64, 0u64, 0u64);
-    for t in tokens {
+    let (mut seen, mut rows, mut online, mut offline, mut unpaired) = (HashSet::new(), Vec::new(), 0u64, 0u64, 0u64);
+    for t in req_arr(v, "tokens", "wallet.tokens")? {
         let id = req_str(t, "tokenId")?.parse::<u64>().map_err(|_| bad("wallet.tokenId"))?;
-        if !seen.insert(id) {
-            continue;
-        }
-        let (st, tone) = match t.get("device").and_then(|d| d.get("online")).and_then(Value::as_bool) {
+        if !seen.insert(id) { continue; }
+        let (st, tone) = match t.pointer("/device/online").and_then(Value::as_bool) {
             Some(true) => { online += 1; ("Online", ImdTone::Working) }
             Some(false) => { offline += 1; ("Offline", ImdTone::Attention) }
             None => { unpaired += 1; ("No device", ImdTone::Off) }
         };
-        rows.push(ImdListRow::new(
-            format!("Seat #{id}"), "Public record · 0 local RAM", st, tone, Some(ImdRoute::Worker(id)),
-        ));
+        rows.push(ImdListRow::new(format!("Seat #{id}"), "Public record · 0 local RAM", st, tone, Some(ImdRoute::Worker(id))));
     }
-    let mut sec = ImdPageSection::with_rows(
-        "Watched wallet", rows, Some("IMD lists no seats for this address."),
-    );
+    let mut sec = ImdPageSection::with_rows("Watched wallet", rows, Some("IMD lists no seats for this address."));
     sec.facts = vec![copy_fact("Address", Some(address))];
     Ok(ImdPageView {
         summary: format!(
             "Public wallet · {} · {} online · {} offline · {} without a device",
-            count_word(sec.rows.len() as u64, "seat", "seats"),
-            fmt_u64(online), fmt_u64(offline), fmt_u64(unpaired),
+            count_word(sec.rows.len() as u64, "seat", "seats"), fmt_u64(online), fmt_u64(offline), fmt_u64(unpaired),
         ),
         sections: vec![sec],
         ..Default::default()
@@ -475,9 +384,7 @@ fn classify_worker(s: WorkerSignals) -> (WorkerState, &'static str) {
     let state = match (s.connected, s.stale) {
         (None, _) | (_, None) => WorkerState::Unknown,
         (_, Some(true)) | (Some(false), _) => WorkerState::Offline,
-        (Some(true), Some(false)) if s.eff > 0 && (s.owner_paused || s.net_paused) => {
-            WorkerState::Draining
-        }
+        (Some(true), Some(false)) if s.eff > 0 && (s.owner_paused || s.net_paused) => WorkerState::Draining,
         (Some(true), Some(false)) if s.eff > 0 => WorkerState::Working,
         (Some(true), Some(false)) if s.owner_paused => WorkerState::OwnerPaused,
         (Some(true), Some(false)) if s.net_paused => WorkerState::NetworkPaused,
@@ -494,29 +401,18 @@ fn classify_worker(s: WorkerSignals) -> (WorkerState, &'static str) {
     } else if s.pause_unknown {
         "Pause unknown"
     } else if s.connected == Some(true) && s.stale == Some(false) {
-        match s.accepting {
-            Some(true) => "Accepting work",
-            Some(false) => "Declining work",
-            None => "Intake unknown",
-        }
+        match s.accepting { Some(true) => "Accepting work", Some(false) => "Declining work", None => "Intake unknown" }
     } else {
         "Intake unknown"
     };
     (state, intake)
 }
 
-fn build_worker(
-    seat_id: u64,
-    seat: &Value,
-    standing: Option<&Value>,
-) -> Result<ImdPageView, ImdClientError> {
+fn build_worker(seat_id: u64, seat: &Value, standing: Option<&Value>) -> Result<ImdPageView, ImdClientError> {
     let expected = seat_id.to_string();
-    if req_str(seat, "tokenId")? != expected {
-        return Err(bad("mismatched seat.tokenId"));
-    }
+    if req_str(seat, "tokenId")? != expected { return Err(bad("mismatched seat.tokenId")); }
     let (mut sections, mut facts, mut observed_at) = (Vec::new(), Vec::new(), None);
-    let (mut summary, mut worker_state, mut elig_str) =
-        ("Worker status unknown".to_string(), WorkerState::Unknown, "unknown");
+    let (mut summary, mut worker_state, mut elig_str) = ("Worker status unknown".to_string(), WorkerState::Unknown, "unknown");
 
     if let Some(sv) = standing {
         if req_str(sv, "tokenId")? != expected
@@ -527,50 +423,36 @@ fn build_worker(
         let obs = opt_str(sv, "at").and_then(parse_valid_rfc3339);
         observed_at = obs.map(|d| d.to_rfc3339());
         let st_obj = sv.get("standing").ok_or_else(|| bad("standing"))?;
-        let running: Vec<ImdListRow> = st_obj
-            .get("running").and_then(Value::as_array).into_iter().flatten()
-            .filter_map(|a| {
-                Some(ImdListRow::new(
-                    clean_single_line(opt_str(a, "objective"), "Assignment"),
-                    "Running assignment", "Running", ImdTone::Working,
-                    Some(ImdRoute::Job(req_uuid(a, "jobId").ok()?)),
-                ))
-            })
-            .collect();
-        let eff = st_obj.get("working").and_then(Value::as_u64).unwrap_or(0).max(running.len() as u64);
+        let running: Vec<ImdListRow> = opt_arr(st_obj, "running").into_iter().flatten().filter_map(|a| {
+            Some(ImdListRow::new(
+                clean_single_line(opt_str(a, "objective"), "Assignment"),
+                "Running assignment", "Running", ImdTone::Working, Some(ImdRoute::Job(req_uuid(a, "jobId").ok()?)),
+            ))
+        }).collect();
+        let eff = opt_u64(st_obj, "working").unwrap_or(0).max(running.len() as u64);
         if !running.is_empty() {
-            sections.push(ImdPageSection::with_rows(
-                format!("Assignments ({})", fmt_u64(running.len() as u64)), running, None,
-            ));
+            sections.push(ImdPageSection::with_rows(format!("Assignments ({})", fmt_u64(running.len() as u64)), running, None));
         }
         let owner_paused = opt_str(st_obj, "pausedByOwnerAt").and_then(parse_valid_rfc3339).is_some();
         let (net_paused, pause_unknown) = match opt_str(st_obj, "pausedUntil") {
             None => (false, false),
-            Some(u) => match (parse_valid_rfc3339(u), obs) {
-                (Some(exp), Some(o)) => (exp > o, false),
-                _ => (false, true),
-            },
+            Some(u) => match (parse_valid_rfc3339(u), obs) { (Some(exp), Some(o)) => (exp > o, false), _ => (false, true) },
         };
         let pres = sv.get("presence");
-        let connected = pres.and_then(|p| p.get("connected")).and_then(Value::as_bool);
-        let stale = pres.and_then(|p| p.get("stale")).and_then(Value::as_bool);
-        let accepting = pres.and_then(|p| p.get("acceptingWork")).and_then(Value::as_bool);
+        let connected = pres.and_then(|p| opt_bool(p, "connected"));
+        let stale = pres.and_then(|p| opt_bool(p, "stale"));
+        let accepting = pres.and_then(|p| opt_bool(p, "acceptingWork"));
         let daemon = pres.and_then(|p| opt_str(p, "daemonVersion"));
         let enr_raw = sv.get("enrollment").and_then(|e| opt_str(e, "status"));
-        let qualifies = sv.get("contract").and_then(|c| c.get("qualifies")).and_then(Value::as_bool);
+        let qualifies = sv.pointer("/contract/qualifies").and_then(Value::as_bool);
         elig_str = match qualifies { Some(true) => "eligible", Some(false) => "ineligible", None => "unknown" };
-        let ineligible =
-            enr_raw.is_some_and(|s| !s.eq_ignore_ascii_case("active")) || qualifies == Some(false);
+        let ineligible = enr_raw.is_some_and(|s| !s.eq_ignore_ascii_case("active")) || qualifies == Some(false);
         let (ws, intake) = classify_worker(WorkerSignals {
             connected, stale, eff, owner_paused, net_paused, pause_unknown,
             outdated: is_outdated_daemon(daemon), ineligible, accepting,
         });
         worker_state = ws;
-        let extra = if intake == ws.label() || intake == "Intake unknown" {
-            String::new()
-        } else {
-            format!(" · {intake}")
-        };
+        let extra = if intake == ws.label() || intake == "Intake unknown" { String::new() } else { format!(" · {intake}") };
         summary = format!("{} · {} running{extra}", ws.label(), fmt_u64(eff));
         let (pres_label, pres_tone) = match (connected, stale) {
             (_, Some(true)) => ("Stale heartbeat", ImdTone::Attention),
@@ -578,16 +460,13 @@ fn build_worker(
             (Some(false), Some(false)) => ("Offline", ImdTone::Attention),
             _ => ("Unknown", ImdTone::Attention),
         };
-        let runtimes: Vec<String> = pres
-            .and_then(|p| p.get("runtimes")).and_then(Value::as_array).into_iter().flatten()
-            .filter_map(|r| {
-                let id = clean_single_line(opt_str(r, "id"), "");
-                if id.is_empty() { return None; }
-                let m = r.get("premiumModel").and_then(|pm| opt_str(pm, "model"))
-                    .map(|x| clean_single_line(Some(x), "")).filter(|s| !s.is_empty());
-                Some(m.map_or(id.clone(), |model| format!("{id} · {model}")))
-            })
-            .collect();
+        let runtimes: Vec<String> = pres.and_then(|p| opt_arr(p, "runtimes")).into_iter().flatten().filter_map(|r| {
+            let id = clean_single_line(opt_str(r, "id"), "");
+            if id.is_empty() { return None; }
+            let m = r.get("premiumModel").and_then(|pm| opt_str(pm, "model"))
+                .map(|x| clean_single_line(Some(x), "")).filter(|s| !s.is_empty());
+            Some(m.map_or(id.clone(), |model| format!("{id} · {model}")))
+        }).collect();
         facts.extend([
             pill_fact("State", ws.label(), ws.tone()),
             pill_fact("Presence", pres_label, pres_tone),
@@ -600,73 +479,54 @@ fn build_worker(
             fact("Worker version", clean_single_line(daemon, "Unknown")),
             fact("Reported runtimes", if runtimes.is_empty() { "None reported".into() } else { runtimes.join(", ") }),
             fact("Enrollment", normalize_enrollment_status(enr_raw)),
-            fact("Reported contract eligibility", match qualifies {
-                Some(true) => "Eligible", Some(false) => "Ineligible", None => "Unknown",
-            }),
+            fact(
+                "Reported contract eligibility",
+                match qualifies { Some(true) => "Eligible", Some(false) => "Ineligible", None => "Unknown" },
+            ),
         ]);
     } else {
         facts.push(fact("Status", "Unavailable — refresh to check this worker's presence and assignments."));
     }
 
     facts.push(copy_fact("Agent ID", opt_str(seat, "agentId")));
-    facts.push(fact(
-        "Outcomes",
-        format!(
-            "{} accepted · {} pending · {} failed · {} rejected",
-            fmt_u64(req_u64(seat, "accepted")?), fmt_u64(req_u64(seat, "pending")?),
-            fmt_u64(req_u64(seat, "failed")?), fmt_u64(req_u64(seat, "rejected")?),
-        ),
-    ));
+    facts.push(fact("Outcomes", format!(
+        "{} accepted · {} pending · {} failed · {} rejected",
+        fmt_u64(req_u64(seat, "accepted")?), fmt_u64(req_u64(seat, "pending")?),
+        fmt_u64(req_u64(seat, "failed")?), fmt_u64(req_u64(seat, "rejected")?),
+    )));
     sections.push(ImdPageSection::with_facts(
         "Worker", facts,
         Some("IMD reports these details. Cloak hasn't checked runtime sign-in, ownership, or local access."),
     ));
-    let work_rows: Vec<ImdListRow> = seat
-        .get("work").and_then(Value::as_array).ok_or_else(|| bad("seat.work"))?
-        .iter()
-        .map(|w| {
-            let (st, tone) = normalize_status(opt_str(w, "status").unwrap_or(""));
-            ImdListRow::new(
-                clean_single_line(opt_str(w, "objective"), "Submission"),
-                fmt_opt_time(w, "submittedAt", "Submitted ", "Submission time unknown"),
-                st, tone,
-                opt_str(w, "jobId").and_then(|s| Uuid::parse_str(s).ok()).map(ImdRoute::Job),
-            )
-        })
-        .collect();
+    let work_rows: Vec<ImdListRow> = req_arr(seat, "work", "seat.work")?.iter().map(|w| {
+        let (st, tone) = normalize_status(opt_str(w, "status").unwrap_or(""));
+        ImdListRow::new(
+            clean_single_line(opt_str(w, "objective"), "Submission"),
+            fmt_opt_time(w, "submittedAt", "Submitted ", "Submission time unknown"),
+            st, tone, opt_job_route(w, "jobId"),
+        )
+    }).collect();
     sections.push(ImdPageSection::with_rows(
-        format!("Recent work ({})", fmt_u64(work_rows.len() as u64)),
-        work_rows, Some("No submissions listed."),
+        format!("Recent work ({})", fmt_u64(work_rows.len() as u64)), work_rows, Some("No submissions listed."),
     ));
     Ok(ImdPageView {
         summary,
         draft_context: format!(" Reported contract eligibility is {elig_str}. Runtime sign-in is unknown."),
-        observed_at,
-        worker_state: Some(worker_state),
-        sections,
+        observed_at, worker_state: Some(worker_state), sections,
         ..Default::default()
     })
 }
 
 fn build_activity(v: &Value) -> Result<ImdPageView, ImdClientError> {
-    let jobs = v.get("jobs").and_then(Value::as_array).ok_or_else(|| bad("jobs"))?;
     let (mut seen, mut blocked, mut rows) = (HashSet::new(), 0u64, Vec::new());
-    for j in jobs {
+    for j in req_arr(v, "jobs", "jobs")? {
         let id = req_uuid(j, "id")?;
-        if !seen.insert(id) {
-            continue;
-        }
+        if !seen.insert(id) { continue; }
         let (st, tone) = normalize_status(req_str(j, "state")?);
-        if st == "Blocked" {
-            blocked += 1;
-        }
+        if st == "Blocked" { blocked += 1; }
         rows.push(ImdListRow::new(
             clean_single_line(opt_str(j, "objective"), "Untitled job"),
-            format!(
-                "{} · {}",
-                clean_single_line(opt_str(j, "template"), "Job"),
-                fmt_opt_time(j, "updatedAt", "", "Time unknown"),
-            ),
+            format!("{} · {}", clean_single_line(opt_str(j, "template"), "Job"), fmt_opt_time(j, "updatedAt", "", "Time unknown")),
             st, tone, Some(ImdRoute::Job(id)),
         ));
     }
@@ -686,37 +546,28 @@ fn build_job(
     result_raw: Option<&Value>,
     records_raw: Option<&Value>,
 ) -> Result<ImdPageView, ImdClientError> {
-    if req_uuid(job, "id")? != expected_id {
-        return Err(bad("mismatched job.id"));
-    }
-    let nodes = job.get("nodes").and_then(Value::as_array).ok_or_else(|| bad("job.nodes"))?;
+    if req_uuid(job, "id")? != expected_id { return Err(bad("mismatched job.id")); }
+    let nodes = req_arr(job, "nodes", "job.nodes")?;
     let raw_state = req_str(job, "state")?;
     let (state, _) = normalize_status(raw_state);
     let (mut accepted, mut verdicts, mut structural) = (0u64, 0u64, 0u64);
     let mut step_rows = Vec::with_capacity(nodes.len());
     for n in nodes {
         let ns = req_str(n, "state")?;
-        if ns.eq_ignore_ascii_case("accepted") {
-            accepted += 1;
-        }
+        if ns.eq_ignore_ascii_case("accepted") { accepted += 1; }
         let (st, tone) = normalize_status(ns);
         let check = match n.get("verdict").filter(|x| !x.is_null()) {
             Some(vv) => {
                 verdicts += 1;
                 let vs = normalize_status(opt_str(vv, "status").unwrap_or("")).0;
                 let eval = clean_single_line(opt_str(vv, "evaluation"), "Scope unknown");
-                if eval.eq_ignore_ascii_case("structural") {
-                    structural += 1;
-                }
+                if eval.eq_ignore_ascii_case("structural") { structural += 1; }
                 format!("Verdict {vs} · {eval}")
             }
             None => "No verdict".into(),
         };
-        let seat = n.get("seat").and_then(|s| opt_str(s, "tokenId"))
-            .and_then(|t| t.parse::<u64>().ok()).map(ImdRoute::Worker);
-        step_rows.push(
-            ImdListRow::new(clean_single_line(opt_str(n, "key"), "Unnamed step"), check, st, tone, seat).full(),
-        );
+        let seat = n.get("seat").and_then(|s| opt_str(s, "tokenId")).and_then(|t| t.parse::<u64>().ok()).map(ImdRoute::Worker);
+        step_rows.push(ImdListRow::new(clean_single_line(opt_str(n, "key"), "Unnamed step"), check, st, tone, seat).full());
     }
 
     let (mut phase_mismatch, mut res_facts, mut file_rows) = (false, Vec::new(), Vec::new());
@@ -726,9 +577,7 @@ fn build_job(
             ("Result unknown", "Delivery unknown".into(), "unknown".into())
         }
         Some(rv) => {
-            if req_uuid(rv, "jobId")? != expected_id {
-                return Err(bad("mismatched result.jobId"));
-            }
+            if req_uuid(rv, "jobId")? != expected_id { return Err(bad("mismatched result.jobId")); }
             let r_state = req_str(rv, "state")?;
             if !r_state.eq_ignore_ascii_case(raw_state) {
                 phase_mismatch = true;
@@ -742,7 +591,7 @@ fn build_job(
                 let complete = req_bool(rv, "complete")?;
                 let del = rv.get("delivery").map_or(DeliveryTrack::Unknown, |d| {
                     DeliveryTrack::from_raw(
-                        d.get("requested").and_then(Value::as_bool),
+                        opt_bool(d, "requested"),
                         d.get("deliveredAt").and_then(Value::as_str),
                         d.get("failure").and_then(Value::as_str),
                     )
@@ -755,9 +604,7 @@ fn build_job(
                     ),
                     pill_fact("Delivery", del.label(), del.tone()),
                 ]);
-                if let DeliveryTrack::Failed { reason, .. } = &del {
-                    res_facts.push(fact("Delivery failure", reason.clone()));
-                }
+                if let DeliveryTrack::Failed { reason, .. } = &del { res_facts.push(fact("Delivery failure", reason.clone())); }
                 let reported_at = match &del {
                     DeliveryTrack::Failed { reported_at, .. } => reported_at.as_deref(),
                     DeliveryTrack::Reported { reported_at } => Some(reported_at.as_str()),
@@ -766,19 +613,17 @@ fn build_job(
                 if let Some(at) = reported_at.and_then(parse_valid_rfc3339) {
                     res_facts.push(fact("Reported delivery time", fmt_utc(at)));
                 }
-                let files = rv.get("files").and_then(Value::as_array);
+                let files = opt_arr(rv, "files");
                 for f in files.into_iter().flatten() {
                     let hash = opt_str(f, "hash").map(str::to_string);
                     file_rows.push(
                         ImdListRow::new(
                             clean_single_line(opt_str(f, "name"), "Unnamed file"),
-                            fmt_bytes(f.get("bytes").and_then(Value::as_u64).unwrap_or(0)),
+                            fmt_bytes(opt_u64(f, "bytes").unwrap_or(0)),
                             if hash.is_some() { "Hashed" } else { "No hash" },
                             if hash.is_some() { ImdTone::Off } else { ImdTone::Attention },
                             None,
-                        )
-                        .middle()
-                        .with_copy("File hash", hash),
+                        ).middle().with_copy("File hash", hash),
                     );
                 }
                 (
@@ -791,7 +636,7 @@ fn build_job(
     };
 
     let mut rec_rows = Vec::new();
-    let chain_sum = match records_raw.and_then(|r| r.get("records")).and_then(Value::as_array) {
+    let chain_sum = match records_raw.and_then(|r| opt_arr(r, "records")) {
         None => "Reported chain records unknown".into(),
         Some(recs) if recs.is_empty() => "No individual chain records listed".into(),
         Some(recs) => {
@@ -801,10 +646,11 @@ fn build_job(
                 uniq.push(st.to_ascii_lowercase());
                 rec_rows.push(
                     ImdListRow::new(
-                        format!("Chain {}", r.get("chainId").and_then(Value::as_u64).unwrap_or(0)),
-                        "IMD-reported chain record", st, tone, None,
+                        format!("Chain {}", opt_u64(r, "chainId").unwrap_or(0)),
+                        "IMD-reported chain record",
+                        st, tone, None,
                     )
-                    .with_copy("Transaction hash", opt_str(r, "txHash").map(str::to_string)),
+                        .with_copy("Transaction hash", opt_str(r, "txHash").map(str::to_string)),
                 );
             }
             uniq.sort();
@@ -829,44 +675,31 @@ fn build_job(
         fact("Updated", fmt_opt_time(job, "updatedAt", "", "Time unknown")),
     ];
     let blocked_reason = clean_single_line(opt_str(job, "blockedReason"), "");
-    if !blocked_reason.is_empty() {
-        exec_facts.push(fact("Blocked reason", blocked_reason));
-    }
+    if !blocked_reason.is_empty() { exec_facts.push(fact("Blocked reason", blocked_reason)); }
     let mut sections = vec![
-        ImdPageSection::with_facts(
-            "Six-dimension overview",
-            vec![
-                fact("1. Payment", "Not verified on public read (no linked payer order)"),
-                fact("2. Admission", "Not verified on public read (observed execution only)"),
-                fact("3. Execution", format!("{state} ({progress_str})")),
-                fact("4. Delivery", del_sum.clone()),
-                fact("5. Checks", checks_dim),
-                fact("6. Chain record", chain_sum.clone()),
-            ],
-            None,
-        ),
+        ImdPageSection::with_facts("Six-dimension overview", vec![
+            fact("1. Payment", "Not verified on public read (no linked payer order)"),
+            fact("2. Admission", "Not verified on public read (observed execution only)"),
+            fact("3. Execution", format!("{state} ({progress_str})")),
+            fact("4. Delivery", del_sum.clone()),
+            fact("5. Checks", checks_dim),
+            fact("6. Chain record", chain_sum.clone()),
+        ], None),
         ImdPageSection {
             title: "Execution".into(),
             headline: Some(clean_single_line(opt_str(job, "objective"), "Untitled job")),
             progress: (step_total > 0).then(|| ImdProgress { unit: "steps".into(), accepted, total: step_total }),
-            facts: exec_facts,
-            rows: step_rows,
-            empty_text: Some("No steps listed.".into()),
-            ..Default::default()
+            facts: exec_facts, rows: step_rows, empty_text: Some("No steps listed.".into()), ..Default::default()
         },
         ImdPageSection::with_facts("Results", res_facts, None),
     ];
     if !file_rows.is_empty() {
-        let mut fsec = ImdPageSection::with_rows(
-            format!("Files ({})", fmt_u64(file_rows.len() as u64)), file_rows, None,
-        );
+        let mut fsec = ImdPageSection::with_rows(format!("Files ({})", fmt_u64(file_rows.len() as u64)), file_rows, None);
         fsec.collapsible = true;
         sections.push(fsec);
     }
     let mut rsec = ImdPageSection::with_rows("Reported chain records", rec_rows, Some(&chain_sum));
-    rsec.footer = Some(
-        "IMD reports these checks and records. Payment, admission and finality aren't verified here.".into(),
-    );
+    rsec.footer = Some("IMD reports these checks and records. Payment, admission and finality aren't verified here.".into());
     sections.push(rsec);
     Ok(ImdPageView {
         summary: format!("{state} · {progress_str} · {output_sum} · {del_sum} · {chain_sum}"),
@@ -874,43 +707,30 @@ fn build_job(
             " IMD lists {}, {} structural. File count is {file_count_str}.",
             count_word(verdicts, "verdict", "verdicts"), fmt_u64(structural),
         ),
-        phase_mismatch,
-        sections,
-        ..Default::default()
+        phase_mismatch, sections, ..Default::default()
     })
 }
 
-fn build_goal(
-    expected_id: Uuid,
-    goal: &Value,
-    items_resp: Option<&Value>,
-) -> Result<ImdPageView, ImdClientError> {
-    if req_uuid(goal, "jobId")? != expected_id {
-        return Err(bad("mismatched goal.jobId"));
-    }
+fn build_goal(expected_id: Uuid, goal: &Value, items_resp: Option<&Value>) -> Result<ImdPageView, ImdClientError> {
+    if req_uuid(goal, "jobId")? != expected_id { return Err(bad("mismatched goal.jobId")); }
     let items_obj = goal.get("items").ok_or_else(|| bad("goal.items"))?;
     let (total, accepted, running, failed, waiting) = (
-        req_u64(items_obj, "total")?, req_u64(items_obj, "accepted")?,
-        req_u64(items_obj, "running")?, req_u64(items_obj, "failed")?, req_u64(items_obj, "waiting")?,
+        req_u64(items_obj, "total")?, req_u64(items_obj, "accepted")?, req_u64(items_obj, "running")?,
+        req_u64(items_obj, "failed")?, req_u64(items_obj, "waiting")?,
     );
     if [accepted, running, failed, waiting].into_iter().any(|x| x > total) {
         return Err(bad("goal item count exceeds total"));
     }
     let (state, tone) = normalize_status(req_str(goal, "state")?);
-    let raw_items = items_resp
-        .and_then(|v| v.as_array().or_else(|| v.get("items").and_then(Value::as_array)));
-    let item_rows: Vec<ImdListRow> = raw_items
-        .into_iter().flatten().enumerate()
-        .map(|(i, it)| {
-            let (st, st_tone) = normalize_status(opt_str(it, "state").unwrap_or(""));
-            ImdListRow::new(
-                clean_single_line(opt_str(it, "title").or_else(|| opt_str(it, "objective")), "Goal item"),
-                clean_single_line(opt_str(it, "id"), &format!("item-{}", i + 1)),
-                st, st_tone,
-                opt_str(it, "jobId").and_then(|s| Uuid::parse_str(s).ok()).map(ImdRoute::Job),
-            )
-        })
-        .collect();
+    let raw_items = items_resp.and_then(|v| v.as_array().or_else(|| opt_arr(v, "items")));
+    let item_rows: Vec<ImdListRow> = raw_items.into_iter().flatten().enumerate().map(|(i, it)| {
+        let (st, st_tone) = normalize_status(opt_str(it, "state").unwrap_or(""));
+        ImdListRow::new(
+            clean_single_line(opt_str(it, "title").or_else(|| opt_str(it, "objective")), "Goal item"),
+            clean_single_line(opt_str(it, "id"), &format!("item-{}", i + 1)),
+            st, st_tone, opt_job_route(it, "jobId"),
+        )
+    }).collect();
     let progress_str = if total == 0 {
         "No items listed".into()
     } else {
@@ -921,23 +741,21 @@ fn build_goal(
         headline: Some(clean_single_line(opt_str(goal, "objective"), "Untitled goal")),
         progress: (total > 0).then(|| ImdProgress { unit: "items".into(), accepted, total }),
         rows: vec![ImdListRow::new(
-            "Job and results", expected_id.hyphenated().to_string(),
+            "Job and results",
+            expected_id.hyphenated().to_string(),
             state.clone(), tone, Some(ImdRoute::Job(expected_id)),
         )],
         ..Default::default()
     }];
     if !item_rows.is_empty() {
-        sections.push(ImdPageSection::with_rows(
-            format!("Goal items ({})", fmt_u64(item_rows.len() as u64)), item_rows, None,
-        ));
+        sections.push(ImdPageSection::with_rows(format!("Goal items ({})", fmt_u64(item_rows.len() as u64)), item_rows, None));
     }
     Ok(ImdPageView {
         summary: format!(
             "{state} · {progress_str} · {} running · {} failed · {} waiting",
             fmt_u64(running), fmt_u64(failed), fmt_u64(waiting),
         ),
-        sections,
-        ..Default::default()
+        sections, ..Default::default()
     })
 }
 
@@ -960,52 +778,31 @@ pub fn quarantine_deliverable_bytes(
     bytes: &[u8],
     expected_sha256: Option<&str>,
 ) -> Result<ImdQuarantinedPreview, String> {
-    if bytes.len() > MAX_RESPONSE_BODY_BYTES {
-        return Err("deliverable exceeds 4 MiB preview cap".into());
-    }
-    let base = file_name.rsplit(['/', '\\']).next().unwrap_or("");
-    let sanitized: String = base
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-        .take(96)
-        .collect();
+    if bytes.len() > MAX_RESPONSE_BODY_BYTES { return Err("deliverable exceeds 4 MiB preview cap".into()); }
+    let sanitized: String = file_name.rsplit(['/', '\\']).next().unwrap_or("")
+        .chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(96).collect();
     // Strip leading dots so `.env`, `..hidden`, or `...` never create hidden dotfiles.
     let trimmed = sanitized.trim_start_matches('.');
-    let leaf = if trimmed.is_empty() || trimmed.trim_matches('.').is_empty() {
-        "artifact.bin".to_string()
-    } else {
-        trimmed.to_string()
-    };
+    let leaf = if trimmed.is_empty() || trimmed.trim_matches('.').is_empty() { "artifact.bin" } else { trimmed };
     let dir = data_dir.join("imd").join("quarantine").join(job_id.hyphenated().to_string());
     make_owner_only_dir(&dir).map_err(|e| format!("quarantine dir: {e}"))?;
     let path = dir.join(leaf);
     write_owner_only_atomically(&path, bytes).map_err(|e| format!("write quarantine: {e}"))?;
     let sha256_hex = sha256_hex_bytes(bytes);
-    let hash_matched = expected_sha256
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let hash_matched = expected_sha256.map(str::trim).filter(|s| !s.is_empty())
         .map(|exp| exp.trim_start_matches("0x").eq_ignore_ascii_case(&sha256_hex));
     let safety = scan_submission_bytes_for_safety(bytes);
     let preview_text = if safety.reasons.iter().any(|r| r.contains("executable binary")) {
         None
     } else {
         std::str::from_utf8(bytes).ok().map(|s| {
-            let clean = PrivacyShield::strip_invisible_smuggling_chars(s);
-            clean
-                .chars()
-                .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-                .take(4_000)
-                .collect()
+            PrivacyShield::strip_invisible_smuggling_chars(s).chars()
+                .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).take(4_000).collect()
         })
     };
     Ok(ImdQuarantinedPreview {
-        quarantined_path: path,
-        sha256_hex,
-        hash_matched,
-        size_bytes: bytes.len() as u64,
-        safety,
-        preview_text,
-        untrusted_notice:
-            "Untrusted IMD deliverable quarantined by Cloak. Review before copying or applying.".into(),
+        quarantined_path: path, sha256_hex, hash_matched, size_bytes: bytes.len() as u64, safety, preview_text,
+        untrusted_notice: "Untrusted IMD deliverable quarantined by Cloak. Review before copying or applying.".into(),
     })
 }

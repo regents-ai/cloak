@@ -39,9 +39,12 @@ use super::{
 };
 use crate::{
     credentials::WalletSigningKey,
+    integration_kit::{JsonParams, TypedStore, checked_micro_usd_from_f64},
     provider_registry::ProviderId,
     security_profile::SecurityProfile,
-    spend_guard::{PaymentNetworkId, SpendCostSource, SpendDecision, SpendFundingKind, SpendPolicy, SpendQuote},
+    spend_guard::{
+        PaymentNetworkId, SpendCostSource, SpendDecision, SpendFundingKind, SpendPolicy, SpendQuote,
+    },
     state::sha256,
     storage::{
         ReceiptHistory, SecretStore, read_json_opt, remove_file_if_exists,
@@ -59,6 +62,13 @@ const JOURNAL_FILENAME: &str = "opengradient-operations.json";
 const GUARD_FILENAME: &str = "opengradient-payment-guard.json";
 const MAX_RECEIPTS: usize = 60;
 const DEFAULT_MAX_TURN_OPG: &str = "2.0";
+
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn unsup(msg: impl Into<String>) -> OpenGradientError {
+    OpenGradientError::UnsupportedRequest(msg.into())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,8 +122,19 @@ struct SealedOpenGradientAuth {
 
 pub use crate::spend_guard::SpendSink as OpenGradientSpendSink;
 
+struct DispatchInit<'a> {
+    provider_id: ProviderId,
+    provider_slug: &'a str,
+    recipient: Option<&'a str>,
+    max_micro_usd: u64,
+    call: &'a super::verify::PreparedCall,
+    spend_policy: &'a SpendPolicy,
+    spend_sink: Option<&'a dyn OpenGradientSpendSink>,
+}
+
 pub struct OpenGradientService {
     data_dir: PathBuf,
+    settings_store: TypedStore<OpenGradientSettings>,
     secret_store: SecretStore,
     tor: crate::taskmarket_tempo::TorSocksResolver,
     settings: Mutex<OpenGradientSettings>,
@@ -127,12 +148,14 @@ pub struct OpenGradientService {
 
 impl OpenGradientService {
     pub fn new(data_dir: PathBuf, tor_socks_proxy: Option<String>) -> Self {
-        let settings = read_json_opt(&data_dir.join(SETTINGS_FILENAME)).unwrap_or_default();
+        let settings_store = TypedStore::new(data_dir.join(SETTINGS_FILENAME));
+        let settings = settings_store.load_read_only().unwrap_or_default();
         let receipts = ReceiptHistory::load(data_dir.join(RECEIPTS_FILENAME), MAX_RECEIPTS);
         let guard = read_json_opt(&data_dir.join(GUARD_FILENAME));
         let journal = OperationJournal::open(data_dir.join(JOURNAL_FILENAME));
         Self {
             secret_store: SecretStore::new(data_dir.clone()),
+            settings_store,
             data_dir,
             tor: crate::taskmarket_tempo::TorSocksResolver::new(tor_socks_proxy),
             settings: Mutex::new(settings),
@@ -156,12 +179,11 @@ impl OpenGradientService {
 
     fn update_settings(&self, mutate: impl FnOnce(&mut OpenGradientSettings)) -> Result<OpenGradientSettings, OpenGradientError> {
         let snap = {
-            let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = lock_unpoisoned(&self.settings);
             mutate(&mut s);
             s.clone()
         };
-        write_json_pretty_atomically(&self.data_dir.join(SETTINGS_FILENAME), &snap)
-            .map_err(|e| OpenGradientError::Registry(e.to_string()))?;
+        self.settings_store.save_atomic(&snap).map_err(|e| OpenGradientError::Registry(e.to_string()))?;
         Ok(snap)
     }
 
@@ -172,9 +194,7 @@ impl OpenGradientService {
         OpenGradientError::RefreshUncertain(reason)
     }
 
-    pub fn settings(&self) -> OpenGradientSettings {
-        self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
+    pub fn settings(&self) -> OpenGradientSettings { lock_unpoisoned(&self.settings).clone() }
 
     fn load_auth(&self) -> SealedOpenGradientAuth {
         self.secret_store.load_sealed_json(&self.data_dir.join(SECRETS_FILENAME), SECRETS_ENTROPY).ok().flatten().unwrap_or_default()
@@ -202,13 +222,13 @@ impl OpenGradientService {
         if let Some(ref p) = cleaned {
             let h = p.strip_prefix("0x").unwrap_or(p);
             if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(OpenGradientError::UnsupportedRequest("expected_pcr_hash must be a 32-byte 0x hex string".into()));
+                return Err(unsup("expected_pcr_hash must be a 32-byte 0x hex string"));
             }
         }
         let snap = self.update_settings(|s| {
             s.expected_pcr_hash = cleaned.map(|p| if p.starts_with("0x") { p } else { format!("0x{p}") });
         })?;
-        self.tee_cache.lock().unwrap_or_else(|e| e.into_inner()).invalidate(None);
+        lock_unpoisoned(&self.tee_cache).invalidate(None);
         Ok(snap)
     }
 
@@ -225,67 +245,42 @@ impl OpenGradientService {
         *g = None;
         let _ = remove_file_if_exists(&self.data_dir.join(GUARD_FILENAME));
     }
-
-    pub fn clear_expired_or_reconciled_guard(&self) {
-        self.clear_guard_locked(&mut self.payment_guard.lock().unwrap_or_else(|e| e.into_inner()));
-    }
-
+    pub fn clear_expired_or_reconciled_guard(&self) { self.clear_guard_locked(&mut lock_unpoisoned(&self.payment_guard)); }
     fn set_payment_guard(&self, rec: OpenGradientPaymentGuard) {
-        let mut g = self.payment_guard.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock_unpoisoned(&self.payment_guard);
         let _ = write_json_pretty_atomically(&self.data_dir.join(GUARD_FILENAME), &rec);
         *g = Some(rec);
     }
-
     fn clear_payment_guard_for(&self, operation_id: Uuid) {
-        let mut g = self.payment_guard.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|rec| rec.operation_id == operation_id) {
-            self.clear_guard_locked(&mut g);
-        }
+        let mut g = lock_unpoisoned(&self.payment_guard);
+        if g.as_ref().is_some_and(|rec| rec.operation_id == operation_id) { self.clear_guard_locked(&mut g); }
     }
-
     pub fn has_pending_payment_guard(&self) -> bool {
         let now = Utc::now().timestamp().max(0) as u64;
-        let mut g = self.payment_guard.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|rec| rec.is_expired(now)) {
-            self.clear_guard_locked(&mut g);
-        }
+        let mut g = lock_unpoisoned(&self.payment_guard);
+        if g.as_ref().is_some_and(|rec| rec.is_expired(now)) { self.clear_guard_locked(&mut g); }
         g.is_some()
     }
 
     pub fn suite_status(&self, profile: SecurityProfile, wallet_address: Option<String>) -> OpenGradientSuiteStatus {
-        let s = self.settings();
-        let auth = self.load_auth();
-        let auth_kind = if auth.refresh_uncertain_reason.is_some() {
-            OpenGradientAuthKind::RefreshUncertain
-        } else if auth.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
-            OpenGradientAuthKind::DeveloperApiKey
-        } else if auth.access_token.as_deref().is_some_and(|k| !k.is_empty()) {
-            OpenGradientAuthKind::ChatSession
-        } else {
-            OpenGradientAuthKind::None
-        };
-        let unresolved_operations = self.journal.lock().map(|j| j.unresolved_count()).unwrap_or(0);
+        let (s, auth) = (self.settings(), self.load_auth());
+        let auth_kind = if auth.refresh_uncertain_reason.is_some() { OpenGradientAuthKind::RefreshUncertain }
+            else if auth.api_key.as_deref().is_some_and(|k| !k.is_empty()) { OpenGradientAuthKind::DeveloperApiKey }
+            else if auth.access_token.as_deref().is_some_and(|k| !k.is_empty()) { OpenGradientAuthKind::ChatSession }
+            else { OpenGradientAuthKind::None };
         let allowed = profile == SecurityProfile::PrivateCloud;
         OpenGradientSuiteStatus {
-            allowed_in_current_profile: allowed,
-            profile_notice: (!allowed).then(|| profile.refusal_message("OpenGradient")),
-            auth_kind,
-            account_email: auth.email.clone(),
+            allowed_in_current_profile: allowed, profile_notice: (!allowed).then(|| profile.refusal_message("OpenGradient")),
+            auth_kind, account_email: auth.email.clone(),
             relay_url: if auth_kind == OpenGradientAuthKind::ChatSession {
                 Self::chat_relay_url(&auth, &s)
             } else {
                 s.relay_url.clone()
             },
-            registry_rpc_url: s.registry_rpc_url,
-            registry_address: s.registry_address,
-            expected_pcr_hash: s.expected_pcr_hash,
-            settlement_mode: s.settlement_mode,
-            send_model_hint: s.send_model_hint,
-            verify_before_release: s.verify_before_release,
-            tor_qualified: self.tor.is_configured(),
-            wallet_address,
-            payment_uncertain_pending: self.has_pending_payment_guard(),
-            unresolved_operations,
+            registry_rpc_url: s.registry_rpc_url, registry_address: s.registry_address, expected_pcr_hash: s.expected_pcr_hash,
+            settlement_mode: s.settlement_mode, send_model_hint: s.send_model_hint, verify_before_release: s.verify_before_release,
+            tor_qualified: self.tor.is_configured(), wallet_address, payment_uncertain_pending: self.has_pending_payment_guard(),
+            unresolved_operations: self.journal.lock().map(|j| j.unresolved_count()).unwrap_or(0),
             recent_receipts: self.recent_receipts(),
         }
     }
@@ -293,9 +288,8 @@ impl OpenGradientService {
     pub fn recent_receipts(&self) -> Vec<OpenGradientProofReceipt> { self.receipts.recent() }
     pub fn list_models(&self) -> Vec<OpenGradientModelInfo> { curated_opengradient_models() }
     fn record_receipt(&self, receipt: OpenGradientProofReceipt) { self.receipts.record(receipt); }
-
     fn transition_journal(&self, op_id: Uuid, state: OperationState, cost: Option<CostStatus>) {
-        let _ = self.journal.lock().unwrap_or_else(|e| e.into_inner()).transition(op_id, state, cost, Utc::now());
+        let _ = lock_unpoisoned(&self.journal).transition(op_id, state, cost, Utc::now());
     }
 
     /// Starts loopback listener for `chat.opengradient.ai/cli-auth` browser sign-in and returns auth URL.
@@ -304,15 +298,14 @@ impl OpenGradientService {
     }
 
     pub async fn bind_cli_auth_listener(port: u16) -> Result<(tokio::net::TcpListener, u16, String), String> {
+        let err_msg = |e| format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}");
         let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
             Ok(l) => l,
             Err(_) if port != 0 => {
                 tokio::time::sleep(Duration::from_millis(40)).await;
-                tokio::net::TcpListener::bind(("127.0.0.1", port))
-                    .await
-                    .map_err(|e| format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}"))?
+                tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(err_msg)?
             }
-            Err(e) => return Err(format!("Could not listen on 127.0.0.1:{port} for OpenGradient sign-in: {e}")),
+            Err(e) => return Err(err_msg(e)),
         };
         let bound_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
         Ok((listener, bound_port, Self::build_cli_auth_url(bound_port)))
@@ -322,45 +315,64 @@ impl OpenGradientService {
     /// Returns `true` if a valid `opengradient-cli-auth` bundle was ingested.
     pub async fn accept_cli_auth_loopback(listener: tokio::net::TcpListener, svc: Arc<Self>) -> bool {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const ORIGINS: &[&str] = &[
+            "https://chat.opengradient.ai", "https://app.opengradient.ai", "https://hub.opengradient.ai",
+            "https://opengradient.ai", "https://chat.memchat.io", "https://memchat.io",
+        ];
+        async fn write_reply(s: &mut tokio::net::TcpStream, status: &str, extra: &str, body: &str) {
+            let ct = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
+            let msg = format!("HTTP/1.1 {status}\r\n{extra}{ct}Content-Length: {}\r\n\r\n{body}", body.len());
+            let _ = s.write_all(msg.as_bytes()).await;
+        }
         for _ in 0..8 {
             let Ok((mut stream, _)) = listener.accept().await else { return false };
-            let (mut buf, mut chunk, mut expected_len) = (Vec::with_capacity(4096), [0u8; 4096], None::<usize>);
+            let (mut buf, mut chunk, mut want) = (Vec::with_capacity(4096), [0u8; 4096], None::<usize>);
             while buf.len() < 32_768 {
-                let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await else { break };
+                let Ok(Ok(n)) = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk)).await else {
+                    break;
+                };
                 if n == 0 { break; }
                 buf.extend_from_slice(&chunk[..n]);
-                if expected_len.is_none() && let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&buf[..idx]);
-                    let cl = if headers.starts_with("OPTIONS ") { 0 } else {
-                        headers.lines().find_map(|l| {
-                            let (k, v) = l.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
-                        }).unwrap_or(0)
+                if want.is_none()
+                    && let Some(idx) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let h = String::from_utf8_lossy(&buf[..idx]);
+                    let cl = if h.starts_with("OPTIONS ") {
+                        0
+                    } else {
+                        h.lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                            })
+                            .unwrap_or(0)
                     };
-                    expected_len = Some(idx + 4 + cl);
+                    want = Some(idx + 4 + cl);
                 }
-                if expected_len.is_some_and(|want| buf.len() >= want) { break; }
+                if want.is_some_and(|w| buf.len() >= w) { break; }
             }
             let req = String::from_utf8_lossy(&buf);
             let Some(idx) = req.find("\r\n\r\n") else { continue };
             let head = &req[..idx];
             let mut parts = head.lines().next().unwrap_or("").split_whitespace();
             let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("").split('?').next().unwrap_or(""));
-            let hdr = |name: &str| head.lines().skip(1).find_map(|l| { let (k, v) = l.split_once(':')?; k.trim().eq_ignore_ascii_case(name).then(|| v.trim()) });
-            async fn write_reply(s: &mut tokio::net::TcpStream, status: &str, extra: &str, body: &str) {
-                let ct = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
-                let msg = format!("HTTP/1.1 {status}\r\n{extra}{ct}Content-Length: {}\r\n\r\n{body}", body.len());
-                let _ = s.write_all(msg.as_bytes()).await;
-            }
+            let hdr = |name: &str| {
+                head.lines().skip(1).find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+                })
+            };
             let cors = match hdr("origin") {
-                Some(o) if matches!(o.trim_end_matches('/').to_ascii_lowercase().as_str(),
-                    "https://chat.opengradient.ai" | "https://app.opengradient.ai" | "https://hub.opengradient.ai"
-                    | "https://opengradient.ai" | "https://chat.memchat.io" | "https://memchat.io") => {
+                Some(o) if ORIGINS.contains(&o.trim_end_matches('/').to_ascii_lowercase().as_str()) => {
                     format!("Access-Control-Allow-Origin: {o}\r\nVary: Origin\r\n")
                 }
-                Some(_) => { write_reply(&mut stream, "403 Forbidden", "", "{\"error\":\"invalid_origin\"}").await; continue; }
+                Some(_) => {
+                    write_reply(&mut stream, "403 Forbidden", "", "{\"error\":\"invalid_origin\"}").await;
+                    continue;
+                }
                 None if hdr("sec-fetch-site").is_some_and(|s| s.eq_ignore_ascii_case("cross-site")) => {
-                    write_reply(&mut stream, "403 Forbidden", "", "{\"error\":\"invalid_origin\"}").await; continue;
+                    write_reply(&mut stream, "403 Forbidden", "", "{\"error\":\"invalid_origin\"}").await;
+                    continue;
                 }
                 None => String::new(),
             };
@@ -369,7 +381,11 @@ impl OpenGradientService {
                 continue;
             }
             if method == "OPTIONS" {
-                write_reply(&mut stream, "204 No Content", &format!("{cors}Access-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"), "").await;
+                let extra = format!(
+                    "{cors}Access-Control-Allow-Methods: POST, OPTIONS\r\n\
+                     Access-Control-Allow-Headers: Content-Type\r\n"
+                );
+                write_reply(&mut stream, "204 No Content", &extra, "").await;
                 continue;
             }
             if method == "POST"
@@ -386,46 +402,46 @@ impl OpenGradientService {
 
     /// Persists an `opengradient-cli-auth` JSON bundle received over the loopback listener.
     pub fn ingest_cli_auth_bundle(&self, bundle: &Value) -> Result<(), OpenGradientError> {
-        if bundle.get("type").and_then(Value::as_str) != Some("opengradient-cli-auth") {
-            return Err(OpenGradientError::UnsupportedRequest("invalid opengradient-cli-auth bundle type".into()));
+        let p = JsonParams(bundle);
+        if p.opt_str_raw("type") != Some("opengradient-cli-auth") {
+            return Err(unsup("invalid opengradient-cli-auth bundle type"));
         }
-        let access_token = bundle.get("access_token").and_then(Value::as_str)
+        let access_token = p
+            .opt_str_raw("access_token")
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| OpenGradientError::UnsupportedRequest("cli-auth bundle missing access_token".into()))?;
-        let refresh_token = bundle.get("refresh_token").and_then(Value::as_str).map(str::to_string);
+            .ok_or_else(|| unsup("cli-auth bundle missing access_token"))?;
         let cfg = bundle.get("config").and_then(Value::as_object);
-        let chat_api_base = cfg.and_then(|c| c.get("chat_api_base_url")).and_then(Value::as_str).map(str::to_string);
+        let cfg_str = |k: &str| cfg.and_then(|c| c.get(k)).and_then(Value::as_str);
+        let chat_api_base = cfg_str("chat_api_base_url").map(str::to_string);
         if let Some(ref base) = chat_api_base {
-            let full = format!("{}{}", base.trim_end_matches('/'), OG_CHAT_OHTTP_PATH);
-            validate_opengradient_relay_url(&full)?;
+            validate_opengradient_relay_url(&format!("{}{}", base.trim_end_matches('/'), OG_CHAT_OHTTP_PATH))?;
         }
-        if let Some(addr) = cfg.and_then(|c| c.get("tee_registry_address")).and_then(Value::as_str)
+        if let Some(addr) = cfg_str("tee_registry_address")
             && !addr.trim().eq_ignore_ascii_case(OG_TEE_REGISTRY_ADDRESS)
         {
             return Err(OpenGradientError::DisallowedUrl(format!(
                 "refused non-canonical tee_registry_address '{addr}'"
             )));
         }
-        let supabase_url = match cfg.and_then(|c| c.get("supabase_url")).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-            Some(raw) => Some(validate_supabase_url(raw)?.as_str().trim_end_matches('/').to_string()),
-            None => None,
-        };
-        if let Some(rpc) = cfg.and_then(|c| c.get("tee_registry_rpc_url")).and_then(Value::as_str) {
+        let supabase_url = cfg_str("supabase_url")
+            .filter(|s| !s.trim().is_empty())
+            .map(|raw| Ok::<_, OpenGradientError>(validate_supabase_url(raw)?.as_str().trim_end_matches('/').to_string()))
+            .transpose()?;
+        if let Some(rpc) = cfg_str("tee_registry_rpc_url") {
             validate_registry_rpc_url(rpc)?;
             let _ = self.update_settings(|s| {
                 s.registry_rpc_url = rpc.to_string();
                 s.registry_address = OG_TEE_REGISTRY_ADDRESS.to_string();
             });
         }
-
         let mut auth = self.load_auth();
         auth.api_key = None;
         auth.access_token = Some(access_token.to_string());
-        auth.refresh_token = refresh_token;
+        auth.refresh_token = p.opt_str_raw("refresh_token").map(str::to_string);
         auth.expires_at_unix = bundle.get("expires_at").and_then(Value::as_i64);
         auth.email = bundle.pointer("/user/email").and_then(Value::as_str).map(str::to_string);
         auth.supabase_url = supabase_url;
-        auth.supabase_anon_key = cfg.and_then(|c| c.get("supabase_anon_key")).and_then(Value::as_str).map(str::to_string);
+        auth.supabase_anon_key = cfg_str("supabase_anon_key").map(str::to_string);
         auth.chat_api_base_url = chat_api_base;
         auth.refresh_uncertain_reason = None;
         self.save_auth(&auth)
@@ -456,21 +472,18 @@ impl OpenGradientService {
             return Err(OpenGradientError::RefreshUncertain(reason.clone()));
         }
         let s = self.settings();
-        if let Some(ref key) = auth.api_key && !key.is_empty() {
-            let url = validate_opengradient_relay_url(&s.relay_url)?;
-            return Ok((key.clone(), url.to_string()));
+        if let Some(ref key) = auth.api_key
+            && !key.is_empty()
+        {
+            return Ok((key.clone(), validate_opengradient_relay_url(&s.relay_url)?.to_string()));
         }
         let Some(ref tok) = auth.access_token else {
             return Err(OpenGradientError::NotConfigured);
         };
         let valid_relay = validate_opengradient_relay_url(&Self::chat_relay_url(&auth, &s))?.to_string();
-
-        let now = Utc::now().timestamp();
-        let needs_refresh = auth.expires_at_unix.is_some_and(|exp| now + 60 >= exp);
-        if !needs_refresh {
+        if auth.expires_at_unix.is_none_or(|exp| Utc::now().timestamp() + 60 < exp) {
             return Ok((tok.clone(), valid_relay));
         }
-        // Serialized Supabase refresh with fail-closed RefreshUncertain recovery
         let (Some(sb_url), Some(anon_key), Some(refresh_tok)) =
             (&auth.supabase_url, &auth.supabase_anon_key, &auth.refresh_token)
         else {
@@ -496,41 +509,51 @@ impl OpenGradientService {
             .json()
             .await
             .map_err(|e| self.fail_refresh_uncertain(&auth, format!("refresh reply parse failed: {e}")))?;
-        let Some(new_access) = body.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string) else {
+        let Some(new_access) =
+            body.get("access_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+        else {
             return Err(self.fail_refresh_uncertain(&auth, "missing access_token in refresh reply".into()));
         };
-        let new_refresh = body.get("refresh_token").and_then(Value::as_str).map(str::to_string).or(auth.refresh_token.clone());
         let mut updated = auth;
         updated.access_token = Some(new_access.clone());
-        updated.refresh_token = new_refresh;
-        updated.expires_at_unix = body.get("expires_at").and_then(Value::as_i64)
-            .or_else(|| body.get("expires_in").and_then(Value::as_i64).map(|d| Utc::now().timestamp() + d));
+        updated.refresh_token =
+            body.get("refresh_token").and_then(Value::as_str).map(str::to_string).or_else(|| updated.refresh_token.take());
+        updated.expires_at_unix = body.get("expires_at").and_then(Value::as_i64).or_else(|| {
+            body.get("expires_in").and_then(Value::as_i64).map(|d| Utc::now().timestamp() + d)
+        });
         updated.refresh_uncertain_reason = None;
         self.save_auth(&updated)?;
         Ok((new_access, valid_relay))
     }
 
-    pub async fn list_active_tees(&self, profile: SecurityProfile, via_tor: bool) -> Result<Vec<OpenGradientTeeSummary>, OpenGradientError> {
+    pub async fn list_active_tees(
+        &self,
+        profile: SecurityProfile,
+        via_tor: bool,
+    ) -> Result<Vec<OpenGradientTeeSummary>, OpenGradientError> {
         Self::require_private_cloud(profile, "OpenGradient")?;
-        let tees = self.load_or_fetch_tees(via_tor, true).await?;
-        Ok(tees.into_iter().map(|t| t.summary()).collect())
+        Ok(self.load_or_fetch_tees(via_tor, true).await?.into_iter().map(|t| t.summary()).collect())
     }
 
     async fn load_or_fetch_tees(&self, via_tor: bool, force_refresh: bool) -> Result<Vec<ResolvedTee>, OpenGradientError> {
-        if !force_refresh && let Some(fresh) = self.tee_cache.lock().unwrap_or_else(|e| e.into_inner()).get_fresh() {
+        if !force_refresh && let Some(fresh) = lock_unpoisoned(&self.tee_cache).get_fresh() {
             return Ok(fresh);
         }
         let s = self.settings();
         let client = self.build_standard_http_client(via_tor)?;
         let tees = fetch_active_tees(&client, &s.registry_rpc_url, &s.registry_address, OG_DEFAULT_EXCLUDED_TEE_IDS).await?;
-        self.tee_cache.lock().unwrap_or_else(|e| e.into_inner()).put(tees.clone());
+        lock_unpoisoned(&self.tee_cache).put(tees.clone());
         Ok(tees)
     }
 
-    pub async fn opg_wallet_status(&self, profile: SecurityProfile, address: &str, via_tor: bool) -> Result<OpenGradientOpgWalletStatus, OpenGradientError> {
+    pub async fn opg_wallet_status(
+        &self,
+        profile: SecurityProfile,
+        address: &str,
+        via_tor: bool,
+    ) -> Result<OpenGradientOpgWalletStatus, OpenGradientError> {
         Self::require_private_cloud(profile, "OpenGradient")?;
-        let client = self.build_standard_http_client(via_tor)?;
-        fetch_opg_wallet_status(&client, &self.settings().base_rpc_url, address).await
+        fetch_opg_wallet_status(&self.build_standard_http_client(via_tor)?, &self.settings().base_rpc_url, address).await
     }
 
     pub async fn approve_opg_permit2(
@@ -553,21 +576,31 @@ impl OpenGradientService {
                 "cannot modify Permit2 allowance while an x402 payment is pending".into(),
             ));
         }
-        let client = self.build_standard_http_client(via_tor)?;
-        let (tx_hash, confirmed) = send_bounded_opg_permit2_approve(&client, &self.settings().base_rpc_url, wallet_key, wallet_address, &wei).await?;
+        let (tx_hash, confirmed) = send_bounded_opg_permit2_approve(
+            &self.build_standard_http_client(via_tor)?,
+            &self.settings().base_rpc_url,
+            wallet_key,
+            wallet_address,
+            &wei,
+        )
+        .await?;
         Ok(json!({ "txHash": tx_hash, "approvedOpgWei": wei, "confirmed": confirmed }))
     }
 
-    pub async fn doctor(&self, profile: SecurityProfile, wallet_address: Option<&str>, via_tor: bool) -> Result<Value, OpenGradientError> {
+    pub async fn doctor(
+        &self,
+        profile: SecurityProfile,
+        wallet_address: Option<&str>,
+        via_tor: bool,
+    ) -> Result<Value, OpenGradientError> {
         Self::require_private_cloud(profile, "OpenGradient")?;
         let s = self.settings();
         let tees = self.load_or_fetch_tees(via_tor, true).await?;
         let ohttp_ok = select_tee(&tees, true, false, s.expected_pcr_hash.as_deref()).ok();
         let x402_ok = select_tee(&tees, false, true, s.expected_pcr_hash.as_deref()).ok();
-        let opg = if let Some(addr) = wallet_address {
-            self.opg_wallet_status(profile, addr, via_tor).await.ok()
-        } else {
-            None
+        let opg = match wallet_address {
+            Some(addr) => self.opg_wallet_status(profile, addr, via_tor).await.ok(),
+            None => None,
         };
         Ok(json!({
             "activeTeeCount": tees.len(),
@@ -606,70 +639,84 @@ impl OpenGradientService {
         let call = prepare_chat_call(openai_body)?;
         let (bearer, relay_url) = match api_key_override.map(str::trim).filter(|k| !k.is_empty()) {
             Some(key) if self.suite_status(profile, None).auth_kind == OpenGradientAuthKind::None => {
-                let s = self.settings();
-                (key.to_string(), validate_opengradient_relay_url(&s.relay_url)?.to_string())
+                (key.to_string(), validate_opengradient_relay_url(&self.settings().relay_url)?.to_string())
             }
             _ => self.resolve_bearer_and_relay(via_tor).await?,
         };
-        let s = self.settings();
-        let client = self.build_standard_http_client(via_tor)?;
-
-        // SpendLedger reservation before dispatch (skipped when Cloak Incognito already holds outer reservation)
-        let est_micro = 50_000u64;
-        let dispatch = self.begin_dispatch(ProviderId::OpenGradientPrivate, "opengradient_private", None, est_micro, &call, spend_policy, spend_sink)?;
+        let (s, client, est_micro) = (self.settings(), self.build_standard_http_client(via_tor)?, 50_000u64);
+        let dispatch = self.begin_dispatch(DispatchInit {
+            provider_id: ProviderId::OpenGradientPrivate,
+            provider_slug: "opengradient_private",
+            recipient: None,
+            max_micro_usd: est_micro,
+            call: &call,
+            spend_policy,
+            spend_sink,
+        })?;
 
         for attempt in 0..2 {
             let tees = self.load_or_fetch_tees(via_tor, attempt > 0).await.map_err(|e| dispatch.fail_pre(e))?;
             let tee = select_tee(&tees, true, false, s.expected_pcr_hash.as_deref()).map_err(|e| dispatch.fail_pre(e))?;
-            let hpke_pk = tee.ohttp_public_key.ok_or_else(|| dispatch.fail_pre(OpenGradientError::Registry("selected TEE missing OHTTP X25519 key".into())))?;
-            let wire_bytes = serde_json::to_vec(&call.wire).map_err(|e| dispatch.fail_pre(OpenGradientError::Crypto(e.to_string())))?;
+            let hpke_pk = tee.ohttp_public_key.ok_or_else(|| {
+                dispatch.fail_pre(OpenGradientError::Registry("selected TEE missing OHTTP X25519 key".into()))
+            })?;
+            let wire_bytes = serde_json::to_vec(&call.wire)
+                .map_err(|e| dispatch.fail_pre(OpenGradientError::Crypto(e.to_string())))?;
             let sealed = encapsulate_request(&hpke_pk, &wire_bytes, tee.ohttp_key_id).map_err(|e| dispatch.fail_pre(e))?;
-
             dispatch.mark_accepted();
 
+            let accept = if call.stream { OHTTP_CHUNKED_RESPONSE_MEDIA_TYPE } else { OHTTP_RESPONSE_MEDIA_TYPE };
             let mut req = client
                 .post(&relay_url)
                 .header("content-type", OHTTP_REQUEST_MEDIA_TYPE)
-                .header("accept", if call.stream { OHTTP_CHUNKED_RESPONSE_MEDIA_TYPE } else { OHTTP_RESPONSE_MEDIA_TYPE })
+                .header("accept", accept)
                 .header("x-tee-id", &tee.tee_id)
                 .header("authorization", format!("Bearer {bearer}"));
-            if call.stream { req = req.header("x-ohttp-stream", "true"); }
+            if call.stream {
+                req = req.header("x-ohttp-stream", "true");
+            }
             if s.send_model_hint {
                 req = req.header("x-ohttp-model", &call.bare_model).header("x-ohttp-provider", &call.upstream_provider);
             }
-
-            let resp = req.body(sealed.wire.clone()).send().await
+            let resp = req
+                .body(sealed.wire.clone())
+                .send()
+                .await
                 .map_err(|e| dispatch.fail_post(ambiguous_io_err("ohttp_relay_io", e)))?;
             let status = resp.status().as_u16();
-            let raw_bytes = resp.bytes().await
-                .map_err(|e| dispatch.fail_post(ambiguous_io_err("ohttp_relay_body_io", e)))?.to_vec();
+            let raw_bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| dispatch.fail_post(ambiguous_io_err("ohttp_relay_body_io", e)))?
+                .to_vec();
             if status >= 400 {
                 let text = String::from_utf8_lossy(&raw_bytes).to_string();
-                let is_tee_inactive = text.contains("tee_not_active");
-                if is_tee_inactive && attempt == 0 {
-                    self.tee_cache.lock().unwrap_or_else(|e| e.into_inner()).invalidate(Some(&tee.tee_id));
-                    continue; // Relay did not forward or bill; reseal to fresh registry TEE
+                let is_inactive = text.contains("tee_not_active");
+                if is_inactive && attempt == 0 {
+                    lock_unpoisoned(&self.tee_cache).invalidate(Some(&tee.tee_id));
+                    continue;
                 }
                 dispatch.finalize_failure(status >= 500);
-                let code = if is_tee_inactive { "tee_not_active".into() } else { format!("relay_http_{status}") };
+                let code = if is_inactive { "tee_not_active".into() } else { format!("relay_http_{status}") };
                 return Err(OpenGradientError::upstream(status, code, text));
             }
-
             let (inner_body, reply_text, proof) = if call.stream {
-                let sse_plain = decrypt_chunked_response(&sealed.chunked_response_secret, &sealed.enc, &raw_bytes).map_err(|e| dispatch.fail_post(e))?;
+                let sse_plain = decrypt_chunked_response(&sealed.chunked_response_secret, &sealed.enc, &raw_bytes)
+                    .map_err(|e| dispatch.fail_post(e))?;
                 let (txt, tool_calls, last_finish, final_frame, prf) =
-                    parse_and_verify_sse_stream(&call.canonical, &sse_plain, &tee.signing_key_der, &tee.tee_id).map_err(|e| dispatch.fail_post(e))?;
-                let mut message = json!({
+                    parse_and_verify_sse_stream(&call.canonical, &sse_plain, &tee.signing_key_der, &tee.tee_id)
+                        .map_err(|e| dispatch.fail_post(e))?;
+                let mut msg = json!({
                     "role": "assistant",
                     "content": if txt.is_empty() && !tool_calls.is_empty() { Value::Null } else { Value::String(txt.clone()) }
                 });
-                if !tool_calls.is_empty() { message["tool_calls"] = Value::Array(tool_calls); }
-                let finish_reason = last_finish.as_deref().unwrap_or("stop");
+                if !tool_calls.is_empty() {
+                    msg["tool_calls"] = Value::Array(tool_calls);
+                }
                 let synthesized = json!({
                     "id": final_frame.get("id").cloned().unwrap_or_else(|| json!(format!("og-ohttp-{}", dispatch.operation_id))),
-                    "object": "chat.completion",
-                    "model": call.bare_model,
-                    "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                    "object": "chat.completion", "model": call.bare_model,
+                    "choices": [{"index": 0, "message": msg, "finish_reason": last_finish.as_deref().unwrap_or("stop")}],
                     "usage": final_frame.get("usage").cloned().unwrap_or(Value::Null),
                     "tee_id": prf.tee_id, "tee_signature": prf.signature_b64,
                     "tee_request_hash": prf.request_hash, "tee_output_hash": prf.output_hash,
@@ -677,33 +724,39 @@ impl OpenGradientService {
                 });
                 (synthesized, txt, prf)
             } else {
-                let plain = decrypt_single_response(&sealed.response_secret, &sealed.enc, &raw_bytes).map_err(|e| dispatch.fail_post(e))?;
-                let decoded: Value = serde_json::from_slice(&plain)
-                    .map_err(|_| dispatch.fail_post(OpenGradientError::VerificationFailed("decrypted OHTTP reply is not valid JSON".into())))?;
-                let inner = if let (Some(st), Some(b)) = (decoded.get("status").and_then(Value::as_u64), decoded.get("body")) {
-                    if st >= 400 {
+                let plain = decrypt_single_response(&sealed.response_secret, &sealed.enc, &raw_bytes)
+                    .map_err(|e| dispatch.fail_post(e))?;
+                let decoded: Value = serde_json::from_slice(&plain).map_err(|_| {
+                    dispatch.fail_post(OpenGradientError::VerificationFailed("decrypted OHTTP reply is not valid JSON".into()))
+                })?;
+                let inner = match (decoded.get("status").and_then(Value::as_u64), decoded.get("body")) {
+                    (Some(st), Some(b)) if st >= 400 => {
                         return Err(dispatch.fail_post(OpenGradientError::upstream(st as u16, "tee_inner_error", b.to_string())));
                     }
-                    b.clone()
-                } else {
-                    decoded
+                    (Some(_), Some(b)) => b.clone(),
+                    _ => decoded,
                 };
                 let content = response_content_for_hash(&inner);
-                let prf = verify_tee_response(&call.canonical, &inner, &content, &tee.signing_key_der, &tee.tee_id).map_err(|e| dispatch.fail_post(e))?;
+                let prf = verify_tee_response(&call.canonical, &inner, &content, &tee.signing_key_der, &tee.tee_id)
+                    .map_err(|e| dispatch.fail_post(e))?;
                 (inner, content, prf)
             };
-
             return Ok(dispatch.complete(
-                &call, &tee, proof, inner_body, reply_text,
+                &call,
+                &tee,
+                proof,
+                inner_body,
+                reply_text,
                 DispatchCompletion {
-                    mode: OpenGradientMode::ConfidentialOhttp, tls_cert_pinned: false, enclave_saw_client_ip: false,
-                    settlement_mode: None, payment_tx_hash: None, processing_hash: None, settlement_tx_hash: None,
-                    settlement_blob_id: None, settle_micro: est_micro, settle_source: SpendCostSource::Estimated,
-                    journal_cost_status: CostStatus::Estimated, receipt_cost_status: CostStatus::Estimated,
+                    mode: OpenGradientMode::ConfidentialOhttp,
+                    settle_micro: est_micro,
+                    settle_source: SpendCostSource::Estimated,
+                    journal_cost_status: CostStatus::Estimated,
+                    receipt_cost_status: CostStatus::Estimated,
+                    ..Default::default()
                 },
             ));
         }
-
         Err(dispatch.fail_pre(OpenGradientError::Registry("TEE rotated out during OHTTP retry".into())))
     }
 
@@ -728,27 +781,32 @@ impl OpenGradientService {
             ));
         }
         let mut body_non_stream = openai_body.clone();
-        if let Some(m) = body_non_stream.as_object_mut() { m.insert("stream".into(), Value::Bool(false)); }
+        if let Some(m) = body_non_stream.as_object_mut() {
+            m.insert("stream".into(), Value::Bool(false));
+        }
         let call = prepare_chat_call(&body_non_stream)?;
         let s = self.settings();
         let settlement = settlement_override.unwrap_or(s.settlement_mode);
-        let tees = self.load_or_fetch_tees(via_tor, false).await?;
-        let tee = select_tee(&tees, false, true, s.expected_pcr_hash.as_deref())?;
-        let valid_endpoint = validate_tee_endpoint_url(&tee.endpoint)?;
-        let chat_url = format!("{}/v1/chat/completions", valid_endpoint.as_str().trim_end_matches('/'));
-        let resolved_tor = if via_tor {
-            Some(self.tor.resolve_proxy_url("Tor required but SOCKS5 proxy is not active").map_err(OpenGradientError::TorNotQualified)?)
-        } else {
-            None
-        };
+        let tee = select_tee(&self.load_or_fetch_tees(via_tor, false).await?, false, true, s.expected_pcr_hash.as_deref())?;
+        let chat_url = format!("{}/v1/chat/completions", validate_tee_endpoint_url(&tee.endpoint)?.as_str().trim_end_matches('/'));
+        let resolved_tor = via_tor
+            .then(|| {
+                self.tor.resolve_proxy_url("Tor required but SOCKS5 proxy is not active").map_err(OpenGradientError::TorNotQualified)
+            })
+            .transpose()?;
         let pinned_client = build_pinned_tee_http_client(&tee.tls_cert_der, resolved_tor.as_deref(), via_tor)?;
-
         let est_micro = 50_000u64;
-        let dispatch = self.begin_dispatch(
-            ProviderId::OpenGradientVerified, "opengradient_verified", Some(&tee.payment_address), est_micro, &call, spend_policy, spend_sink,
-        )?;
+        let dispatch = self.begin_dispatch(DispatchInit {
+            provider_id: ProviderId::OpenGradientVerified,
+            provider_slug: "opengradient_verified",
+            recipient: Some(&tee.payment_address),
+            max_micro_usd: est_micro,
+            call: &call,
+            spend_policy,
+            spend_sink,
+        })?;
 
-        let build_x402_req = || {
+        let build_req = || {
             pinned_client
                 .post(&chat_url)
                 .header("content-type", "application/json")
@@ -756,24 +814,22 @@ impl OpenGradientService {
                 .header("x-settlement-type", settlement.wire_value())
                 .json(&call.wire)
         };
-
-        // Step 1: Probe for x402 402 Payment-Required challenge (zero payment signed yet)
-        let first = build_x402_req()
-            .send()
-            .await
-            .map_err(|e| dispatch.fail_pre(OpenGradientError::upstream(503, "tee_tls_or_connect", e.to_string())))?;
-
+        let first = build_req().send().await.map_err(|e| {
+            dispatch.fail_pre(OpenGradientError::upstream(503, "tee_tls_or_connect", e.to_string()))
+        })?;
         let (final_resp, signed_nonce) = if first.status().as_u16() == 402 {
-            let pr_header = first.headers().get("payment-required").and_then(|v| v.to_str().ok())
-                .ok_or_else(|| dispatch.fail_pre(OpenGradientError::Payment("402 response missing PAYMENT-REQUIRED header".into())))?;
+            let pr_header = first.headers().get("payment-required").and_then(|v| v.to_str().ok()).ok_or_else(|| {
+                dispatch.fail_pre(OpenGradientError::Payment("402 response missing PAYMENT-REQUIRED header".into()))
+            })?;
             let max_opg_wei = opg_decimal_to_wei_string(&s.max_turn_opg)
-                .and_then(|w| Ok(parse_decimal_uint256_be(&w)?)).map_err(|e| dispatch.fail_pre(e))?;
-            let challenge = parse_opg_x402_challenge(pr_header, &tee.payment_address, &max_opg_wei).map_err(|e| dispatch.fail_pre(e))?;
+                .and_then(|w| Ok(parse_decimal_uint256_be(&w)?))
+                .map_err(|e| dispatch.fail_pre(e))?;
+            let challenge = parse_opg_x402_challenge(pr_header, &tee.payment_address, &max_opg_wei)
+                .map_err(|e| dispatch.fail_pre(e))?;
             validate_x402_spend_policy(spend_policy, &challenge.pay_to).map_err(|e| dispatch.fail_pre(e))?;
             let now_unix = Utc::now().timestamp().max(0) as u64;
-            let (payment_sig_header, nonce_dec) = sign_opg_permit2_payment_header(wallet_key, wallet_address, &challenge, now_unix).map_err(|e| dispatch.fail_pre(e))?;
-
-            // Persist pre-dispatch payment guard + journal Accepted BEFORE transmitting signed x402 header
+            let (sig_hdr, nonce_dec) = sign_opg_permit2_payment_header(wallet_key, wallet_address, &challenge, now_unix)
+                .map_err(|e| dispatch.fail_pre(e))?;
             self.set_payment_guard(OpenGradientPaymentGuard {
                 operation_id: dispatch.operation_id,
                 wallet_address: wallet_address.to_string(),
@@ -784,9 +840,8 @@ impl OpenGradientService {
                 recorded_at: Utc::now(),
             });
             dispatch.mark_accepted();
-
-            let paid = build_x402_req()
-                .header("payment-signature", payment_sig_header)
+            let paid = build_req()
+                .header("payment-signature", sig_hdr)
                 .send()
                 .await
                 .map_err(|e| dispatch.fail_post(ambiguous_io_err("x402_post_sign_lost", e)))?;
@@ -797,9 +852,8 @@ impl OpenGradientService {
 
         let status = final_resp.status().as_u16();
         let hdr = |name: &str| final_resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
-        let processing_hash = hdr("x-processing-hash");
-        let settlement_tx_hash = hdr("x-settlement-tx-hash");
-        let settlement_blob_id = hdr("x-settlement-walrus-blob-id");
+        let (processing_hash, settlement_tx_hash, settlement_blob_id) =
+            (hdr("x-processing-hash"), hdr("x-settlement-tx-hash"), hdr("x-settlement-walrus-blob-id"));
         let payment_response_tx = hdr("payment-response")
             .or_else(|| hdr("x-payment-response"))
             .and_then(|raw| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw.trim()).ok())
@@ -809,26 +863,35 @@ impl OpenGradientService {
             dispatch.finalize_failure(signed_nonce.is_some());
             ambiguous_io_err("x402_body_io", e)
         })?;
-
         if status >= 400 {
             dispatch.finalize_failure(signed_nonce.is_some());
             return Err(OpenGradientError::upstream(status, format!("x402_http_{status}"), String::from_utf8_lossy(&body_bytes)));
         }
-
-        let inner: Value = serde_json::from_slice(&body_bytes)
-            .map_err(|_| dispatch.fail_post(OpenGradientError::VerificationFailed("TEE response not valid JSON".into())))?;
+        let inner: Value = serde_json::from_slice(&body_bytes).map_err(|_| {
+            dispatch.fail_post(OpenGradientError::VerificationFailed("TEE response not valid JSON".into()))
+        })?;
         let content = response_content_for_hash(&inner);
-        let proof = verify_tee_response(&call.canonical, &inner, &content, &tee.signing_key_der, &tee.tee_id).map_err(|e| dispatch.fail_post(e))?;
-
+        let proof = verify_tee_response(&call.canonical, &inner, &content, &tee.signing_key_der, &tee.tee_id)
+            .map_err(|e| dispatch.fail_post(e))?;
         self.clear_payment_guard_for(dispatch.operation_id);
         let cost_usd = inner.pointer("/opengradient/cost_usd").and_then(Value::as_f64);
-        let actual_micro = cost_usd.map(|u| (u * 1_000_000.0).ceil().max(1.0) as u64).unwrap_or(est_micro);
+        let actual_micro = cost_usd.and_then(checked_micro_usd_from_f64).map(|m| m.max(1)).unwrap_or(est_micro);
         Ok(dispatch.complete(
-            &call, &tee, proof, inner, content,
+            &call,
+            &tee,
+            proof,
+            inner,
+            content,
             DispatchCompletion {
-                mode: OpenGradientMode::WalletVerified, tls_cert_pinned: true, enclave_saw_client_ip: true,
-                settlement_mode: Some(settlement), payment_tx_hash: payment_response_tx, processing_hash,
-                settlement_tx_hash, settlement_blob_id, settle_micro: actual_micro,
+                mode: OpenGradientMode::WalletVerified,
+                tls_cert_pinned: true,
+                enclave_saw_client_ip: true,
+                settlement_mode: Some(settlement),
+                payment_tx_hash: payment_response_tx,
+                processing_hash,
+                settlement_tx_hash,
+                settlement_blob_id,
+                settle_micro: actual_micro,
                 settle_source: if cost_usd.is_some() { SpendCostSource::Reported } else { SpendCostSource::Estimated },
                 journal_cost_status: CostStatus::Settled,
                 receipt_cost_status: if cost_usd.is_some() { CostStatus::Settled } else { CostStatus::Estimated },
@@ -836,40 +899,25 @@ impl OpenGradientService {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn begin_dispatch<'a>(
-        &'a self,
-        provider_id: ProviderId,
-        provider_slug: &str,
-        recipient: Option<&str>,
-        max_micro_usd: u64,
-        call: &super::verify::PreparedCall,
-        spend_policy: &SpendPolicy,
-        spend_sink: Option<&'a dyn OpenGradientSpendSink>,
-    ) -> Result<OpenGradientDispatch<'a>, OpenGradientError> {
-        let reservation_id = reserve_spend(spend_policy, spend_sink, provider_slug, recipient, max_micro_usd)?;
-        let prompt_hash = hex::encode(sha256(call.canonical.to_string().as_bytes()));
-        let op_rec = self.journal.lock().unwrap_or_else(|e| e.into_inner())
-            .begin(None, provider_id, reservation_id, prompt_hash, Utc::now())
+    fn begin_dispatch<'a>(&'a self, init: DispatchInit<'a>) -> Result<OpenGradientDispatch<'a>, OpenGradientError> {
+        let reservation_id = reserve_spend(
+            init.spend_policy, init.spend_sink, init.provider_slug, init.recipient, init.max_micro_usd,
+        )?;
+        let prompt_hash = hex::encode(sha256(init.call.canonical.to_string().as_bytes()));
+        let op_rec = lock_unpoisoned(&self.journal)
+            .begin(None, init.provider_id, reservation_id, prompt_hash, Utc::now())
             .map_err(|e| {
-                if let (Some(rid), Some(sink)) = (reservation_id, spend_sink) { sink.release(rid, true); }
-                OpenGradientError::Registry(e)
-            })?;
-        Ok(OpenGradientDispatch { svc: self, spend_sink, reservation_id, operation_id: op_rec.operation_id })
+            if let (Some(rid), Some(sink)) = (reservation_id, init.spend_sink) { sink.release(rid, true); }
+            OpenGradientError::Registry(e)
+        })?;
+        Ok(OpenGradientDispatch { svc: self, spend_sink: init.spend_sink, reservation_id, operation_id: op_rec.operation_id })
     }
 }
 
-pub fn validate_x402_spend_policy(
-    spend_policy: &SpendPolicy,
-    recipient: &str,
-) -> Result<(), OpenGradientError> {
-    if !spend_policy.enabled {
-        return Ok(());
-    }
+pub fn validate_x402_spend_policy(spend_policy: &SpendPolicy, recipient: &str) -> Result<(), OpenGradientError> {
+    if !spend_policy.enabled { return Ok(()); }
     if !spend_policy.allowed_networks.contains(&PaymentNetworkId::Base) {
-        return Err(OpenGradientError::BudgetRejected(
-            "Base network is disabled in SpendPolicy".into(),
-        ));
+        return Err(OpenGradientError::BudgetRejected("Base network is disabled in SpendPolicy".into()));
     }
     if !spend_policy.allowed_providers.is_empty()
         && !spend_policy
@@ -877,24 +925,15 @@ pub fn validate_x402_spend_policy(
             .iter()
             .any(|p| p.eq_ignore_ascii_case("opengradient_verified") || p.eq_ignore_ascii_case("opengradient"))
     {
-        return Err(OpenGradientError::BudgetRejected(
-            "opengradient_verified is not in SpendPolicy allowed_providers".into(),
-        ));
+        return Err(OpenGradientError::BudgetRejected("opengradient_verified is not in SpendPolicy allowed_providers".into()));
     }
     if !spend_policy.allowed_recipients.is_empty()
-        && !spend_policy
-            .allowed_recipients
-            .iter()
-            .any(|r| r.eq_ignore_ascii_case(recipient))
+        && !spend_policy.allowed_recipients.iter().any(|r| r.eq_ignore_ascii_case(recipient))
     {
-        return Err(OpenGradientError::BudgetRejected(format!(
-            "x402 recipient {recipient} is not in SpendPolicy allowed_recipients"
-        )));
+        return Err(OpenGradientError::BudgetRejected(format!("x402 recipient {recipient} is not in SpendPolicy allowed_recipients")));
     }
     if spend_policy.per_call_limit_micro_usd == 0 {
-        return Err(OpenGradientError::BudgetRejected(
-            "SpendPolicy per-call limit is $0.00".into(),
-        ));
+        return Err(OpenGradientError::BudgetRejected("SpendPolicy per-call limit is $0.00".into()));
     }
     Ok(())
 }
@@ -906,20 +945,13 @@ fn reserve_spend(
     recipient: Option<&str>,
     max_micro_usd: u64,
 ) -> Result<Option<Uuid>, OpenGradientError> {
-    let Some(sink) = sink else { return Ok(None); };
-    if !policy.enabled { return Ok(None); }
+    let Some(sink) = sink.filter(|_| policy.enabled) else { return Ok(None) };
     let is_verified = provider == "opengradient_verified";
     let quote = SpendQuote {
-        idempotency_key: Uuid::new_v4().to_string(),
-        app_id: None,
-        service: "OpenGradient".into(),
-        provider: provider.into(),
-        network: is_verified.then_some(PaymentNetworkId::Base),
-        expected_chain_id: is_verified.then_some(super::OG_BASE_CHAIN_ID),
-        asset: if is_verified { "OPG".into() } else { "USD".into() },
-        max_micro_usd,
-        leaves_this_device: "OpenGradient TEE request".into(),
-        recipient: recipient.map(str::to_string),
+        idempotency_key: Uuid::new_v4().to_string(), app_id: None, service: "OpenGradient".into(), provider: provider.into(),
+        network: is_verified.then_some(PaymentNetworkId::Base), expected_chain_id: is_verified.then_some(super::OG_BASE_CHAIN_ID),
+        asset: if is_verified { "OPG".into() } else { "USD".into() }, max_micro_usd,
+        leaves_this_device: "OpenGradient TEE request".into(), recipient: recipient.map(str::to_string),
         funding_kind: if is_verified { SpendFundingKind::WalletPayment } else { SpendFundingKind::AccountCredit },
     };
     match sink.authorize(&quote, policy, Utc::now()) {
@@ -944,6 +976,17 @@ struct DispatchCompletion {
     receipt_cost_status: CostStatus,
 }
 
+impl Default for DispatchCompletion {
+    fn default() -> Self {
+        Self {
+            mode: OpenGradientMode::ConfidentialOhttp, tls_cert_pinned: false, enclave_saw_client_ip: false,
+            settlement_mode: None, payment_tx_hash: None, processing_hash: None, settlement_tx_hash: None,
+            settlement_blob_id: None, settle_micro: 0, settle_source: SpendCostSource::Estimated,
+            journal_cost_status: CostStatus::Estimated, receipt_cost_status: CostStatus::Estimated,
+        }
+    }
+}
+
 struct OpenGradientDispatch<'a> {
     svc: &'a OpenGradientService,
     spend_sink: Option<&'a dyn OpenGradientSpendSink>,
@@ -952,17 +995,9 @@ struct OpenGradientDispatch<'a> {
 }
 
 impl OpenGradientDispatch<'_> {
-    fn mark_accepted(&self) {
-        self.svc.transition_journal(self.operation_id, OperationState::Accepted, None);
-    }
-    fn fail_pre(&self, err: OpenGradientError) -> OpenGradientError {
-        self.finalize_failure(false);
-        err
-    }
-    fn fail_post(&self, err: OpenGradientError) -> OpenGradientError {
-        self.finalize_failure(true);
-        err
-    }
+    fn mark_accepted(&self) { self.svc.transition_journal(self.operation_id, OperationState::Accepted, None); }
+    fn fail_pre(&self, err: OpenGradientError) -> OpenGradientError { self.finalize_failure(false); err }
+    fn fail_post(&self, err: OpenGradientError) -> OpenGradientError { self.finalize_failure(true); err }
     fn finalize_failure(&self, ambiguous: bool) {
         if let (Some(rid), Some(sink)) = (self.reservation_id, self.spend_sink) {
             if ambiguous { sink.mark_ambiguous(rid, None); } else { sink.release(rid, true); }
@@ -1037,21 +1072,14 @@ impl<'a> OpenGradientDispatchCtx<'a> {
         spend_sink: Option<&'a dyn crate::SpendSink>,
     ) -> Self {
         Self {
-            profile,
-            via_tor,
-            wallet_address,
-            wallet_key,
-            spend_policy,
-            spend_sink,
-            allow_param_via_tor: false,
-            allow_param_spend_policy: false,
-            allow_param_wallet: false,
+            profile, via_tor, wallet_address, wallet_key, spend_policy, spend_sink,
+            allow_param_via_tor: false, allow_param_spend_policy: false, allow_param_wallet: false,
         }
     }
 }
 
 fn og_to_val<T: Serialize>(v: T) -> Result<Value, OpenGradientError> {
-    serde_json::to_value(v).map_err(|e| OpenGradientError::UnsupportedRequest(e.to_string()))
+    serde_json::to_value(v).map_err(|e| unsup(e.to_string()))
 }
 
 impl OpenGradientService {
@@ -1064,73 +1092,61 @@ impl OpenGradientService {
         params: &Value,
         ctx: &OpenGradientDispatchCtx<'_>,
     ) -> Result<Option<Value>, OpenGradientError> {
-        let str_opt = |k: &str| params.get(k).and_then(Value::as_str);
+        let p = JsonParams(params);
         let via_tor = crate::storage::resolve_param_override(ctx.allow_param_via_tor, params, "viaTor", ctx.via_tor);
-        let eff_policy = || crate::storage::resolve_param_override(
-            ctx.allow_param_spend_policy,
-            params,
-            "spendPolicy",
-            ctx.spend_policy.clone(),
-        );
-        let resolve_wallet_addr = |param_key: &str| -> Option<String> {
-            let candidate = if ctx.allow_param_wallet { str_opt(param_key).or(ctx.wallet_address) } else { ctx.wallet_address };
-            candidate.map(str::to_string)
+        let eff_policy = || {
+            crate::storage::resolve_param_override(ctx.allow_param_spend_policy, params, "spendPolicy", ctx.spend_policy.clone())
         };
-        let resolve_wallet_pair = |addr_key: &str| -> Result<(String, Zeroizing<String>), OpenGradientError> {
-            let addr = resolve_wallet_addr(addr_key);
-            let key = if ctx.allow_param_wallet { str_opt("privateKeyHex").or(ctx.wallet_key) } else { ctx.wallet_key };
-            match (addr, key) {
+        let wallet_addr = |k: &str| {
+            (if ctx.allow_param_wallet { p.opt_str_raw(k).or(ctx.wallet_address) } else { ctx.wallet_address })
+                .map(str::to_string)
+        };
+        let wallet_pair = |addr_key: &str| -> Result<(String, Zeroizing<String>), OpenGradientError> {
+            let key = if ctx.allow_param_wallet { p.opt_str_raw("privateKeyHex").or(ctx.wallet_key) } else { ctx.wallet_key };
+            match (wallet_addr(addr_key), key) {
                 (Some(a), Some(k)) => Ok((a, Zeroizing::new(k.to_string()))),
-                (None, _) if ctx.allow_param_wallet => Err(OpenGradientError::UnsupportedRequest(format!("{addr_key} is required"))),
-                (_, None) if ctx.allow_param_wallet => Err(OpenGradientError::UnsupportedRequest("privateKeyHex is required".into())),
+                (None, _) if ctx.allow_param_wallet => Err(unsup(format!("{addr_key} is required"))),
+                (_, None) if ctx.allow_param_wallet => Err(unsup("privateKeyHex is required")),
                 _ => Err(OpenGradientError::WalletMissing),
             }
         };
+        let req_body = || params.get("body").ok_or_else(|| unsup("body JSON is required"));
 
         let out = match action {
-            "status" => og_to_val(self.suite_status(ctx.profile, resolve_wallet_addr("walletAddress")))?,
+            "status" => og_to_val(self.suite_status(ctx.profile, wallet_addr("walletAddress")))?,
             "list_models" => og_to_val(self.list_models())?,
             "list_active_tees" => og_to_val(self.list_active_tees(ctx.profile, via_tor).await?)?,
-            "set_pcr_pin" => og_to_val(self.set_pcr_pin(str_opt("pcrHash").map(str::to_string))?)?,
+            "set_pcr_pin" => og_to_val(self.set_pcr_pin(p.opt_str_raw("pcrHash").map(str::to_string))?)?,
             "set_settlement_mode" => {
-                let raw = str_opt("settlementMode").unwrap_or("private");
+                let raw = p.opt_str_raw("settlementMode").unwrap_or("private");
                 let mode = OpenGradientSettlementMode::parse(raw)
-                    .ok_or_else(|| OpenGradientError::UnsupportedRequest(format!("Invalid settlementMode '{raw}'")))?;
+                    .ok_or_else(|| unsup(format!("Invalid settlementMode '{raw}'")))?;
                 og_to_val(self.set_settlement_mode(mode)?)?
             }
             "set_relay_url" => {
-                let raw = str_opt("relayUrl")
-                    .ok_or_else(|| OpenGradientError::UnsupportedRequest("relayUrl is required".into()))?;
+                let raw = p.opt_str_raw("relayUrl").ok_or_else(|| unsup("relayUrl is required"))?;
                 og_to_val(self.set_relay_url(raw)?)?
             }
             "opg_status" => {
-                let addr = resolve_wallet_addr("address")
-                    .ok_or(OpenGradientError::WalletMissing)?;
+                let addr = wallet_addr("address").ok_or(OpenGradientError::WalletMissing)?;
                 og_to_val(self.opg_wallet_status(ctx.profile, &addr, via_tor).await?)?
             }
             "opg_approve_permit2" => {
-                let (addr, key) = resolve_wallet_pair("address")?;
-                let cap = str_opt("opgCap").unwrap_or("5.0");
-                let pol = eff_policy();
-                self.approve_opg_permit2(ctx.profile, &key, &addr, cap, via_tor, &pol).await?
+                let (addr, key) = wallet_pair("address")?;
+                let cap = p.opt_str_raw("opgCap").unwrap_or("5.0");
+                self.approve_opg_permit2(ctx.profile, &key, &addr, cap, via_tor, &eff_policy()).await?
             }
-            "doctor" => {
-                let addr = resolve_wallet_addr("walletAddress");
-                self.doctor(ctx.profile, addr.as_deref(), via_tor).await?
-            }
+            "doctor" => self.doctor(ctx.profile, wallet_addr("walletAddress").as_deref(), via_tor).await?,
             "run_private_chat" => {
-                let body = params.get("body")
-                    .ok_or_else(|| OpenGradientError::UnsupportedRequest("body JSON is required".into()))?;
-                let pol = eff_policy();
-                og_to_val(self.run_private_ohttp(ctx.profile, body, via_tor, &pol, ctx.spend_sink).await?)?
+                og_to_val(self.run_private_ohttp(ctx.profile, req_body()?, via_tor, &eff_policy(), ctx.spend_sink).await?)?
             }
             "run_verified_chat" => {
-                let body = params.get("body")
-                    .ok_or_else(|| OpenGradientError::UnsupportedRequest("body JSON is required".into()))?;
-                let (addr, key) = resolve_wallet_pair("walletAddress")?;
-                let sm = str_opt("settlementMode").and_then(OpenGradientSettlementMode::parse);
-                let pol = eff_policy();
-                og_to_val(self.run_verified_x402(ctx.profile, body, &key, &addr, sm, via_tor, &pol, ctx.spend_sink).await?)?
+                let (addr, key) = wallet_pair("walletAddress")?;
+                let sm = p.opt_str_raw("settlementMode").and_then(OpenGradientSettlementMode::parse);
+                og_to_val(
+                    self.run_verified_x402(ctx.profile, req_body()?, &key, &addr, sm, via_tor, &eff_policy(), ctx.spend_sink)
+                        .await?,
+                )?
             }
             "recent_receipts" => og_to_val(self.recent_receipts())?,
             "clear_payment_guard" => {

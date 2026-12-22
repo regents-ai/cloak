@@ -70,12 +70,7 @@ pub struct ImdCapabilityMatrix {
     pub blocked_reason: Option<String>,
 }
 
-pub fn network_block_reason(
-    profile: SecurityProfile,
-    offline: bool,
-    via_tor: bool,
-    tor_ready: bool,
-) -> Option<&'static str> {
+pub fn network_block_reason(profile: SecurityProfile, offline: bool, via_tor: bool, tor_ready: bool) -> Option<&'static str> {
     if offline {
         Some("Offline Session is on. Public IMD reads are paused.")
     } else if profile != SecurityProfile::PrivateCloud {
@@ -98,34 +93,25 @@ impl ImdCapabilityMatrix {
     ) -> Self {
         let blocked_reason = network_block_reason(profile, offline, via_tor, tor_ready).map(str::to_string);
         let proto_ok = protocol_version.is_none_or(|v| v == IMD_PROTOCOL_VERSION);
-        let known = [("job.open", "job-1"), ("job.continue", "job-1"), ("goal.start", "goal-start-1")];
-        let matched = known
-            .iter()
-            .filter(|(name, exp)| {
-                let vs: Vec<&str> =
-                    advertised.iter().filter(|(a, _)| a == name).map(|(_, v)| v.as_str()).collect();
-                vs == [*exp]
-            })
-            .count();
-        let mut unknown: Vec<String> = advertised
-            .iter()
-            .filter(|(a, v)| !known.iter().any(|(k, kv)| k == a && kv == v))
-            .map(|(a, v)| format!("{a}@{v}"))
-            .collect();
+        const KNOWN: [(&str, &str); 3] = [("job.open", "job-1"), ("job.continue", "job-1"), ("goal.start", "goal-start-1")];
+        let matched = KNOWN.iter().filter(|(name, exp)| {
+            advertised.iter().filter(|(a, _)| a == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>() == [*exp]
+        }).count();
+        let mut unknown: Vec<String> = advertised.iter()
+            .filter(|(a, v)| !KNOWN.iter().any(|(k, kv)| k == a && kv == v))
+            .map(|(a, v)| format!("{a}@{v}")).collect();
         unknown.sort();
         unknown.dedup();
         let summary = if advertised.is_empty() {
             "Action versions unavailable"
-        } else if matched == known.len() {
+        } else if matched == KNOWN.len() {
             "Jobs v1 · Goals v1"
         } else {
             "Missing or changed job or goal version"
         };
         Self {
             public_reads_allowed: blocked_reason.is_none() && proto_ok,
-            unknown_server_actions: unknown,
-            summary: summary.into(),
-            blocked_reason,
+            unknown_server_actions: unknown, summary: summary.into(), blocked_reason,
         }
     }
 }
@@ -190,24 +176,14 @@ pub enum DeliveryTrack {
 }
 
 impl DeliveryTrack {
-    pub fn from_raw(
-        requested: Option<bool>,
-        delivered_at: Option<&str>,
-        failure: Option<&str>,
-    ) -> Self {
+    pub fn from_raw(requested: Option<bool>, delivered_at: Option<&str>, failure: Option<&str>) -> Self {
         let valid_time = delivered_at.and_then(parse_valid_rfc3339).map(|dt| dt.to_rfc3339());
         let reason = clean_single_line(failure, "");
-        if !reason.is_empty() {
-            return Self::Failed { reason, reported_at: valid_time };
-        }
-        if let Some(at) = valid_time {
-            return Self::Reported { reported_at: at };
-        }
+        if !reason.is_empty() { return Self::Failed { reason, reported_at: valid_time }; }
+        if let Some(at) = valid_time { return Self::Reported { reported_at: at }; }
         match requested {
             Some(true) => Self::Requested,
-            Some(false) if delivered_at.map(str::trim).filter(|s| !s.is_empty()).is_none() => {
-                Self::NotRequested
-            }
+            Some(false) if delivered_at.map(str::trim).filter(|s| !s.is_empty()).is_none() => Self::NotRequested,
             _ => Self::Unknown,
         }
     }
@@ -279,33 +255,17 @@ impl ImdListRow {
         target: Option<ImdRoute>,
     ) -> Self {
         Self {
-            title: title.into(),
-            detail: detail.into(),
-            status: status.into(),
-            tone,
-            target,
-            full_title: false,
-            middle_truncate: false,
-            copy_label: None,
-            copy_value: None,
+            title: title.into(), detail: detail.into(), status: status.into(), tone, target,
+            full_title: false, middle_truncate: false, copy_label: None, copy_value: None,
         }
     }
-
     pub fn with_copy(mut self, label: &str, value: Option<String>) -> Self {
         self.copy_label = Some(label.into());
         self.copy_value = value;
         self
     }
-
-    pub fn full(mut self) -> Self {
-        self.full_title = true;
-        self
-    }
-
-    pub fn middle(mut self) -> Self {
-        self.middle_truncate = true;
-        self
-    }
+    pub fn full(mut self) -> Self { self.full_title = true; self }
+    pub fn middle(mut self) -> Self { self.middle_truncate = true; self }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,12 +292,7 @@ impl ImdPageSection {
     pub fn with_rows(title: impl Into<String>, rows: Vec<ImdListRow>, empty: Option<&str>) -> Self {
         Self { title: title.into(), rows, empty_text: empty.map(str::to_string), ..Default::default() }
     }
-
-    pub fn with_facts(
-        title: impl Into<String>,
-        facts: Vec<ImdFactRow>,
-        footer: Option<&str>,
-    ) -> Self {
+    pub fn with_facts(title: impl Into<String>, facts: Vec<ImdFactRow>, footer: Option<&str>) -> Self {
         Self { title: title.into(), facts, footer: footer.map(str::to_string), ..Default::default() }
     }
 }
@@ -359,23 +314,14 @@ pub struct ImdPageView {
 
 impl ImdPageView {
     /// Strict identifier-free Chat draft review (matches c813cfe5 & locked Decision #7).
-    pub fn safe_chat_draft(
-        &self,
-        route: &ImdRoute,
-        as_of: &str,
-        stale: bool,
-        previous: Option<&str>,
-    ) -> String {
+    pub fn safe_chat_draft(&self, route: &ImdRoute, as_of: &str, stale: bool, previous: Option<&str>) -> String {
         let change = previous.map(|p| format!(" Previously, {p}.")).unwrap_or_default();
         let freshness = if stale { "stale" } else { "public" };
         format!(
             "Explain this {freshness} IMD {} snapshot from {as_of}.\n{}.{change}{}\n\
              Separate observed progress from unknowns. Suggest a read-only check. \
-             Do not run tools or infer ownership, admission, local runtime access, \
-             payment or finality.",
-            route.record_kind_label(),
-            self.summary,
-            self.draft_context
+             Do not run tools or infer ownership, admission, local runtime access, payment or finality.",
+            route.record_kind_label(), self.summary, self.draft_context
         )
     }
 }
@@ -390,42 +336,26 @@ pub fn normalize_evm_address(raw: &str) -> Option<String> {
 /// Cross-tab safe lookup parser (SM-13 trailing `/` fix + R-1 cross-section routing).
 pub fn parse_imd_lookup(input: &str) -> Option<ImdRoute> {
     let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_LOOKUP_INPUT_CHARS {
-        return None;
-    }
-    if let Some(addr) = normalize_evm_address(trimmed) {
-        return Some(ImdRoute::Wallet(addr));
-    }
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_LOOKUP_INPUT_CHARS { return None; }
+    if let Some(addr) = normalize_evm_address(trimmed) { return Some(ImdRoute::Wallet(addr)); }
     if let Some(rest) = trimmed.strip_prefix("https://explorer.imd.fun/") {
-        if rest.contains('?') || rest.contains('#') {
-            return None;
-        }
+        if rest.contains(['?', '#']) { return None; }
         let (kind, id_str) = rest.strip_suffix('/').unwrap_or(rest).split_once('/')?;
         let id = (!id_str.contains('/')).then(|| Uuid::parse_str(id_str).ok()).flatten()?;
-        return match kind {
-            "jobs" => Some(ImdRoute::Job(id)),
-            "goals" => Some(ImdRoute::Goal(id)),
-            _ => None,
-        };
+        return match kind { "jobs" => Some(ImdRoute::Job(id)), "goals" => Some(ImdRoute::Goal(id)), _ => None };
     }
-    if let Ok(id) = Uuid::parse_str(trimmed) {
-        return Some(ImdRoute::Job(id));
-    }
+    if let Ok(id) = Uuid::parse_str(trimmed) { return Some(ImdRoute::Job(id)); }
     let seat_str = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !seat_str.is_empty()
-        && seat_str.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(seat) = seat_str.parse::<u64>()
-    {
-        return Some(ImdRoute::Worker(seat));
-    }
-    None
+    (!seat_str.is_empty() && seat_str.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| seat_str.parse::<u64>().ok().map(ImdRoute::Worker)).flatten()
 }
 
 pub fn normalize_status(raw: &str) -> (String, ImdTone) {
     match raw.trim().to_ascii_lowercase().as_str() {
         "completed" | "accepted" | "confirmed" => (capitalize(raw.trim()), ImdTone::Ready),
-        "executing" | "working" | "running" | "queued" | "pending" | "waiting" | "submitted"
-        | "sent" => (capitalize(raw.trim()), ImdTone::Working),
+        "executing" | "working" | "running" | "queued" | "pending" | "waiting" | "submitted" | "sent" => {
+            (capitalize(raw.trim()), ImdTone::Working)
+        }
         "blocked" | "failed" | "rejected" => (capitalize(raw.trim()), ImdTone::Blocked),
         "cancelled" | "canceled" => ("Cancelled".into(), ImdTone::Attention),
         _ => ("Unknown".into(), ImdTone::Attention),
@@ -438,15 +368,10 @@ pub fn normalize_enrollment_status(raw: Option<&str>) -> String {
 }
 
 pub fn is_outdated_daemon(version: Option<&str>) -> bool {
-    let Some(v) = version.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
+    let Some(v) = version.map(str::trim).filter(|s| !s.is_empty()) else { return false; };
     let core = v.strip_prefix('v').unwrap_or(v).split('-').next().unwrap_or("");
     let mut parts = core.split('.').filter_map(|p| p.parse::<u64>().ok());
-    matches!(
-        (parts.next(), parts.next(), parts.next()),
-        (Some(maj), Some(min), Some(pat)) if (maj, min, pat) < IMD_MIN_DAEMON_VERSION
-    )
+    matches!((parts.next(), parts.next(), parts.next()), (Some(maj), Some(min), Some(pat)) if (maj, min, pat) < IMD_MIN_DAEMON_VERSION)
 }
 
 pub fn parse_valid_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
@@ -476,9 +401,7 @@ pub fn fmt_u64(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
+        if i > 0 && (s.len() - i).is_multiple_of(3) { out.push(','); }
         out.push(ch);
     }
     out
