@@ -9,8 +9,8 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone,
-    PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill,
-    ThemeTokens, UiSurface, VirtualList,
+    PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
+    UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -67,15 +67,6 @@ pub(super) fn private_rail_pin_key(
     })
 }
 
-pub(super) fn pf_row(
-    title: impl Into<SharedString>,
-    sub: impl Into<SharedString>,
-    right: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    Row::sub(title, sub, right, cx)
-}
-
 pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
     prefix: &'static str,
     active: T,
@@ -89,10 +80,6 @@ pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
         update_window_state(cx, &wid, |s| apply(s, val));
         let _ = weak.update(cx, |_, cx| cx.notify());
     })
-}
-
-pub(super) fn input_strip(content: impl IntoElement) -> AnyElement {
-    Row::field_strip([content.into_any_element()])
 }
 
 fn rail_nav_button(

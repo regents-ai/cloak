@@ -18,8 +18,8 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, CopySecretButton, FormPageBuilder,
-    Format, LucideIcon, MetricItem, MetricStrip, NoticeTone, PageHeader, PostureBanner, QrCard,
-    QrMatrix, Row, SectionTabs, StatusPill, UiSurface, WindowStore,
+    Format, LucideIcon, MetricItem, NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs,
+    StatusPill, UiSurface, WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -312,23 +312,6 @@ fn rail_website(rail: Rail) -> Option<&'static str> {
         Rail::GnosisVpn => "https://genesis.vpn.gnosis.eth.limo/",
         Rail::Overview | Rail::NativeSignerDefi => return None,
     })
-}
-
-pub(super) fn rail_stack(
-    notice: Option<(NoticeTone, &'static str, String)>,
-    metrics: Vec<(&'static str, String, &'static str)>,
-    group_id: &'static str,
-    rows: Vec<AnyElement>,
-    cx: &App,
-) -> Div {
-    let mut col = UiSurface::col().gap_3();
-    if let Some((t, h, b)) = notice {
-        col = col.child(PostureBanner::new(t, h).body(b).render(cx));
-    }
-    if !metrics.is_empty() {
-        col = col.child(MetricStrip::tuples(metrics, cx));
-    }
-    col.child(UiSurface::group_rows(group_id, rows, cx))
 }
 
 fn ppv2_readiness_hint(
