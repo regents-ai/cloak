@@ -59,7 +59,10 @@ pub use policy::{
     parse_blackthorn_cli_verify_json, parse_blackthorn_cli_verify_report, parse_gateway_policy,
     verify_policy_against_transparency,
 };
-pub use sigstore::{VerifiedSigstoreBundle, is_full_sigstore_bundle, verify_sigstore_bundle};
+pub use sigstore::{
+    VerifiedSigstoreBundle, is_full_sigstore_bundle, verify_blackthorn_cli_sigstore_bundle,
+    verify_sigstore_bundle,
+};
 
 pub const BLACKTHORN_DEFAULT_PORT: u16 = 8000;
 pub const BLACKTHORN_HOST: &str = "bt-api.arcium.com";

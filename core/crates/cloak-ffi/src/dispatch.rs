@@ -1056,6 +1056,7 @@ fn dispatch_models(op: &str, params: Value) -> FfiResult {
             };
             if p.offline_session_enforced || p.security_profile != SecurityProfile::PrivateCloud {
                 cloak_core::visa::stop();
+                cloak_core::stop_managed_blackthorn_bridge();
             }
             let mut revoked_tasks = 0usize;
             if p.offline_session_enforced || matches!(p.security_profile, SecurityProfile::LocalOnly | SecurityProfile::AnonCloud) {

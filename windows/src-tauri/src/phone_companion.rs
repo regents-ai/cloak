@@ -439,6 +439,7 @@ async fn handle_companion_callback(runtime: &Arc<CloakRuntime>, req: &GoCompanio
                     runtime.phone_companion.shutdown();
                     runtime.tacit.shutdown();
                     cloak_core::visa::stop();
+                    cloak_core::stop_managed_blackthorn_bridge();
                     let _ = runtime.project_agent.clear().await;
                     crate::monerium::abort_pending_oauth();
                     crate::pearl::cancel_active_playground(&runtime.data_dir);

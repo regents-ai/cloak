@@ -364,13 +364,17 @@ final class BlackthornStore {
         busyOp = silent ? "key" : "bridge"
         errorMessage = nil
         statusBanner = nil
-        if let pendingStart { _ = await pendingStart.result }
+        struct StopResult: Decodable, Sendable {
+            let stopped: Bool
+        }
         let stopError: String?
         do {
-            struct StopResult: Decodable, Sendable {
-                let stopped: Bool
-            }
+            // Stop first so an in-flight bridge startup cancels immediately via op_gen bump.
             let _: StopResult = try await CloakFFI.invokeDetached("blackthorn.stop_bridge")
+            if let pendingStart {
+                _ = await pendingStart.result
+                let _: StopResult = try await CloakFFI.invokeDetached("blackthorn.stop_bridge")
+            }
             stopError = nil
         } catch {
             stopError = error.localizedDescription

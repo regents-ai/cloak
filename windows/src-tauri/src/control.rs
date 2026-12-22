@@ -195,6 +195,7 @@ impl Control {
         self.runtime.phone_companion.shutdown();
         self.runtime.tacit.shutdown();
         cloak_core::visa::stop();
+        cloak_core::stop_managed_blackthorn_bridge();
         let _ = self.runtime.project_agent.clear().await;
         crate::monerium::abort_pending_oauth();
         crate::pearl::cancel_active_playground(&self.runtime.data_dir);
