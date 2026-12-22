@@ -19,7 +19,10 @@ use cloak_core::pearl::{PearlResidency, PearlUsageReceipt};
 use cloak_core::poidh::{PoidhFeedItem, PoidhLocalDraft, PoidhOpRecord, PoidhOpStatus};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::parse_usd_to_micro;
-use cloak_core::taskmarket::{RichTaskDetail, RichTaskSummary, network_spec_for_chain};
+use cloak_core::taskmarket::{
+    RichTaskDetail, RichTaskSummary, humanize_task_status, is_open_task_status,
+    network_spec_for_chain,
+};
 use cloak_core::visa::{self, Brief, VisaProposal};
 use cloak_pack_sdk::path_safety::{end_truncate, plural};
 use serde::{Deserialize, Serialize};
@@ -97,6 +100,11 @@ pub fn format_expiry_short(secs: i64) -> String {
 pub struct TaskmarketPublicBrief {
     pub reference_code: Option<String>,
     pub mode: Option<String>,
+    pub chain_id: Option<u64>,
+    pub status: Option<String>,
+    pub submission_window_open: bool,
+    pub eligible: bool,
+    pub eligibility_reasons: Vec<String>,
     pub requires_tap: bool,
     pub free_submission: bool,
     pub submission_count: u64,
@@ -112,10 +120,27 @@ pub struct TaskmarketPublicBrief {
 }
 
 impl TaskmarketPublicBrief {
+    pub fn is_expired(&self) -> bool {
+        self.expiry_remaining_secs.is_some_and(|s| s <= 0)
+    }
+
+    pub fn is_closed_or_inactive(&self) -> bool {
+        !self.submission_window_open || !is_open_task_status(self.status.as_deref())
+    }
+
+    pub fn is_wrong_chain(&self, active_chain_id: u64) -> bool {
+        self.chain_id.is_some_and(|cid| cid != active_chain_id)
+    }
+
     pub fn summary_line(&self, tap_ready: bool, tap_pending: bool) -> String {
         let mut parts = Vec::new();
         parts.extend(self.reference_code.clone());
         parts.extend(self.mode.clone());
+        if let Some(st) = self.status.as_deref()
+            && !is_open_task_status(Some(st))
+        {
+            parts.push(humanize_task_status(st));
+        }
         parts.push(plural(
             self.submission_count as usize,
             "submission",
@@ -132,6 +157,13 @@ impl TaskmarketPublicBrief {
                 _ => "verify in Taskmarket",
             };
             parts.push(format!("TAP required ({status})"));
+        }
+        if self.eligible && !self.is_expired() && !self.is_closed_or_inactive() {
+            parts.push("Eligible to enter".into());
+        } else if let Some(first_reason) = self.eligibility_reasons.first() {
+            parts.push(format!("Ineligible: {first_reason}"));
+        } else if !self.submission_window_open {
+            parts.push("Submission window closed".into());
         }
         parts.join(" · ")
     }
@@ -309,6 +341,83 @@ pub fn row_from_taskmarket_detail(detail: &RichTaskDetail, api_base: &str) -> Ma
     row
 }
 
+fn dedup_task_subtitle(
+    clean_title: &str,
+    preview: &str,
+    mode: Option<&str>,
+    chain_id: Option<u64>,
+    expiry_secs: Option<i64>,
+) -> String {
+    let stripped = PrivacyShield::strip_invisible_smuggling_chars(preview);
+    let norm_title = clean_title.trim().trim_start_matches('#').trim();
+    let mut lines = stripped.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut kept = Vec::new();
+    if let Some(first) = lines.next() {
+        let norm_first = first.trim_start_matches('#').trim();
+        if norm_title.is_empty() || !norm_first.eq_ignore_ascii_case(norm_title) {
+            if !norm_title.is_empty()
+                && norm_first.len() > norm_title.len()
+                && norm_first
+                    .get(..norm_title.len())
+                    .is_some_and(|p| p.eq_ignore_ascii_case(norm_title))
+            {
+                let rest = norm_first[norm_title.len()..]
+                    .trim_start_matches(|c: char| matches!(c, ':' | '-' | '–' | '—' | '·' | ' '))
+                    .trim();
+                if !rest.is_empty() {
+                    kept.push(rest);
+                }
+            } else {
+                kept.push(norm_first);
+            }
+        }
+    }
+    kept.extend(lines);
+    let joined = kept.join(" ");
+    if !joined.is_empty() {
+        return end_truncate(&joined, 180);
+    }
+    let mut meta = Vec::new();
+    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) {
+        meta.push(humanize_task_status(m));
+    }
+    meta.push(task_network_label(chain_id));
+    if let Some(secs) = expiry_secs {
+        meta.push(format_expiry_short(secs));
+    }
+    meta.join(" · ")
+}
+
+fn format_task_row_status(sum: &RichTaskSummary, flagged: bool) -> String {
+    if flagged {
+        return "Flagged (Untrusted)".into();
+    }
+    let expired = sum.expiry_remaining_secs.is_some_and(|s| s <= 0);
+    let raw_st = sum
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if expired {
+        if let Some(st) = raw_st
+            && !is_open_task_status(Some(st))
+            && !st.eq_ignore_ascii_case("expired")
+        {
+            return format!("{} · Expired", humanize_task_status(st));
+        }
+        return "Expired".into();
+    }
+    if !sum.submission_window_open {
+        return raw_st
+            .filter(|st| !is_open_task_status(Some(st)))
+            .map(humanize_task_status)
+            .unwrap_or_else(|| "Closed".into());
+    }
+    raw_st
+        .map(humanize_task_status)
+        .unwrap_or_else(|| "Open".into())
+}
+
 fn taskmarket_row_data(
     sum: &RichTaskSummary,
     extra_body: &str,
@@ -384,6 +493,11 @@ fn taskmarket_row_data(
     let summary_brief = TaskmarketPublicBrief {
         reference_code: sum.reference_code.clone(),
         mode: sum.mode.clone(),
+        chain_id,
+        status: sum.status.clone(),
+        submission_window_open: sum.submission_window_open,
+        eligible: sum.eligibility.eligible,
+        eligibility_reasons: sum.eligibility.reasons.clone(),
         requires_tap: sum
             .verified_by
             .iter()
@@ -395,6 +509,13 @@ fn taskmarket_row_data(
         web_url: nonblank(Some(&sum.settlement.web_url)),
         ..brief
     };
+    let subtitle = dedup_task_subtitle(
+        &clean_title,
+        &sum.description_preview,
+        sum.mode.as_deref(),
+        chain_id,
+        sum.expiry_remaining_secs,
+    );
     MarketRowData {
         id: sum.id.clone(),
         title: if clean_title.is_empty() {
@@ -402,14 +523,10 @@ fn taskmarket_row_data(
         } else {
             clean_title
         },
-        subtitle: sum.description_preview.clone(),
+        subtitle,
         identifier: sum.settlement.web_url.clone(),
         facet: facet.into(),
-        status_label: if flagged {
-            "Flagged (Untrusted)".into()
-        } else {
-            sum.status.clone().unwrap_or_else(|| "Live Task".into())
-        },
+        status_label: format_task_row_status(sum, flagged),
         amount_micro_usd: (!sum.net_reward_unknown && reward > 0).then_some(reward),
         amount_display: sum.net_reward_unknown.then(|| "Open auction".into()),
         chain_id,

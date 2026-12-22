@@ -7,7 +7,7 @@ use crate::window_frame::{
 };
 use crate::window_menu::CloseWindow;
 use crate::workspace::WorkspaceWindow;
-use cloak_platform::chrome::SettingsSubRoute;
+use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{BrandMark, NavRow, NoticeTone, StatusPill};
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -130,13 +130,28 @@ impl WorkspaceWindow {
         });
     }
 
-    pub(crate) fn open_settings_tab_from_ui(&self, tab: SettingsSubRoute, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_tab_from_ui(
+        &mut self,
+        tab: SettingsSubRoute,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = SettingsGlobal::win(cx, &self.window_id)
+            .map(|s| s.active_tab)
+            .unwrap_or(SettingsSubRoute::General);
         self.update_settings_ui(cx, |s| s.select_tab(tab));
         self.mark_shortcuts_seen_if_needed(tab, cx);
+        if matches!(self.settings_presentation, Presentation::Inline) && prev != tab {
+            self.record_sub_navigation(
+                CloakDestination::Settings { sub: prev },
+                CloakDestination::Settings { sub: tab },
+                cx,
+            );
+        }
     }
 
     pub(crate) fn select_settings_tab(&self, sub: SettingsSubRoute, cx: &mut Context<Self>) {
-        self.open_settings_tab_from_ui(sub, cx);
+        self.update_settings_ui(cx, |s| s.select_tab(sub));
+        self.mark_shortcuts_seen_if_needed(sub, cx);
     }
 
     pub(crate) fn show_settings_window(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {

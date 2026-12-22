@@ -1394,6 +1394,13 @@ pub fn with_window_state<R>(
         .entry_mut(window_id))
 }
 
+pub(crate) fn active_rail_readonly(cx: &App, window_id: &str) -> PrivateFundsRailId {
+    cx.try_global::<PrivateFundsUiRegistry>()
+        .and_then(|reg| reg.0.windows.get(window_id))
+        .map(|s| s.active_rail)
+        .unwrap_or(PrivateFundsRailId::Overview)
+}
+
 pub(crate) fn teardown_window_if_present(cx: &mut App, window_id: &str) {
     if cx.has_global::<PrivateFundsUiRegistry>() {
         cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, cx| {

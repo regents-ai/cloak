@@ -1513,17 +1513,112 @@ impl PreparedGuestImage {
             .args([self.kernel_file_name(), "initrd"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|_| MISSING_PACK_MSG.to_owned())?;
+            .map_err(|e| format!("{MISSING_PACK_MSG} ({e})"))?;
+        let stderr_task = child.stderr.take().map(spawn_bounded_stderr_drain);
         let result = run_with_guest_timeout(
             cancel_rx,
             exchange_child_stdio(&mut child, job, &self.digest, stage_label, on_step),
         )
         .await;
-        finish_guest_child(&mut child, result).await
+        let out = finish_guest_child(&mut child, result).await;
+        match out {
+            Err(err) => {
+                let diag = collect_bounded_stderr(stderr_task).await;
+                if diag.is_empty() {
+                    Err(err)
+                } else {
+                    Err(format!("{err} ({diag})"))
+                }
+            }
+            ok => ok,
+        }
     }
+}
+
+fn spawn_bounded_stderr_drain(
+    mut stderr: tokio::process::ChildStderr,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        const MAX_CAPTURE: usize = 4096;
+        let mut buf = Vec::with_capacity(512);
+        let mut chunk = [0u8; 512];
+        while let Ok(n) = stderr.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            if buf.len() < MAX_CAPTURE {
+                let take = (MAX_CAPTURE - buf.len()).min(n);
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        }
+        String::from_utf8_lossy(&buf)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(3)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(320)
+            .collect()
+    })
+}
+
+async fn collect_bounded_stderr(task: Option<tokio::task::JoinHandle<String>>) -> String {
+    let Some(handle) = task else {
+        return String::new();
+    };
+    tokio::time::timeout(StdDuration::from_millis(500), handle)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+}
+
+/// Boots a disposable NIC-less Linux guest with a tiny in-memory probe to prove virtualization,
+/// pinned kernel/initrd, guest init, and vsock handshake work end-to-end.
+pub async fn run_execution_guest_selftest(data_dir: &Path) -> Result<CheckReceipt, String> {
+    if cfg!(any(test, feature = "fixture-pilot")) {
+        return Err(
+            "Isolated Linux guest execution is disabled in fixture-pilot / test builds.".into(),
+        );
+    }
+    if let Some(reason) = host_isolated_check_availability(data_dir).unavailable_message() {
+        return Err(reason);
+    }
+    let launcher = ResolvedHostLauncher::resolve(data_dir)?;
+    let dir = data_dir.to_path_buf();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let image = tokio::task::spawn_blocking(move || {
+        PreparedGuestImage::prepare(&dir, CheckRecipe::Words, &cancel_flag)
+    })
+    .await
+    .map_err(|_| "Could not prepare isolated Linux guest image.".to_owned())??;
+    let job = GuestJob::from_files(
+        vec!["wc".into(), "-l".into(), "probe.txt".into()],
+        vec![make_job_file("probe.txt".into(), "cloak-probe\n".into())],
+    )?;
+    let (_cancel_tx, cancel_rx) = smol::channel::bounded(1);
+    let receipt = launcher
+        .run_job(&image, job, "the MicroVM probe", &cancel_rx, &|_| {})
+        .await?
+        .ok_or_else(|| "Isolated Linux MicroVM probe was cancelled.".to_owned())?;
+    if !receipt.passed() {
+        return Err(format!(
+            "Isolated Linux MicroVM probe exited with code {}.",
+            receipt.exit_code
+        ));
+    }
+    Ok(receipt)
 }
 
 async fn finish_guest_child(
@@ -1767,12 +1862,35 @@ pub fn locate_helper_binary(name: &str) -> Option<PathBuf> {
         })
     };
     let exe = std::env::current_exe().ok()?;
-    is_regular(&exe.with_file_name(name)).or_else(|| {
+    let bundled = is_regular(&exe.with_file_name(name)).or_else(|| {
         let contents = exe.parent()?.parent()?;
         ["Helpers", "Resources"]
             .into_iter()
             .find_map(|sub| is_regular(&contents.join(sub).join(name)))
-    })
+    });
+    if bundled.is_some() {
+        return bundled;
+    }
+    #[cfg(debug_assertions)]
+    {
+        if let Some(mut dir) = exe.parent().map(Path::to_path_buf) {
+            for _ in 0..6 {
+                for rel in [
+                    "desktop/helpers/macos-check-host/build",
+                    "helpers/macos-check-host/build",
+                    "check-host-out",
+                ] {
+                    if let Some(found) = is_regular(&dir.join(rel).join(name)) {
+                        return Some(found);
+                    }
+                }
+                if !dir.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    None
 }
 
 fn platform_app_data_dir() -> Option<PathBuf> {
@@ -2067,6 +2185,13 @@ impl ExecutionGuestController {
 
     pub(crate) fn refresh_runtime_availability(&mut self, data_dir: &Path) -> Result<(), String> {
         self.apply_probe(GuestRuntimeProbe::probe(data_dir))
+    }
+
+    pub(crate) fn mark_selftest_verified(&mut self) {
+        self.pack.installed = true;
+        self.pack.signature_verified = true;
+        self.record_frame_tag("selftest ready");
+        self.destroyed_sessions_count = self.destroyed_sessions_count.saturating_add(1);
     }
 
     pub(crate) fn status(&self) -> ExecutionGuestStatus {

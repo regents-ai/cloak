@@ -35,7 +35,7 @@ pub(crate) fn browser_session_allowed(service: &DesktopService) -> bool {
 mod enabled {
     use super::state::RegentsWorkbenchView;
     use super::*;
-    use cloak_platform::chrome::CloakDestination;
+    use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
     use cloak_ui_kit::SphereViewRegistry;
 
     pub(crate) fn remove_regents_view(ws_id: EntityId, cx: &mut App) {
@@ -128,6 +128,12 @@ mod enabled {
             });
         }
 
+        pub(crate) fn current_regents_destination(&self, cx: &Context<Self>) -> CloakDestination {
+            SphereViewRegistry::<RegentsWorkbenchView>::get(cx.entity_id(), cx)
+                .map(|view| view.read(cx).current_nav_destination())
+                .unwrap_or_else(|| CloakDestination::regents(RegentsSubRoute::Gallery))
+        }
+
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {
             let Some(CloakDestination::Regents { sub, item_id }) =
                 crate::router::consume_destination_for_window(&self.window_id, cx, |d| {
@@ -200,6 +206,15 @@ mod disabled {
             _item_id: Option<&str>,
             _cx: &mut Context<Self>,
         ) {
+        }
+
+        pub(crate) fn current_regents_destination(
+            &self,
+            _cx: &Context<Self>,
+        ) -> cloak_platform::chrome::CloakDestination {
+            cloak_platform::chrome::CloakDestination::regents(
+                cloak_platform::chrome::RegentsSubRoute::Gallery,
+            )
         }
 
         pub(crate) fn sync_regents_from_router(&self, cx: &mut Context<Self>) -> bool {

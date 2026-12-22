@@ -115,6 +115,13 @@ impl WorkspaceWindow {
         SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent), w, cx);
     }
 
+    pub(crate) fn current_settings_destination(&self, cx: &App) -> CloakDestination {
+        let sub = SettingsGlobal::win(cx, &self.window_id)
+            .map(|s| s.active_tab)
+            .unwrap_or(SettingsSubRoute::General);
+        CloakDestination::Settings { sub }
+    }
+
     pub(crate) fn sync_settings_from_router(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let db = self.service.db_path();
         if !self.is_detached_settings_window(w) {
@@ -1045,8 +1052,19 @@ impl WorkspaceWindow {
         for &(id, title, sub, anchor, _) in hits {
             let meta = tab_meta(anchor.pane());
             let click = p.cx.listener(move |t, _, _, cx| {
+                let prev = SettingsGlobal::win(cx, &t.window_id)
+                    .map(|s| s.active_tab)
+                    .unwrap_or(SettingsSubRoute::General);
+                let next = anchor.pane();
                 t.update_settings_ui(cx, |s| s.reveal(anchor));
-                t.mark_shortcuts_seen_if_needed(anchor.pane(), cx);
+                t.mark_shortcuts_seen_if_needed(next, cx);
+                if matches!(t.settings_presentation, Presentation::Inline) && prev != next {
+                    t.record_sub_navigation(
+                        CloakDestination::Settings { sub: prev },
+                        CloakDestination::Settings { sub: next },
+                        cx,
+                    );
+                }
             });
             let r = squircle_nav_row(
                 id,

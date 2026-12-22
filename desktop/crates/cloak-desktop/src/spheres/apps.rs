@@ -25,7 +25,7 @@ use crate::state::{CloakSphere, ReviewSession};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::storage;
 use cloak_desktop_service::{DesktopService, DispatchFaultInjector, PresenceEvidence};
-use cloak_platform::chrome::CloakDestination;
+use cloak_platform::chrome::{AppsSubRoute, CloakDestination};
 use cloak_ui_kit::{
     ActionBar, BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, SectionTabs,
     SidebarShell, UiSurface, WindowStore,
@@ -43,6 +43,16 @@ use wallet_clear_sign_core::{ReviewPlanV1, fixtures};
 
 pub(super) type PresenceRecv =
     Result<Result<PresenceEvidence, cloak_desktop_service::ServiceError>, smol::channel::RecvError>;
+
+const fn apps_sub_route_for_tab(tab: AppsSubTab) -> AppsSubRoute {
+    match tab {
+        AppsSubTab::AppsAndRules => AppsSubRoute::AppsAndRules,
+        AppsSubTab::McpHub => AppsSubRoute::McpHub,
+        AppsSubTab::AgentHome => AppsSubRoute::AgentHome,
+        AppsSubTab::LiveActivity => AppsSubRoute::LiveActivity,
+        AppsSubTab::Permissions => AppsSubRoute::Permissions,
+    }
+}
 
 fn review_line(text: impl Into<SharedString>) -> Div {
     div().text_xs().child(text.into())
@@ -820,7 +830,21 @@ impl WorkspaceWindow {
             )
     }
 
+    pub(crate) fn current_apps_destination(&self, cx: &App) -> CloakDestination {
+        let tab = self
+            .apps_ui(cx)
+            .map(|st| st.active_tab)
+            .unwrap_or(AppsSubTab::AppsAndRules);
+        CloakDestination::Apps {
+            sub: apps_sub_route_for_tab(tab),
+        }
+    }
+
     fn select_apps_tab(&mut self, tab: AppsSubTab, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self
+            .apps_ui(cx)
+            .map(|st| st.active_tab)
+            .unwrap_or(AppsSubTab::AppsAndRules);
         if self.active_review.is_some() {
             self.close_review(window, cx);
         }
@@ -828,6 +852,17 @@ impl WorkspaceWindow {
             st.active_tab = tab;
             st.clear_notice();
         });
+        if prev != tab {
+            self.record_sub_navigation(
+                CloakDestination::Apps {
+                    sub: apps_sub_route_for_tab(prev),
+                },
+                CloakDestination::Apps {
+                    sub: apps_sub_route_for_tab(tab),
+                },
+                cx,
+            );
+        }
         match tab {
             AppsSubTab::AppsAndRules => self.refresh_apps_disk_state(false, cx),
             AppsSubTab::McpHub => self.trigger_mcp_hub_refresh(cx),

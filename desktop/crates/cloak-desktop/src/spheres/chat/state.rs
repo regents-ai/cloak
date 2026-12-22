@@ -581,12 +581,25 @@ impl ChatCtx {
         });
     }
     pub fn switch_thread(&self, next_id: String, w: &mut Window, cx: &mut App) {
+        let prev_id = self.ui.read(cx).active_draft_thread_id.clone();
         self.ui.update(cx, |u, cx| {
             u.on_thread_changed(next_id.clone(), &self.service, w, cx);
             cx.notify();
         });
-        self.parent
-            .update(cx, |ws, cx| ws.bind_chat_thread(&next_id, w, cx));
+        self.parent.update(cx, |ws, cx| {
+            if !next_id.is_empty() && prev_id != next_id {
+                ws.record_sub_navigation(
+                    CloakDestination::Chat {
+                        item_id: (!prev_id.is_empty()).then_some(prev_id),
+                    },
+                    CloakDestination::Chat {
+                        item_id: Some(next_id.clone()),
+                    },
+                    cx,
+                );
+            }
+            ws.bind_chat_thread(&next_id, w, cx);
+        });
         self.notify(cx);
     }
     pub fn pick_route(&self, r: &str, mid: &str, name: &str, cloud: bool, cx: &mut App) {

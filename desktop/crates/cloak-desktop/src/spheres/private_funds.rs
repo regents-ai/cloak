@@ -25,7 +25,7 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{
     DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
 };
-use cloak_platform::chrome::CloakDestination;
+use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute};
 use cloak_ui_kit::{
     BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
 };
@@ -41,7 +41,7 @@ use crate::workspace::WorkspaceWindow;
 
 use self::models::rail_rows_for_mode_with_live;
 use self::state::{
-    ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead,
+    ActivePrivateModal, PrivateFundsUiState, StagedConfirmEffect, WalletRead, active_rail_readonly,
     ensure_window_eviction, ensure_window_inputs, scrub_owned_clipboard_if_matching,
     sync_inputs_for_rail, update_window_state, with_window_state,
 };
@@ -72,6 +72,23 @@ fn sync_pending_rail_inputs(window: &mut Window, cx: &mut Context<WorkspaceWindo
     }
     #[cfg(not(feature = "pack-private-crypto"))]
     let _ = (window, cx, win_id);
+}
+
+const fn private_funds_sub_route_for_rail(rail: PrivateFundsRailId) -> PrivateFundsSubRoute {
+    match rail {
+        PrivateFundsRailId::Overview => PrivateFundsSubRoute::Overview,
+        PrivateFundsRailId::PrivacyPoolsV2 => PrivateFundsSubRoute::PrivacyPools,
+        PrivateFundsRailId::Railgun => PrivateFundsSubRoute::Railgun,
+        PrivateFundsRailId::Zcash => PrivateFundsSubRoute::Zcash,
+        PrivateFundsRailId::PqaiEthereum => PrivateFundsSubRoute::PqaiEthereum,
+        PrivateFundsRailId::Tacit => PrivateFundsSubRoute::Tacit,
+        PrivateFundsRailId::Seal => PrivateFundsSubRoute::Seal,
+        PrivateFundsRailId::Aztec => PrivateFundsSubRoute::Aztec,
+        PrivateFundsRailId::Zama => PrivateFundsSubRoute::Zama,
+        PrivateFundsRailId::Monerium => PrivateFundsSubRoute::Monerium,
+        PrivateFundsRailId::GnosisVpn => PrivateFundsSubRoute::GnosisVpn,
+        PrivateFundsRailId::NativeSignerDefi => PrivateFundsSubRoute::HardwareCustody,
+    }
 }
 
 pub(super) struct PresenceGate {
@@ -333,6 +350,13 @@ impl WorkspaceWindow {
         );
     }
 
+    pub(crate) fn current_private_funds_destination(&self, cx: &App) -> CloakDestination {
+        let rail = active_rail_readonly(cx, &self.window_id);
+        CloakDestination::PrivateFunds {
+            sub: private_funds_sub_route_for_rail(rail),
+        }
+    }
+
     pub fn apply_private_funds_sub_route(
         &mut self,
         sub: Option<&str>,
@@ -342,6 +366,10 @@ impl WorkspaceWindow {
     ) {
         let win_id = self.window_id.clone();
         if let Some(target) = with_window_state(cx, &win_id, |s| s.apply_sub_route(sub, item_id)) {
+            if target == PrivateFundsRailId::Overview {
+                self.evict_private_funds_qr_slot(cx);
+            }
+            self.clear_rail_secrets("Switched Private Funds rail", cx);
             self.apply_rail_change_lifecycle(target, cx);
             let sess = self.session.read(cx).clone();
             ensure_window_inputs(window, cx, &win_id);
@@ -853,6 +881,15 @@ impl WorkspaceWindow {
         if prev != target {
             sync_inputs_for_rail(window, cx, &win_id, target);
             sync_pending_rail_inputs(window, cx, &win_id);
+            self.record_sub_navigation(
+                CloakDestination::PrivateFunds {
+                    sub: private_funds_sub_route_for_rail(prev),
+                },
+                CloakDestination::PrivateFunds {
+                    sub: private_funds_sub_route_for_rail(target),
+                },
+                cx,
+            );
         }
         cx.notify();
     }

@@ -11,13 +11,21 @@ use super::taskmarket_ops::prep_req;
 #[cfg(feature = "pack-work-markets")]
 use crate::router::cloud_settings_anchor;
 #[cfg(feature = "pack-work-markets")]
+use crate::spheres::settings::SettingsAnchor;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::AppSession;
 #[cfg(all(test, feature = "pack-work-markets"))]
 use cloak_core::taskmarket::task_link_target;
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::taskmarket::{OpKind, TaskmarketConfigPatch};
+use cloak_core::taskmarket::{
+    OpKind, TASKMARKET_TEMPO_CHAIN_ID, TaskmarketConfigPatch, is_tap_supported_chain,
+};
+#[cfg(feature = "pack-work-markets")]
+use cloak_desktop_service::domains::workspace_agent::execution_guest::{
+    ExecutionBackendDescriptor, HostIsolatedCheckAvailability, host_isolated_check_availability,
+};
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
 #[cfg(feature = "pack-work-markets")]
@@ -135,6 +143,9 @@ impl WorkWorkbenchView {
             ),
             TapEnrol => self.tm_run_tap(TaskmarketTapAction::Enrol, cx),
             TapPoll(session_id) => self.tm_run_tap(TaskmarketTapAction::Poll { session_id }, cx),
+            TapRemoveKey => self.tm_run_tap(TaskmarketTapAction::RemoveKey, cx),
+            TestMicroVm => self.tm_test_microvm(cx),
+            OpenRuntimePacks => self.open_global_settings(SettingsAnchor::RuntimePacks, w, cx),
             OpenVisaTab => self.tm_open_visa_cli(w, cx),
             OpenExternal(id, url) => self.open_tm_external_url(id, url, w, cx),
             RefreshBalance => self.tm_refresh_balance(cx),
@@ -239,7 +250,8 @@ impl WorkWorkbenchView {
                 requires_tap: h.requires_tap,
                 tap_ready: h.tap_ready,
             });
-        let hl_summary = tm.highlighted_summary();
+        let active_chain_id = wb.active_chain_id();
+        let hl_summary = tm.highlighted_summary(active_chain_id);
         let highlighted: Vec<_> = tm
             .highlighted_rows
             .iter()
@@ -250,6 +262,37 @@ impl WorkWorkbenchView {
                 flagged_untrusted: hl.flagged_untrusted,
             })
             .collect();
+        let guest_avail = self
+            .data_dir()
+            .map(|d| host_isolated_check_availability(&d))
+            .unwrap_or_else(|| {
+                HostIsolatedCheckAvailability::UnsupportedHost(
+                    "Profile data directory unavailable.".into(),
+                )
+            });
+        let microvm_ready = guest_avail.is_ready();
+        let microvm_needs_pack = matches!(
+            guest_avail,
+            HostIsolatedCheckAvailability::SupportedNeedsPack
+        );
+        let microvm_verified = wb.microvm_last_verified_ms.is_some();
+        let microvm_detail = if let Some(err) = wb.microvm_last_error.as_deref() {
+            format!("Last check failed: {err}")
+        } else if let Some(ms) = wb.microvm_last_verified_ms {
+            format!(
+                "Verified ({ms} ms) · {} · NIC-less 512 MiB disposable Linux sandbox.",
+                ExecutionBackendDescriptor::current().display_name
+            )
+        } else if microvm_ready {
+            format!(
+                "Ready · {} · NIC-less disposable Linux sandbox (starts on demand).",
+                ExecutionBackendDescriptor::current().display_name
+            )
+        } else {
+            guest_avail
+                .unavailable_message()
+                .unwrap_or_else(|| "Isolated Linux MicroVM is unavailable on this host.".into())
+        };
         let inp = TaskmarketViewInput {
             locked: s.locked,
             preview,
@@ -270,7 +313,7 @@ impl WorkWorkbenchView {
                 .map(|r| (r.row.id.as_str(), r.error.as_str())),
             snapshot: wb.snapshot.as_ref(),
             cloak_wallets: &wb.cloak_wallets,
-            active_chain_id: wb.active_chain_id(),
+            active_chain_id,
             wallet_configured: wb.wallet_configured(),
             is_enabled: wb.is_enabled(),
             has_legal_receipt: wb.has_legal_receipt(),
@@ -309,6 +352,11 @@ impl WorkWorkbenchView {
             recent_events: &wb.recent_events,
             highlighted_summary: &hl_summary,
             highlighted: &highlighted,
+            microvm_ready,
+            microvm_needs_pack,
+            microvm_verified,
+            microvm_busy: wb.microvm_busy,
+            microvm_detail: &microvm_detail,
         };
         let blocks = build_taskmarket_blocks(&inp);
         let dis = s.locked || op_busy;
@@ -320,8 +368,18 @@ impl WorkWorkbenchView {
             .zip(wb.withdraw_usd_input.clone());
         let bid_in = wb.bid_usd_input.clone();
         let pitch_in = wb.pitch_note_input.clone();
-        let sel_id = sel.as_ref().map(|r| (r.id.clone(), r.flagged_untrusted));
+        let sel_write_blocked = sel.as_ref().is_some_and(|r| {
+            r.flagged_untrusted
+                || r.public_brief.as_ref().is_some_and(|b| {
+                    b.is_expired() || b.is_closed_or_inactive() || b.is_wrong_chain(active_chain_id)
+                })
+        });
+        let sel_id = sel.as_ref().map(|r| (r.id.clone(), sel_write_blocked));
         let post_mode = wb.effective_post_mode();
+        let post_require_tap = wb.post_require_tap;
+        let post_tap_chain_ok = is_tap_supported_chain(active_chain_id);
+        let post_tap_ready =
+            wb.tap_status.as_ref().is_some_and(|t| t.ready_to_sign) || tm.tap_ready;
         let post_ins = (
             wb.post_title_input.clone(),
             wb.post_desc_input.clone(),
@@ -455,6 +513,59 @@ impl WorkWorkbenchView {
                             )
                         }),
                     );
+                    let tap_row = if post_tap_chain_ok {
+                        let tap_note = if post_tap_ready {
+                            concat!(
+                                "Visa TAP verified · RFC 9421 signing attaches on Create Request. ",
+                                "Escrow funds from OUSD wallet ($0 card check is identity only)."
+                            )
+                        } else {
+                            concat!(
+                                "Optional: require TAP-verified workers. Verify Visa TAP in ",
+                                "Setup & Wallet to attach RFC 9421 signing."
+                            )
+                        };
+                        UiSurface::col()
+                            .gap_1()
+                            .child(UiSurface::bar().child(Btn::v_toggle(
+                                "tm-post-require-tap",
+                                if post_require_tap {
+                                    "Require Visa TAP workers: On"
+                                } else {
+                                    "Require Visa TAP workers: Off"
+                                },
+                                post_require_tap,
+                                |v, cx| {
+                                    v.tm.wb.post_require_tap = !v.tm.wb.post_require_tap;
+                                    cx.notify();
+                                },
+                                cx,
+                            )))
+                            .child(UiSurface::quiet(tap_note, cx))
+                    } else {
+                        UiSurface::bar()
+                            .child(UiSurface::quiet(
+                                "Visa TAP worker gating runs on Tempo networks (4217 / 42431).",
+                                cx,
+                            ))
+                            .child(Btn::view(
+                                "tm-post-switch-tempo",
+                                "Switch to Tempo",
+                                Ghost,
+                                dis,
+                                |v, cx| {
+                                    v.tm_update_config(
+                                        TaskmarketConfigPatch {
+                                            chain_id: Some(TASKMARKET_TEMPO_CHAIN_ID),
+                                            ..TaskmarketConfigPatch::default()
+                                        },
+                                        "Switched Taskmarket network to Tempo Mainnet.",
+                                        cx,
+                                    );
+                                },
+                                cx,
+                            ))
+                    };
                     Some(
                         UiSurface::col()
                             .px_3()
@@ -468,6 +579,7 @@ impl WorkWorkbenchView {
                             )
                             .child(Input::new(pi).id("tm-post-private-terms"))
                             .child(modes)
+                            .child(tap_row)
                             .child(UiSurface::bar().child(Btn::v_primary(
                                 "tm-draft-prepare-task",
                                 "Validate & Prepare Create Task",

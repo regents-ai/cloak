@@ -439,16 +439,18 @@ pub fn is_verified_raster_media_bytes(mime_type: &str, file_name: &str, bytes: &
         || (is_webp && (m == "image/webp" || f.ends_with(".webp")))
 }
 
-/// Returns `true` for Taskmarket worker write endpoints that honor Visa TAP RFC 9421 signing.
+/// Returns `true` for Taskmarket write endpoints that honor Visa TAP RFC 9421 signing.
 pub fn is_tap_signable_write_path(path: &str) -> bool {
-    matches!(
-        path.trim(),
-        p if p.ends_with("/claim")
-            || p.ends_with("/submissions/from-keys")
-            || p.ends_with("/bids")
-            || p.ends_with("/pitches")
-            || p.ends_with("/entries")
-    )
+    let trimmed = path.trim().trim_end_matches('/');
+    trimmed == "/tasks"
+        || trimmed.ends_with("/tasks")
+        || trimmed.ends_with("/update")
+        || trimmed.ends_with("/claim")
+        || trimmed.ends_with("/submissions/from-keys")
+        || trimmed.ends_with("/bids")
+        || trimmed.ends_with("/pitches")
+        || trimmed.ends_with("/campaign/enter")
+        || trimmed.ends_with("/entries")
 }
 
 fn validate_tap_header_token(field: &str, raw: &str) -> Result<String, TaskmarketError> {
@@ -644,7 +646,11 @@ impl TaskmarketController {
             signature_agent: rec.and_then(|r| r.signature_agent.clone()),
             local_key_verified: local_ok,
             ready_to_sign: supported && local_ok,
-            pending_session: rec.and_then(|r| r.pending_session.clone()),
+            pending_session: if local_ok {
+                None
+            } else {
+                rec.and_then(|r| r.pending_session.clone())
+            },
             public_key_fingerprint: rec.map(|r| spki_fingerprint(&r.public_key_spki_b64url)),
             ..TapStatusSummary::default()
         }
@@ -694,15 +700,31 @@ impl TaskmarketController {
                         && j_str(&ks, &["trust"]).as_deref() == Some("verified")
                         && matches != Some(false);
                     let (vkey, expected_spki) = (tap_vault_key(self.config.chain_id, &wallet), r.public_key_spki_b64url.clone());
-                    if remote_ok != r.verified {
-                        if self.update_tap_record_if(&vkey, &expected_spki, None, |cur| { cur.verified = remote_ok; Ok(()) })?.is_none() {
+                    let needs_clear = remote_ok && r.pending_session.is_some();
+                    if remote_ok != r.verified || needs_clear {
+                        if self
+                            .update_tap_record_if(&vkey, &expected_spki, None, |cur| {
+                                cur.verified = remote_ok;
+                                if remote_ok {
+                                    cur.pending_session = None;
+                                }
+                                Ok(())
+                            })?
+                            .is_none()
+                        {
                             return Ok(self.tap_local_summary());
                         }
-                    } else if self.current_tap_record().is_none_or(|cur| cur.public_key_spki_b64url != expected_spki) {
+                    } else if self
+                        .current_tap_record()
+                        .is_none_or(|cur| cur.public_key_spki_b64url != expected_spki)
+                    {
                         return Ok(self.tap_local_summary());
                     }
                     summary.local_key_verified = remote_ok;
                     summary.ready_to_sign = remote_ok && !summary.reverification_required;
+                    if remote_ok {
+                        summary.pending_session = None;
+                    }
                 }
                 Err(e) => summary.error = Some(e.to_string()),
             }

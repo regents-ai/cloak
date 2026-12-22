@@ -1876,9 +1876,7 @@ impl WorkspaceWindow {
                     title,
                     (format!("open-provider-{}", key.id()), "Configure"),
                     cx,
-                    move |this, _, cx| {
-                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key))
-                    },
+                    move |this, _, cx| this.select_cloud_tab(CloudTab::Provider(key), cx),
                 );
                 let status = div()
                     .min_w_0()

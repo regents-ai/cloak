@@ -263,6 +263,7 @@ sub_route_enum! {
         Dolphin => "dolphin" | ["dphn", "dolphin-network", "dolphin_network"],
         Fireworks => "fireworks" | ["fireworks-ai", "fireworks_ai", "fireworksai"],
         Malibu => "malibu",
+        Antseed => "antseed" | ["antseed_buyer", "antseed-buyer"],
         Chutes => "chutes" | ["sn64"],
         Orbio => "orbio" | ["orbio_incognito", "orbio_gateway", "orbio-incognito", "orbio-gateway"],
         OpenGradient => "opengradient" | [

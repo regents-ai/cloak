@@ -979,11 +979,13 @@ impl WorkspaceWindow {
             });
             return;
         }
-        self.return_link = Some((return_label.into(), return_dest.clone()));
-        self.sync_current_nav_destination(return_dest, window, cx);
+        self.sync_current_nav_destination(return_dest.clone(), window, cx);
         self.traffic_inspector_open = false;
         self.agents_popover_open = false;
-        let _ = self.navigate_destination(target, window, cx);
+        if self.navigate_destination(target, window, cx) {
+            self.return_link = Some((return_label.into(), return_dest));
+            cx.notify();
+        }
     }
 
     pub(crate) fn is_sphere_hidden(&self, sphere: CloakSphere, cx: &mut App) -> bool {
@@ -1019,6 +1021,17 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.help_open {
+            if self.help_can_go_back(cx) {
+                self.help_go_back(cx);
+                return true;
+            }
+            if matches!(
+                self.nav_history_snapshot(cx).current,
+                Some(CloakDestination::Help { .. })
+            ) && self.navigate_back(window, cx)
+            {
+                return true;
+            }
             self.close_help_guide(window, cx);
             return true;
         }
@@ -2571,18 +2584,42 @@ impl WorkspaceWindow {
                 )
             }));
         let nav_history = self.nav_history_snapshot(cx);
+        let hidden_spheres = self.settings_hidden_spheres(cx);
+        let back_target = nav_history
+            .back
+            .iter()
+            .rev()
+            .find(|d| self.is_destination_visible(d, &hidden_spheres));
         let back_label = if self.help_open {
-            Some("previous page".to_owned())
+            if self.help_can_go_back(cx) {
+                Some("previous guide page".to_owned())
+            } else {
+                Some("previous screen".to_owned())
+            }
         } else if let Some((lbl, _)) = self.return_link.as_ref() {
             Some(lbl.clone())
         } else {
-            nav_history
-                .back
-                .last()
-                .and_then(|d| destination_sphere(d).map(|s| s.full_title().to_owned()))
+            back_target.map(|d| {
+                let chat_title = match d {
+                    CloakDestination::Chat { item_id: Some(tid) } => self
+                        .service
+                        .workspace_agent_snapshot()
+                        .thread_summaries
+                        .into_iter()
+                        .find(|t| t.id == *tid)
+                        .map(|t| t.title),
+                    _ => None,
+                };
+                crate::router::destination_back_label(d, chat_title.as_deref())
+            })
         };
-        let can_go_back = !sess.locked
-            && (self.help_open || self.return_link.is_some() || !nav_history.back.is_empty());
+        let back_shortcut = if self.service.platform_capabilities().os == "macos" {
+            "⌘["
+        } else {
+            "Ctrl+["
+        };
+        let can_go_back =
+            !sess.locked && (self.help_open || self.return_link.is_some() || back_target.is_some());
 
         h_flex()
             .id("cloak-top-status-bar")
@@ -2624,8 +2661,8 @@ impl WorkspaceWindow {
                     })
                     .when(can_go_back, |el| {
                         let tip = match back_label.as_deref() {
-                            Some(lbl) => format!("Back to {lbl} (⌘[)"),
-                            None => "Back (⌘[)".to_owned(),
+                            Some(lbl) => format!("Back to {lbl} ({back_shortcut})"),
+                            None => format!("Back ({back_shortcut})"),
                         };
                         el.child(
                             Button::new("topbar-nav-back")
@@ -2836,16 +2873,6 @@ impl WorkspaceWindow {
             }
         }
         let m = ev.keystroke.modifiers;
-        if (m.platform || m.control) && !m.alt && !m.shift && key == "[" {
-            let handled = self.follow_return_link(window, cx)
-                || (self.active_sphere == CloakSphere::Cloud && self.cloud_back_to_overview(cx))
-                || (self.active_sphere == CloakSphere::PrivateFunds
-                    && self.private_funds_back_to_overview(window, cx));
-            if handled {
-                cx.stop_propagation();
-                return;
-            }
-        }
         if (m.platform || m.control) && !m.shift && m.alt {
             let target = match key {
                 "2" => Some(CloakSphere::Local),
@@ -2860,7 +2887,9 @@ impl WorkspaceWindow {
                 return;
             }
         }
-        let _ = self.try_handle_sphere_shortcut(ev, window, cx);
+        if self.try_handle_sphere_shortcut(ev, window, cx) {
+            cx.stop_propagation();
+        }
     }
 }
 
