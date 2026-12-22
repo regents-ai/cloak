@@ -92,15 +92,10 @@ macro_rules! builder_struct {
 }
 
 mod assets;
-#[doc(hidden)]
-mod compat;
 mod controls;
 mod shell;
 mod tokens;
 mod workbenches;
-
-#[doc(hidden)]
-pub use compat::*;
 
 pub use assets::{BrandLogo, BrandMark, CloakAssets, LucideIcon};
 pub use controls::{

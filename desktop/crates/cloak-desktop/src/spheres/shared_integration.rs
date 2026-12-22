@@ -7,7 +7,6 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
@@ -21,9 +20,8 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
 };
 use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, Format, GalleryGrid, NoticeTone, PostureBanner, PrivacyBadgeTone, QrCard,
-    QrMatrix, Row, UiSurface, act_btn, btn, btn_pair, col, empty_state_card, gallery_search, pick,
-    quiet_value, section_heading_sm, wrap_bar,
+    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, PrivacyBadgeTone, QrCard,
+    QrMatrix, Row, UiSurface,
 };
 use gpui_kit::component::{WindowExt as _, button::Button, h_flex, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -522,130 +520,6 @@ pub(crate) fn qr_detail_row(
         .child(info)
 }
 
-type ExtraClearCb = Rc<dyn Fn(&mut Window, &mut App)>;
-
-#[derive(IntoElement)]
-pub(crate) struct SearchableGallery {
-    ids: [&'static str; 4],
-    copy: [&'static str; 4],
-    generation: u64,
-    heading: Option<(String, Option<usize>)>,
-    trailing_note: Option<&'static str>,
-    extra: Option<(Stateful<Div>, bool, ExtraClearCb)>,
-    card_width: (f32, f32, f32),
-    cards: Vec<(String, Stateful<Div>)>,
-}
-
-impl SearchableGallery {
-    /// `ids`: `[filter_id, grid_id, empty_id, clear_id]`,
-    /// `copy`: `[placeholder, clear_label, empty_title, empty_detail]`.
-    pub(crate) fn new(
-        ids: [&'static str; 4],
-        copy: [&'static str; 4],
-        generation: u64,
-        card_width: (f32, f32, f32),
-        cards: Vec<(String, Stateful<Div>)>,
-    ) -> Self {
-        Self {
-            ids,
-            copy,
-            generation,
-            heading: None,
-            trailing_note: None,
-            extra: None,
-            card_width,
-            cards,
-        }
-    }
-    pub(crate) fn heading(mut self, title: impl Into<String>, total: Option<usize>) -> Self {
-        self.heading = Some((title.into(), total));
-        self
-    }
-    pub(crate) fn trailing(mut self, note: &'static str) -> Self {
-        self.trailing_note = Some(note);
-        self
-    }
-    pub(crate) fn extra(
-        mut self,
-        bar: Stateful<Div>,
-        active: bool,
-        on_clear: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.extra = Some((bar, active, Rc::new(on_clear)));
-        self
-    }
-}
-
-impl RenderOnce for SearchableGallery {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let [filter_id, grid_id, empty_id, clear_id] = self.ids;
-        let [placeholder, clear_label, empty_title, empty_detail] = self.copy;
-        let (filter, search) = gallery_search(filter_id, placeholder, self.generation, window, cx);
-        let query = filter.read(cx).value().trim().to_lowercase();
-        let cards: Vec<_> = self
-            .cards
-            .into_iter()
-            .filter_map(|(h, c)| (query.is_empty() || h.contains(&query)).then_some(c))
-            .collect();
-        let filtered = self.extra.as_ref().is_some_and(|e| e.1) || !query.is_empty();
-        let top = match (self.heading, self.trailing_note) {
-            (Some((h, total)), _) => {
-                let title = match total {
-                    Some(t) if filtered => format!("{h} · {} of {t}", cards.len()),
-                    Some(_) => format!("{h} · {}", cards.len()),
-                    None => h,
-                };
-                wrap_bar()
-                    .justify_between()
-                    .child(section_heading_sm(title))
-                    .child(search)
-            }
-            (None, Some(note)) => wrap_bar()
-                .justify_between()
-                .child(search)
-                .child(quiet_value(note, cx).min_w_0().max_w_full()),
-            (None, None) => wrap_bar().justify_end().child(search),
-        };
-        let mk_clear = |f: Entity<InputState>, cb: Option<ExtraClearCb>| {
-            act_btn(clear_id, clear_label, Btn::Ghost, move |_, w, cx| {
-                f.update(cx, |s, cx| s.set_value("", w, cx));
-                if let Some(cb) = cb.as_ref() {
-                    cb(w, cx);
-                }
-            })
-        };
-        let has_extra = self.extra.is_some();
-        let (extra_bar, extra_cb) = match self.extra {
-            Some((bar, _, cb)) => (
-                Some(bar.when(filtered, |r| {
-                    r.child(mk_clear(filter.clone(), Some(cb.clone())))
-                })),
-                Some(cb),
-            ),
-            None => (None, None),
-        };
-        let body: AnyElement = if cards.is_empty() {
-            let clear = (!has_extra).then(|| mk_clear(filter, extra_cb).into_any_element());
-            empty_state_card(empty_id, empty_title, empty_detail, clear, cx).into_any_element()
-        } else {
-            let (min, max, gap) = self.card_width;
-            GalleryGrid {
-                id: grid_id,
-                min,
-                max,
-                gap,
-                cards,
-            }
-            .into_any_element()
-        };
-        col()
-            .gap(px(10.))
-            .child(top)
-            .when_some(extra_bar, |el, b| el.child(b))
-            .child(body)
-    }
-}
-
 /// Shared cross-platform GPUI confirmation dialog before opening any external web URL.
 ///
 /// Re-verifies live posture (`!locked`, `!offline_session_enforced`, `PrivateCloud`,
@@ -664,7 +538,7 @@ pub(crate) fn open_external_url_confirm_dialog(
             && !s.offline_session_enforced
             && s.security_profile == SecurityProfile::PrivateCloud
     };
-    let in_break_ui = cloak_ui_kit::break_ui_mode_for(&window_id, cx) != BreakUiMode::Normal;
+    let in_break_ui = BreakUiHarness::mode_for(&window_id, cx) != BreakUiMode::Normal;
     let sess = service
         .snapshot()
         .ok()
@@ -676,14 +550,14 @@ pub(crate) fn open_external_url_confirm_dialog(
         let copy_svc = svc.clone();
         let copy_win = window_id.clone();
         let copy_dis = in_break_ui || svc.snapshot().is_ok_and(|s| s.locked);
-        let copy = btn(
+        let copy = Btn::of(
             format!("{id_prefix}-copy"),
             "Copy Link",
             Btn::Ghost,
             copy_dis,
             move |_, w, cx| {
                 w.close_dialog(cx);
-                let ok = cloak_ui_kit::break_ui_mode_for(&copy_win, cx) == BreakUiMode::Normal
+                let ok = BreakUiHarness::mode_for(&copy_win, cx) == BreakUiMode::Normal
                     && copy_svc.snapshot().is_ok_and(|s| !s.locked);
                 if ok {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
@@ -693,14 +567,14 @@ pub(crate) fn open_external_url_confirm_dialog(
         let open_url = url.clone();
         let open_svc = svc.clone();
         let open_win = window_id.clone();
-        let open = btn(
+        let open = Btn::of(
             format!("{id_prefix}-open"),
             "Open Browser",
             Btn::Primary,
             sess.is_none(),
             move |_, w, cx| {
                 w.close_dialog(cx);
-                let ok = cloak_ui_kit::break_ui_mode_for(&open_win, cx) == BreakUiMode::Normal
+                let ok = BreakUiHarness::mode_for(&open_win, cx) == BreakUiMode::Normal
                     && !open_svc.is_fixture_mode()
                     && sess.is_some_and(|(g, e)| {
                         open_svc.snapshot().is_ok_and(|s| {
@@ -712,13 +586,13 @@ pub(crate) fn open_external_url_confirm_dialog(
                 }
             },
         );
-        let cancel = act_btn(
+        let cancel = Btn::act(
             format!("{id_prefix}-cancel"),
             "Cancel",
             Btn::Ghost,
             |_, w, cx| w.close_dialog(cx),
         );
-        let msg = pick(
+        let msg = Format::pick(
             sess.is_some(),
             "Your browser will connect directly outside Cloak.",
             "Browser access is unavailable in this mode.",
@@ -727,12 +601,12 @@ pub(crate) fn open_external_url_confirm_dialog(
             .title("Open external link?")
             .centered()
             .w(px(440.))
-            .child(quiet_value(msg, cx))
-            .child(cloak_ui_kit::selectable_text(
+            .child(UiSurface::quiet(msg, cx))
+            .child(UiSurface::selectable_text(
                 format!("{id_prefix}-url"),
                 url.clone(),
                 cx,
             ))
-            .footer(h_flex().gap_2().child(copy).child(btn_pair(cancel, open)))
+            .footer(h_flex().gap_2().child(copy).child(Btn::pair(cancel, open)))
     });
 }

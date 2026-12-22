@@ -26,8 +26,8 @@ use cloak_desktop_service::domains::workspace_agent::execution_guest::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, WindowStore, act_btn, btn,
-    btn_pair, quiet_value, row_sub, selectable_text,
+    BreakUiHarness, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, Row, UiSurface,
+    WindowStore,
 };
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -2073,38 +2073,46 @@ impl WorkspaceWindow {
             .get(pack.id)
             .map_or(RELEASES_FALLBACK_URL, |m| m.source_url.as_str())
             .to_owned();
-        let controls = Self::render_runtime_pack_action_btn(
-            pack,
-            &view,
-            row_id_prefix,
-            Btn::Primary,
-            cx,
-        );
+        let controls =
+            Self::render_runtime_pack_action_btn(pack, &view, row_id_prefix, Btn::Primary, cx);
         let url_for_dialog = source_url.clone();
         let open_allowed = !sess.locked
             && !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly
             && !self.is_any_break_ui_active(cx)
             && !self.service.is_fixture_mode();
-        let review_link = btn(
+        let review_link = Btn::of(
             format!("{row_id_prefix}-release-url-btn"),
             "Review Release URL…",
             Btn::Ghost,
             !open_allowed,
-            cx.listener(move |_, _, w, cx| {
+            cx.listener(move |this, _, w, cx| {
                 let target = url_for_dialog.clone();
+                let svc = this.service.clone();
+                let wid = this.window_id.clone();
                 w.open_dialog(cx, move |dialog, _, cx| {
                     let target_open = target.clone();
-                    let open = act_btn(
+                    let svc_open = svc.clone();
+                    let wid_open = wid.clone();
+                    let open = Btn::act(
                         "pack-release-url-open",
                         "Open Browser",
                         Btn::Primary,
                         move |_, w, cx| {
                             w.close_dialog(cx);
-                            cx.open_url(&target_open);
+                            let ok = BreakUiHarness::mode_for(&wid_open, cx) == BreakUiMode::Normal
+                                && !svc_open.is_fixture_mode()
+                                && svc_open.snapshot().is_ok_and(|s| {
+                                    !s.locked
+                                        && !s.offline_session_enforced
+                                        && s.security_profile != SecurityProfile::LocalOnly
+                                });
+                            if ok && !cfg!(test) {
+                                cx.open_url(&target_open);
+                            }
                         },
                     );
-                    let cancel = act_btn(
+                    let cancel = Btn::act(
                         "pack-release-url-cancel",
                         "Cancel",
                         Btn::Ghost,
@@ -2114,12 +2122,16 @@ impl WorkspaceWindow {
                         .title("Open GitHub release link?")
                         .centered()
                         .w(px(440.))
-                        .child(quiet_value(
+                        .child(UiSurface::quiet(
                             "Your browser will open this GitHub release URL directly outside Cloak.",
                             cx,
                         ))
-                        .child(selectable_text("pack-release-url-val", target.clone(), cx))
-                        .footer(btn_pair(cancel, open))
+                        .child(UiSurface::selectable_text(
+                            "pack-release-url-val",
+                            target.clone(),
+                            cx,
+                        ))
+                        .footer(Btn::pair(cancel, open))
                 });
             }),
         );
@@ -2130,7 +2142,7 @@ impl WorkspaceWindow {
             .pb_2()
             .gap_2()
             .items_center()
-            .child(div().flex_1().min_w_0().child(selectable_text(
+            .child(div().flex_1().min_w_0().child(UiSurface::selectable_text(
                 format!("{row_id_prefix}-source-url"),
                 format!("GitHub Release: {source_url}"),
                 cx,
@@ -2140,7 +2152,7 @@ impl WorkspaceWindow {
             .w_full()
             .min_w_0()
             .child(self.mount_runtime_packs_lifecycle_hook(cx))
-            .child(row_sub(
+            .child(Row::sub(
                 format!("{} ({pack_id})", pack.title),
                 view.detail,
                 controls,
