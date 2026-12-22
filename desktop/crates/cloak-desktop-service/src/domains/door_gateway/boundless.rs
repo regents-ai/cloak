@@ -44,7 +44,7 @@ impl DoorGatewayRuntime {
 
     /// A single service owns recovery across every open window. With no pending payments
     /// the worker sleeps on Door events. It can only request read-only transaction evidence.
-    pub(super) fn resume_boundless_payments(self: &Arc<Self>) {
+    fn resume_boundless_payments(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let mut changes = self.door_state.watch_activity();
         self.runtime_handle.spawn(async move {
@@ -76,6 +76,21 @@ impl DoorGatewayRuntime {
 }
 
 impl DesktopService {
+    /// Only the writable instance does this, before it accepts requests. A later
+    /// lock or policy change must not turn a live reservation into a crash recovery.
+    pub(crate) fn resume_payments_on_startup(&self) {
+        let rt = self.door_rt();
+        let spend = rt.door_state.reconcile_boundless_startup();
+        {
+            let mut g = self.lock_inner();
+            let host = g.ledger.reconcile_startup_operations().map_err(|e| {
+                DoorFailure::payment_required("host_ledger_reconcile_failed", e.to_string())
+            });
+            g.boundless.startup_error = spend.and(host).err();
+        }
+        rt.resume_boundless_payments();
+    }
+
     fn spawn_boundless_door_op<T, F, Fut>(
         &self,
         op: F,

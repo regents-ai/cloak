@@ -327,6 +327,7 @@ impl DesktopService {
             canon_dir != canon_ro
         });
         if !fixture_mode && !external_readonly {
+            svc.resume_payments_on_startup();
             svc.start_local_ipc(dir);
         }
         Ok(svc)

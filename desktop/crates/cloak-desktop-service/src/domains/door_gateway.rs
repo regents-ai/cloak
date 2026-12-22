@@ -1126,9 +1126,6 @@ impl DoorGatewayRuntime {
         });
         *lock_unpoison(&composite_tor_holder) = Arc::downgrade(&rt);
         rt.install_reworder();
-        if !fixture_mode && !has_external_readonly_host {
-            rt.resume_boundless_payments();
-        }
         // Door requests do not advance the ledger cursor. Wake the UI without passing request data.
         let mut activity = rt.door_state.watch_activity();
         let weak = Arc::downgrade(&rt);

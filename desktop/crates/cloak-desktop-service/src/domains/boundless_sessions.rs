@@ -282,6 +282,7 @@ pub(crate) struct ScopedBoundlessAgentPass {
 
 #[derive(Debug, Default)]
 pub(crate) struct BoundlessRuntimeState {
+    pub startup_error: Option<cloak_door::DoorFailure>,
     pub active_session: Option<BoundlessTaskSession>,
     pub active_passes: BTreeMap<Uuid, ScopedBoundlessAgentPass>,
     pub recent_receipts: VecDeque<BoundlessReceiptEntry>,

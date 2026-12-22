@@ -4991,7 +4991,6 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                              No payment was sent.",
                         )
                     })?;
-                    ensure_boundless_startup_reconciled(self.service.get(), &door)?;
                     sync_host_boundless_operations(self.service.get(), &door)?;
 
                     let (live_policy, principal_id, device_id) = {
@@ -5147,27 +5146,6 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
     }
 }
 
-fn ensure_boundless_startup_reconciled(
-    service: &DesktopService,
-    door: &DoorState,
-) -> Result<(), DoorFailure> {
-    let needs = {
-        let g = service.lock_inner();
-        g.ledger
-            .needs_startup_reconciliation()
-            .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?
-    };
-    if !needs {
-        return Ok(());
-    }
-    door.reconcile_boundless_startup()?;
-    let mut g = service.lock_inner();
-    g.ledger.reconcile_startup_operations().map_err(|e| {
-        DoorFailure::payment_required("host_ledger_reconcile_failed", e.to_string())
-    })?;
-    Ok(())
-}
-
 /// Syncs finalized `SpendLedger` payment/refund/expiry proofs into matching SQLite `HostLedger`
 /// `paid_operations` rows before admitting a new Nanocode Base x402 turn, and rejects retries
 /// while an interrupted/unreconciled Nanocode operation remains open.
@@ -5177,6 +5155,9 @@ fn sync_host_boundless_operations(
 ) -> Result<(), DoorFailure> {
     let receipts = door.all_spend_receipts();
     let mut g = service.lock_inner();
+    if let Some(error) = &g.boundless.startup_error {
+        return Err(error.clone());
+    }
     let ops = g
         .ledger
         .list_operations()
@@ -5956,9 +5937,7 @@ async fn execute_agent_inner(
     } else {
         let svc = Arc::new(AgentService::new(AgentServiceConfig::default()));
         svc.set_worker_binary(task.prepared.worker_bin.clone());
-        if peer_enabled_now
-            && let Some(data_dir) = peer_data_dir
-        {
+        if peer_enabled_now && let Some(data_dir) = peer_data_dir {
             svc.set_peer_tool_handler(Some(Arc::new(
                 crate::domains::peer_bridge::DesktopPeerToolHandler::new(
                     data_dir,
