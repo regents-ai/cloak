@@ -8,8 +8,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::ServiceSnapshot;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     EnsResolutionResult, LiveDefiPlanRequest, PrivacyPoolsReadiness, PrivateQuoteRequest,
-    RailConnectionState,
-    ZeroizingText,
+    RailConnectionState, ZeroizingText,
 };
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision, PrivateFundsRailId,
@@ -206,7 +205,11 @@ fn ppv2_readiness_hint(
             (false, false, "Prewarming proving circuits over Tor…".into())
         }
         _ if busy => (false, false, "Checking wallet status…".into()),
-        Some("install_runtime") => (false, false, "Install the Privacy Pools runtime pack.".into()),
+        Some("install_runtime") => (
+            false,
+            false,
+            "Install the Privacy Pools runtime pack.".into(),
+        ),
         Some("connect_tor") => (false, false, "Connect to Tor.".into()),
         Some("prewarm_circuits") => (
             false,
@@ -232,7 +235,11 @@ fn ppv2_readiness_hint(
             (true, false, format!("No spendable {asset} yet."))
         }
         Some("ready") => (true, true, format!("Enter the amount in {asset}.")),
-        _ => (false, false, "Refresh or Sync pool to check wallet readiness.".into()),
+        _ => (
+            false,
+            false,
+            "Refresh or Sync pool to check wallet readiness.".into(),
+        ),
     }
 }
 
@@ -894,7 +901,7 @@ impl WorkspaceWindow {
                 move |t, cx| {
                     t.pf_update(cx, |s| {
                         s.activity.page = target;
-                        s.rail_list_scroll = UniformListScrollHandle::new();
+                        s.rail_list_scroll = gpui_kit::component::VirtualListScrollHandle::new();
                     })
                 },
                 cx,
@@ -914,7 +921,7 @@ impl WorkspaceWindow {
             |s, f| {
                 s.activity.filter = f;
                 s.activity.page = 0;
-                s.rail_list_scroll = UniformListScrollHandle::new();
+                s.rail_list_scroll = gpui_kit::component::VirtualListScrollHandle::new();
             },
             cx,
         );
@@ -1542,10 +1549,8 @@ impl WorkspaceWindow {
         if live {
             let need_prewarm = ready.is_none_or(|r| !r.artifacts_ready);
             if need_prewarm {
-                let prewarm_dis = !net
-                    || !conn
-                    || busy
-                    || ready.is_some_and(|r| !r.worker_available);
+                let prewarm_dis =
+                    !net || !conn || busy || ready.is_some_and(|r| !r.worker_available);
                 presets = presets.child(v_btn(
                     "ppv2-prewarm",
                     pick(prewarming, "Prewarming…", "Prewarm Circuits"),
@@ -1636,7 +1641,10 @@ impl WorkspaceWindow {
                 format!("Resolved {n} → {a} [{badge}]")
             },
         );
-        let allocating = matches!(st.wallet_views.pending, Some((WalletRead::EphemeralAlloc, _)));
+        let allocating = matches!(
+            st.wallet_views.pending,
+            Some((WalletRead::EphemeralAlloc, _))
+        );
         let bridge_sub = match &st.ppv2.allocated_ephemeral {
             Some(ep) => format!(
                 "One-time address #{}: {} (disjoint from main EOA for Work/Cloud payouts)",
@@ -1756,7 +1764,10 @@ impl WorkspaceWindow {
         if let Some(ref ep) = st.ppv2.allocated_ephemeral {
             rows.push(self.render_receive_qr_row(
                 "ppv2-ephemeral-bridge",
-                format!("One-Time Bridge Deposit QR (#{} · {chain})", ep.address_index),
+                format!(
+                    "One-Time Bridge Deposit QR (#{} · {chain})",
+                    ep.address_index
+                ),
                 &ep.address,
                 panel,
                 cx,
@@ -1820,7 +1831,10 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let selectors = wrap_bar().justify_between().child(chain_bar).child(asset_bar);
+        let selectors = wrap_bar()
+            .justify_between()
+            .child(chain_bar)
+            .child(asset_bar);
         let notice = (live && st.ppv2.unknown_outcome_pending).then(|| {
             (
                 NoticeTone::SecurityOrange,
@@ -1856,7 +1870,10 @@ impl WorkspaceWindow {
             || st.cs.dispatch_gen.is_some()
             || st.runtime.status_gen.is_some();
         let syncing = matches!(st.wallet_views.pending, Some((WalletRead::RailgunSync, _)));
-        let prewarming = matches!(st.wallet_views.pending, Some((WalletRead::RailgunPrewarm, _)));
+        let prewarming = matches!(
+            st.wallet_views.pending,
+            Some((WalletRead::RailgunPrewarm, _))
+        );
         let amt_res = parse_positive_decimal_units(&st.amount_draft, decimals);
         let amt_disp = amt_res
             .as_ref()
@@ -2009,7 +2026,10 @@ impl WorkspaceWindow {
                 a.cached_circuits.len(),
                 middle_truncate(&a.pinned_commit, 10)
             ),
-            Some(a) => format!("{} circuit(s) missing; click Prewarm Artifacts.", a.missing_circuits.len()),
+            Some(a) => format!(
+                "{} circuit(s) missing; click Prewarm Artifacts.",
+                a.missing_circuits.len()
+            ),
             None => "Prewarm Groth16 circuit artifacts over Tor before proving.".into(),
         };
         let pool_actions = btn_pair(
@@ -2072,7 +2092,9 @@ impl WorkspaceWindow {
         } else if evm_addr.is_ok() {
             format!("Ready to quote shield or unshield of {amt_disp} on {chain}.")
         } else {
-            format!("Enter {asset} amount to shield, a 0zk address to send, or 0x/.eth to unshield.")
+            format!(
+                "Enter {asset} amount to shield, a 0zk address to send, or 0x/.eth to unshield."
+            )
         };
         let tx_actions = wrap_bar()
             .child(self.stage_btn(
@@ -2101,7 +2123,12 @@ impl WorkspaceWindow {
             ));
         let mut rows = vec![
             self.rail_runtime_status_row(st, cx),
-            pf_row(format!("RAILGUN Pool ({chain})"), sync_sub, pool_actions, cx),
+            pf_row(
+                format!("RAILGUN Pool ({chain})"),
+                sync_sub,
+                pool_actions,
+                cx,
+            ),
             pf_row(
                 "Groth16 Proving Artifacts",
                 art_note,
@@ -2116,7 +2143,10 @@ impl WorkspaceWindow {
             ),
             input_strip(self.input_fields(
                 st,
-                ("railgun-edit-ens-input", "Amount and 0zk / 0x / .eth recipient…"),
+                (
+                    "railgun-edit-ens-input",
+                    "Amount and 0zk / 0x / .eth recipient…",
+                ),
                 &[
                     ("railgun-amount-input", 116., |i| &i.amount),
                     ("railgun-ens-input", 180., |i| &i.recipient),
@@ -2190,7 +2220,10 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let selectors = wrap_bar().justify_between().child(chain_bar).child(asset_bar);
+        let selectors = wrap_bar()
+            .justify_between()
+            .child(chain_bar)
+            .child(asset_bar);
         let banner_msg = if is_main {
             "Sepolia is live end-to-end; Ethereum, Arbitrum, and Polygon execution stays \
              audit-gated until external broadcaster review completes."
@@ -2410,8 +2443,10 @@ impl WorkspaceWindow {
                 status_rows.push(pf_row(
                     "leanPCS / WHIR Experimental Probe",
                     st.preview.lean_pcs_status.as_ref().map_or_else(
-                        || "Query cloak-wallet read-only leanPCS posture (non-ZK lab status)."
-                            .into(),
+                        || {
+                            "Query cloak-wallet read-only leanPCS posture (non-ZK lab status)."
+                                .into()
+                        },
                         |lp| lp.note.clone(),
                     ),
                     check_btn,
@@ -3335,7 +3370,11 @@ impl WorkspaceWindow {
                         format!(
                             "{} · Mode: {}",
                             st.preview.defi_module.description(),
-                            pick(!st.preview.use_eoa_mode, "Safe v1.4.1 MultiSendCallOnly", "EOA")
+                            pick(
+                                !st.preview.use_eoa_mode,
+                                "Safe v1.4.1 MultiSendCallOnly",
+                                "EOA"
+                            )
                         )
                     }
                 });

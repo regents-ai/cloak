@@ -8,17 +8,15 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, Btn, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone, PageHeader,
-    PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
-    UiSurface, VirtualList,
+    BrandLogo, BrandMark, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone,
+    PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill,
+    ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    input::{Input, InputState},
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -69,14 +67,6 @@ pub(super) fn private_rail_pin_key(
     })
 }
 
-pub(super) fn inp_flex(id: &'static str, min_w: f32, state: &Entity<InputState>) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(min_w))
-        .max_w_full()
-        .child(Input::new(state).id(id))
-}
-
 pub(super) fn pf_row(
     title: impl Into<SharedString>,
     sub: impl Into<SharedString>,
@@ -102,11 +92,7 @@ pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
 }
 
 pub(super) fn input_strip(content: impl IntoElement) -> AnyElement {
-    UiSurface::bar()
-        .px_3()
-        .py_2()
-        .child(content)
-        .into_any_element()
+    Row::field_strip([content.into_any_element()])
 }
 
 fn rail_nav_button(
@@ -676,25 +662,21 @@ impl WorkspaceWindow {
         } else {
             format!("No entries match \"{}\".", st.filter_query).into()
         };
-        let list_body = VirtualList::or_empty(total == 0, empty_message, empty_sub, cx, |cx| {
-            let list = uniform_list(
-                format!("private-vlist-{}", active_rail.key()),
-                total,
-                move |range, _, cx| {
-                    range
-                        .map(|i| rail_list_row(&rows[i], i, active_rail, &weak_self, cx))
-                        .collect()
-                },
-            )
-            .track_scroll(&st.rail_list_scroll)
-            .size_full();
-            VirtualList::fixed(
-                format!("private-vframe-{}", active_rail.key()),
-                264.0,
-                list,
-                cx,
-            )
-        });
+        let list_body = VirtualList::uniform_or_empty(
+            format!("private-vlist-{}", active_rail.key()),
+            cx.entity(),
+            (total, 66.0, 264.0),
+            Some(&st.rail_list_scroll),
+            EmptyState::new(
+                format!("private-vempty-{}", active_rail.key()),
+                empty_message,
+                empty_sub,
+            ),
+            move |_, i, _, cx| {
+                rail_list_row(&rows[i], i, active_rail, &weak_self, cx).into_any_element()
+            },
+            cx,
+        );
         let filter_ctrl = (total > 5 || !st.filter_query.is_empty()).then(|| {
             let field = match st.inputs.as_ref() {
                 Some(inp) => SearchInput::field("pf-row-filter-input", &inp.filter, None, cx)

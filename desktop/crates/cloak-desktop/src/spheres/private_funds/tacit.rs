@@ -1,5 +1,4 @@
 use super::rail_panels::{RailPanel, funds_session_open};
-use super::shell::{inp_flex, input_strip};
 use super::*;
 use cloak_core::starfish::{self, MAX_ARCHIVE_BYTES as LIMIT, QUANTUM_STATUS_NOTICE};
 use cloak_core::starfish_journal::{
@@ -466,8 +465,14 @@ impl WorkspaceWindow {
         let check = action("tacit-pq", pq_l, blocked, Job::Pq);
         rows.push(Row::sub("ERC-8810 PQ Backup", pq, check, cx));
         rows.push(match &st.inputs {
-            Some(inp) => input_strip(inp_flex("tacit-address", 260., &inp.recipient)),
-            None => input_strip(self.edit_inputs("tacit-edit", "Enter Address…", cx)),
+            Some(inp) => Row::field_strip([UiSurface::flex_input(
+                "tacit-address",
+                260.,
+                &inp.recipient,
+                false,
+            )
+            .into_any_element()]),
+            None => Row::field_strip([self.edit_inputs("tacit-edit", "Enter Address…", cx)]),
         });
         let mut best = format!("Factory {CREATEX_FACTORY} · {} salts", t.vanity_iterations);
         if let Some(r) = &t.vanity_best {
