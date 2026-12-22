@@ -362,7 +362,10 @@ pub async fn download_and_verify_release(
             format_bytes_compact(written)
         ));
     }
-    let _ = tx.send(UpdateEvent::Verifying(release.clone())).await;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("Update download cancelled.".into());
+    }
+    let _ = tx.try_send(UpdateEvent::Verifying(release.clone()));
 
     let part_c = part_path.clone();
     let release = release.clone();

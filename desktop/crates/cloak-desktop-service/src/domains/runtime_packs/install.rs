@@ -431,6 +431,28 @@ pub fn remove_runtime_pack_files(data_dir: &Path, pack: RuntimePackSpec) -> Stri
     }
 }
 
+fn verify_live_pack_policy(
+    service: &Weak<DesktopService>,
+    policy: PackPolicy,
+    phase: &str,
+) -> Result<(), String> {
+    let svc = service
+        .upgrade()
+        .ok_or_else(|| format!("The workspace closed before {phase}."))?;
+    let snap = svc
+        .snapshot()
+        .map_err(|_| format!("Could not verify workspace settings before {phase}."))?;
+    if snap.locked || svc.has_external_readonly_host() {
+        return Err(format!(
+            "Operation blocked because the workspace is locked or read-only before {phase}."
+        ));
+    }
+    if policy != PackPolicy::from_snapshot(&snap) {
+        return Err(format!("Workspace settings changed before {phase}."));
+    }
+    Ok(())
+}
+
 pub async fn run_pack_verify_or_install(
     pack: RuntimePackSpec,
     data_dir: PathBuf,
@@ -469,23 +491,9 @@ pub async fn run_pack_verify_or_install(
     }
     let id = pack.id;
     let part_path = runtimes_dir.join(format!(".{id}-{}.tar.gz.part", Uuid::new_v4().simple()));
-    run_blocking_io(move || {
-        let service = service
-            .upgrade()
-            .ok_or("The workspace closed before the download.")?;
-        let snap = service
-            .snapshot()
-            .map_err(|_| "Could not verify download settings.")?;
-        if snap.locked || service.has_external_readonly_host() {
-            return Err("Downloads are unavailable in a locked or read-only workspace.");
-        }
-        if policy != PackPolicy::from_snapshot(&snap) {
-            return Err("Workspace settings changed before the download.");
-        }
-        Ok(())
-    })
-    .await?
-    .map_err(str::to_owned)?;
+    let service_pre = service.clone();
+    run_blocking_io(move || verify_live_pack_policy(&service_pre, policy, "the download"))
+        .await??;
     let tor = check_pack_download_policy(pack, &data_dir, policy).map_err(|(msg, _)| msg)?;
     let cancelled = |phase: &str| {
         (
@@ -517,12 +525,10 @@ pub async fn run_pack_verify_or_install(
     let io_res = run_blocking_io(move || {
         extract_verify_and_install_blocking(
             pack,
-            &data_io,
-            part.path(),
-            staging.path(),
+            (&data_io, part.path(), staging.path()),
             &sha_io,
             &required_pins,
-            &cancel,
+            (&service, policy, &cancel),
         )
     })
     .await?;
@@ -636,12 +642,10 @@ async fn stream_pack_archive(
 
 fn extract_verify_and_install_blocking(
     pack: RuntimePackSpec,
-    data_dir: &Path,
-    part_path: &Path,
-    staging_dir: &Path,
+    (data_dir, part_path, staging_dir): (&Path, &Path, &Path),
     expected_archive_sha: &str,
     required_pins: &[RuntimeManifestPin],
-    cancel: &Arc<AtomicBool>,
+    (service, policy, cancel): (&Weak<DesktopService>, PackPolicy, &Arc<AtomicBool>),
 ) -> Result<String, String> {
     let title = pack.title;
     check_cancelled(cancel)?;
@@ -717,6 +721,7 @@ fn extract_verify_and_install_blocking(
         }
     }
     check_cancelled(cancel)?;
+    verify_live_pack_policy(service, policy, "installation")?;
     install_verified_staging_files(data_dir, staging_dir, pack.id, required_pins)
         .map_err(|e| format!("Could not install verified files for '{title}': {e}"))?;
     Ok(first_part_prefix)

@@ -62,6 +62,8 @@ pub(crate) struct LocalIpcServer {
     shutdown: Arc<Notify>,
     task: JoinHandle<()>,
     cleanup_paths: Vec<PathBuf>,
+    #[cfg(unix)]
+    bound_socket_id: Option<(PathBuf, u64, u64)>,
 }
 
 impl LocalIpcServer {
@@ -74,15 +76,7 @@ impl LocalIpcServer {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
     ) -> io::Result<Self> {
-        let shutdown = Arc::new(Notify::new());
-        let (endpoint, task, cleanup_paths) =
-            platform_ipc::start_listener(data_dir, handle, weak_svc, Arc::clone(&shutdown))?;
-        Ok(Self {
-            endpoint,
-            shutdown,
-            task,
-            cleanup_paths,
-        })
+        platform_ipc::start_listener(data_dir, handle, weak_svc, Arc::new(Notify::new()))
     }
 }
 
@@ -90,6 +84,17 @@ impl Drop for LocalIpcServer {
     fn drop(&mut self) {
         self.shutdown.notify_waiters();
         self.task.abort();
+        #[cfg(unix)]
+        if let Some((ref path, dev, ino)) = self.bound_socket_id {
+            use std::os::unix::fs::MetadataExt as _;
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && !meta.file_type().is_symlink()
+                && meta.dev() == dev
+                && meta.ino() == ino
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
         for path in &self.cleanup_paths {
             if let Ok(meta) = fs::symlink_metadata(path)
                 && !meta.file_type().is_symlink()
@@ -113,7 +118,7 @@ struct IpcRequest {
     expected_generation: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct IpcResponse {
     version: u32,
@@ -131,19 +136,17 @@ impl IpcResponse {
         Self {
             version: IPC_PROTOCOL_VERSION,
             ok: true,
-            code: None,
-            error: None,
             data: Some(data),
+            ..Default::default()
         }
     }
 
     fn err(code: &'static str, error: impl Into<String>) -> Self {
         Self {
             version: IPC_PROTOCOL_VERSION,
-            ok: false,
             code: Some(code),
             error: Some(error.into()),
-            data: None,
+            ..Default::default()
         }
     }
 }
@@ -187,14 +190,6 @@ struct RedactedConnectedApp {
     pending_sync: bool,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EndpointDescriptor {
-    version: u32,
-    pid: u32,
-    endpoint: String,
-}
-
 pub(crate) fn dir_fingerprint16(dir: &Path) -> String {
     let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     sha256_hex(canon.to_string_lossy().as_bytes())[..16].to_owned()
@@ -202,11 +197,11 @@ pub(crate) fn dir_fingerprint16(dir: &Path) -> String {
 
 fn write_endpoint_descriptor(data_dir: &Path, endpoint: &str) -> io::Result<PathBuf> {
     let path = data_dir.join(IPC_ENDPOINT_FILE);
-    let payload = serde_json::to_vec(&EndpointDescriptor {
-        version: IPC_PROTOCOL_VERSION,
-        pid: std::process::id(),
-        endpoint: endpoint.to_owned(),
-    })
+    let payload = serde_json::to_vec(&json!({
+        "version": IPC_PROTOCOL_VERSION,
+        "pid": std::process::id(),
+        "endpoint": endpoint,
+    }))
     .map_err(|e| io::Error::other(e.to_string()))?;
     storage::write_owner_only_atomically(&path, &payload)?;
     Ok(path)
@@ -311,9 +306,12 @@ fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
             }
         }
         "lock" => {
-            if let Err(resp) =
-                check_optional_guards(svc, req.expected_generation, req.expected_policy_epoch)
-            {
+            if let Err(resp) = check_session_guards(
+                svc,
+                req.expected_generation,
+                req.expected_policy_epoch,
+                false,
+            ) {
                 return resp;
             }
             match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
@@ -326,12 +324,19 @@ fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
     }
 }
 
-fn check_optional_guards(
+fn check_session_guards(
     svc: &DesktopService,
     expected_gen: Option<u64>,
     expected_epoch: Option<u64>,
+    require_unlocked: bool,
 ) -> Result<(), IpcResponse> {
     let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if require_unlocked && g.meta.locked {
+        return Err(IpcResponse::err(
+            "locked",
+            "Unlock Cloak before changing the security profile.",
+        ));
+    }
     if let Some(gen_val) = expected_gen
         && g.meta.service_generation != gen_val
     {
@@ -369,26 +374,8 @@ fn handle_set_security_profile(svc: &DesktopService, req: &IpcRequest) -> IpcRes
             "set_security_profile requires expectedGeneration and expectedPolicyEpoch.",
         );
     };
-    {
-        let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.meta.locked {
-            return IpcResponse::err(
-                "locked",
-                "Unlock Cloak before changing the security profile.",
-            );
-        }
-        if g.meta.service_generation != expected_gen {
-            return IpcResponse::err(
-                "stale_generation",
-                "Service generation changed. Refresh status before updating profile.",
-            );
-        }
-        if g.meta.policy_epoch != expected_epoch {
-            return IpcResponse::err(
-                "stale_policy_epoch",
-                "Policy epoch changed. Refresh status before updating profile.",
-            );
-        }
+    if let Err(resp) = check_session_guards(svc, Some(expected_gen), Some(expected_epoch), true) {
+        return resp;
     }
     match svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(profile)) {
         Ok(_) => json_ok(build_status_payload(svc)),
@@ -414,8 +401,8 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
             .take((MAX_IPC_FRAME_BYTES + 1) as u64)
             .read_until(b'\n', &mut line)
             .await;
-        let response = match read_res {
-            Ok(0) => return,
+        let resp = match read_res {
+            Ok(0) | Err(_) => return,
             Ok(n) if n > MAX_IPC_FRAME_BYTES => {
                 IpcResponse::err("frame_too_large", "IPC request exceeds 64 KiB limit.")
             }
@@ -423,15 +410,15 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 Ok(text) => handle_request(&weak_svc, text.trim()),
                 Err(_) => IpcResponse::err("invalid_utf8", "IPC request must be valid UTF-8."),
             },
-            Err(_) => return,
         };
-        let Ok(mut out) = serde_json::to_vec(&response) else {
+        let Ok(mut out) = serde_json::to_vec(&resp) else {
             return;
         };
         if out.len() + 1 > MAX_IPC_FRAME_BYTES {
-            let fallback =
-                IpcResponse::err("response_too_large", "IPC response exceeded 64 KiB limit.");
-            let Ok(encoded) = serde_json::to_vec(&fallback) else {
+            let Ok(encoded) = serde_json::to_vec(&IpcResponse::err(
+                "response_too_large",
+                "IPC response exceeded 64 KiB limit.",
+            )) else {
                 return;
             };
             out = encoded;
@@ -447,7 +434,7 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(unix)]
 mod platform_ipc {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixStream as StdUnixStream;
     use tokio::net::UnixListener;
 
@@ -473,29 +460,44 @@ mod platform_ipc {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
         shutdown: Arc<Notify>,
-    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+    ) -> io::Result<LocalIpcServer> {
         let (path, write_descriptor) = socket_path(data_dir);
         let parent = path
             .parent()
             .ok_or_else(|| io::Error::other("invalid IPC socket path"))?;
         storage::reject_symlink_path(parent)?;
         storage::make_owner_only_dir(parent)?;
+        let owner_uid = unsafe { libc::geteuid() };
         if let Ok(meta) = fs::symlink_metadata(&path) {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink()
+                || !meta.file_type().is_socket()
+                || meta.uid() != owner_uid
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "refusing symlink at IPC socket path",
+                    "refusing non-socket, symlink, or unowned path at IPC socket",
                 ));
             }
-            if StdUnixStream::connect(&path).is_ok() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "another cloakd IPC server is already listening on this profile",
-                ));
+            match StdUnixStream::connect(&path) {
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "another cloakd IPC server is already listening on this profile",
+                    ));
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    let _ = fs::remove_file(&path);
+                }
+                Err(e) => return Err(e),
             }
-            let _ = fs::remove_file(&path);
         }
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        storage::reject_symlink_path(&tmp)?;
         let _ = fs::remove_file(&tmp);
         let _enter = handle.enter();
         let listener = UnixListener::bind(&tmp)?;
@@ -505,31 +507,34 @@ mod platform_ipc {
             let _ = fs::remove_file(&tmp);
             return Err(err);
         }
-        let mut cleanup_paths = vec![path.clone()];
+        let bound_socket_id = fs::symlink_metadata(&path)
+            .ok()
+            .map(|m| (path.clone(), m.dev(), m.ino()));
+        let mut cleanup_paths = Vec::new();
         let endpoint = path.display().to_string();
         if write_descriptor && let Ok(desc_path) = write_endpoint_descriptor(data_dir, &endpoint) {
             cleanup_paths.push(desc_path);
         }
-        let owner_uid = unsafe { libc::geteuid() };
+        let task_shutdown = Arc::clone(&shutdown);
         let task = handle.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = shutdown.notified() => break,
+                    _ = task_shutdown.notified() => break,
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else { continue };
-                        let authorized = stream
-                            .peer_cred()
-                            .map(|cred| cred.uid() == owner_uid)
-                            .unwrap_or(false);
-                        if !authorized {
-                            continue;
-                        }
-                        tokio::spawn(serve_connection(stream, weak_svc.clone()));
+                        let ok = stream.peer_cred().map(|c| c.uid() == owner_uid).unwrap_or(false);
+                        if ok { tokio::spawn(serve_connection(stream, weak_svc.clone())); }
                     }
                 }
             }
         });
-        Ok((endpoint, task, cleanup_paths))
+        Ok(LocalIpcServer {
+            endpoint,
+            shutdown,
+            task,
+            cleanup_paths,
+            bound_socket_id,
+        })
     }
 }
 
@@ -644,7 +649,7 @@ mod platform_ipc {
         handle: &tokio::runtime::Handle,
         weak_svc: WeakDesktopService,
         shutdown: Arc<Notify>,
-    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+    ) -> io::Result<LocalIpcServer> {
         let sid = current_user_sid()?;
         let name = format!(
             r"\\.\pipe\sh.regents.cloak.desktop.daemon.{sid}.{}",
@@ -657,10 +662,11 @@ mod platform_ipc {
             cleanup_paths.push(desc_path);
         }
         let pipe_name = name.clone();
+        let task_shutdown = Arc::clone(&shutdown);
         let task = handle.spawn(async move {
             loop {
                 tokio::select! {
-                    _ = shutdown.notified() => break,
+                    _ = task_shutdown.notified() => break,
                     conn = waiting.connect() => {
                         let Ok(next) = create_pipe(&pipe_name, &sid, false) else { break };
                         let inst = std::mem::replace(&mut waiting, next);
@@ -671,7 +677,12 @@ mod platform_ipc {
                 }
             }
         });
-        Ok((name, task, cleanup_paths))
+        Ok(LocalIpcServer {
+            endpoint: name,
+            shutdown,
+            task,
+            cleanup_paths,
+        })
     }
 }
 
@@ -684,7 +695,7 @@ mod platform_ipc {
         _: &tokio::runtime::Handle,
         _: WeakDesktopService,
         _: Arc<Notify>,
-    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+    ) -> io::Result<LocalIpcServer> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "local IPC is unsupported on this platform",
