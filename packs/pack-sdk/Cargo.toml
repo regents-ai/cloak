@@ -1,0 +1,14 @@
+[package]
+name = "cloak-pack-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Lean declarative PackManifestV1 contract and shared safety helpers for optional Regents Cloak packs."
+
+[dependencies]
+cloak-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true

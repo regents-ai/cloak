@@ -32,7 +32,7 @@ use crate::approval_contract::{APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV
 use crate::credentials::keccak256;
 use crate::security_profile::SecurityProfile;
 use crate::storage::{self, read_bounded_regular_file_if_present, reject_symlink_path};
-use crate::taskmarket_tempo::{
+use crate::net_transport::{
     PinnedHttpClientOptions, SafePinnedDnsResolver, TorSocksResolver,
     is_always_blocked_metadata_host, is_explicit_loopback_host, is_non_public_ip,
     isolate_socks5_url, resolve_and_pin_host_addrs,

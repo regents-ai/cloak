@@ -1515,6 +1515,8 @@ dependencies = [
  "chrono",
  "cloak-core",
  "cloak-desktop-service",
+ "cloak-pack-science-notebooks",
+ "cloak-pack-sdk",
  "cloak-platform",
  "cloak-preferences",
  "cloak-ui-kit",
@@ -1625,6 +1627,31 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "cloak-pack-science-notebooks"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "smol",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "cloak-pack-sdk"
+version = "0.12.0"
+dependencies = [
+ "cloak-core",
+ "serde",
+ "serde_json",
+ "zeroize",
 ]
 
 [[package]]

@@ -22,6 +22,8 @@ cloak-agent-client = { path = "../core/crates/cloak-agent-client" }
 cloak-core = { path = "../core/crates/cloak-core" }
 cloak-door = { path = "../core/crates/cloak-door" }
 cloak-model-share = { path = "../core/crates/cloak-model-share" }
+cloak-pack-science-notebooks = { path = "../packs/science-notebooks" }
+cloak-pack-sdk = { path = "../packs/pack-sdk" }
 cloak-platform = { path = "crates/cloak-platform" }
 cloak-preferences = { path = "../core/crates/cloak-preferences" }
 cloak-ui-kit = { path = "crates/cloak-ui-kit" }
