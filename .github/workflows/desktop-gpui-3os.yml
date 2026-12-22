@@ -30,7 +30,7 @@ env:
 jobs:
   macos-arm64:
     name: macOS arm64 (GPUI Clippy, Tests & Dev Bundle Check)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - name: Checkout repository
