@@ -3,15 +3,12 @@
 
 use super::darkbloom::is_apple_silicon_host;
 use super::schema::{LiveLoadState, PlatformSupportKind, WORK_TAB_SPECS, WorkTabId};
-use super::shell::app_shell::choice_set;
-use super::state::{AntseedOfferSort, AntseedProjectNav, Cx, WorkWorkbenchView};
-use crate::spheres::settings::SettingsAnchor;
+use super::state::{Cx, WorkWorkbenchView};
 use crate::state::{AppSession, gallery};
-use cloak_core::security_profile::SecurityProfile;
 use cloak_ui_kit::{
     Btn, Format, GalleryGrid, MetricStrip, NoticeTone, PostureBanner, Row, UiSurface,
 };
-use gpui_kit::component::{Disableable as _, h_flex};
+use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -71,33 +68,7 @@ pub(super) fn snapshot_prompt<T>(
     ))
 }
 
-fn preflight_banner(note: Option<&(bool, String)>, cx: &App) -> Option<Div> {
-    let (ok, m) = note?;
-    let t = super::pick(*ok, NoticeTone::InfoBlue, NoticeTone::ErrorRed);
-    Some(PostureBanner::new(t, m.clone()).render(cx))
-}
-
 impl WorkWorkbenchView {
-    pub(super) fn antseed_proposal_row(
-        &self,
-        (id, label, act, title): (&'static str, &str, &'static str, &str),
-        step: Option<String>,
-        dis: bool,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let detail = step.unwrap_or_else(|| "Requires owner approval.".into());
-        let proposal = title.to_owned();
-        Row::view_action(
-            title.to_owned(),
-            detail,
-            (id, label.to_owned(), Btn::Primary, dis),
-            move |this: &mut Self, cx: &mut Cx| {
-                this.stage_antseed_owner_proposal(act, &proposal, cx)
-            },
-            cx,
-        )
-    }
-
     pub(crate) fn render_domain_panel(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
         use WorkTabId as T;
         match self.active_tab {
@@ -268,135 +239,6 @@ impl WorkWorkbenchView {
                 .child(heatmap)
                 .child(summary)
         }
-    }
-
-    pub(super) fn render_antseed_network_tab(
-        &self,
-        s: &AppSession,
-        nav: &AntseedProjectNav,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let mkt = self.read_only_antseed_offers(s, nav, cx);
-        let via_tor = self.antseed_via_tor(s);
-        let required = s.security_profile == SecurityProfile::AnonCloud;
-        let feed = Btn::v_toggle(
-            "antseed-feed-tor",
-            Format::pick(via_tor, "Feed: Tor", "Feed: Direct HTTPS"),
-            via_tor,
-            |view: &mut Self, cx| {
-                view.invalidate_in_flight();
-                view.local.antseed_via_tor = !view.local.antseed_via_tor;
-                view.local.antseed_market_note = None;
-                cx.notify();
-            },
-            cx,
-        )
-        .disabled(required);
-        let refresh = Btn::v_primary(
-            "antseed-refresh",
-            Format::pick(self.refresh_busy, "Loading…", "Refresh"),
-            !self.antseed_market_allowed(s) || self.refresh_busy,
-            Self::refresh_antseed_market,
-            cx,
-        );
-        let updated = mkt
-            .updated_at
-            .as_deref()
-            .and_then(|t| t.parse().ok())
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map(|t| format!("Updated {}", t.format("%Y-%m-%d %H:%M UTC")))
-            .unwrap_or_else(|| "Refresh to load the latest offers.".into());
-        let mut rows = vec![Row::sub("Antscan", updated, Btn::pair(feed, refresh), cx)];
-        let net_profile =
-            !s.offline_session_enforced && s.security_profile != SecurityProfile::LocalOnly;
-        if net_profile && via_tor && !s.tor_available {
-            let text = Format::pick(
-                required,
-                "Anonymous cloud requires Tor. Start Tor in Settings.",
-                "Feed: Tor is on. Switch to Direct HTTPS or start Tor in Settings.",
-            );
-            let open =
-                cx.listener(|t, _, w, cx| t.open_global_settings(SettingsAnchor::Tor, w, cx));
-            let warning = PostureBanner::new(NoticeTone::SecurityOrange, "Tor is off")
-                .body(text)
-                .action(Btn::ghost("antseed-tor-settings", "Open Settings…", open))
-                .render(cx);
-            rows.push(warning.into_any_element());
-        }
-        if let Some(note) = preflight_banner(self.local.antseed_market_note.as_ref(), cx) {
-            rows.push(note.into_any_element());
-        }
-        let qt = nav.network_query.trim();
-        let q = Format::pick(qt.is_empty(), "(none)", qt);
-        let flt = choice_set(
-            "antseed-net-filter",
-            &[(false, "All offers"), (true, "Browse free offers")],
-            nav.free_only,
-            |t: &mut Self, free, cx| {
-                t.antseed_nav_mut().free_only = free;
-                cx.notify();
-            },
-            cx,
-        );
-        let srt = choice_set(
-            "antseed-net-sort",
-            AntseedOfferSort::ITEMS,
-            nav.sort,
-            |t: &mut Self, sort, cx| {
-                t.antseed_nav_mut().sort = sort;
-                cx.notify();
-            },
-            cx,
-        );
-        let sub = format!(
-            "Filter: {} · Query: {q} · Showing {}",
-            Format::pick(nav.free_only, "Free offers only", "All offers"),
-            Format::plural(mkt.offers.len(), "offer", "offers"),
-        );
-        rows.push(Row::sub(
-            "Offer Filter & Sort",
-            sub,
-            Btn::pair(flt, srt),
-            cx,
-        ));
-        if let Some(err) = mkt.error {
-            rows.push(Row::kv_sub("Market Search Status", err, "Blocked", cx));
-        } else if mkt.offers.is_empty() {
-            let message = if !mkt.has_cache {
-                "Select Refresh to load offers from Antscan."
-            } else if nav.free_only || !qt.is_empty() {
-                "No offers match the current filters."
-            } else {
-                "Antscan returned no offers. Try refreshing later."
-            };
-            let row = Row::custom(
-                "Network Offers",
-                Some(message.into()),
-                UiSurface::quiet("0 offers", cx),
-                cx,
-            )
-            .id("antseed-market-empty")
-            .role(Role::Status)
-            .aria_label(message)
-            .test_support();
-            rows.push(row.into_any_element());
-        } else {
-            let selected = nav.selected_offer.as_ref().map(|o| &o.offer_id);
-            for (ix, o) in mkt.offers.into_iter().enumerate() {
-                let active = selected == Some(&o.offer_id);
-                let label = Format::pick(active, "Selected · Use", "Use offer");
-                let det = format!("{} · {} · {}ms", o.provider_id, o.price_label, o.latency_ms);
-                let ttl = format!("{} · {}", o.label, o.model_id);
-                let name = format!("{label} · {ttl} · {}", o.provider_id);
-                let kind = super::pick(active, Btn::Primary, Btn::Ghost);
-                let cb =
-                    cx.listener(move |t, _, _, cx| t.select_antseed_offer_for_use(o.clone(), cx));
-                let button = Btn::act(format!("antseed-offer-use-{ix}"), label, kind, cb)
-                    .accessibility_label(name);
-                rows.push(Row::sub(ttl, det, button, cx));
-            }
-        }
-        UiSurface::group_rows("antseed-network-group", rows, cx).into_any_element()
     }
 
     fn render_malibu_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {

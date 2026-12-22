@@ -1,77 +1,88 @@
-//! Modular `Local -> Swarm` tools: Tor/`.onion` mirrors, Live Browse, Endangered Rescue,
-//! PirateFace quant picker, MCP proposals inbox, Seeding Policy, Pack Local Dir (v1.1),
-//! and zero-network Inspect / SHA-256 `find` / BEP-44 & NIP-35 pointer verification.
+//! Modular `Local -> Swarm` GPUI tools backed by `cloak-pack-p2p-serving`.
 
+#[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::break_ui::{SwarmCatalogRow, swarm_rows_for_mode};
+#[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::content_tools::read_input_trimmed;
+#[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::models_swarm::{
     PendingSwarmTarget, SeedSetting, SwarmDownloads, SwarmGen, SwarmUiState,
-    bind_swarm_window_lifecycle, catalog_notice, choice_strip, format_swarm_catalog_row_meta,
-    model_card, percent_u64, remaining_seed_budget, swarm_ui_entity, swarm_warnings,
+    bind_swarm_window_lifecycle, catalog_notice, choice_strip, model_card, percent_u64,
+    remaining_seed_budget, swarm_ui_entity,
 };
+#[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::registry::{
     LocalPage, blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
     render_virtual_or_empty, vrow_line,
 };
+#[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::state::{
     LocalUiState, SwarmMirrorChoice, SwarmToolsTab, SwarmTransportMode, local_ui_entity,
 };
+#[cfg(feature = "pack-p2p-serving")]
 use crate::state::CloakSphere;
+#[cfg(feature = "pack-p2p-serving")]
 use crate::workspace::WorkspaceWindow;
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_desktop_service::domains::model_share::{
     CommittedInstallRecord, CrossSeedMatchedFile, DownloadTransportMode, LiveTransferStatus,
     ModelShareService, NostrFaceCatalogResponse, OPENFACE_TOR_ONION_MIRROR,
     OfflineSha256LookupResult, OpenFaceBrowseQuery, OpenFaceBrowseRow, PirateFaceHomeResponse,
     RemoteLookupStatus, SeedingPolicyConfig, SeedingPolicyPreset, SwarmInspectResult,
-    SwarmPirateFaceStartInput, VerifiedNostrFaceEvent, VerifiedServerlessPointer,
-    is_active_transfer_phase, sandbox_posture_short_label,
+    SwarmPirateFaceStartInput, VerifiedServerlessPointer, is_active_transfer_phase,
+    sandbox_posture_short_label,
 };
+#[cfg(feature = "pack-p2p-serving")]
+use cloak_pack_p2p_serving::swarm::{
+    format_serverless_summary, format_swarm_catalog_row_meta, nostrface_format_hint,
+    nostrface_warnings, parse_include_patterns, swarm_warnings,
+};
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{
     BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, MeterCard, MetricStrip, NoticeTone,
     PageHeader, PrivacyBadgeTone, Row, StatusPill, UiSurface,
 };
+#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{
     VirtualListScrollHandle,
     button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
 };
+#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::prelude::FluentBuilder as _;
+#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::*;
+#[cfg(feature = "pack-p2p-serving")]
 use std::future::Future;
+#[cfg(feature = "pack-p2p-serving")]
 use std::path::PathBuf;
 
+#[cfg(feature = "pack-p2p-serving")]
 const PACK_LICENSES: &[(&str, &str)] = &[
     ("Apache-2.0", "Apache-2.0"),
     ("MIT", "MIT"),
     ("BSD-3-Clause", "BSD-3-Clause"),
     ("CC0-1.0", "CC0-1.0"),
 ];
-
+#[cfg(feature = "pack-p2p-serving")]
 const SEED_PRESETS: &[(SeedingPolicyPreset, &str)] = &[
     (SeedingPolicyPreset::Conservative, "Conservative"),
     (SeedingPolicyPreset::Polite, "Polite"),
     (SeedingPolicyPreset::Contributor, "Contributor"),
     (SeedingPolicyPreset::Custom, "Custom"),
 ];
-
+#[cfg(feature = "pack-p2p-serving")]
 const TOOL_TABS: &[(SwarmToolsTab, &str)] = &[
     (SwarmToolsTab::SeedingPolicy, "Seeding Policy"),
     (SwarmToolsTab::PackLocalDir, "Pack Local Dir"),
     (SwarmToolsTab::InspectVerify, "Inspect & Verify"),
 ];
 
-pub(super) fn parse_include_patterns(raw: &str) -> Vec<String> {
-    raw.split(|c: char| c == ',' || c.is_whitespace())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .take(16)
-        .collect()
-}
-
-pub(super) fn resolve_mirror_and_tor(
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) fn resolve_mirror_and_tor(
     ui: &LocalUiState,
     custom_mirror: &str,
     anon_tor: bool,
@@ -79,20 +90,21 @@ pub(super) fn resolve_mirror_and_tor(
     match ui.swarm_mirror {
         SwarmMirrorChoice::TorOnion => (Some(OPENFACE_TOR_ONION_MIRROR.into()), true),
         SwarmMirrorChoice::CustomHttps => {
-            let trimmed = custom_mirror.trim();
+            let t = custom_mirror.trim();
             (
-                (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                (!t.is_empty()).then(|| t.to_owned()),
                 anon_tor || ui.swarm_via_tor,
             )
         }
         SwarmMirrorChoice::OpenFaceCo => {
-            let via_tor = anon_tor || ui.swarm_via_tor;
-            (via_tor.then(|| OPENFACE_TOR_ONION_MIRROR.into()), via_tor)
+            let tor = anon_tor || ui.swarm_via_tor;
+            (tor.then(|| OPENFACE_TOR_ONION_MIRROR.into()), tor)
         }
     }
 }
 
-pub(super) fn set_input_text(
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) fn set_input_text(
     input: &Option<Entity<InputState>>,
     value: &str,
     window: &mut Window,
@@ -100,10 +112,11 @@ pub(super) fn set_input_text(
 ) {
     if let Some(inp) = input {
         let val = value.to_owned();
-        inp.update(cx, |state, cx| state.set_value(val, window, cx));
+        inp.update(cx, |s, cx| s.set_value(val, window, cx));
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn mutate_seeding_policy(
     this: &mut WorkspaceWindow,
     cx: &mut Context<WorkspaceWindow>,
@@ -120,6 +133,7 @@ fn mutate_seeding_policy(
     this.update_local_ui(cx, |u| u.swarm_upload_kib_s = cap);
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn tool_card(
     id: &'static str,
     title: &'static str,
@@ -135,6 +149,7 @@ fn tool_card(
         .child(controls)
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn format_inspect_summary(insp: &SwarmInspectResult) -> String {
     let opt = |h: &Option<String>, n| {
         h.as_deref()
@@ -166,48 +181,7 @@ fn format_inspect_summary(insp: &SwarmInspectResult) -> String {
     }
 }
 
-fn format_serverless_summary(ptr: &VerifiedServerlessPointer) -> String {
-    match ptr {
-        VerifiedServerlessPointer::Bep44(b) => format!(
-            "Verified BEP-44 DHT pointer · seq {} · rev {} · {} · v1 {} · v2 {} · {}",
-            b.seq,
-            Format::middle_truncate(&b.revision, 12),
-            Format::bytes(b.size_bytes),
-            Format::middle_truncate(&b.infohash_v1, 14),
-            Format::middle_truncate(&b.infohash_v2, 14),
-            Format::pick(
-                b.trusted_official_witness,
-                "Official pinned witness",
-                "Unpinned key"
-            ),
-        ),
-        VerifiedServerlessPointer::NostrNip35(n) => format!(
-            "Verified Nostr NIP-35 event · {} ({}) · rev {} · v2 {} · {}",
-            Format::middle_truncate(&n.repo_id, 44),
-            n.repo_type,
-            Format::middle_truncate(&n.revision, 12),
-            Format::middle_truncate(&n.witness_pointer.infohash_v2, 14),
-            Format::pick(
-                n.witness_pointer.trusted_official_witness,
-                "Official pinned witness",
-                "Unpinned key"
-            ),
-        ),
-        VerifiedServerlessPointer::NostrFace(nf) => format!(
-            "Verified NostrFace BIP-340 event · {} · rev {} · {} · v2 {} · {}",
-            Format::middle_truncate(&nf.repo_id, 44),
-            Format::middle_truncate(&nf.revision, 12),
-            Format::bytes(nf.total_size_bytes),
-            Format::middle_truncate(&nf.infohash_v2, 14),
-            Format::pick(
-                nf.trusted_official_indexer,
-                "Official NostrFace indexer",
-                "Unpinned indexer"
-            ),
-        ),
-    }
-}
-
+#[cfg(feature = "pack-p2p-serving")]
 impl WorkspaceWindow {
     fn read_local_field(
         &self,
@@ -271,10 +245,10 @@ impl WorkspaceWindow {
         self.spawn_swarm_tokio(slot, fut, done, cx);
     }
 
-    pub(super) fn current_mirror_and_tor(&self, cx: &mut Context<Self>) -> (Option<String>, bool) {
+    pub(crate) fn current_mirror_and_tor(&self, cx: &mut Context<Self>) -> (Option<String>, bool) {
         let anon_tor = self.session.read(cx).security_profile == SecurityProfile::AnonCloud;
-        let ui = local_ui_entity(&self.window_id, cx);
-        let ui = ui.read(cx);
+        let ui_ent = local_ui_entity(&self.window_id, cx);
+        let ui = ui_ent.read(cx);
         resolve_mirror_and_tor(
             ui,
             &read_input_trimmed(&ui.swarm_mirror_custom_input, cx),
@@ -282,11 +256,11 @@ impl WorkspaceWindow {
         )
     }
 
-    pub(super) fn current_include_patterns(&self, cx: &mut Context<Self>) -> Vec<String> {
+    pub(crate) fn current_include_patterns(&self, cx: &mut Context<Self>) -> Vec<String> {
         parse_include_patterns(&self.read_local_field(|u| &u.swarm_include_input, cx))
     }
 
-    pub(super) fn trigger_openface_live_browse(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_openface_live_browse(&mut self, cx: &mut Context<Self>) {
         let query_text = self.read_local_field(|u| &u.swarm_filter_input, cx);
         let lower = query_text.to_lowercase();
         self.spawn_swarm_browse(
@@ -317,7 +291,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_openface_endangered_fetch(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_openface_endangered_fetch(&mut self, cx: &mut Context<Self>) {
         self.spawn_swarm_browse(
             SwarmGen::Endangered,
             "Endangered Model Rescue",
@@ -342,7 +316,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_pirateface_repo_lookup(
+    pub(crate) fn trigger_pirateface_repo_lookup(
         &mut self,
         repo_id: String,
         cx: &mut Context<Self>,
@@ -379,7 +353,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn refresh_swarm_proposals_async(&self, epoch: u64, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_swarm_proposals_async(&self, epoch: u64, cx: &mut Context<Self>) {
         let share = self.service.model_share_service();
         self.spawn_swarm_bg(
             SwarmGen::Proposals,
@@ -393,7 +367,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_proposal_resolve(
+    pub(crate) fn trigger_swarm_proposal_resolve(
         &mut self,
         proposal_id: String,
         new_status: &'static str,
@@ -424,13 +398,12 @@ impl WorkspaceWindow {
             move |s, res| match res {
                 Ok((changed, refreshed)) => {
                     s.swarm_proposals = refreshed;
-                    let msg = Format::pick(changed, "updated", "Proposal was already resolved.");
-                    let text = if changed {
+                    let msg = if changed {
                         format!("Marked Swarm MCP proposal as {new_status}.")
                     } else {
-                        msg.into()
+                        "Proposal was already resolved.".into()
                     };
-                    (Some(text), false)
+                    (Some(msg), false)
                 }
                 Err(err) => (
                     Some(format!("Could not update Swarm proposal: {err}")),
@@ -441,7 +414,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_seeding_policy_save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_swarm_seeding_policy_save(&mut self, cx: &mut Context<Self>) {
         let Some(cfg) = swarm_ui_entity(&self.window_id, cx)
             .read(cx)
             .seeding_policy
@@ -472,7 +445,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_pack_local_dir(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_swarm_pack_local_dir(&mut self, cx: &mut Context<Self>) {
         let (dir_raw, repo_id, rev) = (
             self.read_local_field(|u| &u.swarm_pack_dir_input, cx),
             self.read_local_field(|u| &u.swarm_pack_repo_input, cx),
@@ -510,7 +483,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_inspect(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_swarm_inspect(&mut self, cx: &mut Context<Self>) {
         self.run_offline_swarm_lookup(
             SwarmGen::Inspect,
             |u| &u.swarm_inspect_input,
@@ -525,7 +498,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_sha256_find(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_swarm_sha256_find(&mut self, cx: &mut Context<Self>) {
         let sha = self.read_local_field(|u| &u.swarm_sha256_input, cx);
         if sha.is_empty() {
             return self.set_local_status_notice(
@@ -575,7 +548,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn trigger_swarm_serverless_verify(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_swarm_serverless_verify(&mut self, cx: &mut Context<Self>) {
         self.run_offline_swarm_lookup(
             SwarmGen::ServerlessVerify,
             |u| &u.swarm_serverless_input,
@@ -592,10 +565,7 @@ impl WorkspaceWindow {
         );
     }
 
-    pub(super) fn render_swarm_proposals_section(
-        sw: &SwarmUiState,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    fn render_swarm_proposals_section(sw: &SwarmUiState, cx: &Context<Self>) -> Option<Div> {
         let rows: Vec<AnyElement> = sw
             .swarm_proposals
             .iter()
@@ -613,14 +583,14 @@ impl WorkspaceWindow {
                 } else {
                     format!("filter: {}", p.include_patterns.join(", "))
                 };
-                let snap = Format::pick(
-                    p.verified_in_local_snapshot,
-                    "Matched in local verified snapshot",
-                    "Not yet in local snapshot",
-                );
                 let sub = format!(
-                    "Proposed by {} · {pat} · {snap} · {}",
+                    "Proposed by {} · {pat} · {} · {}",
                     p.proposed_by,
+                    Format::pick(
+                        p.verified_in_local_snapshot,
+                        "Matched in local verified snapshot",
+                        "Not yet in local snapshot"
+                    ),
                     Format::end_truncate(&p.rationale, 90)
                 );
                 let acts = Btn::pair(
@@ -661,10 +631,12 @@ impl WorkspaceWindow {
                 "swarm-mcp-proposals-group",
                 "Agent Download Proposals (MCP Review Queue)",
                 Some(
-                    "Connected coding agents can propose verified Swarm models via \
-                     cloak_swarm_propose_download, but never start downloads without your \
-                     explicit click."
-                        .into(),
+                    concat!(
+                        "Connected coding agents can propose verified Swarm models via ",
+                        "cloak_swarm_propose_download, but never start downloads without your ",
+                        "explicit click.",
+                    )
+                    .into(),
                 ),
                 rows,
                 None,
@@ -673,7 +645,7 @@ impl WorkspaceWindow {
         })
     }
 
-    pub(super) fn render_swarm_endangered_section(
+    fn render_swarm_endangered_section(
         sw: &SwarmUiState,
         downloads: SwarmDownloads,
         cx: &Context<Self>,
@@ -785,9 +757,12 @@ impl WorkspaceWindow {
                 "swarm-endangered-rescue-group",
                 "Endangered Model Rescue (< 3 Seeders)",
                 Some(
-                    "Open-weight archives with low seeder redundancy. Download verified files \
-                     first; seeding stays opt-in and restricted to permissive SPDX licenses."
-                        .into(),
+                    concat!(
+                        "Open-weight archives with low seeder redundancy. Download verified ",
+                        "files first; seeding stays opt-in and restricted to permissive SPDX ",
+                        "licenses.",
+                    )
+                    .into(),
                 ),
                 rows,
                 None,
@@ -796,7 +771,7 @@ impl WorkspaceWindow {
         })
     }
 
-    pub(super) fn render_swarm_pirateface_quant_picker(
+    fn render_swarm_pirateface_quant_picker(
         sw: &SwarmUiState,
         downloads: SwarmDownloads,
         cx: &Context<Self>,
@@ -851,8 +826,10 @@ impl WorkspaceWindow {
                 EmptyState::new(
                     "swarm-pf-quant-empty",
                     "Single-bundle archive",
-                    "This repository does not split into separate quant variants; download the \
-                     full verified package.",
+                    concat!(
+                        "This repository does not split into separate quant variants; ",
+                        "download the full verified package.",
+                    ),
                 )
                 .render(cx)
                 .into_any_element(),
@@ -871,7 +848,7 @@ impl WorkspaceWindow {
                 swarm_ui_entity(&t.window_id, cx).update(cx, |s, cx| {
                     s.pirateface_lookup = None;
                     cx.notify();
-                });
+                })
             }),
             cx,
         ));
@@ -899,7 +876,7 @@ impl WorkspaceWindow {
         ))
     }
 
-    pub(super) fn render_swarm_tools_workbench(
+    fn render_swarm_tools_workbench(
         u: &LocalUiState,
         sw: &SwarmUiState,
         browse_ok: bool,
@@ -917,19 +894,21 @@ impl WorkspaceWindow {
                 Self::render_inspect_verify_panel(u, sw, browse_ok, cx).into_any_element()
             }
         };
-        let tabs = choice_strip(
-            "swarm-tools-tabs",
-            TOOL_TABS,
-            tab,
-            |t, next, cx| t.update_local_ui(cx, |s| s.swarm_tools_tab = next),
-            cx,
-        );
         UiSurface::col()
             .child(Row::sub(
                 "Swarm Power Tools & Verification Workbench",
-                "Configure seeding policy, pack a local directory under Packing Standard v1.1, or \
-                 inspect torrents, SHA-256 provenance, and BEP-44/NIP-35 witness pointers offline.",
-                tabs,
+                concat!(
+                    "Configure seeding policy, pack a local directory under Packing Standard ",
+                    "v1.1, or inspect torrents, SHA-256 provenance, and BEP-44/NIP-35 witness ",
+                    "pointers offline.",
+                ),
+                choice_strip(
+                    "swarm-tools-tabs",
+                    TOOL_TABS,
+                    tab,
+                    |t, next, cx| t.update_local_ui(cx, |s| s.swarm_tools_tab = next),
+                    cx,
+                ),
                 cx,
             ))
             .child(body)
@@ -986,13 +965,6 @@ impl WorkspaceWindow {
                 |c, v| c.auto_rescue_endangered = v,
             ),
         ];
-        let limits = format!(
-            "Upload Cap: {}/s · Budget: {} · TTL: {}h · Storage Cap: {}",
-            Format::bytes(cfg.upload_cap_bps),
-            Format::bytes(cfg.byte_budget),
-            cfg.ttl_hours,
-            Format::bytes(cfg.storage_budget_bytes),
-        );
         let step_bar = UiSurface::row_wrap().children(steps.into_iter().map(|(id, lbl, f)| {
             Btn::ghost(
                 id,
@@ -1027,12 +999,12 @@ impl WorkspaceWindow {
             "swarm-policy-preset",
             SEED_PRESETS,
             cfg.preset,
-            |t, preset, cx| {
+            |t, p, cx| {
                 mutate_seeding_policy(t, cx, |c| {
-                    if preset == SeedingPolicyPreset::Custom {
-                        c.preset = preset;
+                    if p == SeedingPolicyPreset::Custom {
+                        c.preset = p;
                     } else {
-                        *c = SeedingPolicyConfig::for_preset(preset);
+                        *c = SeedingPolicyConfig::for_preset(p);
                     }
                 });
             },
@@ -1042,23 +1014,23 @@ impl WorkspaceWindow {
             .bare_section("swarm-seeding-policy-group", cx)
             .sub(
                 "Seeding Policy Preset",
-                "Controls upload caps, byte budgets, TTL, and automatic pauses on battery or \
-                 active chat.",
+                "Controls upload caps, byte budgets, TTL, and automatic pauses on battery or active chat.",
                 presets,
                 cx,
             )
             .sub(
-                limits,
+                format!(
+                    "Upload Cap: {}/s · Budget: {} · TTL: {}h · Storage Cap: {}",
+                    Format::bytes(cfg.upload_cap_bps),
+                    Format::bytes(cfg.byte_budget),
+                    cfg.ttl_hours,
+                    Format::bytes(cfg.storage_budget_bytes),
+                ),
                 "Adjusting any limit switches to Custom until saved.",
                 step_bar,
                 cx,
             )
-            .sub(
-                "Automatic Resource Guards",
-                "Persisted to model-share/seeding-policy.json (owner-only 0600).",
-                guard_bar,
-                cx,
-            )
+            .sub("Automatic Resource Guards", "Persisted to model-share/seeding-policy.json (owner-only 0600).", guard_bar, cx)
             .finish(cx)
     }
 
@@ -1088,10 +1060,12 @@ impl WorkspaceWindow {
             "swarm-pack-dir-card",
             "Pack Local Directory for Sharing (Packing Standard v1.1)",
             Some(
-                "Builds a deterministic BEP-52 hybrid v1+v2 torrent, filters auxiliary \
-                 -imatrix.gguf and secret/credential files automatically, and commits a read-only \
-                 bundle."
-                    .into(),
+                concat!(
+                    "Builds a deterministic BEP-52 hybrid v1+v2 torrent, filters auxiliary ",
+                    "-imatrix.gguf and secret/credential files automatically, and commits a ",
+                    "read-only bundle.",
+                )
+                .into(),
             ),
             None,
             cx,
@@ -1111,8 +1085,8 @@ impl WorkspaceWindow {
             controls,
             cx,
         ))
-        .when_some(sw.last_packed_install.as_ref(), |card, inst| {
-            card.child(UiSurface::quiet(
+        .when_some(sw.last_packed_install.as_ref(), |c, inst| {
+            c.child(UiSurface::quiet(
                 format!(
                     "Last packed: {} · {} · {} · install {}",
                     inst.repo_id.as_deref().unwrap_or(&inst.install_id),
@@ -1144,8 +1118,10 @@ impl WorkspaceWindow {
         let inspect_card = tool_card(
             "swarm-inspect-card",
             "Inspect Local .torrent File or Magnet URI (Zero Network)",
-            "Parses BitTorrent v1 and OpenFace BEP-52 hybrid v1+v2 metadata offline without \
-             opening any network socket or adding a transfer.",
+            concat!(
+                "Parses BitTorrent v1 and OpenFace BEP-52 hybrid v1+v2 metadata offline ",
+                "without opening any network socket or adding a transfer.",
+            ),
             ("swarm-inspect-input", u.swarm_inspect_input.clone()),
             run_btn(
                 "swarm-inspect-run",
@@ -1159,7 +1135,6 @@ impl WorkspaceWindow {
         .when_some(sw.last_inspect.as_ref(), |c, i| {
             c.child(UiSurface::quiet(format_inspect_summary(i), cx))
         });
-
         let sha_controls = UiSurface::row_wrap()
             .gap_2()
             .child(UiSurface::checkbox(
@@ -1179,8 +1154,10 @@ impl WorkspaceWindow {
         let mut sha_card = tool_card(
             "swarm-sha256-card",
             "Reverse SHA-256 Provenance Lookup (`find`)",
-            "Traces any local weight SHA-256 back to verified OpenFace snapshot entries offline. \
-             Optionally also queries PirateFace when checked.",
+            concat!(
+                "Traces any local weight SHA-256 back to verified OpenFace snapshot entries ",
+                "offline. Optionally also queries PirateFace when checked.",
+            ),
             ("swarm-sha256-input", u.swarm_sha256_input.clone()),
             sha_controls,
             cx,
@@ -1209,7 +1186,7 @@ impl WorkspaceWindow {
                                 Format::middle_truncate(&h.file_path, 48),
                                 Format::middle_truncate(&h.revision, 12),
                                 Format::bytes(h.size_bytes),
-                                h.locally_verified_witnesses,
+                                h.locally_verified_witnesses
                             ),
                             "Verified Snapshot",
                             cx,
@@ -1224,7 +1201,7 @@ impl WorkspaceWindow {
                                 h.revision.as_deref().map_or_else(
                                     || "unspecified".into(),
                                     |r| Format::middle_truncate(r, 12)
-                                ),
+                                )
                             ),
                             "PirateFace",
                             cx,
@@ -1235,8 +1212,7 @@ impl WorkspaceWindow {
         let sl_card = tool_card(
             "swarm-serverless-card",
             "Verify Serverless BEP-44 DHT / Nostr NIP-35 Pointer (Zero Network)",
-            "Verifies Ed25519 / BIP-340 witness signatures offline against Cloak's pinned witness \
-             keys.",
+            "Verifies Ed25519 / BIP-340 witness signatures offline against Cloak's pinned witness keys.",
             ("swarm-serverless-input", u.swarm_serverless_input.clone()),
             run_btn(
                 "swarm-serverless-run",
@@ -1247,9 +1223,7 @@ impl WorkspaceWindow {
             ),
             cx,
         )
-        .when_some(sw.last_serverless_verify.as_ref(), |c, p| {
-            c.child(UiSurface::quiet(format_serverless_summary(p), cx))
-        });
+            .when_some(sw.last_serverless_verify.as_ref(), |c, p| c.child(UiSurface::quiet(format_serverless_summary(p), cx)));
         UiSurface::col()
             .child(inspect_card)
             .child(sha_card)
@@ -1322,7 +1296,6 @@ impl WorkspaceWindow {
         sw.update(cx, |s, _| s.input_subs = subs);
     }
 
-    /// Pillar 2, Page 3: `Local -> Swarm` (OpenFace, PirateFace and NostrFace).
     pub(crate) fn render_local_swarm_page(
         &self,
         narrow_320: bool,
@@ -1330,8 +1303,10 @@ impl WorkspaceWindow {
     ) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
         self.ensure_local_session_policy_observer(cx);
-        let ui_ent = local_ui_entity(&self.window_id, cx);
-        let swarm_ent = swarm_ui_entity(&self.window_id, cx);
+        let (ui_ent, swarm_ent) = (
+            local_ui_entity(&self.window_id, cx),
+            swarm_ui_entity(&self.window_id, cx),
+        );
         let online_ok = !sess.locked
             && direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
         let anon_tor = sess.security_profile == SecurityProfile::AnonCloud;
@@ -1375,7 +1350,7 @@ impl WorkspaceWindow {
                 cx,
             )
         });
-        let (page, catalog, downloads, swarm_scroll) = {
+        let ((page, workbench), catalog, downloads, swarm_scroll) = {
             let (u, sw) = (ui_ent.read(cx), swarm_ent.read(cx));
             let posture = sw.sandbox_posture.as_ref();
             let p2p_ok = sw.p2p_available();
@@ -1392,8 +1367,10 @@ impl WorkspaceWindow {
                 .live_transfers
                 .iter()
                 .filter(|t| is_active_transfer_phase(&t.phase));
-            let active_n = active.clone().count();
-            let seed_n = active.filter(|t| t.kind == "seed").count();
+            let (active_n, seed_n) = (
+                active.clone().count(),
+                active.filter(|t| t.kind == "seed").count(),
+            );
             let snapshot_sub = sw.snapshot_info.as_ref().map_or_else(
                 || "No cached snapshot on disk".into(),
                 |i| {
@@ -1405,12 +1382,12 @@ impl WorkspaceWindow {
                 },
             );
             let (catalog, catalog_count, live_mirror) = if break_mode == BreakUiMode::Normal {
-                let (page, mir) = match sw.live_browse_catalog.as_ref() {
+                let (p, mir) = match sw.live_browse_catalog.as_ref() {
                     Some(lp) => (Some(lp), Some(lp.mirror_url.clone())),
                     None => (sw.offline_catalog.as_ref(), None),
                 };
-                let rows = page.map(|p| p.items.clone()).unwrap_or_default();
-                let n = page.map_or(0, |p| p.total.max(p.items.len() as u64));
+                let rows = p.map(|x| x.items.clone()).unwrap_or_default();
+                let n = p.map_or(0, |x| x.total.max(x.items.len() as u64));
                 (
                     SwarmCatalog::Live(rows, n > 0 || sw.snapshot_info.is_some()),
                     n,
@@ -1452,38 +1429,6 @@ impl WorkspaceWindow {
                     u.swarm_upload_kib_s
                 )
             };
-            let header = PageHeader::new("Swarm · OpenFace, PirateFace & NostrFace")
-                .subtitle(
-                    "Verify Ed25519-witnessed snapshots locally or via Tor .onion, download via \
-                     8x parallel HTTPS or confined P2P with selective quant filters, adopt into \
-                     Chat, and deduplicate weights.",
-                )
-                .posture(pill_text, pill_tone)
-                .render(cx);
-            let metrics = MetricStrip::tuples(
-                [
-                    ("Worker Sandbox", posture_label.to_owned(), posture_sub),
-                    (
-                        "Witness Catalog",
-                        Format::thousands(catalog_count),
-                        snapshot_sub,
-                    ),
-                    (
-                        "Committed Bundles",
-                        Format::thousands(sw.installs.len() as u64),
-                        format!(
-                            "{} active",
-                            Format::plural(active_n, "transfer", "transfers")
-                        ),
-                    ),
-                    (
-                        "Tor Control Plane",
-                        Format::pick(sw.tor_proxy_ready, "Tor Ready", "Tor Offline").into(),
-                        tor_sub,
-                    ),
-                ],
-                cx,
-            );
             let committed_section = (live && !sw.installs.is_empty()).then(|| {
                 let remaining =
                     remaining_seed_budget(u.swarm_storage_budget_gib << 30, &sw.live_transfers);
@@ -1519,9 +1464,11 @@ impl WorkspaceWindow {
                     "swarm-committed-installs-group",
                     "Committed Verified Swarm Bundles",
                     Some(
-                        "SHA-256 verified installs ready to adopt into Local Chat, export to \
-                         HF/Ollama, or seed when permitted."
-                            .into(),
+                        concat!(
+                            "SHA-256 verified installs ready to adopt into Local Chat, export ",
+                            "to HF/Ollama, or seed when permitted.",
+                        )
+                        .into(),
                     ),
                     rows,
                     None,
@@ -1529,9 +1476,41 @@ impl WorkspaceWindow {
                 )
             });
             let page = UiSurface::scroll_pane("local-swarm-page")
-                .child(header)
+                .child(
+                    PageHeader::new("Swarm · OpenFace, PirateFace & NostrFace")
+                        .subtitle(concat!(
+                            "Verify Ed25519-witnessed snapshots locally or via Tor .onion, ",
+                            "download via 8x parallel HTTPS or confined P2P with selective ",
+                            "quant filters, adopt into Chat, and deduplicate weights.",
+                        ))
+                        .posture(pill_text, pill_tone)
+                        .render(cx),
+                )
                 .children(mode_switch)
-                .child(metrics)
+                .child(MetricStrip::tuples(
+                    [
+                        ("Worker Sandbox", posture_label.to_owned(), posture_sub),
+                        (
+                            "Witness Catalog",
+                            Format::thousands(catalog_count),
+                            snapshot_sub,
+                        ),
+                        (
+                            "Committed Bundles",
+                            Format::thousands(sw.installs.len() as u64),
+                            format!(
+                                "{} active",
+                                Format::plural(active_n, "transfer", "transfers")
+                            ),
+                        ),
+                        (
+                            "Tor Control Plane",
+                            Format::pick(sw.tor_proxy_ready, "Tor Ready", "Tor Offline").into(),
+                            tor_sub,
+                        ),
+                    ],
+                    cx,
+                ))
                 .when(live, |el| {
                     el.child(Self::render_swarm_controls_group(
                         u,
@@ -1540,9 +1519,9 @@ impl WorkspaceWindow {
                         downloads,
                         cx,
                     ))
-                    .when_some(sw.pending_p2p_target.as_ref(), |el, target| {
+                    .when_some(sw.pending_p2p_target.as_ref(), |el, t| {
                         el.child(render_swarm_p2p_confirm_card(
-                            target,
+                            t,
                             downloads,
                             &include_patterns,
                             u.swarm_allow_dht,
@@ -1604,15 +1583,16 @@ impl WorkspaceWindow {
                     })
                     .flatten(),
                 );
-            let workbench = live.then(|| Self::render_swarm_tools_workbench(u, sw, browse_ok, cx));
             (
-                (page, workbench),
+                (
+                    page,
+                    live.then(|| Self::render_swarm_tools_workbench(u, sw, browse_ok, cx)),
+                ),
                 catalog,
                 downloads,
                 u.swarm_scroll.clone(),
             )
         };
-        let (page, workbench) = page;
         page.child(render_swarm_catalog_section(
             catalog,
             downloads,
@@ -1648,14 +1628,11 @@ impl WorkspaceWindow {
             "8x HTTPS is available. Confined P2P requires OS worker confinement."
         };
         let mirror_sub = if via_tor_eff && !sw.tor_proxy_ready {
-            "Tor proxy is offline. Start Cloak's Tor service before using Tor or \
-             .onion mirrors (BitTorrent P2P never routes over Tor)."
+            "Tor proxy is offline. Start Cloak's Tor service before using Tor or .onion mirrors (BitTorrent P2P never routes over Tor)."
         } else if via_tor_eff {
-            "Catalog sync, Nostr relays, and mirror browsing route through Cloak's Tor \
-             SOCKS5 proxy. BitTorrent P2P stays off Tor."
+            "Catalog sync, Nostr relays, and mirror browsing route through Cloak's Tor SOCKS5 proxy. BitTorrent P2P stays off Tor."
         } else {
-            "Select openface.co, EU Tor (.onion), or a custom HTTPS mirror for catalog and \
-             snapshot requests."
+            "Select openface.co, EU Tor (.onion), or a custom HTTPS mirror for catalog and snapshot requests."
         };
         let mirror_controls = UiSurface::row_wrap()
             .gap_2()
@@ -1701,7 +1678,6 @@ impl WorkspaceWindow {
                     e.child(Input::new(inp).id("swarm-mirror-custom-input").w_full())
                 })
             });
-
         const QUANTS: &[(&str, &str)] = &[
             ("", "All files"),
             ("*Q4_K_M*.gguf", "Q4_K_M"),
@@ -1744,15 +1720,16 @@ impl WorkspaceWindow {
             .gap_1p5()
             .child(Row::sub(
                 "Selective Quant Filter (`--include`) & Mainline DHT",
-                "Select a single GGUF quant or custom globs (automatically keeps sibling shards, \
-                 mmproj, and LICENSE files). Mainline DHT is opt-in and off by default.",
+                concat!(
+                    "Select a single GGUF quant or custom globs (automatically keeps sibling ",
+                    "shards, mmproj, and LICENSE files). Mainline DHT is opt-in and off by default.",
+                ),
                 quant_controls,
                 cx,
             ))
             .when_some(u.swarm_include_input.as_ref(), |el, inp| {
                 el.child(Input::new(inp).id("swarm-include-input").w_full())
             });
-
         let adj = |id, lbl, dis, set, f: fn(&mut LocalUiState)| {
             Btn::of(
                 id,
@@ -1849,7 +1826,6 @@ impl WorkspaceWindow {
                     t.check_swarm_seed_permissions(*ch, cx);
                 }),
             ));
-
         type SyncSpec = (
             &'static str,
             SwarmGen,
@@ -1920,22 +1896,16 @@ impl WorkspaceWindow {
             sw.is_busy(SwarmGen::CrossSeed),
         );
         let cache_controls = UiSurface::row_wrap()
-            .children(
-                SYNC_SPECS
-                    .into_iter()
-                    .map(|(id, slot, busy_lbl, tor_lbl, lbl, kind, f)| {
-                        let busy = sw.is_busy(slot);
-                        let text =
-                            Format::pick(busy, busy_lbl, Format::pick(via_tor_eff, tor_lbl, lbl));
-                        Btn::of(
-                            id,
-                            text,
-                            kind,
-                            !browse_ok || busy,
-                            cx.listener(move |t, _, _, cx| f(t, cx)),
-                        )
-                    }),
-            )
+            .children(SYNC_SPECS.into_iter().map(|(id, slot, b_l, t_l, l, k, f)| {
+                let b = sw.is_busy(slot);
+                Btn::of(
+                    id,
+                    Format::pick(b, b_l, Format::pick(via_tor_eff, t_l, l)),
+                    k,
+                    !browse_ok || b,
+                    cx.listener(move |t, _, _, cx| f(t, cx)),
+                )
+            }))
             .child(UiSurface::checkbox(
                 "swarm-cow-toggle",
                 "OS CoW",
@@ -1962,7 +1932,6 @@ impl WorkspaceWindow {
                 "Refresh",
                 cx.listener(|t, _, _, cx| t.refresh_swarm_runtime_async(cx)),
             ));
-
         let transport_strip = choice_strip(
             "swarm-transport",
             &[
@@ -1970,9 +1939,9 @@ impl WorkspaceWindow {
                 (SwarmTransportMode::ConfinedP2p, "Confined P2P"),
             ],
             transport,
-            |t, mode, cx| {
-                t.update_local_ui(cx, |s| s.swarm_transport = mode);
-                if mode == SwarmTransportMode::ParallelHttps8x {
+            |t, m, cx| {
+                t.update_local_ui(cx, |s| s.swarm_transport = m);
+                if m == SwarmTransportMode::ParallelHttps8x {
                     t.set_pending_p2p_target(None, cx);
                 }
             },
@@ -1985,16 +1954,20 @@ impl WorkspaceWindow {
             .child(quant_row)
             .sub(
                 "Confined P2P seeding",
-                "Seeding exposes your IP address. Rescue shares one eligible installed bundle \
-                 with fewer than 3 seeders, within your budget. Caps apply to new seeds.",
+                concat!(
+                    "Seeding exposes your IP address. Rescue shares one eligible installed ",
+                    "bundle with fewer than 3 seeders, within your budget. Caps apply to new seeds.",
+                ),
                 seed_controls,
                 cx,
             )
             .sub(
                 "Catalog Sync, Live Mirror, Relays & Cache Tools",
-                "Sync offline snapshots, browse NostrFace/live mirrors, query Nostr relays \
-                 (all support Tor .onion in Anonymous cloud), rescue endangered models (<3 \
-                 seeders), or deduplicate caches.",
+                concat!(
+                    "Sync offline snapshots, browse NostrFace/live mirrors, query Nostr relays ",
+                    "(all support Tor .onion in Anonymous cloud), rescue endangered models ",
+                    "(<3 seeders), or deduplicate caches.",
+                ),
                 cache_controls,
                 cx,
             )
@@ -2003,7 +1976,7 @@ impl WorkspaceWindow {
 
     fn render_swarm_reports_and_transfers(
         sw: &SwarmUiState,
-        active_transfer_count: usize,
+        active_n: usize,
         cow_cross_seed: bool,
         name_limit: usize,
         cx: &Context<Self>,
@@ -2046,7 +2019,7 @@ impl WorkspaceWindow {
                             "View in Local Models",
                             Btn::Ghost,
                             cx.listener(|this, _, _, cx| {
-                                this.navigate_local_page(LocalPage::Models, cx);
+                                this.navigate_local_page(LocalPage::Models, cx)
                             }),
                         ),
                     )),
@@ -2054,12 +2027,12 @@ impl WorkspaceWindow {
             })
             .when(!live_transfers.is_empty(), |el| {
                 let mut rows: Vec<AnyElement> = Vec::new();
-                if active_transfer_count > 0 {
+                if active_n > 0 {
                     rows.push(Row::action(
                         "Active Swarm Transfers",
                         format!(
                             "{} running inside Cloak's transfer boundary.",
-                            Format::plural(active_transfer_count, "transfer", "transfers")
+                            Format::plural(active_n, "transfer", "transfers")
                         ),
                         (
                             "swarm-stop-all-btn",
@@ -2082,7 +2055,7 @@ impl WorkspaceWindow {
                 rows.extend(
                     active
                         .chain(finished)
-                        .take(active_transfer_count.max(8))
+                        .take(active_n.max(8))
                         .enumerate()
                         .map(|(ix, tr)| {
                             render_live_transfer_row(ix, tr, sw, name_limit, cx).into_any_element()
@@ -2128,8 +2101,8 @@ impl WorkspaceWindow {
                                         this.trigger_swarm_dedupe(true, cx)
                                     }),
                                 ))
-                                .when(!cow_cross_seed, |row| {
-                                    row.child(UiSurface::quiet(
+                                .when(!cow_cross_seed, |r| {
+                                    r.child(UiSurface::quiet(
                                         "Enable OS CoW above to apply Copy-on-Write deduplication.",
                                         cx,
                                     ))
@@ -2184,7 +2157,7 @@ impl WorkspaceWindow {
                                         v2.clone(),
                                         files.clone(),
                                         cx,
-                                    );
+                                    )
                                 }),
                             ),
                             cx,
@@ -2265,11 +2238,11 @@ impl WorkspaceWindow {
                 "swarm-pointer-verify",
                 "Verify Offline",
                 Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.verify_swarm_pointer(cx)),
+                cx.listener(|t, _, _, cx| t.verify_swarm_pointer(cx)),
             ),
         )
-        .when_some(sw.verified_pointer.as_ref(), |row, pointer| {
-            row.child(render_swarm_pointer(pointer, downloads, cx))
+        .when_some(sw.verified_pointer.as_ref(), |row, p| {
+            row.child(render_swarm_pointer(p, downloads, cx))
         });
         let find = tool(
             "Local file provenance",
@@ -2279,7 +2252,7 @@ impl WorkspaceWindow {
                 "swarm-sha256-find",
                 "Find SHA-256",
                 Btn::Ghost,
-                cx.listener(|this, _, _, cx| this.find_swarm_sha256(cx)),
+                cx.listener(|t, _, _, cx| t.find_swarm_sha256(cx)),
             ),
         )
         .when_some(sw.sha256_lookup.as_ref(), |row, hits| {
@@ -2295,42 +2268,42 @@ impl WorkspaceWindow {
                 Format::pick(fetching, "Looking up…", "Lookup PirateFace"),
                 Btn::Ghost,
                 !downloads.online_ok || fetching,
-                cx.listener(|this, _, _, cx| this.trigger_pirateface_lookup(cx)),
+                cx.listener(|t, _, _, cx| t.trigger_pirateface_lookup(cx)),
             ),
         )
-        .when_some(sw.pirateface_lookup.as_ref(), |row, listing| {
+        .when_some(sw.pirateface_lookup.as_ref(), |row, l| {
             let target = pf_target(
-                &listing.repo_id,
-                Some((&listing.api_base, listing.active_quant.as_deref())),
-                listing.license.as_deref(),
-                Some(&listing.revision),
-                Some(&listing.infohash),
-                Some(&listing.manifest_fingerprint),
+                &l.repo_id,
+                Some((&l.api_base, l.active_quant.as_deref())),
+                l.license.as_deref(),
+                Some(&l.revision),
+                Some(&l.infohash),
+                Some(&l.manifest_fingerprint),
             );
-            let issue = if listing.torrent_url.is_none() {
+            let issue = if l.torrent_url.is_none() {
                 Some("No torrent available")
-            } else if !listing.hf_backed && !downloads.p2p {
+            } else if !l.hf_backed && !downloads.p2p {
                 Some("Requires confined P2P")
             } else {
                 None
             };
             let warnings = swarm_warnings(
-                listing.typosquat_of.as_deref(),
-                listing.pickle_warning_files.len(),
-                listing.has_python_code || !listing.python_warning_files.is_empty(),
+                l.typosquat_of.as_deref(),
+                l.pickle_warning_files.len(),
+                l.has_python_code || !l.python_warning_files.is_empty(),
                 issue,
             );
             let witness = Format::pick(
-                listing.openface_witness_verified,
+                l.openface_witness_verified,
                 "OpenFace witness verified",
                 "No OpenFace witness",
             );
             row.child(Row::custom(
-                Format::middle_truncate(&listing.repo_id, downloads.name_limit),
+                Format::middle_truncate(&l.repo_id, downloads.name_limit),
                 Some(
                     format!(
                         "{witness} · rev {}{warnings}",
-                        Format::middle_truncate(&listing.revision, 14)
+                        Format::middle_truncate(&l.revision, 14)
                     )
                     .into(),
                 ),
@@ -2345,7 +2318,7 @@ impl WorkspaceWindow {
             ))
             .child(swarm_hashes(
                 "swarm-pf-exact-sha256",
-                format!("Manifest SHA-256\n{}", listing.manifest_fingerprint),
+                format!("Manifest SHA-256\n{}", l.manifest_fingerprint),
                 cx,
             ))
         });
@@ -2353,8 +2326,7 @@ impl WorkspaceWindow {
             "swarm-tools-group",
             "Offline Verification & Exact Lookups",
             Some(
-                "Verification and SHA-256 search stay on this device. PirateFace uses Private \
-                 cloud."
+                "Verification and SHA-256 search stay on this device. PirateFace uses Private cloud."
                     .into(),
             ),
             [
@@ -2439,17 +2411,9 @@ impl WorkspaceWindow {
             "Cross-seed scan unavailable",
             move || {
                 let share = svc.model_share_service();
-                let dirs: Vec<PathBuf> = share
-                    .discover_model_cache_dirs()
-                    .into_iter()
-                    .map(|r| PathBuf::from(r.path))
-                    .collect();
+                let dirs: Vec<PathBuf> = share.discover_model_cache_dirs().into_iter().map(|r| PathBuf::from(r.path)).collect();
                 if dirs.is_empty() {
-                    return Err(
-                        "No external model cache directories found (HF, LM Studio, Ollama, \
-                         llama.cpp)."
-                            .to_owned(),
-                    );
+                    return Err("No external model cache directories found (HF, LM Studio, Ollama, llama.cpp).".to_owned());
                 }
                 share.scan_cross_seed_dirs(&dirs).map_err(|e| e.to_string())
             },
@@ -2554,15 +2518,18 @@ impl WorkspaceWindow {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 enum SwarmCatalog {
     Live(Vec<OpenFaceBrowseRow>, bool),
     Preview(Vec<SwarmCatalogRow>),
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn non_empty(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn pf_target(
     repo_id: &str,
     api_quant: Option<(&str, Option<&str>)>,
@@ -2583,6 +2550,7 @@ fn pf_target(
     }))
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_p2p_confirm_card(
     target: &PendingSwarmTarget,
     downloads: SwarmDownloads,
@@ -2596,18 +2564,21 @@ fn render_swarm_p2p_confirm_card(
     } else {
         format!("Selective quant filter: {}", include_patterns.join(", "))
     };
-    let dht_note = Format::pick(allow_dht, "Mainline DHT: ON (opt-in)", "Mainline DHT: OFF");
     model_card(
         "swarm-p2p-confirm-card",
         format!(
             "Confirm Confined P2P Download · {} ({})",
             Format::middle_truncate(target.repo_id(), downloads.name_limit),
-            target.source_label()
+            target.source_label(),
         ),
         format!(
-            "Confined P2P downloads run with uploads disabled inside OS confinement, \
-             but still expose your IP address to public trackers and peers. Seeding \
-             remains OFF unless separately enabled. ({filter_note} · {dht_note}.)"
+            concat!(
+                "Confined P2P downloads run with uploads disabled inside OS confinement, but ",
+                "still expose your IP address to public trackers and peers. Seeding remains OFF ",
+                "unless separately enabled. ({} · {}.)",
+            ),
+            filter_note,
+            Format::pick(allow_dht, "Mainline DHT: ON (opt-in)", "Mainline DHT: OFF"),
         ),
         cx,
     )
@@ -2636,6 +2607,7 @@ fn render_swarm_p2p_confirm_card(
     ))
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn swarm_hashes(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
     h_flex()
         .id(format!("{id}-scroll"))
@@ -2650,6 +2622,7 @@ fn swarm_hashes(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
         )
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_pointer(
     pointer: &VerifiedServerlessPointer,
     downloads: SwarmDownloads,
@@ -2657,14 +2630,17 @@ fn render_swarm_pointer(
 ) -> Div {
     let summary =
         |repo: &str, publisher: &str, trusted: bool, v1: &str, v2: &str, detail: String| {
-            let badge = Format::pick(trusted, publisher, "Signed · Unknown publisher");
             let tone = if trusted {
                 PrivacyBadgeTone::Neutral
             } else {
                 PrivacyBadgeTone::Caution
             };
             UiSurface::col()
-                .child(UiSurface::row_wrap().child(StatusPill::privacy(badge, tone, cx)))
+                .child(UiSurface::row_wrap().child(StatusPill::privacy(
+                    Format::pick(trusted, publisher, "Signed · Unknown publisher"),
+                    tone,
+                    cx,
+                )))
                 .child(UiSurface::heading_sm(Format::middle_truncate(
                     repo,
                     downloads.name_limit,
@@ -2680,14 +2656,17 @@ fn render_swarm_pointer(
         VerifiedServerlessPointer::Bep44(p) => ("BEP-44 · Repository not included", p),
         VerifiedServerlessPointer::NostrNip35(e) => (e.repo_id.as_str(), &e.witness_pointer),
         VerifiedServerlessPointer::NostrFace(e) => {
-            let rights = Format::pick(e.seeding_eligible, "SPDX seedable", "download-only");
             return summary(
                 &e.repo_id,
                 "Official NostrFace indexer",
                 e.trusted_official_indexer,
                 &e.infohash_v1,
                 &e.infohash_v2,
-                format!("{rights}{}", nostrface_warnings(e)),
+                format!(
+                    "{}{}",
+                    Format::pick(e.seeding_eligible, "SPDX seedable", "download-only"),
+                    nostrface_warnings(e)
+                ),
             )
             .child(UiSurface::row_wrap().child(downloads.button(
                 "swarm-pointer-dl".into(),
@@ -2715,6 +2694,7 @@ fn render_swarm_pointer(
     )
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_provenance(hits: &OfflineSha256LookupResult, name_limit: usize, cx: &App) -> Div {
     if hits.openface_matches.is_empty() && hits.nostrface_matches.is_empty() {
         return UiSurface::quiet("No local provenance matches found.", cx);
@@ -2741,16 +2721,20 @@ fn render_swarm_provenance(hits: &OfflineSha256LookupResult, name_limit: usize, 
             cx,
         )
     };
-    for hit in &hits.openface_matches {
-        let badge = Format::pick(
-            hit.locally_verified_witnesses > 0,
-            "OpenFace · Witness verified",
-            "OpenFace · No witness",
-        );
-        rows = rows.child(add(&hit.repo_id, &hit.file_path, &hit.revision, badge));
+    for h in &hits.openface_matches {
+        rows = rows.child(add(
+            &h.repo_id,
+            &h.file_path,
+            &h.revision,
+            Format::pick(
+                h.locally_verified_witnesses > 0,
+                "OpenFace · Witness verified",
+                "OpenFace · No witness",
+            ),
+        ));
     }
-    for hit in &hits.nostrface_matches {
-        let e = &hit.event;
+    for h in &hits.nostrface_matches {
+        let e = &h.event;
         let badge = Format::pick(
             e.trusted_official_indexer,
             "NostrFace · Official signer",
@@ -2759,26 +2743,26 @@ fn render_swarm_provenance(hits: &OfflineSha256LookupResult, name_limit: usize, 
         if e.infohash_v2.eq_ignore_ascii_case(&hits.query_sha256) {
             rows = rows.child(add(&e.repo_id, "Bundle infohash v2", &e.revision, badge));
         }
-        for file in &e.files {
-            if file.sha256.eq_ignore_ascii_case(&hits.query_sha256) {
-                rows = rows.child(add(&e.repo_id, &file.path, &e.revision, badge));
+        for f in &e.files {
+            if f.sha256.eq_ignore_ascii_case(&hits.query_sha256) {
+                rows = rows.child(add(&e.repo_id, &f.path, &e.revision, badge));
             }
         }
     }
     rows
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_pirateface_section(
     pf: &PirateFaceHomeResponse,
     downloads: SwarmDownloads,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    let note = pf.note.clone();
     if pf.spotlights.is_empty() {
-        let hint = if note.trim().is_empty() {
+        let hint = if pf.note.trim().is_empty() {
             "Try PirateFace Spotlight again later.".to_owned()
         } else {
-            note
+            pf.note.clone()
         };
         return div()
             .child(EmptyState::new("swarm-pf-empty", "No Spotlight listings", hint).render(cx));
@@ -2789,8 +2773,10 @@ fn render_swarm_pirateface_section(
         .take(6)
         .enumerate()
         .map(|(ix, sp)| {
-            let id = format!("{ix}-{}-{}", sp.repo_id, sp.infohash);
-            let repo_for_q = sp.repo_id.clone();
+            let (id, repo_q) = (
+                format!("{ix}-{}-{}", sp.repo_id, sp.infohash),
+                sp.repo_id.clone(),
+            );
             let target = pf_target(
                 &sp.repo_id,
                 None,
@@ -2818,7 +2804,7 @@ fn render_swarm_pirateface_section(
                         "Quants…",
                         Btn::Ghost,
                         cx.listener(move |this, _, _, cx| {
-                            this.trigger_pirateface_repo_lookup(repo_for_q.clone(), cx);
+                            this.trigger_pirateface_repo_lookup(repo_q.clone(), cx)
                         }),
                     ),
                     downloads.button(format!("swarm-pf-dl-{id}"), target, true, false, cx),
@@ -2831,57 +2817,32 @@ fn render_swarm_pirateface_section(
     FormPageBuilder::group_section(
         "swarm-pirateface-group",
         "PirateFace Spotlight",
-        Some(note.into()),
+        Some(pf.note.clone().into()),
         rows,
         None,
         cx,
     )
 }
 
-fn nostrface_warnings(e: &VerifiedNostrFaceEvent) -> String {
-    swarm_warnings(
-        e.typosquat_of.as_deref(),
-        e.pickle_warning_files.len(),
-        e.has_python_code || !e.python_warning_files.is_empty(),
-        None,
-    )
-}
-
-fn nostrface_format_hint(e: &VerifiedNostrFaceEvent) -> &'static str {
-    let mut mlx = e.repo_id.to_ascii_lowercase().contains("mlx");
-    let mut safetensors = false;
-    for file in &e.files {
-        let path = file.path.to_ascii_lowercase();
-        if path.ends_with(".gguf") {
-            return "GGUF · Local Chat ready";
-        }
-        mlx |= path.contains("mlx");
-        safetensors |= path.ends_with(".safetensors");
-    }
-    if mlx {
-        "MLX · Local Chat ready"
-    } else if safetensors {
-        "BF16 Safetensors · Export HF / vLLM"
-    } else {
-        "Verified weights"
-    }
-}
-
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_nostrface_section(
     nf: &NostrFaceCatalogResponse,
     query: &str,
     downloads: SwarmDownloads,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    let matches = |field: &str| query.is_empty() || field.to_lowercase().contains(query);
-    let entries = nf.entries.iter().enumerate().filter(|(_, item)| {
-        let e = &item.event;
-        matches(&e.repo_id) || matches(&e.infohash_v1) || matches(&e.infohash_v2)
-    });
-    let rows: Vec<_> = entries
+    let matches = |f: &str| query.is_empty() || f.to_lowercase().contains(query);
+    let rows: Vec<_> = nf
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| {
+            let e = &it.event;
+            matches(&e.repo_id) || matches(&e.infohash_v1) || matches(&e.infohash_v2)
+        })
         .take(6)
-        .map(|(ix, item)| {
-            let e = &item.event;
+        .map(|(ix, it)| {
+            let e = &it.event;
             let target = PendingSwarmTarget::nostrface(e);
             let warnings = nostrface_warnings(e);
             let title = format!(
@@ -2892,28 +2853,33 @@ fn render_swarm_nostrface_section(
             let sub = format!(
                 "{} · {} · {} · {} · {}{warnings}",
                 Format::bytes(e.total_size_bytes),
-                Format::plural(item.seeders as usize, "seeder", "seeders"),
+                Format::plural(it.seeders as usize, "seeder", "seeders"),
                 Format::end_truncate(
                     e.license.as_deref().unwrap_or("license unspecified"),
                     downloads.name_limit
                 ),
                 Format::pick(e.seeding_eligible, "SPDX seedable", "download-only"),
-                target.verification(item.openface_witness_verified)
+                target.verification(it.openface_witness_verified)
             );
-            let trusted = e.trusted_official_indexer || item.openface_witness_verified;
             let right = UiSurface::row_wrap()
                 .child(StatusPill::privacy(
                     nostrface_format_hint(e),
                     PrivacyBadgeTone::Neutral,
                     cx,
                 ))
-                .child(downloads.button(format!("swarm-nf-dl-{ix}"), target, trusted, false, cx));
+                .child(downloads.button(
+                    format!("swarm-nf-dl-{ix}"),
+                    target,
+                    e.trusted_official_indexer || it.openface_witness_verified,
+                    false,
+                    cx,
+                ));
             Row::custom(title, Some(sub.into()), right, cx)
                 .id(format!("swarm-nf-{ix}"))
                 .into_any_element()
         })
         .collect();
-    let source = if nf.not_modified {
+    let src = if nf.not_modified {
         "Cache up to date"
     } else if nf.from_cache {
         "Offline cache"
@@ -2921,19 +2887,26 @@ fn render_swarm_nostrface_section(
         "Live catalog"
     };
     let note = format!(
-        "{source} · {} · {} · {}",
+        "{src} · {} · {} · {}",
         Format::pick(nf.via_tor, "Tor", "Direct"),
         Format::middle_truncate(&nf.api_base, downloads.name_limit),
         Format::end_truncate(&nf.note, 120)
     );
     if rows.is_empty() {
-        let hint = Format::pick(
-            query.is_empty(),
-            "No listings",
-            "No matches. Try another search.",
-        );
         return div().child(
-            EmptyState::new("swarm-nf-empty", format!("NostrFace · {hint}"), note).render(cx),
+            EmptyState::new(
+                "swarm-nf-empty",
+                format!(
+                    "NostrFace · {}",
+                    Format::pick(
+                        query.is_empty(),
+                        "No listings",
+                        "No matches. Try another search."
+                    )
+                ),
+                note,
+            )
+            .render(cx),
         );
     }
     FormPageBuilder::group_section(
@@ -2946,6 +2919,7 @@ fn render_swarm_nostrface_section(
     )
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_swarm_catalog_section(
     catalog: SwarmCatalog,
     downloads: SwarmDownloads,
@@ -2954,20 +2928,19 @@ fn render_swarm_catalog_section(
     cx: &mut Context<WorkspaceWindow>,
 ) -> AnyElement {
     match catalog {
-        SwarmCatalog::Live(rows, has_catalog) => render_virtual_or_empty(
+        SwarmCatalog::Live(rows, has_cat) => render_virtual_or_empty(
             rows,
             (
                 "swarm-empty-state",
                 Format::pick(
-                    has_catalog,
+                    has_cat,
                     "No matching models",
                     "No cached OpenFace snapshot entries on this device",
                 ),
                 Format::pick(
-                    has_catalog,
+                    has_cat,
                     "Try another search or clear the filter.",
-                    "Sync OpenFace in Private cloud or Anonymous cloud to browse the catalog \
-                     offline.",
+                    "Sync OpenFace in Private cloud or Anonymous cloud to browse the catalog offline.",
                 ),
                 None,
             ),
@@ -2975,7 +2948,7 @@ fn render_swarm_catalog_section(
             (if narrow_320 { 132.0 } else { 88.0 }, 340.0),
             swarm_scroll,
             cx,
-            move |_this, row, ix, _win, cx| {
+            move |_, row, ix, _, cx| {
                 let it = &row.item;
                 let target = PendingSwarmTarget::OpenFaceSelection(Box::new(row.selection.clone()));
                 let url = if it.upstream_url.is_empty() {
@@ -2983,7 +2956,7 @@ fn render_swarm_catalog_section(
                 } else {
                     it.upstream_url.clone()
                 };
-                let warn_suffix = swarm_warnings(
+                let warn = swarm_warnings(
                     it.typosquat_of.as_deref(),
                     it.pickle_warning_files.len(),
                     it.has_python_code,
@@ -2992,7 +2965,7 @@ fn render_swarm_catalog_section(
                 vrow_line(
                     format!("swarm-row-{ix}"),
                     Format::middle_truncate(&it.repo_id, if narrow_320 { 28 } else { 64 }),
-                    format_swarm_catalog_row_meta(it, &url, &warn_suffix, narrow_320),
+                    format_swarm_catalog_row_meta(it, &url, &warn, narrow_320),
                     downloads.button(
                         format!("swarm-dl-{ix}"),
                         target,
@@ -3016,7 +2989,7 @@ fn render_swarm_catalog_section(
             (if narrow_320 { 132.0 } else { 86.0 }, 340.0),
             swarm_scroll,
             cx,
-            move |_this, item, ix, _win, cx| {
+            move |_, item, ix, _, cx| {
                 let (repo_for_dl, witness_ok) = (item.repo_id.clone(), item.witness_verified);
                 vrow_line(
                     format!("swarm-row-{ix}-{}", item.id),
@@ -3030,9 +3003,9 @@ fn render_swarm_catalog_section(
                         Format::pick(
                             witness_ok,
                             "OpenFace Ed25519 verified",
-                            "Unverified witness (P2P blocked)"
+                            "Unverified witness (P2P blocked)",
                         ),
-                        Format::middle_truncate(&item.source_url, if narrow_320 { 22 } else { 48 })
+                        Format::middle_truncate(&item.source_url, if narrow_320 { 22 } else { 48 }),
                     ),
                     Btn::of(
                         format!("swarm-dl-{ix}-{}", item.id),
@@ -3045,8 +3018,11 @@ fn render_swarm_catalog_section(
                             }
                             this.set_local_status_notice(
                                 format!(
-                                    "Stress fixture row '{repo_for_dl}' is synthetic \
-                                     (/break-ui mode; switch to Normal for live transfers)."
+                                    concat!(
+                                        "Stress fixture row '{}' is synthetic ",
+                                        "(/break-ui mode; switch to Normal for live transfers).",
+                                    ),
+                                    repo_for_dl,
                                 ),
                                 cx,
                             );
@@ -3059,6 +3035,7 @@ fn render_swarm_catalog_section(
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_live_transfer_row(
     ix: usize,
     tr: &LiveTransferStatus,
@@ -3067,9 +3044,8 @@ fn render_live_transfer_row(
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
     let active = is_active_transfer_phase(&tr.phase);
-    let total = tr.total_bytes;
+    let (total, kind, phase) = (tr.total_bytes, &tr.kind, &tr.phase);
     let pct = percent_u64(tr.downloaded_bytes, total);
-    let (kind, phase) = (&tr.kind, &tr.phase);
     let peers = Format::plural(tr.live_peers, "peer", "peers");
     let detail = if let Some(err) = &tr.error {
         format!(
@@ -3080,7 +3056,7 @@ fn render_live_transfer_row(
         format!(
             "seed · {phase} · uploaded {} · {}/s up · {peers}",
             Format::bytes(tr.uploaded_bytes),
-            Format::bytes(tr.upload_speed_bps),
+            Format::bytes(tr.upload_speed_bps)
         )
     } else {
         let size = if total == 0 {
@@ -3091,7 +3067,7 @@ fn render_live_transfer_row(
         format!(
             "{kind} · {phase} · {} / {size} · {}/s · {peers}",
             Format::bytes(tr.downloaded_bytes),
-            Format::bytes(tr.download_speed_bps),
+            Format::bytes(tr.download_speed_bps)
         )
     };
     let right = if active {
@@ -3112,7 +3088,7 @@ fn render_live_transfer_row(
                     Btn::Ghost,
                     stopping || pause.is_none(),
                     cx.listener(move |this, _, _, cx| {
-                        this.stop_swarm_transfers_async(Some(id.clone()), pause.clone(), cx);
+                        this.stop_swarm_transfers_async(Some(id.clone()), pause.clone(), cx)
                     }),
                 ))
             })
@@ -3122,7 +3098,7 @@ fn render_live_transfer_row(
                 Btn::Danger,
                 stopping,
                 cx.listener(move |this, _, _, cx| {
-                    this.stop_swarm_transfers_async(Some(stop_id.clone()), None, cx);
+                    this.stop_swarm_transfers_async(Some(stop_id.clone()), None, cx)
                 }),
             ))
             .into_any_element()
@@ -3142,6 +3118,7 @@ fn render_live_transfer_row(
         })
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn render_committed_install_row(
     ix: usize,
     inst: &CommittedInstallRecord,
@@ -3152,9 +3129,8 @@ fn render_committed_install_row(
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
     let title = inst.repo_id.as_deref().unwrap_or(&inst.install_id);
-    let seed_note = seed_block.unwrap_or("Eligible for opt-in seeding (off by default)");
     let sub = format!(
-        "{} · {} · {} · {seed_note}",
+        "{} · {} · {} · {}",
         Format::bytes(inst.total_bytes),
         Format::plural(inst.files.len(), "file", "files"),
         Format::end_truncate(
@@ -3163,12 +3139,15 @@ fn render_committed_install_row(
                 .unwrap_or("license unspecified"),
             name_limit
         ),
+        seed_block.unwrap_or("Eligible for opt-in seeding (off by default)")
     );
     let can_seed = seeding_allowed && seed_block.is_none();
-    let adopting = sw.running_adopt_id.as_deref() == Some(inst.install_id.as_str());
-    let exporting = sw.is_busy(SwarmGen::Export);
-    type InstallActionFn = fn(&mut WorkspaceWindow, String, &mut Context<WorkspaceWindow>);
-    let actions: [(&str, &str, Btn, bool, InstallActionFn); 4] = [
+    let (adopting, exporting) = (
+        sw.running_adopt_id.as_deref() == Some(inst.install_id.as_str()),
+        sw.is_busy(SwarmGen::Export),
+    );
+    type Act = fn(&mut WorkspaceWindow, String, &mut Context<WorkspaceWindow>);
+    let actions: [(&str, &str, Btn, bool, Act); 4] = [
         (
             "swarm-adopt",
             Format::pick(adopting, "Adopting…", "Adopt & Use in Chat"),
@@ -3218,4 +3197,81 @@ fn render_committed_install_row(
         })),
         cx,
     )
+}
+
+#[cfg(not(feature = "pack-p2p-serving"))]
+mod disabled {
+    use crate::spheres::local::break_ui::swarm_rows_for_mode;
+    use crate::spheres::local::state::{
+        SwarmMirrorChoice, SwarmToolsTab, SwarmTransportMode, local_ui_entity,
+    };
+    use crate::workspace::WorkspaceWindow;
+    use cloak_ui_kit::{BreakUiMode, EmptyState, PageHeader, UiSurface};
+    use gpui_kit::*;
+
+    impl WorkspaceWindow {
+        pub(crate) fn render_local_swarm_page(
+            &self,
+            _narrow_320: bool,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            let u = local_ui_entity(&self.window_id, cx).read(cx);
+            let _ = (
+                SwarmTransportMode::ParallelHttps8x,
+                SwarmTransportMode::ConfinedP2p,
+                SwarmMirrorChoice::OpenFaceCo,
+                SwarmMirrorChoice::TorOnion,
+                SwarmMirrorChoice::CustomHttps,
+                SwarmToolsTab::SeedingPolicy,
+                SwarmToolsTab::PackLocalDir,
+                SwarmToolsTab::InspectVerify,
+                u.swarm_transport,
+                u.swarm_mirror,
+                u.swarm_via_tor,
+                &u.swarm_quant_filter,
+                u.swarm_upload_kib_s,
+                u.swarm_storage_budget_gib,
+                u.swarm_cow_cross_seed,
+                u.swarm_tools_tab,
+                u.swarm_pack_license,
+                u.swarm_sha_include_pf,
+                &u.swarm_scroll,
+                &u.swarm_filter_input,
+                &u.swarm_mirror_custom_input,
+                &u.swarm_include_input,
+                &u.swarm_pack_dir_input,
+                &u.swarm_pack_repo_input,
+                &u.swarm_pack_rev_input,
+                &u.swarm_inspect_input,
+                &u.swarm_sha256_input,
+                &u.swarm_offline_sha256_input,
+                &u.swarm_serverless_input,
+                &u.swarm_pointer_input,
+                &u.swarm_pirateface_repo_input,
+                swarm_rows_for_mode as fn(BreakUiMode) -> Vec<_>,
+            );
+            for r in swarm_rows_for_mode(BreakUiMode::Empty) {
+                let _ = (
+                    &r.id,
+                    &r.repo_id,
+                    &r.revision,
+                    &r.size_label,
+                    r.seeders,
+                    r.witness_verified,
+                    &r.health_label,
+                    &r.source_url,
+                );
+            }
+            UiSurface::scroll_pane("local-swarm-page")
+                .child(PageHeader::new("Swarm").subtitle("Optional P2P Serving & Swarm pack surface.").render(cx))
+                .child(UiSurface::card("local-swarm-pack-disabled", cx).child(
+                    EmptyState::new(
+                        "local-swarm-pack-disabled-empty",
+                        "P2P Serving & Swarm Pack Not Installed",
+                        "Enable the `pack-p2p-serving` feature to browse OpenFace/NostrFace catalogs and transfer models via Swarm.",
+                    )
+                    .render(cx),
+                ))
+        }
+    }
 }

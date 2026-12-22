@@ -1,0 +1,20 @@
+[package]
+name = "cloak-pack-regents-network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Optional Regents Cloak pack for Regents directory, OAuth PKCE account sync, SIWA agents, and cloak-handoff Phone Companion."
+
+[features]
+default = []
+fixture-pilot = []
+
+[dependencies]
+chrono.workspace = true
+cloak-core.workspace = true
+cloak-pack-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

@@ -1,54 +1,59 @@
-//! End-to-end GPUI Taskmarket workbench state and async action handlers.
-//!
-//! All durable writes, wallet key reuse, legal acceptance, Visa TAP, 500 MB deliverable staging,
-//! owner-presence approval/execution, and `GET /api/intents` reconciliation run through
-//! `DesktopService` under monotonic generation tokens (`WorkAsyncSlot`) and `spawn_guarded` /
-//! `spawn_owner_presence_op`.
+//! End-to-end GPUI Taskmarket workbench state and async action handlers backed by
+//! `cloak-pack-work-markets`.
 
+#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
+#[cfg(feature = "pack-work-markets")]
 use std::future::Future;
+#[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
 
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::spend_guard::parse_usd_to_micro;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::taskmarket::{
     CombinedLegalDocument, DraftTaskRequestInput, LegalStatusSummary, MarketEvent, OpKind, OpPhase,
-    PrepareOpRequest, QuarantinedSubmissionReport, TASKMARKET_NETWORKS, TapStatusSummary,
-    TaskmarketConfigPatch, TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
+    PrepareOpRequest, QuarantinedSubmissionReport, TapStatusSummary, TaskmarketConfigPatch,
+    TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
 };
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::vault::WalletKind;
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{
     DesktopService, PresenceEvidence, ServiceError, TaskmarketTapAction, TaskmarketWalletSetup,
 };
+#[cfg(feature = "pack-work-markets")]
+pub(crate) use cloak_pack_work_markets::taskmarket::{
+    TaskmarketQueueItem, TaskmarketSubmissionRow, chain_display_name, op_phase_label,
+    parse_action_queue_items, parse_submission_rows, prep_req, split_csv,
+};
+#[cfg(feature = "pack-work-markets")]
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
+#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{BreakUiMode, Format, InputCap};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{InputState, TextareaState};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::*;
-use serde_json::{Value, json};
+#[cfg(feature = "pack-work-markets")]
+use serde_json::json;
+#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
+#[cfg(feature = "pack-work-markets")]
 use super::schema::WorkTabId;
+#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
-    WorkAsyncSlot, capped_field, read_textarea_opt, read_trimmed_opt, spawn_path_picker, vs,
+    WorkAsyncSlot, capped_field, read_textarea_opt, read_trimmed_opt, spawn_path_picker,
 };
+#[cfg(feature = "pack-work-markets")]
 use super::state::{Cx, WorkWorkbenchView};
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::spawn_owner_presence_op;
+#[cfg(feature = "pack-work-markets")]
 use crate::state::spawn_guarded;
 
-#[derive(Debug, Clone)]
-pub(crate) struct TaskmarketSubmissionRow {
-    pub submission_id: String,
-    pub worker_address: Option<String>,
-    pub status: String,
-    pub reference_code: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct TaskmarketQueueItem {
-    pub title: String,
-    pub detail: String,
-    pub task_id: Option<String>,
-}
-
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 pub(crate) struct TaskmarketWorkbenchState {
     pub snapshot: Option<TaskmarketSnapshot>,
@@ -90,6 +95,7 @@ pub(crate) struct TaskmarketWorkbenchState {
     pub post_terms: &'static str,
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl TaskmarketWorkbenchState {
     pub(crate) fn cancel(&mut self) {
         self.op_slot.cancel();
@@ -166,97 +172,7 @@ impl TaskmarketWorkbenchState {
     }
 }
 
-fn json_items<'a>(val: &'a Value, keys: &[&str]) -> &'a [Value] {
-    keys.iter()
-        .find_map(|k| val.get(*k)?.as_array())
-        .or_else(|| val.as_array())
-        .map_or(&[], Vec::as_slice)
-}
-
-fn parse_submission_rows(val: &Value) -> Vec<TaskmarketSubmissionRow> {
-    json_items(val, &["submissions"])
-        .iter()
-        .filter_map(|item| {
-            Some(TaskmarketSubmissionRow {
-                submission_id: vs(item, &["submissionId", "id"])?,
-                worker_address: vs(item, &["workerAddress", "worker"]),
-                status: vs(item, &["status"]).unwrap_or_else(|| "submitted".into()),
-                reference_code: vs(item, &["referenceCode"]),
-            })
-        })
-        .collect()
-}
-
-fn parse_action_queue_items(val: &Value) -> Vec<TaskmarketQueueItem> {
-    json_items(val, &["items", "actions", "pendingActions"])
-        .iter()
-        .take(25)
-        .map(|item| {
-            let kind =
-                vs(item, &["action", "kind", "type"]).unwrap_or_else(|| "Pending action".into());
-            let task_id = vs(item, &["taskId", "task_id"]);
-            let detail = vs(item, &["reason", "summary", "status"])
-                .unwrap_or_else(|| "Awaiting action on Taskmarket".into());
-            let title = match &task_id {
-                Some(tid) => format!("{kind} · {tid}"),
-                None => kind,
-            };
-            TaskmarketQueueItem {
-                title,
-                detail,
-                task_id,
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn op_phase_label(phase: OpPhase) -> &'static str {
-    match phase {
-        OpPhase::Prepared => "Awaiting approval",
-        OpPhase::Approved => "Approved",
-        OpPhase::ChallengeRequested => "Challenge requested",
-        OpPhase::PaymentSigned => "Payment signed",
-        OpPhase::Dispatched => "Dispatched",
-        OpPhase::Reconciling => "Reconciling",
-        OpPhase::Completed => "Completed",
-        OpPhase::Failed => "Failed",
-        OpPhase::Cancelled => "Cancelled",
-    }
-}
-
-pub(crate) fn chain_display_name(chain_id: u64) -> &'static str {
-    TASKMARKET_NETWORKS
-        .iter()
-        .find(|n| n.chain_id == chain_id)
-        .map_or("Unknown chain", |n| n.display_name)
-}
-
-pub(super) fn prep_req(
-    kind: OpKind,
-    task_id: Option<String>,
-    body: Value,
-    fee_ceiling_micro_usd: u64,
-) -> PrepareOpRequest {
-    PrepareOpRequest {
-        kind,
-        task_id,
-        worker_address: None,
-        submission_id: None,
-        artifact_id: None,
-        artifact_ids: Vec::new(),
-        body,
-        escrow_micro_usd: 0,
-        fee_ceiling_micro_usd,
-    }
-}
-
-fn split_csv(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .collect()
-}
-
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(crate) fn ensure_taskmarket_inputs(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.active_tab != WorkTabId::Taskmarket || self.session.read(cx).locked {
@@ -1081,4 +997,25 @@ impl WorkWorkbenchView {
             cx,
         );
     }
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+#[derive(Default)]
+pub(crate) struct TaskmarketWorkbenchState;
+
+#[cfg(not(feature = "pack-work-markets"))]
+impl TaskmarketWorkbenchState {
+    pub(crate) fn cancel(&mut self) {}
+    pub(crate) fn clear_on_lock(&mut self) {}
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+impl super::state::WorkWorkbenchView {
+    pub(crate) fn refresh_taskmarket_workbench(
+        &mut self,
+        _force: bool,
+        _cx: &mut super::state::Cx,
+    ) {
+    }
+    pub(super) fn tm_reconcile_all_ops(&mut self, _cx: &mut super::state::Cx) {}
 }

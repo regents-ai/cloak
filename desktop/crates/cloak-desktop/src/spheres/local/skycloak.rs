@@ -1,24 +1,23 @@
 //! Cross-platform GPUI Skycloak workspace (`Local -> Skycloak`, zero Swift).
-//!
-//! Surfaces:
-//! - Phase 1 Guide Spine: live `before_prediction` Pause / Step / Redirect / Stop controls,
-//!   evidence-gated completion verdict, and per-call uncertain tool call reconciliation.
-//! - Phase 2 Computer Controller: HMAC authority epoch, `StrictReconciler`, `HeldInputLedger`,
-//!   MIT `cua-driver` probe, Always-Reachable Stop, and deterministic zero-LLM `Lite` WAL checks.
 
-use crate::spheres::local::content_tools::read_input_trimmed;
 use crate::spheres::local::state::{ensure_local_inputs, local_ui_entity};
 use crate::workspace::WorkspaceWindow;
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_core::skycloak::{
     CompletionVerdict, LiteStepStatus, PacingState, SkycloakMode, UncertainCallResolution,
 };
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{
     ActionBar, Btn, FormPageBuilder, Format, MetricStrip, NoticeTone, PageHeader, PostureBanner,
     Row, ThemeTokens, UiSurface,
 };
+#[cfg(not(feature = "pack-p2p-serving"))]
+use cloak_ui_kit::{EmptyState, FormPageBuilder, PageHeader, UiSurface};
+#[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, input::Input, v_flex};
 use gpui_kit::*;
 
+#[cfg(feature = "pack-p2p-serving")]
 fn pacing_state_label(state: &PacingState, waiting: bool) -> String {
     match state {
         PacingState::Running => "Running".into(),
@@ -29,7 +28,8 @@ fn pacing_state_label(state: &PacingState, waiting: bool) -> String {
     }
 }
 
-fn wal_status_label(status: LiteStepStatus) -> &'static str {
+#[cfg(feature = "pack-p2p-serving")]
+const fn wal_status_label(status: LiteStepStatus) -> &'static str {
     match status {
         LiteStepStatus::Pending => "Pending",
         LiteStepStatus::Committed => "Committed",
@@ -38,6 +38,7 @@ fn wal_status_label(status: LiteStepStatus) -> &'static str {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl WorkspaceWindow {
     fn set_skycloak_notice(&self, msg: String, cx: &mut Context<Self>) {
         self.update_local_ui(cx, |st| st.skycloak_notice = Some(msg));
@@ -115,7 +116,6 @@ impl WorkspaceWindow {
             ui.skycloak_notice.clone(),
             ui.skycloak_redirect_input.clone(),
         );
-
         let header_actions = ActionBar::new("local-skycloak-header-actions")
             .danger(Btn::view(
                 "local-skycloak-emergency-stop",
@@ -123,11 +123,11 @@ impl WorkspaceWindow {
                 Btn::Danger,
                 false,
                 |this, cx| {
-                    let report = this.service.skycloak_emergency_stop("owner_stop_button");
+                    let r = this.service.skycloak_emergency_stop("owner_stop_button");
                     this.set_skycloak_notice(
                         format!(
                             "Skycloak stopped. Authority rotated to epoch {} and held inputs unwound.",
-                            report.authority_epoch
+                            r.authority_epoch
                         ),
                         cx,
                     );
@@ -140,13 +140,12 @@ impl WorkspaceWindow {
                 Btn::Ghost,
                 locked,
                 |this, cx| {
-                    let updated = this.service.skycloak_probe_driver();
-                    this.set_skycloak_notice(updated.driver_probe.status_summary, cx);
+                    let u = this.service.skycloak_probe_driver();
+                    this.set_skycloak_notice(u.driver_probe.status_summary, cx);
                 },
                 cx,
             ))
             .render(cx);
-
         let mode_tone = if !snap.admission_open {
             NoticeTone::SecurityOrange
         } else if snap.mode == SkycloakMode::Act {
@@ -154,7 +153,6 @@ impl WorkspaceWindow {
         } else {
             NoticeTone::LiveGreen
         };
-
         let held_val = if snap.held_inputs.is_empty() {
             "Clear (0 held)".into()
         } else {
@@ -179,7 +177,7 @@ impl WorkspaceWindow {
                         Ok(_) => {
                             "Switched Skycloak to Guide mode (zero synthetic desktop input).".into()
                         }
-                        Err(err) => err.to_string(),
+                        Err(e) => e.to_string(),
                     };
                     this.set_skycloak_notice(msg, cx);
                 },
@@ -194,15 +192,13 @@ impl WorkspaceWindow {
                 |this, cx| {
                     let msg = match this.service.skycloak_reopen_admission() {
                         Ok(_) => "Skycloak admission reopened in Guide mode.".into(),
-                        Err(err) => err.to_string(),
+                        Err(e) => e.to_string(),
                     };
                     this.set_skycloak_notice(msg, cx);
                 },
                 cx,
             ));
         }
-        let posture_actions = posture_bar.render(cx);
-
         let posture_card = UiSurface::card("local-skycloak-posture-card", cx)
             .child(UiSurface::section_header(
                 "Controller Posture & MIT Driver Substrate",
@@ -258,27 +254,65 @@ impl WorkspaceWindow {
                 ],
                 cx,
             ))
-            .child(posture_actions);
-
-        let mut guide_card =
-            UiSurface::card("local-skycloak-guide-card", cx).child(UiSurface::section_header(
-                "Active Tasks, Pacing & Completion Evidence",
+            .child(posture_bar.render(cx));
+        let guide_card = self.render_skycloak_guide_card(&snap, locked, &redirect_input, cx);
+        let lite_card = self.render_skycloak_lite_card(&snap, locked, busy, narrow_320, cx);
+        let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
+            PageHeader::new("Skycloak")
+                .subtitle("Supervise live tasks, verify completion evidence, and enforce strict desktop controls.")
+                .right(header_actions)
+                .render(cx),
+            cx,
+        );
+        if let Some(msg) = notice {
+            page = page.banner(NoticeTone::Neutral, "Skycloak Status", Some(msg.into()), cx);
+        }
+        if snap.startup_reconciled_lite_steps > 0 {
+            page = page.banner(
+                NoticeTone::SecurityOrange,
+                "Startup WAL Recovery",
                 Some(
-                    "Pause, single-step, redirect, or stop agent turns right before each model \
-                     call. Completion requires fresh tool observations."
-                        .into(),
+                    format!(
+                        "{} interrupted Lite step(s) were marked uncertain instead of replaying.",
+                        snap.startup_reconciled_lite_steps
+                    )
+                    .into(),
                 ),
                 cx,
-            ));
+            );
+        }
+        page.standalone(posture_card, cx)
+            .standalone(guide_card, cx)
+            .standalone(lite_card, cx)
+            .finish_scroll(cx)
+    }
+
+    fn render_skycloak_guide_card(
+        &self,
+        snap: &cloak_desktop_service::SkycloakSnapshot,
+        locked: bool,
+        redirect_input: &Option<Entity<gpui_kit::component::input::InputState>>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut card = UiSurface::card("local-skycloak-guide-card", cx)
+            .child(UiSurface::section_header(
+            "Active Tasks, Pacing & Completion Evidence",
+            Some(
+                "Pause, single-step, redirect, or stop agent turns right before each model call. \
+                 Completion requires fresh tool observations."
+                    .into(),
+            ),
+            cx,
+        ));
         if snap.active_pacing_gates.is_empty() {
-            guide_card = guide_card.child(UiSurface::quiet(
+            card = card.child(UiSurface::quiet(
                 "No agent turns are running right now. Start a Cloak Agent task in Chat to pause, \
                  step, or redirect live predictions here.",
                 cx,
             ));
         } else {
             if let Some(inp) = redirect_input.as_ref() {
-                guide_card = guide_card.child(
+                card = card.child(
                     div()
                         .w_full()
                         .min_w_0()
@@ -309,7 +343,7 @@ impl WorkspaceWindow {
                             let msg = match res {
                                 Ok(_) if is_paused => "Resumed supervised task.".into(),
                                 Ok(_) => "Task will pause before the next model prediction.".into(),
-                                Err(err) => err.to_string(),
+                                Err(e) => e.to_string(),
                             };
                             this.set_skycloak_notice(msg, cx);
                         },
@@ -325,7 +359,7 @@ impl WorkspaceWindow {
                                 Ok(_) => {
                                     "Admitted one prediction step; will re-pause afterward.".into()
                                 }
-                                Err(err) => err.to_string(),
+                                Err(e) => e.to_string(),
                             };
                             this.set_skycloak_notice(msg, cx);
                         },
@@ -337,14 +371,17 @@ impl WorkspaceWindow {
                         Btn::Ghost,
                         locked,
                         move |this, cx| {
-                            let note = read_input_trimmed(&redir_slot, cx);
+                            let note = crate::spheres::local::content_tools::read_input_trimmed(
+                                &redir_slot,
+                                cx,
+                            );
                             let msg =
                                 match this
                                     .service
                                     .skycloak_redirect_thread(&t_r, Some(rgen), &note)
                                 {
                                     Ok(_) => "Queued owner redirect before next model call.".into(),
-                                    Err(err) => err.to_string(),
+                                    Err(e) => e.to_string(),
                                 };
                             this.set_skycloak_notice(msg, cx);
                         },
@@ -361,60 +398,59 @@ impl WorkspaceWindow {
                         },
                         cx,
                     ));
-                let sub = format!(
-                    "{} · {} prediction(s) admitted",
-                    pacing_state_label(&gate.state, gate.waiting_before_prediction),
-                    gate.predictions_admitted
-                );
-                guide_card = guide_card.child(Row::sub(
+                card = card.child(Row::sub(
                     format!("Task {tid} (gen {rgen})"),
-                    sub,
+                    format!(
+                        "{} · {} prediction(s) admitted",
+                        pacing_state_label(&gate.state, gate.waiting_before_prediction),
+                        gate.predictions_admitted
+                    ),
                     controls,
                     cx,
                 ));
             }
         }
-        if let Some(assessment) = &snap.last_completion_assessment {
-            let tone = match assessment.verdict {
+        if let Some(a) = &snap.last_completion_assessment {
+            let tone = match a.verdict {
                 CompletionVerdict::VerifiedComplete => NoticeTone::LiveGreen,
                 CompletionVerdict::IncompleteNeedsEvidence => NoticeTone::SecurityOrange,
                 CompletionVerdict::BlockedByUncertainCall => NoticeTone::ErrorRed,
             };
-            guide_card = guide_card.child(
+            card = card.child(
                 PostureBanner::new(
                     tone,
-                    format!("Latest Completion Check · {}", assessment.verdict.label()),
+                    format!("Latest Completion Check · {}", a.verdict.label()),
                 )
-                .body(assessment.summary.clone())
+                .body(a.summary.clone())
                 .render(cx),
             );
         }
+        let resolutions = [
+            (
+                "applied",
+                "Applied",
+                Btn::Primary,
+                UncertainCallResolution::ConfirmedApplied,
+            ),
+            (
+                "not",
+                "Not Applied",
+                Btn::Ghost,
+                UncertainCallResolution::ConfirmedNotApplied,
+            ),
+            (
+                "manual",
+                "Checked",
+                Btn::Ghost,
+                UncertainCallResolution::DismissedAfterManualCheck,
+            ),
+        ];
         for (idx, uc) in snap
             .uncertain_calls
             .iter()
             .filter(|u| u.is_unresolved())
             .enumerate()
         {
-            let resolutions = [
-                (
-                    "applied",
-                    "Applied",
-                    Btn::Primary,
-                    UncertainCallResolution::ConfirmedApplied,
-                ),
-                (
-                    "not",
-                    "Not Applied",
-                    Btn::Ghost,
-                    UncertainCallResolution::ConfirmedNotApplied,
-                ),
-                (
-                    "manual",
-                    "Checked",
-                    Btn::Ghost,
-                    UncertainCallResolution::DismissedAfterManualCheck,
-                ),
-            ];
             let btns = UiSurface::row_wrap().children(resolutions.into_iter().map(
                 |(slug, lbl, kind, res)| {
                     let ucid = uc.uncertain_call_id.clone();
@@ -431,15 +467,25 @@ impl WorkspaceWindow {
                     )
                 },
             ));
-            guide_card = guide_card.child(Row::sub(
+            card = card.child(Row::sub(
                 format!("Uncertain tool call: {}", uc.tool_name),
                 format!("{} · {}", uc.uncertain_call_id, uc.interrupted_reason),
                 btns,
                 cx,
             ));
         }
+        card
+    }
 
-        let mut lite_card = UiSurface::card("local-skycloak-lite-card", cx)
+    fn render_skycloak_lite_card(
+        &self,
+        snap: &cloak_desktop_service::SkycloakSnapshot,
+        locked: bool,
+        busy: bool,
+        narrow_320: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let mut card = UiSurface::card("local-skycloak-lite-card", cx)
             .child(UiSurface::section_header(
                 "Deterministic Lite Mode & Pre-Call WAL (lite.sqlite3)",
                 Some(
@@ -464,7 +510,7 @@ impl WorkspaceWindow {
             } else {
                 NoticeTone::ErrorRed
             };
-            lite_card = lite_card
+            card = card
                 .child(
                     PostureBanner::new(
                         tone,
@@ -516,42 +562,50 @@ impl WorkspaceWindow {
                     )
                 })
                 .collect();
-            lite_card = lite_card.child(UiSurface::selectable_text(
+            card = card.child(UiSurface::selectable_text(
                 "local-skycloak-wal-log",
                 wal_lines.join("\n"),
                 cx,
             ));
         }
+        card
+    }
+}
 
-        let mut page = FormPageBuilder::new("local-skycloak-wrap").standalone(
-            PageHeader::new("Skycloak")
-                .subtitle(
-                    "Supervise live tasks, verify completion evidence, and enforce strict desktop controls.",
-                )
-                .right(header_actions)
-                .render(cx),
-            cx,
+#[cfg(not(feature = "pack-p2p-serving"))]
+impl WorkspaceWindow {
+    pub(crate) fn render_local_skycloak_page(
+        &self,
+        _narrow_320: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        ensure_local_inputs(&self.window_id, window, cx);
+        let ui = local_ui_entity(&self.window_id, cx).read(cx);
+        let _ = (
+            ui.skycloak_gen,
+            ui.skycloak_busy,
+            &ui.skycloak_notice,
+            &ui.skycloak_redirect_input,
         );
-        if let Some(msg) = notice {
-            page = page.banner(NoticeTone::Neutral, "Skycloak Status", Some(msg.into()), cx);
-        }
-        if snap.startup_reconciled_lite_steps > 0 {
-            page = page.banner(
-                NoticeTone::SecurityOrange,
-                "Startup WAL Recovery",
-                Some(
-                    format!(
-                        "{} interrupted Lite step(s) were marked uncertain instead of replaying.",
-                        snap.startup_reconciled_lite_steps
+        FormPageBuilder::new("local-skycloak-wrap")
+            .standalone(
+                PageHeader::new("Skycloak")
+                    .subtitle("Optional P2P Serving & Swarm pack surface.")
+                    .render(cx),
+                cx,
+            )
+            .standalone(
+                UiSurface::card("local-skycloak-pack-disabled", cx).child(
+                    EmptyState::new(
+                        "local-skycloak-pack-disabled-empty",
+                        "P2P Serving & Swarm Pack Not Installed",
+                        "Enable the `pack-p2p-serving` feature to use Skycloak supervision and Lite WAL checks.",
                     )
-                    .into(),
+                    .render(cx),
                 ),
                 cx,
-            );
-        }
-        page.standalone(posture_card, cx)
-            .standalone(guide_card, cx)
-            .standalone(lite_card, cx)
+            )
             .finish_scroll(cx)
     }
 }

@@ -5,7 +5,9 @@
 //! detection (never hardcoding port 9050), Work -> Chat -> Work handoff, and zero `Normal`-mode
 //! fabricated rows.
 
-use super::antseed_cockpit::{AntseedCockpitState, probe_antseed_buyer_http};
+use super::antseed_cockpit::AntseedCockpitState;
+#[cfg(feature = "pack-p2p-serving")]
+use super::antseed_cockpit::probe_antseed_buyer_http;
 use super::arkhai;
 use super::bio_panel::{BioPanelState, RunnerProbe};
 use super::bio_viewer::BioViewerState;
@@ -16,64 +18,84 @@ use super::darkbloom::{
 use super::pearl::PearlWorkbenchState;
 use super::pick;
 use super::schema::{
-    ActionBlocker, ActionGraphInput, IsolatedTaskmarketDraft, LiveLoadState, WorkItemRow,
-    WorkProposalDrawer, WorkTabId, build_work_rows, check_visa_tempo_collision,
-    evaluate_action_graph,
+    ActionBlocker, ActionGraphInput, LiveLoadState, WorkItemRow, WorkProposalDrawer, WorkTabId,
+    build_work_rows, evaluate_action_graph,
 };
+#[cfg(feature = "pack-work-markets")]
+use super::schema::{IsolatedTaskmarketDraft, check_visa_tempo_collision};
 use super::shell::app_shell::{
     WorkAsyncSlot, WorkNotices, WorkPosture, jb, js, obj, session_cloud_allowed,
-    spawn_blocking_guarded, text_or, vb, vs, vu,
+    spawn_blocking_guarded, text_or, vs,
 };
+#[cfg(feature = "pack-work-markets")]
 use super::taskmarket::{
     TaskLookup, TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup,
 };
 use crate::spheres::local::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::default_struct;
-use crate::state::{
-    AbortSlot, AppSession, CancelTask, CloakSphere, GuardToken, HostReadOnlyStore, spawn_guarded,
-};
+use crate::state::{AbortSlot, AppSession, CloakSphere, GuardToken, HostReadOnlyStore};
+#[cfg(feature = "pack-work-markets")]
+use crate::state::{CancelTask, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
-use cloak_core::agents::{
-    DetectedCodingTool, HarnessLaunchMode, LocalToolDetector, build_harness_launch_plan,
-};
-use cloak_core::antseed_mcp::{
-    AntseedOperationalHealthSnapshot, AntseedVerifierStatus, dispatch_antseed_mcp_tool,
-};
+use cloak_core::agents::{DetectedCodingTool, LocalToolDetector};
+#[cfg(feature = "pack-work-markets")]
+use cloak_core::agents::{HarnessLaunchMode, build_harness_launch_plan};
+#[cfg(feature = "pack-p2p-serving")]
+use cloak_core::antseed_mcp::dispatch_antseed_mcp_tool;
+#[cfg(feature = "pack-p2p-serving")]
+use cloak_core::app_platform::reject_symlink_path;
 use cloak_core::app_platform::{
     DomainMcpCallContext, EgressTransport, MalibuHostJournal, MalibuHostProposal,
-    dispatch_domain_mcp_tool_sync, evaluate_egress_policy, read_bounded_json, reject_symlink_path,
+    dispatch_domain_mcp_tool_sync, evaluate_egress_policy, read_bounded_json,
 };
 use cloak_core::arkhai::ArkhaiJournal;
 use cloak_core::notebooks::{
     MarimoHubConfig, NotebookDocument, NotebookService, NotebookTemplateKind, build_template_cells,
     check_wasm_compatibility, render_marimo_source,
 };
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::pearl::{
-    PearlConnectionProfile, PearlError, PearlMcpDispatchContext, PearlPersistedState,
-    PearlResidency, PearlSpendSummary, clear_pearl_receipts_preserving_spend,
-    evaluate_pearl_readiness, has_stored_pearl_api_key, mutate_pearl_state,
-    pearl_active_spend_summary, pearl_reset_session_spend, pearl_state_path, pearl_utc_day,
-    validate_custom_base_url,
+    PearlConnectionProfile, PearlError, PearlResidency, clear_pearl_receipts_preserving_spend,
+    mutate_pearl_state, pearl_reset_session_spend, validate_custom_base_url,
 };
-#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+use cloak_core::pearl::{
+    PearlMcpDispatchContext, PearlPersistedState, PearlSpendSummary, evaluate_pearl_readiness,
+    has_stored_pearl_api_key, pearl_active_spend_summary, pearl_state_path, pearl_utc_day,
+};
+#[cfg(all(
+    feature = "pack-work-markets",
+    any(debug_assertions, feature = "fixture-pilot")
+))]
 use cloak_core::pearl::{PearlReceiptInput, PearlUsageReceipt, record_pearl_receipt_durable};
+use cloak_core::poidh::PoidhFeedResult;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::{
-    PoidhCanonicalId, PoidhContractDescriptor, PoidhFeedFilter, PoidhFeedResult, PoidhLocalDraft,
-    PoidhOpRecord, PoidhPinningStatus, PoidhRpcPolicy, PoidhWalletStatus, evaluate_poidh_egress,
+    PoidhCanonicalId, PoidhContractDescriptor, PoidhFeedFilter, PoidhLocalDraft, PoidhOpRecord,
+    PoidhPinningStatus, PoidhRpcPolicy, PoidhWalletStatus, evaluate_poidh_egress,
     fetch_poidh_bounties_feed, poidh_pinning_status, poidh_v3_contract_registry,
     poidh_wallet_status, validate_proof_url,
 };
 use cloak_core::science::{LabFileEntry, LabRoleAssignment, ScienceWorkspaceSnapshot};
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_core::storage::write_owner_only_atomically;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::taskmarket::{
-    DirectApiAdapter, RichTaskDetail, RichTaskSummary, TASKMARKET_NETWORKS, TaskFilter,
-    TaskmarketAdapter, TaskmarketController, TaskmarketDispatchCtx, TaskmarketDispatchError,
-    create_isolated_workspace_in, dispatch_taskmarket_action, parse_rich_task_detail_with_context,
-    task_link_target, validate_taskmarket_path_id,
+    DirectApiAdapter, RichTaskSummary, TASKMARKET_NETWORKS, TaskFilter, TaskmarketAdapter,
+    TaskmarketDispatchCtx, TaskmarketDispatchError, create_isolated_workspace_in,
+    dispatch_taskmarket_action, parse_rich_task_detail_with_context, validate_taskmarket_path_id,
 };
+use cloak_core::taskmarket::{RichTaskDetail, TaskmarketController, task_link_target};
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) use cloak_pack_p2p_serving::antseed::{
+    ANTSEED_LOOPBACK_V1 as ANTSEED_LOOPBACK, AntseedHealthReadout, AntseedMarketReadout,
+    AntseedOfferSelection, AntseedProjectNav, AntseedSubTab, antseed_activity, antseed_health,
+    normalize_antscan_market, read_antseed_market_cache,
+};
+#[cfg(all(test, feature = "pack-p2p-serving"))]
+use cloak_pack_p2p_serving::antseed::{filter_and_sort_antseed_offers, parse_antseed_offer};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap};
 use gpui_kit::component::{
@@ -85,6 +107,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "pack-p2p-serving")]
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -97,88 +120,11 @@ pub struct AsyncToken {
     pub revision: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AntseedSubTab {
-    #[default]
-    Colony,
-    Network,
-    Use,
-    Serve,
-    Ants,
-}
-impl AntseedSubTab {
-    pub const ITEMS: &'static [(Self, &'static str)] = &[
-        (Self::Colony, "Colony"),
-        (Self::Network, "Network"),
-        (Self::Use, "Use"),
-        (Self::Serve, "Serve"),
-        (Self::Ants, "ANTS"),
-    ];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AntseedOfferSort {
-    #[default]
-    Price,
-    Latency,
-    Name,
-}
-impl AntseedOfferSort {
-    pub const ITEMS: &'static [(Self, &'static str)] = &[
-        (Self::Price, "Price"),
-        (Self::Latency, "Latency"),
-        (Self::Name, "Name"),
-    ];
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AntseedOfferSelection {
-    pub offer_id: String,
-    pub provider_id: String,
-    pub model_id: String,
-    pub label: String,
-    pub price_label: String,
-    pub price_micro_usd: u64,
-    pub latency_ms: u32,
-    pub is_free: bool,
-    pub route: Option<String>,
-    pub spare_capacity: Option<bool>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AntseedProjectNav {
-    pub active_sub_tab: AntseedSubTab,
-    pub network_query: String,
-    pub free_only: bool,
-    pub sort: AntseedOfferSort,
-    pub selected_offer: Option<AntseedOfferSelection>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AntseedHealthReadout {
-    pub health: AntseedOperationalHealthSnapshot,
-    pub colony_status: Option<String>,
-    pub colony_step: Option<String>,
-    pub seller_step: Option<String>,
-    pub colony_attestation: Option<String>,
-    pub verifier: Option<AntseedVerifierStatus>,
-    pub pending_proposals: usize,
-    pub buyer_loopback_url: String,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct AntseedMarketReadout {
-    pub offers: Vec<AntseedOfferSelection>,
-    pub has_cache: bool,
-    pub updated_at: Option<String>,
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TaskDetailIntent {
     Inspect,
     IsolatedChat,
+    #[cfg(feature = "pack-work-markets")]
     AssignAgent(Option<String>),
 }
 
@@ -186,11 +132,14 @@ pub(crate) enum TaskDetailIntent {
 pub(crate) struct PendingTaskDetailRetry {
     pub row: WorkItemRow,
     pub intent: TaskDetailIntent,
+    #[cfg(feature = "pack-work-markets")]
     pub error: String,
 }
 
+#[cfg(feature = "pack-work-markets")]
 const FLAGGED_BRIEF: &str = "Refusing isolated draft launch for flagged/untrusted task brief.";
 
+#[cfg(feature = "pack-work-markets")]
 enum TaskmarketFetchOp {
     RefreshAll(String),
     Search(String),
@@ -202,6 +151,7 @@ enum TaskmarketFetchOp {
     HighlightedOnly,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct TaskmarketFetchOutcome {
     query: String,
@@ -215,6 +165,7 @@ struct TaskmarketFetchOutcome {
     notice: Option<String>,
     error: Option<String>,
 }
+#[cfg(feature = "pack-work-markets")]
 impl TaskmarketFetchOutcome {
     fn err(msg: String) -> Self {
         Self {
@@ -275,10 +226,12 @@ pub(crate) struct PearlLocalReadout {
     pub readiness_summary: String,
     pub readiness_next_step: String,
     pub blocker_count: usize,
+    #[cfg(feature = "pack-work-markets")]
     pub detected_tools: Vec<DetectedCodingTool>,
     pub state_file_exists: bool,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Debug, Clone)]
 pub(crate) struct PoidhLocalReadout {
     pub registry: Vec<PoidhContractDescriptor>,
@@ -287,6 +240,10 @@ pub(crate) struct PoidhLocalReadout {
     pub ops: Vec<PoidhOpRecord>,
     pub drafts: Vec<PoidhLocalDraft>,
 }
+
+#[cfg(not(feature = "pack-work-markets"))]
+#[derive(Debug, Clone)]
+pub(crate) struct PoidhLocalReadout;
 
 #[derive(Debug, Clone)]
 pub(crate) struct MalibuLocalReadout {
@@ -320,16 +277,20 @@ pub(crate) struct TaskmarketUiState {
     pub tap_pending: bool,
     pub pending_lookup_query: Option<String>,
     pub last_auto_lookup: Option<String>,
+    #[cfg(feature = "pack-work-markets")]
     pub active_handoff: Option<TaskmarketAgentHandoff>,
     pub aux: WorkAsyncSlot,
     pub pending_detail_retry: Option<PendingTaskDetailRetry>,
+    #[cfg(feature = "pack-work-markets")]
     pub highlighted_partial_error: Option<String>,
     pub last_selected_id: Option<String>,
+    #[cfg(feature = "pack-work-markets")]
     pub last_isolated_draft: Option<IsolatedTaskmarketDraft>,
     pub wb: super::taskmarket_ops::TaskmarketWorkbenchState,
 }
 
 impl TaskmarketUiState {
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn highlighted_summary(&self) -> String {
         let networks = TASKMARKET_NETWORKS
             .iter()
@@ -341,6 +302,7 @@ impl TaskmarketUiState {
         format!("{count} loaded · {networks}")
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn assignment_hint(
         &self,
         row: Option<&WorkItemRow>,
@@ -367,6 +329,7 @@ impl TaskmarketUiState {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn handoff_for(
         &self,
         row: &WorkItemRow,
@@ -386,12 +349,14 @@ impl TaskmarketUiState {
         if let Some((ready, pending)) = state {
             self.tap_ready = ready;
             self.tap_pending = pending;
+            #[cfg(feature = "pack-work-markets")]
             if let Some(handoff) = &mut self.active_handoff {
                 handoff.tap_ready = ready;
             }
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn raw_detail(&self, row: &WorkItemRow) -> Option<&RichTaskDetail> {
         self.resolved_details_raw
             .get(&row.id)
@@ -399,6 +364,7 @@ impl TaskmarketUiState {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl TaskmarketAgentHandoff {
     pub(super) fn preview(&self) -> String {
         if let Some(command) = &self.shell_command {
@@ -461,68 +427,12 @@ impl WorkLiveDots {
     }
 }
 
-fn antseed_health(dir: &Path, ctx: &DomainMcpCallContext) -> Result<AntseedHealthReadout, String> {
-    let value = dispatch_antseed_mcp_tool(dir, "cloak_antseed_health", &json!({}), ctx)
-        .map_err(|(_, _, message)| message)?;
-    let graph = &value["actionGraph"];
-    Ok(AntseedHealthReadout {
-        colony_status: vs(&graph["serveColony"], &["status"]),
-        colony_step: vs(&graph["serveColony"], &["ownerStep"]),
-        seller_step: vs(&graph["serveP2pSeller"], &["ownerStep"]),
-        colony_attestation: vs(&value["disclosures"], &["colonyAttestation"]),
-        verifier: value
-            .get("verifier")
-            .and_then(|v| serde::Deserialize::deserialize(v).ok()),
-        health: value
-            .get("health")
-            .and_then(|health| serde::Deserialize::deserialize(health).ok())
-            .unwrap_or_default(),
-        pending_proposals: vu(&value, &["pendingProposalCount"]).unwrap_or(0) as usize,
-        buyer_loopback_url: vs(&value, &["buyerLoopbackUrl"])
-            .unwrap_or_else(|| ANTSEED_LOOPBACK.into()),
-        error: None,
-    })
-}
-
-const ANTSEED_LOOPBACK: &str = "http://127.0.0.1:8377/v1";
-
-pub(crate) fn antseed_activity(h: &AntseedOperationalHealthSnapshot) -> (bool, bool, bool) {
-    let on = |v: &str| matches!(v, "on" | "outside" | "running" | "starting");
-    let colony_active = matches!(
-        h.colony_phase.as_str(),
-        "sharing" | "starting" | "connecting" | "waiting" | "retrying"
-    );
-    let colony = h.external_colony_running || colony_active;
-    (on(&h.buyer_state), on(&h.seller_state), colony)
-}
-
 fn is_verified_malibu_owner_socket() -> bool {
-    #[cfg(unix)]
+    #[cfg(feature = "pack-p2p-serving")]
     {
-        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-        let dir = std::env::temp_dir().join("macprovider-cli");
-        let sock = dir.join("ctl.sock");
-        let Ok(dm) = std::fs::symlink_metadata(&dir) else {
-            return false;
-        };
-        if !dm.file_type().is_dir()
-            || !cloak_core::storage::unix_socket_owned_by_self(&dir)
-            || (dm.mode() & 0o022) != 0
-        {
-            return false;
-        }
-        let Ok(sm) = std::fs::symlink_metadata(&sock) else {
-            return false;
-        };
-        if !sm.file_type().is_socket()
-            || !cloak_core::storage::unix_socket_owned_by_self(&sock)
-            || (sm.mode() & 0o077) != 0
-        {
-            return false;
-        }
-        std::os::unix::net::UnixStream::connect(&sock).is_ok()
+        cloak_pack_p2p_serving::antseed::is_verified_malibu_owner_socket()
     }
-    #[cfg(not(unix))]
+    #[cfg(not(feature = "pack-p2p-serving"))]
     {
         false
     }
@@ -548,6 +458,7 @@ pub struct WorkWorkbenchView {
     pub(crate) visa_active_tempo_tasks: BTreeSet<String>,
     pub(crate) darkbloom: DarkbloomState,
     pub(crate) live_dots: WorkLiveDots,
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) antseed_nav_by_project: BTreeMap<String, AntseedProjectNav>,
     pub(crate) arkhai: arkhai::ArkhaiUiState,
     pub(crate) local: LocalPanelsState,
@@ -587,15 +498,12 @@ fn read_json_or_default<T: DeserializeOwned + Default>(
         .map(Option::unwrap_or_default)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn check_non_symlink_file(dir: &Path, relative: &str) -> Result<bool, String> {
-    let path = dir.join(relative);
-    if std::fs::symlink_metadata(&path).is_err() {
-        return Ok(false);
-    }
-    reject_symlink_path(&path).map_err(|e| format!("{relative}: {e}"))?;
-    Ok(std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()))
+    cloak_pack_sdk::path_safety::check_optional_regular_file(&dir.join(relative), relative)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn parse_tasks_val(val: &Value, src: &str) -> Vec<WorkItemRow> {
     let tasks: Vec<RichTaskSummary> = val
         .get("tasks")
@@ -607,6 +515,7 @@ fn parse_tasks_val(val: &Value, src: &str) -> Vec<WorkItemRow> {
         .collect()
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn dispatch_tm(
     ctrl: &mut TaskmarketController,
     dir: &Path,
@@ -623,17 +532,20 @@ async fn dispatch_tm(
         .ok_or_else(|| format!("Taskmarket action '{act}' returned no result."))
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn is_hex_id(id: &str) -> bool {
     id.len() == 66
         && (id.starts_with("0x") || id.starts_with("0X"))
         && id[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn task_url(base: &str, id: &str) -> String {
     let origin = TASKMARKET_NETWORKS.iter().find(|n| n.api_base_url == base);
     format!("{}/tasks/{id}", origin.map_or("", |n| n.web_origin))
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn tm_read_adapter(
     ctrl: &TaskmarketController,
     link_base: Option<&str>,
@@ -653,6 +565,7 @@ fn tm_read_adapter(
     Ok(Box::new(adapter))
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn fetch_tm_detail(
     ctrl: &TaskmarketController,
     id: &str,
@@ -695,6 +608,7 @@ async fn fetch_tm_detail(
     Ok((row, detail))
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn resolve_tm_lookup(
     ctrl: &TaskmarketController,
     lookup: &TaskLookup,
@@ -754,6 +668,7 @@ async fn resolve_tm_lookup(
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn fetch_tm_browse(
     ctrl: &mut TaskmarketController,
     dir: &Path,
@@ -773,6 +688,7 @@ async fn fetch_tm_browse(
     Ok(parse_tasks_val(&val, "Taskmarket Search"))
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn execute_taskmarket_op(
     op: TaskmarketFetchOp,
     dir: PathBuf,
@@ -987,6 +903,7 @@ impl WorkWorkbenchView {
             visa_active_tempo_tasks: preview_tempo_tasks(init_mode),
             darkbloom: DarkbloomState::from_loaded_settings(settings, init_bench),
             live_dots: WorkLiveDots::default(),
+            #[cfg(feature = "pack-p2p-serving")]
             antseed_nav_by_project: BTreeMap::new(),
             arkhai: arkhai::ArkhaiUiState::default(),
             local: LocalPanelsState::default(),
@@ -1035,10 +952,12 @@ impl WorkWorkbenchView {
             .map_err(|e| self.fail(format!("DesktopService snapshot failed: {e}"), cx))
             .ok()
     }
+    #[cfg(feature = "pack-work-markets")]
     fn visible_snapshot(&mut self, cx: &mut Cx) -> Option<ServiceSnapshot> {
         self.is_visible.then(|| self.snapshot_or_fail(cx))?
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn unlocked_visible_snap(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
         self.is_visible.then(|| self.unlocked_snapshot(msg, cx))?
     }
@@ -1108,12 +1027,14 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn sync_pearl_cloud(&self, dir: &Path, cx: &mut Cx) {
         let _ = self.workspace.update(cx, |ws, cx| {
             ws.update_cloud_ui(cx, |ui| ui.hydrate_pearl_from_disk(dir));
         });
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn mutate_pearl_and_reload(
         &mut self,
         lk: &str,
@@ -1134,6 +1055,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn mutate_pearl_profile_and_sync(
         &mut self,
         lk: &str,
@@ -1196,6 +1118,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn live_tor_proxy_uri(&self, tor_ok: bool) -> Option<String> {
         self.service.discover_managed_tor_endpoint(tor_ok)
     }
@@ -1236,9 +1159,13 @@ impl WorkWorkbenchView {
         self.invalidate_in_flight();
         self.live_dots.cancel();
         self.active_tab = target;
+        #[cfg(feature = "pack-work-markets")]
         let mut tm_deep_lookup: Option<String> = None;
+        #[cfg(not(feature = "pack-work-markets"))]
+        let tm_deep_lookup: Option<String> = None;
         if let Some(id) = item_id.filter(|s| !s.is_empty()) {
             self.selected_item_id = Some(id.to_owned());
+            #[cfg(feature = "pack-work-markets")]
             if target == WorkTabId::Taskmarket {
                 self.tm.last_selected_id = Some(id.to_owned());
                 if let Ok(op_id) = uuid::Uuid::parse_str(id) {
@@ -1246,7 +1173,9 @@ impl WorkWorkbenchView {
                 } else if let Some(lookup) = extract_task_lookup(id) {
                     tm_deep_lookup = Some(lookup.canonical_input());
                 }
-            } else if target == WorkTabId::Antseed {
+            }
+            #[cfg(feature = "pack-p2p-serving")]
+            if target == WorkTabId::Antseed {
                 let sub_tab = match id {
                     "use" => Some(AntseedSubTab::Use),
                     "colony" => Some(AntseedSubTab::Colony),
@@ -1273,6 +1202,7 @@ impl WorkWorkbenchView {
                     self.sync_tab_rows(WorkTabId::Taskmarket, cx);
                     self.submitted_query.clone()
                 }
+                #[cfg(feature = "pack-p2p-serving")]
                 WorkTabId::Antseed => self.antseed_nav().network_query,
                 _ => String::new(),
             };
@@ -1281,7 +1211,10 @@ impl WorkWorkbenchView {
             self.pending_sync_search = Some(q);
             self.notices.clear();
             self.tm.pending_detail_retry = None;
-            self.arkhai.confirming_clear_deals = false;
+            #[cfg(feature = "pack-work-markets")]
+            {
+                self.arkhai.confirming_clear_deals = false;
+            }
             self.darkbloom.clear_pending_confirmations();
             self.reset_scroll();
         }
@@ -1360,6 +1293,7 @@ impl WorkWorkbenchView {
         if let Some(input) = &self.search_input
             && let Some(value) = self.pending_sync_search.take()
         {
+            #[cfg(feature = "pack-work-markets")]
             if self.active_tab == WorkTabId::Taskmarket {
                 self.tm.last_auto_lookup = extract_task_lookup(&value).map(|l| l.canonical_input());
             }
@@ -1383,6 +1317,7 @@ impl WorkWorkbenchView {
         if self.local.bio_refresh_pending && self.active_tab == WorkTabId::Bio {
             self.on_science_updated(cx);
         }
+        #[cfg(feature = "pack-work-markets")]
         if self.active_tab == WorkTabId::Taskmarket {
             self.ensure_taskmarket_inputs(w, cx);
             if !self.tm.tools_loaded {
@@ -1394,6 +1329,10 @@ impl WorkWorkbenchView {
         } else if self.active_tab == WorkTabId::Antseed {
             self.ensure_antseed_inputs_mounted(w, cx);
         }
+        #[cfg(not(feature = "pack-work-markets"))]
+        if self.active_tab == WorkTabId::Antseed {
+            self.ensure_antseed_inputs_mounted(w, cx);
+        }
         if self.search_input.is_none() {
             let ph = self.search_placeholder();
             let inp = cx.new(|cx| InputCap::capped_input(w, cx, ph, 2048));
@@ -1401,6 +1340,7 @@ impl WorkWorkbenchView {
                 InputEvent::Change => {
                     let val = state.read(cx).value().to_string();
                     let prev = std::mem::replace(&mut this.filter_query, val.clone());
+                    #[cfg(feature = "pack-work-markets")]
                     if this.active_tab == WorkTabId::Taskmarket {
                         if val.trim().is_empty() {
                             this.tm.last_auto_lookup = None;
@@ -1418,7 +1358,11 @@ impl WorkWorkbenchView {
                                 this.run_taskmarket_lookup_or_queue(canon, cx);
                             }
                         }
-                    } else if this.active_tab == WorkTabId::Antseed
+                    }
+                    #[cfg(not(feature = "pack-work-markets"))]
+                    let _ = prev;
+                    #[cfg(feature = "pack-p2p-serving")]
+                    if this.active_tab == WorkTabId::Antseed
                         && this.antseed_nav().active_sub_tab == AntseedSubTab::Network
                     {
                         this.antseed_nav_mut().network_query = val;
@@ -1553,7 +1497,10 @@ impl WorkWorkbenchView {
             }
             if s.locked {
                 self.live_dots.clear();
-                self.tm.active_handoff = None;
+                #[cfg(feature = "pack-work-markets")]
+                {
+                    self.tm.active_handoff = None;
+                }
                 self.tm.detected_tools.clear();
                 self.tm.tools_loaded = false;
                 self.tm.tap_ready = false;
@@ -1759,6 +1706,7 @@ impl WorkWorkbenchView {
                 );
             }
             WorkTabId::Taskmarket => return self.tm.live_rows.clone(),
+            #[cfg(feature = "pack-work-markets")]
             WorkTabId::Arkhai => {
                 if let Some(snapshot) = self.arkhai.snapshot.loaded() {
                     rows.extend(snapshot.deals.iter().map(Row::from_arkhai_deal));
@@ -1771,6 +1719,7 @@ impl WorkWorkbenchView {
                     rows.extend(bio.snapshot.operations.iter().map(Row::from_bio_science_op));
                 }
             }
+            #[cfg(feature = "pack-work-markets")]
             WorkTabId::Pearl => {
                 if let Some(pearl) = self.local.pearl.loaded() {
                     let receipts = &pearl.persisted.recent_receipts;
@@ -1778,6 +1727,7 @@ impl WorkWorkbenchView {
                     rows.extend(receipts.iter().map(|r| Row::from_pearl_receipt(r, custom)));
                 }
             }
+            #[cfg(feature = "pack-work-markets")]
             WorkTabId::Poidh => {
                 if let Some(local) = self.local.poidh.loaded() {
                     let now = chrono::Utc::now();
@@ -1818,6 +1768,7 @@ impl WorkWorkbenchView {
             (s.loaded().is_some(), s.error())
         }
         Some(match tab {
+            #[cfg(feature = "pack-work-markets")]
             WorkTabId::Arkhai => st(&self.arkhai.snapshot),
             WorkTabId::Bio => st(&self.local.bio),
             WorkTabId::Pearl => st(&self.local.pearl),
@@ -1869,6 +1820,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn pending_reconcile_count(&self, tab: WorkTabId, cx: &App) -> usize {
+        #[cfg(feature = "pack-work-markets")]
         if self.break_ui_mode(cx) == BreakUiMode::Normal && tab == WorkTabId::Arkhai {
             return self.arkhai.snapshot.loaded().map_or(0, |s| {
                 s.action_graph.in_flight_tx_count
@@ -1876,6 +1828,7 @@ impl WorkWorkbenchView {
                     + s.pending_proposal_count
             });
         }
+        let _ = cx;
         self.rows_by_tab
             .get(&tab)
             .map_or(0, |rs| rs.iter().filter(|r| r.needs_reconcile).count())
@@ -1975,6 +1928,7 @@ impl WorkWorkbenchView {
         if d.tab == WorkTabId::Pearl && self.is_pearl_cap_reached() {
             return Some("Pearl durable UTC spend cap reached.".into());
         }
+        #[cfg(feature = "pack-work-markets")]
         if d.tab == WorkTabId::Taskmarket
             && let Some(cid) = d.chain_id
         {
@@ -1984,30 +1938,47 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn submit_taskmarket_search(&mut self, cx: &mut Cx) {
-        let query = self.filter_query.trim().to_owned();
-        if let Some(lookup) = extract_task_lookup(&query) {
-            return self.run_taskmarket_lookup_or_queue(lookup.canonical_input(), cx);
+        #[cfg(not(feature = "pack-work-markets"))]
+        {
+            let _ = cx;
         }
-        self.tm.pending_lookup_query = None;
-        self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
+        #[cfg(feature = "pack-work-markets")]
+        {
+            let query = self.filter_query.trim().to_owned();
+            if let Some(lookup) = extract_task_lookup(&query) {
+                return self.run_taskmarket_lookup_or_queue(lookup.canonical_input(), cx);
+            }
+            self.tm.pending_lookup_query = None;
+            self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
+        }
     }
 
     pub(crate) fn run_taskmarket_lookup_or_queue(&mut self, query: String, cx: &mut Cx) {
-        self.tm.pending_lookup_query = Some(query.clone());
-        self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
+        #[cfg(not(feature = "pack-work-markets"))]
+        {
+            let _ = (query, cx);
+        }
+        #[cfg(feature = "pack-work-markets")]
+        {
+            self.tm.pending_lookup_query = Some(query.clone());
+            self.run_taskmarket_fetch(TaskmarketFetchOp::Search(query), cx);
+        }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn retry_taskmarket_lookup(&mut self, cx: &mut Cx) {
         if let Some(query) = self.tm.pending_lookup_query.clone() {
             self.run_taskmarket_lookup_or_queue(query, cx);
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn use_direct_and_retry_lookup(&mut self, cx: &mut Cx) {
         self.taskmarket_via_tor = false;
         self.retry_taskmarket_lookup(cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn taskmarket_lookup_hint(&self, s: &AppSession) -> (&'static str, bool) {
         if s.locked {
             ("Unlock Cloak, then retry the lookup.", false)
@@ -2024,15 +1995,18 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn dismiss_taskmarket_lookup(&mut self, cx: &mut Cx) {
         self.tm.pending_lookup_query = None;
         self.notices.error = None;
         cx.notify();
     }
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn load_highlighted_tasks(&mut self, cx: &mut Cx) {
         self.run_taskmarket_fetch(TaskmarketFetchOp::HighlightedOnly, cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn cache_resolved_taskmarket_detail(&mut self, d: &WorkItemRow, cx: &App) {
         if d.tab != WorkTabId::Taskmarket || !d.has_full_taskmarket_detail() {
             return;
@@ -2086,18 +2060,21 @@ impl WorkWorkbenchView {
         None
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn launch_selected_taskmarket_draft(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some(row) = self.selected_row(cx) {
             self.launch_isolated_taskmarket_draft(&row, w, cx);
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn connect_taskmarket_agent(&self, w: &mut Window, cx: &mut Cx) {
         if let Some(ws) = self.workspace.upgrade() {
             ws.update(cx, |ws, cx| ws.select_sphere(CloakSphere::Apps, w, cx));
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(super) fn copy_taskmarket_text(&mut self, text: &str, cx: &mut Cx) {
         if !self.session.read(cx).locked {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
@@ -2165,6 +2142,7 @@ impl WorkWorkbenchView {
                 if view.selected_row(cx).and_then(|row| row.chain_id) == chain {
                     view.tm.update_tap(tap);
                 }
+                #[cfg(feature = "pack-work-markets")]
                 if let Some(h) = &mut view.tm.active_handoff {
                     h.wired = tools
                         .iter()
@@ -2177,6 +2155,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn assign_taskmarket_to_agent(
         &mut self,
         row: WorkItemRow,
@@ -2187,6 +2166,7 @@ impl WorkWorkbenchView {
         self.open_taskmarket_row(row, TaskDetailIntent::AssignAgent(tool_id), w, cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn prepare_taskmarket_agent_handoff(
         &mut self,
         detail: &WorkItemRow,
@@ -2292,44 +2272,52 @@ impl WorkWorkbenchView {
         w: &mut Window,
         cx: &mut Cx,
     ) {
-        let normal = self.break_ui_mode(cx) == BreakUiMode::Normal;
-        let launch =
-            intent == TaskDetailIntent::IsolatedChat && !self.session.read(cx).locked && normal;
-        if row.tab != WorkTabId::Taskmarket || !normal {
-            self.select_row_id(row.id.clone(), cx);
-            if launch {
-                self.launch_isolated_taskmarket_draft_ready(&row, w, cx);
-            }
-            return;
-        }
-        self.tm.pending_detail_retry = None;
-        if let Some(detail) = self.cached_taskmarket_detail(&row)
-            && (!matches!(intent, TaskDetailIntent::AssignAgent(_))
-                || self.tm.raw_detail(&detail).is_some())
+        #[cfg(not(feature = "pack-work-markets"))]
         {
-            self.cache_resolved_taskmarket_detail(&detail, cx);
-            self.select_row_id(detail.id.clone(), cx);
-            if let TaskDetailIntent::AssignAgent(tool_id) = intent {
-                self.prepare_taskmarket_agent_handoff(&detail, tool_id, cx);
-            } else if launch {
-                self.launch_isolated_taskmarket_draft_ready(&detail, w, cx);
-            } else {
-                self.notices.error = None;
-                cx.notify();
-            }
-            return;
+            let _ = (intent, w);
+            self.select_row_id(row.id, cx);
         }
-        if !self
-            .tm
-            .live_rows
-            .iter()
-            .any(|r| r.id == row.id && r.chain_id == row.chain_id)
+        #[cfg(feature = "pack-work-markets")]
         {
-            self.tm.live_rows.insert(0, row.clone());
-            self.sync_tab_rows(WorkTabId::Taskmarket, cx);
+            let normal = self.break_ui_mode(cx) == BreakUiMode::Normal;
+            let launch =
+                intent == TaskDetailIntent::IsolatedChat && !self.session.read(cx).locked && normal;
+            if row.tab != WorkTabId::Taskmarket || !normal {
+                self.select_row_id(row.id.clone(), cx);
+                if launch {
+                    self.launch_isolated_taskmarket_draft_ready(&row, w, cx);
+                }
+                return;
+            }
+            self.tm.pending_detail_retry = None;
+            if let Some(detail) = self.cached_taskmarket_detail(&row)
+                && (!matches!(intent, TaskDetailIntent::AssignAgent(_))
+                    || self.tm.raw_detail(&detail).is_some())
+            {
+                self.cache_resolved_taskmarket_detail(&detail, cx);
+                self.select_row_id(detail.id.clone(), cx);
+                if let TaskDetailIntent::AssignAgent(tool_id) = intent {
+                    self.prepare_taskmarket_agent_handoff(&detail, tool_id, cx);
+                } else if launch {
+                    self.launch_isolated_taskmarket_draft_ready(&detail, w, cx);
+                } else {
+                    self.notices.error = None;
+                    cx.notify();
+                }
+                return;
+            }
+            if !self
+                .tm
+                .live_rows
+                .iter()
+                .any(|r| r.id == row.id && r.chain_id == row.chain_id)
+            {
+                self.tm.live_rows.insert(0, row.clone());
+                self.sync_tab_rows(WorkTabId::Taskmarket, cx);
+            }
+            self.select_taskmarket_id(row.id.clone());
+            self.fetch_taskmarket_detail_for_row(row, intent, w, cx);
         }
-        self.select_taskmarket_id(row.id.clone());
-        self.fetch_taskmarket_detail_for_row(row, intent, w, cx);
     }
 
     pub(crate) fn retry_pending_taskmarket_detail(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -2338,6 +2326,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn taskmarket_request(
         &self,
         op: TaskmarketFetchOp,
@@ -2384,6 +2373,7 @@ impl WorkWorkbenchView {
         )
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn spawn_private_cloud_fetch<T: Send + 'static>(
         &mut self,
         snap: &ServiceSnapshot,
@@ -2430,6 +2420,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn accept_taskmarket_detail(
         &mut self,
         detail: &WorkItemRow,
@@ -2448,6 +2439,7 @@ impl WorkWorkbenchView {
         self.select_taskmarket_id(detail.id.clone());
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn fetch_taskmarket_detail_for_row(
         &mut self,
         row: WorkItemRow,
@@ -2519,6 +2511,7 @@ impl WorkWorkbenchView {
         self.spawn_private_cloud_fetch(&snap, msg, None, work, finish, cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn run_taskmarket_fetch(&mut self, op: TaskmarketFetchOp, cx: &mut Cx) {
         let Some(snap) = self.visible_snapshot(cx) else {
             return;
@@ -2609,7 +2602,9 @@ impl WorkWorkbenchView {
             && !self.service.is_fixture_mode();
         let data_dir = self.data_dir();
         let home_dir = data_dir.as_deref().map(|d| self.user_home_dir(d));
+        #[cfg(feature = "pack-p2p-serving")]
         let ant_ctx = self.antseed_mcp_ctx(s);
+        #[cfg(feature = "pack-p2p-serving")]
         let check_antseed = self.is_network_allowed(s);
         let db_ctx = self.darkbloom_mcp_ctx(s);
         let check_darkbloom = local_host
@@ -2627,11 +2622,14 @@ impl WorkWorkbenchView {
                 if cancelled() {
                     return None;
                 }
+                #[cfg(feature = "pack-p2p-serving")]
                 let antseed = data_dir
                     .as_deref()
                     .filter(|_| check_antseed)
                     .and_then(|dir| antseed_health(dir, &ant_ctx).ok())
                     .is_some_and(|r| antseed_activity(&r.health) != (false, false, false));
+                #[cfg(not(feature = "pack-p2p-serving"))]
+                let antseed = false;
                 if cancelled() {
                     return None;
                 }
@@ -2707,6 +2705,7 @@ impl WorkWorkbenchView {
         }
         let sess = self.session.read(cx).clone();
         self.refresh_live_daemon_dots(&sess, true, true, cx);
+        #[cfg(feature = "pack-work-markets")]
         if self.active_tab == WorkTabId::Taskmarket && self.break_ui_mode(cx) == BreakUiMode::Normal
         {
             let op = TaskmarketFetchOp::RefreshAll(self.submitted_query.clone());
@@ -2774,6 +2773,7 @@ impl WorkWorkbenchView {
         let Some(snap) = self.unlocked_snapshot(locked, cx) else {
             return;
         };
+        #[cfg(feature = "pack-work-markets")]
         if let Some(cid) = row.chain_id
             && row.tab == WorkTabId::Taskmarket
             && let Some(m) = check_visa_tempo_collision(cid, &row.id, &self.visa_active_tempo_tasks)
@@ -2823,6 +2823,7 @@ impl WorkWorkbenchView {
             proposal_id: format!("prop-{}-{}", row.tab.slug(), row.id),
             row_id: row.id.clone(),
             tab: row.tab,
+            #[cfg(feature = "pack-work-markets")]
             chain_id: row.chain_id,
             operation_id: op_id,
             title: format!("{} · ApprovalBindingV3 Review", row.tab.spec().label),
@@ -2879,6 +2880,7 @@ impl WorkWorkbenchView {
             return self.fail(r, cx);
         }
         let op = ds.operation_id.as_str();
+        #[cfg(feature = "pack-p2p-serving")]
         if let Some(act) = op.strip_prefix("cloak_antseed_propose_action:") {
             let Some(dir) = self.data_dir() else {
                 return self.fail("Profile data directory unavailable.", cx);
@@ -3057,36 +3059,44 @@ impl WorkWorkbenchView {
         row: &WorkItemRow,
         cx: &mut Cx,
     ) -> Option<bool> {
-        if self.break_ui_mode(cx) != BreakUiMode::Normal {
-            return None;
+        #[cfg(not(feature = "pack-work-markets"))]
+        {
+            let _ = (row, cx);
+            None
         }
-        self.unlocked_snapshot(
-            "Unlock Cloak before opening an isolated Taskmarket draft.",
-            cx,
-        )?;
-        if row.flagged_untrusted {
-            self.fail(FLAGGED_BRIEF, cx);
-            return None;
+        #[cfg(feature = "pack-work-markets")]
+        {
+            if self.break_ui_mode(cx) != BreakUiMode::Normal {
+                return None;
+            }
+            self.unlocked_snapshot(
+                "Unlock Cloak before opening an isolated Taskmarket draft.",
+                cx,
+            )?;
+            if row.flagged_untrusted {
+                self.fail(FLAGGED_BRIEF, cx);
+                return None;
+            }
+            let draft = IsolatedTaskmarketDraft::build(
+                &row.id,
+                &row.title,
+                row.chain_id,
+                row.public_brief.as_ref(),
+                &row.subtitle,
+            )
+            .map_err(|error| self.fail(error, cx))
+            .ok()?;
+            debug_assert!(draft.invariants_hold());
+            let _ = self.service.workspace_open_isolated_work_thread(
+                "taskmarket",
+                &draft.task_id,
+                &draft.prompt_body,
+            );
+            self.select_taskmarket_id(row.id.clone());
+            self.tm.last_isolated_draft = Some(draft);
+            self.tm.pending_detail_retry = None;
+            Some(self.active_tab == WorkTabId::Taskmarket)
         }
-        let draft = IsolatedTaskmarketDraft::build(
-            &row.id,
-            &row.title,
-            row.chain_id,
-            row.public_brief.as_ref(),
-            &row.subtitle,
-        )
-        .map_err(|error| self.fail(error, cx))
-        .ok()?;
-        debug_assert!(draft.invariants_hold());
-        let _ = self.service.workspace_open_isolated_work_thread(
-            "taskmarket",
-            &draft.task_id,
-            &draft.prompt_body,
-        );
-        self.select_taskmarket_id(row.id.clone());
-        self.tm.last_isolated_draft = Some(draft);
-        self.tm.pending_detail_retry = None;
-        Some(self.active_tab == WorkTabId::Taskmarket)
     }
 
     pub(super) fn finish_isolated_taskmarket_draft_notice(
@@ -3105,6 +3115,7 @@ impl WorkWorkbenchView {
         self.succeed(m, cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn launch_isolated_taskmarket_draft_ready(
         &mut self,
         row: &WorkItemRow,
@@ -3118,6 +3129,7 @@ impl WorkWorkbenchView {
         self.finish_isolated_taskmarket_draft_notice(&row.id, activated, cx);
     }
 
+    #[cfg(feature = "pack-work-markets")]
     fn activate_taskmarket_draft(&self, w: &mut Window, cx: &mut App) -> bool {
         self.workspace.upgrade().is_some_and(|ws| {
             ws.update(cx, |ws, cx| {
@@ -3248,9 +3260,12 @@ impl WorkWorkbenchView {
                 readiness_summary: String::new(),
                 readiness_next_step: String::new(),
                 blocker_count: 0,
+                #[cfg(feature = "pack-work-markets")]
                 detected_tools: tools,
                 state_file_exists: exists,
             };
+            #[cfg(not(feature = "pack-work-markets"))]
+            let _ = tools;
             refresh_pearl_readiness(&mut ro, &sess, dir, now);
             Ok((
                 ro,
@@ -3273,6 +3288,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn set_pearl_residency(&mut self, res: PearlResidency, cx: &mut Cx) {
         let custom =
             if res == PearlResidency::EnterpriseCustom {
@@ -3317,6 +3333,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn toggle_pearl_via_tor(&mut self, cx: &mut Cx) {
         self.mutate_pearl_profile_and_sync(
             "Unlock Cloak before changing Pearl routing.",
@@ -3330,6 +3347,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn clear_pearl_ui_receipts(&mut self, cx: &mut Cx) {
         let f = |dir: &Path| {
             let (count, _) = clear_pearl_receipts_preserving_spend(dir, chrono::Utc::now())?;
@@ -3345,6 +3363,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn reset_pearl_session_spend(&mut self, cx: &mut Cx) {
         self.mutate_pearl_and_reload(
             "Unlock Cloak before resetting Pearl session spend.",
@@ -3360,7 +3379,10 @@ impl WorkWorkbenchView {
         );
     }
 
-    #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+    #[cfg(all(
+        feature = "pack-work-markets",
+        any(debug_assertions, feature = "fixture-pilot")
+    ))]
     pub(crate) fn record_pearl_preview_usage(&mut self, micro_usd: u64, cx: &mut Cx) {
         let prof = self
             .local
@@ -3392,36 +3414,44 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn load_poidh_state(&mut self, cx: &mut Cx) {
-        let build = |dir: &Path, _: &Path| {
-            let pinning = check_non_symlink_file(dir, "poidh/pinning.seal")?
-                .then(|| poidh_pinning_status(dir));
-            let wallet =
-                check_non_symlink_file(dir, "poidh/wallet.seal")?.then(|| poidh_wallet_status(dir));
-            let mut ops: Vec<PoidhOpRecord> = read_json_or_default(dir, "poidh/ops.json", 4)?;
-            let mut drafts: Vec<PoidhLocalDraft> =
-                read_json_or_default(dir, "poidh/drafts.json", 1)?;
-            ops.reverse();
-            drafts.reverse();
-            let on = Format::plural(ops.len(), "op", "ops");
-            let dn = Format::plural(drafts.len(), "draft", "drafts");
-            let ro = PoidhLocalReadout {
-                registry: poidh_v3_contract_registry(),
-                pinning,
-                wallet,
-                ops,
-                drafts,
+        #[cfg(not(feature = "pack-work-markets"))]
+        {
+            let _ = cx;
+        }
+        #[cfg(feature = "pack-work-markets")]
+        {
+            let build = |dir: &Path, _: &Path| {
+                let pinning = check_non_symlink_file(dir, "poidh/pinning.seal")?
+                    .then(|| poidh_pinning_status(dir));
+                let wallet = check_non_symlink_file(dir, "poidh/wallet.seal")?
+                    .then(|| poidh_wallet_status(dir));
+                let mut ops: Vec<PoidhOpRecord> = read_json_or_default(dir, "poidh/ops.json", 4)?;
+                let mut drafts: Vec<PoidhLocalDraft> =
+                    read_json_or_default(dir, "poidh/drafts.json", 1)?;
+                ops.reverse();
+                drafts.reverse();
+                let on = Format::plural(ops.len(), "op", "ops");
+                let dn = Format::plural(drafts.len(), "draft", "drafts");
+                let ro = PoidhLocalReadout {
+                    registry: poidh_v3_contract_registry(),
+                    pinning,
+                    wallet,
+                    ops,
+                    drafts,
+                };
+                Ok((ro, format!("Loaded POIDH v3 local state ({on}, {dn}).")))
             };
-            Ok((ro, format!("Loaded POIDH v3 local state ({on}, {dn}).")))
-        };
-        self.run_local_load(
-            WorkTabId::Poidh,
-            "POIDH local state error",
-            build,
-            |t, s| t.local.poidh = s,
-            cx,
-        );
+            self.run_local_load(
+                WorkTabId::Poidh,
+                "POIDH local state error",
+                build,
+                |t, s| t.local.poidh = s,
+                cx,
+            );
+        }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn check_poidh_input(&mut self, cx: &mut Cx) {
         let raw = self.filter_query.trim();
         if raw.is_empty() {
@@ -3474,6 +3504,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn fetch_poidh_feed(&mut self, cx: &mut Cx) {
         let lk = "Unlock Cloak before fetching live POIDH bounties.";
         let Some(snap) = self.unlocked_visible_snap(lk, cx) else {
@@ -3578,6 +3609,7 @@ impl WorkWorkbenchView {
         }
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_project_key(&self) -> String {
         self.service
             .db_path()
@@ -3586,16 +3618,19 @@ impl WorkWorkbenchView {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "default".into())
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_nav(&self) -> AntseedProjectNav {
         self.antseed_nav_by_project
             .get(&self.antseed_project_key())
             .cloned()
             .unwrap_or_default()
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_nav_mut(&mut self) -> &mut AntseedProjectNav {
         let k = self.antseed_project_key();
         self.antseed_nav_by_project.entry(k).or_default()
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn set_antseed_sub_tab(&mut self, tab: AntseedSubTab, w: &mut Window, cx: &mut Cx) {
         let q = {
             let n = self.antseed_nav_mut();
@@ -3610,6 +3645,7 @@ impl WorkWorkbenchView {
         }
         cx.notify();
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn select_antseed_offer_for_use(
         &mut self,
         offer: AntseedOfferSelection,
@@ -3620,10 +3656,12 @@ impl WorkWorkbenchView {
         n.active_sub_tab = AntseedSubTab::Use;
         cx.notify();
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn browse_free_antseed_offers(&mut self, w: &mut Window, cx: &mut Cx) {
         self.antseed_nav_mut().free_only = true;
         self.set_antseed_sub_tab(AntseedSubTab::Network, w, cx);
     }
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn open_local_models_from_antseed(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some(ws) = self.workspace.upgrade() {
             ws.update(cx, |ws, cx| {
@@ -3650,16 +3688,19 @@ impl WorkWorkbenchView {
             private_corpus: Vec::new(),
         }
     }
+    #[cfg(feature = "pack-p2p-serving")]
     fn antseed_mcp_ctx(&self, s: &AppSession) -> DomainMcpCallContext {
         let mut ctx = self.domain_mcp_ctx(s, "cloak-desktop-work-antseed");
         ctx.require_tor = Some(self.antseed_via_tor(s));
         ctx
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_via_tor(&self, s: &AppSession) -> bool {
         s.security_profile == SecurityProfile::AnonCloud || self.local.antseed_via_tor
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_market_allowed(&self, s: &AppSession) -> bool {
         !s.locked
             && !s.offline_session_enforced
@@ -3667,6 +3708,7 @@ impl WorkWorkbenchView {
             && (!self.antseed_via_tor(s) || s.tor_available)
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn refresh_antseed_market(&mut self, cx: &mut Cx) {
         let Some(dir) = self.data_dir() else {
             return self.fail("Profile data directory unavailable.", cx);
@@ -3719,6 +3761,7 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn probe_antseed_buyer(&mut self, cx: &mut Cx) {
         let Some(snap) = self.unlocked_visible_snap("Unlock to check the buyer.", cx) else {
             return;
@@ -3738,6 +3781,7 @@ impl WorkWorkbenchView {
         );
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn execute_antseed_verifier_repair(&mut self, cx: &mut Cx) {
         let Some(pin) = self.local.antseed_confirming_repair.take() else {
             return;
@@ -3780,6 +3824,7 @@ impl WorkWorkbenchView {
         self.domain_mcp_ctx(s, "cloak-desktop-work-darkbloom")
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn read_only_antseed_health(&self, s: &AppSession) -> AntseedHealthReadout {
         self.data_dir()
             .ok_or_else(|| "Profile data directory unavailable.".to_owned())
@@ -3791,6 +3836,7 @@ impl WorkWorkbenchView {
             })
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn read_only_antseed_offers(
         &self,
         s: &AppSession,
@@ -3798,28 +3844,22 @@ impl WorkWorkbenchView {
         cx: &App,
     ) -> AntseedMarketReadout {
         let mode = self.break_ui_mode(cx);
-        let mut out = AntseedMarketReadout::default();
         if mode != BreakUiMode::Normal {
-            out.offers = antseed_preview_offers(mode);
-            out.has_cache = true;
-        } else if let Some(dir) = self.data_dir() {
-            let args = json!({ "query": nav.network_query, "maxResults": 50 });
-            let ctx = self.antseed_mcp_ctx(s);
-            match dispatch_antseed_mcp_tool(&dir, "cloak_antseed_market_search", &args, &ctx) {
-                Ok(value) => {
-                    out.has_cache = vb(&value, &["cached", "hasMarketCache"]).unwrap_or(false);
-                    out.updated_at = vs(&value, &["updatedAt"]);
-                    if let Some(offers) = value.get("offers").and_then(Value::as_array) {
-                        out.offers = offers.iter().enumerate().map(parse_antseed_offer).collect();
-                    }
-                }
-                Err((_, _, message)) => out.error = Some(message),
-            }
+            let mut out = AntseedMarketReadout {
+                offers: antseed_preview_offers(mode),
+                has_cache: true,
+                ..Default::default()
+            };
+            cloak_pack_p2p_serving::antseed::filter_and_sort_antseed_offers(&mut out.offers, nav);
+            return out;
         }
-        filter_and_sort_antseed_offers(&mut out.offers, nav);
-        out
+        self.data_dir()
+            .map_or_else(AntseedMarketReadout::default, |dir| {
+                read_antseed_market_cache(&dir, &self.antseed_mcp_ctx(s), nav)
+            })
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn stage_antseed_owner_proposal(&mut self, act: &str, title: &str, cx: &mut Cx) {
         let summary = if act == "buyer_start" {
             let detail = self.antseed_nav().selected_offer.map_or_else(
@@ -3917,6 +3957,7 @@ fn refresh_pearl_readiness(
         .map_or(0, Vec::len);
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 enum AntseedSource {
     Market(
         bool,
@@ -3925,6 +3966,7 @@ enum AntseedSource {
     ),
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 async fn antseed_json(source: AntseedSource) -> Result<Value, &'static str> {
     let AntseedSource::Market(via_tor, tor, fixture) = source;
     let start = "Start Tor in Settings.";
@@ -3965,165 +4007,26 @@ async fn antseed_json(source: AntseedSource) -> Result<Value, &'static str> {
     serde_json::from_slice(&bytes).map_err(|_| "Unreadable response. Try again later.")
 }
 
-fn normalize_antscan_market(feed: &Value, now_ms: i64) -> Option<Value> {
-    let updated = feed["updatedAt"].as_i64()?;
-    if feed["status"] != "live" || !(1..=now_ms.saturating_add(300_000)).contains(&updated) {
-        return None;
-    }
-    let offerings = feed["offerings"].as_array()?;
-    let sellers = feed["sellers"].as_array().into_iter().flatten();
-    let flagged: BTreeSet<_> = sellers
-        .filter(|s| s["trust"]["washFlagged"] == true)
-        .filter_map(|s| vs(s, &["address"]).map(|a| a.to_ascii_lowercase()))
-        .collect();
-    let mut offers = Vec::new();
-    for v in offerings.iter().filter(|v| v.is_object()).take(250) {
-        let o = parse_antseed_offer((offers.len(), v));
-        let wash =
-            vs(v, &["sellerAddress"]).is_some_and(|a| flagged.contains(&a.to_ascii_lowercase()));
-        let spare = vu(v, &["currentLoad"])
-            .zip(vu(v, &["maxConcurrency"]))
-            .map(|(load, max)| load < max);
-        offers.push(json!({
-            "id": o.offer_id, "service": o.model_id, "displayName": o.label,
-            "sellerName": o.provider_id, "provider": v["provider"], "route": o.route,
-            "inputUsdPerMillion": v["inputUsdPerMillion"], "outputUsdPerMillion": v["outputUsdPerMillion"],
-            "isFree": o.is_free && v["cachedInputUsdPerMillion"].as_f64().unwrap_or(0.0) == 0.0,
-            "hasPricedUnits": v["hasPricedUnits"], "spareCapacity": spare.or(o.spare_capacity),
-            "categories": v["categories"], "protocols": v["protocols"], "washFlagged": wash,
-            "lastSeenAtMs": v["lastSeenAtMs"], "reputationScore": v["sellerOnChainReputationScore"],
-        }));
-    }
-    Some(json!({"updatedAt": updated, "status": "live", "offers": offers}))
-}
-
-fn usd_per_million_to_micros(val: &Value, key: &str) -> Option<u64> {
-    let scaled = (val.get(key)?.as_f64()? * 1_000_000.0).round();
-    if !scaled.is_finite() || scaled < 0.0 {
-        return None;
-    }
-    format!("{scaled:.0}")
-        .parse::<u64>()
-        .ok()
-        .or(Some(u64::MAX))
-}
-
-fn parse_antseed_offer((ix, val): (usize, &Value)) -> AntseedOfferSelection {
-    let in_u = usd_per_million_to_micros(val, "inputUsdPerMillion");
-    let out_u = usd_per_million_to_micros(val, "outputUsdPerMillion");
-    let f_free = vb(val, &["isFree"]);
-    let (price_micro_usd, is_free, price_label) = if vb(val, &["hasPricedUnits"]) == Some(true) {
-        (u64::MAX, false, "Unit pricing".into())
-    } else if in_u.is_some() || out_u.is_some() {
-        let (im, om) = (in_u.unwrap_or(0), out_u.unwrap_or(0));
-        if im == 0 && om == 0 && f_free != Some(false) {
-            (0, true, "Free ($0.00)".into())
-        } else {
-            let usd = |price| {
-                let mut label = Format::usd_micros(price);
-                if (100..10_000).contains(&price) && label.ends_with('0') {
-                    label.pop();
-                }
-                label
-            };
-            let label = format!("{} / {} per 1M", usd(im), usd(om));
-            (im.saturating_add(om), false, label)
-        }
-    } else {
-        (u64::MAX, false, "Price unavailable".into())
-    };
-    let pks = &[
-        "sellerName",
-        "peerId",
-        "sellerAddress",
-        "providerId",
-        "provider",
-    ];
-    let provider_id = vs(val, pks).unwrap_or_else(|| "antseed-peer".into());
-    let model_id =
-        vs(val, &["service", "modelId", "model"]).unwrap_or_else(|| "unknown-model".into());
-    let offer_id = vs(val, &["offerId", "id"])
-        .unwrap_or_else(|| format!("{provider_id}:{model_id}:{}", ix + 1));
-    let label = vs(val, &["serviceDisplayName", "label", "name", "displayName"])
-        .unwrap_or_else(|| model_id.clone());
-    let latency_ms = vu(val, &["latencyMs"])
-        .and_then(|v| u32::try_from(v).ok())
-        .unwrap_or(0);
-    AntseedOfferSelection {
-        route: vs(val, &["route"]).or_else(|| {
-            let peer = vs(val, &["peerId"])?;
-            Some(format!("{peer}@{}", vs(val, &["service"])?))
-        }),
-        spare_capacity: vb(val, &["spareCapacity"]),
-        offer_id,
-        provider_id,
-        model_id,
-        label,
-        price_label,
-        price_micro_usd,
-        latency_ms,
-        is_free,
-    }
-}
-
-#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+#[cfg(all(
+    feature = "pack-p2p-serving",
+    not(any(debug_assertions, feature = "fixture-pilot"))
+))]
 fn antseed_preview_offers(_: BreakUiMode) -> Vec<AntseedOfferSelection> {
     Vec::new()
 }
 
-#[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+#[cfg(all(
+    feature = "pack-p2p-serving",
+    any(debug_assertions, feature = "fixture-pilot")
+))]
 fn antseed_preview_offers(mode: BreakUiMode) -> Vec<AntseedOfferSelection> {
-    if mode == BreakUiMode::Empty {
-        return Vec::new();
-    }
-    const BASE: &[&str] = &[
-        "ant-free-01|peer12D3KooWFree@colony|qwen3-8b-q4|Community Free Relay|Free ($0.00)|0|95|1",
-        "ant-paid-02|peer12D3KooWFast@inference|deepseek-r1-70b|Low-Latency P2P Peer|$0.18|180000|42|0",
-    ];
-    const WORST: &[&str] = &[concat!(
-        "ant-worst-03|peer12D3KooWVeryLongUnbreakableIdentifier0123456789@service|",
-        "nemotron-ultra-253b-fp8|Oversized Preview Offer Label For Narrow Viewport Wrapping|$1.25|1250000|210|0"
-    )];
-    let mk = |p: &[&str]| AntseedOfferSelection {
-        route: None,
-        spare_capacity: None,
-        offer_id: p[0].into(),
-        provider_id: p[1].into(),
-        model_id: p[2].into(),
-        label: p[3].into(),
-        price_label: p[4].into(),
-        price_micro_usd: p[5].parse().unwrap_or(0),
-        latency_ms: p[6].parse().unwrap_or(0),
-        is_free: p[7] == "1",
+    let tag = match mode {
+        BreakUiMode::Normal => 0,
+        BreakUiMode::Empty => 1,
+        BreakUiMode::WorstCase => 3,
+        _ => 2,
     };
-    let mut out = Format::pipe_parse(BASE, 8, mk);
-    if mode == BreakUiMode::WorstCase {
-        out.extend(Format::pipe_parse(WORST, 8, mk));
-    }
-    out
-}
-
-fn filter_and_sort_antseed_offers(
-    offers: &mut Vec<AntseedOfferSelection>,
-    nav: &AntseedProjectNav,
-) {
-    let q = nav.network_query.trim().to_ascii_lowercase();
-    offers.retain(|o| {
-        let fields = [&o.offer_id, &o.provider_id, &o.model_id, &o.label];
-        let mut terms = fields.into_iter().chain(&o.route);
-        (!nav.free_only || o.is_free)
-            && (q.is_empty() || terms.any(|f| f.to_ascii_lowercase().contains(&q)))
-    });
-    offers.sort_by(|left, right| {
-        match nav.sort {
-            AntseedOfferSort::Price => {
-                (!left.is_free, left.price_micro_usd).cmp(&(!right.is_free, right.price_micro_usd))
-            }
-            AntseedOfferSort::Latency => left.latency_ms.cmp(&right.latency_ms),
-            AntseedOfferSort::Name => left.label.cmp(&right.label),
-        }
-        .then_with(|| left.offer_id.cmp(&right.offer_id))
-    });
+    cloak_pack_p2p_serving::antseed::antseed_preview_offers(tag)
 }
 
 #[cfg(test)]

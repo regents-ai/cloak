@@ -1,10 +1,19 @@
-//! Optional Regents Cloak `work-markets` pack (Yukon follow-on pilot).
+//! Optional Regents Cloak `work-markets` pack covering Yukon, IMD, Arkhai SCM, POIDH,
+//! Taskmarket, Pearl, and Visa CLI Work.
 //!
-//! Binds the existing `cloak_core::yukon` and `cloak_core::yukon_ops` domain engines onto the
-//! shared `PackManifestV1` contract while preserving 100% of existing `yukon/` storage paths,
-//! Tor-enforced Anonymous Cloud egress, and read-only preflight safety boundaries.
+//! Binds existing `cloak_core` market engines onto `PackManifestV1` while preserving 100% of
+//! v0.11 storage paths, Tor/Offline posture gating, and owner-presence approval boundaries.
 
-use cloak_core::yukon;
+pub mod arkhai;
+pub mod catalog;
+pub mod imd;
+pub mod pearl;
+pub mod poidh;
+pub mod taskmarket;
+pub mod visa;
+pub mod yukon;
+
+use cloak_core::yukon as core_yukon;
 use cloak_pack_sdk::{
     CloakPack, PACK_MANIFEST_SCHEMA_V1, PackActionSpec, PackCapability, PackManifestV1,
     PackMcpDomainSpec, PackPermissionSpec, PackStorageCompatibility, PackWorkbenchBinding,
@@ -13,10 +22,9 @@ use cloak_pack_sdk::{
 pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
     schema: PACK_MANIFEST_SCHEMA_V1,
     id: "work-markets",
-    name: "Yukon Research Markets",
+    name: "Work Markets & Research Pack",
     version: "0.12.0",
-    summary: "Public read-only Yukon benchmark discovery, frontier history, 2D Pareto analysis, \
-              and offline PrivacyShield checkout preflight.",
+    summary: "Yukon research markets, IMD, Arkhai SCM, POIDH bounties, Taskmarket 10x, Pearl AI, and Visa CLI Work.",
     capabilities: &[
         PackCapability::LocalFilesystem,
         PackCapability::TorEgress,
@@ -38,6 +46,13 @@ pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
             requires_owner_approval: false,
             blocked_in_offline: false,
             requires_tor_in_anon_cloud: false,
+        },
+        PackPermissionSpec {
+            id: "work_markets.owner_approved_ops",
+            summary: "Execute owner-confirmed Taskmarket, Arkhai SCM, POIDH, IMD, Pearl, and Visa actions.",
+            requires_owner_approval: true,
+            blocked_in_offline: true,
+            requires_tor_in_anon_cloud: true,
         },
     ],
     actions: &[
@@ -63,26 +78,104 @@ pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
             uses_network: false,
         },
     ],
-    mcp_domains: &[PackMcpDomainSpec {
-        domain: "yukon",
-        tool_prefix: "cloak_yukon_",
-        read_only_only: true,
-    }],
-    workbenches: &[PackWorkbenchBinding {
-        sphere: "work",
-        sub_route: "yukon",
-        panel_id: "work-yukon-panel",
-        display_title: "Yukon",
-    }],
+    mcp_domains: &[
+        PackMcpDomainSpec {
+            domain: "yukon",
+            tool_prefix: "cloak_yukon_",
+            read_only_only: true,
+        },
+        PackMcpDomainSpec {
+            domain: "taskmarket",
+            tool_prefix: "cloak_tm_",
+            read_only_only: false,
+        },
+        PackMcpDomainSpec {
+            domain: "arkhai",
+            tool_prefix: "cloak_arkhai_",
+            read_only_only: false,
+        },
+        PackMcpDomainSpec {
+            domain: "poidh",
+            tool_prefix: "cloak_poidh_",
+            read_only_only: false,
+        },
+        PackMcpDomainSpec {
+            domain: "imd",
+            tool_prefix: "cloak_imd_",
+            read_only_only: false,
+        },
+        PackMcpDomainSpec {
+            domain: "pearl",
+            tool_prefix: "cloak_pearl_",
+            read_only_only: false,
+        },
+        PackMcpDomainSpec {
+            domain: "visa",
+            tool_prefix: "cloak_visa_",
+            read_only_only: false,
+        },
+    ],
+    workbenches: &[
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "yukon",
+            panel_id: "work-yukon-panel",
+            display_title: "Yukon",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "taskmarket",
+            panel_id: "work-taskmarket-panel",
+            display_title: "Taskmarket",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "arkhai",
+            panel_id: "work-arkhai-panel",
+            display_title: "Arkhai SCM",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "poidh",
+            panel_id: "work-poidh-panel",
+            display_title: "POIDH",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "imd",
+            panel_id: "work-imd-panel",
+            display_title: "IMD",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "pearl",
+            panel_id: "work-pearl-panel",
+            display_title: "Pearl",
+        },
+        PackWorkbenchBinding {
+            sphere: "work",
+            sub_route: "visa",
+            panel_id: "work-visa-panel",
+            display_title: "Visa CLI Work",
+        },
+    ],
     runtimes: &[],
     storage: PackStorageCompatibility {
-        data_subdirs: &["yukon"],
+        data_subdirs: &[
+            "yukon",
+            "taskmarket",
+            "arkhai",
+            "poidh",
+            "imd",
+            "pearl",
+            "visa",
+        ],
         journal_files: &["yukon/catalog-cache.json", "yukon/history-cache.json"],
         preserves_v011_layout: true,
     },
 };
 
-/// Declarative pack wrapper for Yukon public research markets.
+/// Declarative pack wrapper for Work Markets.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct YukonPack;
 
@@ -92,6 +185,6 @@ impl CloakPack for YukonPack {
     }
 
     fn mcp_tools(&self) -> Vec<serde_json::Value> {
-        yukon::yukon_mcp_tool_definitions()
+        core_yukon::yukon_mcp_tool_definitions()
     }
 }

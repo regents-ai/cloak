@@ -1,18 +1,27 @@
-//! Work -> Yukon Research Workbench panel (`Challenges`, `Runs`, `Submissions`, `Settings`)
-//! built on the shared Work App Shell and Wave 1 `cloak-ui-kit` primitives.
+//! Work -> Yukon Research Workbench panel backed by `cloak-pack-work-markets`.
 
+#[cfg(feature = "pack-work-markets")]
 use super::pick;
+#[cfg(feature = "pack-work-markets")]
 use super::schema::WorkTabId;
+#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, spawn_path_picker,
     work_subview_visible,
 };
+#[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
+#[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
+#[cfg(feature = "pack-work-markets")]
 use crate::workspace::WorkspaceWindow;
+#[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Duration, Utc};
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::domains::yukon::{
     YukonCheckoutInspectReply, YukonCheckoutInspectRequest, YukonError, YukonFetchEvent,
     YukonFetchKind, YukonFrontierPoint, YukonLeaderboard, YukonLedgerEntry, YukonLoadState,
@@ -22,23 +31,42 @@ use cloak_desktop_service::domains::yukon::{
     decode_and_ingest_catalog_bytes, decode_and_ingest_history_bytes, ingest_catalog_into_cache,
     ingest_history_into_cache,
 };
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::yukon::{
+    YUKON_INPUT_SPECS as INPUT_SPECS, YUKON_LENS_WIRE as LENS_WIRE, YUKON_LENSES as LENSES,
+    build_yukon_chat_prompt, chart_range, downsample_indices, norm_axis, parse_opt_ms,
+    parse_trial_ms, preview_cache_payloads,
+};
+#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::Btn::{self, Danger, Ghost, Primary};
+#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::NoticeTone::{ErrorRed, InfoBlue, LiveGreen, Neutral, SecurityOrange};
+#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
     ActionBar, BreakUiHarness, BreakUiMode, ConfirmSheet, EmptyState, FormPageBuilder, Format,
     InputCap, MeterCard, MetricItem, PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs,
     StatusPill, UiSurface, VirtualList,
 };
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::base::StyledExt as _;
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::prelude::FluentBuilder as _;
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::*;
+#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeSet;
+#[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
+#[cfg(feature = "pack-work-markets")]
 use std::rc::Rc;
+#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum YukonSubTab {
     #[default]
@@ -47,65 +75,43 @@ pub(crate) enum YukonSubTab {
     Submissions,
     Settings,
 }
+#[cfg(feature = "pack-work-markets")]
 const SUB_TABS: &[(YukonSubTab, &str)] = &[
     (YukonSubTab::Challenges, "Challenges"),
     (YukonSubTab::Runs, "Runs"),
     (YukonSubTab::Submissions, "Submissions"),
     (YukonSubTab::Settings, "Settings"),
 ];
+#[cfg(feature = "pack-work-markets")]
 const TRACK_FILTERS: &[(u8, &str)] = &[(0, "All"), (1, "Open"), (2, "Crypto")];
-const LENSES: &[(u8, &str)] = &[
-    (0, "Profiler"),
-    (1, "Transfer"),
-    (2, "Systems"),
-    (3, "Contrarian"),
-];
-const LENS_WIRE: [&str; 4] = ["profiler", "transfer", "systems", "contrarian"];
-const DEF_POL: &str = "{\"traceCapture\": false, \"telemetry\": false}";
-const INPUT_SPECS: [(&str, &str, usize); 12] = [
-    ("Filter Yukon tracks by title, ID, or rule...", "", 256),
-    ("Choose a local Yukon checkout directory…", "", 4_096),
-    (
-        "Optional comma-separated editablePaths (blank = labinius.fast pinned scope)",
-        "",
-        2_048,
-    ),
-    (
-        "Hypothesis (e.g. Unroll inner GF(2^128) loop with NEON pmull)",
-        "",
-        1_024,
-    ),
-    ("Target file (e.g. solution-arm/src/lib.rs)", "", 512),
-    ("Baseline ms (unverified local estimate)", "", 64),
-    (
-        "Optional comma-separated local trial ms (e.g. 1.91, 1.88, 1.85)",
-        "",
-        512,
-    ),
-    ("Model attribution (e.g. claude-opus-4-6)", "", 128),
-    ("Harness attribution (e.g. cloak-agent-v1)", "", 128),
-    (
-        "Public submission note (scanned by Privacy Shield before staging)",
-        "",
-        4_096,
-    ),
-    ("Yukon CLI version (e.g. yukon 0.4.2)", "yukon 0.4.2", 128),
-    (DEF_POL, DEF_POL, 16_384),
-];
+#[cfg(feature = "pack-work-markets")]
 const IN_SEARCH: usize = 0;
+#[cfg(feature = "pack-work-markets")]
 const IN_DIR: usize = 1;
+#[cfg(feature = "pack-work-markets")]
 const IN_EDITABLE: usize = 2;
+#[cfg(feature = "pack-work-markets")]
 const IN_HYP: usize = 3;
+#[cfg(feature = "pack-work-markets")]
 const IN_TARGET: usize = 4;
+#[cfg(feature = "pack-work-markets")]
 const IN_BASE: usize = 5;
+#[cfg(feature = "pack-work-markets")]
 const IN_TRIALS: usize = 6;
+#[cfg(feature = "pack-work-markets")]
 const IN_MODEL: usize = 7;
+#[cfg(feature = "pack-work-markets")]
 const IN_HARNESS: usize = 8;
+#[cfg(feature = "pack-work-markets")]
 const IN_NOTE: usize = 9;
+#[cfg(feature = "pack-work-markets")]
 const IN_TRACE_VER: usize = 10;
+#[cfg(feature = "pack-work-markets")]
 const IN_TRACE_JSON: usize = 11;
 
+#[cfg(feature = "pack-work-markets")]
 type Cx<'a> = Context<'a, YukonPanelView>;
+#[cfg(feature = "pack-work-markets")]
 type YukonDs = (
     Vec<YukonTrack>,
     Option<YukonTrack>,
@@ -114,6 +120,7 @@ type YukonDs = (
     YukonLoadState,
 );
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct YukonUi {
     tab: YukonSubTab,
@@ -134,6 +141,7 @@ struct YukonUi {
     win_id: Option<WindowId>,
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(crate) struct YukonPanelView {
     window_id: String,
     service: DesktopService,
@@ -153,12 +161,14 @@ pub(crate) struct YukonPanelView {
     _subs: Vec<Subscription>,
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Drop for YukonPanelView {
     fn drop(&mut self) {
         self.cancel_all();
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl YukonPanelView {
     fn new(
         window_id: String,
@@ -780,11 +790,7 @@ impl YukonPanelView {
                 )
             },
         );
-        let prompt = format!(
-            "Isolated Yukon research brief (personal AI Profile & Memory excluded):\n\
-             Track: {title} ({tid})\nMeasure: {measure}\nHardware notes: {reqs}\n\
-             Help design a falsifiable optimization hypothesis and local 5-trial test plan."
-        );
+        let prompt = build_yukon_chat_prompt(&tid, &title, &measure, &reqs);
         let _ = self
             .service
             .workspace_open_isolated_work_thread("yukon", &tid, &prompt);
@@ -1990,6 +1996,7 @@ impl YukonPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Render for YukonPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.ensure_mounted(w, cx);
@@ -2053,6 +2060,7 @@ impl Render for YukonPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) -> Stateful<Div> {
     UiSurface::card(id, cx).child(
         PageHeader::new(title)
@@ -2062,76 +2070,18 @@ fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) ->
     )
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn build_preview_cache(mode: BreakUiMode) -> YukonOfflineCache {
-    const ARM: &str = "7fad96f1-b6aa-4799-9fa9-39ea77e9ebf6";
-    const AEV: &str = "11111111-1111-1111-1111-111111111111";
-    const PAR: &str = "22222222-2222-2222-2222-222222222222";
-    const PEV: &str = "33333333-3333-3333-3333-333333333333";
-    const HA: &str = concat!(
-        r#"{"submissions":[{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1","#,
-        r#""benchmarkId":"7fad96f1-b6aa-4799-9fa9-39ea77e9ebf6","#,
-        r#""evaluationId":"11111111-1111-1111-1111-111111111111","#,
-        r#""solverAccountId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1","solverUsername":"preview-alice","#,
-        r#""status":"accepted","createdAt":"2026-01-01T00:01:00Z","officialScoreExact":"2.45"},"#,
-        r#"{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2","#,
-        r#""benchmarkId":"7fad96f1-b6aa-4799-9fa9-39ea77e9ebf6","#,
-        r#""evaluationId":"11111111-1111-1111-1111-111111111111","#,
-        r#""solverAccountId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2","solverUsername":"preview-bob","#,
-        r#""status":"accepted","createdAt":"2026-01-01T00:02:00Z","promotionStatus":"promoted","#,
-        r#""officialScoreExact":"1.82"}]}"#
-    );
-    const HP: &str = concat!(
-        r#"{"submissions":[{"id":"cccccccc-cccc-cccc-cccc-ccccccccccc1","#,
-        r#""benchmarkId":"22222222-2222-2222-2222-222222222222","#,
-        r#""evaluationId":"33333333-3333-3333-3333-333333333333","#,
-        r#""solverAccountId":"dddddddd-dddd-dddd-dddd-ddddddddddd1","solverUsername":"pareto-fast","#,
-        r#""status":"accepted","createdAt":"2026-01-01T00:01:00Z","promotionStatus":"promoted","#,
-        r#""objectiveScores":[1.4,92.5]},{"id":"cccccccc-cccc-cccc-cccc-ccccccccccc2","#,
-        r#""benchmarkId":"22222222-2222-2222-2222-222222222222","#,
-        r#""evaluationId":"33333333-3333-3333-3333-333333333333","#,
-        r#""solverAccountId":"dddddddd-dddd-dddd-dddd-ddddddddddd2","solverUsername":"pareto-accurate","#,
-        r#""status":"accepted","createdAt":"2026-01-01T00:02:00Z","objectiveScores":[2.8,97.1]},"#,
-        r#"{"id":"cccccccc-cccc-cccc-cccc-ccccccccccc3","#,
-        r#""benchmarkId":"22222222-2222-2222-2222-222222222222","#,
-        r#""evaluationId":"33333333-3333-3333-3333-333333333333","#,
-        r#""solverAccountId":"dddddddd-dddd-dddd-dddd-ddddddddddd3","solverUsername":"pareto-dominated","#,
-        r#""status":"accepted","createdAt":"2026-01-01T00:03:00Z","objectiveScores":[3.5,90.0]}]}"#
-    );
-    let (mut c, ts) = (
-        YukonOfflineCache::default(),
-        "2026-01-01T00:00:00Z".to_owned(),
-    );
-    let nm = pick(
-        mode == BreakUiMode::WorstCase,
-        "labinius-fast-arm-preview-with-very-long-unbreakable-benchmark-identifier",
-        "labinius-fast-arm",
-    );
-    let cat = format!(
-        concat!(
-            r#"{{"benchmarks":[{{"id":"{0}","name":"{1}","status":"open","hidden":false,"activeEvaluationId":"{2}","#,
-            r#""mode":"scalar","direction":"-","currentBestScoreExact":"1.82","editablePaths":["solution-arm"]}},"#,
-            r#"{{"id":"{3}","name":"kv-cache-pareto-preview","status":"open","hidden":false,"activeEvaluationId":"{4}","#,
-            r#""mode":"pareto","objectives":[{{"name":"Latency (ms)","direction":"-"}},"#,
-            r#"{{"name":"Accuracy (%)","direction":"+"}}],"editablePaths":["solution"]}}]}}"#
-        ),
-        ARM, nm, AEV, PAR, PEV
-    );
+    let (cat, histories, ts) = preview_cache_payloads(mode == BreakUiMode::WorstCase);
+    let mut c = YukonOfflineCache::default();
     let _ = decode_and_ingest_catalog_bytes(&mut c, cat.as_bytes(), ts.clone());
-    for (tid, ek, raw) in [
-        (ARM, format!("{AEV}:scalar:-"), HA),
-        (PAR, format!("{PEV}:pareto:-+"), HP),
-    ] {
-        let _ = decode_and_ingest_history_bytes(
-            &mut c,
-            Uuid::parse_str(tid).expect("uuid"),
-            &ek,
-            raw.as_bytes(),
-            ts.clone(),
-        );
+    for (tid, ek, raw) in histories {
+        let _ = decode_and_ingest_history_bytes(&mut c, tid, &ek, raw.as_bytes(), ts.clone());
     }
     c
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn receipt_row(r: &YukonReceipt, promo: bool, cx: &App) -> AnyElement {
     let sc = r.score.as_deref().unwrap_or("Unscored");
     let val = match r.promotion_status.as_deref() {
@@ -2149,20 +2099,8 @@ fn receipt_row(r: &YukonReceipt, promo: bool, cx: &App) -> AnyElement {
         cx,
     )
 }
-fn chart_range(vals: impl Iterator<Item = f64>) -> (f64, f64) {
-    vals.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-        (a.min(v), b.max(v))
-    })
-}
-fn norm_axis(v: f64, (lo, hi): (f64, f64)) -> f64 {
-    let s = hi - lo;
-    if !s.is_finite() || s.abs() < 1e-12 {
-        0.5
-    } else {
-        let n = (v - lo) / s;
-        if n.is_finite() { n.clamp(0., 1.) } else { 0.5 }
-    }
-}
+
+#[cfg(feature = "pack-work-markets")]
 fn pt_color(promo: bool, front: bool) -> Rgba {
     match (promo, front) {
         (true, _) => rgb(0x16a34a),
@@ -2170,80 +2108,24 @@ fn pt_color(promo: bool, front: bool) -> Rgba {
         _ => rgb(0x6b7280),
     }
 }
-fn parse_pos_ms(s: &str) -> Result<f64, String> {
-    let t = s.trim();
-    t.parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.)
-        .ok_or_else(|| t.into())
-}
-fn parse_opt_ms(s: &str) -> Result<Option<f64>, String> {
-    let t = s.trim();
-    if t.is_empty() {
-        Ok(None)
-    } else {
-        parse_pos_ms(t).map(Some)
-    }
-}
-fn parse_trial_ms(s: &str) -> Result<Vec<f64>, String> {
-    s.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-        .filter(|t| !t.is_empty())
-        .map(parse_pos_ms)
-        .collect()
-}
-fn keep_pt(keep: &mut BTreeSet<usize>, max: usize, i: usize) {
-    if keep.len() < max {
-        keep.insert(i);
-    }
-}
 
+#[cfg(feature = "pack-work-markets")]
 fn downsample_pts<'a>(
     pts: &[&'a YukonFrontierPoint],
     max: usize,
     sel: Option<Uuid>,
 ) -> Vec<&'a YukonFrontierPoint> {
-    if pts.len() <= max || max == 0 {
-        return pts.to_vec();
-    }
-    let sel_i = sel.and_then(|rid| pts.iter().position(|p| p.id == rid));
-    if max == 1 {
-        return sel_i
-            .map(|i| pts[i])
-            .or_else(|| pts.iter().rev().find(|p| p.is_record).copied())
-            .or_else(|| pts.last().copied())
-            .into_iter()
-            .collect();
-    }
-    let (last, mut keep) = (pts.len() - 1, BTreeSet::new());
-    for i in [
-        sel_i,
-        Some(last),
-        pts.iter().rposition(|p| p.is_record),
-        Some(0),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        keep_pt(&mut keep, max, i);
-    }
-    for i in (0..pts.len())
-        .rev()
-        .filter(|&i| pts[i].promoted || pts[i].is_record)
-    {
-        keep_pt(&mut keep, max, i);
-    }
-    if keep.len() < max {
-        let slots = max - keep.len();
-        for s in 1..=slots {
-            keep_pt(&mut keep, max, (s * last) / (slots + 1));
-        }
-        for i in (0..pts.len()).rev() {
-            keep_pt(&mut keep, max, i);
-        }
-    }
-    keep.into_iter().map(|i| pts[i]).collect()
+    let meta: Vec<_> = pts
+        .iter()
+        .map(|p| (p.id, p.promoted, p.is_record))
+        .collect();
+    downsample_indices(&meta, max, sel)
+        .into_iter()
+        .map(|i| pts[i])
+        .collect()
 }
 
+#[cfg(feature = "pack-work-markets")]
 const fn op_phase_lbl(p: YukonOpPhase) -> &'static str {
     match p {
         YukonOpPhase::Staged => "Staged",
@@ -2260,6 +2142,7 @@ const fn op_phase_lbl(p: YukonOpPhase) -> &'static str {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn on_yukon_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: &mut App) {
     if let Some(v) = WindowPanelRegistry::<YukonPanelView>::get(window_id, cx) {
         v.update(cx, |v, cx| {
@@ -2271,6 +2154,7 @@ pub(super) fn on_yukon_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: 
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_yukon_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (wid, svc, sess, ws, work) = (
@@ -2283,5 +2167,34 @@ impl WorkWorkbenchView {
         WindowPanelRegistry::get_or_insert(&self.window_id, cx, move |cx| {
             YukonPanelView::new(wid, svc, sess, ws, work, cx)
         })
+    }
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+pub(super) fn on_yukon_break_ui_changed(
+    _window_id: &str,
+    _mode: cloak_ui_kit::BreakUiMode,
+    _cx: &mut gpui_kit::App,
+) {
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+impl super::state::WorkWorkbenchView {
+    pub(super) fn render_yukon_panel(
+        &self,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use cloak_ui_kit::{EmptyState, UiSurface};
+        use gpui_kit::*;
+        UiSurface::col().child(
+            UiSurface::card("yukon-pack-disabled", cx).child(
+                EmptyState::new(
+                    "yukon-pack-disabled-empty",
+                    "Work Markets Pack Not Installed",
+                    "Enable the `pack-work-markets` feature to use Yukon Research Workbench.",
+                )
+                .render(cx),
+            ),
+        )
     }
 }

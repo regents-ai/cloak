@@ -1,15 +1,30 @@
+#[cfg(feature = "pack-work-markets")]
 use super::pick;
+#[cfg(feature = "pack-work-markets")]
 use super::state::TaskDetailIntent::{Inspect, IsolatedChat};
-use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView, is_hex_id, task_url};
+#[cfg(feature = "pack-work-markets")]
+use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
+#[cfg(feature = "pack-work-markets")]
 use super::taskmarket_ops::{chain_display_name, op_phase_label, prep_req};
+#[cfg(feature = "pack-work-markets")]
 use crate::router::cloud_settings_anchor;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
+#[cfg(feature = "pack-work-markets")]
 use crate::state::AppSession;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::taskmarket::{
-    OpKind, OpPhase, StagedArtifact, TASKMARKET_NETWORKS, TaskmarketConfigPatch, task_link_target,
-    validate_taskmarket_path_id,
+    OpKind, OpPhase, TASKMARKET_NETWORKS, TaskmarketConfigPatch, task_link_target,
 };
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
+#[cfg(all(test, feature = "pack-work-markets"))]
+use cloak_pack_work_markets::catalog::format_expiry_short;
+#[cfg(feature = "pack-work-markets")]
+pub(crate) use cloak_pack_work_markets::taskmarket::{
+    TaskLookup, brief_expects_video, extract_task_lookup, file_revision,
+};
+#[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
     ActionBar, BreakUiMode,
     Btn::{self, Danger, Ghost, Primary},
@@ -17,113 +32,18 @@ use cloak_ui_kit::{
     NoticeTone::{InfoBlue, SecurityOrange},
     PostureBanner, Row, UiSurface,
 };
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{Input, Textarea};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::prelude::FluentBuilder as _;
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::*;
+#[cfg(feature = "pack-work-markets")]
 use serde_json::json;
+#[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
 
-fn file_revision(art: &StagedArtifact) -> String {
-    let revision = art.artifact_id.chars().take(8).collect::<String>();
-    let hash = art.frozen_sha256.chars().take(12).collect::<String>();
-    format!(
-        "Revision {revision} · SHA-256 {hash}… · {}",
-        Format::bytes(art.size_bytes)
-    )
-}
-
-pub(crate) enum TaskLookup {
-    DirectId {
-        id: String,
-        link_base: Option<&'static str>,
-        canonical_url: Option<String>,
-    },
-    ReferenceCode {
-        code: String,
-        link_base: Option<&'static str>,
-    },
-}
-
-impl TaskLookup {
-    pub(crate) fn display_label(&self) -> &str {
-        match self {
-            Self::DirectId { id, .. } => id,
-            Self::ReferenceCode { code, .. } => code,
-        }
-    }
-
-    pub(crate) fn canonical_input(&self) -> String {
-        match self {
-            Self::DirectId {
-                canonical_url, id, ..
-            } => canonical_url.as_ref().unwrap_or(id).clone(),
-            Self::ReferenceCode { code, link_base } => {
-                link_base.map_or_else(|| code.clone(), |base| task_url(base, code))
-            }
-        }
-    }
-
-    pub(crate) fn matches_row(&self, row_id: &str, ref_code: Option<&str>) -> bool {
-        let value = match self {
-            Self::DirectId { .. } => Some(row_id),
-            Self::ReferenceCode { .. } => ref_code,
-        };
-        value.is_some_and(|v| v.eq_ignore_ascii_case(self.display_label()))
-    }
-}
-
-pub(crate) fn extract_task_lookup(raw: &str) -> Option<TaskLookup> {
-    let is_code = |s: &str| {
-        (8..=24).contains(&s.len())
-            && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("TSK-"))
-            && s[4..].bytes().all(|b| b.is_ascii_alphanumeric())
-    };
-    let mut tokens = raw
-        .split_whitespace()
-        .flat_map(|s| s.split("]("))
-        .map(|w| w.trim_matches(|c: char| "()[]<>\"',.;!?:".contains(c)));
-    let link = tokens.clone().find_map(|t| {
-        let page = t.strip_prefix("https://").unwrap_or(t);
-        let (host, path) = page.split_once("/tasks/")?;
-        let host = host.strip_prefix("www.").unwrap_or(host);
-        let net = TASKMARKET_NETWORKS
-            .iter()
-            .find(|n| n.web_origin.strip_prefix("https://") == Some(host))?;
-        let path = path.split(['?', '#']).next()?.trim_end_matches('/');
-        let (id, tab) = path.split_once('/').unwrap_or((path, ""));
-        match tab {
-            "" | "submissions" | "brief" | "entries" | "activity" | "bids" | "pitches" => Some((
-                validate_taskmarket_path_id("taskId", id).ok()?,
-                Some(net.api_base_url),
-            )),
-            _ => None,
-        }
-    });
-    let (id, link_base) = link.or_else(|| {
-        let bare = tokens
-            .clone()
-            .find(|s| is_code(s))
-            .or_else(|| tokens.find(|s| is_hex_id(s)))?;
-        Some((bare, None))
-    })?;
-    if is_code(id) {
-        return Some(TaskLookup::ReferenceCode {
-            code: id.to_ascii_uppercase(),
-            link_base,
-        });
-    }
-    let mut id = id.to_owned();
-    if is_hex_id(&id) {
-        id.make_ascii_lowercase();
-    }
-    let canonical_url = link_base.map(|base| task_url(base, &id));
-    Some(TaskLookup::DirectId {
-        id,
-        link_base,
-        canonical_url,
-    })
-}
-
+#[cfg(feature = "pack-work-markets")]
 pub(crate) struct TaskmarketAgentHandoff {
     pub task_id: String,
     pub reference_code: Option<String>,
@@ -140,25 +60,7 @@ pub(crate) struct TaskmarketAgentHandoff {
     pub expects_video: bool,
 }
 
-pub(crate) fn brief_expects_video(description: &str) -> bool {
-    let text = description.to_ascii_lowercase();
-    text.contains("horizontal video")
-        || text.contains("1920")
-        || [".mp4", "mp4 format", "video/mp4", ".mov"]
-            .iter()
-            .any(|s| text.contains(*s))
-}
-
-pub(crate) fn format_expiry_short(secs: i64) -> String {
-    match secs {
-        ..=0 => "Expired".into(),
-        1..60 => "<1m left".into(),
-        60..3600 => format!("{}m left", secs / 60),
-        3600..86400 => format!("{}h left", secs / 3600),
-        _ => format!("{}d left", secs / 86400),
-    }
-}
-
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     fn open_tm_external_url(&self, id: &'static str, url: String, w: &mut Window, cx: &mut App) {
         open_external_url_confirm_dialog(&self.service, self.window_id.clone(), id, url, w, cx);
@@ -1325,6 +1227,28 @@ impl WorkWorkbenchView {
                 ));
             }
         }
+    }
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+impl super::state::WorkWorkbenchView {
+    pub(crate) fn render_taskmarket_panel_body(
+        &self,
+        _s: &crate::state::AppSession,
+        cx: &mut super::state::Cx,
+    ) -> gpui_kit::Div {
+        use cloak_ui_kit::{EmptyState, UiSurface};
+        use gpui_kit::*;
+        UiSurface::col().child(
+            UiSurface::card("taskmarket-pack-disabled", cx).child(
+                EmptyState::new(
+                    "taskmarket-pack-disabled-empty",
+                    "Work Markets Pack Not Installed",
+                    "Enable the `pack-work-markets` feature to use Taskmarket 10x.",
+                )
+                .render(cx),
+            ),
+        )
     }
 }
 

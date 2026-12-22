@@ -1,69 +1,83 @@
 //! POIDH v3 proof bounties. Only the review drawer signs prepared operations.
+#[cfg(feature = "pack-work-markets")]
 use super::pick;
-use super::schema::{LiveLoadState, WorkItemRow, WorkProposalDrawer, WorkTabId};
+use super::schema::WorkProposalDrawer;
+#[cfg(feature = "pack-work-markets")]
+use super::schema::{LiveLoadState, WorkItemRow, WorkTabId};
+#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, arr, choice_set, js, ju,
     nonblank, obj, spawn_blocking_guarded, spawn_path_picker, vs, vu, work_subview_visible,
 };
-use super::state::{Cx, PoidhLocalReadout, WorkWorkbenchView};
+#[cfg(feature = "pack-work-markets")]
+use super::state::PoidhLocalReadout;
+use super::state::{Cx, WorkWorkbenchView};
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{
     copy_ephemeral_secret, default_struct, wipe_opt_secret, wipe_secret_string,
 };
-use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
+use crate::state::AppSession;
+#[cfg(feature = "pack-work-markets")]
+use crate::state::{CloakSphere, GuardToken, spawn_guarded};
+#[cfg(feature = "pack-work-markets")]
 use crate::workspace::WorkspaceWindow;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::*;
-use cloak_core::privacy_shield::{PrivacyShield, PrivacyShieldPolicy};
-use cloak_core::storage::read_bounded_regular_file_if_present;
+#[cfg(feature = "pack-work-markets")]
+use cloak_core::privacy_shield::PrivacyShield;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::trust_bundle::decode_standard_base64;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::vault::is_valid_evm_address;
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
-use cloak_ui_kit::{
-    ActionBar, BreakUiHarness, BreakUiMode, Btn, Format, InputCap, MetricStrip, NoticeTone,
-    PostureBanner, Row, StatusPill, UiSurface,
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::poidh::{
+    BountyOp, FEED_NETS, NETWORKS, PROVIDERS, SORTS, TYPES, build_poidh_rpc_policy,
+    execute_prepared_poidh_summary, format_bounty_listing, parse_eth_to_wei, private_terms,
+    route_lbl, ts,
 };
+#[cfg(not(feature = "pack-work-markets"))]
+use cloak_ui_kit::EmptyState;
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::{
+    ActionBar, BreakUiHarness, Btn, Format, InputCap, MetricStrip, NoticeTone, PostureBanner, Row,
+    StatusPill,
+};
+use cloak_ui_kit::{BreakUiMode, UiSurface};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::*;
+#[cfg(feature = "pack-work-markets")]
 use serde_json::Value;
+#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
+#[cfg(feature = "pack-work-markets")]
 use std::ops::Index;
+#[cfg(feature = "pack-work-markets")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "pack-work-markets")]
 use std::sync::Arc;
+#[cfg(feature = "pack-work-markets")]
 use std::time::Duration;
 
+#[cfg(feature = "pack-work-markets")]
 type PanelCx<'a> = Context<'a, PoidhPanelView>;
+#[cfg(feature = "pack-work-markets")]
 type Field = Entity<InputState>;
 
-const NETWORKS: [(PoidhNetwork, &str); 3] = [
-    (PoidhNetwork::Ethereum, "Ethereum"),
-    (PoidhNetwork::Base, "Base"),
-    (PoidhNetwork::Arbitrum, "Arbitrum"),
-];
-const FEED_NETS: [(Option<PoidhNetwork>, &str); 4] = [
-    (None, "All"),
-    (Some(PoidhNetwork::Ethereum), "Ethereum"),
-    (Some(PoidhNetwork::Base), "Base"),
-    (Some(PoidhNetwork::Arbitrum), "Arbitrum"),
-];
-const SORTS: [(PoidhFeedSort, &str); 3] = [
-    (PoidhFeedSort::Newest, "Newest"),
-    (PoidhFeedSort::HighestReward, "Highest Reward"),
-    (PoidhFeedSort::ZeroClaimsFirst, "Zero Claims"),
-];
+#[cfg(feature = "pack-work-markets")]
 const TABS: [(SubTab, &str); 4] = [
     (SubTab::Discover, "Discover"),
     (SubTab::Inspect, "Inspect"),
     (SubTab::Create, "Create"),
     (SubTab::Wallet, "Wallet"),
 ];
-const TYPES: [(bool, &str); 2] = [(true, "Open (Multiplayer)"), (false, "Solo")];
-const PROVIDERS: [(PoidhPinningProvider, &str); 2] = [
-    (PoidhPinningProvider::PinataJwt, "Pinata (JWT)"),
-    (PoidhPinningProvider::LocalKubo, "Local Kubo"),
-];
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy)]
 enum PF {
     Link,
@@ -83,6 +97,7 @@ enum PF {
     ShieldEth,
 }
 
+#[cfg(feature = "pack-work-markets")]
 const PF_SPECS: [(&str, usize, bool); 15] = [
     ("poidh.xyz/base/bounty/1271 or proof URL", 2048, false),
     ("0x address or leave blank for this wallet", 42, false),
@@ -101,6 +116,7 @@ const PF_SPECS: [(&str, usize, bool); 15] = [
     ("Base ETH amount", 60, false),
 ];
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum SubTab {
     #[default]
@@ -110,43 +126,7 @@ enum SubTab {
     Wallet,
 }
 
-#[derive(Clone, Copy)]
-enum BountyOp {
-    Accept(u64),
-    SubmitVote(u64),
-    Vote(bool),
-    Resolve,
-    Withdraw,
-    CancelSolo,
-    CancelOpen,
-    Refund,
-}
-
-impl BountyOp {
-    fn into_action(self, bounty_url: String) -> PoidhTxAction {
-        use PoidhTxAction::*;
-        match self {
-            Self::Accept(claim_id) => AcceptClaim {
-                bounty_url,
-                claim_id,
-            },
-            Self::SubmitVote(claim_id) => SubmitClaimForVote {
-                bounty_url,
-                claim_id,
-            },
-            Self::Vote(vote_yes) => VoteClaim {
-                bounty_url,
-                vote_yes,
-            },
-            Self::Resolve => ResolveVote { bounty_url },
-            Self::Withdraw => WithdrawFromOpenBounty { bounty_url },
-            Self::CancelSolo => CancelSoloBounty { bounty_url },
-            Self::CancelOpen => CancelOpenBounty { bounty_url },
-            Self::Refund => ClaimRefundFromCancelledOpenBounty { bounty_url },
-        }
-    }
-}
-
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone)]
 enum Cmd {
     Refresh,
@@ -187,20 +167,25 @@ enum Cmd {
     ReconcileOp(String),
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct Secret(String);
+#[cfg(feature = "pack-work-markets")]
 impl Drop for Secret {
     fn drop(&mut self) {
         wipe_secret_string(&mut self.0);
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct ClaimMedia {
     image: Arc<Image>,
     caption: String,
     verified_via_tor: bool,
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct PoidhInputs(Vec<Field>);
+#[cfg(feature = "pack-work-markets")]
 impl Index<PF> for PoidhInputs {
     type Output = Field;
     fn index(&self, k: PF) -> &Field {
@@ -208,6 +193,7 @@ impl Index<PF> for PoidhInputs {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl PoidhInputs {
     fn new(w: &mut Window, cx: &mut PanelCx) -> Self {
         let fields: Vec<_> = PF_SPECS
@@ -248,10 +234,12 @@ impl PoidhInputs {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn set(f: &Field, v: &str, w: &mut Window, cx: &mut App) {
     f.update(cx, |s, cx| s.set_value(v, w, cx));
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn clear_secret(f: &Field, w: &mut Window, cx: &mut App) {
     f.update(cx, |s, cx| {
         s.set_masked(true, w, cx);
@@ -259,6 +247,7 @@ fn clear_secret(f: &Field, w: &mut Window, cx: &mut App) {
     });
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn fld(label: &'static str, f: &Field) -> Div {
     UiSurface::col()
         .gap_1()
@@ -266,53 +255,23 @@ fn fld(label: &'static str, f: &Field) -> Div {
         .child(Input::new(f).aria_label(label))
 }
 
-fn parse_eth_to_wei(raw: &str) -> Result<String, String> {
-    let raw = raw.trim();
-    let (w, f) = raw.split_once('.').unwrap_or((raw, ""));
-    let bad =
-        w.is_empty() || f.len() > 18 || !w.bytes().chain(f.bytes()).all(|b| b.is_ascii_digit());
-    if bad {
-        return Err("Enter ETH as a positive decimal with up to 18 fractional digits.".into());
-    }
-    format!("{w}{f:0<18}")
-        .parse::<u128>()
-        .ok()
-        .filter(|x| *x > 0)
-        .map(|x| x.to_string())
-        .ok_or_else(|| "Enter a positive ETH amount within range.".into())
-}
-
-fn private_terms(dir: &Path) -> Vec<String> {
-    read_bounded_regular_file_if_present(&dir.join("config.json"), 2 << 20, "config.json")
-        .ok()
-        .flatten()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| js(&v, "privateWords"))
-        .map(|s| PrivacyShieldPolicy::parse_private_terms(&s))
-        .unwrap_or_default()
-}
-
+#[cfg(feature = "pack-work-markets")]
 fn rpc_policy(
     p: WorkPosture,
     prefer_tor: bool,
     proxy: Option<String>,
 ) -> Result<PoidhRpcPolicy, String> {
-    let eg = evaluate_poidh_egress(p.profile, p.offline, prefer_tor, proxy.as_deref());
-    let tor_bad = prefer_tor && (!p.tor_available || !eg.use_tor || proxy.is_none());
-    if !p.is_online() || !eg.allowed || tor_bad {
-        let def = "Check the POIDH connection and unlock Cloak.";
-        return Err(eg.reason.unwrap_or_else(|| def.into()));
-    }
-    Ok(PoidhRpcPolicy {
-        profile: p.profile,
-        offline: p.offline,
+    build_poidh_rpc_policy(
+        p.profile,
+        p.offline,
+        p.is_online(),
+        p.tor_available,
         prefer_tor,
-        tor_socks_proxy: proxy,
-        rpc_url_override: None,
-        allow_loopback_rpc_for_test: false,
-    })
+        proxy,
+    )
 }
 
+#[cfg(feature = "pack-work-markets")]
 async fn owner_presence(
     svc: DesktopService,
     prompt: String,
@@ -339,46 +298,53 @@ async fn owner_presence(
     Ok(now)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn wallet_addr(local: Option<&PoidhLocalReadout>) -> Option<&str> {
     local?.wallet.as_ref()?.wallet_address.as_deref()
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn account(i: &PoidhInputs, local: Option<&PoidhLocalReadout>, cx: &App) -> String {
     nonblank(Some(&i.get(PF::Account, cx)))
         .unwrap_or_else(|| wallet_addr(local).unwrap_or_default().to_owned())
 }
 
-fn route_lbl(tor: bool) -> &'static str {
-    pick(tor, "Tor", "Direct HTTPS")
-}
-
-fn ts(unix: u64) -> String {
-    i64::try_from(unix)
-        .ok()
-        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-        .map_or_else(|| unix.to_string(), |t| t.to_rfc3339())
-}
-
+#[cfg(feature = "pack-work-markets")]
 fn listing(b: &PoidhFeedItem) -> String {
-    let usd = b
-        .price_usd
-        .filter(|p| p.is_finite() && *p >= 0.0)
-        .map(|p| format!(" · USD {p:.2}"))
-        .unwrap_or_default();
-    let kind = pick(b.is_multiplayer, "Multiplayer", "Solo");
-    let clm = pick(b.has_claims, "Has claims", "No claims");
     let st = WorkItemRow::from_poidh_feed_item(b).status_label;
-    format!(
-        "{} #{} · {}\n{}{usd}\n{kind} · {st} · {clm}\nIssuer {}\n{}",
-        b.network.display_name(),
-        b.id,
-        b.title,
-        b.amount_eth,
-        b.issuer,
-        b.description
-    )
+    format_bounty_listing(b, &st)
 }
 
+#[cfg(not(feature = "pack-work-markets"))]
+impl WorkWorkbenchView {
+    pub(super) fn render_poidh_panel_view(
+        &self,
+        _s: &AppSession,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        UiSurface::col().child(
+            EmptyState::new(
+                "poidh-pack-disabled",
+                "Work Markets pack not installed",
+                "Enable the optional `pack-work-markets` feature to browse POIDH bounties.",
+            )
+            .render(cx),
+        )
+    }
+
+    pub(super) fn execute_poidh_approved_drawer(&mut self, _ds: &WorkProposalDrawer, _cx: &mut Cx) {
+    }
+
+    pub(super) fn dismiss_poidh_approved_drawer(&mut self, _ds: &WorkProposalDrawer, _cx: &mut Cx) {
+    }
+
+    pub(super) fn reconcile_poidh_pending_ops(&mut self, _cx: &mut Cx) {}
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+pub(super) fn on_poidh_break_ui_changed(_window_id: &str, _mode: BreakUiMode, _cx: &mut App) {}
+
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_poidh_panel_view(
         &self,
@@ -501,22 +467,13 @@ impl WorkWorkbenchView {
                 let dir = v.service.data_dir();
                 let op_id = op.op_id.clone();
                 let fut = async move {
-                    let req = PoidhExecuteTxRequest {
-                        data_dir: &dir,
-                        op_id: &op.op_id,
-                        reviewed_intent_hash: &op.reviewed_intent_hash,
-                        human_approved: true,
-                        policy: &policy,
-                    };
-                    let out = execute_prepared_poidh_tx(&req)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    let h = out.tx_hash.as_deref().unwrap_or("No transaction hash");
-                    let msg = format!("{:?} · {h}", out.status);
-                    match out.status {
-                        PoidhOpStatus::FailedPreSend | PoidhOpStatus::Reverted => Err(msg),
-                        _ => Ok(msg),
-                    }
+                    execute_prepared_poidh_summary(
+                        &dir,
+                        &op.op_id,
+                        &op.reviewed_intent_hash,
+                        &policy,
+                    )
+                    .await
                 };
                 v.run_poidh_ops(Some(op_id), req_tor, fut, cx);
             },
@@ -675,6 +632,7 @@ impl WorkWorkbenchView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 default_struct! {
     struct PoidhUi {
         sub_tab: SubTab,
@@ -716,6 +674,7 @@ default_struct! {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl PoidhUi {
     fn clear_inspector(&mut self) {
         self.ver = None;
@@ -749,6 +708,7 @@ impl PoidhUi {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct PoidhPanelView {
     window_id: String,
     service: DesktopService,
@@ -765,6 +725,7 @@ struct PoidhPanelView {
     ui: PoidhUi,
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn on_poidh_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: &mut App) {
     if mode != BreakUiMode::Normal
         && let Some(p) = WindowPanelRegistry::<PoidhPanelView>::get(window_id, cx)
@@ -773,12 +734,14 @@ pub(super) fn on_poidh_break_ui_changed(window_id: &str, mode: BreakUiMode, cx: 
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Drop for PoidhPanelView {
     fn drop(&mut self) {
         self.suspend();
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl PoidhPanelView {
     fn new(
         work: &WorkWorkbenchView,
@@ -1646,10 +1609,12 @@ impl PoidhPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn b(cx: &PanelCx, l: &'static str, dis: bool, cmd: Cmd) -> Button {
     bid(cx, format!("poidh-{l}"), l, dis, cmd)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn bid(cx: &PanelCx, id: impl Into<ElementId>, l: &'static str, dis: bool, cmd: Cmd) -> Button {
     let cb = cx.listener(move |v, _, w, cx| {
         let ok = v.visible(cx)
@@ -1667,6 +1632,7 @@ fn bid(cx: &PanelCx, id: impl Into<ElementId>, l: &'static str, dis: bool, cmd: 
     Btn::of(id, l, Btn::Ghost, dis, cb)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn ch<T: Copy + PartialEq + 'static>(
     spec: (&'static str, &[(T, &'static str)], T),
     set: fn(&mut PoidhPanelView, T, &mut PanelCx),
@@ -1675,6 +1641,7 @@ fn ch<T: Copy + PartialEq + 'static>(
     choice_set(spec.0, spec.1, spec.2, set, cx)
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Render for PoidhPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut PanelCx) -> impl IntoElement {
         let win = w.window_handle().window_id();
@@ -1793,6 +1760,7 @@ impl Render for PoidhPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl PoidhPanelView {
     fn chat_btn(&self, item: Option<&PoidhFeedItem>, cx: &PanelCx) -> Button {
         let mut brief = self

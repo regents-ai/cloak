@@ -1,39 +1,38 @@
-//! Core state machine for `RegentsWorkbenchView`: posture/visibility lifecycle,
+//! Core GPUI state machine for `RegentsWorkbenchView`: posture/visibility lifecycle,
 //! input mounting, lookup dispatch, and Defend local record picker.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::regents_account::PendingDeviceLink;
 use cloak_core::regents_work;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_regents_tor_proxy;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
+use cloak_pack_regents_network::account::{
+    RegentsLookupParams, load_readonly_account, run_regents_lookup,
+};
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap, QrMatrix};
 use gpui_kit::component::{
     VirtualListScrollHandle,
     input::{InputEvent, InputState},
 };
 use gpui_kit::*;
-use serde_json::json;
 
 use crate::spheres::shared_integration::{AsyncSlot, set_opt_input, spawn_bg_ui, spawn_slot_tokio};
 use crate::state::{AppSession, CloakSphere, HostReadOnlyStore};
 use crate::workspace::WorkspaceWindow;
 
-use super::companion::{load_readonly_account, load_siwa, load_siwa_in};
+use super::companion::{load_siwa, load_siwa_in};
 use super::handoff_bridge::CompanionUiState;
 use super::schema::{
     MeshPeerItem, PkceDeviceLinkState, RegentsLocalDraft, RegentsResultItem, RegentsSlug,
-    SiwaAgentIdentity, TechtreeOrderItem, build_regents_results, map_reply_to_items, nonblank,
-    preview_for_mode, preview_mesh_peers, preview_siwa_agents, preview_techtree_orders,
+    SiwaAgentIdentity, TechtreeOrderItem, build_regents_results, nonblank, preview_for_mode,
+    preview_mesh_peers, preview_siwa_agents, preview_techtree_orders, read_defend_file,
     regents_online_allowed,
 };
 
-const MAX_DEFEND_BYTES: u64 = 256 * 1024;
 pub(super) const TOR_BLOCK_MSG: &str = concat!(
     "Regents Account & Techtree order sync uses direct HTTPS and does not support Tor yet. ",
     "Turn off 'Route Regents lookups & SIWA over Tor' to continue (zero clearnet bypass)."
@@ -171,12 +170,6 @@ impl RegentsWorkbenchView {
                 t.on_visibility_changed(vis, &snap, cx);
             }),
         ];
-        let st = RegentsFlags {
-            is_visible: true,
-            ask_include_source: true,
-            defend_picker_gen: 1,
-            ..Default::default()
-        };
         Self {
             workspace: workspace.downgrade(),
             workspace_entity_id: ws_id,
@@ -192,7 +185,12 @@ impl RegentsWorkbenchView {
             selected_siwa_id,
             companion,
             mesh_peers: preview_mesh_peers(mode),
-            st,
+            st: RegentsFlags {
+                is_visible: true,
+                ask_include_source: true,
+                defend_picker_gen: 1,
+                ..Default::default()
+            },
             last_posture: PostureStamp::from(init),
             scroll_handle: VirtualListScrollHandle::new(),
             _subscriptions: subs,
@@ -682,11 +680,11 @@ impl RegentsWorkbenchView {
         if !sp.local_only_capable
             && !regents_online_allowed(snap.security_profile, snap.offline_session_enforced)
         {
-            let msg = concat!(
-                "Public Regents lookups are paused under Local only, Anonymous cloud, or Offline Session. ",
-                "Local identities, Defend records, and drafts stay available."
+            return self.fail(
+                "Public Regents lookups are paused under Local only, Anonymous cloud, or Offline \
+                 Session. Local identities, Defend records, and drafts stay available.",
+                cx,
             );
-            return self.fail(msg, cx);
         }
         self.invalidate_in_flight();
         if slug == RegentsSlug::Mobile {
@@ -744,14 +742,20 @@ impl RegentsWorkbenchView {
                                 .clone()
                         });
                     let Some(id) = id else {
-                        return self.fail("Browse fleets first, then select a live fleet to read workspace activity.", cx);
+                        return self.fail(
+                            "Browse fleets first, then select a live fleet to read workspace activity.",
+                            cx,
+                        );
                     };
                     id
                 }
                 (RegentsSlug::Patchbay, _) => {
                     let q = self.st.filter_query.trim();
                     if q.is_empty() {
-                        return self.fail("Type a search query (1–120 chars) in the filter input below before searching Patchbay.", cx);
+                        return self.fail(
+                            "Type a search query (1–120 chars) in the filter input below before searching Patchbay.",
+                            cx,
+                        );
                     }
                     q.to_owned()
                 }
@@ -845,15 +849,14 @@ impl RegentsWorkbenchView {
         let via_tor = !local && self.st.regents_via_tor;
         let proxy = discover_regents_tor_proxy(&dir, snap.tor_available);
         if via_tor && proxy.is_none() {
-            let msg = "Regents Tor routing is enabled, but no live managed Tor proxy is available (clearnet fallback blocked).";
-            return self.fail(msg, cx);
+            return self.fail(
+                "Regents Tor routing is enabled, but no live managed Tor proxy is available \
+                 (clearnet fallback blocked).",
+                cx,
+            );
         }
         let req_id = format!("reg-{}", uuid::Uuid::new_v4());
-        let val = json!({ "op": op_w, "input": inp_w, "requestId": req_id });
-        let Ok(req) = serde_json::from_value::<regents_work::Request>(val) else {
-            return self.fail("Could not encode Regents lookup request.", cx);
-        };
-        let lane = self.techtree_lane;
+        let (req_id_bg, lane) = (req_id.clone(), self.techtree_lane);
         self.st.active_lookup_request_id = Some(req_id);
         self.st.busy_label = Some(format!("Loading {op_label}…"));
         self.st.error_notice = None;
@@ -863,9 +866,21 @@ impl RegentsWorkbenchView {
             &svc,
             |v| &mut v.st.lookup_slot,
             async move {
-                regents_work::run(prof, off, via_tor, proxy.as_deref(), req, &dir)
-                    .await
-                    .and_then(|r| map_reply_to_items(slug, &op_w, lane, &r))
+                run_regents_lookup(
+                    RegentsLookupParams {
+                        profile: prof,
+                        offline: off,
+                        via_tor,
+                        proxy: proxy.as_deref(),
+                        slug,
+                        op_wire: &op_w,
+                        input: &inp_w,
+                        req_id: &req_id_bg,
+                        lane,
+                    },
+                    &dir,
+                )
+                .await
             },
             move |t, _, res, cx| {
                 if t.st.active_slug != slug {
@@ -926,11 +941,4 @@ impl RegentsWorkbenchView {
             cx,
         );
     }
-}
-
-fn read_defend_file(path: &Path) -> Result<String, String> {
-    let b = read_bounded_regular_file_if_present(path, MAX_DEFEND_BYTES, "repair-record")
-        .map_err(crate::spheres::shared_integration::redacted_error)?
-        .ok_or_else(|| "Selected repair record file no longer exists.".to_owned())?;
-    String::from_utf8(b).map_err(|_| "Selected repair record file is not valid UTF-8.".to_owned())
 }
