@@ -102,7 +102,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://boundless.computer (Tempo MPP removes API accounts, but wallet/channel remains linkable and no contractual ZDR is verified)", "checkedAt": "2026-12-10" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://boundless.computer (Zero data retention; Tempo wallet/channel remains linkable)", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -154,7 +154,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://inference.boundless.network/docs/sdk-openai", "checkedAt": "2026-12-19" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://inference.boundless.network/docs/sdk-openai", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Uses prepaid Boundless credits." } }
@@ -180,7 +180,7 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "providerStandard", "policySource": "https://inference.boundless.network/docs/x402", "checkedAt": "2026-12-18" },
+        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://inference.boundless.network/docs/x402", "checkedAt": "2026-12-22" },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -1078,9 +1078,9 @@
         "providerId": "boundless",
         "catalogIds": ["tempo", "boundless_x402", "boundless_key"],
         "modes": [
-          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Your Tempo wallet and payment channel can link requests. No zero-retention commitment has been verified." },
-          { "id": "key", "label": "API key", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Boundless can link requests to your account." },
-          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": [], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Getting a quote shares the messages with Boundless. Payments are public on Base. Using the same wallet links activity with Tempo." }
+          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero data retention; your Tempo wallet and payment channel can still link requests." },
+          { "id": "key", "label": "API key", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero data retention; Boundless can still link requests to your account." },
+          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero data retention; getting a quote shares the messages with Boundless. Payments are public on Base. Using the same wallet links activity with Tempo." }
         ]
       },
       {

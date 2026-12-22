@@ -775,7 +775,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "singleWallet",
-      "retentionKind": "providerStandard",
+      "retentionKind": "zeroRetentionContract",
       "cancellationSemantics": "nonCancellableOnceAccepted",
       "supportedPlatforms": {
         "macos": true,
@@ -813,7 +813,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "accountApiKey",
-      "retentionKind": "providerStandard",
+      "retentionKind": "zeroRetentionContract",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,
@@ -832,7 +832,7 @@
       "verificationStatus": "none",
       "executionLocation": "directCloudHost",
       "accountLinkage": "singleWallet",
-      "retentionKind": "providerStandard",
+      "retentionKind": "zeroRetentionContract",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,
