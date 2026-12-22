@@ -36,6 +36,21 @@ use super::schema::{
     regents_online_allowed,
 };
 
+const fn regents_sub_route_for_slug(slug: RegentsSlug) -> RegentsSubRoute {
+    match slug {
+        RegentsSlug::Gallery => RegentsSubRoute::Gallery,
+        RegentsSlug::Techtree => RegentsSubRoute::Techtree,
+        RegentsSlug::Keyfleet => RegentsSubRoute::Keyfleet,
+        RegentsSlug::Patchbay => RegentsSubRoute::Patchbay,
+        RegentsSlug::Autolaunch => RegentsSubRoute::Autolaunch,
+        RegentsSlug::Chainagent => RegentsSubRoute::Chainagent,
+        RegentsSlug::Siwa => RegentsSubRoute::Siwa,
+        RegentsSlug::Protocol => RegentsSubRoute::Protocol,
+        RegentsSlug::Defend => RegentsSubRoute::Defend,
+        RegentsSlug::Mobile => RegentsSubRoute::Companion,
+    }
+}
+
 pub(super) const TOR_BLOCK_MSG: &str = concat!(
     "Regents Account & Techtree order sync uses direct HTTPS and does not support Tor yet. ",
     "Turn off 'Route Regents lookups & SIWA over Tor' to continue (zero clearnet bypass)."
@@ -667,13 +682,24 @@ impl RegentsWorkbenchView {
         }
     }
 
+    pub(crate) fn current_nav_destination(&self) -> CloakDestination {
+        CloakDestination::regents(regents_sub_route_for_slug(self.st.active_slug))
+    }
+
     pub(crate) fn select_slug(
         &mut self,
         slug: RegentsSlug,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prev = self.current_nav_destination();
         self.apply_sub_route(Some(slug.slug()), None);
+        let next = self.current_nav_destination();
+        if prev != next
+            && let Some(ws) = self.workspace.upgrade()
+        {
+            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        }
         self.st.selected_result_id = None;
         self.st.status_notice = None;
         self.st.error_notice = None;

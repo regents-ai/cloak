@@ -24,7 +24,7 @@ mod yukon;
 
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
-use cloak_platform::chrome::CloakDestination;
+use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{BreakUiMode, SphereViewRegistry};
 use gpui_kit::*;
 use state::WorkWorkbenchView;
@@ -146,6 +146,12 @@ impl WorkspaceWindow {
             v.refresh_after_navigation(cx);
             cx.notify();
         });
+    }
+
+    pub(crate) fn current_work_destination(&self, cx: &Context<Self>) -> CloakDestination {
+        SphereViewRegistry::<WorkWorkbenchView>::get(cx.entity_id(), cx)
+            .map(|view| view.read(cx).current_nav_destination())
+            .unwrap_or_else(|| CloakDestination::work(WorkSubRoute::Overview))
     }
 
     pub(crate) fn sync_work_from_router(&self, cx: &mut Context<Self>) -> bool {

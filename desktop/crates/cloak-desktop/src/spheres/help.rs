@@ -127,6 +127,12 @@ impl WorkspaceWindow {
     pub fn active_help_anchor(&self, cx: &App) -> Option<String> {
         HelpUiGlobal::state(&self.window_id, cx).and_then(|st| st.active_anchor.clone())
     }
+    pub(crate) fn help_can_go_back(&self, cx: &App) -> bool {
+        HelpUiGlobal::state(&self.window_id, cx).is_some_and(|st| !st.back.is_empty())
+    }
+    pub(crate) fn help_can_go_forward(&self, cx: &App) -> bool {
+        HelpUiGlobal::state(&self.window_id, cx).is_some_and(|st| !st.forward.is_empty())
+    }
     pub fn help_scroll_offset(&self, cx: &App) -> Point<Pixels> {
         HelpUiGlobal::state(&self.window_id, cx)
             .map(|st| st.scroll_handle.offset())

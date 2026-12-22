@@ -97,7 +97,7 @@ use cloak_pack_work_markets::poidh::validate_poidh_input_text;
 use cloak_pack_work_markets::taskmarket::{
     TaskmarketFetchOp, TaskmarketFetchRawOutcome, execute_taskmarket_op as run_taskmarket_op,
 };
-use cloak_platform::chrome::CloakDestination;
+use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap};
 use gpui_kit::component::{
     VirtualListScrollHandle,
@@ -112,6 +112,34 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+#[cfg(feature = "pack-p2p-serving")]
+const fn antseed_sub_tab_slug(tab: AntseedSubTab) -> &'static str {
+    match tab {
+        AntseedSubTab::Colony => "colony",
+        AntseedSubTab::Network => "network",
+        AntseedSubTab::Use => "use",
+        AntseedSubTab::Serve => "serve",
+        AntseedSubTab::Ants => "ants",
+    }
+}
+
+const fn work_sub_route_for_tab(tab: WorkTabId) -> WorkSubRoute {
+    match tab {
+        WorkTabId::Overview => WorkSubRoute::Overview,
+        WorkTabId::Darkbloom => WorkSubRoute::Darkbloom,
+        WorkTabId::Antseed => WorkSubRoute::Antseed,
+        WorkTabId::Malibu => WorkSubRoute::Malibu,
+        WorkTabId::Taskmarket => WorkSubRoute::Taskmarket,
+        WorkTabId::Poidh => WorkSubRoute::Poidh,
+        WorkTabId::Arkhai => WorkSubRoute::Arkhai,
+        WorkTabId::Yukon => WorkSubRoute::Yukon,
+        WorkTabId::Bio => WorkSubRoute::Bio,
+        WorkTabId::Pearl => WorkSubRoute::Pearl,
+        WorkTabId::Imd => WorkSubRoute::Imd,
+        WorkTabId::Visa => WorkSubRoute::Visa,
+    }
+}
 
 pub(crate) type Cx<'a> = Context<'a, WorkWorkbenchView>;
 
@@ -1319,11 +1347,33 @@ impl WorkWorkbenchView {
         }
     }
 
+    pub(crate) fn current_nav_destination(&self) -> CloakDestination {
+        let sub = work_sub_route_for_tab(self.active_tab);
+        #[cfg(feature = "pack-p2p-serving")]
+        let item_id = (self.active_tab == WorkTabId::Antseed)
+            .then(|| antseed_sub_tab_slug(self.antseed_nav().active_sub_tab).to_owned());
+        #[cfg(not(feature = "pack-p2p-serving"))]
+        let item_id = None;
+        CloakDestination::Work { sub, item_id }
+    }
+
+    fn record_work_nav(&self, prev: CloakDestination, next: CloakDestination, cx: &mut Cx) {
+        if prev == next {
+            return;
+        }
+        if let Some(ws) = self.workspace.upgrade() {
+            ws.update(cx, |ws, cx| ws.record_sub_navigation(prev, next, cx));
+        }
+    }
+
     pub(crate) fn select_tab(&mut self, tab: WorkTabId, w: &mut Window, cx: &mut Cx) {
         if self.active_tab == tab {
             return;
         }
+        let prev = self.current_nav_destination();
         self.apply_sub_route(Some(tab.slug()), None, cx);
+        let next = self.current_nav_destination();
+        self.record_work_nav(prev, next, cx);
         self.sync_search_input(w, cx);
         self.refresh_after_navigation(cx);
         cx.notify();
@@ -3321,11 +3371,16 @@ impl WorkWorkbenchView {
     }
     #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn set_antseed_sub_tab(&mut self, tab: AntseedSubTab, w: &mut Window, cx: &mut Cx) {
+        let prev = (self.active_tab == WorkTabId::Antseed).then(|| self.current_nav_destination());
         let q = {
             let n = self.antseed_nav_mut();
             n.active_sub_tab = tab;
             (tab == AntseedSubTab::Network).then(|| n.network_query.clone())
         };
+        if let Some(prev) = prev {
+            let next = self.current_nav_destination();
+            self.record_work_nav(prev, next, cx);
+        }
         if let Some(q) = q {
             self.filter_query = q.clone();
             if let Some(inp) = &self.search_input {
@@ -3340,9 +3395,14 @@ impl WorkWorkbenchView {
         offer: AntseedOfferSelection,
         cx: &mut Cx,
     ) {
+        let prev = (self.active_tab == WorkTabId::Antseed).then(|| self.current_nav_destination());
         let n = self.antseed_nav_mut();
         n.selected_offer = Some(offer);
         n.active_sub_tab = AntseedSubTab::Use;
+        if let Some(prev) = prev {
+            let next = self.current_nav_destination();
+            self.record_work_nav(prev, next, cx);
+        }
         cx.notify();
     }
     #[cfg(feature = "pack-p2p-serving")]

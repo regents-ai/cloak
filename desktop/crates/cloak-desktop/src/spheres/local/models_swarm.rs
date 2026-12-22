@@ -660,8 +660,13 @@ impl WorkspaceWindow {
         self.update_local_ui(cx, |st| {
             st.return_deep_link = Some((return_label, return_url))
         });
-        self.navigate_local_page(LocalPage::Models, cx);
-        self.select_sphere(CloakSphere::Local, window, cx);
+        let _ = self.navigate_destination(
+            cloak_platform::chrome::CloakDestination::Local {
+                sub: cloak_platform::chrome::LocalSubRoute::Models,
+            },
+            window,
+            cx,
+        );
     }
 
     /// Pillar 1, Page 1: `Local -> Models`.

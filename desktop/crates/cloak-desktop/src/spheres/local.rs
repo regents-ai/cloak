@@ -74,9 +74,29 @@ fn ensure_local_default_eviction(window_id: &str, window: &mut Window, cx: &mut 
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn current_local_destination(&self, cx: &App) -> CloakDestination {
+        let page = cx
+            .try_global::<state::LocalWorkspaceGlobal>()
+            .and_then(|g| g.windows.get(&self.window_id))
+            .map(|ent| ent.read(cx).active_page)
+            .unwrap_or(LocalPage::Models);
+        CloakDestination::Local {
+            sub: local_sub_route_for_page(page),
+        }
+    }
+
     /// Navigates directly to one of the 17 Local pages while keeping `host_readonly.local_sub_tab`
     /// synchronized for deep-link / test compatibility.
     pub(crate) fn navigate_local_page(&mut self, target: LocalPage, cx: &mut Context<Self>) {
+        self.apply_local_page_inner(target, true, cx);
+    }
+
+    fn apply_local_page_inner(
+        &mut self,
+        target: LocalPage,
+        record_history: bool,
+        cx: &mut Context<Self>,
+    ) {
         let coarse = coarse_sub_tab_for_page(target);
         if coarse == LocalSubTab::ModelsAndPacks {
             self.refresh_host_readonly_store(cx);
@@ -85,8 +105,8 @@ impl WorkspaceWindow {
             h.local_sub_tab = coarse;
             cx.notify();
         });
-        let (kick_pqc, scan_models, enter_studio) =
-            local_ui_entity(&self.window_id, cx).update(cx, |s, cx| {
+        let (prev_page, kick_pqc, scan_models, enter_studio) = local_ui_entity(&self.window_id, cx)
+            .update(cx, |s, cx| {
                 let prev = s.active_page;
                 s.active_page = target;
                 s.last_synced_sub_tab = coarse;
@@ -95,6 +115,7 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
                 (
+                    prev,
                     target == LocalPage::SecretsBroker
                         && s.pqc_audit_report.is_none()
                         && !s.pqc_audit_running,
@@ -103,6 +124,20 @@ impl WorkspaceWindow {
                         .then_some(s.studio_tab),
                 )
             });
+        if record_history
+            && prev_page != target
+            && self.active_sphere == crate::state::CloakSphere::Local
+        {
+            self.record_sub_navigation(
+                CloakDestination::Local {
+                    sub: local_sub_route_for_page(prev_page),
+                },
+                CloakDestination::Local {
+                    sub: local_sub_route_for_page(target),
+                },
+                cx,
+            );
+        }
         if kick_pqc {
             self.trigger_offline_pqc_audit(cx);
         }
@@ -119,7 +154,7 @@ impl WorkspaceWindow {
 
     pub fn apply_local_sub_route(&mut self, sub: Option<&str>, cx: &mut Context<Self>) {
         if let Some(page) = sub.and_then(resolve_page_from_route_alias) {
-            self.navigate_local_page(page, cx);
+            self.apply_local_page_inner(page, false, cx);
         }
     }
 
@@ -133,7 +168,7 @@ impl WorkspaceWindow {
         };
         let target = resolve_page_from_route_alias(sub.canonical_slug())
             .unwrap_or_else(|| local_page_for_sub_route(sub));
-        self.navigate_local_page(target, cx);
+        self.apply_local_page_inner(target, false, cx);
         true
     }
 
@@ -509,6 +544,29 @@ fn coarse_sub_tab_for_page(target: LocalPage) -> LocalSubTab {
         LocalPage::AiProfile | LocalPage::Inbox => LocalSubTab::AiProfile,
         LocalPage::MemoryProjects => LocalSubTab::MemoryAndProjects,
         _ => LocalSubTab::ModelsAndPacks,
+    }
+}
+
+const fn local_sub_route_for_page(page: LocalPage) -> LocalSubRoute {
+    match page {
+        LocalPage::Overview => LocalSubRoute::Overview,
+        LocalPage::Models => LocalSubRoute::Models,
+        LocalPage::Benchmarks => LocalSubRoute::Benchmarks,
+        LocalPage::Swarm => LocalSubRoute::Swarm,
+        LocalPage::Library => LocalSubRoute::Files,
+        LocalPage::Websites => LocalSubRoute::Websites,
+        LocalPage::Notebooks => LocalSubRoute::Notebooks,
+        LocalPage::Recipes => LocalSubRoute::Recipes,
+        LocalPage::Voice => LocalSubRoute::Voice,
+        LocalPage::Media => LocalSubRoute::Media,
+        LocalPage::Inbox => LocalSubRoute::Inbox,
+        LocalPage::AiProfile => LocalSubRoute::AiProfile,
+        LocalPage::MemoryProjects => LocalSubRoute::MemoryProjects,
+        LocalPage::SecretsBroker => LocalSubRoute::SecretsBroker,
+        LocalPage::Skycloak => LocalSubRoute::Skycloak,
+        LocalPage::Datasets => LocalSubRoute::OfflinePacks,
+        LocalPage::Archive => LocalSubRoute::Archive,
+        LocalPage::LocalAccess => LocalSubRoute::LocalAccess,
     }
 }
 

@@ -21,7 +21,7 @@ use crate::router::cloud_settings_anchor;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::provider_registry::ProviderRegistry;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_platform::chrome::CloakDestination;
+use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, Format, LucideIcon, NoticeTone,
     PostureBanner, PrivacyBadgeTone, StatusPill, ThemeTokens, UiSurface, WindowStore,
@@ -39,6 +39,36 @@ pub(super) const fn cloud_provider_display_label(key: CloudProviderKey) -> &'sta
     match key {
         CloudProviderKey::Zkapi => "Anon Inference",
         _ => key.short_label(),
+    }
+}
+
+const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
+    match tab {
+        CloudTab::Overview => CloudSubRoute::Overview,
+        CloudTab::Activity => CloudSubRoute::Activity,
+        CloudTab::Provider(key) => match key {
+            CloudProviderKey::Zkapi => CloudSubRoute::ZkApi,
+            CloudProviderKey::Near => CloudSubRoute::Near,
+            CloudProviderKey::Phala => CloudSubRoute::Phala,
+            CloudProviderKey::Orbio => CloudSubRoute::Orbio,
+            CloudProviderKey::OpenGradient => CloudSubRoute::OpenGradient,
+            CloudProviderKey::Venice => CloudSubRoute::Venice,
+            CloudProviderKey::Surplus => CloudSubRoute::Surplus,
+            CloudProviderKey::Pearl => CloudSubRoute::Pearl,
+            CloudProviderKey::Boundless => CloudSubRoute::Boundless,
+            CloudProviderKey::PrimeInference => CloudSubRoute::Prime,
+            CloudProviderKey::OpenRouter => CloudSubRoute::OpenRouter,
+            CloudProviderKey::Engy => CloudSubRoute::Engy,
+            CloudProviderKey::DeepInfra => CloudSubRoute::DeepInfra,
+            CloudProviderKey::AkashMl => CloudSubRoute::AkashMl,
+            CloudProviderKey::Dolphin => CloudSubRoute::Dolphin,
+            CloudProviderKey::Fireworks => CloudSubRoute::Fireworks,
+            CloudProviderKey::Malibu => CloudSubRoute::Malibu,
+            CloudProviderKey::Antseed => CloudSubRoute::Antseed,
+            CloudProviderKey::Chutes => CloudSubRoute::Chutes,
+            CloudProviderKey::Blackthorn => CloudSubRoute::Blackthorn,
+            CloudProviderKey::Gray => CloudSubRoute::Gray,
+        },
     }
 }
 
@@ -179,7 +209,21 @@ impl WorkspaceWindow {
         global.0.windows.get(&self.window_id)
     }
 
-    fn select_cloud_tab(&self, tab: CloudTab, cx: &mut Context<Self>) {
+    pub(crate) fn current_cloud_destination(&self, cx: &App) -> CloakDestination {
+        let tab = self
+            .cloud_ui(cx)
+            .map(|ui| ui.active_tab)
+            .unwrap_or(CloudTab::Overview);
+        CloakDestination::Cloud {
+            sub: cloud_sub_route_for_tab(tab),
+        }
+    }
+
+    pub(super) fn select_cloud_tab(&mut self, tab: CloudTab, cx: &mut Context<Self>) {
+        let prev = self
+            .cloud_ui(cx)
+            .map(|ui| ui.active_tab)
+            .unwrap_or(CloudTab::Overview);
         self.update_cloud_ui(cx, |ui| {
             if ui.active_tab != tab || !matches!(tab, CloudTab::Provider(_)) {
                 ui.selected_item_id = None;
@@ -188,17 +232,18 @@ impl WorkspaceWindow {
             ui.providers_menu_open = false;
             ui.status_notice = None;
         });
-        self.sync_selected_pearl_profile(cx);
-    }
-
-    pub(crate) fn cloud_back_to_overview(&self, cx: &mut Context<Self>) -> bool {
-        let on_sub_tab = self
-            .cloud_ui(cx)
-            .is_some_and(|ui| ui.active_tab != CloudTab::Overview);
-        if on_sub_tab {
-            self.select_cloud_tab(CloudTab::Overview, cx);
+        if prev != tab {
+            self.record_sub_navigation(
+                CloakDestination::Cloud {
+                    sub: cloud_sub_route_for_tab(prev),
+                },
+                CloakDestination::Cloud {
+                    sub: cloud_sub_route_for_tab(tab),
+                },
+                cx,
+            );
         }
-        on_sub_tab
+        self.sync_selected_pearl_profile(cx);
     }
 
     pub(crate) fn close_cloud_providers_menu(&self, cx: &mut Context<Self>) -> bool {

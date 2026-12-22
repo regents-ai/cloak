@@ -241,7 +241,7 @@ impl WorkspaceWindow {
         );
     }
 
-    fn clear_rail_secrets(&self, reason: &str, cx: &mut Context<Self>) {
+    pub(super) fn clear_rail_secrets(&self, reason: &str, cx: &mut Context<Self>) {
         scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
         self.service.teardown_custody_sidecars(reason);
     }
@@ -262,20 +262,6 @@ impl WorkspaceWindow {
         self.evict_private_funds_qr_slot(cx);
         self.clear_rail_secrets("Returned to Private Funds Overview", cx);
         self.switch_private_rail(PrivateFundsRailId::Overview, window, cx);
-    }
-
-    pub(crate) fn private_funds_back_to_overview(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let on_rail = with_window_state(cx, &self.window_id, |s| {
-            s.terms_accepted && s.active_rail != PrivateFundsRailId::Overview
-        });
-        if on_rail {
-            self.return_to_overview(window, cx);
-        }
-        on_rail
     }
 
     pub(super) fn pf_posture_stale(&self, sgen: u64, epoch: u64) -> bool {

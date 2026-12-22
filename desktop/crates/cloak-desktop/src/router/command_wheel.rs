@@ -746,6 +746,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         self.dismiss_shell_overlays(window, cx);
+        let prev_dest = self.current_destination(cx);
         let _ = self.save_active_chat_draft(window, cx);
         let Some((id, _)) = self
             .service
@@ -753,6 +754,7 @@ impl WorkspaceWindow {
         else {
             return false;
         };
+        self.seed_current_nav_destination(prev_dest, window, cx);
         self.show_new_chat(id, window, cx)
     }
 
@@ -834,12 +836,14 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let prev_dest = self.current_destination(cx);
         let prev_id = self.save_active_chat_draft(window, cx);
         let Some(new_id) = self.new_thread_on_route(route_id, title, None) else {
             self.restore_chat_thread(&prev_id);
             let (_, offline) = self.live_posture_core(cx);
             return self.open_settings_at(cloud_settings_anchor(offline), window, cx);
         };
+        self.seed_current_nav_destination(prev_dest, window, cx);
         self.show_new_chat(new_id, window, cx)
     }
 
