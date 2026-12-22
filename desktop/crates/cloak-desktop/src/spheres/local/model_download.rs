@@ -1,10 +1,4 @@
-//! Real SHA-256 verified local model downloader for `CloakSphere::Local`.
-//!
-//! Spawns `cloak_core::models::download_files_verified_with_cancel` (the cancellable,
-//! receipt-verifying sibling of `cloak_core::models::download_model_files`) onto
-//! `DesktopService::runtime_bridge()`'s shared Tokio runtime and bridges real observed
-//! `ModelDownloadProgress`, `VerifiedInstallReceipt`, `InstalledModelStatus`, and errors
-//! back to GPUI over a bounded `smol::channel`.
+//! Real SHA-256 verified local model downloader bridging `cloak_core::models` onto `RuntimeBridge`.
 
 use cloak_core::check_provisioning_allowed;
 use cloak_core::models::{
@@ -23,9 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Resolves a UI model identifier (`id` or `manifest_name`) to a pinned `CatalogModelSpec`
-/// from `cloak_core::models`. Returns `None` for preview/reference entries or `/break-ui`
-/// synthetic rows that do not have pinned SHA-256 file manifests in `cloak-core`.
+fn has_disk_presence(s: &InstalledModelStatus) -> bool {
+    s.installed || s.has_partials || s.installed_bytes > 0
+}
+
 pub(crate) fn resolve_downloadable_model_spec(model_id: &str) -> Option<CatalogModelSpec> {
     let spec = find_curated_model(model_id, None).ok()?;
     validate_manifest(&spec).ok()?;
@@ -33,7 +28,6 @@ pub(crate) fn resolve_downloadable_model_spec(model_id: &str) -> Option<CatalogM
 }
 
 /// Strictly side-effect-free read-only scan of an isolated `models_dir`.
-/// Never creates directories or mutates files on disk.
 pub(crate) fn scan_local_models_dir_readonly(
     models_dir: &Path,
 ) -> BTreeMap<String, InstalledModelStatus> {
@@ -42,28 +36,22 @@ pub(crate) fn scan_local_models_dir_readonly(
     }
     let mut out = BTreeMap::new();
     for status in scan_installed_models(models_dir, None).unwrap_or_default() {
-        if let Some(unfiltered) = status.unfiltered.as_ref()
-            && (unfiltered.installed || unfiltered.downloaded_bytes > 0)
-            && !out.contains_key(&unfiltered.spec.id)
+        if let Some(u) = status.unfiltered.as_ref()
+            && (u.installed || u.downloaded_bytes > 0)
+            && !out.contains_key(&u.spec.id)
         {
-            let spec = adapter_catalog_spec(&unfiltered.spec, &unfiltered.spec.id);
-            let adapter_status = inspect_model_on_disk(models_dir, spec);
-            if adapter_status.installed
-                || adapter_status.has_partials
-                || adapter_status.installed_bytes > 0
-            {
-                out.insert(adapter_status.spec.id.clone(), adapter_status);
+            let st = inspect_model_on_disk(models_dir, adapter_catalog_spec(&u.spec, &u.spec.id));
+            if has_disk_presence(&st) {
+                out.insert(st.spec.id.clone(), st);
             }
         }
-        if status.installed || status.has_partials || status.installed_bytes > 0 {
+        if has_disk_presence(&status) {
             out.insert(status.spec.id.clone(), status);
         }
     }
     out
 }
 
-/// Builds a pinned `CatalogModelSpec` targeting `<models_dir>/<adapter.id>/` for an optional
-/// Unfiltered LoRA adapter (e.g. 8.62 MB Muse Glimmer 1.5 rank-1 LoRA).
 pub(crate) fn adapter_catalog_spec(
     adapter: &AdapterSpec,
     display_name: impl Into<String>,
@@ -100,7 +88,6 @@ pub(crate) struct PinnedUnfilteredLoraRow {
     pub model_labels: Vec<String>,
 }
 
-/// Unique pinned Unfiltered LoRA adapters referenced by the curated catalog (cached in memory).
 pub(crate) fn pinned_unfiltered_lora_rows() -> &'static [PinnedUnfilteredLoraRow] {
     static ROWS: std::sync::OnceLock<Vec<PinnedUnfilteredLoraRow>> = std::sync::OnceLock::new();
     ROWS.get_or_init(|| {
@@ -112,11 +99,12 @@ pub(crate) fn pinned_unfiltered_lora_rows() -> &'static [PinnedUnfilteredLoraRow
             let entry = by_id.entry(adapter.id.clone()).or_insert_with(|| {
                 let display_name = match adapter.id.as_str() {
                     "muse-glimmer-1.5-uncensored-lora" => {
-                        "Muse Glimmer 1.5 Unfiltered LoRA (Rank-1)".to_owned()
+                        "Muse Glimmer 1.5 Unfiltered LoRA (Rank-1)"
                     }
-                    "inkling-mini-uncensored-lora" => "Inkling 2 Mini Unfiltered LoRA".to_owned(),
-                    other => other.to_owned(),
-                };
+                    "inkling-mini-uncensored-lora" => "Inkling 2 Mini Unfiltered LoRA",
+                    other => other,
+                }
+                .to_owned();
                 PinnedUnfilteredLoraRow {
                     adapter,
                     display_name,
@@ -131,8 +119,6 @@ pub(crate) fn pinned_unfiltered_lora_rows() -> &'static [PinnedUnfilteredLoraRow
     })
 }
 
-/// Deletes an installed curated model from `models_dir` while preserving any shared
-/// `mmproj` or speculative draft sidecars still referenced by other installed models.
 pub(crate) fn delete_curated_model_on_disk(
     models_dir: &Path,
     model_id: &str,
@@ -141,7 +127,6 @@ pub(crate) fn delete_curated_model_on_disk(
     delete_model_preserving_shared_sidecars(models_dir, model_id, &catalog)
 }
 
-/// Parameters for launching one real `cloak_core::models` download on `RuntimeBridge`.
 #[derive(Debug, Clone)]
 pub(crate) struct ModelDownloadRequest {
     pub catalog_key: String,
@@ -179,15 +164,12 @@ impl ModelDownloadRequest {
     }
 }
 
-/// Reason a real download was refused before spawning any Tokio task or network socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelDownloadStartError {
     PolicyBlocked(String),
     InvalidManifest(String),
 }
 
-/// Typed failure classification retained alongside the user-facing `message` so tests and
-/// diagnostics never lose the underlying `ModelError` detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModelDownloadFailureKind {
     Download,
@@ -200,7 +182,6 @@ pub(crate) enum ModelDownloadFailureKind {
     Io,
 }
 
-/// Terminal outcome emitted by the Tokio download worker after inspecting real disk state.
 #[derive(Debug, Clone)]
 pub(crate) enum ModelDownloadOutcome {
     Completed {
@@ -222,20 +203,21 @@ fn classify_download_outcome(
     res: Result<VerifiedInstallReceipt, ModelError>,
     status: InstalledModelStatus,
 ) -> ModelDownloadOutcome {
+    use ModelDownloadFailureKind as K;
     let err = match res {
         Ok(receipt) => return ModelDownloadOutcome::Completed { receipt, status },
+        Err(ModelError::Cancelled) => return ModelDownloadOutcome::Cancelled { status },
         Err(err) => err,
     };
     let kind = match &err {
-        ModelError::Cancelled => return ModelDownloadOutcome::Cancelled { status },
-        ModelError::Download { .. } => ModelDownloadFailureKind::Download,
-        ModelError::ChecksumMismatch { .. } => ModelDownloadFailureKind::ChecksumMismatch,
-        ModelError::ModifiedModel(_) => ModelDownloadFailureKind::ModifiedModel,
-        ModelError::ProfileBlocked(_) => ModelDownloadFailureKind::ProfileBlocked,
-        ModelError::Manifest(_) => ModelDownloadFailureKind::Manifest,
-        ModelError::NotFound(_) => ModelDownloadFailureKind::NotFound,
-        ModelError::UnsafePath(_) => ModelDownloadFailureKind::UnsafePath,
-        ModelError::Io(_) => ModelDownloadFailureKind::Io,
+        ModelError::Download { .. } => K::Download,
+        ModelError::ChecksumMismatch { .. } => K::ChecksumMismatch,
+        ModelError::ModifiedModel(_) => K::ModifiedModel,
+        ModelError::ProfileBlocked(_) => K::ProfileBlocked,
+        ModelError::Manifest(_) => K::Manifest,
+        ModelError::NotFound(_) => K::NotFound,
+        ModelError::UnsafePath(_) => K::UnsafePath,
+        ModelError::Io(_) | ModelError::Cancelled => K::Io,
     };
     ModelDownloadOutcome::Failed {
         kind,
@@ -245,14 +227,12 @@ fn classify_download_outcome(
     }
 }
 
-/// Events bridged from the Tokio download worker into GPUI over a bounded `smol::channel`.
 #[derive(Debug, Clone)]
 pub(crate) enum ModelDownloadEvent {
     Progress(ModelDownloadProgress),
     Finished(Box<ModelDownloadOutcome>),
 }
 
-/// Lightweight cloneable projection of an active download for GPUI rendering.
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveDownloadView {
     pub catalog_key: String,
@@ -265,26 +245,21 @@ pub(crate) struct ActiveDownloadView {
 }
 
 impl ActiveDownloadView {
-    pub fn matches_model(&self, entry_id: &str, pinned_catalog_id: Option<&str>) -> bool {
-        self.catalog_key == entry_id
-            || self.spec_id == entry_id
-            || self.manifest_name == entry_id
-            || pinned_catalog_id.is_some_and(|pid| pid == self.spec_id)
+    pub fn matches_model(&self, id: &str, pinned: Option<&str>) -> bool {
+        [&self.catalog_key, &self.spec_id, &self.manifest_name]
+            .iter()
+            .any(|s| s.as_str() == id)
+            || pinned == Some(self.spec_id.as_str())
     }
 
     pub fn progress_percent(&self) -> Option<u64> {
-        let prog = self.last_progress.as_ref()?;
-        let downloaded = prog.overall_bytes_downloaded;
-        let total = prog.overall_total_bytes.max(downloaded).max(1);
-        Some((u128::from(downloaded) * 100 / u128::from(total)) as u64)
+        let p = self.last_progress.as_ref()?;
+        let total = p.overall_total_bytes.max(p.overall_bytes_downloaded).max(1);
+        Some((u128::from(p.overall_bytes_downloaded) * 100 / u128::from(total)) as u64)
     }
 }
 
-/// Owning handle to a genuinely running `cloak_core::models` download task on `RuntimeBridge`.
-///
-/// Dropping this handle while the task is still running automatically sets the cooperative
-/// cancellation flag AND aborts the Tokio task so no in-flight HTTP sockets can survive
-/// window close, replacement, or privacy-policy downgrade.
+/// Owning handle to an in-flight download task; Drop cooperatively cancels and aborts Tokio.
 pub(crate) struct ActiveModelDownload {
     pub generation: u64,
     pub catalog_key: String,
@@ -300,11 +275,11 @@ pub(crate) struct ActiveModelDownload {
 }
 
 impl ActiveModelDownload {
-    pub fn matches_model(&self, entry_id: &str, pinned_catalog_id: Option<&str>) -> bool {
-        self.catalog_key == entry_id
-            || self.spec.id == entry_id
-            || self.spec.manifest_name == entry_id
-            || pinned_catalog_id.is_some_and(|pid| pid == self.spec.id)
+    pub fn matches_model(&self, id: &str, pinned: Option<&str>) -> bool {
+        [&self.catalog_key, &self.spec.id, &self.spec.manifest_name]
+            .iter()
+            .any(|s| s.as_str() == id)
+            || pinned == Some(self.spec.id.as_str())
     }
 
     pub fn view(&self) -> ActiveDownloadView {
@@ -319,15 +294,11 @@ impl ActiveModelDownload {
         }
     }
 
-    /// Signals cooperative cancellation so `cloak_core::models` flushes and preserves
-    /// resumable `.part` checkpoints before returning `ModelError::Cancelled`.
     pub fn request_cancel(&mut self) {
         self.cancelling = true;
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Immediately cancels and aborts the Tokio task (used for policy downgrade, window close,
-    /// replacement, or a connect-phase timeout during cancellation).
     pub fn cancel_and_abort(&mut self) {
         self.request_cancel();
         if let Some(abort_fn) = self.abort.take() {
@@ -335,7 +306,6 @@ impl ActiveModelDownload {
         }
     }
 
-    /// Marks the task already finished so dropping the handle does not issue a redundant abort.
     pub fn mark_finished(&mut self) {
         self.abort = None;
     }
@@ -347,7 +317,6 @@ impl Drop for ActiveModelDownload {
     }
 }
 
-/// Validates policy and manifest safety before cancelling any prior task or spawning a socket.
 pub(crate) fn validate_model_download_request(
     req: &ModelDownloadRequest,
 ) -> Result<(), ModelDownloadStartError> {
@@ -361,26 +330,21 @@ pub(crate) fn validate_model_download_request(
 }
 
 fn validate_manifest(spec: &CatalogModelSpec) -> Result<(), ModelDownloadStartError> {
-    use ModelDownloadStartError::InvalidManifest;
     let id = &spec.id;
     if !is_safe_model_id(id) {
-        return Err(InvalidManifest(format!(
+        return Err(ModelDownloadStartError::InvalidManifest(format!(
             "Refused unsafe model identifier '{id}'."
         )));
     }
     if spec.files.is_empty() {
-        return Err(InvalidManifest(format!(
+        return Err(ModelDownloadStartError::InvalidManifest(format!(
             "Model '{id}' has no pinned SHA-256 files in manifest."
         )));
     }
     Ok(())
 }
 
-/// Validates provisioning policy and spawns a real `cloak_core::models` SHA-256 verified
-/// download on `bridge`.
-///
-/// Guarantees zero Tokio tasks and zero sockets are created if `check_provisioning_allowed`
-/// rejects the current `SecurityProfile` / `offline_session_enforced` state.
+/// Validates policy and manifest before spawning a SHA-256 verified download on `bridge`.
 pub(crate) fn spawn_model_download(
     bridge: &RuntimeBridge,
     generation: u64,
@@ -393,19 +357,17 @@ pub(crate) fn spawn_model_download(
     ModelDownloadStartError,
 > {
     validate_model_download_request(&req)?;
-
     let total_files = req.spec.files.len();
     let total_bytes: u64 = req.spec.files.iter().map(|f| f.size).sum();
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = smol::channel::bounded::<ModelDownloadEvent>(64);
-
-    let cancel_for_task = Arc::clone(&cancel);
-    let spec = req.spec.clone();
-    let models_dir = req.models_dir.clone();
+    let (cancel_bg, spec, models_dir) = (
+        Arc::clone(&cancel),
+        req.spec.clone(),
+        req.models_dir.clone(),
+    );
     let join_handle = bridge.spawn(async move {
-        let mut last_emit = Instant::now();
-        let mut last_file_idx = None;
-
+        let (mut last_emit, mut last_file_idx) = (Instant::now(), None);
         let res = download_files_verified_with_cancel(
             &models_dir,
             &spec.id,
@@ -413,14 +375,14 @@ pub(crate) fn spawn_model_download(
             &req.base_url,
             &req.reuse_roots,
             req.parallel_threshold,
-            Some(cancel_for_task),
+            Some(cancel_bg),
             |prog| {
-                let is_boundary = prog.reused
+                let boundary = prog.reused
                     || prog.file_bytes_downloaded == 0
                     || prog.file_bytes_downloaded >= prog.file_total_bytes
                     || prog.overall_bytes_downloaded >= prog.overall_total_bytes
                     || last_file_idx != Some(prog.file_index);
-                if is_boundary || last_emit.elapsed() >= Duration::from_millis(80) {
+                if boundary || last_emit.elapsed() >= Duration::from_millis(80) {
                     last_emit = Instant::now();
                     last_file_idx = Some(prog.file_index);
                     let _ = tx.try_send(ModelDownloadEvent::Progress(prog));
@@ -428,13 +390,11 @@ pub(crate) fn spawn_model_download(
             },
         )
         .await;
-
         let outcome = classify_download_outcome(res, inspect_model_on_disk(&models_dir, spec));
         let _ = tx
             .send(ModelDownloadEvent::Finished(Box::new(outcome)))
             .await;
     });
-
     let active = ActiveModelDownload {
         generation,
         catalog_key: req.catalog_key,
@@ -448,7 +408,6 @@ pub(crate) fn spawn_model_download(
         cancel,
         abort: Some(Box::new(move || join_handle.abort())),
     };
-
     Ok((active, rx))
 }
 
