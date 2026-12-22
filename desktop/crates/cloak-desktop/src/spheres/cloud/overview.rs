@@ -712,7 +712,7 @@ impl CloudUiState {
 }
 
 impl WorkspaceWindow {
-    fn overview_ui_mut<'a>(&self, cx: &'a mut App) -> &'a mut CloudUiState {
+    pub(super) fn overview_ui_mut<'a>(&self, cx: &'a mut App) -> &'a mut CloudUiState {
         cx.default_global::<CloudSphereGlobal>()
             .entry_mut(&self.window_id)
     }
@@ -1120,6 +1120,15 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    pub(crate) fn on_cloud_break_ui_mode_changed(&self, cx: &mut Context<Self>) {
+        if cx
+            .try_global::<CloudSphereGlobal>()
+            .is_some_and(|g| g.0.windows.contains_key(&self.window_id))
+        {
+            self.update_cloud_ui(cx, CloudUiState::on_break_ui_mode_changed);
+        }
+    }
+
     fn render_activity_range_controls(
         &self,
         range_id: &'static str,
@@ -1130,6 +1139,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Div {
         let cur_range = ui.analytics_range;
+        let export_blocked =
+            empty || self.session.read(cx).locked || self.is_any_break_ui_active(cx);
         UiSurface::row_wrap()
             .gap_1()
             .child(SectionTabs::view_choices(
@@ -1148,7 +1159,7 @@ impl WorkspaceWindow {
                 export_id,
                 Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
                 Btn::Ghost,
-                ui.csv_export_op.busy || empty,
+                ui.csv_export_op.busy || export_blocked,
                 move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
                 cx,
             ))
@@ -1157,7 +1168,7 @@ impl WorkspaceWindow {
                     "cloud-copy-csv-btn",
                     "Copy CSV",
                     Btn::Ghost,
-                    empty,
+                    export_blocked,
                     move |this, cx| this.copy_cloud_csv_to_clipboard(cur_range, cx),
                     cx,
                 ))
@@ -1182,8 +1193,8 @@ impl WorkspaceWindow {
             }
         }
         let (now, break_mode, dark) = (Utc::now(), self.break_ui_mode(cx), cx.theme().is_dark());
-        let cooldowns = self.service.door_provider_cooldowns();
-        let rail_snap = self.cloud_rail_balances_for_mode(break_mode);
+        let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
+        let rail_snap = self.cloud_rail_balances_for_mode(stamp, break_mode, cx);
         let act_snap = self.cloud_activity_snapshot_for_mode(ui.analytics_range, break_mode);
         let chart_points = build_spend_series(&act_snap.events, ui.analytics_range, now);
 
@@ -1955,7 +1966,8 @@ impl WorkspaceWindow {
                             .child(
                                 UiSurface::heading_sm(schema.display_name.clone())
                                     .flex_1()
-                                    .min_w_0(),
+                                    .min_w_0()
+                                    .truncate(),
                             )
                             .child(cooldown.pill(cx)),
                     )
@@ -1972,8 +1984,22 @@ impl WorkspaceWindow {
         ui: &CloudUiState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let mode = self.break_ui_mode(cx);
+        if self.session.read(cx).locked && mode == BreakUiMode::Normal {
+            return v_flex()
+                .id("cloud-activity-surface")
+                .size_full()
+                .min_w_0()
+                .p_4()
+                .child(PostureBanner::note(
+                    NoticeTone::Neutral,
+                    "Cloud activity hidden",
+                    "Unlock Cloak to inspect cloud receipts, spend analytics, and CSV exports.",
+                    cx,
+                ));
+        }
         let cur_range = ui.analytics_range;
-        let snap = self.cloud_activity_snapshot_for_mode(cur_range, self.break_ui_mode(cx));
+        let snap = self.cloud_activity_snapshot_for_mode(cur_range, mode);
         let count = snap.rows.len();
         let controls = self.render_activity_range_controls(
             "act-range",

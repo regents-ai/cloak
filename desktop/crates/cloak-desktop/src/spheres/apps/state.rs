@@ -473,6 +473,7 @@ pub struct AppsUiState {
     pub hermes_context_mcp_on_disk: bool,
     pub expanded_tool_preflight: Option<&'static str>,
     pub expanded_spend_app: Option<Uuid>,
+    pub spend_cap_error: Option<(Uuid, Uuid, u64, String)>,
     pub hermes_cloud_audit: Option<(AppsPostureStamp, HermesCloudAuditReport)>,
     pub lease_ttl_minutes: u32,
     pub lease_allow_memory: bool,
@@ -574,6 +575,7 @@ impl AppsUiState {
         self.agent_home_presence_gen = None;
         self.wire_tool = None;
         self.expanded_spend_app = None;
+        self.spend_cap_error = None;
         self.mcp_config_server_id = None;
         self.mcp_setup_draft = None;
         self.mcp_import_open = false;
@@ -657,6 +659,18 @@ impl AppsUiState {
         let clip = if wipe {
             Some(self.wipe_sensitive_state())
         } else {
+            let posture_changed = self.last_stamp.is_some_and(|p| {
+                p.effective_profile != stamp.effective_profile || p.offline != stamp.offline
+            });
+            if posture_changed
+                && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly)
+            {
+                self.clear_request_inspection();
+                self.cached_audit_key = None;
+                self.cached_audit_rows.clear();
+                self.expanded_spend_app = None;
+                self.spend_cap_error = None;
+            }
             if self.audit_stale(stamp) {
                 self.hermes_cloud_audit = None;
             }

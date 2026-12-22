@@ -4,7 +4,9 @@
 mod inspector;
 mod routing_map;
 
-use super::break_ui::{LiveActivityRow, build_extra_activity_rows, preview_perm_grants};
+use super::break_ui::{
+    LiveActivityRow, build_extra_activity_rows, preview_perm_grants, preview_routing_snapshot,
+};
 use super::state::{
     AppsPostureStamp, AppsUiState, LiveActivityViewMode, Slot, load_permission_grants_readonly,
     reject_store_and_lock_symlink, store_notice,
@@ -99,9 +101,13 @@ fn door_row(e: &ActivityEntryDto) -> LiveActivityRow {
         category: "Firewall",
         source: cloak_core::redact_diagnostic_text(&e.app_name),
         title: format!("{m}{} · {}", e.endpoint, e.stage),
-        detail: format!("HTTP {} · {} ms", e.status_code, e.duration_ms),
+        detail: format!(
+            "HTTP {} · {} ms",
+            e.status_code,
+            Format::thousands(e.duration_ms)
+        ),
         outcome,
-        timestamp_label: e.timestamp.to_rfc3339(),
+        timestamp_label: e.timestamp.format("%b %d · %H:%M UTC").to_string(),
     }
 }
 
@@ -124,7 +130,7 @@ fn activity_row(ev: ConnectedActivity) -> LiveActivityRow {
                 title: e.scope.title().into(),
                 detail: e.detail,
                 outcome,
-                timestamp_label: e.timestamp.to_rfc3339(),
+                timestamp_label: e.timestamp.format("%b %d · %H:%M UTC").to_string(),
             }
         }
     }
@@ -138,6 +144,7 @@ fn render_act_row(r: &LiveActivityRow, ix: usize, cx: &mut Context<WorkspaceWind
         _ => NoticeTone::Neutral,
     };
     let right = h_flex()
+        .flex_shrink_0()
         .gap_2()
         .items_center()
         .child(StatusPill::label(r.outcome, tone, cx))
@@ -269,7 +276,9 @@ impl WorkspaceWindow {
             sub: AppsSubRoute::LiveActivity,
         };
         self.navigate_destination(dest, window, cx);
-        if self.current_door_activity(cx).is_some() {
+        if !self.session.read(cx).locked
+            && (self.is_any_break_ui_active(cx) || self.current_door_activity(cx).is_some())
+        {
             self.update_apps_ui(cx, |st| st.pending_inspect_request_id = Some(id));
         }
     }
@@ -332,25 +341,25 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (mode, recent) = (self.break_ui_mode(cx), self.current_door_activity(cx));
-        if recent.is_none() {
+        let locked = self.session.read(cx).locked;
+        if locked || (recent.is_none() && mode == BreakUiMode::Normal) {
             self.apps_ui_mut(cx).clear_request_inspection();
-            if mode == BreakUiMode::Normal || self.session.read(cx).locked {
-                let body = "Unlock Cloak or wait for your session to refresh.";
-                return PostureBanner::new(NoticeTone::Neutral, "Activity unavailable")
-                    .body(body)
-                    .render(cx)
-                    .into_any_element();
-            }
+            let body = "Unlock Cloak or wait for your session to refresh.";
+            return PostureBanner::new(NoticeTone::Neutral, "Activity unavailable")
+                .body(body)
+                .render(cx)
+                .into_any_element();
         }
         let recent = recent.unwrap_or_default();
-        if let Some(id) = ui.pending_inspect_request_id
-            && mode == BreakUiMode::Normal
-        {
-            let routing = self
-                .service
-                .door_routing_map_snapshot(stamp.service_generation)
-                .ok();
-            return self.render_privacy_inspector(id, &recent, routing.as_ref(), cx);
+        if let Some(id) = ui.pending_inspect_request_id {
+            let routing = if mode != BreakUiMode::Normal {
+                Some(preview_routing_snapshot(mode, stamp))
+            } else {
+                self.service
+                    .door_routing_map_snapshot(stamp.service_generation)
+                    .ok()
+            };
+            return self.render_privacy_inspector(id, &recent, routing.as_ref(), stamp, mode, cx);
         }
         let view_tabs = SectionTabs::view_choices(
             "act-view",

@@ -2,17 +2,19 @@
 //! privacy receipt joining `ActivityEntryDto` with Door's routing snapshot. Never stores or
 //! displays raw prompts, replies, or secrets.
 
-use super::super::state::{AppsSubTab, AppsUiState};
+use super::super::state::{AppsPostureStamp, AppsSubTab, AppsUiState};
 use super::routing_map::{outcome_badge, transport_badge};
 use crate::spheres::settings::SettingsAnchor;
 use crate::workspace::WorkspaceWindow;
-use cloak_core::security_profile::DoorRoute;
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::state::ActivityEntryDto;
 use cloak_desktop_service::domains::types::{
     DoorRoutingEvent, DoorRoutingMapSnapshot, DoorRoutingOutcome, DoorTransportKind,
 };
 use cloak_platform::chrome::{CloakDestination, CloudSubRoute};
-use cloak_ui_kit::{ActionBar, Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface};
+use cloak_ui_kit::{
+    ActionBar, BreakUiMode, Btn, Format, NoticeTone, PostureBanner, Row, StatusPill, UiSurface,
+};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -75,7 +77,7 @@ fn token_summary_line(ev: &DoorRoutingEvent) -> Option<String> {
     }
     let mut parts = Vec::new();
     if let Some(p) = ev.prompt_tokens {
-        parts.push(format!("{p} input"));
+        parts.push(format!("{} input", Format::thousands(p)));
     }
     if let Some(c) = ev.cached_prompt_tokens {
         let pct = ev
@@ -83,10 +85,10 @@ fn token_summary_line(ev: &DoorRoutingEvent) -> Option<String> {
             .filter(|&p| p > 0)
             .map(|p| format!(" ({}% cache hit)", (c.saturating_mul(100) / p).min(100)))
             .unwrap_or_default();
-        parts.push(format!("{c} cached{pct}"));
+        parts.push(format!("{} cached{pct}", Format::thousands(c)));
     }
     if let Some(o) = ev.completion_tokens {
-        parts.push(format!("{o} output"));
+        parts.push(format!("{} output", Format::thousands(o)));
     }
     Some(parts.join(" · "))
 }
@@ -123,14 +125,23 @@ impl WorkspaceWindow {
         id: Uuid,
         recent: &[ActivityEntryDto],
         routing: Option<&DoorRoutingMapSnapshot>,
+        stamp: AppsPostureStamp,
+        mode: BreakUiMode,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let cloud_hidden = mode == BreakUiMode::Normal
+            && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly);
+        let allowed_ev = |ev: &DoorRoutingEvent| {
+            !cloud_hidden
+                || ev.transport == DoorTransportKind::Local
+                || ev.outcome == DoorRoutingOutcome::Blocked
+        };
         let matched = routing
             .and_then(|snap| {
                 snap.events
                     .iter()
                     .chain(snap.blocked_events.iter())
-                    .find(|e| e.id == id)
+                    .find(|e| e.id == id && allowed_ev(e))
                     .cloned()
             })
             .or_else(|| {
@@ -138,6 +149,7 @@ impl WorkspaceWindow {
                     .iter()
                     .find(|r| r.id == id)
                     .map(fallback_event_from_activity)
+                    .filter(allowed_ev)
             });
         self.apps_ui_mut(cx).selected_item_id = matched.as_ref().map(|_| id.to_string());
         let back = Btn::v_ghost(
@@ -151,7 +163,10 @@ impl WorkspaceWindow {
                 .gap_3()
                 .child(
                     PostureBanner::new(NoticeTone::Neutral, NOT_FOUND)
-                        .body("Return to Live Activity to see the latest requests.")
+                        .body(
+                            "This request aged out of the 200-event ring buffer or is unavailable \
+                             in the current privacy mode. Return to Live Activity to inspect current requests.",
+                        )
                         .render(cx)
                         .id("apps-missing-request")
                         .role(Role::Status)
@@ -177,15 +192,24 @@ impl WorkspaceWindow {
             ev.selected_provider,
             tr_lbl,
             ev.status_code,
-            ev.duration_ms,
-            ev.masked_count,
-            ev.restored_count
+            Format::thousands(ev.duration_ms),
+            Format::thousands(ev.masked_count as u64),
+            Format::thousands(ev.restored_count as u64)
         );
         let mut rows: Vec<AnyElement> = vec![
             Row::sub(
-                format!("{} · {}", ev.app_name, ev.endpoint),
-                format!("{ts_str} · HTTP {} · {} ms", ev.status_code, ev.duration_ms),
+                format!(
+                    "{} · {}",
+                    Format::end_truncate(&ev.app_name, 36),
+                    Format::middle_truncate(&ev.endpoint, 42)
+                ),
+                format!(
+                    "{ts_str} · HTTP {} · {} ms",
+                    ev.status_code,
+                    Format::thousands(ev.duration_ms)
+                ),
                 h_flex()
+                    .flex_shrink_0()
                     .gap_1p5()
                     .child(StatusPill::privacy(tr_lbl, tr_tone, cx))
                     .child(StatusPill::label(out_lbl, out_tone, cx)),
@@ -195,20 +219,23 @@ impl WorkspaceWindow {
                 "Destination & Model",
                 format!(
                     "{} · {}",
-                    ev.selected_provider,
+                    Format::end_truncate(&ev.selected_provider, 28),
                     Format::middle_truncate(model, 42)
                 ),
-                format!("Host: {dest_host}"),
+                format!("Host: {}", Format::middle_truncate(dest_host, 44)),
                 cx,
             ),
             Row::kv_sub(
                 "Personal Details Protected",
                 format!(
                     "{} masked outbound · {} restored locally{}",
-                    ev.masked_count,
-                    ev.restored_count,
+                    Format::plural(ev.masked_count, "detail", "details"),
+                    Format::plural(ev.restored_count, "detail", "details"),
                     if ev.reworded_count > 0 {
-                        format!(" · {} reworded", ev.reworded_count)
+                        format!(
+                            " · {} reworded",
+                            Format::thousands(ev.reworded_count as u64)
+                        )
                     } else {
                         String::new()
                     }
@@ -233,19 +260,21 @@ impl WorkspaceWindow {
                     .collect::<Vec<_>>()
                     .join(" · ")
             };
+            let fallback_tail = format!(
+                "Skipped: {skipped}{}",
+                ev.fallback_reason
+                    .as_deref()
+                    .map(|r| format!(" · {r}"))
+                    .unwrap_or_default()
+            );
             rows.push(Row::kv_sub(
                 "Routing & Fallback",
                 format!(
                     "Requested {} -> {}",
-                    ev.requested_provider, ev.selected_provider
+                    Format::end_truncate(&ev.requested_provider, 24),
+                    Format::end_truncate(&ev.selected_provider, 24)
                 ),
-                format!(
-                    "Skipped: {skipped}{}",
-                    ev.fallback_reason
-                        .as_deref()
-                        .map(|r| format!(" · {r}"))
-                        .unwrap_or_default()
-                ),
+                Format::end_truncate(&fallback_tail, 96),
                 cx,
             ));
         }
@@ -253,14 +282,17 @@ impl WorkspaceWindow {
             rows.push(Row::kv_sub(
                 "Tokens & Prompt Cache",
                 toks,
-                format!("Request ID: {id}"),
+                format!(
+                    "Request ID: {}",
+                    Format::middle_truncate(&id.to_string(), 24)
+                ),
                 cx,
             ));
         } else {
             rows.push(Row::kv_sub(
                 "Request Receipt",
-                id.to_string(),
-                ev.summary.clone(),
+                Format::middle_truncate(&id.to_string(), 24),
+                Format::end_truncate(&ev.summary, 96),
                 cx,
             ));
         }
@@ -317,8 +349,9 @@ impl WorkspaceWindow {
             } else {
                 "Request did not complete"
             };
+            let body = detail_parts.join(" · ");
             PostureBanner::new(out_tone, title)
-                .body(detail_parts.join(" · "))
+                .maybe_body((!body.is_empty()).then(|| body.into()))
                 .render(cx)
         });
         let group = UiSurface::group_rows("apps-inspected-request", rows, cx)

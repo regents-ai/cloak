@@ -2,6 +2,7 @@
 //! per-request limits with spend + pending-hold progress bars, UTC reset windows, and
 //! inherit-global toggles via Door's revision-aware `set_connected_app_spend_limits`.
 
+use super::super::break_ui::preview_spend_caps;
 use super::super::state::{AppsPostureStamp, AppsUiState, CodingToolUiRow, Slot};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::spend_guard::{AppSpendSummary, SpendPolicy, format_micro_usd};
@@ -27,6 +28,7 @@ struct SpendAppItem {
     daily_limit: Option<u64>,
     monthly_limit: Option<u64>,
     per_request_limit: Option<u64>,
+    summary_override: Option<AppSpendSummary>,
 }
 
 fn pct_of(part: u64, total: u64) -> u64 {
@@ -67,6 +69,30 @@ fn parse_optional_usd(raw: &str, label: &str) -> Result<Option<u64>, String> {
     Ok(Some(val))
 }
 
+fn validate_spend_limits(limits: &ConnectedAppSpendLimits) -> Result<(), String> {
+    if let (Some(per_req), Some(daily)) = (
+        limits.per_request_limit_micro_usd,
+        limits.daily_limit_micro_usd,
+    ) && per_req > daily
+    {
+        return Err("Per-request cap cannot exceed the daily cap.".into());
+    }
+    if let (Some(daily), Some(monthly)) =
+        (limits.daily_limit_micro_usd, limits.monthly_limit_micro_usd)
+        && daily > monthly
+    {
+        return Err("Daily cap cannot exceed the monthly cap.".into());
+    }
+    if let (Some(per_req), Some(monthly)) = (
+        limits.per_request_limit_micro_usd,
+        limits.monthly_limit_micro_usd,
+    ) && per_req > monthly
+    {
+        return Err("Per-request cap cannot exceed the monthly cap.".into());
+    }
+    Ok(())
+}
+
 fn spend_meter_line(
     label: &'static str,
     spent: u64,
@@ -99,6 +125,8 @@ fn spend_meter_line(
         .child(
             h_flex()
                 .justify_between()
+                .flex_wrap()
+                .min_w_0()
                 .gap_2()
                 .child(UiSurface::quiet(label, cx))
                 .child(
@@ -165,6 +193,25 @@ pub(super) fn quick_connect_policy_banner(
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn clear_stale_spend_cap_error(&self, cx: &mut Context<Self>) {
+        let Some((app_id, rev, err_gen, _)) =
+            self.apps_ui(cx).and_then(|st| st.spend_cap_error.clone())
+        else {
+            return;
+        };
+        let live_gen = self.session.read(cx).service_generation;
+        let still_matches = err_gen == live_gen
+            && self
+                .service
+                .connected_app_rules()
+                .0
+                .iter()
+                .any(|a| a.saved.id == app_id && a.revision == rev && a.effective.is_some());
+        if !still_matches {
+            self.update_apps_ui(cx, |st| st.spend_cap_error = None);
+        }
+    }
+
     fn save_app_spend_limits(
         &self,
         tool_id: Option<&'static str>,
@@ -174,6 +221,7 @@ impl WorkspaceWindow {
         inherited: bool,
         cx: &mut Context<Self>,
     ) {
+        self.update_apps_ui(cx, |st| st.spend_cap_error = None);
         self.run_wire_op(
             "updating per-app spend limits",
             tool_id,
@@ -200,8 +248,32 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
         let mode = self.break_ui_mode(cx);
+        if mode == BreakUiMode::Normal && stamp.locked {
+            return b
+                .section_sub(
+                    "apps-per-app-spending-group",
+                    "Per-App Spend Caps & Pending Holds",
+                    "Unlock Cloak to inspect or edit per-app spend caps.",
+                    cx,
+                )
+                .row(Row::kv_sub(
+                    "Spend caps hidden while locked",
+                    "Unlock Cloak to view live per-app budgets and pending holds.",
+                    "Locked",
+                    cx,
+                ));
+        }
         let policy: SpendPolicy = self.service.door_gateway_spend_policy();
-        let snap = self.service.door_spend_snapshot();
+        let snap = if mode == BreakUiMode::Normal {
+            self.service.door_spend_snapshot()
+        } else {
+            Default::default()
+        };
+        let (preview_items, preview_corruption) = if mode != BreakUiMode::Normal {
+            preview_spend_caps(mode)
+        } else {
+            (Vec::new(), None)
+        };
         let global_monthly = policy
             .monthly_limit_micro_usd
             .map(format_micro_usd)
@@ -222,55 +294,80 @@ impl WorkspaceWindow {
             sec_sub,
             cx,
         );
-        if let Some(corr) = &snap.corruption {
+        let corruption_reason = if mode == BreakUiMode::Normal {
+            snap.corruption.as_ref().map(|c| c.reason.clone())
+        } else {
+            preview_corruption
+        };
+        if let Some(reason) = corruption_reason {
             b = b.row(
                 PostureBanner::new(
                     NoticeTone::ErrorRed,
                     "Spending ledger verification required",
                 )
-                .body(corr.reason.clone())
+                .body(reason)
                 .padded(cx),
             );
         }
-        let mut registered: Vec<SpendAppItem> = if mode == BreakUiMode::Empty {
-            Vec::new()
-        } else {
-            tools
-                .iter()
-                .filter_map(|t| {
-                    let (app_id, rev) = t.registration.filter(|_| !t.removed)?;
-                    Some(SpendAppItem {
-                        app_id,
-                        rev,
-                        tool_id: Some(t.id),
-                        name: t.name.to_owned(),
-                        daily_limit: t.daily_limit_micro_usd,
-                        monthly_limit: t.monthly_limit_micro_usd,
-                        per_request_limit: t.per_request_limit_micro_usd,
-                    })
+        let registered: Vec<SpendAppItem> = if mode != BreakUiMode::Normal {
+            preview_items
+                .into_iter()
+                .map(|p| SpendAppItem {
+                    app_id: p.app_id,
+                    rev: p.rev,
+                    tool_id: None,
+                    name: p.name,
+                    daily_limit: p.daily_limit,
+                    monthly_limit: p.monthly_limit,
+                    per_request_limit: p.per_request_limit,
+                    summary_override: Some(p.summary),
                 })
                 .collect()
-        };
-        if mode == BreakUiMode::Normal && !stamp.locked {
-            let (live_apps, _) = self.service.connected_app_rules();
-            for app in live_apps {
-                let Some(pol) = app.effective else {
-                    continue;
-                };
-                if registered.iter().any(|r| r.app_id == app.saved.id) {
-                    continue;
-                }
-                registered.push(SpendAppItem {
-                    app_id: app.saved.id,
-                    rev: app.revision,
-                    tool_id: None,
-                    name: app.saved.name,
-                    daily_limit: pol.daily_limit_micro_usd,
-                    monthly_limit: pol.monthly_limit_micro_usd,
-                    per_request_limit: pol.per_request_limit_micro_usd,
-                });
+        } else {
+            let (live_apps, live_err) = self.service.connected_app_rules();
+            if live_err.is_none() {
+                live_apps
+                    .into_iter()
+                    .filter_map(|app| {
+                        let pol = app.effective?;
+                        let tool_id = tools
+                            .iter()
+                            .find(|t| {
+                                t.registration.is_some_and(|(id, _)| id == app.saved.id)
+                                    || t.name == app.saved.name
+                            })
+                            .map(|t| t.id);
+                        Some(SpendAppItem {
+                            app_id: app.saved.id,
+                            rev: app.revision,
+                            tool_id,
+                            name: app.saved.name,
+                            daily_limit: pol.daily_limit_micro_usd,
+                            monthly_limit: pol.monthly_limit_micro_usd,
+                            per_request_limit: pol.per_request_limit_micro_usd,
+                            summary_override: None,
+                        })
+                    })
+                    .collect()
+            } else {
+                tools
+                    .iter()
+                    .filter_map(|t| {
+                        let (app_id, rev) = t.registration.filter(|_| !t.removed)?;
+                        Some(SpendAppItem {
+                            app_id,
+                            rev,
+                            tool_id: Some(t.id),
+                            name: t.name.to_owned(),
+                            daily_limit: t.daily_limit_micro_usd,
+                            monthly_limit: t.monthly_limit_micro_usd,
+                            per_request_limit: t.per_request_limit_micro_usd,
+                            summary_override: None,
+                        })
+                    })
+                    .collect()
             }
-        }
+        };
         if registered.is_empty() {
             return b.row(Row::kv_sub(
                 "No connected apps registered yet",
@@ -283,7 +380,9 @@ impl WorkspaceWindow {
         for item in registered {
             let (app_id, rev, tool_id) = (item.app_id, item.rev, item.tool_id);
             let name = item.name;
-            let summary: AppSpendSummary = snap.spend_summary_for(app_id);
+            let summary: AppSpendSummary = item
+                .summary_override
+                .unwrap_or_else(|| snap.spend_summary_for(app_id));
             let is_custom = item.daily_limit.is_some()
                 || item.monthly_limit.is_some()
                 || item.per_request_limit.is_some();
@@ -329,6 +428,7 @@ impl WorkspaceWindow {
                         t.update_apps_ui(cx, |st| {
                             st.expanded_spend_app =
                                 (st.expanded_spend_app != Some(app_id)).then_some(app_id);
+                            st.spend_cap_error = None;
                         });
                     },
                     cx,
@@ -356,7 +456,12 @@ impl WorkspaceWindow {
             b = b.row(
                 v_flex()
                     .id(format!("app-spend-row-{app_id}"))
-                    .child(Row::sub(name.clone(), per_req_lbl, ctrl, cx))
+                    .child(Row::sub(
+                        Format::end_truncate(&name, 42),
+                        per_req_lbl,
+                        ctrl,
+                        cx,
+                    ))
                     .child(meters),
             );
             if expanded {
@@ -400,13 +505,14 @@ impl WorkspaceWindow {
                 );
                 let (d_read, m_read, p_read) = (d_in.clone(), m_in.clone(), p_in.clone());
                 let save_name = name.clone();
+                let save_gen = stamp.service_generation;
                 let save_btn = Btn::v_primary(
                     format!("app-spend-save-{app_id}"),
                     "Save Caps",
                     !can_mut || w_busy,
                     move |t, cx| {
                         let parsed = (|| {
-                            Ok::<_, String>(ConnectedAppSpendLimits {
+                            let limits = ConnectedAppSpendLimits {
                                 daily_limit_micro_usd: parse_optional_usd(
                                     &d_read.read(cx).value(),
                                     "Daily cap",
@@ -419,7 +525,9 @@ impl WorkspaceWindow {
                                     &p_read.read(cx).value(),
                                     "Per-request cap",
                                 )?,
-                            })
+                            };
+                            validate_spend_limits(&limits)?;
+                            Ok::<_, String>(limits)
                         })();
                         match parsed {
                             Ok(limits) => {
@@ -435,15 +543,20 @@ impl WorkspaceWindow {
                                     cx,
                                 );
                             }
-                            Err(err) => t.apps_note(NoticeTone::SecurityOrange, err, cx),
+                            Err(err) => t.update_apps_ui(cx, |st| {
+                                st.spend_cap_error = Some((app_id, rev, save_gen, err));
+                            }),
                         }
                     },
                     cx,
                 );
                 let inherit_name = name.clone();
-                let seed_daily = policy.daily_limit_micro_usd;
-                let seed_monthly = policy.monthly_limit_micro_usd;
-                let seed_per_call = policy.per_call_limit_micro_usd;
+                let seed_daily = policy.daily_limit_micro_usd.max(1_000);
+                let seed_monthly = policy
+                    .monthly_limit_micro_usd
+                    .filter(|&v| v > 0)
+                    .map(|v| v.max(seed_daily));
+                let seed_per_call = policy.per_call_limit_micro_usd.max(1_000).min(seed_daily);
                 let inherit_sw = Switch::new(format!("app-spend-inherit-sw-{app_id}"))
                     .accessibility_label(format!("Inherit global spend limits for {name}"))
                     .checked(!is_custom)
@@ -457,9 +570,9 @@ impl WorkspaceWindow {
                             }
                         } else {
                             ConnectedAppSpendLimits {
-                                daily_limit_micro_usd: Some(seed_daily.max(1_000)),
-                                monthly_limit_micro_usd: seed_monthly.filter(|&v| v > 0),
-                                per_request_limit_micro_usd: Some(seed_per_call.max(1_000)),
+                                daily_limit_micro_usd: Some(seed_daily),
+                                monthly_limit_micro_usd: seed_monthly,
+                                per_request_limit_micro_usd: Some(seed_per_call),
                             }
                         };
                         t.save_app_spend_limits(
@@ -471,6 +584,13 @@ impl WorkspaceWindow {
                             cx,
                         );
                     }));
+                let inline_err = ui
+                    .spend_cap_error
+                    .as_ref()
+                    .filter(|(aid, r, g, _)| {
+                        *aid == app_id && *r == rev && *g == stamp.service_generation
+                    })
+                    .map(|(_, _, _, msg)| msg.clone());
                 b = b.row(
                     v_flex()
                         .id(format!("app-spend-editor-{app_id}"))
@@ -492,11 +612,20 @@ impl WorkspaceWindow {
                                 .child(inherit_sw),
                         )
                         .child(
-                            UiSurface::bar()
+                            UiSurface::row_wrap()
+                                .gap_2()
                                 .child(Input::new(&d_in).flex_1().min_w(px(120.)))
                                 .child(Input::new(&m_in).flex_1().min_w(px(120.)))
                                 .child(Input::new(&p_in).flex_1().min_w(px(120.))),
                         )
+                        .when_some(inline_err, |el, msg| {
+                            el.child(PostureBanner::note(
+                                NoticeTone::SecurityOrange,
+                                "Invalid spend cap",
+                                msg,
+                                cx,
+                            ))
+                        })
                         .child(
                             ActionBar::new(format!("app-spend-actions-{app_id}"))
                                 .primary(save_btn)

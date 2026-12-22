@@ -1,9 +1,10 @@
 //! Cloud & Credits spend bucketing and dev-only `/break-ui` fixtures (feature-gated).
 
+use super::schema::CloudProviderKey;
 use super::state::NearTraceRow;
 use chrono::{DateTime, Duration, Utc};
 use cloak_core::cloud_usage::{ActivityRangeFilter, CloudActivityEvent, CloudUsageStatus};
-use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
+use cloak_ui_kit::{BreakUiMode, TierCooldown};
 
 #[derive(Debug, Clone)]
 pub struct SpendBucketPoint {
@@ -33,11 +34,24 @@ pub fn build_cloud_activity_events(_: BreakUiMode) -> Vec<CloudActivityEvent> {
 pub fn preview_near_traces(_: BreakUiMode) -> Vec<NearTraceRow> {
     Vec::new()
 }
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+pub fn preview_provider_cooldown(_: CloudProviderKey, _: BreakUiMode) -> Option<TierCooldown> {
+    None
+}
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+pub fn preview_activity_extras(_: BreakUiMode) -> (u64, u64, u64, usize, bool, Option<String>) {
+    (0, 0, 0, 0, false, None)
+}
+#[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+pub fn preview_detail_error_card(_: BreakUiMode) -> Option<(&'static str, &'static str)> {
+    None
+}
 
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
     use super::*;
     use cloak_core::cloud_usage::{CloudCostSource, CloudFundingKind};
+    use cloak_ui_kit::{BreakUiHarness, Format};
 
     pub fn build_rail_balances(mode: BreakUiMode) -> Vec<RailBalanceFixture> {
         const WORST: &[&str] = &[
@@ -79,15 +93,30 @@ mod fixtures {
         (0..count)
             .map(|i| {
                 let (prov, model, rail, fk) = PROVS[i % PROVS.len()];
-                let cost = ((i as u64 * 1_733) % 85_000) + 1_200;
+                let worst_hero = mode == BreakUiMode::WorstCase && i == 0;
+                let cost = if worst_hero {
+                    1_284_992_480_000
+                } else {
+                    ((i as u64 * 1_733) % 85_000) + 1_200
+                };
                 let unr = (mode == BreakUiMode::WorstCase && i == 1) || i % 47 == 0;
                 CloudActivityEvent {
                     id: format!("ev-{}-{i:04}", mode.id()),
                     timestamp: now - Duration::minutes((i as i64) * 38),
                     source: Format::pick(i % 3 == 0, "chat", "app").into(),
-                    app_name: Format::pick(i % 3 == 0, "Cloak Chat", "Claude Code").into(),
+                    app_name: if worst_hero {
+                        BreakUiHarness::WORST_EMAIL.into()
+                    } else {
+                        Format::pick(i % 3 == 0, "Cloak Chat", "Claude Code").into()
+                    },
                     provider: prov.into(),
-                    model: model.into(),
+                    model: if worst_hero {
+                        "organization/enterprise-eu-strict-zero-retention-confidential-\
+                         inference-v4-llama-405b-fp8-instruct"
+                            .into()
+                    } else {
+                        model.into()
+                    },
                     funding_kind: fk,
                     cost_source: if unr {
                         CloudCostSource::Unknown
@@ -102,10 +131,81 @@ mod fixtures {
                     usd_credits_micro_usd: (fk == Acct && prov != "venice" && !unr).then_some(cost),
                     eth_spent_gwei: None,
                     rail_label: rail.into(),
-                    note: None,
+                    note: worst_hero.then(|| {
+                        "Enterprise confidential enclave settlement with long audit note".into()
+                    }),
                 }
             })
             .collect()
+    }
+
+    pub fn preview_provider_cooldown(
+        key: CloudProviderKey,
+        mode: BreakUiMode,
+    ) -> Option<TierCooldown> {
+        match mode {
+            BreakUiMode::Normal => None,
+            BreakUiMode::Empty => Some(TierCooldown::Idle),
+            BreakUiMode::One => Some(if key == CloudProviderKey::Venice {
+                TierCooldown::Busy {
+                    remaining: Format::countdown(45).into(),
+                    detail: Some("qwen3-235b".into()),
+                }
+            } else {
+                TierCooldown::Idle
+            }),
+            BreakUiMode::WorstCase | BreakUiMode::Huge => Some(match key {
+                CloudProviderKey::Venice => TierCooldown::Busy {
+                    remaining: Format::countdown(45).into(),
+                    detail: Some(
+                        Format::middle_truncate(
+                            "organization/enterprise-eu-strict-zdr-llama-405b-fp8",
+                            18,
+                        )
+                        .into(),
+                    ),
+                },
+                CloudProviderKey::OpenRouter => TierCooldown::FundingRequired {
+                    remaining: Some(Format::countdown(300).into()),
+                },
+                CloudProviderKey::Near => TierCooldown::Unavailable {
+                    remaining: Some(Format::countdown(120).into()),
+                },
+                CloudProviderKey::Boundless => TierCooldown::Healthy,
+                _ => TierCooldown::Idle,
+            }),
+        }
+    }
+
+    pub fn preview_activity_extras(
+        mode: BreakUiMode,
+    ) -> (u64, u64, u64, usize, bool, Option<String>) {
+        match mode {
+            BreakUiMode::WorstCase => (
+                14_250_000_000,
+                2_480_000,
+                185_500_000,
+                3,
+                true,
+                Some(
+                    "Preview corrupt-ledger stress check: spend_ledger.json checksum mismatch \
+                     (quarantined copy preserved; paid cloud sends paused)."
+                        .into(),
+                ),
+            ),
+            BreakUiMode::Huge => (42_500_000, 18_750_000, 4_250_000, 12, false, None),
+            _ => (0, 0, 0, 0, false, None),
+        }
+    }
+
+    pub fn preview_detail_error_card(mode: BreakUiMode) -> Option<(&'static str, &'static str)> {
+        (mode == BreakUiMode::WorstCase).then_some((
+            "Worst-Case Upstream Error & Long Model ID Stress Check",
+            "HTTP 503 upstream_zdr_pool_exhausted: \
+             organization/enterprise-eu-strict-zero-retention-confidential-\
+             inference-v4-llama-405b-fp8-instruct-20261216-canary returned no \
+             verified enclave host; stopped cleanly with zero silent failover.",
+        ))
     }
 
     pub fn preview_near_traces(mode: BreakUiMode) -> Vec<NearTraceRow> {
@@ -130,7 +230,10 @@ mod fixtures {
 }
 
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-pub use fixtures::{build_cloud_activity_events, build_rail_balances, preview_near_traces};
+pub use fixtures::{
+    build_cloud_activity_events, build_rail_balances, preview_activity_extras,
+    preview_detail_error_card, preview_near_traces, preview_provider_cooldown,
+};
 
 pub fn build_spend_series(
     events: &[CloudActivityEvent],

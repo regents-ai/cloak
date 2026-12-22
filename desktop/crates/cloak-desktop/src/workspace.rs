@@ -1405,7 +1405,9 @@ impl WorkspaceWindow {
                 let s = self.session.read(cx);
                 if live_gen == s.service_generation && !s.locked && !self.is_any_break_ui_active(cx)
                 {
+                    self.clear_stale_spend_cap_error(cx);
                     self.trigger_tool_scan_async(false, cx);
+                    cx.notify();
                 }
             }
             ServiceEventKind::ScienceUpdated { .. } => {
@@ -1516,6 +1518,7 @@ impl WorkspaceWindow {
         let ws_id = cx.entity_id();
         self.sync_context_prompt(cx);
         self.on_apps_break_ui_mode_changed(next, cx);
+        self.on_cloud_break_ui_mode_changed(cx);
         self.on_local_break_ui_mode_changed(prev, next, cx);
         self.on_private_funds_break_ui_mode_changed(prev, next, cx);
         self.on_settings_break_ui_mode_changed(cx);
