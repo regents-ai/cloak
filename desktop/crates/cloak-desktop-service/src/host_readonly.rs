@@ -1,4 +1,4 @@
-//! Change D: Read-only host projections, single-owner instance lock, deep-link router,
+//! Read-only host projections, single-owner instance lock, deep-link router,
 //! tray/menu action model, update policy gate, redacted notifications, and OS RSS probe.
 //!
 //! Boundary invariant: `inspect_readonly_host_dir` NEVER creates directories, writes files,
@@ -10,7 +10,9 @@ use cloak_core::models::{OFFLINE_DATASETS_JSON, scan_installed_models};
 use cloak_core::provider_catalog::SignedCatalog;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::CloakConfig;
-use cloak_core::storage::{make_owner_only_dir, set_owner_only_file_permissions};
+use cloak_core::storage::{
+    make_owner_only_dir, set_owner_only_file_permissions, write_owner_only_atomically,
+};
 use hex::FromHex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -128,6 +130,23 @@ pub enum TrayMenuAction {
     Quit,
 }
 
+impl TrayMenuAction {
+    pub(crate) const ALL: [Self; 12] = [
+        Self::ShowChat,
+        Self::ShowLocal,
+        Self::ShowCloud,
+        Self::ShowApps,
+        Self::ShowPrivateFunds,
+        Self::ShowWork,
+        Self::ShowRegents,
+        Self::ShowSettings,
+        Self::TogglePause,
+        Self::LockNow,
+        Self::CheckUpdates,
+        Self::Quit,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrayStatusProjection {
@@ -163,11 +182,7 @@ pub enum DeepLinkAction {
     },
 }
 
-/// In-memory-only OAuth PKCE callback parameters extracted from a validated callback URL.
-///
-/// Intentionally does NOT implement `Serialize` or `Deserialize`, and redacts all query
-/// values in `fmt::Debug` so OAuth codes and state tokens can never leak into logs,
-/// snapshots, diagnostics, or SQLite persistence.
+/// In-memory-only OAuth PKCE callback parameters; redacts all query values in `fmt::Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OAuthCallbackParams {
     provider: String,
@@ -178,30 +193,21 @@ pub struct OAuthCallbackParams {
     error_description: Option<String>,
 }
 
+macro_rules! opt_str_getters {
+    ($($field:ident),+ $(,)?) => {
+        $(
+            pub fn $field(&self) -> Option<&str> {
+                self.$field.as_deref()
+            }
+        )+
+    };
+}
+
 impl OAuthCallbackParams {
     pub fn provider(&self) -> &str {
         &self.provider
     }
-
-    pub fn code(&self) -> Option<&str> {
-        self.code.as_deref()
-    }
-
-    pub fn state(&self) -> Option<&str> {
-        self.state.as_deref()
-    }
-
-    pub fn iss(&self) -> Option<&str> {
-        self.iss.as_deref()
-    }
-
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    pub fn error_description(&self) -> Option<&str> {
-        self.error_description.as_deref()
-    }
+    opt_str_getters!(code, state, iss, error, error_description);
 
     pub(crate) fn from_loopback(provider: &str, code: String, state: String) -> Self {
         Self {
@@ -217,15 +223,18 @@ impl OAuthCallbackParams {
 
 impl fmt::Debug for OAuthCallbackParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let redacted = |field: &Option<String>| field.as_ref().map(|_| "[REDACTED]");
-        f.debug_struct("OAuthCallbackParams")
-            .field("provider", &self.provider)
-            .field("code", &redacted(&self.code))
-            .field("state", &redacted(&self.state))
-            .field("iss", &redacted(&self.iss))
-            .field("error", &redacted(&self.error))
-            .field("error_description", &redacted(&self.error_description))
-            .finish()
+        let mut ds = f.debug_struct("OAuthCallbackParams");
+        ds.field("provider", &self.provider);
+        for (k, v) in [
+            ("code", &self.code),
+            ("state", &self.state),
+            ("iss", &self.iss),
+            ("error", &self.error),
+            ("error_description", &self.error_description),
+        ] {
+            ds.field(k, &v.as_ref().map(|_| "[REDACTED]"));
+        }
+        ds.finish()
     }
 }
 
@@ -270,8 +279,9 @@ impl SingleInstanceLock {
             let mut raw = String::new();
             let _ = file.seek(SeekFrom::Start(0));
             let _ = file.read_to_string(&mut raw);
-            let owner_pid = raw.trim().parse::<u32>().ok();
-            return Err(HostReadOnlyError::AlreadyRunning { owner_pid });
+            return Err(HostReadOnlyError::AlreadyRunning {
+                owner_pid: raw.trim().parse().ok(),
+            });
         }
         let _ = set_owner_only_file_permissions(&path);
         let pid = std::process::id();
@@ -297,12 +307,6 @@ impl SingleInstanceLock {
         self.pid
     }
 
-    pub fn lock_dir(&self) -> &Path {
-        &self.lock_dir
-    }
-
-    /// Starts ONE event-driven, owner-only IPC activation listener bound synchronously before
-    /// returning (zero idle polling). Idempotent across repeated calls / multiple windows.
     pub fn start_ipc_listener(
         &self,
         handle: &tokio::runtime::Handle,
@@ -311,9 +315,8 @@ impl SingleInstanceLock {
         if self.ipc_started.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
-        // Drain any signals spooled before the IPC listener came online into our FIFO queue.
-        let preloaded = self.drain_spool_batch_into_queue(ACTIVATION_SPOOL_BATCH_LIMIT);
-        let bound_path = activation_ipc::start_listener(
+        let preloaded = self.drain_spool_batch(ACTIVATION_SPOOL_BATCH_LIMIT);
+        let bound = activation_ipc::start_listener(
             &self.lock_dir,
             handle,
             Arc::clone(&self.pending_signals),
@@ -322,7 +325,7 @@ impl SingleInstanceLock {
         )
         .inspect_err(|_| self.ipc_started.store(false, Ordering::Release))?;
         if let Ok(mut slot) = self.bound_socket_path.lock() {
-            *slot = bound_path;
+            *slot = bound;
         }
         if preloaded > 0 {
             on_signal();
@@ -337,69 +340,57 @@ impl SingleInstanceLock {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default();
-        Ok(entries.flatten().filter_map(move |entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let activation = name == "cloak-desktop.activate.json"
+        Ok(entries.flatten().filter_map(move |e| {
+            let name = e.file_name().into_string().ok()?;
+            let ok = name == "cloak-desktop.activate.json"
                 || (name.starts_with("activate-") && name.ends_with(".json"));
-            (activation && !failed.contains(&name)).then(|| (name, entry.path()))
+            (ok && !failed.contains(&name)).then(|| (name, e.path()))
         }))
     }
 
-    /// Returns true if any activation signal is queued in memory or in a readable spool file.
     pub fn has_pending_activation_signals(&self) -> bool {
         self.pending_signals.lock().is_ok_and(|q| !q.is_empty())
             || self
                 .pending_spool_files()
-                .is_ok_and(|mut files| files.next().is_some())
+                .is_ok_and(|mut f| f.next().is_some())
     }
 
-    /// Drains up to `max_items` activation spool files in a single directory scan into the
-    /// in-memory FIFO queue. NEVER queues a signal unless the spool file was genuinely removed;
-    /// any file that fails removal or read is quarantined once in `failed_spool_files` so an
-    /// unremovable file can never spin or loop the UI thread.
-    fn drain_spool_batch_into_queue(&self, max_items: usize) -> usize {
+    fn drain_spool_batch(&self, max: usize) -> usize {
         let Ok(entries) = self.pending_spool_files() else {
             return 0;
         };
         let mut files: Vec<_> = entries.collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let mut added = 0usize;
-        for (name, path) in files.into_iter().take(max_items) {
-            let bytes = match fs::read(&path).and_then(|bytes| {
-                fs::remove_file(&path)?;
-                Ok(bytes)
-            }) {
-                Ok(bytes) => bytes,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    if let Ok(mut failed) = self.failed_spool_files.lock() {
-                        failed.insert(name);
+        let mut added = 0;
+        for (name, path) in files.into_iter().take(max) {
+            match fs::read(&path).and_then(|b| fs::remove_file(&path).map(|()| b)) {
+                Ok(b) => {
+                    if let Ok(sig) = serde_json::from_slice(&b)
+                        && enqueue_activation(&self.pending_signals, sig)
+                    {
+                        added += 1;
                     }
-                    continue;
                 }
-            };
-            if let Ok(signal) = serde_json::from_slice(&bytes)
-                && enqueue_activation(&self.pending_signals, signal)
-            {
-                added += 1;
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    if let Ok(mut f) = self.failed_spool_files.lock() {
+                        f.insert(name);
+                    }
+                }
             }
         }
         added
     }
 
-    /// Consumes the oldest pending activation signal strictly once in FIFO order.
     pub fn take_activation_signal(&self) -> Option<ActivationSignal> {
         let pop = || self.pending_signals.lock().ok()?.pop_front();
         pop().or_else(|| {
-            let added = self.drain_spool_batch_into_queue(ACTIVATION_SPOOL_BATCH_LIMIT);
-            (added > 0).then(pop).flatten()
+            (self.drain_spool_batch(ACTIVATION_SPOOL_BATCH_LIMIT) > 0)
+                .then(pop)
+                .flatten()
         })
     }
 
-    /// Sends an activation handoff signal to the owning instance over the owner-only IPC channel,
-    /// falling back to an atomic sequenced FIFO spool file ONLY when no IPC listener is bound yet
-    /// (for example standalone lock tests or early startup before listener bind).
     pub fn post_activation_signal(
         lock_dir: &Path,
         requested_url: Option<String>,
@@ -411,103 +402,79 @@ impl SingleInstanceLock {
             timestamp_rfc3339: Utc::now().to_rfc3339(),
         };
         if activation_ipc::try_send(lock_dir, &sig)? {
-            Ok(())
-        } else {
-            write_activation_spool_file(lock_dir, &sig)
+            return Ok(());
         }
+        let bytes = serde_json::to_vec_pretty(&sig)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0u128, |d| d.as_nanos());
+        let seq = ACTIVATION_SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = lock_dir.join(format!(
+            "activate-{ts:020}-{seq:08}-{:08}.json",
+            std::process::id()
+        ));
+        write_owner_only_atomically(&path, &bytes)?;
+        Ok(())
     }
-}
-
-fn write_activation_spool_file(
-    lock_dir: &Path,
-    sig: &ActivationSignal,
-) -> Result<(), HostReadOnlyError> {
-    make_owner_only_dir(lock_dir)?;
-    let bytes = serde_json::to_vec_pretty(sig)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let ts_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos());
-    let seq = ACTIVATION_SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let final_name = format!("activate-{ts_nanos:020}-{seq:08}-{pid:08}.json");
-    let tmp_name = format!(".activate-tmp-{pid}-{seq}-{ts_nanos}.json");
-    let tmp_path = lock_dir.join(tmp_name);
-    let final_path = lock_dir.join(final_name);
-    let result = fs::write(&tmp_path, &bytes).and_then(|()| {
-        let _ = set_owner_only_file_permissions(&tmp_path);
-        fs::rename(&tmp_path, &final_path)
-    });
-    if let Err(err) = result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(HostReadOnlyError::Io(err));
-    }
-    Ok(())
 }
 
 impl Drop for SingleInstanceLock {
     fn drop(&mut self) {
         self.ipc_shutdown.notify_waiters();
         if let Ok(mut slot) = self.bound_socket_path.lock()
-            && let Some(path) = slot.take()
+            && let Some(p) = slot.take()
         {
-            let _ = fs::remove_file(path);
+            let _ = fs::remove_file(p);
         }
         let _ = self.lock_file.unlock();
     }
 }
 
-fn enqueue_activation(queue: &Mutex<VecDeque<ActivationSignal>>, signal: ActivationSignal) -> bool {
-    if let Ok(mut pending) = queue.lock()
+fn enqueue_activation(q: &Mutex<VecDeque<ActivationSignal>>, sig: ActivationSignal) -> bool {
+    if let Ok(mut pending) = q.lock()
         && pending.len() < MAX_PENDING_ACTIVATION_SIGNALS
     {
-        pending.push_back(signal);
+        pending.push_back(sig);
         true
     } else {
         false
     }
 }
 
-// Both transports verify the peer before handing the connected stream to this exchange.
 #[cfg(any(unix, windows))]
 fn send_activation(mut stream: impl Read + Write, sig: &ActivationSignal) -> io::Result<bool> {
     use std::io::BufRead as _;
 
     let mut payload =
-        serde_json::to_vec(sig).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        serde_json::to_vec(sig).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     payload.push(b'\n');
     stream.write_all(&payload)?;
     stream.flush()?;
     let mut ack = String::new();
     io::BufReader::new(stream).read_line(&mut ack)?;
-    let ack = ack.trim();
-    if ack == "OK" {
-        Ok(true)
-    } else {
-        Err(io::Error::other(format!(
-            "activation handoff rejected by running instance: {ack}"
-        )))
+    match ack.trim() {
+        "OK" => Ok(true),
+        other => Err(io::Error::other(format!(
+            "activation handoff rejected by running instance: {other}"
+        ))),
     }
 }
 
-async fn serve_activation_connection<S>(
+async fn serve_activation_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
-    pending_signals: Arc<Mutex<VecDeque<ActivationSignal>>>,
+    pending: Arc<Mutex<VecDeque<ActivationSignal>>>,
     on_signal: Arc<dyn Fn() + Send + Sync>,
-) where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half.take(MAX_ACTIVATION_IPC_BYTES as u64));
+) {
+    let (rh, mut wh) = tokio::io::split(stream);
+    let mut reader = BufReader::new(rh.take(MAX_ACTIVATION_IPC_BYTES as u64));
     let mut line = String::new();
-    let read_res = tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, reader.read_line(&mut line)).await;
-    let signal = match read_res {
-        Ok(Ok(count)) if count > 0 && line.ends_with('\n') => {
-            serde_json::from_str(line.trim()).ok()
-        }
+    let sig = match tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, reader.read_line(&mut line)).await
+    {
+        Ok(Ok(n)) if n > 0 && line.ends_with('\n') => serde_json::from_str(line.trim()).ok(),
         _ => None,
     };
-    let reply: &[u8] = match signal.map(|s| enqueue_activation(&pending_signals, s)) {
+    let reply: &[u8] = match sig.map(|s| enqueue_activation(&pending, s)) {
         Some(true) => {
             on_signal();
             b"OK\n"
@@ -515,14 +482,13 @@ async fn serve_activation_connection<S>(
         Some(false) => b"BUSY\n",
         None => b"ERR\n",
     };
-    let _ = tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, write_half.write_all(reply)).await;
-    let _ = tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, write_half.flush()).await;
+    let _ = tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, wh.write_all(reply)).await;
+    let _ = tokio::time::timeout(ACTIVATION_IPC_TIMEOUT, wh.flush()).await;
 }
 
 fn dir_fingerprint16(dir: &Path) -> String {
     let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let digest = Sha256::digest(canon.to_string_lossy().as_bytes());
-    hex::encode(&digest[..8])
+    hex::encode(&Sha256::digest(canon.to_string_lossy().as_bytes())[..8])
 }
 
 #[cfg(unix)]
@@ -532,7 +498,7 @@ mod activation_ipc {
         dir_fingerprint16, fs, io, make_owner_only_dir, serve_activation_connection,
     };
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::os::unix::io::AsRawFd;
+    use std::os::unix::io::{AsRawFd, RawFd};
     use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream};
     use tokio::net::UnixListener;
 
@@ -547,51 +513,44 @@ mod activation_ipc {
         if direct.as_os_str().len() <= 76 {
             return direct;
         }
-        let dir = std::env::temp_dir().join(format!("cloak-act-{}", current_euid()));
-        dir.join(format!("a-{}.sock", dir_fingerprint16(&canon)))
+        std::env::temp_dir()
+            .join(format!("cloak-act-{}", current_euid()))
+            .join(format!("a-{}.sock", dir_fingerprint16(&canon)))
     }
 
     pub(super) fn remove_stale_socket_if_present(lock_dir: &Path) {
-        let path = socket_path(lock_dir);
-        if let Ok(meta) = fs::symlink_metadata(&path)
-            && !meta.file_type().is_symlink()
-            && meta.uid() == current_euid()
+        let p = socket_path(lock_dir);
+        if let Ok(m) = fs::symlink_metadata(&p)
+            && !m.file_type().is_symlink()
+            && m.uid() == current_euid()
         {
-            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(&p);
         }
     }
 
-    fn verify_peer_uid(stream: &StdUnixStream, expected_uid: u32) -> io::Result<()> {
-        let check_peer = |rc: i32, uid: u32| {
-            if rc != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if uid != expected_uid {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "activation socket answered by another user account",
-                ));
-            }
-            Ok(())
-        };
+    fn peer_uid(fd: RawFd) -> Option<io::Result<u32>> {
         #[cfg(target_os = "linux")]
         {
-            let mut cred = libc::ucred {
+            let mut c = libc::ucred {
                 pid: 0,
                 uid: u32::MAX,
                 gid: u32::MAX,
             };
-            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let mut len = size_of::<libc::ucred>() as libc::socklen_t;
             let rc = unsafe {
                 libc::getsockopt(
-                    stream.as_raw_fd(),
+                    fd,
                     libc::SOL_SOCKET,
                     libc::SO_PEERCRED,
-                    (&mut cred as *mut libc::ucred).cast(),
+                    (&mut c as *mut libc::ucred).cast(),
                     &mut len,
                 )
             };
-            check_peer(rc, cred.uid)
+            Some(if rc == 0 {
+                Ok(c.uid)
+            } else {
+                Err(io::Error::last_os_error())
+            })
         }
         #[cfg(any(
             target_os = "macos",
@@ -601,10 +560,13 @@ mod activation_ipc {
             target_os = "ios"
         ))]
         {
-            let mut uid: libc::uid_t = u32::MAX;
-            let mut gid: libc::gid_t = u32::MAX;
-            let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
-            check_peer(rc, uid)
+            let (mut uid, mut gid) = (u32::MAX, u32::MAX);
+            let rc = unsafe { libc::getpeereid(fd, &mut uid, &mut gid) };
+            Some(if rc == 0 {
+                Ok(uid)
+            } else {
+                Err(io::Error::last_os_error())
+            })
         }
         #[cfg(not(any(
             target_os = "linux",
@@ -612,79 +574,81 @@ mod activation_ipc {
             target_os = "freebsd",
             target_os = "openbsd",
             target_os = "netbsd",
-            target_os = "ios"
+            target_os = "ios",
         )))]
         {
-            let _ = (stream, check_peer);
-            Ok(())
+            let _ = fd;
+            None
         }
     }
 
-    /// Returns `Ok(true)` if delivered over IPC, `Ok(false)` if no IPC listener socket exists yet.
+    fn verify_peer_uid(stream: &StdUnixStream, expected: u32) -> io::Result<()> {
+        if let Some(res) = peer_uid(stream.as_raw_fd())
+            && res? != expected
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "activation socket answered by another user account",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn try_send(lock_dir: &Path, sig: &ActivationSignal) -> io::Result<bool> {
         let path = socket_path(lock_dir);
-        let expected_uid = current_euid();
+        let expected = current_euid();
         let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
-        if meta.file_type().is_symlink() || meta.uid() != expected_uid {
+        if meta.file_type().is_symlink() || meta.uid() != expected {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "activation socket is not owned by this account",
             ));
         }
-        let stream = StdUnixStream::connect(&path)?;
-        stream.set_read_timeout(Some(ACTIVATION_IPC_TIMEOUT))?;
-        stream.set_write_timeout(Some(ACTIVATION_IPC_TIMEOUT))?;
-        verify_peer_uid(&stream, expected_uid)?;
-        super::send_activation(stream, sig)
+        let s = StdUnixStream::connect(&path)?;
+        s.set_read_timeout(Some(ACTIVATION_IPC_TIMEOUT))?;
+        s.set_write_timeout(Some(ACTIVATION_IPC_TIMEOUT))?;
+        verify_peer_uid(&s, expected)?;
+        super::send_activation(s, sig)
     }
 
     pub(super) fn start_listener(
         lock_dir: &Path,
         handle: &tokio::runtime::Handle,
-        pending_signals: Arc<Mutex<VecDeque<ActivationSignal>>>,
+        pending: Arc<Mutex<VecDeque<ActivationSignal>>>,
         shutdown: Arc<tokio::sync::Notify>,
         on_signal: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Option<PathBuf>> {
-        let expected_uid = current_euid();
+        let expected = current_euid();
         let path = socket_path(lock_dir);
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
+        if let Some(p) = path.parent()
+            && !p.as_os_str().is_empty()
         {
-            make_owner_only_dir(parent)?;
+            make_owner_only_dir(p)?;
         }
-        if fs::symlink_metadata(&path).is_ok() {
-            let _ = fs::remove_file(&path);
-        }
+        let _ = fs::remove_file(&path);
         let tmp = path.with_extension(format!("sock.tmp.{}", std::process::id()));
         let _ = fs::remove_file(&tmp);
-        let std_listener = StdUnixListener::bind(&tmp)?;
-        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+        let std_l = StdUnixListener::bind(&tmp)?;
+        if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
             .and_then(|()| fs::rename(&tmp, &path))
         {
             let _ = fs::remove_file(&tmp);
-            return Err(err);
+            return Err(e);
         }
-        std_listener.set_nonblocking(true)?;
+        std_l.set_nonblocking(true)?;
         let _enter = handle.enter();
-        let listener = UnixListener::from_std(std_listener)?;
+        let listener = UnixListener::from_std(std_l)?;
         handle.spawn(async move {
             loop {
                 tokio::select! {
                     _ = shutdown.notified() => break,
-                    accepted = listener.accept() => {
-                        let Ok((stream, _)) = accepted else {
-                            continue;
-                        };
-                        if stream.peer_cred().is_ok_and(|c| c.uid() == expected_uid) {
-                            tokio::spawn(serve_activation_connection(
-                                stream,
-                                Arc::clone(&pending_signals),
-                                Arc::clone(&on_signal),
-                            ));
+                    acc = listener.accept() => {
+                        if let Ok((s, _)) = acc && s.peer_cred().is_ok_and(|c| c.uid() == expected) {
+                            tokio::spawn(serve_activation_connection(s, Arc::clone(&pending), Arc::clone(&on_signal)));
                         }
                     }
                 }
@@ -701,24 +665,33 @@ mod activation_ipc {
         serve_activation_connection,
     };
     use std::ffi::c_void;
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use std::ptr;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidA, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE, LocalFree},
+        Security::Authorization::{
+            ConvertSidToStringSidA, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        },
+        Security::{
+            EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+            TOKEN_QUERY, TOKEN_USER, TokenUser,
+        },
+        Storage::FileSystem::SECURITY_IDENTIFICATION,
+        System::Pipes::GetNamedPipeServerProcessId,
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     };
-    use windows_sys::Win32::Security::{
-        EqualSid, GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-        TOKEN_QUERY, TOKEN_USER, TokenUser,
-    };
-    use windows_sys::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
-    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+
+    fn win_ok(rc: i32) -> io::Result<()> {
+        if rc == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
 
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard {
@@ -726,6 +699,13 @@ mod activation_ipc {
             if !self.0.is_null() {
                 unsafe { CloseHandle(self.0) };
             }
+        }
+    }
+
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
         }
     }
 
@@ -739,37 +719,30 @@ mod activation_ipc {
     fn process_user(process: HANDLE) -> io::Result<ProcessUser> {
         unsafe {
             let mut token: HANDLE = ptr::null_mut();
-            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let _guard = HandleGuard(token);
-            let mut needed: u32 = 0;
+            win_ok(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
+            let _g = HandleGuard(token);
+            let mut needed = 0u32;
             GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
             if needed == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut buf = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-            if GetTokenInformation(
+            win_ok(GetTokenInformation(
                 token,
                 TokenUser,
                 buf.as_mut_ptr().cast(),
                 needed,
                 &mut needed,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
+            ))?;
             Ok(ProcessUser(buf))
         }
     }
 
-    fn current_user_sid_string() -> io::Result<String> {
+    fn current_user_sid() -> io::Result<String> {
         let user = process_user(unsafe { GetCurrentProcess() })?;
         unsafe {
             let mut text = ptr::null_mut();
-            if ConvertSidToStringSidA(user.sid(), &mut text) == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            win_ok(ConvertSidToStringSidA(user.sid(), &mut text))?;
             let sid = std::ffi::CStr::from_ptr(text.cast())
                 .to_string_lossy()
                 .into_owned();
@@ -784,7 +757,7 @@ mod activation_ipc {
         if proc.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let _guard = HandleGuard(proc);
+        let _g = HandleGuard(proc);
         Ok(unsafe { EqualSid(this.sid(), process_user(proc)?.sid()) } != 0)
     }
 
@@ -795,39 +768,24 @@ mod activation_ipc {
         )
     }
 
-    struct OwnerOnly(PSECURITY_DESCRIPTOR);
-    impl OwnerOnly {
-        fn new(sid: &str) -> io::Result<Self> {
-            let text: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-            let made = unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    text.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut descriptor,
-                    ptr::null_mut(),
-                )
-            };
-            if made == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self(descriptor))
-        }
-    }
-    impl Drop for OwnerOnly {
-        fn drop(&mut self) {
-            unsafe { LocalFree(self.0) };
-        }
-    }
-
     fn create_pipe(name: &str, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
-        let descriptor = OwnerOnly::new(sid)?;
+        let text: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        win_ok(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        })?;
+        let _owned = OwnerOnly(sd);
         let mut attrs = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
+            lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
         unsafe {
@@ -842,23 +800,20 @@ mod activation_ipc {
     }
 
     pub(super) fn try_send(lock_dir: &Path, sig: &ActivationSignal) -> io::Result<bool> {
-        let sid = current_user_sid_string()?;
-        let name = pipe_name(lock_dir, &sid);
+        let sid = current_user_sid()?;
         let pipe = match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .security_qos_flags(SECURITY_IDENTIFICATION)
-            .open(&name)
+            .open(pipe_name(lock_dir, &sid))
         {
             Ok(p) => p,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
-        let mut server_pid = 0u32;
-        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if !runs_as_this_account(server_pid)? {
+        let mut pid = 0u32;
+        win_ok(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) })?;
+        if !runs_as_this_account(pid)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "activation pipe answered by another user account",
@@ -870,11 +825,11 @@ mod activation_ipc {
     pub(super) fn start_listener(
         lock_dir: &Path,
         handle: &tokio::runtime::Handle,
-        pending_signals: Arc<Mutex<VecDeque<ActivationSignal>>>,
+        pending: Arc<Mutex<VecDeque<ActivationSignal>>>,
         shutdown: Arc<tokio::sync::Notify>,
         on_signal: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Option<PathBuf>> {
-        let sid = current_user_sid_string()?;
+        let sid = current_user_sid()?;
         let name = pipe_name(lock_dir, &sid);
         let _enter = handle.enter();
         let mut waiting = create_pipe(&name, &sid, true)?;
@@ -882,17 +837,11 @@ mod activation_ipc {
             loop {
                 tokio::select! {
                     _ = shutdown.notified() => break,
-                    connected = waiting.connect() => {
-                        let Ok(next) = create_pipe(&name, &sid, false) else {
-                            break;
-                        };
-                        let instance = std::mem::replace(&mut waiting, next);
-                        if connected.is_ok() {
-                            tokio::spawn(serve_activation_connection(
-                                instance,
-                                Arc::clone(&pending_signals),
-                                Arc::clone(&on_signal),
-                            ));
+                    conn = waiting.connect() => {
+                        let Ok(next) = create_pipe(&name, &sid, false) else { break };
+                        let inst = std::mem::replace(&mut waiting, next);
+                        if conn.is_ok() {
+                            tokio::spawn(serve_activation_connection(inst, Arc::clone(&pending), Arc::clone(&on_signal)));
                         }
                     }
                 }
@@ -905,74 +854,61 @@ mod activation_ipc {
 #[cfg(not(any(unix, windows)))]
 mod activation_ipc {
     use super::{ActivationSignal, Arc, Mutex, Path, PathBuf, VecDeque, io};
-
-    pub(super) fn try_send(_lock_dir: &Path, _sig: &ActivationSignal) -> io::Result<bool> {
+    pub(super) fn try_send(_: &Path, _: &ActivationSignal) -> io::Result<bool> {
         Ok(false)
     }
-
     pub(super) fn start_listener(
-        _lock_dir: &Path,
-        _handle: &tokio::runtime::Handle,
-        _pending_signals: Arc<Mutex<VecDeque<ActivationSignal>>>,
-        _shutdown: Arc<tokio::sync::Notify>,
-        _on_signal: Arc<dyn Fn() + Send + Sync>,
+        _: &Path,
+        _: &tokio::runtime::Handle,
+        _: Arc<Mutex<VecDeque<ActivationSignal>>>,
+        _: Arc<tokio::sync::Notify>,
+        _: Arc<dyn Fn() + Send + Sync>,
     ) -> io::Result<Option<PathBuf>> {
         Ok(None)
     }
 }
 
-/// Strictly validates and parses `cloak://` and `cloak-dev://` deep links without echoing secrets.
-///
-/// Any OAuth PKCE query parameters are dropped before returning `DeepLinkAction`.
-/// Call [`parse_deep_link_with_oauth_params`] when the caller needs the in-memory-only
-/// [`OAuthCallbackParams`] for live PKCE exchange (Orbio, Monerium, OpenRouter).
 pub fn parse_deep_link_url(raw: &str) -> Result<DeepLinkAction, HostReadOnlyError> {
-    parse_deep_link_with_oauth_params(raw).map(|(action, _)| action)
+    parse_deep_link_with_oauth_params(raw).map(|(a, _)| a)
 }
 
-/// Validates and parses a `cloak://` or `cloak-dev://` deep link, returning both the
-/// strictly redacted [`DeepLinkAction`] (safe for UI/audit logs) and optional in-memory-only
-/// [`OAuthCallbackParams`] for PKCE callbacks.
 pub fn parse_deep_link_with_oauth_params(
     raw: &str,
 ) -> Result<(DeepLinkAction, Option<OAuthCallbackParams>), HostReadOnlyError> {
-    let invalid = |reason: &str| HostReadOnlyError::InvalidDeepLink(reason.to_owned());
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_DEEP_LINK_BYTES {
-        return Err(invalid("empty or oversized deep link URL"));
+    let bad = |r: &str| HostReadOnlyError::InvalidDeepLink(r.to_owned());
+    let s = raw.trim();
+    if s.is_empty() || s.len() > MAX_DEEP_LINK_BYTES {
+        return Err(bad("empty or oversized deep link URL"));
     }
-    if trimmed.chars().any(char::is_control) || trimmed.contains("..") {
-        return Err(invalid("disallowed characters in deep link URL"));
+    if s.chars().any(char::is_control) || s.contains("..") {
+        return Err(bad("disallowed characters in deep link URL"));
     }
-    let (_, rest) = cloak_platform::split_cloak_url_scheme(trimmed).ok_or_else(|| {
-        invalid("only cloak://, cloak-dev://, and cloak-dev-<letter>:// schemes are accepted")
+    let (_, rest) = cloak_platform::split_cloak_url_scheme(s).ok_or_else(|| {
+        bad("only cloak://, cloak-dev://, and cloak-dev-<letter>:// schemes are accepted")
     })?;
     let path = rest.split('#').next().unwrap_or_default();
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
-    let mut parts = route.split('/').filter(|part| !part.is_empty());
+    let mut parts = route.split('/').filter(|p| !p.is_empty());
     let host = parts.next().unwrap_or_default().to_ascii_lowercase();
-    let sub_route = parts.next().map(str::to_ascii_lowercase);
+    let sub = parts.next().map(str::to_ascii_lowercase);
     if host == "oauth"
-        && let Some(provider @ ("orbio" | "monerium" | "openrouter")) = sub_route.as_deref()
+        && let Some(prov @ ("orbio" | "monerium" | "openrouter")) = sub.as_deref()
         && parts
             .next()
-            .is_some_and(|part| part.eq_ignore_ascii_case("callback"))
+            .is_some_and(|p| p.eq_ignore_ascii_case("callback"))
     {
         return Ok((
             DeepLinkAction::OAuthCallbackRedacted {
-                provider: provider.into(),
+                provider: prov.into(),
             },
-            Some(parse_oauth_query_params(provider, query)),
+            Some(parse_oauth_query_params(prov, query)),
         ));
     }
-
     let (sphere, sub_route) = match host.as_str() {
         "" | "chat" => ("chat", None),
-        "local" | "cloud" | "apps" | "work" | "regents" | "settings" => (host.as_str(), sub_route),
-        "local-work" => ("work", sub_route),
-        "private-funds" | "privatefunds" | "shieldedwallet" | "private" => {
-            ("privateFunds", sub_route)
-        }
+        "local" | "cloud" | "apps" | "work" | "regents" | "settings" => (host.as_str(), sub),
+        "local-work" => ("work", sub),
+        "private-funds" | "privatefunds" | "shieldedwallet" | "private" => ("privateFunds", sub),
         "local-models" | "library" | "profile" | "offline" => ("local", Some(host)),
         "credits" | "zkapi" | "malibu" => ("cloud", Some(host)),
         "agent-home" | "proposals" | "activity" | "permissions" => ("apps", Some(host)),
@@ -997,24 +933,25 @@ pub fn parse_deep_link_with_oauth_params(
 fn parse_oauth_query_params(provider: &str, query: &str) -> OAuthCallbackParams {
     let mut fields = BTreeMap::new();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
-        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = percent_decode_query(raw_k).to_ascii_lowercase();
-        let value = percent_decode_query(raw_v);
-        match key.as_str() {
-            // Even an empty occurrence counts. A duplicate permanently invalidates the field.
+        let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
+        let (k, v) = (
+            percent_decode_query(rk).to_ascii_lowercase(),
+            percent_decode_query(rv),
+        );
+        match k.as_str() {
             "code" | "state" | "iss" => {
                 fields
-                    .entry(key)
-                    .and_modify(|v| *v = None)
-                    .or_insert((!value.is_empty()).then_some(value));
+                    .entry(k)
+                    .and_modify(|x| *x = None)
+                    .or_insert((!v.is_empty()).then_some(v));
             }
-            "error" | "error_description" if !value.is_empty() => {
-                fields.entry(key).or_insert(Some(value));
+            "error" | "error_description" if !v.is_empty() => {
+                fields.entry(k).or_insert(Some(v));
             }
             _ => {}
         }
     }
-    let mut take = |key: &str| fields.remove(key).flatten();
+    let mut take = |k: &str| fields.remove(k).flatten();
     OAuthCallbackParams {
         provider: provider.to_owned(),
         code: take("code"),
@@ -1026,27 +963,22 @@ fn parse_oauth_query_params(provider: &str, query: &str) -> OAuthCallbackParams 
 }
 
 fn percent_decode_query(input: &str) -> String {
-    let mut bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    while let Some((&byte, rest)) = bytes.split_first() {
-        if byte == b'%'
+    let (mut bytes, mut out) = (input.as_bytes(), Vec::with_capacity(input.len()));
+    while let Some((&b, rest)) = bytes.split_first() {
+        if b == b'%'
             && let Some((pair, tail)) = rest.split_first_chunk::<2>()
-            && let Ok([decoded]) = <[u8; 1]>::from_hex(pair)
+            && let Ok([dec]) = <[u8; 1]>::from_hex(pair)
         {
-            out.push(decoded);
+            out.push(dec);
             bytes = tail;
         } else {
-            out.push(if byte == b'+' { b' ' } else { byte });
+            out.push(if b == b'+' { b' ' } else { b });
             bytes = rest;
         }
     }
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Evaluates update policy strictly according to `SecurityProfile` and `offline_session_enforced`.
-///
-/// Matches `0.11.4` `require_clearnet_session` 1:1: signed update checks use direct clearnet
-/// connections and are paused under Offline Session, `LocalOnly`, AND `AnonCloud`.
 pub fn evaluate_update_channel(
     profile: SecurityProfile,
     offline_session_enforced: bool,
@@ -1073,73 +1005,68 @@ pub fn evaluate_update_channel(
     }
 }
 
-/// Inspects an existing Cloak host data directory strictly READ-ONLY.
-/// Writes ZERO bytes, creates ZERO files or directories, and opens NO network sockets.
+/// Inspects an existing Cloak host data directory strictly READ-ONLY (zero writes/sockets).
 pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapshot {
-    let (config, diagnostic) = if let Some(dir) = host_dir {
-        let path = dir.join("config.json");
-        let (config, message) = match fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<CloakConfig>(&bytes) {
-                Ok(config) => (
-                    Some(config),
-                    format!("Loaded read-only host config from {}", path.display()),
-                ),
-                Err(err) => (
+    let (cfg_opt, diag) = match host_dir {
+        Some(dir) => {
+            let p = dir.join("config.json");
+            let (c, m) = match fs::read(&p) {
+                Ok(b) => match serde_json::from_slice::<CloakConfig>(&b) {
+                    Ok(c) => (
+                        Some(c),
+                        format!("Loaded read-only host config from {}", p.display()),
+                    ),
+                    Err(e) => (
+                        None,
+                        format!("Host config unreadable (left untouched): {e}"),
+                    ),
+                },
+                Err(_) => (
                     None,
-                    format!("Host config unreadable (left untouched): {err}"),
+                    format!(
+                        "No config.json found in {} (using safe defaults; read-only).",
+                        dir.display()
+                    ),
                 ),
-            },
-            Err(_) => (
-                None,
-                format!(
-                    "No config.json found in {} (using safe defaults; read-only).",
-                    dir.display()
-                ),
-            ),
-        };
-        (config, redact_diagnostic_text(&message))
-    } else {
-        (
+            };
+            (c, redact_diagnostic_text(&m))
+        }
+        None => (
             None,
             "No external host directory attached; showing bundled catalogs.".into(),
-        )
+        ),
     };
-    let config_found = config.is_some();
-    let config = config.unwrap_or_default();
-    let security_profile = config.firewall_snapshot.security_profile;
-    let effective_profile = if config.offline_session_enforced {
+    let config_found = cfg_opt.is_some();
+    let cfg = cfg_opt.unwrap_or_default();
+    let security_profile = cfg.firewall_snapshot.security_profile;
+    let effective_profile = if cfg.offline_session_enforced {
         SecurityProfile::LocalOnly
     } else {
         security_profile
     };
 
-    // Bundled Ed25519-reviewed provider catalog (strictly offline, zero network calls).
     let catalog = SignedCatalog::bundled();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for model in &catalog.models {
-        *counts.entry(model.provider_id.as_str()).or_default() += 1;
-    }
+    catalog
+        .models
+        .iter()
+        .for_each(|m| *counts.entry(m.provider_id.as_str()).or_default() += 1);
     let providers = catalog
         .providers
         .iter()
-        .map(|provider| {
-            let id = provider.id.as_str();
-            ProviderSummary {
-                id: provider.id.clone(),
-                display_name: provider.display_name.clone(),
-                model_count: counts.get(id).copied().unwrap_or_default(),
-                allowed_in_active_profile: match effective_profile {
-                    SecurityProfile::LocalOnly => id.eq_ignore_ascii_case("local"),
-                    SecurityProfile::AnonCloud => {
-                        id.eq_ignore_ascii_case("local") || id.eq_ignore_ascii_case("zkapi")
-                    }
-                    SecurityProfile::PrivateCloud => true,
-                },
-            }
+        .map(|p| ProviderSummary {
+            id: p.id.clone(),
+            display_name: p.display_name.clone(),
+            model_count: counts.get(p.id.as_str()).copied().unwrap_or_default(),
+            allowed_in_active_profile: match effective_profile {
+                SecurityProfile::LocalOnly => p.id.eq_ignore_ascii_case("local"),
+                SecurityProfile::AnonCloud => {
+                    p.id.eq_ignore_ascii_case("local") || p.id.eq_ignore_ascii_case("zkapi")
+                }
+                SecurityProfile::PrivateCloud => true,
+            },
         })
         .collect();
-
-    // Local model scan (strictly read-only metadata check on `<host_dir>/models`).
     let models_dir = host_dir
         .map(|d| d.join("models"))
         .unwrap_or_else(|| PathBuf::from("/nonexistent-cloak-readonly-models"));
@@ -1158,39 +1085,32 @@ pub fn inspect_readonly_host_dir(host_dir: Option<&Path>) -> ReadOnlyHostSnapsho
             memory_gib_tenths: (st.spec.memory_gib * 10.0).round().max(0.0) as u32,
         })
         .collect();
-
-    // Offline datasets / packs status (strictly read-only against `<host_dir>/offline-data`).
-    let offline_packs = scan_offline_packs_readonly(host_dir, &config.offline_data_levels);
-
-    let update_channel = evaluate_update_channel(
-        effective_profile,
-        config.offline_session_enforced,
-        config.check_updates_automatically,
-    );
-
     ReadOnlyHostSnapshot {
         host_dir_attached: host_dir.is_some(),
         config_found,
         read_only_enforced: true,
         security_profile,
         effective_profile,
-        offline_session_enforced: config.offline_session_enforced,
-        door_paused: config.door_paused,
-        door_port: config.door_port,
-        default_model: config.default_model,
-        quick_bar_shortcut: config.quick_bar_shortcut,
+        offline_session_enforced: cfg.offline_session_enforced,
+        door_paused: cfg.door_paused,
+        door_port: cfg.door_port,
+        default_model: cfg.default_model,
+        quick_bar_shortcut: cfg.quick_bar_shortcut,
         catalog_revision: catalog.catalog_revision,
         provider_count: catalog.providers.len(),
         catalog_model_count: catalog.models.len(),
         providers,
         local_models,
-        offline_packs,
-        update_channel,
-        redacted_diagnostics: vec![diagnostic],
+        offline_packs: scan_offline_packs_readonly(host_dir, &cfg.offline_data_levels),
+        update_channel: evaluate_update_channel(
+            effective_profile,
+            cfg.offline_session_enforced,
+            cfg.check_updates_automatically,
+        ),
+        redacted_diagnostics: vec![diag],
     }
 }
 
-/// Builds a strictly redacted OS notification intent (zero secrets, addresses, or amounts).
 pub fn build_redacted_notification(
     id: impl Into<String>,
     category: impl Into<String>,
@@ -1207,108 +1127,54 @@ pub fn build_redacted_notification(
     }
 }
 
-/// Samples current process memory footprint and resident set size (MiB) natively on
-/// macOS (`task_vm_info`), Linux (`/proc/self/status`), and Windows (`K32GetProcessMemoryInfo`)
-/// without spawning any external subprocess.
 pub fn sample_process_memory_mib() -> ProcessMemorySample {
-    let (phys_footprint_mib, rss_mib) = read_native_process_memory_mib();
+    let (phys, rss) = read_native_process_memory_mib();
+    let r2 = |v: f64| (v * 100.0).round() / 100.0;
     ProcessMemorySample {
-        phys_footprint_mib: phys_footprint_mib.map(round_mib_2),
-        rss_mib: rss_mib.map(round_mib_2),
+        phys_footprint_mib: phys.map(r2),
+        rss_mib: rss.map(r2),
     }
 }
 
-/// Returns current process resident memory (RSS) in MiB using native OS inspection
-/// (zero subprocess spawns across macOS, Linux, and Windows).
 pub fn current_process_rss_mib() -> Option<f64> {
-    let sample = sample_process_memory_mib();
-    sample.rss_mib.or(sample.phys_footprint_mib)
-}
-
-fn round_mib_2(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
+    let s = sample_process_memory_mib();
+    s.rss_mib.or(s.phys_footprint_mib)
 }
 
 #[cfg(target_os = "macos")]
 fn read_native_process_memory_mib() -> (Option<f64>, Option<f64>) {
+    // Matches XNU `task_vm_info_data_t` (376 bytes): resident_size @ 16, phys_footprint @ 144.
     #[repr(C)]
     struct TaskVmInfoData {
-        virtual_size: u64,
-        region_count: i32,
-        page_size: i32,
+        _head: [u64; 2],
         resident_size: u64,
-        resident_size_peak: u64,
-        device: u64,
-        device_peak: u64,
-        internal: u64,
-        internal_peak: u64,
-        external: u64,
-        external_peak: u64,
-        reusable: u64,
-        reusable_peak: u64,
-        purgeable_volatile_pmap: u64,
-        purgeable_volatile_resident: u64,
-        purgeable_volatile_virtual: u64,
-        compressed: u64,
-        compressed_peak: u64,
-        compressed_lifetime: u64,
+        _mid: [u64; 15],
         phys_footprint: u64,
-        min_address: u64,
-        max_address: u64,
-        ledger_phys_footprint_peak: i64,
-        ledger_purgeable_nonvolatile: i64,
-        ledger_purgeable_nonvolatile_compressed: i64,
-        ledger_purgeable_volatile: i64,
-        ledger_purgeable_volatile_compressed: i64,
-        ledger_tag_network_nonvolatile: i64,
-        ledger_tag_network_nonvolatile_compressed: i64,
-        ledger_tag_network_volatile: i64,
-        ledger_tag_network_volatile_compressed: i64,
-        ledger_tag_media_footprint: i64,
-        ledger_tag_media_footprint_compressed: i64,
-        ledger_tag_media_nofootprint: i64,
-        ledger_tag_media_nofootprint_compressed: i64,
-        ledger_tag_graphics_footprint: i64,
-        ledger_tag_graphics_footprint_compressed: i64,
-        ledger_tag_graphics_nofootprint: i64,
-        ledger_tag_graphics_nofootprint_compressed: i64,
-        ledger_tag_neural_footprint: i64,
-        ledger_tag_neural_footprint_compressed: i64,
-        ledger_tag_neural_nofootprint: i64,
-        ledger_tag_neural_nofootprint_compressed: i64,
-        limit_bytes_remaining: u64,
-        decompressions: i32,
-        ledger_swapins: i64,
-        ledger_tag_neural_footprint_total: i64,
-        ledger_tag_neural_footprint_total_peak: i64,
+        _tail: [u64; 28],
     }
-    const TASK_VM_INFO: u32 = 22;
     unsafe extern "C" {
         fn mach_task_self() -> u32;
     }
     let mut info: TaskVmInfoData = unsafe { std::mem::zeroed() };
     let mut count = (size_of::<TaskVmInfoData>() / size_of::<u32>()) as u32;
-    let kr = unsafe {
-        libc::task_info(
-            mach_task_self(),
-            TASK_VM_INFO,
-            (&raw mut info).cast(),
-            &mut count,
-        )
-    };
+    let kr = unsafe { libc::task_info(mach_task_self(), 22, (&raw mut info).cast(), &mut count) };
     memory_sample(kr == 0, info.phys_footprint, info.resident_size)
 }
 
 #[cfg(target_os = "linux")]
 fn read_native_process_memory_mib() -> (Option<f64>, Option<f64>) {
-    let rss = fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status.lines().find_map(|line| {
-                let kib = line.strip_prefix("VmRSS:")?.split_whitespace().next()?;
-                Some(kib.parse::<f64>().ok()? / 1024.0)
-            })
-        });
+    let rss = fs::read_to_string("/proc/self/status").ok().and_then(|s| {
+        s.lines().find_map(|l| {
+            Some(
+                l.strip_prefix("VmRSS:")?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<f64>()
+                    .ok()?
+                    / 1024.0,
+            )
+        })
+    });
     (None, rss)
 }
 
@@ -1317,42 +1183,33 @@ fn read_native_process_memory_mib() -> (Option<f64>, Option<f64>) {
     #[repr(C)]
     struct ProcessMemoryCountersEx {
         cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
+        _page_fault_count: u32,
+        _peak_working_set_size: usize,
         working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
+        _mid: [usize; 6],
         private_usage: usize,
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> *mut std::ffi::c_void;
         fn K32GetProcessMemoryInfo(
-            process: *mut std::ffi::c_void,
-            ppsmem_counters: *mut ProcessMemoryCountersEx,
+            p: *mut std::ffi::c_void,
+            c: *mut ProcessMemoryCountersEx,
             cb: u32,
         ) -> i32;
     }
-    let mut counters: ProcessMemoryCountersEx = unsafe { std::mem::zeroed() };
-    counters.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
-    memory_sample(
-        ok != 0,
-        counters.private_usage as u64,
-        counters.working_set_size as u64,
-    )
+    let mut c: ProcessMemoryCountersEx = unsafe { std::mem::zeroed() };
+    c.cb = size_of::<ProcessMemoryCountersEx>() as u32;
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    memory_sample(ok != 0, c.private_usage as u64, c.working_set_size as u64)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn memory_sample(success: bool, footprint: u64, resident: u64) -> (Option<f64>, Option<f64>) {
+fn memory_sample(ok: bool, footprint: u64, resident: u64) -> (Option<f64>, Option<f64>) {
     const MIB: f64 = 1024.0 * 1024.0;
     (
-        success.then_some(footprint as f64 / MIB),
-        success.then_some(resident as f64 / MIB),
+        ok.then_some(footprint as f64 / MIB),
+        ok.then_some(resident as f64 / MIB),
     )
 }
 
@@ -1391,22 +1248,15 @@ fn scan_offline_packs_readonly(
     datasets
         .into_iter()
         .map(|ds| {
-            let dir = root.as_ref().map(|base| base.join(&ds.id));
-            let mut installed_files = 0;
-            let mut installed_bytes = 0u64;
-            let mut total_bytes = 0u64;
-            for file in &ds.files {
-                total_bytes = total_bytes.saturating_add(file.bytes);
-                if let Some(base) = &dir
-                    && let Ok(meta) = fs::metadata(base.join(&file.installed_name))
+            let dir = root.as_ref().map(|b| b.join(&ds.id));
+            let (mut files, mut bytes, mut total) = (0, 0u64, 0u64);
+            for f in &ds.files {
+                total = total.saturating_add(f.bytes);
+                if let Some(b) = &dir
+                    && let Ok(m) = fs::metadata(b.join(&f.installed_name))
                 {
-                    installed_files += 1;
-                    let size = if meta.is_file() {
-                        meta.len()
-                    } else {
-                        file.bytes
-                    };
-                    installed_bytes = installed_bytes.saturating_add(size);
+                    files += 1;
+                    bytes = bytes.saturating_add(if m.is_file() { m.len() } else { f.bytes });
                 }
             }
             OfflinePackStatus {
@@ -1414,10 +1264,10 @@ fn scan_offline_packs_readonly(
                 id: ds.id,
                 name: ds.name,
                 searchable: ds.searchable,
-                installed_files,
+                installed_files: files,
                 total_files: ds.files.len(),
-                installed_bytes,
-                total_bytes,
+                installed_bytes: bytes,
+                total_bytes: total,
             }
         })
         .collect()

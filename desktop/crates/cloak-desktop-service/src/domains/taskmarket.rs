@@ -2,6 +2,7 @@
 //! large deliverable staging (up to 500 MB), owner-presence approval & execution, and
 //! at-most-once reconciliation across all open GPUI windows.
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -9,22 +10,20 @@ use cloak_core::credentials::EncryptedCredentialStore;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::SecretStore;
 use cloak_core::taskmarket::{
-    CombinedLegalDocument, DraftTaskRequestInput, LegalStatusSummary, MarketEvent, OpPhase,
-    PrepareOpRequest, QuarantinedSubmissionReport, StagedArtifact, TapStatusSummary, TaskCheckSpec,
-    TaskRequestDraft, TaskmarketConfigPatch, TaskmarketController, TaskmarketOperation,
-    TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
-    fetch_wallet_balance_with_unix, read_safe_mcp_staging_bytes,
+    self as tm, CombinedLegalDocument, DraftTaskRequestInput, LegalStatusSummary, MarketEvent,
+    OpPhase, PrepareOpRequest, QuarantinedSubmissionReport, StagedArtifact, TapStatusSummary,
+    TaskCheckSpec, TaskRequestDraft, TaskmarketConfigPatch, TaskmarketController,
+    TaskmarketOperation, TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
 };
 use cloak_core::vault::WalletKind;
 use serde_json::Value;
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use crate::domains::types::{PresenceEvidence, ServiceEvent, ServiceEventKind};
 use crate::service::{DesktopService, broadcast_event, wire_to_profile};
 
-/// Taskmarket's `request-upload-url` supports up to 500 MiB deliverables (e.g., 1080p `.mp4`).
 const MAX_GPUI_DELIVERABLE_BYTES: usize = 524_288_000;
-
 const REUSABLE_CLOAK_WALLETS: &[WalletKind] = &[
     WalletKind::Venice,
     WalletKind::Surplus,
@@ -58,55 +57,51 @@ pub struct TaskmarketRuntimePosture {
     pub policy_epoch: u64,
 }
 
+fn s_err<T, E: Display>(r: Result<T, E>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
 fn guess_deliverable_mime(file_name: &str) -> &'static str {
+    const MAP: &[(&str, &str)] = &[
+        ("json", "application/json"),
+        ("csv", "text/csv"),
+        ("md", "text/markdown"),
+        ("txt", "text/plain"),
+        ("log", "text/plain"),
+        ("png", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("webp", "image/webp"),
+        ("gif", "image/gif"),
+        ("mp4", "video/mp4"),
+        ("m4v", "video/mp4"),
+        ("mov", "video/quicktime"),
+        ("webm", "video/webm"),
+        ("mp3", "audio/mpeg"),
+        ("wav", "audio/wav"),
+        ("m4a", "audio/mp4"),
+        ("zip", "application/zip"),
+        ("pdf", "application/pdf"),
+    ];
     let ext = Path::new(file_name)
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("json") => "application/json",
-        Some("csv") => "text/csv",
-        Some("md") => "text/markdown",
-        Some("txt" | "log") => "text/plain",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("gif") => "image/gif",
-        Some("mp4" | "m4v") => "video/mp4",
-        Some("mov") => "video/quicktime",
-        Some("webm") => "video/webm",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/wav",
-        Some("m4a") => "audio/mp4",
-        Some("zip") => "application/zip",
-        Some("pdf") => "application/pdf",
-        _ => "application/octet-stream",
-    }
-}
-
-fn parse_tor_endpoint(raw: &str) -> (Option<u16>, Option<String>) {
-    if let Some(port) = raw
-        .strip_prefix("socks5h://127.0.0.1:")
-        .or_else(|| raw.strip_prefix("socks5://127.0.0.1:"))
-        .and_then(|s| s.parse::<u16>().ok())
-    {
-        (Some(port), None)
-    } else {
-        (None, Some(raw.to_owned()))
-    }
+    ext.as_deref()
+        .and_then(|e| MAP.iter().find(|(k, _)| *k == e).map(|(_, v)| *v))
+        .unwrap_or("application/octet-stream")
 }
 
 fn open_tm(
     rt: &TaskmarketRuntimePosture,
     via_tor: Option<bool>,
-    readonly: bool,
+    ro: bool,
 ) -> Result<TaskmarketController, String> {
-    let mut ctrl = if readonly {
+    let mut ctrl = s_err(if ro {
         TaskmarketController::open_readonly(rt.data_dir.clone())
     } else {
         TaskmarketController::open(rt.data_dir.clone())
-    }
-    .map_err(|e| e.to_string())?;
+    })?;
     ctrl.config.security_profile = if rt.offline {
         SecurityProfile::LocalOnly
     } else {
@@ -115,24 +110,49 @@ fn open_tm(
     if let Some(flag) = via_tor {
         ctrl.config.require_tor = flag;
     }
-    ctrl.config.tor_socks_port = rt.tor_port;
-    ctrl.config.tor_socks_unix_path = rt.tor_unix.clone();
+    (ctrl.config.tor_socks_port, ctrl.config.tor_socks_unix_path) =
+        (rt.tor_port, rt.tor_unix.clone());
     Ok(ctrl)
+}
+
+async fn resume_tm_op(
+    ctrl: &mut TaskmarketController,
+    op_id: Uuid,
+) -> Result<TaskmarketOperation, String> {
+    let cap = ctrl
+        .journal
+        .get(op_id)
+        .map_or(0, |o| o.approved_max_micro_usd);
+    let adp = s_err(ctrl.build_adapter(cap))?;
+    s_err(ctrl.resume_operation(op_id, adp.as_ref(), None).await)
+}
+
+macro_rules! tm_locked_snap_ops {
+    ($(pub async fn $name:ident(&self $(, $arg:ident: $ty:ty)*) [$msg:literal] |$c:ident| $body:expr;)+) => {
+        $(
+            pub async fn $name(&self $(, $arg: $ty)*) -> Result<TaskmarketSnapshot, String> {
+                let (_g, _, mut $c) = self.open_tm_locked(false, None, false).await?;
+                s_err($body)?;
+                self.emit_tm_updated($msg);
+                Ok($c.snapshot())
+            }
+        )+
+    };
 }
 
 impl DesktopService {
     fn taskmarket_posture(
         &self,
-        require_online: bool,
+        online: bool,
         via_tor: bool,
     ) -> Result<TaskmarketRuntimePosture, String> {
-        let (locked, profile, offline, tor_ok, sgen, epoch, data_dir) = {
+        let (locked, profile, offline, tor_ok, service_generation, policy_epoch, data_dir) = {
             let g = self.lock_inner();
             let dir = g
                 .db_path
                 .parent()
                 .map(Path::to_path_buf)
-                .ok_or_else(|| "Profile data directory is unavailable.".to_owned())?;
+                .ok_or("Profile data directory is unavailable.")?;
             (
                 g.meta.locked,
                 wire_to_profile(&g.meta.security_profile),
@@ -146,20 +166,22 @@ impl DesktopService {
         if locked {
             return Err("Unlock Cloak before using Taskmarket.".into());
         }
-        if require_online && (offline || profile != SecurityProfile::PrivateCloud) {
+        if online && (offline || profile != SecurityProfile::PrivateCloud) {
             return Err(
                 "Taskmarket network actions require Cloud allowed with Offline Session off.".into(),
             );
         }
         let (tor_port, tor_unix) = self
             .discover_managed_tor_endpoint(tor_ok)
-            .map(|uri| parse_tor_endpoint(&uri))
+            .map(|raw| {
+                raw.strip_prefix("socks5h://127.0.0.1:")
+                    .or_else(|| raw.strip_prefix("socks5://127.0.0.1:"))
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .map_or_else(|| (None, Some(raw)), |p| (Some(p), None))
+            })
             .unwrap_or((None, None));
-        if require_online && via_tor && (!tor_ok || (tor_port.is_none() && tor_unix.is_none())) {
-            return Err(
-                "Managed Tor is not running yet. Start Tor or switch Tor to Direct before retrying."
-                    .into(),
-            );
+        if online && via_tor && (!tor_ok || (tor_port.is_none() && tor_unix.is_none())) {
+            return Err("Managed Tor is not running yet. Start Tor or switch Tor to Direct before retrying.".into());
         }
         Ok(TaskmarketRuntimePosture {
             data_dir,
@@ -167,77 +189,64 @@ impl DesktopService {
             offline,
             tor_port,
             tor_unix,
-            service_generation: sgen,
-            policy_epoch: epoch,
+            service_generation,
+            policy_epoch,
         })
     }
 
-    fn taskmarket_private_terms(&self) -> Vec<String> {
-        self.door_context_backend()
-            .map(|b| b.live_private_terms())
-            .unwrap_or_default()
-    }
-
-    fn emit_taskmarket_updated(&self, announcement: impl Into<String>) {
+    fn emit_tm_updated(&self, msg: impl Into<String>) {
         let mut g = self.lock_inner();
         let ev = ServiceEvent {
             seq: 0,
             service_generation: g.meta.service_generation,
             kind: ServiceEventKind::AgentHomeUpdated {
-                announcement: announcement.into(),
+                announcement: msg.into(),
             },
         };
         broadcast_event(&mut g, ev);
     }
 
-    fn read_cloak_wallet_hex(&self, data_dir: &Path, kind: WalletKind) -> Result<String, String> {
-        let cred_path = data_dir.join("credentials.enc");
-        let store = EncryptedCredentialStore::open(&cred_path, SecretStore::new(data_dir))
-            .map_err(|e| e.to_string())?;
-        store
-            .wallet_private_key_for_kind(kind)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!(
-                    "No {} wallet is stored in this Cloak profile yet.",
-                    kind.title()
-                )
-            })
-    }
-
-    async fn with_tm_mut<T, E: std::fmt::Display>(
+    async fn open_tm_locked(
         &self,
-        notice: Option<&str>,
-        f: impl FnOnce(&mut TaskmarketController, &TaskmarketRuntimePosture) -> Result<T, E>,
-    ) -> Result<T, String> {
-        let rt = self.taskmarket_posture(false, false)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let mut ctrl = open_tm(&rt, None, false)?;
-        let out = f(&mut ctrl, &rt).map_err(|e| e.to_string())?;
-        if let Some(msg) = notice {
-            self.emit_taskmarket_updated(msg);
-        }
-        Ok(out)
+        online: bool,
+        via_tor: Option<bool>,
+        ro: bool,
+    ) -> Result<
+        (
+            OwnedMutexGuard<()>,
+            TaskmarketRuntimePosture,
+            TaskmarketController,
+        ),
+        String,
+    > {
+        let rt = self.taskmarket_posture(online, via_tor.unwrap_or(false))?;
+        let guard = self.taskmarket_gate().lock_owned().await;
+        Ok((guard, rt.clone(), open_tm(&rt, via_tor, ro)?))
     }
 
-    /// Strictly side-effect-free snapshot of local Taskmarket config, wallet, ops, and artifacts.
+    fn open_tm_ro(
+        &self,
+        online: bool,
+        via_tor: Option<bool>,
+    ) -> Result<(TaskmarketRuntimePosture, TaskmarketController), String> {
+        let rt = self.taskmarket_posture(online, via_tor.unwrap_or(false))?;
+        Ok((rt.clone(), open_tm(&rt, via_tor, true)?))
+    }
+
     pub fn taskmarket_snapshot_readonly(&self) -> Result<TaskmarketSnapshot, String> {
-        let rt = self.taskmarket_posture(false, false)?;
-        Ok(open_tm(&rt, None, true)?.snapshot())
+        Ok(self.open_tm_ro(false, None)?.1.snapshot())
     }
 
-    /// Lists existing Cloak EVM wallets (address only) that can be reused for Taskmarket.
     pub fn taskmarket_available_cloak_wallets(&self) -> Vec<(WalletKind, String)> {
         let Ok(rt) = self.taskmarket_posture(false, false) else {
             return Vec::new();
         };
-        let cred_path = rt.data_dir.join("credentials.enc");
-        let Ok(Some(bytes)) = EncryptedCredentialStore::read_sealed_if_present(&cred_path) else {
+        let path = rt.data_dir.join("credentials.enc");
+        let Ok(Some(bytes)) = EncryptedCredentialStore::read_sealed_if_present(&path) else {
             return Vec::new();
         };
         let Ok(store) = EncryptedCredentialStore::open_from_bytes(
-            &cred_path,
+            &path,
             SecretStore::new(&rt.data_dir),
             &bytes,
         ) else {
@@ -245,9 +254,9 @@ impl DesktopService {
         };
         REUSABLE_CLOAK_WALLETS
             .iter()
-            .filter_map(|&kind| {
-                let addr = store.wallet_address_for_kind(kind)?.trim();
-                (!addr.is_empty()).then(|| (kind, addr.to_owned()))
+            .filter_map(|&k| {
+                let a = store.wallet_address_for_kind(k)?.trim();
+                (!a.is_empty()).then(|| (k, a.to_owned()))
             })
             .collect()
     }
@@ -257,105 +266,88 @@ impl DesktopService {
         setup: TaskmarketWalletSetup,
         enable_taskmarket: bool,
     ) -> Result<TaskmarketSnapshot, String> {
-        self.with_tm_mut(Some("Taskmarket wallet configured."), |ctrl, rt| {
-            match setup {
-                TaskmarketWalletSetup::CreateDedicated => {
-                    ctrl.create_dedicated_wallet().map_err(|e| e.to_string())?;
-                }
-                TaskmarketWalletSetup::ReuseCloak(kind) => {
-                    let key_hex = self.read_cloak_wallet_hex(&rt.data_dir, kind)?;
-                    ctrl.reuse_cloak_wallet(key_hex)
-                        .map_err(|e| e.to_string())?;
-                }
-                TaskmarketWalletSetup::ImportHex(raw) => {
-                    ctrl.import_dedicated_wallet(raw)
-                        .map_err(|e| e.to_string())?;
-                }
+        let (_g, rt, mut ctrl) = self.open_tm_locked(false, None, false).await?;
+        match setup {
+            TaskmarketWalletSetup::CreateDedicated => s_err(ctrl.create_dedicated_wallet())?,
+            TaskmarketWalletSetup::ReuseCloak(kind) => {
+                let p = rt.data_dir.join("credentials.enc");
+                let store = s_err(EncryptedCredentialStore::open(
+                    &p,
+                    SecretStore::new(&rt.data_dir),
+                ))?;
+                let key = store
+                    .wallet_private_key_for_kind(kind)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        format!(
+                            "No {} wallet is stored in this Cloak profile yet.",
+                            kind.title()
+                        )
+                    })?;
+                s_err(ctrl.reuse_cloak_wallet(key))?
             }
-            if enable_taskmarket && !ctrl.config.enabled {
-                let patch = TaskmarketConfigPatch {
-                    enabled: Some(true),
-                    ..TaskmarketConfigPatch::default()
-                };
-                ctrl.update_config(patch).map_err(|e| e.to_string())?;
-            }
-            Ok::<_, String>(ctrl.snapshot())
-        })
-        .await
+            TaskmarketWalletSetup::ImportHex(raw) => s_err(ctrl.import_dedicated_wallet(raw))?,
+        };
+        if enable_taskmarket && !ctrl.config.enabled {
+            s_err(ctrl.update_config(TaskmarketConfigPatch {
+                enabled: Some(true),
+                ..Default::default()
+            }))?;
+        }
+        self.emit_tm_updated("Taskmarket wallet configured.");
+        Ok(ctrl.snapshot())
     }
 
-    pub async fn taskmarket_update_config(
-        &self,
-        patch: TaskmarketConfigPatch,
-    ) -> Result<TaskmarketSnapshot, String> {
-        self.with_tm_mut(Some("Updated Taskmarket settings."), |ctrl, _| {
-            ctrl.update_config(patch)?;
-            Ok::<_, cloak_core::taskmarket::TaskmarketError>(ctrl.snapshot())
-        })
-        .await
-    }
-
-    pub async fn taskmarket_pin_withdrawal(
-        &self,
-        chain_id: u64,
-        address: String,
-    ) -> Result<TaskmarketSnapshot, String> {
-        self.with_tm_mut(Some("Pinned Taskmarket withdrawal address."), |ctrl, _| {
-            ctrl.pin_withdrawal(chain_id, address)?;
-            Ok::<_, cloak_core::taskmarket::TaskmarketError>(ctrl.snapshot())
-        })
-        .await
+    tm_locked_snap_ops! {
+        pub async fn taskmarket_update_config(&self, patch: TaskmarketConfigPatch)
+            ["Updated Taskmarket settings."] |c| c.update_config(patch);
+        pub async fn taskmarket_pin_withdrawal(&self, chain_id: u64, address: String)
+            ["Pinned Taskmarket withdrawal address."] |c| c.pin_withdrawal(chain_id, address);
     }
 
     pub async fn taskmarket_wallet_balance(
         &self,
         via_tor: bool,
     ) -> Result<WalletBalanceSummary, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let ctrl = open_tm(&rt, Some(via_tor), true)?;
+        let (rt, ctrl) = self.open_tm_ro(true, Some(via_tor))?;
         let addr = ctrl
             .config
             .wallet
             .wallet_address
-            .clone()
+            .as_deref()
             .filter(|a| !a.trim().is_empty())
-            .ok_or_else(|| "Set up a Taskmarket wallet first to check balances.".to_owned())?;
-        fetch_wallet_balance_with_unix(
-            ctrl.config.chain_id,
-            &addr,
-            rt.profile,
-            rt.tor_port,
-            rt.tor_unix.as_deref(),
-            via_tor,
-            None,
+            .ok_or("Set up a Taskmarket wallet first to check balances.")?;
+        s_err(
+            tm::fetch_wallet_balance_with_unix(
+                ctrl.config.chain_id,
+                addr,
+                rt.profile,
+                rt.tor_port,
+                rt.tor_unix.as_deref(),
+                via_tor,
+                None,
+            )
+            .await,
         )
-        .await
-        .map_err(|e| e.to_string())
     }
 
     pub async fn taskmarket_legal_status(
         &self,
         via_tor: bool,
     ) -> Result<LegalStatusSummary, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let ctrl = open_tm(&rt, Some(via_tor), true)?;
-        let adp = ctrl.build_adapter(0).map_err(|e| e.to_string())?;
-        ctrl.get_legal_status(adp.as_ref())
-            .await
-            .map_err(|e| e.to_string())
+        let (_, ctrl) = self.open_tm_ro(true, Some(via_tor))?;
+        s_err(
+            ctrl.get_legal_status(s_err(ctrl.build_adapter(0))?.as_ref())
+                .await,
+        )
     }
 
     pub async fn taskmarket_legal_documents(
         &self,
         via_tor: bool,
     ) -> Result<CombinedLegalDocument, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let ctrl = open_tm(&rt, Some(via_tor), false)?;
-        ctrl.get_combined_legal_document_or_cache()
-            .await
-            .map_err(|e| e.to_string())
+        let (_g, _, ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
+        s_err(ctrl.get_combined_legal_document_or_cache().await)
     }
 
     pub async fn taskmarket_legal_accept(
@@ -363,16 +355,12 @@ impl DesktopService {
         via_tor: bool,
         confirmed_by_human: bool,
     ) -> Result<LegalStatusSummary, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let ctrl = open_tm(&rt, Some(via_tor), false)?;
-        let adp = ctrl.build_adapter(0).map_err(|e| e.to_string())?;
-        let res = ctrl
-            .accept_legal_bundle(adp.as_ref(), confirmed_by_human)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.emit_taskmarket_updated("Accepted Taskmarket legal terms.");
+        let (_g, _, ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
+        let res = s_err(
+            ctrl.accept_legal_bundle(s_err(ctrl.build_adapter(0))?.as_ref(), confirmed_by_human)
+                .await,
+        )?;
+        self.emit_tm_updated("Accepted Taskmarket legal terms.");
         Ok(res)
     }
 
@@ -381,45 +369,33 @@ impl DesktopService {
         action: TaskmarketTapAction,
         via_tor: bool,
     ) -> Result<TapStatusSummary, String> {
-        let require_online = match &action {
-            TaskmarketTapAction::Status { refresh_remote } => *refresh_remote,
-            TaskmarketTapAction::RemoveKey => false,
-            TaskmarketTapAction::Enrol | TaskmarketTapAction::Poll { .. } => true,
-        };
-        let rt = self.taskmarket_posture(require_online, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
+        use TaskmarketTapAction as A;
+        let online = !matches!(
+            action,
+            A::RemoveKey
+                | A::Status {
+                    refresh_remote: false
+                }
+        );
         let ro = matches!(
             action,
-            TaskmarketTapAction::Status {
+            A::Status {
                 refresh_remote: false
             }
         );
-        let mut ctrl = open_tm(&rt, Some(via_tor), ro)?;
-        let res = match action {
-            TaskmarketTapAction::Status { refresh_remote } => ctrl
-                .tap_status(refresh_remote, None)
-                .await
-                .map_err(|e| e.to_string())?,
-            TaskmarketTapAction::Enrol => {
-                let signer = ctrl
-                    .load_vault_signer()
-                    .map_err(|e| e.to_string())?
-                    .ok_or_else(|| {
-                        "Create or reuse a Taskmarket wallet before starting Visa TAP enrolment."
-                            .to_owned()
-                    })?;
-                ctrl.tap_enrol(&signer, None)
-                    .await
-                    .map_err(|e| e.to_string())?
+        let (_g, _, mut ctrl) = self.open_tm_locked(online, Some(via_tor), ro).await?;
+        let res = s_err(match action {
+            A::Status { refresh_remote } => ctrl.tap_status(refresh_remote, None).await,
+            A::Enrol => {
+                let signer = s_err(ctrl.load_vault_signer())?.ok_or(
+                    "Create or reuse a Taskmarket wallet before starting Visa TAP enrolment.",
+                )?;
+                ctrl.tap_enrol(&signer, None).await
             }
-            TaskmarketTapAction::Poll { session_id } => ctrl
-                .tap_poll_enrolment(session_id.as_deref(), None)
-                .await
-                .map_err(|e| e.to_string())?,
-            TaskmarketTapAction::RemoveKey => ctrl.tap_remove_key().map_err(|e| e.to_string())?,
-        };
-        self.emit_taskmarket_updated("Updated Taskmarket Visa TAP status.");
+            A::Poll { session_id } => ctrl.tap_poll_enrolment(session_id.as_deref(), None).await,
+            A::RemoveKey => ctrl.tap_remove_key(),
+        })?;
+        self.emit_tm_updated("Updated Taskmarket Visa TAP status.");
         Ok(res)
     }
 
@@ -427,10 +403,11 @@ impl DesktopService {
         &self,
         task_id: &str,
     ) -> Result<Vec<WorkspaceDeliverableCandidate>, String> {
-        let rt = self.taskmarket_posture(false, false)?;
-        open_tm(&rt, None, true)?
-            .scan_workspace_deliverables(task_id)
-            .map_err(|e| e.to_string())
+        s_err(
+            self.open_tm_ro(false, None)?
+                .1
+                .scan_workspace_deliverables(task_id),
+        )
     }
 
     pub async fn taskmarket_stage_file(
@@ -440,47 +417,43 @@ impl DesktopService {
         role: &str,
         scrub_metadata: bool,
     ) -> Result<StagedArtifact, String> {
-        let extra_terms = self.taskmarket_private_terms();
-        let (art, file_name) = self
-            .with_tm_mut(None, |ctrl, rt| {
-                let (safe_path, bytes) = read_safe_mcp_staging_bytes(
-                    &rt.data_dir,
-                    &source_path,
-                    MAX_GPUI_DELIVERABLE_BYTES,
-                    false,
-                )
-                .map_err(|e| e.to_string())?;
-                let file_name = safe_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|n| !n.trim().is_empty())
-                    .ok_or_else(|| "Selected file has no valid filename.".to_owned())?
-                    .to_owned();
-                let mime = guess_deliverable_mime(&file_name);
-                let mut checks = vec![TaskCheckSpec::FileSizeBounds {
-                    min_bytes: 1,
-                    max_bytes: MAX_GPUI_DELIVERABLE_BYTES as u64,
-                }];
-                if mime == "application/json" {
-                    checks.push(TaskCheckSpec::JsonValid);
-                }
-                ctrl.config.private_terms.extend(extra_terms);
-                let art = ctrl
-                    .stage_artifact_bytes_with_options(
-                        task_id,
-                        &bytes,
-                        &file_name,
-                        mime,
-                        role,
-                        &checks,
-                        &[],
-                        scrub_metadata,
-                    )
-                    .map_err(|e| e.to_string())?;
-                Ok::<_, String>((art, file_name))
-            })
-            .await?;
-        self.emit_taskmarket_updated(format!("Staged Taskmarket deliverable {file_name}."));
+        let extra = self
+            .door_context_backend()
+            .map(|b| b.live_private_terms())
+            .unwrap_or_default();
+        let (_g, rt, mut ctrl) = self.open_tm_locked(false, None, false).await?;
+        let (safe, bytes) = s_err(tm::read_safe_mcp_staging_bytes(
+            &rt.data_dir,
+            &source_path,
+            MAX_GPUI_DELIVERABLE_BYTES,
+            false,
+        ))?;
+        let name = safe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.trim().is_empty())
+            .ok_or("Selected file has no valid filename.")?
+            .to_owned();
+        let mime = guess_deliverable_mime(&name);
+        let mut checks = vec![TaskCheckSpec::FileSizeBounds {
+            min_bytes: 1,
+            max_bytes: MAX_GPUI_DELIVERABLE_BYTES as u64,
+        }];
+        if mime == "application/json" {
+            checks.push(TaskCheckSpec::JsonValid);
+        }
+        ctrl.config.private_terms.extend(extra);
+        let art = s_err(ctrl.stage_artifact_bytes_with_options(
+            task_id,
+            &bytes,
+            &name,
+            mime,
+            role,
+            &checks,
+            &[],
+            scrub_metadata,
+        ))?;
+        self.emit_tm_updated(format!("Staged Taskmarket deliverable {name}."));
         Ok(art)
     }
 
@@ -488,10 +461,9 @@ impl DesktopService {
         &self,
         req: PrepareOpRequest,
     ) -> Result<TaskmarketOperation, String> {
-        let op = self
-            .with_tm_mut(None, |ctrl, _| ctrl.prepare_op(req))
-            .await?;
-        self.emit_taskmarket_updated(format!(
+        let (_g, _, mut ctrl) = self.open_tm_locked(false, None, false).await?;
+        let op = s_err(ctrl.prepare_op(req))?;
+        self.emit_tm_updated(format!(
             "Prepared Taskmarket action: {}",
             op.approval_summary
         ));
@@ -513,70 +485,52 @@ impl DesktopService {
                 return Err("Cloak is locked; action was not executed.".into());
             }
             if g.meta.service_generation != expected_gen || g.meta.policy_epoch != expected_epoch {
-                return Err(
-                    "Session or security posture changed during confirmation; action was not executed."
-                        .into(),
-                );
+                return Err("Session or security posture changed during confirmation; action was not executed.".into());
             }
             if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
-                return Err(
-                    "Fresh verified OS owner presence is required before signing Taskmarket actions."
-                        .into(),
-                );
+                return Err("Fresh verified OS owner presence is required before signing Taskmarket actions.".into());
             }
         }
-        let rt = self.taskmarket_posture(true, via_tor)?;
         let spend_policy = self.door_gateway_spend_policy();
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let mut ctrl = open_tm(&rt, Some(via_tor), false)?;
+        let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
         let approved = match ctrl.journal.get(op_id).cloned() {
             Some(mut op) if op.phase == OpPhase::Approved => {
-                let expired = op.approval_expires_at.is_some_and(|exp| Utc::now() >= exp);
-                if expired || !op.biometric_verified {
+                if op.approval_expires_at.is_some_and(|e| Utc::now() >= e) || !op.biometric_verified
+                {
                     op.phase = OpPhase::Prepared;
-                    op.approved_by_human = false;
-                    op.biometric_verified = false;
-                    op.approved_at = None;
-                    op.approval_expires_at = None;
-                    ctrl.journal
-                        .upsert_and_persist(op)
-                        .map_err(|e| e.to_string())?;
-                    ctrl.approve_op_with_biometric(op_id, artifact_id.as_deref(), true)
-                        .map_err(|e| e.to_string())?
+                    (
+                        op.approved_by_human,
+                        op.biometric_verified,
+                        op.approved_at,
+                        op.approval_expires_at,
+                    ) = (false, false, None, None);
+                    s_err(ctrl.journal.upsert_and_persist(op))?;
+                    s_err(ctrl.approve_op_with_biometric(op_id, artifact_id.as_deref(), true))?
                 } else {
                     op
                 }
             }
-            _ => ctrl
-                .approve_op_with_biometric(op_id, artifact_id.as_deref(), true)
-                .map_err(|e| e.to_string())?,
+            _ => s_err(ctrl.approve_op_with_biometric(op_id, artifact_id.as_deref(), true))?,
         };
-        let signer = ctrl
-            .load_vault_signer()
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| {
-                "No Taskmarket wallet configured in vault; create or reuse one first.".to_owned()
-            })?;
-        let adp = ctrl
-            .build_adapter(approved.approved_max_micro_usd)
-            .map_err(|e| e.to_string())?;
-        let executed = ctrl
-            .execute_op(op_id, adp.as_ref(), &signer, None, &spend_policy)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.emit_taskmarket_updated(format!(
+        let signer = s_err(ctrl.load_vault_signer())?
+            .ok_or("No Taskmarket wallet configured in vault; create or reuse one first.")?;
+        let adp = s_err(ctrl.build_adapter(approved.approved_max_micro_usd))?;
+        let exec = s_err(
+            ctrl.execute_op(op_id, adp.as_ref(), &signer, None, &spend_policy)
+                .await,
+        )?;
+        self.emit_tm_updated(format!(
             "Taskmarket action {:?}: {:?}",
-            executed.kind, executed.phase
+            exec.kind, exec.phase
         ));
-        Ok(executed)
+        Ok(exec)
     }
 
     pub async fn taskmarket_cancel_op(&self, op_id: Uuid) -> Result<TaskmarketOperation, String> {
-        self.with_tm_mut(Some("Cancelled Taskmarket operation."), |ctrl, _| {
-            ctrl.cancel_op(op_id)
-        })
-        .await
+        let (_g, _, mut ctrl) = self.open_tm_locked(false, None, false).await?;
+        let op = s_err(ctrl.cancel_op(op_id))?;
+        self.emit_tm_updated("Cancelled Taskmarket operation.");
+        Ok(op)
     }
 
     pub async fn taskmarket_reconcile_op(
@@ -584,20 +538,9 @@ impl DesktopService {
         op_id: Uuid,
         via_tor: bool,
     ) -> Result<TaskmarketOperation, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let mut ctrl = open_tm(&rt, Some(via_tor), false)?;
-        let cap = ctrl
-            .journal
-            .get(op_id)
-            .map_or(0, |o| o.approved_max_micro_usd);
-        let adp = ctrl.build_adapter(cap).map_err(|e| e.to_string())?;
-        let op = ctrl
-            .resume_operation(op_id, adp.as_ref(), None)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.emit_taskmarket_updated(format!("Reconciled Taskmarket op: {:?}", op.phase));
+        let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
+        let op = resume_tm_op(&mut ctrl, op_id).await?;
+        self.emit_tm_updated(format!("Reconciled Taskmarket op: {:?}", op.phase));
         Ok(op)
     }
 
@@ -605,10 +548,7 @@ impl DesktopService {
         &self,
         via_tor: bool,
     ) -> Result<Vec<TaskmarketOperation>, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let mut ctrl = open_tm(&rt, Some(via_tor), false)?;
+        let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
         let ids: Vec<Uuid> = ctrl
             .snapshot()
             .operations
@@ -625,18 +565,13 @@ impl DesktopService {
             .map(|o| o.op_id)
             .collect();
         let mut out = Vec::with_capacity(ids.len());
-        for op_id in ids {
-            let cap = ctrl
-                .journal
-                .get(op_id)
-                .map_or(0, |o| o.approved_max_micro_usd);
-            let adp = ctrl.build_adapter(cap).map_err(|e| e.to_string())?;
-            if let Ok(op) = ctrl.resume_operation(op_id, adp.as_ref(), None).await {
+        for id in ids {
+            if let Ok(op) = resume_tm_op(&mut ctrl, id).await {
                 out.push(op);
             }
         }
         if !out.is_empty() {
-            self.emit_taskmarket_updated("Reconciled pending Taskmarket operations.");
+            self.emit_tm_updated("Reconciled pending Taskmarket operations.");
         }
         Ok(out)
     }
@@ -647,26 +582,28 @@ impl DesktopService {
         fee_ceiling_micro_usd: u64,
         extra_private_terms: Vec<String>,
     ) -> Result<(TaskRequestDraft, Option<TaskmarketOperation>), String> {
-        let mut private_terms = self.taskmarket_private_terms();
-        private_terms.extend(extra_private_terms);
-        let (draft, op) = self
-            .with_tm_mut(None, |ctrl, rt| {
-                ctrl.config.private_terms.extend(private_terms);
-                let draft = ctrl.draft_task_request(input, None, false, &rt.data_dir, &[])?;
-                let op = if draft.ready_to_propose {
-                    Some(ctrl.prepare_create_task_from_draft(
+        let mut terms = self
+            .door_context_backend()
+            .map(|b| b.live_private_terms())
+            .unwrap_or_default();
+        terms.extend(extra_private_terms);
+        let (_g, rt, mut ctrl) = self.open_tm_locked(false, None, false).await?;
+        ctrl.config.private_terms.extend(terms);
+        let draft = s_err(ctrl.draft_task_request(input, None, false, &rt.data_dir, &[]))?;
+        let op = s_err(
+            draft
+                .ready_to_propose
+                .then(|| {
+                    ctrl.prepare_create_task_from_draft(
                         &draft.draft_id,
                         fee_ceiling_micro_usd,
                         None,
-                    )?)
-                } else {
-                    None
-                };
-                Ok::<_, cloak_core::taskmarket::TaskmarketError>((draft, op))
-            })
-            .await?;
+                    )
+                })
+                .transpose(),
+        )?;
         if op.is_some() {
-            self.emit_taskmarket_updated(format!("Prepared task request: {}", draft.title));
+            self.emit_tm_updated(format!("Prepared task request: {}", draft.title));
         }
         Ok((draft, op))
     }
@@ -676,11 +613,8 @@ impl DesktopService {
         task_id: &str,
         via_tor: bool,
     ) -> Result<Value, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        open_tm(&rt, Some(via_tor), true)?
-            .list_submissions_and_verify(task_id, None)
-            .await
-            .map_err(|e| e.to_string())
+        let (_, ctrl) = self.open_tm_ro(true, Some(via_tor))?;
+        s_err(ctrl.list_submissions_and_verify(task_id, None).await)
     }
 
     pub async fn taskmarket_inspect_submission(
@@ -689,22 +623,19 @@ impl DesktopService {
         submission_id: &str,
         via_tor: bool,
     ) -> Result<QuarantinedSubmissionReport, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        open_tm(&rt, Some(via_tor), false)?
-            .inspect_submission_quarantined(task_id, submission_id, &[], None, None)
-            .await
-            .map_err(|e| e.to_string())
+        let (_g, _, ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
+        s_err(
+            ctrl.inspect_submission_quarantined(task_id, submission_id, &[], None, None)
+                .await,
+        )
     }
 
     pub async fn taskmarket_action_queue(&self, via_tor: bool) -> Result<Value, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let ctrl = open_tm(&rt, Some(via_tor), true)?;
-        let adp = ctrl.build_adapter(0).map_err(|e| e.to_string())?;
-        ctrl.get_action_queue(adp.as_ref(), 20, None, None)
-            .await
-            .map_err(|e| e.to_string())
+        let (_, ctrl) = self.open_tm_ro(true, Some(via_tor))?;
+        s_err(
+            ctrl.get_action_queue(s_err(ctrl.build_adapter(0))?.as_ref(), 20, None, None)
+                .await,
+        )
     }
 
     pub async fn taskmarket_poll_events(
@@ -712,13 +643,11 @@ impl DesktopService {
         tracked_task_ids: Vec<String>,
         via_tor: bool,
     ) -> Result<Vec<MarketEvent>, String> {
-        let rt = self.taskmarket_posture(true, via_tor)?;
-        let gate = self.taskmarket_gate();
-        let _guard = gate.lock().await;
-        let mut ctrl = open_tm(&rt, Some(via_tor), false)?;
-        let adp = ctrl.build_adapter(0).map_err(|e| e.to_string())?;
-        ctrl.poll_events(adp.as_ref(), &tracked_task_ids, None)
-            .await
-            .map_err(|e| e.to_string())
+        let (_g, _, mut ctrl) = self.open_tm_locked(true, Some(via_tor), false).await?;
+        let adp = s_err(ctrl.build_adapter(0))?;
+        s_err(
+            ctrl.poll_events(adp.as_ref(), &tracked_task_ids, None)
+                .await,
+        )
     }
 }
