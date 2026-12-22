@@ -56,6 +56,17 @@ public struct ModelPin: Sendable {
         case llama
         case vmlx
         case nano
+        case external
+
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "llama", "llama.cpp": self = .llama
+            case "vmlx": self = .vmlx
+            case "nano": self = .nano
+            default: self = .external
+            }
+        }
     }
 
     public let name: String
@@ -68,6 +79,8 @@ public struct ModelPin: Sendable {
     public let answers: Answers?
     /// Optional pinned uncensored LoRA adapter file for this model; nil when none is defined.
     public let unfilteredLora: File?
+    /// Recommended LoRA scaling factor (defaults to 1.0 when unspecified in `models.json`).
+    public let unfilteredLoraScale: Float
 
     /// Only models the worker runs carry frozen chat template settings
     /// (`chat_template_context`), and a reply grammar, what it needs to
@@ -82,6 +95,7 @@ public struct ModelPin: Sendable {
             let grammar: Grammar?
             let answers: Answers?
             let unfiltered_lora: String?
+            let scale: Float?
         }
         struct Manifest: Decodable { let models: [Entry] }
         let models = try JSONDecoder().decode(Manifest.self, from: Data(PackageResources.models_json)).models
@@ -92,17 +106,20 @@ public struct ModelPin: Sendable {
             throw WorkerError("\(name) is not a model the worker runs")
         }
         let loraFile: File?
+        let loraScale: Float
         if let loraName = entry.unfiltered_lora {
             guard let loraEntry = models.first(where: { $0.name == loraName }), let file = loraEntry.files.first else {
                 throw WorkerError("\(name) names an unknown unfiltered LoRA \(loraName)")
             }
             loraFile = file
+            loraScale = (loraEntry.scale.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }) ?? 1.0
         } else {
             loraFile = nil
+            loraScale = 1.0
         }
         return ModelPin(
             name: entry.name, engine: entry.engine ?? .llama, files: entry.files, chatTemplateContext: context,
-            grammar: entry.grammar, answers: entry.answers, unfilteredLora: loraFile)
+            grammar: entry.grammar, answers: entry.answers, unfilteredLora: loraFile, unfilteredLoraScale: loraScale)
     }
 
     /// Verifies an optional LoRA adapter file against this model's pinned

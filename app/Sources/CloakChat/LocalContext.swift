@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CloakControl
+import CloakFFI
 import Compression
 import Contacts
 import CoreMedia
@@ -394,15 +395,19 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
     public let name: String, kind: Kind, text: String
     public var truncated: Bool = false, pageCount: Int? = nil, tableCount: Int = 0, durationSeconds: Double? = nil
     public var imageData: Data? = nil, imageMIMEType: String? = nil, imageDimensions: String? = nil
+    public var videoDataURI: String? = nil
 
     public var hasExtractedText: Bool { !text.trimmed.isEmpty }
     public var hasImagePayload: Bool { kind == .image && !(imageData?.isEmpty ?? true) }
+    public var hasVideoPayload: Bool { kind == .video && !(videoDataURI?.isEmpty ?? true) }
     public var imageDataURI: String? { imageData.flatMap { $0.isEmpty ? nil : "data:\(imageMIMEType ?? "image/jpeg");base64,\($0.base64EncodedString())" } }
 
     public var detailBadge: String? {
         switch kind {
         case .audio: return durationSeconds.map { "\(Self.formatDuration($0)) · Transcript" } ?? "Transcript"
-        case .video: return durationSeconds.map { "\(Self.formatDuration($0)) · Audio track" } ?? "Audio track"
+        case .video:
+            let track = hasVideoPayload ? (hasExtractedText ? "MP4 · Transcript" : "MP4 · Local video") : "Audio track"
+            return durationSeconds.map { "\(Self.formatDuration($0)) · \(track)" } ?? track
         case .pdf:
             let parts = [pageCount.map { "\($0) \($0 == 1 ? "page" : "pages")" }, tableCount > 0 ? "\(tableCount) \(tableCount == 1 ? "table" : "tables")" : nil].compactMap { $0 }
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -427,7 +432,14 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         let accessed = url.startAccessingSecurityScopedResource(); defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         let (resolved, name, ext) = try resolveAndValidateFile(url: url, allowLargeMedia: true)
         if audioExtensions.contains(ext) { return try await fromMediaAudioTrack(url: resolved, name: name, kind: .audio, allowSpeechAssetDownload: allowSpeechAssetDownload) }
-        if videoExtensions.contains(ext) { return try await fromMediaAudioTrack(url: resolved, name: name, kind: .video, allowSpeechAssetDownload: allowSpeechAssetDownload) }
+        if videoExtensions.contains(ext) {
+            return try await fromVideoAsync(
+                url: resolved,
+                name: name,
+                ext: ext,
+                allowSpeechAssetDownload: allowSpeechAssetDownload
+            )
+        }
         if ext == "pdf" { return try await fromPDFAsync(url: resolved, name: name) }
         if imageExtensions.contains(ext) { return try await fromImageAsync(url: resolved, name: name) }
         if richDocumentExtensions.contains(ext) { return try fromRichDocument(url: resolved, name: name) }
@@ -664,6 +676,36 @@ public struct LocalAttachment: Identifiable, Equatable, Sendable {
         let req = VNRecognizeTextRequest(); req.recognitionLevel = .accurate; req.usesLanguageCorrection = true
         guard (try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([req])) != nil, let res = req.results else { return "" }
         return res.compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+
+    private static func fromVideoAsync(
+        url: URL,
+        name: String,
+        ext: String,
+        allowSpeechAssetDownload: Bool
+    ) async throws -> LocalAttachment {
+        var encodedURI: String? = nil
+        if ext == "mp4", let raw = try? readBoundedRegularFile(url: url, maxBytes: 20 * 1024 * 1024, name: name) {
+            struct Req: Encodable { let bytesBase64: String }
+            struct Res: Decodable { let dataUri: String }
+            let req = Req(bytesBase64: raw.base64EncodedString())
+            encodedURI = (try? CloakFFI.invoke("attachments.encode_mp4_data_uri", params: req) as Res)?.dataUri
+        }
+        do {
+            var item = try await fromMediaAudioTrack(
+                url: url,
+                name: name,
+                kind: .video,
+                allowSpeechAssetDownload: allowSpeechAssetDownload
+            )
+            item.videoDataURI = encodedURI
+            return item
+        } catch {
+            if let encodedURI {
+                return LocalAttachment(name: name, kind: .video, text: "", videoDataURI: encodedURI)
+            }
+            throw error
+        }
     }
 
     private static func fromMediaAudioTrack(url: URL, name: String, kind: Kind, allowSpeechAssetDownload: Bool = true) async throws -> LocalAttachment {

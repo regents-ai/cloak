@@ -91,7 +91,15 @@ pub struct DownloadResumeToken { pub target_id: String, pub retained_bytes: u64 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)] #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum DownloadOutcome { CompletedVerified(VerifiedInstallReceipt), Paused(DownloadResumeToken), Cancelled, Failed { code: String, message: String } }
 fn raw_declared_license(raw: Option<&str>) -> Option<String> { raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string) }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct AdapterSpec { pub id: String, pub repo: String, pub file: ModelFileSpec }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterSpec {
+    pub id: String,
+    pub repo: String,
+    pub file: ModelFileSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downloaded_bytes: u64 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct InstalledModelStatus { pub spec: CatalogModelSpec, pub installed: bool,
@@ -102,7 +110,14 @@ pub struct AdapterStatus { pub spec: AdapterSpec, pub installed: bool, pub downl
 #[derive(Debug, Deserialize)] struct RawManifest { models: Vec<RawManifestModel> }
 #[derive(Debug, Deserialize)] struct RawManifestModel { name: String, #[serde(default)] role: String, repo: String, revision: String, #[serde(default)] license: Option<String>,
     #[serde(default)] engine: Option<String>, #[serde(default)] total_bytes: u64, #[serde(default)] answers: Option<RawAnswers>, #[serde(default)] files: Vec<RawManifestFile>,
-    #[serde(default)] unfiltered_lora: Option<String>, #[serde(default)] min_engine_build: Option<u32>, #[serde(default)] drafters: Vec<DrafterSpec>,
+    #[serde(default)]
+    unfiltered_lora: Option<String>,
+    #[serde(default)]
+    scale: Option<f32>,
+    #[serde(default)]
+    min_engine_build: Option<u32>,
+    #[serde(default)]
+    drafters: Vec<DrafterSpec>,
     #[serde(default)] chat_template_context: serde_json::Map<String, serde_json::Value>, #[serde(default)] grammar: Option<RawGrammar>, }
 #[derive(Debug, Deserialize)] struct RawGrammar { file: String, sha256: String }
 #[derive(Debug, Deserialize)] struct RawAnswers { #[serde(default)] label: Option<String>, #[serde(default)] memory_gib: Option<f64>, #[serde(default)] context_tokens: Option<u32>,
@@ -130,6 +145,16 @@ const fn curated(
         default_context,
     }
 }
+pub const MUSE_GLIMMER_15: &str = "muse-glimmer-1.5-30b";
+pub const MUSE_GLIMMER_15_COMPACT: &str = "muse-glimmer-1.5-30b-iq2-xxs";
+pub const MUSE_GLIMMER_15_Q4_XL: &str = "muse-glimmer-1.5-30b-ud-q4-k-xl";
+pub const MUSE_GLIMMER_15_UNCENSORED_IQ4_XS: &str = "muse-glimmer-1.5-30b-uncensored-iq4-xs";
+pub const MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2: &str = "muse-glimmer-1.5-30b-uncensored-rco-iq2-xxs-rl";
+pub const MISTRAL_5_NEMOCHONK_MXFP4: &str = "mistral-5-nemochonk-nano-95b-mxfp4";
+pub const MISTRAL_5_NEMOCHONK_UD_Q4: &str = "mistral-5-nemochonk-nano-95b-ud-q4";
+pub const MIN_FRONTIER_LLAMA_BUILD: u32 = 13_468;
+pub const GLIMMER_Q4_MIN_RAM_GIB: u32 = 32;
+pub const NEMOCHONK_MIN_RAM_GIB: u32 = 96;
 pub const NEMOTRON_CASCADE_3_Q5_0: &str = "nemotron-cascade-3-30b-q5-0";
 pub const NEMOTRON_CASCADE_3_IQ4_NL: &str = "nemotron-cascade-3-30b-iq4-nl";
 pub const NEMOTRON_CASCADE_3_Q5_0_XL: &str = "nemotron-cascade-3-30b-q5-0-xl";
@@ -155,6 +180,76 @@ const CURATED_WINDOWS_CATALOG: &[CuratedMapping] = &[
         "8.4 GB ultra-compact vision GGUF + BF16 projector keeping maximum RAM headroom on 16 GB PCs.",
         8.9,
         19_456,
+    ),
+    curated(
+        MUSE_GLIMMER_15_Q4_XL,
+        MUSE_GLIMMER_15_Q4_XL,
+        "Muse Glimmer 1.5 30B (Vision · Unsloth UD-Q4_K_XL · DFlash 2)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "30B dense multimodal model (1M native context, Q4_K_M vision projector, optional \
+         DFlash 2 drafter, opt-in 8.62 MB Unfiltered LoRA) for 32 GB+ RAM / 24 GB+ VRAM.",
+        22.0,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15,
+        MUSE_GLIMMER_15,
+        "Muse Glimmer 1.5 30B (Vision · Meta INT4-Q4_K · DFlash 2)",
+        (ModelRole::Everyday, CatalogCategory::EverydayAgentic),
+        "Official Meta QAD INT4-Q4_K 30B dense multimodal GGUF + INT4 vision projector + \
+         optional DFlash 2 drafter & Unfiltered LoRA (32 GB+ RAM / 24 GB+ VRAM).",
+        20.0,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_COMPACT,
+        MUSE_GLIMMER_15_COMPACT,
+        "Muse Glimmer 1.5 30B Compact (Text-Only · IQ2_XXS · DFlash 2)",
+        (ModelRole::MoreModels, CatalogCategory::EverydayAgentic),
+        "Compact 8.92 GB text-only IQ2_XXS GGUF + optional DFlash 2 drafter & Unfiltered LoRA \
+         (16 GB+ RAM; no vision or verified tool-calling).",
+        12.0,
+        16_384,
+    ),
+    curated(
+        MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+        MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
+        "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)",
+        (ModelRole::MoreModels, CatalogCategory::UncensoredAbliterated),
+        "Opt-in standalone 15.22 GB uncensored 30B GGUF (baked-in rank-1 strength-1.1 refusal \
+         edit, optional DFlash 2 drafter; text-only, >=24 GB RAM).",
+        18.0,
+        32_768,
+    ),
+    curated(
+        MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+        MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+        "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)",
+        (ModelRole::MoreModels, CatalogCategory::UncensoredAbliterated),
+        "Opt-in compact 9.80 GB text-only uncensored Muse Glimmer 1.5 GGUF (KL-only tested, \
+         no vision/refusal/MMLU sweep, optional DFlash 2 drafter; >=16 GB RAM).",
+        12.5,
+        16_384,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_MXFP4,
+        MISTRAL_5_NEMOCHONK_MXFP4,
+        "Mistral 5 NemoChonk-Nano 95B-A7B (Coding + Vision · MXFP4)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "95B MoE / 7B active multimodal coding & reasoning model (MXFP4 + Q8_0 mmproj, 1M \
+         context, native MTP) for 96 GB+ unified RAM / multi-GPU workstations.",
+        60.0,
+        32_768,
+    ),
+    curated(
+        MISTRAL_5_NEMOCHONK_UD_Q4,
+        MISTRAL_5_NEMOCHONK_UD_Q4,
+        "Mistral 5 NemoChonk-Nano 95B-A7B (Max Fidelity · UD-Q4_K_XL)",
+        (ModelRole::CodingTools, CatalogCategory::SmarterSlower),
+        "Max-fidelity Unsloth Dynamic UD-Q4_K_XL 2-shard GGUF + F16 vision projector (1M \
+         context, native MTP) for 96 GB+ RAM / high-VRAM workstations.",
+        68.0,
+        32_768,
     ),
     curated(
         "qwen4-35b-a3b-ud-q3",
@@ -326,9 +421,24 @@ pub fn pinned_gguf_fingerprints() -> Result<BTreeSet<String>, ModelError> { let 
     let gguf = |p: &str| p.to_ascii_lowercase().ends_with(".gguf");
     Ok(models.iter().flat_map(|m| m.files.iter().filter(|f| f.from.is_none() && gguf(&f.path)).map(|f| f.sha256.as_str())
         .chain(m.drafters.iter().filter(|d| gguf(&d.path)).map(|d| d.sha256.as_str()))).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase).collect()) }
-fn resolve_adapter(name: &str, by_name: &HashMap<&str, &RawManifestModel>) -> Result<AdapterSpec, ModelError> {
-    let entry = by_name.get(name).ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?; let file = resolve_manifest_files(entry, by_name)?.into_iter().next()
-        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?; Ok(AdapterSpec { id: entry.name.clone(), repo: entry.repo.clone(), file }) }
+fn resolve_adapter(
+    name: &str,
+    by_name: &HashMap<&str, &RawManifestModel>,
+) -> Result<AdapterSpec, ModelError> {
+    let entry = by_name
+        .get(name)
+        .ok_or_else(|| ModelError::Manifest(format!("unknown adapter '{name}'")))?;
+    let file = resolve_manifest_files(entry, by_name)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| ModelError::Manifest(format!("adapter '{name}' has no file")))?;
+    Ok(AdapterSpec {
+        id: entry.name.clone(),
+        repo: entry.repo.clone(),
+        file,
+        scale: entry.scale,
+    })
+}
 pub fn find_curated_model(id_or_manifest_name: &str, override_path: Option<&Path>) -> Result<CatalogModelSpec, ModelError> { let needle = id_or_manifest_name.trim();
     load_curated_catalog(override_path)?.into_iter().find(|m| m.id == needle || m.manifest_name == needle).ok_or_else(|| ModelError::NotFound(needle.into())) }
 fn resolve_manifest_files(entry: &RawManifestModel, by_name: &HashMap<&str, &RawManifestModel>,) -> Result<Vec<ModelFileSpec>, ModelError> { entry.files.iter().map(|f| {
@@ -762,6 +872,8 @@ fn model_family_key(id: &str) -> String {
     [
         "inkling-mini-cyber",
         "inkling-2-mini",
+        "muse-glimmer",
+        "mistral-5-nemochonk",
         "nemotron-cascade-3",
         "qwen4",
         "qwen38",
@@ -785,7 +897,11 @@ pub fn recommended_for_hardware(
         .iter()
         .filter(|m| {
             !m.is_external_decision_runtime()
+                && m.catalog_category != CatalogCategory::UncensoredAbliterated
                 && m.min_engine_build.is_none_or(|min| engine_build >= min)
+                && (m.id != MUSE_GLIMMER_15_Q4_XL || ram_gib >= u64::from(GLIMMER_Q4_MIN_RAM_GIB))
+                && (!m.id.starts_with("mistral-5-nemochonk")
+                    || ram_gib >= u64::from(NEMOCHONK_MIN_RAM_GIB))
                 && (m.id != NEMOTRON_CASCADE_3_Q5_0
                     || ram_gib >= u64::from(NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB))
                 && (m.id != NEMOTRON_CASCADE_3_Q5_0_XL
@@ -797,14 +913,51 @@ pub fn recommended_for_hardware(
                         && ram_gib >= u64::from(NEMOTRON_CASCADE_3_MIN_RAM_GIB)))
         })
         .collect();
-    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new(); for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) { best.entry(model_family_key(&m.id))
-            .and_modify(|c| if m.memory_gib > c.memory_gib || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes) { *c = m; }).or_insert(m); }
-    if best.is_empty() && let Some(sm) = compat.iter().copied().min_by(|a, b| a.memory_gib.partial_cmp(&b.memory_gib).unwrap_or(std::cmp::Ordering::Equal)) {
-        best.insert(model_family_key(&sm.id), sm); }
-    let rank = |r: ModelRole| match r { ModelRole::Everyday => 0u8, ModelRole::FastSmall => 1, ModelRole::CodingTools => 2, ModelRole::MoreModels => 3 };
+    let rank = |r: ModelRole| match r {
+        ModelRole::Everyday => 0u8,
+        ModelRole::CodingTools => 1,
+        ModelRole::FastSmall => 2,
+        ModelRole::MoreModels => 3,
+    };
+    let mut best: HashMap<String, &CatalogModelSpec> = HashMap::new();
+    for m in compat.iter().copied().filter(|m| m.memory_gib <= budget_gib) {
+        best.entry(model_family_key(&m.id))
+            .and_modify(|c| {
+                let better_role = rank(m.role) < rank(c.role);
+                let same_role = rank(m.role) == rank(c.role);
+                if better_role
+                    || (same_role
+                        && (m.memory_gib > c.memory_gib
+                            || (m.memory_gib == c.memory_gib && m.total_bytes > c.total_bytes)))
+                {
+                    *c = m;
+                }
+            })
+            .or_insert(m);
+    }
+    if best.is_empty()
+        && let Some(sm) = compat.iter().copied().min_by(|a, b| {
+            a.memory_gib
+                .partial_cmp(&b.memory_gib)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+    {
+        best.insert(model_family_key(&sm.id), sm);
+    }
     let mut picks: Vec<CatalogModelSpec> = best.into_values().cloned().collect();
-    picks.sort_by(|a, b| rank(a.role).cmp(&rank(b.role)).then_with(|| b.memory_gib.partial_cmp(&a.memory_gib).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| a.id.cmp(&b.id)));
-    picks.truncate(5); picks }
+    picks.sort_by(|a, b| {
+        rank(a.role)
+            .cmp(&rank(b.role))
+            .then_with(|| {
+                b.memory_gib
+                    .partial_cmp(&a.memory_gib)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    picks.truncate(5);
+    picks
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(rename_all = "camelCase")] pub struct UserModelOverride {
     pub id: String, pub display_name: Option<String>, pub gguf_path: Option<PathBuf>, pub ctx_size: Option<u32>, pub temp: Option<f32>, pub cache_type_k: Option<String>,
     pub cache_type_v: Option<String>, pub spec_draft_model: Option<PathBuf>, pub moe_resident_ratio: Option<f32>, pub pinned: bool, }

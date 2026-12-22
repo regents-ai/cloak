@@ -200,6 +200,14 @@ struct LlamaPane: View {
                 }
             }.onChange(of: installedIDs) { clearPublisherCheck() }
 
+            let builtInNames = Set(downloads.map(\.model.name))
+            let catalogExtrasFor: (LocalModelCategory) -> [TestedModelRecord] = { cat in
+                LocalModelCatalog.records(for: cat).filter { rec in
+                    rec.builtInModelName.map { !builtInNames.contains($0) } ?? false
+                }
+            }
+            let everydayExtras = catalogExtrasFor(.everydayAgentic)
+            let smarterExtras = catalogExtrasFor(.smarterSlower)
             let scientificRecords = LocalModelCatalog.records(for: .scientific)
             let bestAbliteratedRecordID: String? = hardware.memoryGiB >= 512
                 ? "deepseek-v41-flash-1214-abliterated-mlx-4bit"
@@ -215,6 +223,8 @@ struct LlamaPane: View {
             let extraDecisionCount = externalDecision != nil ? 1 : 0
             let totalAvailableCount = availableModels.count
                 + extraMatrixModels.count
+                + everydayExtras.count
+                + smarterExtras.count
                 + scientificRecords.count
                 + uncensoredRecords.count
                 + extraDecisionCount
@@ -238,7 +248,8 @@ struct LlamaPane: View {
                     case .fastDecisions: builtInCount + (externalDecision != nil ? 1 : 0)
                     case .scientific: builtInCount + scientificRecords.count
                     case .uncensoredAbliterated: builtInCount + uncensoredRecords.count
-                    case .everydayAgentic, .smarterSlower: builtInCount
+                    case .everydayAgentic: builtInCount + everydayExtras.count
+                    case .smarterSlower: builtInCount + smarterExtras.count
                     }
                 }
                 Section {
@@ -311,6 +322,8 @@ struct LlamaPane: View {
                     let hasCategoryBody = !pinnedAvailable.isEmpty
                         || !otherAvailable.isEmpty
                         || (selectedCategory == .fastDecisions && externalDecision != nil)
+                        || (selectedCategory == .everydayAgentic && !everydayExtras.isEmpty)
+                        || (selectedCategory == .smarterSlower && !smarterExtras.isEmpty)
                         || (selectedCategory == .scientific && !scientificRecords.isEmpty)
                         || (selectedCategory == .uncensoredAbliterated && !uncensoredRecords.isEmpty)
                     if hasTopEntries && hasCategoryBody {
@@ -327,6 +340,18 @@ struct LlamaPane: View {
                             onGuardDownload: { label, action in guardDownload(label: label, anchor: .available, action: action) }
                         )
                     }
+                    if selectedCategory == .everydayAgentic && !everydayExtras.isEmpty {
+                        if !pinnedAvailable.isEmpty || !otherAvailable.isEmpty { Divider().opacity(0.45) }
+                        ForEach(everydayExtras) { rec in
+                            catalogCandidateRow(rec, hardware: hardware)
+                        }
+                    }
+                    if selectedCategory == .smarterSlower && !smarterExtras.isEmpty {
+                        if !pinnedAvailable.isEmpty || !otherAvailable.isEmpty { Divider().opacity(0.45) }
+                        ForEach(smarterExtras) { rec in
+                            catalogCandidateRow(rec, hardware: hardware)
+                        }
+                    }
                     if selectedCategory == .scientific {
                         ForEach(scientificRecords) { rec in
                             catalogCandidateRow(rec, hardware: hardware)
@@ -338,10 +363,7 @@ struct LlamaPane: View {
                             catalogCandidateRow(rec, hardware: hardware, isBestFit: rec.id == bestAbliteratedRecordID)
                         }
                     }
-                    if pinnedAvailable.isEmpty && otherAvailable.isEmpty
-                        && !(selectedCategory == .fastDecisions && externalDecision != nil)
-                        && !(selectedCategory == .scientific && !scientificRecords.isEmpty)
-                        && !(selectedCategory == .uncensoredAbliterated && !uncensoredRecords.isEmpty) {
+                    if !hasCategoryBody {
                         Text("All built-in \(selectedCategory.title) models are already installed above.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
@@ -797,7 +819,11 @@ struct LlamaPane: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    TextField("Custom loopback server", text: $customEndpointDraft, prompt: Text("Add loopback server (e.g. 127.0.0.1:8001 for oMLX / mlx-exl3)"))
+                    TextField(
+                        "Custom loopback server",
+                        text: $customEndpointDraft,
+                        prompt: Text("Add loopback server (e.g. 127.0.0.1:8000 for muse-inference / oMLX)")
+                    )
                         .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.small)
                         .onSubmit { addCustomLoopbackEndpoint() }
                     Button("Add") { addCustomLoopbackEndpoint() }

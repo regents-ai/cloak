@@ -63,11 +63,23 @@ struct CloakVmlxWorkerMain {
                 let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return (nil, false, false) }
             let modelType = root["model_type"] as? String
-            let hasVision = modelType == "qwen4_exp" || root["vision_config"] != nil || root["visual"] != nil
+            let hasVision = modelType == "qwen4_exp"
+                || (modelType == "muse_glimmer" && root["vision_config"] != nil)
+                || root["vision_config"] != nil
+                || root["visual"] != nil
             let hasProcessor = FileManager.default.fileExists(atPath: directory.appending(path: "preprocessor_config.json").path)
                 || FileManager.default.fileExists(atPath: directory.appending(path: "processor_config.json").path)
             return (modelType, hasVision, hasProcessor)
         }()
+        let appliedTurboFlags = Qwen4TurboProfile.applyDefaultEnvironment(
+            modelType: modelType,
+            modelName: name
+        )
+        if !appliedTurboFlags.isEmpty {
+            log.info(
+                "applied Qwen4 Metal/MTP runtime optimizations: \(appliedTurboFlags.joined(separator: ", "), privacy: .public)"
+            )
+        }
         let requiresVLMFactory = modelType == "qwen4_exp"
         // The vision loader takes a bundle only when it builds that model type. Inkling 2 Mini
         // (`inkling2_loop`) carries a `vision_config` and a processor file, yet only the text

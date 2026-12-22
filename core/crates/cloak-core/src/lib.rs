@@ -277,8 +277,9 @@ pub use hermes::{
     wire_hermes_context_mcp, wired_hermes_api_key, wired_hermes_api_key_for_profile,
 };
 pub use attachments::{
-    PdfPages, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment,
-    read_pdf_pages,
+    InspectedImage, InspectedVideo, MUSE_INFERENCE_MAX_MEDIA_BYTES, PdfPages,
+    encode_image_data_uri, encode_mp4_data_uri, extract_docx_text, extract_odt_text,
+    extract_rtf_text, inspect_image_attachment, inspect_mp4_video_attachment, read_pdf_pages,
 };
 pub use benchmarks::{
     BENCH_HUB_URL, BENCH_MAX_CANONICAL_PAYLOAD_BYTES, BENCH_SCHEMA, BENCH_SIGNING_DOMAIN_PREFIX,
@@ -368,7 +369,8 @@ pub use local_models_studio::{
     MlxSnapshotMetadata, ModelArtifact, PINNED_VERIFIED_BADGE, PhaseTimestampSummary,
     PinnedArtifactStore, PinnedArtifactStoreData, PrefixCacheMode, REMOTE_INSPECT_TIMEOUT_SECS,
     RangeFetcher, RangeInspectStats, RangeResponse, RemoteRangeError, SmokeCheckRequest,
-    SpeculativeMode, StudioError, TensorEncoding, VerifierPolicy,
+    SpeculativeCapability, SpeculativeMode, SpeculativePrecedenceInput, StudioError,
+    TensorEncoding, VerifierPolicy,
     all_required_files_hashed, classify_gguf_compatibility, classify_mlx_compatibility,
     detect_split_gguf_shard, estimate_gguf_memory_range, estimate_mlx_memory_range,
     inspect_hf_gguf_repo, inspect_hf_mlx_repo, inspect_local_gguf_file, inspect_local_mlx_dir,
@@ -447,10 +449,13 @@ pub use memory_governor::{
     moe_offload_override_arg, physical_usable_budget_bytes, probe_linux_memory_pressure,
 };
 pub use models::{
-    AdapterSpec, AdapterStatus, CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, DeleteModelOutcome,
-    DownloadOutcome, DownloadResumeToken, DrafterSpec, GpuBackend, InstalledModelStatus,
-    ModelDownloadProgress, ModelError, ModelEvictionOwnershipRegistry, ModelFileSpec,
-    ModelOwnerKind, ModelRole, ModelUpdateInfo,
+    AdapterSpec, AdapterStatus, CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL,
+    DeleteModelOutcome, DownloadOutcome, DownloadResumeToken, DrafterSpec, GLIMMER_Q4_MIN_RAM_GIB,
+    GpuBackend, InstalledModelStatus, MIN_FRONTIER_LLAMA_BUILD, MISTRAL_5_NEMOCHONK_MXFP4,
+    MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT, MUSE_GLIMMER_15_Q4_XL,
+    MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2, ModelDownloadProgress,
+    ModelError, ModelEvictionOwnershipRegistry, ModelFileSpec, ModelOwnerKind, ModelRole,
+    ModelUpdateInfo, NEMOCHONK_MIN_RAM_GIB,
     PARALLEL_DOWNLOAD_STREAMS, PARALLEL_DOWNLOAD_THRESHOLD_BYTES, RewordingModelSpec,
     RewordingModelStatus, RewordingTier, UserModelOverride, UserModelOverridesReport,
     UserOverrideDiagnostic, VerifiedFileRecord, VerifiedInstallReceipt, check_model_updates,

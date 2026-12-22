@@ -20,16 +20,18 @@ pub const PINNED_VERIFIED_BADGE: &str = "Pinned model version · Files verified 
 pub const HF_PRIVACY_NOTICE: &str = "Direct HTTPS lookup to huggingface.co. Chat prompts are never sent.";
 pub const HF_GATED_NOTICE: &str = "This repository is gated on Hugging Face. Review and accept its terms in your browser. Authenticated Hugging Face downloads remain linked to your Hugging Face account even over Tor.";
 const SUPPORTED_GGUF_ARCHITECTURES: &[&str] = &[
-    "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "nemotron_h", "nemotron_h_moe", "gemma",
+    "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4_exp", "muse_glimmer",
+    "muse-glimmer", "mistral_large5", "nemochonk", "nemotron_h", "nemotron_h_moe", "gemma",
     "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek2", "gpt-oss", "gptoss",
     "command-r", "internlm2", "starcoder2", "granite", "olmo2", "smollm3", "nomic-bert", "bert",
     "jina-bert-v2",
 ];
 const EXPERIMENTAL_GGUF_ARCHITECTURES: &[&str] = &["mamba", "rwkv6", "rwkv7", "jamba", "lfm2", "bamba", "qwen2vl", "qwen2_5_vl", "qwen3vl",
     "llava", "glm4", "minicpm3", "baichuan", "cohere2", "exaone",]; const SUPPORTED_MLX_MODEL_TYPES: &[&str] = &[
-    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen4_exp", "nemotron_h",
-    "gemma", "gemma2", "gemma3", "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3",
-    "cohere", "internlm2", "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",
+    "llama", "qwen2", "qwen2_5_vl", "qwen3", "qwen3_moe", "qwen3_vl", "qwen35", "qwen35_moe",
+    "qwen4_exp", "muse_glimmer", "mistral_large5", "nemotron_h", "gemma", "gemma2", "gemma3",
+    "mistral", "mistral3", "phi3", "deepseek_v2", "deepseek_v3", "cohere", "internlm2",
+    "starcoder2", "smollm3", "gpt_oss", "olmo2", "granite",
 ]; const EXPERIMENTAL_MLX_MODEL_TYPES: &[&str] = &[
     "mamba", "jamba", "lfm2", "minicpm", "glm4", "llava", "paligemma", "pixtral", "idefics3",]; const MAX_MLX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_MLX_INDEX_BYTES: usize = 2 * 1024 * 1024;
@@ -166,9 +168,82 @@ impl TensorEncoding {
 pub enum SpeculativeMode {
     #[default]
     None,
+    NativeServer,
     Mtp,
     DFlash,
     ExternalDraft,
+    NgramSelfDraft,
+}
+
+/// Canonical single-precedence speculative capability descriptor (Contract 5).
+/// Enforces mutual exclusion: `NativeServer > Mtp / DFlash > ExternalDraft > NgramSelfDraft > None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeculativeCapability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vocab_fingerprint: Option<u64>,
+    #[serde(default)]
+    pub strategy: SpeculativeMode,
+    #[serde(default)]
+    pub native_speculation_active: bool,
+    #[serde(default)]
+    pub native_prefix_cache: bool,
+    #[serde(default)]
+    pub adaptive_max_k: u8,
+}
+
+/// Input signals for `SpeculativeCapability::resolve_precedence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpeculativePrecedenceInput {
+    pub native_speculation_active: bool,
+    pub native_prefix_cache: bool,
+    pub vocab_fingerprint: Option<u64>,
+    pub preferred_local: SpeculativeMode,
+    pub has_external_draft: bool,
+    pub allow_ngram_self_draft: bool,
+    pub parity_rolled_back: bool,
+}
+
+impl SpeculativeCapability {
+    pub const MAX_NGRAM_K: u8 = 4;
+
+    pub fn resolve_precedence(input: SpeculativePrecedenceInput) -> Self {
+        if input.native_speculation_active {
+            return Self {
+                vocab_fingerprint: input.vocab_fingerprint,
+                strategy: SpeculativeMode::NativeServer,
+                native_speculation_active: true,
+                native_prefix_cache: input.native_prefix_cache,
+                adaptive_max_k: 0,
+            };
+        }
+        if input.parity_rolled_back {
+            return Self {
+                vocab_fingerprint: input.vocab_fingerprint,
+                strategy: SpeculativeMode::None,
+                native_speculation_active: false,
+                native_prefix_cache: input.native_prefix_cache,
+                adaptive_max_k: 0,
+            };
+        }
+        let (strategy, adaptive_max_k) = match input.preferred_local {
+            SpeculativeMode::Mtp => (SpeculativeMode::Mtp, 0),
+            SpeculativeMode::DFlash => (SpeculativeMode::DFlash, 0),
+            SpeculativeMode::ExternalDraft if input.has_external_draft => {
+                (SpeculativeMode::ExternalDraft, 0)
+            }
+            _ if input.has_external_draft => (SpeculativeMode::ExternalDraft, 0),
+            _ if input.allow_ngram_self_draft => (SpeculativeMode::NgramSelfDraft, Self::MAX_NGRAM_K),
+            _ => (SpeculativeMode::None, 0),
+        };
+        Self {
+            vocab_fingerprint: input.vocab_fingerprint,
+            strategy,
+            native_speculation_active: false,
+            native_prefix_cache: input.native_prefix_cache,
+            adaptive_max_k,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

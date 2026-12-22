@@ -5,7 +5,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use cloak_core::control::Reason;
-use cloak_core::{ GpuBackend, ProcessJobObject, command_line, configure_child_death_signal, default_cpu_backend, detect_gpu_backend };
+use cloak_core::models::{
+    MISTRAL_5_NEMOCHONK_MXFP4, MISTRAL_5_NEMOCHONK_UD_Q4, MUSE_GLIMMER_15, MUSE_GLIMMER_15_COMPACT,
+    MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_UNCENSORED_IQ4_XS, MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
+};
+use cloak_core::{
+    GpuBackend, ProcessJobObject, command_line, configure_child_death_signal, default_cpu_backend,
+    detect_gpu_backend,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -33,11 +40,25 @@ pub enum LlamaRuntimeError {
 
 /// Locates the `llama-server` the installer carries (and in debug builds, dev overrides or PATH).
 pub fn locate_llama_server() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["llama-server.exe"] } else { &["llama-server", "cloak-rewriter-llama"] };
+    let names: &[&str] = if cfg!(windows) {
+        &["llama-server.exe"]
+    } else {
+        &["llama-server", "cloak-rewriter-llama"]
+    };
+    #[cfg(target_os = "macos")]
+    let install_dirs: &[&str] = &[
+        "../Helpers",
+        "../Helpers/llama-runtime",
+        "llama-runtime",
+        "",
+        "binaries",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let install_dirs: &[&str] = &["llama-runtime", "", "binaries"];
     cloak_core::sidecar_integrity::locate_installed_sidecar(
         "CLOAK_LLAMA_SERVER_BIN",
         names,
-        &["llama-runtime", "", "binaries"],
+        install_dirs,
         &["llama-runtime", ""],
         &[],
         true,
@@ -73,6 +94,7 @@ pub struct ManagedLlamaConfig {
     pub binary_override: Option<PathBuf>,
     pub sleep_idle: Option<Duration>,
     pub lora_path: Option<PathBuf>,
+    pub lora_scale: Option<f32>,
     pub chat_template: Option<ChatTemplate>,
     pub kv_cache_type: Option<String>,
     pub flash_attn: bool,
@@ -86,7 +108,10 @@ pub struct ManagedLlamaConfig {
     pub ngram_simple_size_n: Option<u32>,
     pub ngram_simple_size_m: Option<u32>,
     pub slot_save_path: Option<PathBuf>,
+    pub native_speculation_active: bool,
+    pub vocab_fingerprint: Option<u64>,
     pub tensor_override: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub engram_ssd_streaming: bool,
 }
 
@@ -106,6 +131,7 @@ impl ManagedLlamaConfig {
             binary_override: None,
             sleep_idle: Some(Duration::from_secs(120)),
             lora_path: None,
+            lora_scale: None,
             chat_template: None,
             kv_cache_type: Some("q8_0".to_string()),
             flash_attn: true,
@@ -119,7 +145,10 @@ impl ManagedLlamaConfig {
             ngram_simple_size_n: None,
             ngram_simple_size_m: None,
             slot_save_path: None,
+            native_speculation_active: false,
+            vocab_fingerprint: None,
             tensor_override: None,
+            reasoning_effort: None,
             engram_ssd_streaming: false,
         }
     }
@@ -134,36 +163,106 @@ pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend:
         "--alias".into(), cfg.model_name.clone(),
         "--ctx-size".into(), cfg.ctx_size.max(512).to_string(),
     ];
-    if let Some(p) = &cfg.mmproj_path { args.extend(["--mmproj".into(), p.to_string_lossy().into_owned()]); }
-    if let Some(p) = &cfg.lora_path { args.extend(["--lora".into(), p.to_string_lossy().into_owned()]); }
-    let ngl = cfg.n_gpu_layers.unwrap_or(if gpu_backend.is_gpu_accelerated() { 99 } else { 0 });
-    if ngl > 0 { args.extend(["--n-gpu-layers".into(), ngl.to_string()]); }
-    args.extend(["--parallel".into(), cfg.parallel_slots.max(1).to_string()]);
-    if cfg.kv_unified { args.push("--kv-unified".into()); }
-    if cfg.flash_attn { args.extend(["--flash-attn".into(), "on".into()]); }
-    if let Some(kv) = &cfg.kv_cache_type { args.extend(["--cache-type-k".into(), kv.clone(), "--cache-type-v".into(), kv.clone()]); }
-    if let Some(fit_mib) = cfg.fit_target_mib { args.extend(["--fit-target".into(), fit_mib.to_string()]); }
-    if let Some(margin_mib) = cfg.router_mode_memory_margin_mib {
-        args.extend(["--models-max".into(), "0".into(), "--models-memory-margin".into(), margin_mib.to_string()]);
+    if let Some(p) = &cfg.mmproj_path {
+        args.extend(["--mmproj".into(), p.to_string_lossy().into_owned()]);
     }
-    if let Some(draft) = &cfg.draft_model_path { args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]); }
-    if let Some(dmax) = cfg.draft_max { args.extend(["--draft-max".into(), dmax.max(1).to_string()]); }
-    if let Some(spec) = &cfg.spec_type {
-        args.extend(["--spec-type".into(), spec.clone()]);
-        if spec == "ngram-simple" {
-            if let Some(n) = cfg.ngram_simple_size_n {
-                args.extend(["--spec-ngram-simple-size-n".into(), n.max(1).to_string()]);
+    if let Some(p) = &cfg.lora_path {
+        let path_str = p.to_string_lossy().into_owned();
+        if let Some(scale) = cfg.lora_scale.filter(|s| s.is_finite() && *s > 0.0) {
+            args.extend(["--lora-scaled".into(), path_str, format!("{scale:.2}")]);
+        } else {
+            args.extend(["--lora".into(), path_str]);
+        }
+    }
+    let is_glimmer = matches!(
+        cfg.model_id.as_str(),
+        MUSE_GLIMMER_15
+            | MUSE_GLIMMER_15_COMPACT
+            | MUSE_GLIMMER_15_Q4_XL
+            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS
+            | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
+    );
+    let is_nemochonk = matches!(
+        cfg.model_id.as_str(),
+        MISTRAL_5_NEMOCHONK_MXFP4 | MISTRAL_5_NEMOCHONK_UD_Q4
+    );
+    let full_offload = gpu_backend.is_gpu_accelerated()
+        && (!(is_glimmer || is_nemochonk) || gpu_backend == GpuBackend::Metal);
+    let ngl = cfg.n_gpu_layers.unwrap_or(if full_offload { 99 } else { 0 });
+    if ngl > 0 {
+        args.extend(["--n-gpu-layers".into(), ngl.to_string()]);
+    }
+    args.extend(["--parallel".into(), cfg.parallel_slots.max(1).to_string()]);
+    if cfg.kv_unified {
+        args.push("--kv-unified".into());
+    }
+    if cfg.flash_attn {
+        args.extend(["--flash-attn".into(), "on".into()]);
+    }
+    if let Some(kv) = &cfg.kv_cache_type {
+        args.extend([
+            "--cache-type-k".into(),
+            kv.clone(),
+            "--cache-type-v".into(),
+            kv.clone(),
+        ]);
+    }
+    if let Some(fit_mib) = cfg.fit_target_mib {
+        args.extend(["--fit-target".into(), fit_mib.to_string()]);
+    }
+    if let Some(margin_mib) = cfg.router_mode_memory_margin_mib {
+        args.extend([
+            "--models-max".into(),
+            "0".into(),
+            "--models-memory-margin".into(),
+            margin_mib.to_string(),
+        ]);
+    }
+    let spec_disabled = cfg.native_speculation_active
+        || cfg.draft_max == Some(0)
+        || cfg
+            .spec_type
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("none"));
+    if !spec_disabled {
+        if let Some(draft) = &cfg.draft_model_path {
+            args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]);
+        }
+        if let Some(dmax) = cfg.draft_max {
+            args.extend(["--spec-draft-n-max".into(), dmax.max(1).to_string()]);
+        }
+        if let Some(spec) = &cfg.spec_type {
+            args.extend(["--spec-type".into(), spec.clone()]);
+            if spec == "ngram-simple" {
+                if let Some(n) = cfg.ngram_simple_size_n {
+                    args.extend(["--spec-ngram-simple-size-n".into(), n.max(1).to_string()]);
+                }
+                if let Some(m) = cfg.ngram_simple_size_m {
+                    args.extend(["--spec-ngram-simple-size-m".into(), m.max(1).to_string()]);
+                }
+                args.extend(["--spec-ngram-simple-min-hits".into(), "1".into()]);
             }
-            if let Some(m) = cfg.ngram_simple_size_m {
-                args.extend(["--spec-ngram-simple-size-m".into(), m.max(1).to_string()]);
-            }
-            args.extend(["--spec-ngram-simple-min-hits".into(), "1".into()]);
         }
     }
     if let Some(slot_dir) = &cfg.slot_save_path {
         args.extend(["--slot-save-path".into(), slot_dir.to_string_lossy().into_owned()]);
     }
-    if let Some(ot) = &cfg.tensor_override { args.extend(["-ot".into(), ot.clone()]); }
+    if let Some(ot) = &cfg.tensor_override {
+        args.extend(["-ot".into(), ot.clone()]);
+    }
+    if let Some(effort) = cfg
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.extend(["--reasoning-effort".into(), effort.to_owned()]);
+    } else if is_glimmer && cfg.chat_template.is_none() {
+        args.extend([
+            "--chat-template-kwargs".into(),
+            r#"{"reasoning_effort":"low"}"#.into(),
+        ]);
+    }
     if cfg.engram_ssd_streaming {
         args.extend([
             "--load-mode".into(), "mmap".into(),
@@ -424,9 +523,12 @@ impl ManagedLlamaRuntime {
             if s.generation != generation { return Err(LlamaRuntimeError::Cancelled); }
             let mut cmd = engine_command(binary, plugin, false);
             cmd.args(build_llama_server_args(cfg, port, backend));
+            cmd.args(["--offline", "--no-webui"]);
             if let Some(dev) = device {
-                cmd.args(["--device", dev, "--offline", "--no-webui"]);
-                if !backend.is_gpu_accelerated() { cmd.args(["--n-gpu-layers", "0"]); }
+                cmd.args(["--device", dev]);
+                if !backend.is_gpu_accelerated() {
+                    cmd.args(["--n-gpu-layers", "0"]);
+                }
             }
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
             let cmd_line = command_line(&cmd);
@@ -544,7 +646,7 @@ mod tests {
         for flag in [
             "--mmproj", "--n-gpu-layers", "99", "--parallel", "4", "--kv-unified", "--flash-attn",
             "--cache-type-k", "q8_0", "--fit-target", "--models-max", "--models-memory-margin",
-            "--model-draft", "--draft-max", "--spec-type", "draft-dspark", "-ot", "--sleep-idle-seconds",
+            "--model-draft", "--spec-draft-n-max", "--spec-type", "draft-dspark", "-ot", "--sleep-idle-seconds",
         ] {
             assert!(args.iter().any(|a| a == flag), "missing {flag}");
         }

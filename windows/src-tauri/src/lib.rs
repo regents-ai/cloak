@@ -4970,6 +4970,10 @@ async fn start_managed_llama_internal(runtime: &Arc<CloakRuntime>, model_id: &st
     cfg.binary_override = Some(maybe_wrap_llama_with_bwrap(&worker, &models_dir, &weights_path));
     cfg.mmproj_path = load_vision_mmproj.then_some(mmproj_path).flatten();
     cfg.lora_path = lora_path;
+    cfg.lora_scale = cfg
+        .lora_path
+        .as_ref()
+        .and_then(|_| find_curated_model(&resolved_id, None).ok()?.unfiltered_lora?.scale);
     let ram_gib = detect_system_memory_gib().unwrap_or(16);
     cfg.parallel_slots = if ram_gib >= 24 { 4 } else if ram_gib >= 16 { 2 } else { 1 };
     cfg.kv_unified = true;

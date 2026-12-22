@@ -63,20 +63,33 @@ final class VmlxWorker: @unchecked Sendable {
             self.draftStrategyLabel = "dspark"
         } else if !pin.name.contains("inkling") {
             let configData = try? Data(contentsOf: directory.appending(path: "config.json"))
-            let jangConfig: JangConfig? = JangLoader.isJangModel(at: directory)
-                ? (try? JangLoader.loadConfig(at: directory))
-                : nil
-            let mtpStatus = try? MTPBundleInspector.inspect(modelDirectory: directory, jangConfig: jangConfig)
-            let resolved = VMLXServerRuntimeSettings().resolvedMTPDraftStrategy(
+            if let dflash = Qwen4TurboProfile.resolveCompanionDFlash2(
+                modelDirectory: directory,
                 configData: configData,
-                jangConfig: jangConfig,
-                status: mtpStatus,
-                bundleDirectory: directory)
-            self.defaultDraftStrategy = resolved
-            if let resolved {
-                self.draftStrategyLabel = String(describing: resolved)
+                logger: log
+            ) {
+                // DFlash 2 and native MTP are mutually exclusive; companion DFlash 2 takes priority.
+                self.defaultDraftStrategy = dflash.strategy
+                self.draftStrategyLabel = dflash.label
             } else {
-                self.draftStrategyLabel = "none"
+                let jangConfig: JangConfig? = JangLoader.isJangModel(at: directory)
+                    ? (try? JangLoader.loadConfig(at: directory))
+                    : nil
+                let mtpStatus = try? MTPBundleInspector.inspect(
+                    modelDirectory: directory,
+                    jangConfig: jangConfig
+                )
+                let resolved = VMLXServerRuntimeSettings().resolvedMTPDraftStrategy(
+                    configData: configData,
+                    jangConfig: jangConfig,
+                    status: mtpStatus,
+                    bundleDirectory: directory)
+                self.defaultDraftStrategy = resolved
+                if let resolved {
+                    self.draftStrategyLabel = String(describing: resolved)
+                } else {
+                    self.draftStrategyLabel = "none"
+                }
             }
         } else {
             self.defaultDraftStrategy = nil

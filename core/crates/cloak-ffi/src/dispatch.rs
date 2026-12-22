@@ -53,7 +53,11 @@ use cloak_core::{AgentAutoWirer, DetectedCodingTool, LocalToolDetector, PrimeMod
 use cloak_door::anthropic::AnthropicBridge;
 use cloak_door::decisions::{DecisionEngine, DecisionRequest};
 use cloak_door::failover::{ProviderHealth, classify_routing_outcome, select_auto_routes};
-use cloak_door::local_server::{ExecutionRequirements, TargetEvidence, check_external_capability_guard, discover_loopback_servers_with_custom, evaluate_target_candidates, is_loopback_url, verify_strict_model_echo};
+use cloak_door::local_server::{
+    ExecutionRequirements, TargetEvidence, check_external_capability_guard,
+    discover_loopback_servers_with_custom, evaluate_target_candidates, format_muse_inference_error,
+    format_omlx_error, is_loopback_url, verify_strict_model_echo,
+};
 use cloak_door::responses::ResponsesBridge;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -1645,6 +1649,21 @@ fn dispatch_runtime(op: &str, params: Value) -> FfiResult {
             let body: Value = serde_json::from_slice(&b64_decode(&p.body_base64)?).map_err(|e| FfiError::invalid(e.to_string()))?;
             check_external_capability_guard(&p.kind, &body).map_err(|e| FfiError::new("unsupported_capability", e.to_string()))?;
             Ok(json!({ "allowed": true }))
+        }
+        "local_server.format_error" => {
+            let p = ffi_params!(params; kind: String, raw: String);
+            let message = match p.kind.trim().to_ascii_lowercase().as_str() {
+                "muse-inference" => format_muse_inference_error(&p.raw),
+                "omlx" => format_omlx_error(&p.raw),
+                _ => None,
+            };
+            Ok(json!({ "message": message }))
+        }
+        "attachments.encode_mp4_data_uri" => {
+            let p = ffi_params!(params; bytes_base64: String);
+            let raw = b64_decode(&p.bytes_base64)?;
+            let uri = cloak_core::encode_mp4_data_uri(&raw).map_err(FfiError::invalid)?;
+            Ok(json!({ "dataUri": uri }))
         }
         "local_server.evaluate_targets" => {
             let p = ffi_params!(params; candidates: Vec<TargetEvidence>, requirements: ExecutionRequirements, now_unix: Option<u64>);

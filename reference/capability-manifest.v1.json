@@ -486,7 +486,7 @@
           "app/Sources/CloakChat/LocalServerDiscovery.swift",
           "app/Sources/CloakChat/SecurityProfile.swift"
         ],
-        "liveFilesSha256": "sha256:cb551218c981ea3d6b796084b66cf1b701e2ff52905678dab7e819a7c6c43e47",
+        "liveFilesSha256": "sha256:ebde33ec1f3d80d8783e03be4dfc7e31dd0cbcc8ba8c653c00483d2ae59f8622",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
@@ -521,7 +521,7 @@
         "trackedFiles": [
           "core/crates/cloak-core/src/models.rs"
         ],
-        "liveFilesSha256": "sha256:85578f2fcc77a3a2422e90ced28666ce0a19972b31c061ab9dcf75d0765c2bf7",
+        "liveFilesSha256": "sha256:0fc4a93e9bcedb583fcd2aba5be2f1b61bc2d59617cc261ec4f82f62e45c262b",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
