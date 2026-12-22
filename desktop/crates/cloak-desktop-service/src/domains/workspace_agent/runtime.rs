@@ -3834,7 +3834,7 @@ async fn execute_ask_async(
                 .await?
                 .map_err(|e| {
                     let mut msg = e.message;
-                    if matches!(e.status.as_u16(), 400..=404 | 422 | 429)
+                    if matches!(e.status.as_u16(), 400..=404 | 422)
                         && let Some(exp) = signed_guard.lock().ok().and_then(|s| s.clone())
                         && let Err(persist_err) =
                             persist_surplus_payment_guard(data_dir, None, Some(&exp))
@@ -5247,6 +5247,32 @@ fn sync_host_boundless_operations(
                     .map_err(|e| {
                         DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
                     })?;
+            } else if p.lifecycle_stage == Some(OperationLifecycleStage::NeedsReconciliation)
+                && op.stage != OperationLifecycleStage::NeedsReconciliation
+            {
+                g.ledger
+                    .transition_operation_stage(
+                        &op.operation_id,
+                        &[
+                            OperationLifecycleStage::Reserved,
+                            OperationLifecycleStage::PossiblySent,
+                        ],
+                        OperationLifecycleStage::NeedsReconciliation,
+                        DurableOperationPatch {
+                            last_error: Some(Some(
+                                "Boundless payment requires reconciliation before retrying.".into(),
+                            )),
+                            ..Default::default()
+                        },
+                        "paid_operation_needs_reconciliation",
+                        &format!(
+                            "Synced NeedsReconciliation state for Base x402 op {}.",
+                            op.operation_id
+                        ),
+                    )
+                    .map_err(|e| {
+                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
+                    })?;
             }
         }
     }
@@ -5285,7 +5311,6 @@ impl NanocodeBoundlessHooks {
         &self,
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
-        commit_session_budget: bool,
     ) -> Result<(), String> {
         if self.cancel.is_cancelled() {
             return Err("Nanocode Boundless run was stopped.".into());
@@ -5317,9 +5342,6 @@ impl NanocodeBoundlessHooks {
             },
         )
         .map_err(|e| format!("Approval no longer matches live policy: {e}"))?;
-        if commit_session_budget {
-            svc.consume_boundless_session_budget(self.session_id, amount_micro_usd)?;
-        }
         Ok(())
     }
 }
@@ -5340,7 +5362,7 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        self.revalidate_live(binding, amount_micro_usd, false)
+        self.revalidate_live(binding, amount_micro_usd)
     }
 
     fn on_reserved(
@@ -5393,23 +5415,27 @@ impl BoundlessAgentHooks for NanocodeBoundlessHooks {
         binding: &ApprovalBindingV3,
         amount_micro_usd: u64,
     ) -> Result<(), String> {
-        self.revalidate_live(binding, amount_micro_usd, true)
+        self.revalidate_live(binding, amount_micro_usd)
     }
 
     fn on_possibly_sent(&self, reservation_id: Uuid) -> Result<(), String> {
         let id = reservation_id.to_string();
-        let mut g = self.service.get().lock_inner();
-        g.ledger
-            .transition_operation_stage(
-                &id,
-                &[OperationLifecycleStage::Reserved],
-                OperationLifecycleStage::PossiblySent,
-                DurableOperationPatch::default(),
-                "paid_operation_possibly_sent",
-                &format!("Marked Boundless Base x402 op {id} PossiblySent before signing."),
-            )
-            .map(|_| ())
-            .map_err(|e| format!("Could not persist pre-dispatch state: {e}"))
+        let svc = self.service.get();
+        let reserved_micro_usd = {
+            let mut g = svc.lock_inner();
+            g.ledger
+                .transition_operation_stage(
+                    &id,
+                    &[OperationLifecycleStage::Reserved],
+                    OperationLifecycleStage::PossiblySent,
+                    DurableOperationPatch::default(),
+                    "paid_operation_possibly_sent",
+                    &format!("Marked Boundless Base x402 op {id} PossiblySent before signing."),
+                )
+                .map(|rec| rec.reserved_micro_usd)
+                .map_err(|e| format!("Could not persist pre-dispatch state: {e}"))?
+        };
+        svc.consume_boundless_session_budget(self.session_id, reserved_micro_usd)
     }
 
     fn on_cancelled(&self, reservation_id: Uuid, reason: &str) -> Result<(), String> {

@@ -257,22 +257,6 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             reason
         })?
     }
-    fn with_locked_disk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let Some(path) = self.file.clone() else {
-            return f(self);
-        };
-        if !path.parent().is_some_and(|p| p.is_dir()) {
-            return f(self);
-        }
-        let mut slot = Some(f);
-        if let Ok(r) = storage::with_file_lock::<R, std::io::Error>(&path, || {
-            self.reload_if_changed();
-            Ok((slot.take().unwrap())(self))
-        }) {
-            return r;
-        }
-        (slot.take().unwrap())(self)
-    }
     fn fold_future_clock_poison(&mut self, now: DateTime<Utc>) -> bool { let (dk, mk, mut changed) = (day_key(now), month_key(now), false);
         for (map, cutoff) in [(&mut self.daily_committed_micro_usd, dk.as_str()), (&mut self.monthly_committed_micro_usd, mk.as_str())] {
             let fut: Vec<_> = map.iter().filter(|(k, _)| k.as_str() > cutoff).map(|(k, &v)| (k.clone(), v)).collect();
@@ -298,7 +282,10 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             monthly: app_monthly_limit_micro_usd,
             per_call: app_per_call_limit_micro_usd,
         };
-        self.with_locked_disk(|s| s.authorize_inner(quote, policy, caps, now, None))
+        match self.try_with_locked_disk(|s| Ok(s.authorize_inner(quote, policy, caps, now, None))) {
+            Ok(decision) => decision,
+            Err(reason) => SpendDecision::Rejected(SpendRejection::PersistenceFailed { reason }),
+        }
     }
     fn authorize_inner(
         &mut self,

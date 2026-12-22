@@ -136,7 +136,7 @@ pub struct OpenGradientService {
     data_dir: PathBuf,
     settings_store: TypedStore<OpenGradientSettings>,
     secret_store: SecretStore,
-    tor: crate::taskmarket_tempo::TorSocksResolver,
+    tor: crate::TorSocksResolver,
     settings: Mutex<OpenGradientSettings>,
     tee_cache: Mutex<TeeCache>,
     journal: Mutex<OperationJournal>,
@@ -157,7 +157,7 @@ impl OpenGradientService {
             secret_store: SecretStore::new(data_dir.clone()),
             settings_store,
             data_dir,
-            tor: crate::taskmarket_tempo::TorSocksResolver::new(tor_socks_proxy),
+            tor: crate::TorSocksResolver::new(tor_socks_proxy),
             settings: Mutex::new(settings),
             tee_cache: Mutex::new(TeeCache::default()),
             journal: Mutex::new(journal),
@@ -246,20 +246,20 @@ impl OpenGradientService {
         let _ = remove_file_if_exists(&self.data_dir.join(GUARD_FILENAME));
     }
     pub fn clear_expired_or_reconciled_guard(&self) { self.clear_guard_locked(&mut lock_unpoisoned(&self.payment_guard)); }
-    fn set_payment_guard(&self, rec: OpenGradientPaymentGuard) {
+    fn try_set_payment_guard(&self, rec: OpenGradientPaymentGuard) -> Result<(), OpenGradientError> {
         let mut g = lock_unpoisoned(&self.payment_guard);
-        let _ = write_json_pretty_atomically(&self.data_dir.join(GUARD_FILENAME), &rec);
+        write_json_pretty_atomically(&self.data_dir.join(GUARD_FILENAME), &rec)
+            .map_err(|e| OpenGradientError::Payment(format!("Could not persist x402 payment guard: {e}")))?;
         *g = Some(rec);
+        Ok(())
     }
     fn clear_payment_guard_for(&self, operation_id: Uuid) {
         let mut g = lock_unpoisoned(&self.payment_guard);
         if g.as_ref().is_some_and(|rec| rec.operation_id == operation_id) { self.clear_guard_locked(&mut g); }
     }
+    /// Strictly side-effect-free check for an unresolved x402 payment guard.
     pub fn has_pending_payment_guard(&self) -> bool {
-        let now = Utc::now().timestamp().max(0) as u64;
-        let mut g = lock_unpoisoned(&self.payment_guard);
-        if g.as_ref().is_some_and(|rec| rec.is_expired(now)) { self.clear_guard_locked(&mut g); }
-        g.is_some()
+        lock_unpoisoned(&self.payment_guard).is_some()
     }
 
     pub fn suite_status(&self, profile: SecurityProfile, wallet_address: Option<String>) -> OpenGradientSuiteStatus {
@@ -288,6 +288,17 @@ impl OpenGradientService {
     pub fn recent_receipts(&self) -> Vec<OpenGradientProofReceipt> { self.receipts.recent() }
     pub fn list_models(&self) -> Vec<OpenGradientModelInfo> { curated_opengradient_models() }
     fn record_receipt(&self, receipt: OpenGradientProofReceipt) { self.receipts.record(receipt); }
+    fn try_transition_journal(
+        &self,
+        op_id: Uuid,
+        state: OperationState,
+        cost: Option<CostStatus>,
+    ) -> Result<(), OpenGradientError> {
+        lock_unpoisoned(&self.journal)
+            .transition(op_id, state, cost, Utc::now())
+            .map(|_| ())
+            .map_err(|e| OpenGradientError::Registry(format!("Could not persist operation journal: {e}")))
+    }
     fn transition_journal(&self, op_id: Uuid, state: OperationState, cost: Option<CostStatus>) {
         let _ = lock_unpoisoned(&self.journal).transition(op_id, state, cost, Utc::now());
     }
@@ -663,7 +674,7 @@ impl OpenGradientService {
             let wire_bytes = serde_json::to_vec(&call.wire)
                 .map_err(|e| dispatch.fail_pre(OpenGradientError::Crypto(e.to_string())))?;
             let sealed = encapsulate_request(&hpke_pk, &wire_bytes, tee.ohttp_key_id).map_err(|e| dispatch.fail_pre(e))?;
-            dispatch.mark_accepted();
+            dispatch.try_mark_accepted().map_err(|e| dispatch.fail_pre(e))?;
 
             let accept = if call.stream { OHTTP_CHUNKED_RESPONSE_MEDIA_TYPE } else { OHTTP_RESPONSE_MEDIA_TYPE };
             let mut req = client
@@ -830,7 +841,7 @@ impl OpenGradientService {
             let now_unix = Utc::now().timestamp().max(0) as u64;
             let (sig_hdr, nonce_dec) = sign_opg_permit2_payment_header(wallet_key, wallet_address, &challenge, now_unix)
                 .map_err(|e| dispatch.fail_pre(e))?;
-            self.set_payment_guard(OpenGradientPaymentGuard {
+            self.try_set_payment_guard(OpenGradientPaymentGuard {
                 operation_id: dispatch.operation_id,
                 wallet_address: wallet_address.to_string(),
                 nonce_decimal: nonce_dec.clone(),
@@ -838,8 +849,12 @@ impl OpenGradientService {
                 tee_id: tee.tee_id.clone(),
                 expires_at_unix: now_unix.saturating_add(challenge.max_timeout_seconds).saturating_add(30),
                 recorded_at: Utc::now(),
-            });
-            dispatch.mark_accepted();
+            })
+            .map_err(|e| dispatch.fail_pre(e))?;
+            if let Err(e) = dispatch.try_mark_accepted() {
+                self.clear_payment_guard_for(dispatch.operation_id);
+                return Err(dispatch.fail_pre(e));
+            }
             let paid = build_req()
                 .header("payment-signature", sig_hdr)
                 .send()
@@ -995,7 +1010,9 @@ struct OpenGradientDispatch<'a> {
 }
 
 impl OpenGradientDispatch<'_> {
-    fn mark_accepted(&self) { self.svc.transition_journal(self.operation_id, OperationState::Accepted, None); }
+    fn try_mark_accepted(&self) -> Result<(), OpenGradientError> {
+        self.svc.try_transition_journal(self.operation_id, OperationState::Accepted, None)
+    }
     fn fail_pre(&self, err: OpenGradientError) -> OpenGradientError { self.finalize_failure(false); err }
     fn fail_post(&self, err: OpenGradientError) -> OpenGradientError { self.finalize_failure(true); err }
     fn finalize_failure(&self, ambiguous: bool) {

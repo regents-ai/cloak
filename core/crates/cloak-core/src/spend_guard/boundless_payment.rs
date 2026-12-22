@@ -489,7 +489,11 @@ impl SpendLedger {
                     if r.status == SpendReceiptStatus::Ambiguous
                         && p.debit.is_none()
                         && p.reported_debit.is_none()
-                        && !p.answered =>
+                        && !p.answered
+                        && !matches!(
+                            p.lifecycle_stage,
+                            Some(OperationLifecycleStage::NeedsReconciliation)
+                        ) =>
                 {
                     let (ts, app) = (r.timestamp, r.app_id);
                     r.status = SpendReceiptStatus::Failed;

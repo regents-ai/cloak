@@ -148,6 +148,35 @@ impl DesktopService {
         pool_sidecar: Option<&SupervisedSidecar>,
         hardware_packets_hex: Vec<String>,
     ) -> Result<LiveClearSignDispatchOutcome, ServiceError> {
+        let posture = self.custody_posture();
+        if posture.locked {
+            return Err(ServiceError::Locked(
+                "Private Funds locked before custody broadcast.".into(),
+            ));
+        }
+        if posture.network_blocked() {
+            return Err(blocked(
+                "Custody broadcast blocked in Local only or Offline Session.",
+            ));
+        }
+        if !posture.tor_available {
+            return Err(ServiceError::Worker(super::TOR_UNAVAILABLE_ERR.to_owned()));
+        }
+        if posture.sgen != plan.service_generation || posture.epoch != plan.policy_epoch {
+            return Err(ServiceError::StaleRevisionOrGeneration {
+                expected_rev: plan.revision,
+                got_rev: plan.revision,
+                expected_gen: posture.sgen,
+                got_gen: plan.service_generation,
+            });
+        }
+        if let Some(sidecar) = pool_sidecar
+            && !sidecar.is_running()
+        {
+            return Err(blocked(
+                "Wallet sidecar closed before broadcast. Prepare a fresh review.",
+            ));
+        }
         let (proposal_id, attempt_id) = ids;
         request["attemptId"] = json!(attempt_id);
         let revoke = rpc_op == "allowanceRevokeBroadcast";
@@ -178,12 +207,20 @@ impl DesktopService {
         }
         .and_then(|resp| Self::apply_broadcast_reply(&mut outcome, plan, &resp));
         if let Err(err) = result {
-            if !revoke && pool_sidecar.is_none() {
-                outcome.stage = "outcome_unknown".into();
-                let _ = self.persist_clear_sign_dispatch_outcome(plan, &outcome);
-                return Err(err.into());
-            }
             let refused = err.is_pre_broadcast();
+            if !revoke && pool_sidecar.is_none() {
+                outcome.stage = if refused { "failed" } else { "outcome_unknown" }.into();
+                let persist_err = self
+                    .persist_clear_sign_dispatch_outcome(plan, &outcome)
+                    .err();
+                let mut svc_err: ServiceError = err.into();
+                if let Some(pe) = persist_err {
+                    svc_err = ServiceError::Runtime(format!(
+                        "{svc_err} (Additionally failed updating Activity record: {pe})"
+                    ));
+                }
+                return Err(svc_err);
+            }
             outcome.stage = if refused { "failed" } else { "outcome_unknown" }.into();
             outcome.summary = match err {
                 CustodyBridgeError::SidecarRejected { code, message } if code == "network" => {

@@ -329,7 +329,16 @@ pub fn record_zama_operation(data_dir: &Path, record: ZamaOperationRecord) -> Re
             *ex = record.clone();
         } else {
             j.operations.insert(0, record.clone());
-            j.operations.truncate(ZAMA_MAX_OPERATIONS);
+            while j.operations.len() > ZAMA_MAX_OPERATIONS {
+                let Some(idx) = j
+                    .operations
+                    .iter()
+                    .rposition(|o| !o.phase.is_in_flight() && !o.needs_reconcile_on_reopen)
+                else {
+                    break;
+                };
+                j.operations.remove(idx);
+            }
         }
         Ok(record)
     }).map_err(|e| {

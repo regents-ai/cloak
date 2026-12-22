@@ -509,9 +509,12 @@ impl ImdOperationJournal {
     ) -> Result<ImdJournalEntry, ImdJournalError> {
         Self::mutate_entry(data_dir, operation_id, |state, idx| {
             let e = &mut state.entries[idx];
-            if e.payment_track.is_terminal() {
+            if !matches!(
+                e.payment_track,
+                OrderPaymentTrack::Quoted | OrderPaymentTrack::NotRequired
+            ) {
                 return Err(ImdJournalError::InvalidStateTransition(
-                    "cannot regress terminal Confirmed/Refunded payment to SignedPending".into(),
+                    "only a Quoted IMD operation can transition to SignedPending".into(),
                 ));
             }
             if let Some(oid) = order_id.map(str::trim).filter(|s| !s.is_empty()) { e.order_id = Some(oid.to_string()); }
@@ -526,9 +529,9 @@ impl ImdOperationJournal {
     pub fn mark_uncertain(data_dir: &Path, operation_id: &str, reason: &str) -> Result<ImdJournalEntry, ImdJournalError> {
         Self::mutate_entry(data_dir, operation_id, |state, idx| {
             let e = &mut state.entries[idx];
-            if e.payment_track.is_terminal() {
+            if e.payment_track.is_terminal() || matches!(e.payment_track, OrderPaymentTrack::Failed { .. }) {
                 return Err(ImdJournalError::InvalidStateTransition(
-                    "cannot regress terminal Confirmed/Refunded payment to Uncertain".into(),
+                    "cannot regress terminal Confirmed/Refunded/Failed payment to Uncertain".into(),
                 ));
             }
             e.payment_track = OrderPaymentTrack::Uncertain { reason: reason.into() };

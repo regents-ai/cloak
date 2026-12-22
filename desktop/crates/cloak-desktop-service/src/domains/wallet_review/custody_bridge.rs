@@ -32,9 +32,7 @@ use crate::domains::types::ServiceError;
 
 /// Maximum single stdio JSON response line accepted from a custody sidecar (4 MiB).
 pub const MAX_SIDECAR_LINE_BYTES: usize = 4 * 1024 * 1024;
-/// Opaque non-secret marker persisted in `DesktopService` metadata so plaintext secrets are
-/// never written to SQLite when copying seeds or viewing keys to the OS clipboard.
-pub const OWNED_CLIPBOARD_MARKER: &str = "cloak-owned-clipboard-v1";
+pub use crate::ledger::OWNED_CLIPBOARD_MARKER;
 const MAX_STDERR_TAIL_BYTES: usize = 1024;
 const MAX_CONNECT_HEADER_BYTES: usize = 4096;
 const MAX_CONNECT_CONNS: usize = 64;

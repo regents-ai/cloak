@@ -296,10 +296,13 @@ impl DoorState {
     }
     pub(super) async fn submit_boundless(&self, payment: Reviewed) -> Result<response::PaidResponse, DoorFailure> {
         let Reviewed { mut session, approval, sender, from_block, cfg, caller, identity, task_session_app } = payment;
-        let (raw, payer, cap_micro_usd, amount) = (
-            approval.quote.body.clone(), approval.quote.envelope.payer.clone(),
+        let (raw, model, payer, cap_micro_usd, amount) = (
+            approval.quote.body.clone(), approval.quote.envelope.model.clone(),
+            approval.quote.envelope.payer.clone(),
             approval.quote.envelope.cap_micro_usd, approval.approval.amount_micro_usd,
         );
+        let checkout = self.checkout()?;
+        let busy = checkout.busy.try_lock().map_err(|_| stopped("Another Boundless request is in progress."))?;
         self.current(&cfg, &caller, &payer)?;
         let app = caller.as_ref().map(|(id, _)| *id);
         let caps = caller.as_ref().map(|(_, p)| AppLimits {
@@ -308,20 +311,33 @@ impl DoorState {
         let id = self.try_lock_inner()?.spend_ledger
             .reserve_boundless(&approval, app, caps, &cfg.spend_policy, from_block).map_err(stopped)?;
         self.changes.send_replace(());
+        let check_task_session = |commit: bool| -> Result<(), DoorFailure> {
+            let Some(app_id) = task_session_app else { return Ok(()); };
+            let mut list = checkout.task_sessions.lock().map_err(|_| DoorFailure::boundless_unavailable())?;
+            let now = Utc::now().timestamp();
+            let Some(s) = list.iter_mut().find(|s| {
+                s.app_id == app_id && s.model == model && s.payer.eq_ignore_ascii_case(&payer)
+                    && s.expires_at_unix > now && s.spent_micro_usd.saturating_add(amount) <= s.cap_micro_usd
+            }) else {
+                return Err(stopped("Boundless task session expired, was revoked, or exceeded its cap. Review again."));
+            };
+            if commit { s.spent_micro_usd = s.spent_micro_usd.saturating_add(amount); }
+            Ok(())
+        };
         let sign = || {
             if session.has_changed().unwrap_or(true) { return Err(review_cancelled()); }
             self.current(&cfg, &caller, &payer)?;
+            check_task_session(false)?;
             // Durably mark PossiblySent BEFORE creating signed payment bytes.
             self.record(id, BoundlessProof::MarkPossiblySent)?;
-            self.checkout()?.cloud.sign_boundless(approval)
+            checkout.cloud.sign_boundless(approval)
         };
         let signature = match sign() {
             Ok(sig) => sig,
             Err(error) => { self.record(id, BoundlessProof::NotSigned)?; return Err(error); }
         };
-        if let Some(app_id) = task_session_app && let Ok(c) = self.checkout()
-            && let Ok(mut list) = c.task_sessions.lock() && let Some(s) = list.iter_mut().find(|s| s.app_id == app_id)
-        { s.spent_micro_usd = s.spent_micro_usd.saturating_add(amount); }
+        let _ = check_task_session(true);
+        drop(busy);
         let response = match race_session(&mut session, async {
             sender.provider_stream(
                 "boundless_x402", &identity, "POST", &chat_url(), request_headers(Some(&signature)), Some(raw.as_bytes()),
@@ -656,7 +672,10 @@ impl DoorState {
             }
         };
         let reported_debit_tx = paid.reported_debit().map(str::to_owned);
-        let body = match paid.whole_for_mode(&req.model, true).await {
+        let body = match paid
+            .whole_for_mode_cancellable(&req.model, true, Some(&mut cancel))
+            .await
+        {
             Ok(b) => b,
             Err(err) => {
                 return Err(mark_reconcile(

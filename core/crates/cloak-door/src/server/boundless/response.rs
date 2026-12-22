@@ -80,16 +80,39 @@ impl PaidResponse {
     }
 
     pub(crate) async fn whole_for_mode(
-        mut self,
+        self,
         model: &str,
         allow_tool_calls: bool,
     ) -> Result<Vec<u8>, DoorFailure> {
-        let bytes = race_session(
-            &mut self.session,
-            async { self.answer.whole().await.map_err(|_| uncertain()) },
-            uncertain(),
-        )
-        .await?;
+        self.whole_for_mode_cancellable(model, allow_tool_calls, None)
+            .await
+    }
+
+    pub(crate) async fn whole_for_mode_cancellable(
+        mut self,
+        model: &str,
+        allow_tool_calls: bool,
+        cancel: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Vec<u8>, DoorFailure> {
+        let bytes = match cancel {
+            Some(c) => {
+                race_session_cancel(
+                    &mut self.session,
+                    c,
+                    async { self.answer.whole().await.map_err(|_| uncertain()) },
+                    uncertain(),
+                )
+                .await?
+            }
+            None => {
+                race_session(
+                    &mut self.session,
+                    async { self.answer.whole().await.map_err(|_| uncertain()) },
+                    uncertain(),
+                )
+                .await?
+            }
+        };
         let json: Value = serde_json::from_slice(&bytes).map_err(|_| uncertain())?;
         let msg = &json["choices"][0]["message"];
         let has_content = msg["content"].is_string();
@@ -158,6 +181,8 @@ impl PaidResponse {
                         ev = crate::provider_stream::failure_to_stream_event(&uncertain());
                     }
                     if tx.send(ev).await.is_err() && !tr.is_finished() {
+                        let _ = self.state.record(self.id, BoundlessProof::NeedsReconciliation);
+                        self.state.changes.send_replace(());
                         return;
                     }
                 }
@@ -167,6 +192,9 @@ impl PaidResponse {
                 }
             }
             self.refund_comment(&line);
+            if !tr.is_finished() {
+                let _ = self.state.record(self.id, BoundlessProof::NeedsReconciliation);
+            }
             self.state.changes.send_replace(());
             if let Some(tx) = channel {
                 for ev in tr.finish_eof() {
