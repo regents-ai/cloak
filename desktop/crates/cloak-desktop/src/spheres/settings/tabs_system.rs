@@ -1,26 +1,24 @@
 //! System Settings tabs (7–9): Status & Proofs, Advanced, Developer
 //! (Feedback lives in `feedback.rs`).
 
-use super::SettingsAnchor;
-use super::engine::{
-    PageBuilder, bar0, col_shrink, col0, info_btn, md_row, muted, resp_row, seg_btns,
-};
+use super::SettingsAnchor as A;
+use super::engine::{BStyle, Page, col, hrow, info_btn, md_row, muted};
 use super::schema::{
-    AsyncSlot, RuntimePackGroup, SettingsGlobal, SettingsInputField, effective_formal_spec_rows,
-    profile_wire_str, receipt_schema_version_label,
+    AsyncSlot, SettingsGlobal, SettingsInputField as F, effective_formal_spec_rows,
+    profile_wire_str,
 };
 use super::tabs_primary::door_gateway_short_status;
 use crate::router::from_core_profile;
 use crate::runtime_packs::{
-    PackPolicy, RuntimePackGroup as SharedPackGroup, RuntimePackStatus, RuntimePacksGlobal,
-    pack_action_view,
+    PackPolicy, RuntimePackGroup, RuntimePackStatus, RuntimePacksGlobal, pack_action_view,
 };
+use crate::state::{GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
-use cloak_core::FirewallRewriteMode;
+use cloak_core::FirewallRewriteMode as RM;
 use cloak_core::diagnostics::redact_diagnostic_text;
-use cloak_core::security_profile::SecurityProfile;
+use cloak_core::security_profile::SecurityProfile as SP;
 use cloak_core::state::{FreeMemory, ProofFreshness};
-use cloak_core::trust_bundle::formal_verification_catalog;
+use cloak_core::trust_bundle::{RECEIPT_SCHEMA_VERSION, formal_verification_catalog};
 use cloak_desktop_service::domains::door_gateway::{
     CoverLogClear, DoorGatewayConfig, ModelPreferences,
 };
@@ -38,9 +36,9 @@ use cloak_platform::migration::LegacySourcePlatform;
 use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, LucideIcon,
-    MetricStrip, NoticeTone, PostureBanner, ThemeTokens, UiSurface, VirtualList, format_usd_micros,
-    pick,
+    ActionBar, BrandMark, BreakUiMode as BM, Btn, ConfirmSheet, CopySecretButton, EmptyState,
+    FormPageBuilder, Format, LucideIcon, MetricStrip, NoticeTone, PostureBanner, Row, ThemeTokens,
+    UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -52,6 +50,56 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
 
+const PACK_GROUPS: [RuntimePackGroup; 3] = [
+    RuntimePackGroup::LocalAi,
+    RuntimePackGroup::PrivateCloudSandbox,
+    RuntimePackGroup::PrivateMoney,
+];
+
+fn pack_group_meta(g: RuntimePackGroup) -> (&'static str, &'static str) {
+    use cloak_desktop_service::domains::workspace_agent::execution_guest::{
+        ExecutionBackendDescriptor, ExecutionHostBackendKind as K,
+        current_host_has_execution_backend,
+    };
+    match g {
+        RuntimePackGroup::LocalAi => (
+            "Local AI (Optional)",
+            "Optional on-device engines — skip if you use GGUF or Cloud only.",
+        ),
+        RuntimePackGroup::PrivateCloudSandbox => (
+            "Private Cloud & Sealed Sandbox (Optional)",
+            if !current_host_has_execution_backend() {
+                Format::pick(
+                    PlatformCapabilities::current().is_macos(),
+                    "Orbio runs on all hosts; isolated Linux guest checks are not supported on Intel macOS \
+                     (file review, apply, and undo stay available everywhere).",
+                    "Orbio runs on all hosts; isolated Linux guest checks are not supported on this architecture \
+                     (file review, apply, and undo stay available everywhere).",
+                )
+            } else {
+                match ExecutionBackendDescriptor::current().kind {
+                    K::MacOsVirtualizationFramework => {
+                        "Optional isolation runtimes for Sealed Agent Box, zkAPI, or Orbio \
+                        (Apple Silicon macOS uses Virtualization.framework)."
+                    }
+                    K::LinuxKvmFirecracker => {
+                        "Orbio runs on all hosts; Linux x86_64/aarch64 isolated checks use KVM/Firecracker \
+                        once a matching pinned guest pack is staged (file review, apply, and undo stay available everywhere)."
+                    }
+                    K::WindowsHyperVHcs => {
+                        "Orbio runs on all hosts; Windows 11 x64 isolated checks use Hyper-V HCS once a \
+                        matching pinned guest pack and helper are staged (file review, apply, and undo stay available everywhere)."
+                    }
+                }
+            },
+        ),
+        RuntimePackGroup::PrivateMoney => (
+            "Private Money (Opt-in · Over Tor)",
+            "Downloads strictly over Tor so your opt-in is not linked to your home IP.",
+        ),
+    }
+}
+
 fn sync_local_kv_snapshot(wid: &str, snap: KvCacheRuntimeSnapshot, cx: &mut App) {
     crate::spheres::local::local_ui_entity(wid, cx).update(cx, |s, cx| {
         s.kv_cache_gen = s.kv_cache_gen.saturating_add(1);
@@ -62,14 +110,6 @@ fn sync_local_kv_snapshot(wid: &str, snap: KvCacheRuntimeSnapshot, cx: &mut App)
         s.kv_cache_busy = false;
         cx.notify();
     });
-}
-
-const fn map_pack_group(g: RuntimePackGroup) -> SharedPackGroup {
-    match g {
-        RuntimePackGroup::LocalAi => SharedPackGroup::LocalAi,
-        RuntimePackGroup::PrivateCloudSandbox => SharedPackGroup::PrivateCloudSandbox,
-        RuntimePackGroup::PrivateMoney => SharedPackGroup::PrivateMoney,
-    }
 }
 
 const DEV_HELPER_SPECS: &[(&str, &str)] = &[
@@ -93,7 +133,6 @@ struct DevHelperProbeGlobal {
     probed: bool,
     entries: Vec<(&'static str, &'static str, Option<String>)>,
 }
-
 impl Global for DevHelperProbeGlobal {}
 
 fn run_dev_helper_probe() -> Vec<(&'static str, &'static str, Option<String>)> {
@@ -129,38 +168,205 @@ fn run_dev_helper_probe() -> Vec<(&'static str, &'static str, Option<String>)> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum SysAct {
+    ToggleProofs,
+    OpenDiag,
+    ReplayOnb,
+    Credits,
+    VerifyBundle,
+    TestExpiry,
+    ToggleTech,
+    SetCover(bool),
+    ClearCover(CoverLogClear),
+    SetFreeMem(FreeMemory),
+    SetProofFresh(ProofFreshness),
+    SetVenice(bool),
+    SetKvPersist(bool),
+    ShredKv,
+    SetAgentTooltips(bool),
+    OpenRestore,
+    SetSpendGuard(bool),
+    RetrySpendSave,
+    SetRewrite(RM),
+    SetRewriteOn(bool),
+    CommitPort,
+    OpenFeedback,
+    ReprobeHelpers,
+    SetBreakUi(BM),
+    SetNarrow320(bool),
+    SetMigPlatform(LegacySourcePlatform),
+    SetMigLocked(bool),
+    RunMigration(bool),
+    CycleChrome,
+    PreviewTripwire,
+    ResolveTripwire(u64, TripwireDecision, &'static str),
+    ToggleWheel,
+    ToggleQuickBar,
+}
+
 impl WorkspaceWindow {
+    fn run_sys_act(&mut self, act: SysAct, w: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            SysAct::ToggleProofs => self.tog_ui(cx, |u| &mut u.show_proofs),
+            SysAct::OpenDiag => self.open_diagnostic_report(w, cx),
+            SysAct::ReplayOnb => self.in_workspace(w, cx, |ws, w, cx| ws.replay_onboarding_and_tour(w, cx)),
+            SysAct::Credits => {
+                w.open_dialog(cx, |d, w, _| {
+                    let md = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../THIRD_PARTY_NOTICES.md")).into();
+                    let body = ConfirmSheet::clamped_scroll("settings-credits-scroll", w)
+                        .child(md_row("settings-attribution", md));
+                    ConfirmSheet::dialog(d, "Credits", 580.).child(body)
+                });
+            }
+            SysAct::VerifyBundle => {
+                let prof = self.session.read(cx).security_profile;
+                let rel = crate::updater::current_bundle_identity(cx).display_version();
+                self.update_settings_ui(cx, |u| u.generate_and_verify_trust_bundle(prof, rel));
+            }
+            SysAct::TestExpiry => self.send_test_alert(true, cx),
+            SysAct::ToggleTech => self.tog_ui(cx, |u| &mut u.show_technical),
+            SysAct::SetCover(v) => self.apply_door_pref(Some(v), None, cx),
+            SysAct::ClearCover(which) => {
+                if let Err(e) = self.service.clear_cover_entries(which) {
+                    self.update_settings_ui(cx, |s| s.status_banner = Some(format!("Could not clear cover log. {e}")));
+                }
+                cx.notify();
+            }
+            SysAct::SetFreeMem(free_memory) => {
+                let cur = self.service.model_preferences();
+                self.save_model_preferences(ModelPreferences { free_memory, ..cur }, cx);
+            }
+            SysAct::SetProofFresh(proof_freshness) => {
+                let cur = self.service.model_preferences();
+                self.save_model_preferences(ModelPreferences { proof_freshness, ..cur }, cx);
+            }
+            SysAct::SetVenice(venice_all_tiers) => {
+                let cur = self.service.model_preferences();
+                self.save_model_preferences(ModelPreferences { venice_all_tiers, ..cur }, cx);
+            }
+            SysAct::SetKvPersist(v) => self.set_kv_cache_persist_from_settings(v, cx),
+            SysAct::ShredKv => self.trigger_kv_cache_shred_async(cx),
+            SysAct::SetAgentTooltips(v) => { self.update_settings_prefs(cx, |pr| pr.show_agent_tooltips = v); }
+            SysAct::OpenRestore => self.update_settings_ui(cx, |u| u.restore_confirm_open = true),
+            SysAct::SetSpendGuard(v) => self.set_spend_guard(v, cx),
+            SysAct::RetrySpendSave => {
+                let cur = self.service.door_gateway_spend_policy();
+                self.update_settings_prefs(cx, |pr| {
+                    pr.spend_guard_enabled = cur.enabled;
+                    pr.daily_cap_micro_usd = cur.daily_limit_micro_usd;
+                });
+            }
+            SysAct::SetRewrite(m) => self.apply_door_pref(None, Some(m), cx),
+            SysAct::SetRewriteOn(v) => self.apply_door_pref(None, Some(if v { RM::Review } else { RM::Off }), cx),
+            SysAct::CommitPort => self.commit_settings_field(F::DoorPort, w, cx),
+            SysAct::OpenFeedback => { self.open_settings_at(A::Feedback, w, cx); }
+            SysAct::ReprobeHelpers => {
+                cx.set_global(DevHelperProbeGlobal { probed: true, entries: run_dev_helper_probe() });
+                cx.notify();
+            }
+            SysAct::SetBreakUi(m) => self.set_break_ui_mode(m, cx),
+            SysAct::SetNarrow320(v) => self.update_settings_ui(cx, |u| u.narrow_preview_320 = v),
+            SysAct::SetMigPlatform(pl) => self.update_settings_ui(cx, |u| u.migration_platform = pl),
+            SysAct::SetMigLocked(v) => self.update_settings_ui(cx, |u| u.migration_sim_locked = v),
+            SysAct::RunMigration(sim) => {
+                let base = if sim {
+                    self.service.db_path().parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf()
+                } else {
+                    cloak_core::storage::default_data_dir()
+                };
+                self.update_settings_ui(cx, |u| u.run_migration_dry_run(&base, sim));
+            }
+            SysAct::CycleChrome => self.update_settings_ui(cx, |u| {
+                for _ in 0..10 {
+                    let g = u.chrome_manager.show(TransientSurfaceKind::CommandWheel, true);
+                    u.chrome_manager.hide(TransientSurfaceKind::CommandWheel, Some(g));
+                }
+                if let Some(sl) = u.chrome_manager.slot(TransientSurfaceKind::CommandWheel) {
+                    u.chrome_preview_notice = Some(format!(
+                        "CommandWheel cached handle: allocs={}, reuses={}, hide_purges={}, sensitive={}",
+                        sl.alloc_count, sl.reuse_count, sl.hide_purge_count, sl.has_sensitive_state
+                    ));
+                }
+            }),
+            SysAct::PreviewTripwire => {
+                if !self.session.read(cx).locked {
+                    self.update_settings_ui(cx, |u| {
+                        u.tripwire_hud.enqueue(
+                            TripwirePrompt {
+                                id: "preview-tripwire-1".into(),
+                                app_name: "Claude Code".into(),
+                                destination: "Venice".into(),
+                                secret_kinds: vec!["OpenAI API Key".into(), "Env Secret".into()],
+                                can_reroute_local: true,
+                                remaining_ms: 8000,
+                                total_ms: 8000,
+                                is_preview: true,
+                            },
+                            &mut u.chrome_manager,
+                        );
+                    });
+                }
+            }
+            SysAct::ResolveTripwire(g, dec, msg) => self.update_settings_ui(cx, |u| {
+                let _ = u.tripwire_hud.resolve(g, dec, &mut u.chrome_manager);
+                u.chrome_preview_notice = Some(msg.into());
+            }),
+            SysAct::ToggleWheel => { let _ = self.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx); }
+            SysAct::ToggleQuickBar => { let _ = self.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx); }
+        }
+    }
+
     fn set_kv_cache_persist_from_settings(&mut self, persist: bool, cx: &mut Context<Self>) {
         if self.session.read(cx).locked {
             return;
         }
         let (svc, wid) = (self.service.clone(), self.window_id.clone());
-        self.spawn_settings_guarded(
+        let (g, abort) = SettingsGlobal::bump_slot(
+            &self.window_id,
+            &self.service.db_path(),
             AsyncSlot::KvToggle,
+            true,
+            cx,
+        );
+        let ok = spawn_guarded(
+            self,
+            cx,
+            &self.service,
+            (&abort, None),
+            move |ws, cx| {
+                (SettingsGlobal::slot_gen(&ws.window_id, AsyncSlot::KvToggle, cx) == Some(g))
+                    .then(|| GuardToken::from_session(ws.session.read(cx), g, None, false))?
+            },
             async move { svc.kv_cache_set_sealed_persist(persist) },
             move |this, res, cx| {
+                if !SettingsGlobal::finish_slot_if_current(&wid, AsyncSlot::KvToggle, g, cx) {
+                    return;
+                }
                 let (snap, msg) = match res {
-                    Ok(snap) => (
-                        snap.clone(),
+                    Ok(s) => (
+                        s.clone(),
                         format!(
                             "Encrypted KV cache updated: {} ({}).",
-                            snap.active_mode.label(),
+                            s.active_mode.label(),
                             Format::pick(
-                                snap.requested_sealed_persist,
+                                s.requested_sealed_persist,
                                 "sealed persistence on",
                                 "ephemeral default"
                             )
                         ),
                     ),
-                    Err(err) => (this.service.kv_cache_snapshot(), err),
+                    Err(e) => (this.service.kv_cache_snapshot(), e),
                 };
                 let req = snap.requested_sealed_persist;
                 sync_local_kv_snapshot(&wid, snap, cx);
                 this.update_settings_prefs(cx, |p| p.persist_kv_cache = req);
-                this.update_settings_ui(cx, |ui| ui.d.status_banner = Some(msg));
+                this.update_settings_ui(cx, |u| u.status_banner = Some(msg));
             },
-            cx,
         );
+        if !ok {
+            SettingsGlobal::finish_slot_if_current(&self.window_id, AsyncSlot::KvToggle, g, cx);
+        }
         cx.notify();
     }
 
@@ -169,7 +375,8 @@ impl WorkspaceWindow {
         let caps = PlatformCapabilities::current();
         let id = crate::updater::current_bundle_identity(cx);
         let report = redact_diagnostic_text(&format!(
-            "{} {}\n{} ({})\nProfile {}\nOffline {}\nConnected Apps port {}\nProviders {}\nLocal models {}\nOffline packs {}\nCatalog {}",
+            "{} {}\n{} ({})\nProfile {}\nOffline {}\nConnected Apps port {}\n\
+             Providers {}\nLocal models {}\nOffline packs {}\nCatalog {}",
             id.display_name,
             id.display_version(),
             caps.os,
@@ -182,40 +389,52 @@ impl WorkspaceWindow {
             snap.offline_packs.len(),
             snap.catalog_revision
         ));
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let text = report.clone();
-            let done = Btn::ghost("settings-close-report", "Done", |_, w, cx| {
-                w.close_dialog(cx)
-            })
-            .with_variant(ButtonVariant::Default)
-            .small();
-            let copy =
-                CopySecretButton::labeled("settings-copy-report", "Copy Report", text, false)
-                    .primary()
-                    .small();
-            let body = ConfirmSheet::clamped_scroll("settings-report-scroll", window)
-                .gap_2()
-                .child(UiSurface::quiet(
-                    "Review this local report before sharing it. Nothing has been sent.",
-                    cx,
-                ))
-                .child(
-                    div()
-                        .id("settings-report-text")
-                        .flex_shrink_0()
-                        .rounded(px(ThemeTokens::RADIUS_ROW))
-                        .bg(cx.theme().secondary)
-                        .p_3()
-                        .text_sm()
-                        .child(report.clone()),
-                );
-            ConfirmSheet::dialog(dialog, "Diagnostic Report", 472.)
-                .child(body)
-                .footer(UiSurface::bar().justify_end().child(done).child(copy))
-        });
+        self.open_settings_dialog(
+            "Diagnostic Report",
+            472.,
+            true,
+            window,
+            cx,
+            move |_, w, cx| {
+                let done = Btn::ghost("settings-close-report", "Done", |_, w, cx| {
+                    w.close_dialog(cx)
+                })
+                .with_variant(ButtonVariant::Default)
+                .small();
+                let copy = CopySecretButton::labeled(
+                    "settings-copy-report",
+                    "Copy Report",
+                    report.clone(),
+                    false,
+                )
+                .primary()
+                .small();
+                let body = ConfirmSheet::clamped_scroll("settings-report-scroll", w)
+                    .gap_2()
+                    .child(UiSurface::quiet(
+                        "Review this local report before sharing it. Nothing has been sent.",
+                        cx,
+                    ))
+                    .child(
+                        UiSurface::inset_text(report.clone(), false, cx)
+                            .id("settings-report-text")
+                            .flex_shrink_0()
+                            .p_3()
+                            .text_sm()
+                            .bg(cx.theme().secondary),
+                    )
+                    .into_any_element();
+                let footer = ActionBar::new("settings-report-actions")
+                    .secondary(done)
+                    .primary(copy)
+                    .render(cx)
+                    .into_any_element();
+                (body, footer)
+            },
+        );
     }
 
-    fn build_status_model(&self, p: &mut PageBuilder<'_, '_>) {
+    fn add_status_model_sec(&self, p: &mut Page<SysAct>) {
         let Ok(pin) = cloak_core::models::rewording_model() else {
             return;
         };
@@ -239,37 +458,35 @@ impl WorkspaceWindow {
                 sess.security_profile,
                 sess.offline_session_enforced,
             );
-        let msg = if blocked {
-            Some(
-                Format::pick(
-                    sess.offline_session_enforced,
-                    "Turn off Offline Session to download this model.",
-                    "Choose All modes in General to download this model, or import it from disk.",
-                )
-                .into(),
-            )
-        } else {
-            active
-                .map(|d| {
-                    let v = d.view();
-                    match (v.progress_percent(), v.last_progress.as_ref()) {
-                        (Some(n), Some(p)) if p.overall_total_bytes > 0 => format!(
-                            "Downloading model… {} / {} ({n}%)",
-                            cloak_ui_kit::format_bytes(p.overall_bytes_downloaded),
-                            cloak_ui_kit::format_bytes(p.overall_total_bytes),
-                        ),
-                        (Some(n), _) => format!("Downloading model… {n}%"),
-                        (None, _) => "Downloading model…".into(),
-                    }
-                })
-                .or_else(|| {
-                    state.status_notice.clone().filter(|s| {
-                        s.contains(&pin.label)
-                            || s.contains(&pin.name)
-                            || state.blocked_download_label.as_deref() == Some(&pin.label)
+        let msg =
+            if blocked {
+                Some(Format::pick(
+                sess.offline_session_enforced,
+                "Turn off Offline Session to download this model.",
+                "Choose All modes in General to download this model, or import it from disk.",
+            ).into())
+            } else {
+                active
+                    .map(|d| {
+                        let v = d.view();
+                        match (v.progress_percent(), v.last_progress.as_ref()) {
+                            (Some(n), Some(pr)) if pr.overall_total_bytes > 0 => format!(
+                                "Downloading model… {} / {} ({n}%)",
+                                Format::bytes(pr.overall_bytes_downloaded),
+                                Format::bytes(pr.overall_total_bytes)
+                            ),
+                            (Some(n), _) => format!("Downloading model… {n}%"),
+                            (None, _) => "Downloading model…".into(),
+                        }
                     })
-                })
-        };
+                    .or_else(|| {
+                        state.status_notice.clone().filter(|s| {
+                            s.contains(&pin.label)
+                                || s.contains(&pin.name)
+                                || state.blocked_download_label.as_deref() == Some(&pin.label)
+                        })
+                    })
+            };
         let dis = busy
             || blocked
             || self.is_any_break_ui_active(p.cx)
@@ -279,30 +496,33 @@ impl WorkspaceWindow {
             pin.total_bytes,
             active.is_some(),
         );
-        let intro = "Tor routes cloud traffic; with rewriting on, Cloak uses this local model \
-                     alongside Tor to reword prompts on your device before sending them to a cloud provider.";
-        let notice = "This download goes directly to huggingface.co and its servers, \
-                      which see your internet address and the file you request.";
-        p.sec("settings-group-rewriter-download", title);
-        p.note("settings-download-intro", intro, false);
-        p.kv("Size", format!("{:.2} GB", size as f64 / 1e9));
-        p.kv("From", "huggingface.co");
-        p.note("settings-download-source", url, false);
-        p.note("settings-download-notice", notice, true);
-        if let Some(m) = msg {
-            p.note("settings-download-message", m, true);
-        }
-        let btn = p
-            .btn(
+        let btn = self
+            .s_btn(
                 "settings-rewriter-download",
                 Format::pick(is_active, "Cancel", "Download"),
                 dis,
-                move |t, _, cx| {
-                    t.handle_rewriter_download(&pin, cx);
-                },
+                move |t, _, cx| t.handle_rewriter_download(&pin, cx),
+                p.cx,
             )
             .primary();
-        p.footer(None, btn);
+        p.sec("settings-group-rewriter-download", title, None);
+        p.note("settings-download-intro",
+            "Tor routes cloud traffic; with rewriting on, Cloak uses this local model alongside Tor \
+             to reword prompts on your device before sending them to a cloud provider.", false);
+        p.kv("Size", format!("{:.2} GB", size as f64 / 1e9));
+        p.kv("From", "huggingface.co");
+        p.note("settings-download-source", url, false);
+        p.note("settings-download-notice",
+            "This download goes directly to huggingface.co and its servers, which see your internet \
+             address and the file you request.", true);
+        if let Some(m) = msg {
+            p.note("settings-download-message", m, true);
+        }
+        let bar = ActionBar::new("settings-rewriter-dl-bar")
+            .padded(true)
+            .primary(btn)
+            .render(p.cx);
+        p.el(bar);
     }
 
     pub(super) fn render_tab_status_proofs(
@@ -314,21 +534,20 @@ impl WorkspaceWindow {
         let break_mode = self.break_ui_mode(cx);
         let (st, _) = self.settings_entry(cx);
         let (sections, bundle, show_proofs, technical) = (
-            st.d.sections.clone(),
-            st.d.verified_bundle.clone(),
-            st.d.show_proofs,
-            st.d.show_technical,
+            st.sections.clone(),
+            st.verified_bundle.clone(),
+            st.show_proofs,
+            st.show_technical,
         );
-        let alert_status = match &st.d.last_notification_test {
+        let alert_status = match &st.last_notification_test {
             Some(("security", t)) => t.clone(),
             _ => "Send a sample alert without changing your proofs or expiry dates.".into(),
         };
         let door = self.service.door_gateway_snapshot();
         let port = door.bound_port.unwrap_or(door.configured_port);
         let caps = PlatformCapabilities::current();
-        let expiry_dis = sess.locked
-            || break_mode != BreakUiMode::Normal
-            || self.service.has_external_readonly_host();
+        let expiry_dis =
+            sess.locked || break_mode != BM::Normal || self.service.has_external_readonly_host();
         let release = crate::updater::current_bundle_identity(cx);
         let sample = cloak_desktop_service::sample_process_memory_mib();
         let mem = sample
@@ -343,14 +562,19 @@ impl WorkspaceWindow {
             crate::updater::UpdaterState::UpToDate { .. } => "Up to date",
             _ => "Update available",
         };
-        let packs = self.render_runtime_packs_col(narrow, break_mode, cx);
-        let verify_rows = self.verification_rows(narrow, cx);
-
-        let mut p = self.page_builder(narrow, sections, cx);
+        let mut p = Page::with_act(
+            self,
+            "settings-pane-status-proofs",
+            sections,
+            narrow,
+            false,
+            Self::run_sys_act,
+            cx,
+        );
         if !door.rewrite.model_installed {
-            self.build_status_model(&mut p);
+            self.add_status_model_sec(&mut p);
         }
-        p.bare_at("settings-group-status", SettingsAnchor::StatusAndProofs);
+        p.sec("settings-group-status", "", Some(A::StatusAndProofs));
         for (k, v) in [
             ("Release", release.display_version()),
             ("Rewriter", door.rewrite.model_label.clone()),
@@ -359,72 +583,67 @@ impl WorkspaceWindow {
         ] {
             p.kv(k, v);
         }
-        let b = p.act(
-            "settings-open-proofs",
-            Format::pick(show_proofs, "Hide", "Open…"),
-            |t, _, cx| t.tog_ui(cx, |u| &mut u.d.l.show_proofs),
-        );
-        p.lbl("Trust & Proofs", b);
-        p.mark_last(SettingsAnchor::TrustProofs);
-        let b = p.act(
-            "settings-gen-diagnostics",
-            "Create Report…",
-            |t, w, cx| t.open_diagnostic_report(w, cx),
-        );
-        p.lbl("Diagnostics", b);
-        let b = p.btn(
-            "settings-replay-onboarding",
-            "Open…",
-            sess.locked,
-            |t, w, cx| {
-                t.in_workspace(w, cx, |ws, w, cx| ws.replay_onboarding_and_tour(w, cx));
-            },
-        );
-        p.lbl("Welcome", b);
-        p.mark_last(SettingsAnchor::Onboarding);
-        let b = p.act("settings-credits", "Open…", |_, w, cx| {
-            w.open_dialog(cx, |d, w, _| {
-                let md = include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../../THIRD_PARTY_NOTICES.md"
-                ))
-                .into();
-                ConfirmSheet::dialog(d, "Credits", 580.).child(
-                    ConfirmSheet::clamped_scroll("settings-credits-scroll", w)
-                        .child(md_row("settings-attribution", md)),
-                )
-            });
-        });
-        p.lbl("Credits", b);
+        for (a, t, id, lbl, dis, act) in [
+            (
+                Some(A::TrustProofs),
+                "Trust & Proofs",
+                "settings-open-proofs",
+                Format::pick(show_proofs, "Hide", "Open…"),
+                false,
+                SysAct::ToggleProofs,
+            ),
+            (
+                None,
+                "Diagnostics",
+                "settings-gen-diagnostics",
+                "Create Report…",
+                false,
+                SysAct::OpenDiag,
+            ),
+            (
+                Some(A::Onboarding),
+                "Welcome",
+                "settings-replay-onboarding",
+                "Open…",
+                sess.locked,
+                SysAct::ReplayOnb,
+            ),
+            (
+                None,
+                "Credits",
+                "settings-credits",
+                "Open…",
+                false,
+                SysAct::Credits,
+            ),
+        ] {
+            p.act_row(a, (t, ""), (id, lbl, dis), act);
+        }
 
         if show_proofs {
-            p.sec("settings-group-trust-bundle", "Trust & Proofs");
-            let v_btn = p
-                .act(
-                    "settings-verify-trust-bundle",
-                    "Build & Verify Bundle",
-                    |t, _, cx| {
-                        let prof = t.session.read(cx).security_profile;
-                        let rel = crate::updater::current_bundle_identity(cx).display_version();
-                        t.update_settings_ui(cx, |u| u.generate_and_verify_trust_bundle(prof, rel));
-                    },
-                )
-                .primary();
-            p.row(
-                "Verify a sample receipt bundle",
-                "Uses a local example to check the receipt format and digest. \
-                 No chat or provider activity is included.",
-                v_btn,
+            let v_btn = p.b(
+                "settings-verify-trust-bundle",
+                "Build & Verify Bundle",
+                BStyle::Pri,
+                false,
+                SysAct::VerifyBundle,
             );
             let exp_btn = p
                 .btn(
                     "settings-expiry-test",
                     "Send Test Alert",
                     expiry_dis,
-                    |t, _, cx| t.send_test_alert(true, cx),
+                    SysAct::TestExpiry,
                 )
                 .accessibility_label(format!("Send Test Alert. {alert_status}"));
-            p.row("Expiry notifications", &alert_status, exp_btn);
+            p.sec("settings-group-trust-bundle", "Trust & Proofs", None);
+            p.row(
+                "Verify a sample receipt bundle",
+                "Uses a local example to check the receipt format and digest. \
+                 No chat or provider activity is included.",
+                v_btn,
+            );
+            p.row("Expiry notifications", alert_status, exp_btn);
             if let Some(b) = bundle {
                 let sub = format!(
                     "{} · SHA-256 {} · {}",
@@ -432,38 +651,41 @@ impl WorkspaceWindow {
                     Format::middle_truncate(&b.bundle_sha256, 32),
                     b.check.honesty_summary()
                 );
-                p.row_qv(
+                p.kv_sub(
                     Format::pick(
                         b.check.is_intact(),
                         "Integrity digest matches (unkeyed SHA-256)",
                         "Verification flagged mismatch",
                     ),
-                    &sub,
-                    receipt_schema_version_label(),
+                    sub,
+                    format!("v{RECEIPT_SCHEMA_VERSION}"),
                 );
-                p.md(
+                p.el(md_row(
                     "trust-bundle-preview",
                     format!("```json\n{}\n```", b.pretty_preview),
-                );
+                ));
             }
         }
-        p.standalone(packs);
-        p.sec_at(
+        let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
+        p.free(packs_col);
+        p.sec(
             "settings-group-verification",
             "Verification",
-            SettingsAnchor::Verification,
+            Some(A::Verification),
         );
-        p.extend(verify_rows);
-        p.sec("settings-group-encryption", "Encryption");
+        for r in self.verification_rows(narrow, p.cx) {
+            p.el(r);
+        }
+        p.sec("settings-group-encryption", "Encryption", None);
         p.kv("NEAR", "None yet");
-        let tech_btn = p
-            .act(
-                "settings-technical-details",
-                Format::pick(technical, "Hide Technical Details", "Technical Details"),
-                |t, _, cx| t.tog_ui(cx, |u| &mut u.d.show_technical),
-            )
-            .ghost();
-        p.standalone(tech_btn);
+        let tech_btn = p.b(
+            "settings-technical-details",
+            Format::pick(technical, "Hide Technical Details", "Technical Details"),
+            BStyle::Ghost,
+            false,
+            SysAct::ToggleTech,
+        );
+        p.free(tech_btn);
 
         if technical {
             let catalog = formal_verification_catalog();
@@ -473,85 +695,83 @@ impl WorkspaceWindow {
                 "windows" => WindowsConfinementAdapter.probe_status(),
                 _ => LinuxConfinementAdapter.probe_status(),
             };
-            let specs_body = if spec_rows.is_empty() {
-                v_flex().p_4().items_center().child(UiSurface::quiet(
-                    "No formal verification entries in this dataset.",
-                    p.cx,
-                ))
-            } else {
-                let (count, data) = (spec_rows.len(), Rc::new(spec_rows));
-                let (tcap, scap) = if narrow { (24, 30) } else { (54, 78) };
-                v_flex().w_full().child(
-                    uniform_list("settings-formal-specs-list", count, move |range, _, cx| {
-                        range
-                            .map(|ix| {
-                                let r = &data[ix];
-                                let tag =
-                                    UiSurface::quiet(format!("{} · {}", r.engine, r.scope), cx);
-                                VirtualList::row(
-                                    ("formal-spec-row", ix),
-                                    58.,
-                                    cx.theme().border,
-                                    Format::middle_truncate(&r.title, tcap),
-                                    Some(Format::middle_truncate(&r.summary, scap).into()),
-                                    tag,
-                                    cx,
-                                )
-                            })
-                            .collect()
-                    })
-                    .h(px(260.)),
-                )
-            };
-            let metrics = [
-                (
-                    "CloakDoor Loopback",
-                    format!("localhost:{port}"),
-                    door_gateway_short_status(&door).to_owned(),
-                ),
-                (
-                    "Policy Epoch / Gen",
-                    format!("{} / {}", sess.policy_epoch, sess.service_generation),
-                    format!("OS: {} ({})", caps.os, caps.arch),
-                ),
-                (
-                    "Confinement",
-                    Format::pick(conf.available, "Ready", "Degraded").to_owned(),
-                    conf.vm_hypervisor_label.to_owned(),
-                ),
-            ];
-            let m_el = MetricStrip::tuples(metrics, p.cx);
-            let h_el = UiSurface::section_header(
-                "Formal Verification Catalog (Dynamic from cloak-core)",
-                Some((headline).into()),
+            let strip = MetricStrip::tuples(
+                [
+                    (
+                        "CloakDoor Loopback",
+                        format!("localhost:{port}"),
+                        door_gateway_short_status(&door).to_owned(),
+                    ),
+                    (
+                        "Policy Epoch / Gen",
+                        format!("{} / {}", sess.policy_epoch, sess.service_generation),
+                        format!("OS: {} ({})", caps.os, caps.arch),
+                    ),
+                    (
+                        "Confinement",
+                        Format::pick(conf.available, "Ready", "Degraded").to_owned(),
+                        conf.vm_hypervisor_label.to_owned(),
+                    ),
+                ],
                 p.cx,
             );
-            let b_el = PostureBanner::new(
+            let hdr = UiSurface::section_header(
+                "Formal Verification Catalog (Dynamic from cloak-core)",
+                Some(headline.into()),
+                p.cx,
+            );
+            let disc = PostureBanner::new(
                 NoticeTone::Neutral,
                 "Scope Boundary (Design-Time Verification)",
             )
             .body(catalog.scope_disclaimer)
             .render(p.cx);
-            let g_el = UiSurface::group_box("settings-group-formal-catalog", p.cx)
-                .flex_shrink_0()
-                .child(specs_body);
-            p.standalone(m_el);
-            p.standalone(h_el);
-            p.standalone(b_el);
-            p.standalone(g_el);
+            let specs_el = if spec_rows.is_empty() {
+                EmptyState::quiet_group(
+                    "settings-group-formal-catalog",
+                    "No formal verification entries in this dataset.",
+                    p.cx,
+                )
+            } else {
+                let (count, data) = (spec_rows.len(), Rc::new(spec_rows));
+                let (tcap, scap) = if narrow { (24, 30) } else { (54, 78) };
+                let list =
+                    uniform_list("settings-formal-specs-list", count, move |range, _, cx| {
+                        range
+                            .map(|ix| {
+                                let (t, s, tag) = &data[ix];
+                                VirtualList::row(
+                                    ("formal-spec-row", ix),
+                                    58.,
+                                    cx.theme().border,
+                                    Format::middle_truncate(t, tcap),
+                                    Some(Format::middle_truncate(s, scap).into()),
+                                    UiSurface::quiet(tag.clone(), cx),
+                                    cx,
+                                )
+                            })
+                            .collect()
+                    })
+                    .size_full();
+                VirtualList::fixed("settings-group-formal-catalog", 260., list, p.cx)
+            };
+            p.free(strip);
+            p.free(hdr);
+            p.free(disc);
+            p.free(specs_el.flex_shrink_0());
         }
-        p.finish("settings-pane-status-proofs")
+        p.finish()
     }
 
     pub(super) fn render_runtime_packs_col(
         &self,
         narrow: bool,
-        break_mode: BreakUiMode,
+        break_mode: BM,
         cx: &mut Context<Self>,
     ) -> Div {
         let policy = PackPolicy::from_session(self.session.read(cx));
         let ui = self.settings_entry(cx).0;
-        let (expanded, fallback) = (ui.d.expanded_packs.clone(), ui.d.pack_notice.clone());
+        let (expanded, fallback) = (ui.expanded_packs, ui.pack_notice.clone());
         let notice = RuntimePacksGlobal::notice(&self.window_id, cx).or(fallback);
         let snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
@@ -560,7 +780,7 @@ impl WorkspaceWindow {
             cx,
         );
         let mut rows = Vec::new();
-        if break_mode == BreakUiMode::Empty {
+        if break_mode == BM::Empty {
             rows.push(
                 muted(12., "No Optional Runtime Packs", cx)
                     .id("settings-packs-empty")
@@ -570,8 +790,8 @@ impl WorkspaceWindow {
                     .into_any_element(),
             );
         } else {
-            let intro = "Cloak works in any combination of Local AI, Cloud, Work, and \
-                         Private Money — install or update only the optional packs you use.";
+            let intro = "Cloak works in any combination of Local AI, Cloud, Work, and Private Money — \
+                         install or update only the optional packs you use.";
             rows.push(
                 muted(10., intro, cx)
                     .px(px(10.))
@@ -579,19 +799,16 @@ impl WorkspaceWindow {
                     .line_height(px(13.))
                     .into_any_element(),
             );
-            for group in RuntimePackGroup::ALL {
-                let (title, sub) = group.meta();
-                let open = expanded.contains(&group);
+            for group in PACK_GROUPS {
+                let (title, sub) = pack_group_meta(group);
+                let bit = 1u8 << (group as u8);
+                let open = (expanded & bit) != 0;
                 let (mut detail, mut status) = (Vec::new(), None);
-                let limit = if break_mode == BreakUiMode::One {
-                    1
-                } else {
-                    usize::MAX
-                };
+                let lim = if break_mode == BM::One { 1 } else { usize::MAX };
                 for &pack in crate::runtime_packs::catalog()
                     .iter()
-                    .filter(|p| p.group == map_pack_group(group))
-                    .take(limit)
+                    .filter(|p| p.group == group)
+                    .take(lim)
                 {
                     let st = snap
                         .statuses
@@ -609,14 +826,14 @@ impl WorkspaceWindow {
                             Btn::Ghost,
                             cx,
                         );
-                        detail.push(resp_row(
-                            narrow,
-                            false,
-                            pack.title,
-                            Some(view.detail.into()),
-                            act,
-                            cx,
-                        ));
+                        detail.push(
+                            Row::new(pack.title)
+                                .subtitle(view.detail)
+                                .stacked(narrow)
+                                .trailing(act)
+                                .render(cx)
+                                .into_any_element(),
+                        );
                     }
                 }
                 let chev = if open {
@@ -637,11 +854,6 @@ impl WorkspaceWindow {
                             .child(title),
                     )
                     .child(muted(10., sub, cx).line_height(px(13.)));
-                let inner = bar0()
-                    .gap(px(10.))
-                    .child(BrandMark::icon(chev, 12.))
-                    .child(meta)
-                    .child(muted(10., status.unwrap_or_else(|| "Optional".into()), cx));
                 rows.push(
                     Button::new(format!("settings-packs-{group:?}"))
                         .ghost()
@@ -651,18 +863,19 @@ impl WorkspaceWindow {
                         .py(px(13.))
                         .aria_expanded(open)
                         .accessibility_label(title)
-                        .child(inner)
+                        .child(
+                            hrow(10.)
+                                .child(BrandMark::icon(chev, 12.))
+                                .child(meta)
+                                .child(muted(10., status.unwrap_or_else(|| "Optional".into()), cx)),
+                        )
                         .on_click(cx.listener(move |t, _, _, cx| {
-                            t.update_settings_ui(cx, |ui| {
-                                if !ui.d.expanded_packs.remove(&group) {
-                                    ui.d.expanded_packs.insert(group);
-                                }
-                            });
+                            t.update_settings_ui(cx, |u| u.expanded_packs ^= bit)
                         }))
                         .into_any_element(),
                 );
                 rows.extend(detail);
-                if break_mode == BreakUiMode::One {
+                if break_mode == BM::One {
                     break;
                 }
             }
@@ -678,36 +891,27 @@ impl WorkspaceWindow {
                 cx,
             )
             .ghost();
-        let heading = div()
-            .px(px(10.))
-            .text_size(px(13.))
-            .line_height(px(16.))
-            .font_semibold()
-            .child("Optional Runtime Packs");
-        let sec_el = col_shrink()
-            .gap(px(10.))
-            .child(heading)
-            .child(UiSurface::group_rows("settings-optional-packs", rows, cx));
-        let footer = UiSurface::bar()
-            .px(px(10.))
-            .child(
-                muted(
-                    10.,
-                    "All runtime packs are optional and verified against the release manifest.",
-                    cx,
-                )
-                .flex_1()
-                .min_w_0(),
-            )
-            .child(info_btn(
+        let footer = ActionBar::new("settings-packs-footer")
+            .leading(muted(
+                10.,
+                "All runtime packs are optional and verified against the release manifest.",
+                cx,
+            ))
+            .secondary(info_btn(
                 "settings-packs",
                 "Optional Runtime Packs",
                 help,
                 cx,
             ))
-            .child(rescan);
-        col_shrink()
-            .gap(px(6.))
+            .secondary(rescan)
+            .render(cx)
+            .px(px(10.));
+        let card = FormPageBuilder::new("settings-optional-packs-wrap")
+            .section("settings-optional-packs", "Optional Runtime Packs", cx)
+            .rows(rows)
+            .finish(cx);
+        col(6.)
+            .flex_shrink_0()
             .when(
                 matches!(self.settings_presentation, super::Presentation::Inline),
                 |el| el.child(self.mount_runtime_packs_lifecycle_hook(cx)),
@@ -719,7 +923,7 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .child(sec_el)
+            .child(card)
             .child(footer)
     }
 
@@ -729,20 +933,19 @@ impl WorkspaceWindow {
         }
     }
 
-    fn cover_log(&self, dis: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn cover_log(&self, p: &mut Page<SysAct>, dis: bool) -> AnyElement {
         let entries = self.service.cover_entries();
         let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
         let recent = entries.iter().any(|e| {
             chrono::DateTime::parse_from_rfc3339(&e.timestamp).is_ok_and(|dt| dt >= cutoff)
         });
-        let mut body = col0()
+        let mut body = col(4.)
             .id("settings-cover-log")
             .h(px(123.))
             .overflow_y_scroll()
-            .gap_1()
             .text_size(px(11.))
             .font_features(ThemeTokens::tabular_nums())
-            .text_color(cx.theme().muted_foreground);
+            .text_color(p.cx.theme().muted_foreground);
         body = if entries.is_empty() {
             body.justify_end()
                 .child("Nothing yet. Turn on Cover traffic while Cloak runs to see each request.")
@@ -760,45 +963,30 @@ impl WorkspaceWindow {
                 ))
             }))
         };
-        let clear_btns = [
-            (
-                "cover-clear-hour",
-                "Clear Last Hour",
-                CoverLogClear::LastHour,
-                !recent,
-            ),
-            (
-                "cover-clear-all",
-                "Clear All",
-                CoverLogClear::All,
-                entries.is_empty(),
-            ),
-        ]
-        .map(|(id, lbl, which, empty)| {
-            self.s_btn(
-                id,
-                lbl,
-                dis || empty,
-                move |t, _, cx| {
-                    if let Err(e) = t.service.clear_cover_entries(which) {
-                        t.update_settings_ui(cx, |s| {
-                            s.d.status_banner = Some(format!("Could not clear cover log. {e}"))
-                        });
-                    }
-                    cx.notify();
-                },
-                cx,
-            )
-        });
-        let bar = bar0()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(muted(11., Format::plural(entries.len(), "entry", "entries"), cx).flex_1())
-            .children(clear_btns);
-        col0()
+        let b_hr = p.btn(
+            "cover-clear-hour",
+            "Clear Last Hour",
+            dis || !recent,
+            SysAct::ClearCover(CoverLogClear::LastHour),
+        );
+        let b_all = p.btn(
+            "cover-clear-all",
+            "Clear All",
+            dis || entries.is_empty(),
+            SysAct::ClearCover(CoverLogClear::All),
+        );
+        let bar = ActionBar::new("settings-cover-log-bar")
+            .leading(muted(
+                11.,
+                Format::plural(entries.len(), "entry", "entries"),
+                p.cx,
+            ))
+            .secondary(b_hr)
+            .secondary(b_all)
+            .render(p.cx);
+        col(8.)
             .px(px(10.))
             .py(px(8.))
-            .gap(px(8.))
             .child(body)
             .child(bar)
             .into_any_element()
@@ -845,7 +1033,7 @@ impl WorkspaceWindow {
                 svc.door_gateway_apply_config(DoorGatewayConfig {
                     port: Some(cloak_core::DEFAULT_DOOR_PORT),
                     cover_traffic: Some(true),
-                    rewrite_mode: Some(FirewallRewriteMode::Review),
+                    rewrite_mode: Some(RM::Review),
                     ..Default::default()
                 })
             },
@@ -863,29 +1051,32 @@ impl WorkspaceWindow {
         let break_mode = self.break_ui_mode(cx);
         let (st, prefs) = self.settings_entry(cx);
         let (sections, prefs, inputs, spend_err, restore_open) = (
-            st.d.sections.clone(),
+            st.sections.clone(),
             prefs.clone(),
             st.inputs.clone(),
-            st.d.spend_error.clone(),
-            st.d.restore_confirm_open,
+            st.spend_error.clone(),
+            st.restore_confirm_open,
         );
-        let in_break = break_mode != BreakUiMode::Normal;
+        let in_break = break_mode != BM::Normal;
         let door = self.service.door_gateway_snapshot();
         let active_port = door.bound_port.unwrap_or(door.configured_port);
         let policy = PackPolicy::from_session(&sess);
         let readonly = in_break || sess.locked || self.service.has_external_readonly_host();
-
-        let mut p = self.page_builder(narrow, sections, cx);
-        p.sec_at(
-            "settings-group-cover-traffic",
-            "Cover Traffic",
-            SettingsAnchor::CoverTraffic,
+        let mut p = Page::with_act(
+            self,
+            "settings-pane-advanced",
+            sections,
+            narrow,
+            prefs.show_agent_tooltips,
+            Self::run_sys_act,
+            cx,
         );
+
         let cover = &door.cover_traffic;
         let cover_locked = readonly
             || door.paranoid.enabled
             || policy.offline
-            || sess.security_profile != SecurityProfile::PrivateCloud;
+            || sess.security_profile != SP::PrivateCloud;
         let cover_note = if !cover_locked {
             cover.detail.clone()
         } else if door.paranoid.enabled {
@@ -894,9 +1085,9 @@ impl WorkspaceWindow {
             "Paused while Offline Session is active.".into()
         } else {
             match sess.security_profile {
-                SecurityProfile::LocalOnly => "Off while Local only is active.",
-                SecurityProfile::AnonCloud => "Required with Anon only (Tor).",
-                SecurityProfile::PrivateCloud => {
+                SP::LocalOnly => "Off while Local only is active.",
+                SP::AnonCloud => "Required with Anon only (Tor).",
+                SP::PrivateCloud => {
                     "Periodically fetches allow-listed public web pages over isolated Tor circuits."
                 }
             }
@@ -904,77 +1095,60 @@ impl WorkspaceWindow {
         };
         let cover_on = !policy.offline
             && (door.paranoid.enabled
-                || sess.security_profile == SecurityProfile::AnonCloud
-                || (cover.configured_enabled
-                    && sess.security_profile == SecurityProfile::PrivateCloud));
+                || sess.security_profile == SP::AnonCloud
+                || (cover.configured_enabled && sess.security_profile == SP::PrivateCloud));
         let cover_sw = p
-            .sw(
+            .sw_act(
                 "settings-cover-traffic",
                 cover_on,
                 cover_locked,
                 "Tor cover traffic",
-                |t, v, cx| t.apply_door_pref(Some(v), None, cx),
+                SysAct::SetCover,
             )
             .small();
-        p.spec_info(
+        let cover_log = self.cover_log(&mut p, readonly);
+        p.sec(
+            "settings-group-cover-traffic",
+            "Cover Traffic",
+            Some(A::CoverTraffic),
+        );
+        p.spec(
             &cloak_core::ui_settings_spec::SETTING_COVER_TRAFFIC,
             cover_on,
             cover_locked,
-            prefs.show_agent_tooltips,
             cover_sw,
         );
         p.note("settings-cover-traffic-honesty", cover_note, true);
-        let log = self.cover_log(readonly, p.cx);
-        p.push(log);
+        p.el(cover_log);
 
-        p.sec_at("settings-group-models", "Models", SettingsAnchor::Models);
         let models = self.service.model_preferences();
-        let mem_choices = [
-            ("After 2 minutes", FreeMemory::TwoMinutes),
-            ("After 5 minutes", FreeMemory::FiveMinutes),
-            ("After 15 minutes", FreeMemory::FifteenMinutes),
-            ("After 1 hour", FreeMemory::OneHour),
-            ("Never", FreeMemory::Never),
-        ]
-        .map(|(l, free_memory)| {
-            (
-                l,
-                ModelPreferences {
-                    free_memory,
-                    ..models
-                },
-            )
-        })
-        .to_vec();
-        let proof_choices = [
-            ("Every message", ProofFreshness::EveryMessage),
-            ("10 minutes", ProofFreshness::TenMinutes),
-            ("1 hour", ProofFreshness::OneHour),
-        ]
-        .map(|(l, proof_freshness)| {
-            (
-                l,
-                ModelPreferences {
-                    proof_freshness,
-                    ..models
-                },
-            )
-        })
-        .to_vec();
-        let mem_menu = self.dropdown(
-            ("settings-free-memory", "Free memory"),
-            mem_choices,
-            (models, readonly, false),
-            |t, n, cx| t.save_model_preferences(n, cx),
-            p.cx,
+        let mem_menu = p.drop_act(
+            "settings-free-memory",
+            "Free memory",
+            &[
+                ("After 2 minutes", FreeMemory::TwoMinutes),
+                ("After 5 minutes", FreeMemory::FiveMinutes),
+                ("After 15 minutes", FreeMemory::FifteenMinutes),
+                ("After 1 hour", FreeMemory::OneHour),
+                ("Never", FreeMemory::Never),
+            ],
+            (models.free_memory, readonly, false),
+            SysAct::SetFreeMem,
         );
-        let proof_dis = readonly || policy.offline || !sess.security_profile.allows_near();
-        let proof_menu = self.dropdown(
-            ("settings-near-proof", "NEAR hardware check"),
-            proof_choices,
-            (models, proof_dis, false),
-            |t, n, cx| t.save_model_preferences(n, cx),
-            p.cx,
+        let proof_menu = p.drop_act(
+            "settings-near-proof",
+            "NEAR hardware check",
+            &[
+                ("Every message", ProofFreshness::EveryMessage),
+                ("10 minutes", ProofFreshness::TenMinutes),
+                ("1 hour", ProofFreshness::OneHour),
+            ],
+            (
+                models.proof_freshness,
+                readonly || policy.offline || !sess.security_profile.allows_near(),
+                false,
+            ),
+            SysAct::SetProofFresh,
         );
         let kv = self.service.kv_cache_snapshot();
         let kv_busy = readonly
@@ -982,32 +1156,22 @@ impl WorkspaceWindow {
             || SettingsGlobal::is_slot_pending(&self.window_id, AsyncSlot::KvToggle, p.cx);
         let venice_dis = readonly || policy.offline || !sess.security_profile.allows_any_cloud();
         let venice_sw = p
-            .sw(
+            .sw_act(
                 "settings-venice-anonymous",
                 models.venice_all_tiers,
                 venice_dis,
                 "Venice Anonymous",
-                move |t, v, cx| {
-                    t.save_model_preferences(
-                        ModelPreferences {
-                            venice_all_tiers: v,
-                            ..models
-                        },
-                        cx,
-                    );
-                },
+                SysAct::SetVenice,
             )
             .small();
-        let shred = p.btn("settings-shred-kv", "Shred Now", kv_busy, |t, _, cx| {
-            t.trigger_kv_cache_shred_async(cx)
-        });
-        let persist_sw = p
-            .sw(
+        let shred = p.btn("settings-shred-kv", "Shred Now", kv_busy, SysAct::ShredKv);
+        let kv_sw = p
+            .sw_act(
                 "settings-persist-kv",
                 kv.requested_sealed_persist,
                 kv_busy,
                 "Persist encrypted KV cache",
-                |t, v, cx| t.set_kv_cache_persist_from_settings(v, cx),
+                SysAct::SetKvPersist,
             )
             .small();
         let kv_ctrl = h_flex()
@@ -1015,7 +1179,8 @@ impl WorkspaceWindow {
             .gap_2()
             .flex_wrap()
             .child(shred)
-            .child(persist_sw);
+            .child(kv_sw);
+        p.sec("settings-group-models", "Models", Some(A::Models));
         p.info(
             "settings-idle",
             "Free memory",
@@ -1028,18 +1193,16 @@ impl WorkspaceWindow {
             "How long NEAR’s hardware check stays valid before Cloak checks again.",
             proof_menu,
         );
-        p.spec_info(
+        p.spec(
             &cloak_core::ui_settings_spec::SETTING_VENICE_ANONYMOUS,
             models.venice_all_tiers,
             venice_dis,
-            prefs.show_agent_tooltips,
             venice_sw,
         );
-        p.spec_info(
+        p.spec(
             &cloak_core::ui_settings_spec::SETTING_PERSIST_KV_CACHE,
             kv.requested_sealed_persist,
             kv_busy,
-            prefs.show_agent_tooltips,
             kv_ctrl,
         );
         if let Some(err) = kv.last_error {
@@ -1058,68 +1221,70 @@ impl WorkspaceWindow {
             p.note("settings-cache-state", txt, true);
         }
 
-        p.sec_at(
-            "settings-group-agent-tooltips",
-            "Agent Inspection",
-            SettingsAnchor::AgentTooltips,
-        );
         let tip_sw = p
-            .sw(
+            .sw_act(
                 "settings-show-agent-tooltips",
                 prefs.show_agent_tooltips,
                 readonly,
                 "Show Agent Tooltips",
-                |t, v, cx| {
-                    t.update_settings_prefs(cx, |p| p.show_agent_tooltips = v);
-                },
+                SysAct::SetAgentTooltips,
             )
             .small();
-        p.spec_info(
+        p.sec(
+            "settings-group-agent-tooltips",
+            "Agent Inspection",
+            Some(A::AgentTooltips),
+        );
+        p.spec(
             &cloak_core::ui_settings_spec::SETTING_SHOW_AGENT_TOOLTIPS,
             prefs.show_agent_tooltips,
             readonly,
-            prefs.show_agent_tooltips,
             tip_sw,
         );
 
-        p.bare("settings-restore");
-        let rst_ctrl = if restore_open {
-            let ok = p
-                .act("settings-restore-confirm", "Confirm Reset", |t, _, cx| {
-                    t.confirm_restore_defaults(cx)
-                })
-                .danger();
-            let no = p
-                .act("settings-restore-cancel", "Cancel", |t, _, cx| {
-                    t.update_settings_ui(cx, |u| u.d.restore_confirm_open = false)
-                })
-                .ghost();
-            Btn::pair(ok, no).gap_1()
+        if restore_open {
+            let sheet = ConfirmSheet::inline(
+                "settings-restore",
+                NoticeTone::SecurityOrange,
+                "Restore Settings?",
+                Some("Wallets, keys, chats and local models stay on this device.".into()),
+                (
+                    "settings-restore-cancel",
+                    "Cancel",
+                    p.cx.listener(|t, _, _, cx| {
+                        t.update_settings_ui(cx, |u| u.restore_confirm_open = false)
+                    }),
+                ),
+                (
+                    "settings-restore-confirm",
+                    "Confirm Reset",
+                    Btn::Danger,
+                    false,
+                    p.cx.listener(|t, _, _, cx| t.confirm_restore_defaults(cx)),
+                ),
+                p.cx,
+            );
+            p.free(sheet);
         } else {
-            let dis = in_break || self.service.has_external_readonly_host();
-            let b = p.btn(
+            let trigger = p.btn(
                 "settings-restore-trigger",
                 "Restore Defaults…",
-                dis,
-                |t, _, cx| t.update_settings_ui(cx, |u| u.d.restore_confirm_open = true),
+                in_break || self.service.has_external_readonly_host(),
+                SysAct::OpenRestore,
             );
-            h_flex().child(b)
-        };
-        let rst_note = restore_open.then(|| {
-            "Restore Settings? Wallets, keys, chats and local models stay on this device.".into()
-        });
-        p.footer(rst_note, rst_ctrl);
+            let bar = ActionBar::new("settings-restore-bar")
+                .padded(true)
+                .secondary(trigger)
+                .render(p.cx);
+            p.sec("settings-restore", "", None);
+            p.el(bar);
+        }
 
-        p.sec_at(
-            "settings-group-door-spend",
-            "Connected Apps & Spend Guard",
-            SettingsAnchor::SpendGuard,
-        );
         let spend = self.service.door_gateway_spend_policy();
         let eff_daily = match break_mode {
-            BreakUiMode::WorstCase => 999_999_990_000u64,
-            BreakUiMode::Empty => 0,
-            BreakUiMode::One => 1_000_000,
+            BM::WorstCase => 999_999_990_000u64,
+            BM::Empty => 0,
+            BM::One => 1_000_000,
             _ => spend.daily_limit_micro_usd,
         };
         let door_lbl = if door.running {
@@ -1134,31 +1299,19 @@ impl WorkspaceWindow {
             door_gateway_short_status(&door),
             Format::plural(door.requests_handled as usize, "request", "requests")
         );
-        let door_dis = in_break || policy.offline || door.suspended;
         let door_bar = UiSurface::row_wrap().gap_1().children(self.door_btns(
             ("settings-adv-door-toggle", door_lbl, !door.running),
             "settings-adv-door-restart",
-            door_dis,
+            in_break || policy.offline || door.suspended,
             p.cx,
         ));
-        p.wide("CloakDoor Gateway", &door_sub, door_bar);
-        if door.pause_save_pending {
-            p.unsaved_pause(readonly);
-        }
-        if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
-            let b = PostureBanner::new(NoticeTone::ErrorRed, "CloakDoor Error")
-                .body(err.clone())
-                .render(p.cx);
-            p.push(
-                div()
-                    .id("settings-door-error-banner")
-                    .w_full()
-                    .p_2()
-                    .child(b),
-            );
-        } else if let Some(reason) = door.suspend_reason.as_ref() {
-            p.note("settings-door-suspended-note", reason.clone(), true);
-        }
+        p.sec(
+            "settings-group-door-spend",
+            "Connected Apps & Spend Guard",
+            Some(A::SpendGuard),
+        );
+        p.srow("CloakDoor Gateway", door_sub, door_bar);
+        p.door_extras(&door, readonly, true);
         let spend_sub = format!(
             "Daily cap: {} · Monthly: {} · Per-call: {}",
             Format::usd_micros(eff_daily),
@@ -1168,17 +1321,18 @@ impl WorkspaceWindow {
                 .unwrap_or_else(|| "No cap".into()),
             Format::usd_micros(spend.per_call_limit_micro_usd)
         );
-        let spend_sw = p.sw(
+        let sp_sw = p.sw_act(
             "settings-spend-guard-toggle",
             spend.enabled,
             readonly,
             "Enable Spend Guard",
-            |t, v, cx| t.set_spend_guard(v, cx),
+            SysAct::SetSpendGuard,
         );
-        p.row("Enable Spend Guard", &spend_sub, spend_sw);
+        p.row("Enable Spend Guard", spend_sub, sp_sw);
         p.input_save(
-            ("Daily Spend Cap (USD)", spend_err.map(Into::into)),
-            SettingsInputField::DailySpendUsd,
+            "Daily Spend Cap (USD)",
+            spend_err.map(Into::into),
+            F::DailySpendUsd,
             inputs.as_ref(),
             ("settings-daily-spend-save", "Apply Cap", readonly),
         );
@@ -1186,59 +1340,46 @@ impl WorkspaceWindow {
             && (spend.enabled != prefs.spend_guard_enabled
                 || spend.daily_limit_micro_usd != prefs.daily_cap_micro_usd)
         {
-            let retry = p.btn(
-                "settings-save-live-limits",
-                "Retry Save",
-                readonly,
-                |t, _, cx| {
-                    let current = t.service.door_gateway_spend_policy();
-                    t.update_settings_prefs(cx, |p| {
-                        p.spend_guard_enabled = current.enabled;
-                        p.daily_cap_micro_usd = current.daily_limit_micro_usd;
-                    });
-                },
-            );
             let saved = format!(
                 "Saved for restart · {} · Daily cap {}. Retry to save the active limits.",
-                pick(prefs.spend_guard_enabled, "On", "Off"),
-                format_usd_micros(prefs.daily_cap_micro_usd),
+                Format::pick(prefs.spend_guard_enabled, "On", "Off"),
+                Format::usd_micros(prefs.daily_cap_micro_usd)
             );
-            p.row("Active limits differ from saved settings", &saved, retry);
+            p.act_row(
+                None,
+                ("Active limits differ from saved settings", saved),
+                ("settings-save-live-limits", "Retry Save", readonly),
+                SysAct::RetrySpendSave,
+            );
         }
 
-        p.sec_at(
-            "settings-group-prompt-rewriter",
-            "Prompt Rewriter",
-            SettingsAnchor::PromptRewriter,
-        );
         let eff = if policy.offline {
-            SecurityProfile::LocalOnly
+            SP::LocalOnly
         } else {
             sess.security_profile
         };
         let rw = &door.rewrite;
         let rw_btns = UiSurface::row_wrap().gap_1().children(
             [
-                (
-                    FirewallRewriteMode::Review,
-                    "settings-rewrite-review",
-                    "Review",
-                ),
-                (
-                    FirewallRewriteMode::Automatic,
-                    "settings-rewrite-auto",
-                    "Automatic",
-                ),
-                (FirewallRewriteMode::Off, "settings-rewrite-off", "Off"),
+                (RM::Review, "settings-rewrite-review", "Review"),
+                (RM::Automatic, "settings-rewrite-auto", "Automatic"),
+                (RM::Off, "settings-rewrite-off", "Off"),
             ]
             .map(|(m, id, lbl)| {
                 let dis = in_break
-                    || (rw.locked_by_paranoid && m != FirewallRewriteMode::Review)
-                    || (eff.enforces_prompt_rewriting() && m == FirewallRewriteMode::Off);
-                let b = p.btn(id, lbl, dis, move |t, _, cx| {
-                    t.apply_door_pref(None, Some(m), cx)
-                });
-                if rw.mode == m { b.primary() } else { b.ghost() }
+                    || (rw.locked_by_paranoid && m != RM::Review)
+                    || (eff.enforces_prompt_rewriting() && m == RM::Off);
+                p.b(
+                    id,
+                    lbl,
+                    if rw.mode == m {
+                        BStyle::Pri
+                    } else {
+                        BStyle::Ghost
+                    },
+                    dis,
+                    SysAct::SetRewrite(m),
+                )
             }),
         );
         let rw_sub = if rw.locked_by_paranoid {
@@ -1248,22 +1389,12 @@ impl WorkspaceWindow {
         } else {
             "Runs alongside Tor to reword outbound cloud prompts locally with a grammar-constrained model."
         };
-        let rw_sw = p.sw(
+        let rw_sw = p.sw_act(
             "settings-rewrite-toggle",
             rw.enabled,
             in_break || rw.locked_by_paranoid || eff.enforces_prompt_rewriting(),
             "Enable prompt rewriter",
-            |t, v, cx| {
-                t.apply_door_pref(
-                    None,
-                    Some(if v {
-                        FirewallRewriteMode::Review
-                    } else {
-                        FirewallRewriteMode::Off
-                    }),
-                    cx,
-                );
-            },
+            SysAct::SetRewriteOn,
         );
         let rw_status = format!(
             "Status: {} · Model: {} ({}) · llama-server: {} — {}",
@@ -1271,26 +1402,31 @@ impl WorkspaceWindow {
             rw.model_label,
             Format::pick(rw.model_installed, "installed", "not installed"),
             Format::pick(rw.binary_available, "available", "missing"),
-            rw.detail,
+            rw.detail
+        );
+        p.sec(
+            "settings-group-prompt-rewriter",
+            "Prompt Rewriter",
+            Some(A::PromptRewriter),
         );
         p.row("Enable Prompt Rewriter", rw_sub, rw_sw);
-        p.wide(
+        p.srow(
             "Rewriting Mode",
             "Review lets you inspect the reworded prompt before sending; Automatic rewords inline.",
             rw_btns,
         );
         p.note("settings-rewrite-status", rw_status, false);
-        p.finish("settings-pane-advanced")
+        p.finish()
     }
 
-    fn build_dev_migration(
+    fn add_dev_migration_sec(
         &self,
-        p: &mut PageBuilder<'_, '_>,
+        p: &mut Page<SysAct>,
         mig_platform: LegacySourcePlatform,
-        (dev_ns, locked, simulated): (bool, bool, bool),
-        report: Option<cloak_platform::migration::MigrationRunReport>,
+        (dev_ns, locked, sim): (bool, bool, bool),
+        rep: Option<cloak_platform::migration::MigrationRunReport>,
     ) {
-        let plats = seg_btns(
+        let plats = p.choices_act(
             [
                 LegacySourcePlatform::MacOs,
                 LegacySourcePlatform::Windows,
@@ -1298,46 +1434,41 @@ impl WorkspaceWindow {
             ]
             .map(|pl| (pl, format!("mig-plat-{}", pl.label()), pl.label())),
             mig_platform,
-            p.cx,
-            |t, pl, _, cx| t.update_settings_ui(cx, |u| u.migration_platform = pl),
-        );
-        let run = |id: &'static str, lbl: &'static str, sim: bool, p: &mut PageBuilder<'_, '_>| {
-            let b = p.act(id, lbl, move |t, _, cx| {
-                let base = if sim {
-                    t.service
-                        .db_path()
-                        .parent()
-                        .unwrap_or_else(|| std::path::Path::new("."))
-                        .to_path_buf()
-                } else {
-                    cloak_core::storage::default_data_dir()
-                };
-                t.update_settings_ui(cx, |u| u.run_migration_dry_run(&base, sim));
-            });
-            if sim { b.primary() } else { b.ghost() }
-        };
-        let b_sim = run(
-            "mig-run-dry-run",
-            "Simulated Preview (Synthetic Vault)",
-            true,
-            p,
-        );
-        let b_real = run(
-            "mig-run-host-dry-run",
-            "Read-Only Host Vault Check",
             false,
-            p,
+            SysAct::SetMigPlatform,
         );
-        let sim_sw = p.sw(
+        let sim_sw = p.sw_act(
             "mig-sim-locked",
             locked,
             false,
             "Simulate locked keychain",
-            |t, v, cx| t.update_settings_ui(cx, |u| u.d.migration_sim_locked = v),
+            SysAct::SetMigLocked,
         );
         let ns_sub = format!(
             "Namespace: {} · Simulated preview uses a synthetic vault; Live OS check probes real OS secrets read-only.",
             Format::pick(dev_ns, "dev-isolated", "standard")
+        );
+        let b1 = p.b(
+            "mig-run-dry-run",
+            "Simulated Preview (Synthetic Vault)",
+            BStyle::Pri,
+            false,
+            SysAct::RunMigration(true),
+        );
+        let b2 = p.b(
+            "mig-run-host-dry-run",
+            "Read-Only Host Vault Check",
+            BStyle::Ghost,
+            false,
+            SysAct::RunMigration(false),
+        );
+        let mig_sub = "Read-only scan across macOS (.conversation + 14 Keychain services + vaults) \
+                       and Windows/Linux (chat-history.sqlite3).";
+        p.sec_sub(
+            "settings-group-migration",
+            "Lossless Legacy Migration Dry-Run Inspector",
+            mig_sub,
+            Some(A::Migration),
         );
         p.row("Legacy Source Platform", "", plats);
         p.row(
@@ -1345,84 +1476,55 @@ impl WorkspaceWindow {
             "Verifies the migrator halts safely without ever generating a replacement key.",
             sim_sw,
         );
-        p.wide(
-            "Migration Dry-Run & Preview",
-            &ns_sub,
-            UiSurface::row_wrap().gap_1().child(b_sim).child(b_real),
-        );
-        if let Some(rep) = report {
+        p.srow("Migration Dry-Run & Preview", ns_sub, Btn::pair(b1, b2));
+        if let Some(r) = rep {
             let badge = Format::pick(
-                simulated,
+                sim,
                 "Simulated migration preview (synthetic vault — no host files touched)",
                 "Read-only host vault dry-run (live OS store — zero bytes written)",
             );
             let sub = format!(
                 "{} · {} provider keys · {} vault refs · {} unreadable · source untouched={}",
-                rep.summary,
-                rep.inventory.provider_key_count,
-                rep.inventory.vault_reference_count,
-                rep.preserved_unreadable_count,
-                rep.source_preserved_untouched
+                r.summary,
+                r.inventory.provider_key_count,
+                r.inventory.vault_reference_count,
+                r.preserved_unreadable_count,
+                r.source_preserved_untouched
             );
-            p.row_qv(
+            p.kv_sub(
                 format!(
                     "{badge} · {} ({})",
-                    rep.phase.label(),
-                    rep.inventory.platform.label()
+                    r.phase.label(),
+                    r.inventory.platform.label()
                 ),
-                &sub,
-                Format::pick(rep.inventory.safe_to_proceed, "Safe", "Halted safely"),
+                sub,
+                Format::pick(r.inventory.safe_to_proceed, "Safe", "Halted safely"),
             );
         }
     }
 
-    fn build_dev_chrome(
+    fn add_dev_chrome_sec(
         &self,
-        p: &mut PageBuilder<'_, '_>,
+        p: &mut Page<SysAct>,
         locked: bool,
         tray: &TrayPanelModel,
         wheel: &RadialCommandWheelSnapshot,
         (tripwire, tw_gen): (Option<TripwirePrompt>, u64),
         slots: &[cloak_platform::chrome::CachedWindowSlot],
     ) {
-        let cycle = p.act("chrome-cycle-10x", "Run 10× Handle Reuse Cycle", |t, _, cx| {
-            t.update_settings_ui(cx, |u| {
-                for _ in 0..10 {
-                    let g = u.d.chrome_manager.show(TransientSurfaceKind::CommandWheel, true);
-                    u.d.chrome_manager.hide(TransientSurfaceKind::CommandWheel, Some(g));
-                }
-                if let Some(sl) = u.d.chrome_manager.slot(TransientSurfaceKind::CommandWheel) {
-                    u.d.chrome_preview_notice = Some(format!(
-                        "CommandWheel cached handle: allocs={}, reuses={}, hide_purges={}, sensitive={}",
-                        sl.alloc_count, sl.reuse_count, sl.hide_purge_count, sl.has_sensitive_state
-                    ));
-                }
-            });
-        });
-        let tw_btn = p
-            .btn(
-                "chrome-preview-tripwire",
-                Format::pick(locked, "Tripwire HUD (Locked)", "Preview Tripwire HUD"),
-                locked,
-                |t, _, cx| {
-                    if !t.session.read(cx).locked {
-                        t.update_settings_ui(cx, |u| {
-                            let pr = TripwirePrompt {
-                                id: "preview-tripwire-1".into(),
-                                app_name: "Claude Code".into(),
-                                destination: "Venice".into(),
-                                secret_kinds: vec!["OpenAI API Key".into(), "Env Secret".into()],
-                                can_reroute_local: true,
-                                remaining_ms: 8000,
-                                total_ms: 8000,
-                                is_preview: true,
-                            };
-                            u.d.tripwire_hud.enqueue(pr, &mut u.d.chrome_manager);
-                        });
-                    }
-                },
-            )
-            .ghost();
+        let cycle = p.btn(
+            "chrome-cycle-10x",
+            "Run 10× Handle Reuse Cycle",
+            false,
+            SysAct::CycleChrome,
+        );
+        let tw_btn = p.b(
+            "chrome-preview-tripwire",
+            Format::pick(locked, "Tripwire HUD (Locked)", "Preview Tripwire HUD"),
+            BStyle::Ghost,
+            locked,
+            SysAct::PreviewTripwire,
+        );
         let hero_title = format!(
             "Tray Hero: Cloak Incognito {} ({})",
             Format::pick(tray.hero.is_on, "On", "Off"),
@@ -1435,49 +1537,49 @@ impl WorkspaceWindow {
                 .as_ref()
                 .map_or("none (zero duplicate Paused pill)", |(l, _)| l.as_str())
         );
-        p.wide(hero_title, &hero_sub, Btn::pair(cycle, tw_btn).gap_1());
+        p.sec("settings-group-chrome-preview", "", Some(A::Chrome));
+        p.srow(hero_title, hero_sub, Btn::pair(cycle, tw_btn));
         if let Some(tp) = tripwire {
-            let btns = [
-                (
-                    "tripwire-block",
-                    "Block",
-                    true,
+            let b_blk = p.b(
+                "tripwire-block",
+                "Block",
+                BStyle::Danger,
+                false,
+                SysAct::ResolveTripwire(
+                    tw_gen,
                     TripwireDecision::Block,
                     "Tripwire resolved: Blocked safely.",
                 ),
-                (
-                    "tripwire-scrub",
-                    "Scrub & Send",
-                    false,
+            );
+            let b_scr = p.btn(
+                "tripwire-scrub",
+                "Scrub & Send",
+                false,
+                SysAct::ResolveTripwire(
+                    tw_gen,
                     TripwireDecision::ScrubAndSend,
                     "Tripwire resolved: Scrub & Send.",
                 ),
-            ]
-            .map(|(id, lbl, danger, dec, msg)| {
-                let b = p.act(id, lbl, move |t, _, cx| {
-                    t.update_settings_ui(cx, |u| {
-                        let _ =
-                            u.d.tripwire_hud
-                                .resolve(tw_gen, dec, &mut u.d.chrome_manager);
-                        u.d.chrome_preview_notice = Some(msg.into());
-                    });
-                });
-                if danger { b.danger() } else { b }
-            });
+            );
             p.row(
                 format!("Tripwire HUD — {} -> {}", tp.app_name, tp.destination),
-                &format!("Detected: {}", tp.secret_kinds.join(", ")),
-                h_flex().gap_1().children(btns),
+                format!("Detected: {}", tp.secret_kinds.join(", ")),
+                h_flex().gap_1().child(b_blk).child(b_scr),
             );
         }
-        let b_cw = p.act("dev-toggle-command-wheel", "Command Wheel", |t, w, cx| {
-            let _ = t.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx);
-        });
-        let b_qb = p
-            .act("dev-toggle-quick-bar", "Quick Bar", |t, w, cx| {
-                let _ = t.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx);
-            })
-            .ghost();
+        let b_cw = p.btn(
+            "dev-toggle-command-wheel",
+            "Command Wheel",
+            false,
+            SysAct::ToggleWheel,
+        );
+        let b_qb = p.b(
+            "dev-toggle-quick-bar",
+            "Quick Bar",
+            BStyle::Ghost,
+            false,
+            SysAct::ToggleQuickBar,
+        );
         let heading = format!(
             "6-Sector Apps Radial Command Wheel · Hub: {} ({})",
             wheel.hub_title, wheel.hub_subtitle
@@ -1511,31 +1613,32 @@ impl WorkspaceWindow {
                             } else {
                                 format!("{} (gated)", it.title)
                             };
-                            p.btn(
+                            self.s_btn(
                                 format!("wheel-preview-{}", it.id),
                                 lbl,
                                 !it.enabled,
                                 move |t, w, cx| {
                                     let _ = t.dispatch_shell_command(cmd.clone(), w, cx);
                                 },
+                                p.cx,
                             )
                             .ghost()
                         }))
                 }));
-        p.push(
-            v_flex()
-                .p_3()
-                .gap_2()
-                .child(
-                    UiSurface::bar()
-                        .justify_between()
-                        .child(UiSurface::heading_xs(heading))
-                        .child(h_flex().gap_1().child(b_cw).child(b_qb)),
-                )
-                .child(wheel_grid),
-        );
+        let wheel_el = v_flex()
+            .p_3()
+            .gap_2()
+            .child(
+                ActionBar::new("dev-wheel-bar")
+                    .leading(UiSurface::heading_xs(heading))
+                    .secondary(b_cw)
+                    .secondary(b_qb)
+                    .render(p.cx),
+            )
+            .child(wheel_grid);
+        p.el(wheel_el);
         if !slots.is_empty() {
-            let summary: Vec<_> = slots
+            let sum: Vec<_> = slots
                 .iter()
                 .map(|sl| {
                     format!(
@@ -1549,7 +1652,7 @@ impl WorkspaceWindow {
                 .collect();
             p.note(
                 "settings-chrome-handles",
-                format!("Cached Handles: {}", summary.join(" · ")),
+                format!("Cached Handles: {}", sum.join(" · ")),
                 true,
             );
         }
@@ -1564,37 +1667,36 @@ impl WorkspaceWindow {
         let break_mode = self.break_ui_mode(cx);
         let (st, prefs) = self.settings_entry(cx);
         let (sections, inputs, port_err) = (
-            st.d.sections.clone(),
+            st.sections.clone(),
             st.inputs.clone(),
-            st.d.door_port_error.clone(),
+            st.door_port_error.clone(),
         );
-        let port_changed =
-            st.draft(SettingsInputField::DoorPort).trim() != prefs.door_port.to_string();
+        let port_changed = st.draft(F::DoorPort).trim() != prefs.door_port.to_string();
         let (narrow_preview, mig_plat, mig_dev) = (
-            st.d.narrow_preview_320,
+            st.narrow_preview_320,
             st.migration_platform,
             st.migration_dev_namespace,
         );
         let (mig_locked, mig_sim, mig_rep, slots, chrome_notice) = (
-            st.d.migration_sim_locked,
-            st.d.migration_report_is_simulated,
-            st.d.migration_report.clone(),
-            st.d.chrome_manager.all_slots(),
-            st.d.chrome_preview_notice.clone(),
+            st.migration_sim_locked,
+            st.migration_report_is_simulated,
+            st.migration_report.clone(),
+            st.chrome_manager.all_slots(),
+            st.chrome_preview_notice.clone(),
         );
         let tripwire = (
             (!sess.locked)
-                .then(|| st.d.tripwire_hud.active().cloned())
+                .then(|| st.tripwire_hud.active().cloned())
                 .flatten(),
-            st.d.tripwire_hud.generation(),
+            st.tripwire_hud.generation(),
         );
         let hidden = prefs.hidden_spheres.clone();
         let door = self.service.door_gateway_snapshot();
         let port = door.bound_port.unwrap_or(door.configured_port);
         let door_status = if door.running {
             DoorStatusKind::Open
-        } else if let Some(err) = door.last_error {
-            DoorStatusKind::Refused(err)
+        } else if let Some(e) = door.last_error {
+            DoorStatusKind::Refused(e)
         } else {
             DoorStatusKind::Closed
         };
@@ -1606,12 +1708,12 @@ impl WorkspaceWindow {
             tor_running: door.cover_traffic.tor_available,
             tor_starting: false,
             needs_attention: sess.locked,
-            live_grant_count: usize::from(break_mode == BreakUiMode::One),
+            live_grant_count: usize::from(break_mode == BM::One),
             offline_session_enforced: sess.offline_session_enforced,
             pending_proposals: pending,
             local_model: LocalModelTraySlot::Loaded {
                 name: Format::pick(
-                    break_mode == BreakUiMode::WorstCase,
+                    break_mode == BM::WorstCase,
                     "DeepSeek-V4.1-Flash-1214-UD-IQ1_M (64GB+ Workstation Quant)",
                     "Qwen3-8B-Q4",
                 )
@@ -1619,44 +1721,37 @@ impl WorkspaceWindow {
                 detail: "~5.4 GB in memory".into(),
             },
         });
-        let wp = WheelPlatform::current();
         let wheel = RadialCommandWheelSnapshot::build(
             &CommandWheelContext {
                 profile: from_core_profile(sess.security_profile),
                 offline_session_enforced: sess.offline_session_enforced,
                 local_ready: !self.service.workspace_agent_snapshot().missing_local_model,
-                connected_apps_count: if break_mode == BreakUiMode::One { 1 } else { 3 },
+                connected_apps_count: if break_mode == BM::One { 1 } else { 3 },
                 apps_paused: sess.apps_paused,
                 pending_proposals_count: pending,
-                platform: wp,
+                platform: WheelPlatform::current(),
                 pinned_sphere_apps: self.command_wheel_state(cx).pinned_sphere_apps,
                 darkbloom_available: self.service.platform_capabilities().local_darkbloom_hosting,
                 ..Default::default()
             }
             .with_hidden_spheres(&hidden),
         );
-        let ksni_cloud = !sess.offline_session_enforced
-            && sess.security_profile == SecurityProfile::PrivateCloud;
         let ksni = LinuxKsniTrayModel::build(
             &wheel.hub_title,
             sess.apps_paused,
             port,
             sess.locked,
-            ksni_cloud,
+            !sess.offline_session_enforced && sess.security_profile == SP::PrivateCloud,
         );
-        let readonly = sess.locked
-            || break_mode != BreakUiMode::Normal
-            || self.service.has_external_readonly_host();
+        let readonly =
+            sess.locked || break_mode != BM::Normal || self.service.has_external_readonly_host();
 
         let local = self.service.running_model_worker();
         let commands: AnyElement =
             if door.rewrite.worker_running || door.cover_traffic.tor_available || local.is_some() {
-                v_flex()
-                    .w_full()
-                    .min_w_0()
+                col(8.)
                     .min_h(px(167.))
                     .p_3()
-                    .gap_2()
                     .text_size(px(13.))
                     .items_center()
                     .justify_center()
@@ -1692,7 +1787,7 @@ impl WorkspaceWindow {
             sess.tor_available,
             sess.policy_epoch,
             sess.service_generation,
-            sess.accounting_revision,
+            sess.accounting_revision
         )];
         if let Some(ref n) = sess.last_notice {
             lines.push(format!("notice: {n}"));
@@ -1723,74 +1818,75 @@ impl WorkspaceWindow {
             .workspace_agent_snapshot()
             .thread_summaries
             .len();
-        let counters = format!(
-            "Epoch {} · Gen {} · Rev {}",
-            sess.policy_epoch, sess.service_generation, sess.accounting_revision
-        );
-        let thread_sub = format!(
-            "Window {} · {threads} saved threads · active sphere {}",
-            self.window_id,
-            self.active_sphere.full_title()
-        );
-        let mig_sub = "Read-only scan across macOS (.conversation + 14 Keychain services + vaults) \
-                       and Windows/Linux (chat-history.sqlite3).";
-        let chrome_sub = format!(
-            "macOS bridges: {} App Intents + {} AppleScript verbs · Linux ksni zero-GTK3={}",
-            MACOS_APP_INTENTS.len(),
-            MACOS_APPLESCRIPT_COMMANDS.len(),
-            ksni.requires_zero_gtk3
+        let mut p = Page::with_act(
+            self,
+            "settings-pane-developer",
+            sections,
+            narrow,
+            false,
+            Self::run_sys_act,
+            cx,
         );
 
-        let mut p = self.page_builder(narrow, sections, cx);
-        p.sec_at(
-            "settings-group-connected-server",
-            "Connected Apps Server",
-            SettingsAnchor::Server,
-        );
-        let inp = self.native_input(SettingsInputField::DoorPort, inputs.as_ref(), false, p.cx);
-        let save = p.btn(
+        let port_save = p.btn(
             "settings-door-port-save",
             "Save",
             readonly || !port_changed,
-            |t, w, cx| t.commit_settings_field(SettingsInputField::DoorPort, w, cx),
+            SysAct::CommitPort,
+        );
+        let port_ctrl = h_flex()
+            .gap(px(6.))
+            .items_center()
+            .child(self.native_input(F::DoorPort, inputs.as_ref(), false, p.cx))
+            .child(port_save);
+        p.sec(
+            "settings-group-connected-server",
+            "Connected Apps Server",
+            Some(A::Server),
         );
         p.info(
             "settings-connected-port",
             "Port",
             "The port Connected Apps use. Only apps on this device can connect.",
-            h_flex().gap(px(6.)).items_center().child(inp).child(save),
+            port_ctrl,
         );
         if let Some(e) = port_err {
             p.note("settings-port-error", e, false);
         }
 
-        p.sec("settings-group-spawned-commands", "Spawned Commands");
-        p.push(commands);
+        p.sec("settings-group-spawned-commands", "Spawned Commands", None);
+        p.el(commands);
 
-        p.sec("settings-group-session-log", "Session Log");
-        let copy_btn = CopySecretButton::view_plain(
+        let copy_log = CopySecretButton::view_plain(
             "dev-copy-session-log",
             "Copy Redacted Log",
             redacted.clone(),
             false,
             |t, cx| {
                 t.update_settings_ui(cx, |u| {
-                    u.d.status_banner = Some("Copied redacted session log.".into())
-                });
+                    u.status_banner = Some("Copied redacted session log.".into())
+                })
             },
             p.cx,
         );
+        p.sec("settings-group-session-log", "Session Log", None);
         p.row(
             "Redacted Live Session Log",
             "Strips secrets, bearer tokens, and keys locally before display or copy.",
-            copy_btn,
+            copy_log,
         );
-        p.md("dev-session-log-preview", format!("```\n{redacted}\n```"));
+        p.el(md_row(
+            "dev-session-log-preview",
+            format!("```\n{redacted}\n```"),
+        ));
 
-        p.sec("settings-group-diagnostics", "Diagnostics");
-        let fb_btn = p.act("dev-open-feedback", "Open Feedback…", |t, w, cx| {
-            t.open_settings_at(SettingsAnchor::Feedback, w, cx);
-        });
+        let fb_btn = p.btn(
+            "dev-open-feedback",
+            "Open Feedback…",
+            false,
+            SysAct::OpenFeedback,
+        );
+        p.sec("settings-group-diagnostics", "Diagnostics", None);
         p.info(
             "settings-developer-feedback",
             "Feedback & Diagnostic Report",
@@ -1798,67 +1894,77 @@ impl WorkspaceWindow {
             fb_btn,
         );
 
-        p.sec("settings-group-live-diagnostics", "Live Diagnostics");
-        p.row_qv(
+        p.sec("settings-group-live-diagnostics", "Live Diagnostics", None);
+        p.kv_sub(
             "Policy Epoch · Service Gen · Accounting Rev",
             "Live service counters moved out of permanent sidebar chrome.",
-            counters,
+            format!(
+                "Epoch {} · Gen {} · Rev {}",
+                sess.policy_epoch, sess.service_generation, sess.accounting_revision
+            ),
         );
-        p.row_qv(
+        p.kv_sub(
             "Chat Stream Chunks & Thread State",
-            &thread_sub,
+            format!(
+                "Window {} · {threads} saved threads · active sphere {}",
+                self.window_id,
+                self.active_sphere.full_title()
+            ),
             Format::plural(chunks as usize, "chunk", "chunks"),
         );
 
-        p.sec("settings-group-helpers", "Bundled Helpers");
-        let h_sub = format!("{staged}/{} local helper binaries staged", helpers.len());
-        let reprobe = p
-            .act("dev-reprobe-helpers", "Re-probe Helpers", |_, _, cx| {
-                cx.set_global(DevHelperProbeGlobal {
-                    probed: true,
-                    entries: run_dev_helper_probe(),
-                });
-                cx.notify();
-            })
-            .ghost();
-        p.row("Bundled Helper Probe", &h_sub, reprobe);
+        let reprobe = p.b(
+            "dev-reprobe-helpers",
+            "Re-probe Helpers",
+            BStyle::Ghost,
+            false,
+            SysAct::ReprobeHelpers,
+        );
+        p.sec("settings-group-helpers", "Bundled Helpers", None);
+        p.row(
+            "Bundled Helper Probe",
+            format!("{staged}/{} local helper binaries staged", helpers.len()),
+            reprobe,
+        );
         for (bin, desc, found) in helpers {
-            let txt = found.map_or_else(
-                || "Not staged in this build".into(),
-                |path| format!("Staged ({})", Format::middle_truncate(&path, 34)),
+            p.kv_sub(
+                bin,
+                desc,
+                found.map_or_else(
+                    || "Not staged in this build".into(),
+                    |path| format!("Staged ({})", Format::middle_truncate(&path, 34)),
+                ),
             );
-            p.row_qv(bin, desc, txt);
         }
 
         if cloak_ui_kit::SHOW_BREAK_UI {
-            let sub = "Swaps realistic worst-case, empty, singular, and 1,050-row virtualized datasets at the data boundary.";
-            p.open(
-                "settings-group-break-ui",
-                Some("BreakUI Worst-Case Stress Mode (Dev-Only)".into()),
-                Some(sub.into()),
-                false,
-                Some(SettingsAnchor::BreakUi),
-            );
-            let btns = seg_btns(
-                BreakUiMode::ALL
+            let btns = p.choices_act(
+                BM::ALL
                     .iter()
                     .copied()
                     .map(|m| (m, m.id().to_owned(), m.label())),
                 break_mode,
-                p.cx,
-                |t, m, _, cx| t.set_break_ui_mode(m, cx),
+                false,
+                SysAct::SetBreakUi,
             );
-            p.wide(
-                "Active Dataset Fixture",
-                &format!("Current mode: {}", break_mode.label()),
-                btns,
-            );
-            let sw = p.sw(
+            let sw = p.sw_act(
                 "dev-narrow-320",
                 narrow_preview,
                 false,
                 "320px narrow pane stress preview",
-                |t, v, cx| t.update_settings_ui(cx, |u| u.d.narrow_preview_320 = v),
+                SysAct::SetNarrow320,
+            );
+            let bsub = "Swaps realistic worst-case, empty, singular, and 1,050-row virtualized datasets at the data boundary.";
+            p.sec_sub(
+                "settings-group-break-ui",
+                "BreakUI Worst-Case Stress Mode (Dev-Only)",
+                bsub,
+                Some(A::BreakUi),
+            );
+            p.srow(
+                "Active Dataset Fixture",
+                format!("Current mode: {}", break_mode.label()),
+                btns,
             );
             p.row(
                 "320px Narrow Pane Stress Preview",
@@ -1867,29 +1973,26 @@ impl WorkspaceWindow {
             );
         }
 
-        p.open(
-            "settings-group-migration",
-            Some("Lossless Legacy Migration Dry-Run Inspector".into()),
-            Some(mig_sub.into()),
-            false,
-            Some(SettingsAnchor::Migration),
+        self.add_dev_migration_sec(&mut p, mig_plat, (mig_dev, mig_locked, mig_sim), mig_rep);
+        let chrome_sub = format!(
+            "macOS bridges: {} App Intents + {} AppleScript verbs · Linux ksni zero-GTK3={}",
+            MACOS_APP_INTENTS.len(),
+            MACOS_APPLESCRIPT_COMMANDS.len(),
+            ksni.requires_zero_gtk3
         );
-        self.build_dev_migration(&mut p, mig_plat, (mig_dev, mig_locked, mig_sim), mig_rep);
-
-        let chrome_hdr = UiSurface::section_header(
+        let hdr = UiSurface::section_header(
             "Shell Chrome, 6-Sector Command Wheel & Cached Transient Handles",
-            Some((chrome_sub).into()),
+            Some(chrome_sub.into()),
             p.cx,
         );
-        p.standalone(chrome_hdr);
+        p.free(hdr);
         if let Some(m) = chrome_notice {
             let b = PostureBanner::new(NoticeTone::InfoBlue, "Chrome Lifecycle")
                 .body(m)
                 .render(p.cx);
-            p.standalone(b);
+            p.free(b);
         }
-        p.bare_at("settings-group-chrome-preview", SettingsAnchor::Chrome);
-        self.build_dev_chrome(&mut p, sess.locked, &tray, &wheel, tripwire, &slots);
-        p.finish("settings-pane-developer")
+        self.add_dev_chrome_sec(&mut p, sess.locked, &tray, &wheel, tripwire, &slots);
+        p.finish()
     }
 }
