@@ -832,7 +832,11 @@ export function MoneriumView({
             {
               label: "EURe Balance",
               value: formatEurCents(totalEureCents),
-              sub: `${status?.journal.ibans.length ?? 0} IBAN(s) · ${status?.journal.balances.length ?? 0} chain(s)`,
+              sub: (() => {
+                const ic = status?.journal.ibans.length ?? 0;
+                const cc = status?.journal.balances.length ?? 0;
+                return `${ic} ${ic === 1 ? "IBAN" : "IBANs"} · ${cc} ${cc === 1 ? "chain" : "chains"}`;
+              })(),
               mono: true,
             },
             {
@@ -901,8 +905,8 @@ export function MoneriumView({
                 {status.journal.ibans.map((iban) => (
                   <SubtlePanel key={`${iban.iban}-${iban.chain}`} className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-semibold text-ink select-text">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[13px] font-semibold text-ink break-words select-text">
                           {iban.name || "Dedicated Monerium IBAN"}
                         </p>
                         <p className="text-[11.5px] text-sec select-text">
@@ -1244,7 +1248,7 @@ export function MoneriumView({
                     className="flex flex-wrap items-center justify-between gap-2"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="text-[12.5px] font-semibold text-ink select-text">
+                      <p className="text-[12.5px] font-semibold text-ink break-words select-text">
                         {formatEurCents(intent.amountCents)} → {intent.recipientName}
                       </p>
                       <p className="font-mono-cloak text-[11px] text-sec truncate select-text">
@@ -1328,13 +1332,13 @@ export function MoneriumView({
                 : "Register a PKCE app in Monerium Portal or set CLOAK_MONERIUM_*_CLIENT_ID."
             }
           >
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <input
                 type="text"
                 value={oauthClientId}
                 onChange={(e) => setOauthClientId(e.target.value)}
                 placeholder="Monerium OAuth UUID"
-                className="cloak-input font-mono-cloak flex-1"
+                className="cloak-input font-mono-cloak min-w-0 flex-1"
               />
               <button
                 type="button"
@@ -1499,7 +1503,7 @@ export function MoneriumView({
           <div className="space-y-3">
             <SubtlePanel className="space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13px] font-semibold text-ink select-text">
+                <span className="min-w-0 text-[13px] font-semibold text-ink break-words select-text">
                   {prepared.intent.preview.summary}
                 </span>
                 <CheckCircle2 aria-hidden="true" className="h-4 w-4 shrink-0 text-ok" />

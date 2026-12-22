@@ -535,8 +535,8 @@ export function BlackthornCloudPanel({
         )}
         {snap && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <div>
-              <p className="font-medium" role="status">{bridgeStatus}</p>
+            <div className="min-w-0">
+              <p className="font-medium break-words" role="status">{bridgeStatus}</p>
               <p className="font-mono-cloak text-sec">127.0.0.1:{bridge?.port ?? bridgePort}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -655,7 +655,7 @@ export function BlackthornCloudPanel({
         {att ? (
           <SubtlePanel className="p-3.5 space-y-2.5 text-[12px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className={`font-semibold ${att.verified && att.sigstoreVerified ? "text-ok" : "text-warn"}`}>
+              <span className={`min-w-0 break-words font-semibold ${att.verified && att.sigstoreVerified ? "text-ok" : "text-warn"}`}>
                 {att.sigstoreVerified ? att.summary : "Run Check Policy to verify this release with Sigstore."}
               </span>
               <span className="text-[11px] text-muted tabular-nums">

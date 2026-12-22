@@ -167,10 +167,16 @@ final class BlackthornStore {
     private var installGen: UInt64 = 0
     private var bridgeGen: UInt64 = 0
     private var pendingStart: Task<BlackthornBridgeStatusDTO, Error>?
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    private var breakUIFixtureActive = false
+    #endif
 
     private var dataDir: String { Launch.layout.support.path }
 
     func invalidatePending(clearTransient: Bool) {
+        #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+        if breakUIFixtureActive { return }
+        #endif
         statusGen &+= 1
         verifyGen &+= 1
         probeGen &+= 1
@@ -193,6 +199,25 @@ final class BlackthornStore {
     func dismissBanner() {
         statusBanner = nil
     }
+
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    func applyBreakUIFixture(
+        snapshot: BlackthornStatusSnapshotDTO?,
+        bridgeProbe: BlackthornBridgeProbeDTO? = nil,
+        hasKey: Bool? = true,
+        statusBanner: String? = nil,
+        errorMessage: String? = nil,
+        active: Bool = true
+    ) {
+        self.breakUIFixtureActive = active
+        self.snapshot = snapshot
+        self.bridgeProbe = bridgeProbe
+        self.hasKey = hasKey
+        self.busyOp = nil
+        self.statusBanner = statusBanner
+        self.errorMessage = errorMessage
+    }
+    #endif
 
     func refreshStatus(settings: AppSettings, torRunning: Bool) async {
         statusGen &+= 1

@@ -61,6 +61,27 @@ final class MoneriumStore {
 
     private init() {}
 
+    #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
+    init(breakUIFixture: Bool) { _ = breakUIFixture }
+
+    func applyBreakUIFixture(
+        environment: MoneriumEnvironment = .sandbox,
+        preferTor: Bool = true,
+        status: MoneriumStatusDTO?,
+        activeWalletAddress: String? = nil,
+        lastAttentionNotice: String? = nil,
+        lastError: String? = nil
+    ) {
+        self.environment = environment
+        self.preferTor = preferTor
+        self.status = status
+        self.activeCloakWalletAddress = activeWalletAddress
+        self.linkedAddressInput = activeWalletAddress ?? ""
+        self.lastAttentionNotice = lastAttentionNotice
+        self.lastError = lastError
+    }
+    #endif
+
     var securityProfile: SecurityProfile { AppSettings.standard.effectiveSecurityProfile }
     var offlineSessionEnforced: Bool { AppSettings.standard.offlineSessionEnforced }
     var liveTorSocketPath: String? {

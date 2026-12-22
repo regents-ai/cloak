@@ -240,16 +240,36 @@ struct YukonView: View {
                 }
             }
         }
-        ForEach(matches) { track in
-            let isSelected = track.id == store.cache.selected?.id
+        if matches.count > 8 {
             Section {
-                Button { store.select(track) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        YukonLine(text: track.displayTitle, headline: true)
-                        YukonLine(text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)", secondary: true)
-                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint("Show requirements and results").accessibilityAddTraits(isSelected ? .isSelected : [])
-                if isSelected { details(track) }
+                YukonBoundedList(count: matches.count, threshold: 8, height: 340, spacing: 10) {
+                    ForEach(matches) { track in
+                        let isSelected = track.id == store.cache.selected?.id
+                        Button { store.select(track) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                YukonLine(text: track.displayTitle, headline: true)
+                                YukonLine(text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)", secondary: true)
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityHint("Show requirements and results").accessibilityAddTraits(isSelected ? .isSelected : [])
+                        Divider()
+                    }
+                }
+            }
+            if let selected = store.cache.selected, matches.contains(where: { $0.id == selected.id }) {
+                Section { details(selected) }
+            }
+        } else {
+            ForEach(matches) { track in
+                let isSelected = track.id == store.cache.selected?.id
+                Section {
+                    Button { store.select(track) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            YukonLine(text: track.displayTitle, headline: true)
+                            YukonLine(text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)", secondary: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint("Show requirements and results").accessibilityAddTraits(isSelected ? .isSelected : [])
+                    if isSelected { details(track) }
+                }
             }
         }
     }
@@ -517,27 +537,29 @@ struct YukonView: View {
                     if rows.isEmpty {
                         YukonLine(text: q.isEmpty ? "No public submissions returned." : "No match. Clear the search to see all results.")
                     }
-                    ForEach(rows) { row in
-                        DisclosureGroup {
-                            YukonLine(text: row.id.uuidString, mono: true)
-                            YukonReceiptProvenanceView(receipt: row) {
-                                Task { @MainActor in
-                                    await copyOrDraftYukonExport(
-                                        store: store, kind: .submissionNote, track: track, receipt: row,
-                                        attribution: observedAttribution, settings: settings
-                                    )
+                    YukonBoundedList(count: rows.count, threshold: 8, height: 380, spacing: 8) {
+                        ForEach(rows) { row in
+                            DisclosureGroup {
+                                YukonLine(text: row.id.uuidString, mono: true)
+                                YukonReceiptProvenanceView(receipt: row) {
+                                    Task { @MainActor in
+                                        await copyOrDraftYukonExport(
+                                            store: store, kind: .submissionNote, track: track, receipt: row,
+                                            attribution: observedAttribution, settings: settings
+                                        )
+                                    }
                                 }
-                            }
-                            if row == store.unsavedReceipt {
-                                Button("Retry saving this receipt") { store.pin(row) }
-                            } else if row != state.savedReceipt?.receipt {
-                                Button(state.savedReceipt == nil ? "Save receipt" : "Replace saved receipt") { store.pin(row) }
-                            }
-                            detailLines(row.details)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                receiptRows(row, showID: false)
-                                if let d = row.createdAt.flatMap(yukonDate) { YukonLine(text: d.formatted(), secondary: true, digits: true) }
+                                if row == store.unsavedReceipt {
+                                    Button("Retry saving this receipt") { store.pin(row) }
+                                } else if row != state.savedReceipt?.receipt {
+                                    Button(state.savedReceipt == nil ? "Save receipt" : "Replace saved receipt") { store.pin(row) }
+                                }
+                                detailLines(row.details)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    receiptRows(row, showID: false)
+                                    if let d = row.createdAt.flatMap(yukonDate) { YukonLine(text: d.formatted(), secondary: true, digits: true) }
+                                }
                             }
                         }
                     }

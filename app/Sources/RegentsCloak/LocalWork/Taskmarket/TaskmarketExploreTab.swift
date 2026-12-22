@@ -92,25 +92,23 @@ struct TaskmarketExploreTab: View {
 
     private var exploreFilterBar: some View {
         AdaptiveSplitRow(spacing: 10, verticalSpacing: 8, trailingWrap: .trailing) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(TaskmarketWorkMode.allCases) { mode in
-                        let active = store.browseModeFilter == mode.rawValue
-                        Button {
-                            store.browseModeFilter = mode.rawValue
-                            filterQueries["browse"] = ""
-                            Task { await store.browsePublicTasks() }
-                        } label: {
-                            Text(mode.label).font(.caption.weight(active ? .semibold : .regular))
-                                .foregroundStyle(active ? Color.accentColor : .secondary)
-                                .padding(.horizontal, 9).padding(.vertical, 4)
-                                .background(
-                                    active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                        }
-                        .buttonStyle(.plain).fixedSize()
+            TMFlowLayout(spacing: 4, lineSpacing: 4) {
+                ForEach(TaskmarketWorkMode.allCases) { mode in
+                    let active = store.browseModeFilter == mode.rawValue
+                    Button {
+                        store.browseModeFilter = mode.rawValue
+                        filterQueries["browse"] = ""
+                        Task { await store.browsePublicTasks() }
+                    } label: {
+                        Text(mode.label).font(.caption.weight(active ? .semibold : .regular))
+                            .foregroundStyle(active ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(
+                                active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(0.04),
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
                     }
+                    .buttonStyle(.plain).fixedSize()
                 }
             }
         } trailing: {

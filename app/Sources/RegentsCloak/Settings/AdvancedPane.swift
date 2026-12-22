@@ -64,13 +64,15 @@ struct AdvancedPane: View {
                             .font(.system(.caption, design: .monospaced)).foregroundStyle(coverEntries.isEmpty ? .secondary : .primary)
                             .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                     }.defaultScrollAnchor(.bottom).frame(height: 140)
-                    HStack(spacing: 8) {
+                    AdaptiveSplitRow(alignment: .center, spacing: 8, verticalSpacing: 6, minSpacer: 4) {
                         Text(coverEntries.isEmpty ? "0 entries" : "\(coverEntries.count) \(coverEntries.count == 1 ? "entry" : "entries") · \(coverLastHour) in last hour")
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        Spacer(minLength: 4)
-                        Button("Clear Last Hour") { supervisor.coverLog.clearLastHour() }.controlSize(.small).disabled(coverLastHour == 0)
-                        Button("Clear All", role: .destructive) { supervisor.coverLog.clearAll() }.controlSize(.small).disabled(coverEntries.isEmpty)
-                        if !coverEntries.isEmpty { CopyButton("Copy Cover Log", side: 24, text: coverEntries.map(\.formattedLine).joined(separator: "\n")) }
+                    } trailing: {
+                        TMFlowLayout(spacing: 6, lineSpacing: 4) {
+                            Button("Clear Last Hour") { supervisor.coverLog.clearLastHour() }.controlSize(.small).disabled(coverLastHour == 0)
+                            Button("Clear All", role: .destructive) { supervisor.coverLog.clearAll() }.controlSize(.small).disabled(coverEntries.isEmpty)
+                            if !coverEntries.isEmpty { CopyButton("Copy Cover Log", side: 24, text: coverEntries.map(\.formattedLine).joined(separator: "\n")) }
+                        }
                     }
                 }
             }

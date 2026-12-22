@@ -466,8 +466,12 @@ struct ZamaWorkspaceView: View {
                 }
             }
 
+            let viewerCount = wallet.activeDecryptionGrants().count
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: "Amount visibility: You and \(wallet.activeDecryptionGrants().count) authorized viewer(s) can see confidential amounts.")
+                Text(
+                    verbatim: "Amount visibility: You and \(viewerCount) authorized "
+                        + "\(viewerCount == 1 ? "viewer" : "viewers") can see confidential amounts."
+                )
                 Text(verbatim: "Token observers: \(verified?.observerPolicy.summaryText ?? "Unknown (check token onchain)")")
                 Text("Public information: addresses and transaction activity")
             }
@@ -475,7 +479,7 @@ struct ZamaWorkspaceView: View {
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
-            HStack(spacing: 8) {
+            TMFlowLayout(spacing: 6, lineSpacing: 6) {
                 smallActionButton(
                     "Send",
                     prominent: wallet.accountAddress != nil && wallet.pendingProposals.isEmpty,
@@ -495,7 +499,6 @@ struct ZamaWorkspaceView: View {
                     resetDrafts()
                     activeSheet = .convertToPublic(asset)
                 }
-                Spacer()
                 smallActionButton(
                     wallet.busy ? "Checking…" : "Check Token",
                     disabled: !wallet.liveAllowed || !wallet.hasLocalWorkerRuntime || wallet.busy || wallet.signing

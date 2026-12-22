@@ -169,7 +169,7 @@ export function ClearSignReviewModal({
             ) : (
               <ShieldCheck aria-hidden="true" className="h-4 w-4 text-ok shrink-0 mt-0.5" />
             )}
-            <p className="font-medium text-ink">{preview.decoded.summary}</p>
+            <p className="min-w-0 break-words font-medium text-ink">{preview.decoded.summary}</p>
           </div>
           {preview.decoded.amountFormatted && (
             <div className="flex items-center justify-between text-[12px]">
@@ -183,6 +183,7 @@ export function ClearSignReviewModal({
               <span title={destination}>{shortShieldedAddress(destination)}</span>
               <button
                 type="button"
+                aria-label="Copy target address"
                 className="cloak-btn-secondary px-1.5 py-0.5 text-[11px]"
                 onClick={() => onCopy(destination, "Target address")}
               >
@@ -199,7 +200,7 @@ export function ClearSignReviewModal({
                 ) : (
                   <XCircle aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
-                <span>
+                <span className="min-w-0 break-words text-right">
                   {sim.status === "ok"
                     ? sim.routedViaTor ? "Checked over Tor" : "Simulated on local test chain"
                     : sim.revertReason ?? "Simulation reverted"}
@@ -306,7 +307,7 @@ export function ClearSignReviewModal({
               Chain {chainId} · Nonce {nonce} · Selector {preview.decoded.selectorHex}
             </p>
             <div className="flex items-center justify-between gap-2">
-              <code className="font-mono-cloak truncate">{preview.binding.localClearSigningDigestHex}</code>
+              <code className="min-w-0 flex-1 font-mono-cloak truncate">{preview.binding.localClearSigningDigestHex}</code>
               <button
                 type="button"
                 className="cloak-btn-secondary px-1.5 py-0.5 text-[11px] shrink-0"

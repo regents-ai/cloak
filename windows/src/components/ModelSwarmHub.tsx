@@ -784,7 +784,7 @@ export function ModelSwarmHub({ state, onOpenLocalChat, onAnnounce }: {
                 return (
                   <SubtlePanel key={`${ev.eventId}:${ev.repoId}`} className="p-2.5 space-y-1.5 text-[11.5px]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <strong dir="auto">{ev.repoId}</strong>
+                      <strong dir="auto" className="min-w-0 break-all">{ev.repoId}</strong>
                       {ev.trustedOfficialIndexer && <StatusPill tone="green">Official Indexer</StatusPill>}
                       {entry.openfaceWitnessVerified && <StatusPill tone="green">OpenFace Verified</StatusPill>}
                       {ev.seedingEligible && <StatusPill tone="green">Seedable</StatusPill>}

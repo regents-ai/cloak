@@ -410,7 +410,7 @@ export function WalletSignerToolsPanel({
               <ul className="divide-y divide-hairline">
                 {proposals.map((p) => (
                   <li key={p.proposalId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="text-[13px] font-medium truncate">
                         {p.summary || `${p.kind} on Chain ${p.chainId}`}
                       </p>
@@ -489,7 +489,7 @@ export function WalletSignerToolsPanel({
             <ul className="divide-y divide-hairline">
               {allowances.map((a) => (
                 <li key={`${a.token}:${a.spender}`} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-[13px] font-medium truncate">{a.spenderLabel}</span>
                       {a.isUnlimited && <StatusPill tone="red">Unlimited</StatusPill>}
@@ -552,7 +552,7 @@ export function WalletSignerToolsPanel({
                   {safeState.owners.length}
                 </p>
                 {safeState.owners.map((o, i) => (
-                  <p key={o} className="font-mono-cloak text-sec">Owner {i + 1}: {o}</p>
+                  <p key={o} className="font-mono-cloak text-sec break-all">Owner {i + 1}: {o}</p>
                 ))}
               </SubtlePanel>
             )}

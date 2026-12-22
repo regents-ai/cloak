@@ -45,7 +45,7 @@ struct Wave3AuditReport: Codable, Sendable {
 }
 
 @MainActor
-private final class Wave3SnapshotAuditor {
+final class Wave3SnapshotAuditor {
     static let hugeLatencyLimitMs = 500
     static let overflowTolerancePx: CGFloat = 2.0
 
@@ -483,7 +483,7 @@ extension BreakUISnapshotRunner {
         }
     }
 
-    private static func makeWorstClearSignFixture() -> (ClearSignUnsignedTx, ClearSignPreviewResponse)? {
+    static func makeWorstClearSignFixture() -> (ClearSignUnsignedTx, ClearSignPreviewResponse)? {
         let tx = ClearSignUnsignedTx(
             chainId: 1,
             nonce: 1_284,

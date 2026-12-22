@@ -2837,6 +2837,7 @@ enum BreakUISnapshotRunner {
         if CommandLine.arguments.contains("--only-private-cards") { runPrivateCardsBreakUISnapshots(out: out, store: s); return }
         if CommandLine.arguments.contains("--only-aztec") { runAztecBreakUISnapshots(out: out, store: s); return }
         if CommandLine.arguments.contains("--only-wave3") { runWave3FlagshipBreakUISnapshots(out: out, app: app, set: AppSettings.standard, store: s); return }
+        if CommandLine.arguments.contains("--only-01111") { runV01111BreakUISnapshots(out: out, app: app, set: AppSettings.standard, store: s); return }
         let chat = app.conversations, set = AppSettings.standard
         var conv = Conversation(turns: [Turn(original: "Audit Qwen3.8 quant fit with @benachrichtigungseinstellungen-aleksandra-wisniewska-kowalczyk", reworded: nil, answer: "Verified.")]); conv.llama = true
         chat.conversations.insert(conv, at: 0); chat.selection = conv.id; chat.kind = .llama

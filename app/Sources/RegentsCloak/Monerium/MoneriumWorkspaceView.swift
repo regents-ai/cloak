@@ -27,8 +27,20 @@ struct MoneriumWorkspaceView: View {
     @Bindable var store: MoneriumStore = .shared
     private let settings = AppSettings.standard
 
-    @State private var selectedTab: MoneriumWorkspaceTab = .overview
+    @State private var selectedTab: MoneriumWorkspaceTab
     @State private var activeSheet: MoneriumActiveSheet?
+
+    init(
+        isVisible: Bool,
+        onSwitchRail: @escaping (PrivateFundsRail) -> Void = { _ in },
+        store: MoneriumStore = .shared,
+        initialTab: MoneriumWorkspaceTab = .overview
+    ) {
+        self.isVisible = isVisible
+        self.onSwitchRail = onSwitchRail
+        self.store = store
+        self._selectedTab = State(initialValue: initialTab)
+    }
     @State private var confirmExternalURL: URL?
 
     // OAuth & SIWE form inputs
@@ -229,13 +241,11 @@ struct MoneriumWorkspaceView: View {
                 }
             }
 
-            Picker("Monerium Section", selection: $selectedTab) {
+            AdaptiveSegmentedPicker(title: "Monerium Section", selection: $selectedTab, fixedSegmented: false) {
                 ForEach(MoneriumWorkspaceTab.allCases) { tab in
                     Text(tabLabel(for: tab)).tag(tab)
                 }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
 
             if store.environment.isProduction {
                 InlineNoticeBanner(
@@ -319,7 +329,7 @@ struct MoneriumWorkspaceView: View {
                 .multilineTextAlignment(.trailing)
             }
 
-            HStack(spacing: 8) {
+            TMFlowLayout(spacing: 8, lineSpacing: 6) {
                 if store.isConnected {
                     Button(store.busy ? "Syncing…" : "Sync Now") {
                         Task { await store.syncFromMonerium(silent: false) }
@@ -336,8 +346,6 @@ struct MoneriumWorkspaceView: View {
                     .controlSize(.small)
                     .disabled(store.busy || !store.liveAllowed)
 
-                    Spacer(minLength: 4)
-
                     Button("Disconnect") {
                         Task { await store.disconnectSession() }
                     }
@@ -350,7 +358,6 @@ struct MoneriumWorkspaceView: View {
                     .buttonStyle(.cloakProminent)
                     .controlSize(.small)
                     .disabled(store.busy || !store.liveAllowed)
-                    Spacer(minLength: 0)
                 }
             }
         }
@@ -664,7 +671,7 @@ struct MoneriumWorkspaceView: View {
 
             if !store.orders.isEmpty {
                 HStack {
-                    Text("\(filteredOrders.count) order(s)")
+                    Text(filteredOrders.count == 1 ? "1 order" : "\(filteredOrders.count) orders")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -975,7 +982,7 @@ struct MoneriumWorkspaceView: View {
             return tab.rawValue
         case .send:
             let count = store.pendingDrafts.count
-            return count > 0 ? "Send SEPA (\(count) draft)" : tab.rawValue
+            return count > 0 ? "Send SEPA (\(count) \(count == 1 ? "draft" : "drafts"))" : tab.rawValue
         case .activity:
             let count = store.orders.count
             return count > 0 ? "Activity (\(count))" : tab.rawValue
