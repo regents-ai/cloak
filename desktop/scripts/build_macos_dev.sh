@@ -638,7 +638,8 @@ elif [ "$BUNDLE_HELPERS" -eq 1 ]; then
       if [ "$SIGN_MODE" = "developer_id" ]; then
         WEB_TOOLS_ARGS+=(--codesign-identity "$SIGN_IDENTITY")
       fi
-      if uv run "${WEB_TOOLS_ARGS[@]}"; then
+      # Keep build-time proc macros loadable by dyld. Only strip staged executables.
+      if CARGO_PROFILE_RELEASE_STRIP=none uv run "${WEB_TOOLS_ARGS[@]}"; then
         if [ -f "$WEB_TOOLS_STAGE/cloak-web" ] && [ -f "$WEB_TOOLS_STAGE/firecrawl-local" ]; then
           WEB_TOOLS_SRC="$WEB_TOOLS_STAGE"
           WEB_TOOLS_STATUS="built via web-tools/build.py -> Contents/Resources/web-tools/"
@@ -719,7 +720,7 @@ if [ "$BUNDLE_WALLET" -eq 1 ]; then
       echo "warning: $WALLET_STATUS" >&2
     else
       echo "==> Building cloak-wallet (release, toolchain=${WALLET_TOOLCHAIN}, target=${WALLET_TARGET_DIR})"
-      WALLET_ENV=(env -u RUSTUP_TOOLCHAIN "CARGO_TARGET_DIR=${WALLET_TARGET_DIR}" "CARGO_INCREMENTAL=0")
+      WALLET_ENV=(env -u RUSTUP_TOOLCHAIN "CARGO_TARGET_DIR=${WALLET_TARGET_DIR}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_STRIP=none)
       if [ -n "${RUSTC_WRAPPER:-}" ]; then
         WALLET_ENV+=("RUSTC_WRAPPER=${RUSTC_WRAPPER}")
       fi
@@ -863,7 +864,7 @@ if [ -z "$RUNTIME_PACKS_MANIFEST" ] && [ -f "$ROOT/desktop/packaging/runtime-pac
   RUNTIME_PACKS_MANIFEST="$ROOT/desktop/packaging/runtime-packs-macos.json"
 fi
 python3 - "$STAGE_APP/Contents" "$RUNTIME_PACKS_MANIFEST" "$(uname -m)" <<'PY'
-import hashlib, json, plistlib, sys
+import hashlib, json, os, plistlib, sys
 from pathlib import Path
 
 contents_dir = Path(sys.argv[1])
@@ -924,11 +925,11 @@ manifest = {
     "pins": pins,
     "runtimePacks": runtime_packs,
 }
-frag_dir = Path(os.environ.get("CLOAK_RUNTIME_PACK_FRAGMENTS_DIR", ""))
-if frag_dir.is_dir():
+fragments = os.environ.get("CLOAK_RUNTIME_PACK_FRAGMENTS_DIR")
+if fragments:
     seen_parts = {p["part"] for p in manifest["pins"]}
-    seen_packs = set()
-    for frag_path in sorted(frag_dir.glob("*.manifest-fragment.json")):
+    seen_packs = {p.get("id") for p in runtime_packs}
+    for frag_path in sorted(Path(fragments).glob("*.manifest-fragment.json")):
         frag = json.loads(frag_path.read_text(encoding="utf-8"))
         for pin in frag.get("pins", []):
             if pin.get("part") and pin["part"] not in seen_parts:
