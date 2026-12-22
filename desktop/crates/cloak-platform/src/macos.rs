@@ -1821,7 +1821,13 @@ mod macos_native_shell {
             }
             let entries = build_native_tray_menu(state, true);
             let sel_enabled = sel(c"setEnabled:");
-            let mut updated_in_place = self.menu_populated;
+            let mut updated_in_place = self.menu_populated
+                && self.last_state.as_ref().is_some_and(|old| {
+                    build_native_tray_menu(old, true)
+                        .iter()
+                        .map(|e| e.tag)
+                        .eq(entries.iter().map(|e| e.tag))
+                });
             if updated_in_place {
                 let sel_by_tag = sel(c"itemWithTag:");
                 for entry in entries.iter().filter(|e| !e.is_separator) {

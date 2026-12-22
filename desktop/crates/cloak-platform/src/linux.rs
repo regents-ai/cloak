@@ -1162,6 +1162,8 @@ mod linux_native_shell {
         "<interface name=\"com.canonical.dbusmenu\">",
         "<method name=\"GetLayout\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/>",
         "<arg type=\"as\" direction=\"in\"/><arg type=\"u\" direction=\"out\"/><arg type=\"(ia{sv}av)\" direction=\"out\"/></method>",
+        "<method name=\"GetGroupProperties\"><arg type=\"ai\" direction=\"in\"/>",
+        "<arg type=\"as\" direction=\"in\"/><arg type=\"a(ia{sv})\" direction=\"out\"/></method>",
         "<method name=\"AboutToShow\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>",
         "<method name=\"Event\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>",
         "<arg type=\"v\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/></method>",
@@ -1235,6 +1237,8 @@ mod linux_native_shell {
             unsafe extern "C" fn(*mut c_void, *mut DBusMessageIter);
         iter_next => c"dbus_message_iter_next":
             unsafe extern "C" fn(*mut DBusMessageIter) -> u32;
+        iter_recurse => c"dbus_message_iter_recurse":
+            unsafe extern "C" fn(*mut DBusMessageIter, *mut DBusMessageIter);
         iter_arg_type => c"dbus_message_iter_get_arg_type":
             unsafe extern "C" fn(*mut DBusMessageIter) -> c_int;
         iter_get_basic => c"dbus_message_iter_get_basic":
@@ -1602,28 +1606,42 @@ mod linux_native_shell {
         })
     }
 
-    unsafe fn append_dbus_menu_node(
+    // GetLayout and GTK's property refresh must describe the very same rows.
+    fn menu_rows(state: &TrayMenuState) -> impl Iterator<Item = (i32, crate::TrayMenuEntry)> {
+        build_native_tray_menu(state, false)
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let id = if item.is_separator {
+                    1000 + idx as i32
+                } else {
+                    item.tag
+                };
+                (id, item)
+            })
+    }
+
+    unsafe fn append_menu_row(
         d: &LibDbus,
-        children: &mut DBusMessageIter,
-        item_id: i32,
-        item: &crate::TrayMenuEntry,
+        node: &mut DBusMessageIter,
+        id: i32,
+        item: Option<&crate::TrayMenuEntry>,
     ) {
         unsafe {
-            with_container(d, children, DBUS_TYPE_VARIANT, Some(c"(ia{sv}av)"), |var| {
-                with_container(d, var, DBUS_TYPE_STRUCT, None, |node| {
-                    append_basic(d, node, DBUS_TYPE_INT32, &item_id);
-                    with_container(d, node, DBUS_TYPE_ARRAY, Some(c"{sv}"), |props| {
-                        if item.is_separator {
-                            TrayValue::Text("separator").append_entry(d, props, "type");
-                        } else {
-                            let esc = item.label.replace('_', "__");
-                            TrayValue::Text(&esc).append_entry(d, props, "label");
-                            TrayValue::Bool(item.enabled).append_entry(d, props, "enabled");
-                            TrayValue::Bool(true).append_entry(d, props, "visible");
-                        }
-                    });
-                    with_container(d, node, DBUS_TYPE_ARRAY, Some(c"v"), |_| {});
-                });
+            append_basic(d, node, DBUS_TYPE_INT32, &id);
+            with_container(d, node, DBUS_TYPE_ARRAY, Some(c"{sv}"), |props| {
+                if id == 0 {
+                    TrayValue::Text("submenu").append_entry(d, props, "children-display");
+                } else if let Some(item) = item {
+                    if item.is_separator {
+                        TrayValue::Text("separator").append_entry(d, props, "type");
+                    } else {
+                        let esc = item.label.replace('_', "__");
+                        TrayValue::Text(&esc).append_entry(d, props, "label");
+                        TrayValue::Bool(item.enabled).append_entry(d, props, "enabled");
+                        TrayValue::Bool(true).append_entry(d, props, "visible");
+                    }
+                }
             });
         }
     }
@@ -1645,31 +1663,74 @@ mod linux_native_shell {
                     send_return(d, conn, msg, |out| {
                         append_basic(d, out, DBUS_TYPE_UINT32, &rev);
                         with_container(d, out, DBUS_TYPE_STRUCT, None, |root| {
-                            append_basic(d, root, DBUS_TYPE_INT32, &parent_id);
-                            with_container(d, root, DBUS_TYPE_ARRAY, Some(c"{sv}"), |rp| {
-                                if parent_id == 0 {
-                                    TrayValue::Text("submenu").append_entry(
-                                        d,
-                                        rp,
-                                        "children-display",
-                                    );
-                                }
-                            });
+                            let row = menu_rows(&st).find(|(id, _)| *id == parent_id);
+                            append_menu_row(d, root, parent_id, row.as_ref().map(|(_, item)| item));
                             with_container(d, root, DBUS_TYPE_ARRAY, Some(c"v"), |children| {
                                 if parent_id != 0 {
                                     return;
                                 }
-                                for (idx, item) in
-                                    build_native_tray_menu(&st, false).iter().enumerate()
-                                {
-                                    let id = if item.is_separator {
-                                        1000 + idx as i32
-                                    } else {
-                                        item.tag
-                                    };
-                                    append_dbus_menu_node(d, children, id, item);
+                                for (id, item) in menu_rows(&st) {
+                                    with_container(
+                                        d,
+                                        children,
+                                        DBUS_TYPE_VARIANT,
+                                        Some(c"(ia{sv}av)"),
+                                        |var| {
+                                            with_container(
+                                                d,
+                                                var,
+                                                DBUS_TYPE_STRUCT,
+                                                None,
+                                                |node| {
+                                                    append_menu_row(d, node, id, Some(&item));
+                                                    with_container(
+                                                        d,
+                                                        node,
+                                                        DBUS_TYPE_ARRAY,
+                                                        Some(c"v"),
+                                                        |_| {},
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
                                 }
                             });
+                        });
+                    });
+                }
+                return DBUS_HANDLER_HANDLED;
+            }
+            if unsafe { is_call(d, msg, menu_iface, c"GetGroupProperties") } {
+                let (st, _) = ctx.model();
+                let mut it = zero_iter();
+                let mut ids = std::collections::BTreeSet::new();
+                unsafe {
+                    if (d.iter_init)(msg, &mut it) != 0
+                        && (d.iter_arg_type)(&mut it) == DBUS_TYPE_ARRAY
+                    {
+                        let mut entries = zero_iter();
+                        (d.iter_recurse)(&mut it, &mut entries);
+                        while (d.iter_arg_type)(&mut entries) == DBUS_TYPE_INT32 {
+                            let mut id = 0i32;
+                            (d.iter_get_basic)(&mut entries, ptr::from_mut(&mut id).cast());
+                            ids.insert(id);
+                            if (d.iter_next)(&mut entries) == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    send_return(d, conn, msg, |out| {
+                        with_container(d, out, DBUS_TYPE_ARRAY, Some(c"(ia{sv})"), |rows| {
+                            let all = std::iter::once((0, None))
+                                .chain(menu_rows(&st).map(|(id, item)| (id, Some(item))));
+                            for (id, item) in all {
+                                if ids.is_empty() || ids.contains(&id) {
+                                    with_container(d, rows, DBUS_TYPE_STRUCT, None, |row| {
+                                        append_menu_row(d, row, id, item.as_ref());
+                                    });
+                                }
+                            }
                         });
                     });
                 }
@@ -1688,6 +1749,7 @@ mod linux_native_shell {
                 if let Some(id) = unsafe { read_i32_arg(d, msg, &mut it) } {
                     unsafe { (d.iter_next)(&mut it) };
                     if unsafe { read_str_arg(d, &mut it) }.as_deref() == Some("clicked")
+                        && menu_rows(&ctx.model().0).any(|(tag, item)| tag == id && item.enabled)
                         && let Some(action) = TrayAction::from_tag(id as isize)
                     {
                         (ctx.callback)(action);

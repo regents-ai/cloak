@@ -13,7 +13,7 @@ use crate::state::{
 };
 use crate::window_frame::{MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic};
 use crate::window_menu::{CloseWindow, FindInPage, TogglePopOutChat};
-use cloak_core::security_profile::SecurityProfile;
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
     ContextPermissionPromptDto, DesktopService, EventSubscriber, LifecycleEvent,
@@ -711,7 +711,12 @@ impl WorkspaceWindow {
     fn run_cloud_tray_op(
         &mut self,
         refresh_apps: bool,
-        op: impl FnOnce(&DesktopService),
+        op: impl FnOnce(
+            &DesktopService,
+        ) -> Result<
+            cloak_desktop_service::CloudAgentRoutingSnapshot,
+            cloak_desktop_service::ServiceError,
+        >,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -720,8 +725,11 @@ impl WorkspaceWindow {
             window.activate_window();
             return;
         }
-        op(&self.service);
+        let result = op(&self.service);
         self.refresh_all_stores(cx);
+        if let Err(err) = result {
+            self.push_session_notice(err.to_string(), cx);
+        }
         if refresh_apps {
             self.refresh_apps_disk_state(false, cx);
         }
@@ -754,6 +762,25 @@ impl WorkspaceWindow {
             self.sync_native_tray_state(cx);
             return;
         }
+        if let Some(&(_, route)) = TRAY_PROVIDERS.iter().find(|(item, _)| *item == action) {
+            self.run_cloud_tray_op(
+                true,
+                move |svc| {
+                    let cloud = svc.cloud_routing_snapshot();
+                    if !cloud.blocked
+                        && cloud.ranked_routes.contains(&route)
+                        && route != cloud.selected_route
+                    {
+                        return svc.cloud_routing_select_route(route);
+                    }
+                    Ok(cloud)
+                },
+                window,
+                cx,
+            );
+            self.sync_native_tray_state(cx);
+            return;
+        }
         if let Some(menu) = tray_action_to_menu(action) {
             activate(window, cx);
             self.execute_tray_action(menu, window, cx);
@@ -780,41 +807,32 @@ impl WorkspaceWindow {
                 true,
                 |svc| {
                     let en = !svc.cloud_routing_snapshot().enabled;
-                    let _ = svc.cloud_routing_set_enabled(en, None);
+                    svc.cloud_routing_set_enabled(en, None)
                 },
                 window,
                 cx,
             ),
-            TrayAction::CycleCloudProvider => self.run_cloud_tray_op(
-                true,
-                |svc| {
-                    let _ = svc.cloud_routing_cycle_route();
-                },
-                window,
-                cx,
-            ),
+            TrayAction::CycleCloudProvider => {
+                self.run_cloud_tray_op(true, DesktopService::cloud_routing_cycle_route, window, cx)
+            }
             TrayAction::ToggleCloudTor => self.run_cloud_tray_op(
                 false,
                 |svc| {
                     let tor = !svc.cloud_routing_snapshot().token_tor;
-                    let _ = svc.cloud_routing_set_tor(tor);
+                    svc.cloud_routing_set_tor(tor)
                 },
                 window,
                 cx,
             ),
             TrayAction::CloudAllowance => {
-                let cur = self.service.cloud_routing_snapshot();
-                if cur.active_session_label.is_some() && !self.is_any_break_ui_active(cx) {
+                activate(window, cx);
+                self.open_workspace_setting(SettingsAnchor::SpendGuard, window, cx);
+            }
+            TrayAction::StopCloudSession => {
+                if !self.is_any_break_ui_active(cx) {
                     self.service.revoke_boundless_session("tray_stop");
                     self.refresh_all_stores(cx);
                     cx.notify();
-                } else {
-                    activate(window, cx);
-                    let sub = cloak_platform::chrome::CloudSubRoute::from_alias(
-                        cur.selected_route.as_str(),
-                    )
-                    .unwrap_or(cloak_platform::chrome::CloudSubRoute::Boundless);
-                    self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
                 }
             }
             TrayAction::OpenQuickBar | TrayAction::OpenCommandWheel => {
@@ -3035,6 +3053,14 @@ fn spawn_event_wakeup_loop(
     })
 }
 
+// Stable native menu tags keep a click bound to its provider across reordering.
+const TRAY_PROVIDERS: [(TrayAction, DoorRoute); 4] = [
+    (TrayAction::PickNear, DoorRoute::Near),
+    (TrayAction::PickVenice, DoorRoute::Venice),
+    (TrayAction::PickTempo, DoorRoute::Tempo),
+    (TrayAction::PickZkapi, DoorRoute::Zkapi),
+];
+
 fn tray_action_to_menu(action: TrayAction) -> Option<TrayMenuAction> {
     Some(match action {
         TrayAction::OpenChat => TrayMenuAction::ShowChat,
@@ -3225,6 +3251,17 @@ fn build_tray_menu_state(
             .map_or_else(|| "Boundless · Tempo".into(), |c| c.route_label.clone()),
         cloud_next_route_label: cloud
             .map_or_else(|| "Boundless · Base".into(), |c| c.next_route_label.clone()),
+        cloud_choices: cloud
+            .into_iter()
+            .flat_map(|c| {
+                c.ranked_routes.iter().filter_map(|&r| {
+                    let (item, _) = TRAY_PROVIDERS.iter().find(|(_, provider)| *provider == r)?;
+                    let label = cloak_desktop_service::cloud_route_short_label(r);
+                    let mark = if c.selected_route == r { "✓ " } else { "" };
+                    Some((*item, format!("{mark}{label}")))
+                })
+            })
+            .collect(),
         cloud_tor_enabled: cloud.is_none_or(|c| c.token_tor),
         cloud_can_toggle_tor: cloud.is_some_and(|c| c.can_toggle_tor),
         cloud_allowance_label: cloud

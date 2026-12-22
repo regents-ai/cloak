@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- See the first three providers from App backups in the menu bar. Stop a session or review spending limits separately. Restored the Linux tray menu on GTK desktops.
 - Find conversations, Settings and Help from Edit or the keyboard. Escape clears a Help search first.
 - Keep another window’s saved App backups intact when a settings change is interrupted.
 - Record shortcuts in the active Settings window, protect common menu keys and keep New Chat accessible from other windows. Locked drafts have a way back to Cloak.

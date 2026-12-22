@@ -2373,12 +2373,16 @@ fn render_boundless_composer_bar(
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");
     if rail == BoundlessRailKind::ApiKey {
         let msg = if bs.api_key_ready {
-            format!(
-                "Boundless API key ready for {mode_lbl} (per-call cap {}).",
-                format_micro_usd(bs.per_call_cap_micro_usd)
-            )
+            if bs.spend_guard_enabled {
+                format!(
+                    "API key · {mode_lbl} · {} per request",
+                    format_micro_usd(bs.per_call_cap_micro_usd)
+                )
+            } else {
+                format!("API key · {mode_lbl} · Spend Guard off")
+            }
         } else {
-            "Add your Boundless API key in Cloud → Boundless (20% plan discount available).".into()
+            "Add a Boundless API key.".into()
         };
         let btn = ctx
             .nav_btn(
@@ -2523,11 +2527,16 @@ fn render_boundless_composer_bar(
         )
     } else if let Some(Err(e)) = &valid {
         e.clone()
-    } else {
+    } else if bs.spend_guard_enabled {
         format!(
-            "Authorize a 1-hour {} cap for {mode_lbl} (per-call cap {}).",
+            "{} · {mode_lbl} · 1 hour · {} per request",
             rail.short_label(),
             format_micro_usd(bs.per_call_cap_micro_usd)
+        )
+    } else {
+        format!(
+            "{} · {mode_lbl} · 1 hour · Spend Guard off",
+            rail.short_label()
         )
     };
     let manage = ctx.nav_btn(

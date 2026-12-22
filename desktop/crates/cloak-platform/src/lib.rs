@@ -401,10 +401,15 @@ pub enum TrayAction {
     OpenSettings,
     LockNow,
     Quit,
+    PickNear,
+    PickVenice,
+    PickTempo,
+    PickZkapi,
+    StopCloudSession,
 }
 
 impl TrayAction {
-    const ALL: [Self; 18] = {
+    const ALL: [Self; 23] = {
         use TrayAction::*;
         [
             OpenCloak,
@@ -425,6 +430,11 @@ impl TrayAction {
             OpenSettings,
             LockNow,
             Quit,
+            PickNear,
+            PickVenice,
+            PickTempo,
+            PickZkapi,
+            StopCloudSession,
         ]
     };
 
@@ -471,6 +481,8 @@ pub struct TrayMenuState {
     #[serde(default)]
     pub cloud_next_route_label: String,
     #[serde(default)]
+    pub cloud_choices: Vec<(TrayAction, String)>,
+    #[serde(default)]
     pub cloud_tor_enabled: bool,
     #[serde(default)]
     pub cloud_can_toggle_tor: bool,
@@ -497,6 +509,7 @@ impl Default for TrayMenuState {
             cloud_routing_enabled: false,
             cloud_route_label: "Boundless · Tempo".into(),
             cloud_next_route_label: "Boundless · Base".into(),
+            cloud_choices: Vec::new(),
             cloud_tor_enabled: true,
             cloud_can_toggle_tor: true,
             cloud_allowance_label: "Standard limits".into(),
@@ -599,46 +612,60 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
     } else {
         "Cloud Direct"
     };
-    let cloud_toggle_label = if state.offline_session {
+    let cloud_toggle_label = if !unlk {
+        "Cloud Routing".into()
+    } else if state.offline_session {
         "Cloud Routing: Offline".into()
     } else if state.cloud_routing_enabled {
         format!("✓ Cloud Routing: On ({route_name} · {transport_tag})")
     } else {
         format!("Cloud Routing: Off (Local · Next: {route_name})")
     };
-    let cloud_provider_label = format!("Provider: {route_name} (Switch -> {next_name})");
     let cloud_tor_label = if state.cloud_tor_enabled {
-        "Cloud Mode: Tor (Switch to Cloud Direct)".into()
+        "Use Direct HTTPS"
     } else {
-        "Cloud Mode: Cloud Direct (Switch to Tor)".into()
-    };
-    let cloud_allow_label = if state.cloud_has_active_session {
-        format!("Stop 1h Session ({})", state.cloud_allowance_label)
-    } else if state.cloud_allowance_label.is_empty() {
-        "Spending Allowance & Caps…".into()
-    } else {
-        format!("Allowance: {}…", state.cloud_allowance_label)
+        "Use Tor"
     };
     let cloud_ok = unlk && !state.offline_session && !state.cloud_routing_blocked;
-    vec![
+    let mut rows = vec![
         item(OpenCloak, "Open Cloak".into(), true, ""),
         item(OpenChat, "Open Chat".into(), true, ""),
         item(ToggleDoor, door_label, door_ok, ""),
         sep.clone(),
         item(ToggleCloudRouting, cloud_toggle_label, cloud_ok, ""),
-        item(
+    ];
+    if unlk && !state.offline_session {
+        for (action, label) in &state.cloud_choices {
+            rows.push(item(*action, label.clone(), cloud_ok, ""));
+        }
+        rows.push(item(
             CycleCloudProvider,
-            cloud_provider_label,
-            unlk && !state.offline_session,
+            format!("Next Provider · {next_name}"),
+            cloud_ok,
             "",
-        ),
-        item(
+        ));
+        rows.push(item(
             ToggleCloudTor,
-            cloud_tor_label,
-            unlk && !state.offline_session && state.cloud_can_toggle_tor,
+            cloud_tor_label.into(),
+            cloud_ok && state.cloud_can_toggle_tor,
             "",
-        ),
-        item(CloudAllowance, cloud_allow_label, unlk, ""),
+        ));
+    }
+    let limits = if state.cloud_has_active_session && unlk {
+        rows.push(item(
+            StopCloudSession,
+            format!("Stop Session · {}", state.cloud_allowance_label),
+            true,
+            "",
+        ));
+        "Spending Limits…".into()
+    } else if state.cloud_allowance_label.is_empty() || !unlk {
+        "Spending Limits…".into()
+    } else {
+        format!("Spending Limits · {}…", state.cloud_allowance_label)
+    };
+    rows.extend([
+        item(CloudAllowance, limits, unlk, ""),
         item(
             ConnectCodingAgents,
             "Connect Coding Agents…".into(),
@@ -659,7 +686,8 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         sep,
         item(LockNow, "Lock Now".into(), unlk, ""),
         item(Quit, "Quit Cloak".into(), true, "q"),
-    ]
+    ]);
+    rows
 }
 
 /// Renders the canonical 13-block Regents Crown geometry (matching `cloak-ui-kit`

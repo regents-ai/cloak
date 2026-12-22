@@ -1105,7 +1105,7 @@ impl WorkspaceWindow {
         let sub = CloudSubRoute::from_alias(route.as_str()).unwrap_or(CloudSubRoute::Boundless);
         let prov_lbl = Format::pick(
             route == DoorRoute::BoundlessKey,
-            "API Key & 20% Off…",
+            "API Key…",
             "Provider Settings…",
         );
         let allow_dis =

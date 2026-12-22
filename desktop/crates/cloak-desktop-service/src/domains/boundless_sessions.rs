@@ -478,6 +478,8 @@ pub struct CloudAgentRoutingSnapshot {
     pub selected_route: DoorRoute,
     pub route_label: String,
     pub next_route_label: String,
+    #[serde(default)]
+    pub ranked_routes: Vec<DoorRoute>,
     pub token_tor: bool,
     pub tor_available: bool,
     pub can_toggle_tor: bool,
@@ -1324,8 +1326,22 @@ impl DesktopService {
         } else {
             "Standard limits".into()
         };
+        let ranked_routes = if locked || offline {
+            Vec::new()
+        } else {
+            self.cloud_backup_plan()
+                .1
+                .tiers
+                .into_iter()
+                .flatten()
+                .map(|item| item.route)
+                .filter(|&route| effective_profile.route_refusal(route).is_none())
+                .take(3)
+                .collect()
+        };
         CloudAgentRoutingSnapshot {
             enabled,
+            ranked_routes,
             selected_route,
             route_label: cloud_route_short_label(selected_route).into(),
             next_route_label: cloud_route_short_label(cloud_route_next_in_cycle(selected_route))
