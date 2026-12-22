@@ -110,7 +110,9 @@ pub trait ContextBackend: Send + Sync {
     fn on_taskmarket_proposal(&self, _operation: &Value) {}
     fn on_science_mutation(&self, _tool: &str) {}
     fn pearl_has_api_key(&self) -> bool { cloak_core::has_stored_pearl_api_key(&self.taskmarket_data_dir()) }
-    fn blackthorn_has_api_key(&self) -> bool { false }
+    fn blackthorn_has_api_key(&self) -> bool {
+        cloak_core::has_stored_blackthorn_api_key(&self.taskmarket_data_dir())
+    }
     fn private_terms(&self) -> Vec<String> { Vec::new() }
     fn route_via_tor(&self) -> bool { false }
     fn dispatch_swarm_mcp_tool(

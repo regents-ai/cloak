@@ -6,13 +6,14 @@ import {
   type AppStateSnapshot,
   type BlackthornAttestationBundleDto,
   type BlackthornBridgeProbeDto,
+  type BlackthornBridgeStatusDto,
   type BlackthornStatusSnapshotDto,
   type EvaluatedProviderModeDto,
   type ProviderCredentialsStatusDto,
 } from "../types/cloak";
 import { errText, formatInt, shortMiddle } from "../lib/format";
 import { cloakIpc } from "../lib/ipc";
-import { Disclosure } from "./Controls";
+import { CopySnippet, Disclosure } from "./Controls";
 import { OutsideLink } from "./Feedback";
 import { ProviderPrivacyModes } from "./PrivacyFactMatrix";
 import { CloudProviderLogo } from "./ProviderLogos";
@@ -39,6 +40,8 @@ interface BlackthornCloudPanelProps {
 const PORTAL_URL = "https://www.arcium.com/blackthorn/portal";
 const DOCS_URL = "https://docs.arcium.com/blackthorn";
 const TRANSPARENCY_URL = "https://github.com/arcium-hq/blackthorn-transparency";
+const CLI_DOWNLOAD_BASE = "https://bin.arcium.com/download/blackthorn";
+const CLI_RELEASE_URL = `${CLI_DOWNLOAD_BASE}/latest`;
 const DEFAULT_MODEL = "qwen4-35b-a3b-bllm";
 
 const MAX_DAILY_CAP_MICRO_USD = 1_000_000_000_000; // $1,000,000.00 local cap ceiling
@@ -79,11 +82,16 @@ export function BlackthornCloudPanel({
   const [checksOpen, setChecksOpen] = useState(false);
   const [busyOp, setBusyOp] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [setupError, setSetupError] = useState<string | null>(null);
 
   const statusGenRef = useRef(0);
   const verifyGenRef = useRef(0);
   const probeGenRef = useRef(0);
   const saveGenRef = useRef(0);
+  const installGenRef = useRef(0);
+  const bridgeGenRef = useRef(0);
   const draftsDirtyRef = useRef(false);
 
   const profile = state.securityProfile;
@@ -94,6 +102,8 @@ export function BlackthornCloudPanel({
   const att: BlackthornAttestationBundleDto | null = snap?.state.lastAttestation ?? null;
   const doorPort = snap?.doorPort ?? state.doorPort ?? 8742;
   const bridgePort = cfg?.bridgePort ?? 8000;
+  const bridge = snap?.bridge;
+  const isWin = state.platform === "windows";
   const selectedModel = cfg?.selectedModelId ?? state.chatModels.blackthorn ?? DEFAULT_MODEL;
   const viaTorAtt = Boolean(cfg?.viaTorAttestation);
   const torBlocked = viaTorAtt && !torRunning;
@@ -103,10 +113,15 @@ export function BlackthornCloudPanel({
     verifyGenRef.current += 1;
     probeGenRef.current += 1;
     saveGenRef.current += 1;
+    installGenRef.current += 1;
+    bridgeGenRef.current += 1;
     setBusyOp(null);
     if (clearTransient) {
       setProbe(null);
       setErrorMsg(null);
+      setSetupError(null);
+      setInstallNotice(null);
+      setInstallError(null);
       setConfirmClear(false);
     }
   }, []);
@@ -144,6 +159,8 @@ export function BlackthornCloudPanel({
       verifyGenRef.current += 1;
       probeGenRef.current += 1;
       saveGenRef.current += 1;
+      installGenRef.current += 1;
+      bridgeGenRef.current += 1;
     };
   }, []);
 
@@ -154,6 +171,8 @@ export function BlackthornCloudPanel({
     try {
       const updated = await cloakIpc.setProviderApiKey("blackthorn", nextKey);
       if (gen !== saveGenRef.current) return;
+      setProbe(null);
+      setSetupError(null);
       onCredentialsUpdated(updated);
       onAnnounce(nextKey ? "Saved Arcium Blackthorn API key" : "Cleared Arcium Blackthorn API key");
       await loadStatus();
@@ -171,7 +190,7 @@ export function BlackthornCloudPanel({
     try {
       const res = (await cloakIpc.blackthornAction("verify_live", {
         viaTor: viaTorAtt,
-        includeCliVerify: true,
+        includeCliVerify: Boolean(snap?.cli.installed) && !viaTorAtt,
       })) as { attestation: BlackthornAttestationBundleDto };
       if (gen !== verifyGenRef.current) return;
       onAnnounce(res.attestation.summary);
@@ -183,24 +202,98 @@ export function BlackthornCloudPanel({
     }
   };
 
-  const handleProbeBridge = async () => {
+  const handleInstallCli = async () => {
+    const gen = ++installGenRef.current;
+    setBusyOp("install");
+    setInstallNotice(null);
+    setInstallError(null);
+    try {
+      const res = (await cloakIpc.blackthornAction("install_cli", { viaTor: viaTorAtt })) as {
+        cli: BlackthornStatusSnapshotDto["cli"];
+      };
+      if (gen !== installGenRef.current) return;
+      const installed = res.cli.version ? `Installed ${res.cli.version}` : "Installed the Blackthorn CLI";
+      const message = bridge?.managed ? `${installed}. Restart the bridge to use this version.` : installed;
+      setInstallNotice(message);
+      onAnnounce(message);
+      await loadStatus();
+    } catch (err) {
+      if (gen === installGenRef.current) setInstallError(errText(err));
+    } finally {
+      if (gen === installGenRef.current) setBusyOp(null);
+    }
+  };
+
+  const handleStartBridge = async () => {
+    const gen = ++bridgeGenRef.current;
+    setBusyOp("start");
+    setProbe(null);
+    setSetupError(null);
+    try {
+      const res = (await cloakIpc.blackthornAction("start_bridge", { bridgePort })) as {
+        bridge: BlackthornBridgeStatusDto;
+      };
+      if (gen !== bridgeGenRef.current) return;
+      onAnnounce(`Connected to the Blackthorn bridge on port ${res.bridge.port}`);
+      await loadStatus();
+    } catch (err) {
+      if (gen !== bridgeGenRef.current) return;
+      setSetupError(errText(err));
+      await loadStatus();
+    } finally {
+      if (gen === bridgeGenRef.current) setBusyOp(null);
+    }
+  };
+
+  const handleStopBridge = async () => {
+    const gen = ++bridgeGenRef.current;
+    setBusyOp("stop");
+    setSetupError(null);
+    try {
+      await cloakIpc.blackthornAction("stop_bridge", {});
+      if (gen !== bridgeGenRef.current) return;
+      setProbe(null);
+      onAnnounce("Stopped the Blackthorn bridge");
+      await loadStatus();
+    } catch (err) {
+      if (gen === bridgeGenRef.current) setSetupError(errText(err));
+    } finally {
+      if (gen === bridgeGenRef.current) setBusyOp(null);
+    }
+  };
+
+  const handleProbeBridge = useCallback(async (automatic = false) => {
     const gen = ++probeGenRef.current;
     setBusyOp("probe");
-    setErrorMsg(null);
+    setProbe(null);
+    if (!automatic) setSetupError(null);
     try {
       const res = (await cloakIpc.blackthornAction("probe_bridge", {
         bridgePort,
       })) as { probe: BlackthornBridgeProbeDto };
       if (gen !== probeGenRef.current) return;
-      setProbe(res.probe);
-      onAnnounce(res.probe.detail);
+      if (res.probe.reachable) setSetupError(null);
+      if (!automatic) {
+        setProbe(res.probe);
+        onAnnounce(res.probe.detail);
+      }
       await loadStatus();
     } catch (err) {
-      if (gen === probeGenRef.current) setErrorMsg(errText(err));
+      if (gen === probeGenRef.current) setSetupError(errText(err));
     } finally {
       if (gen === probeGenRef.current) setBusyOp(null);
     }
-  };
+  }, [bridgePort, loadStatus, onAnnounce]);
+
+  useEffect(() => {
+    if (!isVisible || !networkAllowed || busyOp !== null || !snap) return;
+    const refresh = () => {
+      if (isWin) void handleProbeBridge(true);
+      else void loadStatus();
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [isVisible, networkAllowed, busyOp, snap, isWin, handleProbeBridge, loadStatus]);
 
   const handleSavePatch = async (
     patch: Record<string, unknown>,
@@ -213,6 +306,10 @@ export function BlackthornCloudPanel({
     try {
       await cloakIpc.blackthornAction("save_config", patch);
       if (gen !== saveGenRef.current) return;
+      if (patch.bridgePort !== undefined && patch.bridgePort !== bridgePort) {
+        setProbe(null);
+        setSetupError(null);
+      }
       if (typeof patch.selectedModelId === "string") {
         const nextState = await cloakIpc.setChatModel("blackthorn", patch.selectedModelId);
         if (gen !== saveGenRef.current) return;
@@ -266,38 +363,21 @@ export function BlackthornCloudPanel({
   };
 
   const modelOptions = useMemo(() => {
-    const liveIds = snap?.state.lastBridgeModels ?? [];
+    const liveIds = snap?.bridge?.liveModels ?? snap?.state.lastBridgeModels ?? [];
     const known = snap?.knownModels ?? [];
-    const out: Array<{
-      id: string;
-      label: string;
-      detail: string;
-    }> = [];
-    const seen = new Set<string>();
-    for (const id of liveIds) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const match = known.find((k) => k.id === id);
-      out.push({
+    if (liveIds.length > 0) {
+      return [...new Set(liveIds)].map((id) => ({
         id,
-        label: match ? `${match.displayName} (Live)` : `${id} (Live)`,
-        detail: match ? `${formatInt(match.contextTokens)} ctx · Text-only` : "Live on local bridge",
-      });
+        label: `${known.find((model) => model.id === id)?.displayName ?? id} (Live)`,
+      }));
     }
-    for (const k of known) {
-      if (seen.has(k.id)) continue;
-      seen.add(k.id);
-      out.push({
-        id: k.id,
-        label: k.displayName,
-        detail: `${formatInt(k.contextTokens)} ctx · weights ${k.weightsSha256.slice(0, 10)}…`,
-      });
+    const options = known.map(({ id, displayName }) => ({ id, label: displayName }));
+    if (!options.some(({ id }) => id === selectedModel)) {
+      options.unshift({ id: selectedModel, label: selectedModel });
     }
-    if (!seen.has(selectedModel)) {
-      out.unshift({ id: selectedModel, label: selectedModel, detail: "Selected model" });
-    }
-    return out;
+    return options;
   }, [snap, selectedModel]);
+  const modelAvailable = modelOptions.some(({ id }) => id === selectedModel);
 
   const receipts = snap?.state.receipts ?? [];
   const filteredReceipts = useMemo(() => {
@@ -311,19 +391,22 @@ export function BlackthornCloudPanel({
     );
   }, [receipts, receiptQuery]);
 
-  const isWin = state.platform === "windows";
-  const installCmd =
-    'v=$(curl -fsS https://bin.arcium.com/download/blackthorn/latest) && curl -fsSLo blackthorn '
-    + '"https://bin.arcium.com/download/blackthorn/blackthorn_$(uname -m | sed s/arm64/aarch64/)_'
-    + '$(uname -s | tr A-Z a-z | sed s/darwin/macos/)_$v" && chmod +x blackthorn';
-  const serveCmd = bridgePort === 8000 ? "blackthorn serve" : `blackthorn serve --port ${bridgePort}`;
+  const wslCommand = `v=$(curl -fsSL ${CLI_RELEASE_URL}) && tmp=$(mktemp) && `
+    + `curl -fsSL "${CLI_DOWNLOAD_BASE}/blackthorn_$(uname -m)_linux_$v" -o "$tmp" && `
+    + 'install -Dm755 "$tmp" "$HOME/.local/bin/blackthorn" && rm -f "$tmp" && '
+    + `"$HOME/.local/bin/blackthorn" login && "$HOME/.local/bin/blackthorn" serve --port ${bridgePort}`;
+  const bridgeStatus = !bridge
+    ? "Status unavailable"
+    : !bridge.running
+      ? "Stopped"
+      : bridge.managed ? "Running (managed by Cloak)" : "Running (external)";
   const incogCmd = `export OPENAI_BASE_URL=http://127.0.0.1:${doorPort}/v1`;
 
   return (
-    <section className="cloak-card p-5 space-y-4 select-text">
+    <section className="cloak-card min-w-0 space-y-4 p-3.5 sm:p-5 select-text [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] border border-hairline bg-subtle text-ink">
+        <div className="flex min-w-0 grow basis-64 items-start gap-2.5">
+          <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-hairline bg-subtle text-ink">
             <CloudProviderLogo id="blackthorn" />
           </span>
           <div className="min-w-0 flex-1">
@@ -331,11 +414,11 @@ export function BlackthornCloudPanel({
               Arcium Blackthorn
             </h2>
             <p className="text-[12px] text-muted break-words">
-              GPU-only NVIDIA Confidential Computing + 3-party MPC · No CPU TEE
+              The local bridge encrypts prompts on this device before sending them to Arcium.
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0 text-[12px]">
+        <div className="flex flex-wrap items-center gap-2 text-[12px]">
           <span className={hasKey ? "text-ok font-medium" : "text-muted"}>
             {hasKey ? "Key saved" : "No key saved"}
           </span>
@@ -343,12 +426,6 @@ export function BlackthornCloudPanel({
           <OutsideLink href={PORTAL_URL} label="Portal" name="Open Arcium Blackthorn portal" />
         </div>
       </div>
-
-      <p className="text-[12.5px] leading-relaxed text-sec">
-        Removes the CPU enclave and cloud operator from the trust chain. Your prompts are sealed on
-        this device with AES-256-GCM to NVIDIA H100/B300 GPU protected memory while 3 Arcium MPC
-        parties hold SPDM channel key shares.
-      </p>
 
       {!networkAllowed && (
         <SubtlePanel className="p-3 text-[12px] text-warn">
@@ -358,7 +435,7 @@ export function BlackthornCloudPanel({
         </SubtlePanel>
       )}
 
-      <div className="space-y-2.5 border-t border-hairline pt-3.5">
+      <fieldset disabled={busyOp !== null} className="min-w-0 space-y-2 border-t border-hairline pt-3.5">
         <ProviderApiKeyForm
           id="blackthorn-api-key-input"
           label="Blackthorn portal API key"
@@ -367,73 +444,195 @@ export function BlackthornCloudPanel({
           onClear={() => handleSaveKey(null)}
         />
         <p className="text-[11.5px] text-muted">
-          Stored in your OS keyring ({isWin ? "Windows DPAPI" : "Secret Service"}). Create keys and
-          top up credits in the Arcium Blackthorn portal (HTTP 402 when exhausted).
+          Create a key or add credits in the Arcium portal.
+          {bridge?.managed && " Saving or clearing the key stops the bridge. Start it again to use the new settings."}
         </p>
-      </div>
+      </fieldset>
 
       <div className="space-y-3 border-t border-hairline pt-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <label htmlFor="blackthorn-model-select" className="text-[12.5px] font-medium block">
-              Model
-            </label>
-            <p className="text-[11.5px] text-sec">
-              Text-only sealed models · 262,144-token context · GPU prefix caching
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              id="blackthorn-model-select"
-              value={selectedModel}
-              disabled={!networkAllowed || busyOp !== null}
-              onChange={(e) =>
-                void handleSavePatch(
-                  { selectedModelId: e.target.value },
-                  `Selected Blackthorn model ${e.target.value}`,
-                )
-              }
-              className="cloak-input min-w-[210px] max-w-full"
-            >
-              {modelOptions.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
+        <h3 className="flex items-center gap-1.5 text-[13px] font-medium">
+          <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />
+          Local Sealing Bridge &amp; CLI
+        </h3>
+        {networkAllowed && torBlocked && (
+          <p className="text-[12px] text-warn">Start Tor to check the policy or download the CLI through Cloak.</p>
+        )}
+        {!snap ? (
+          errorMsg ? (
             <button
               type="button"
-              disabled={!networkAllowed || busyOp !== null}
-              onClick={() => void handleProbeBridge()}
-              className="cloak-btn-secondary inline-flex items-center gap-1.5"
+              className="cloak-btn-secondary"
+              onClick={() => {
+                setErrorMsg(null);
+                void loadStatus();
+              }}
             >
-              <RefreshCw
-                aria-hidden="true"
-                className={`h-3.5 w-3.5 ${busyOp === "probe" ? "animate-spin" : ""}`}
-              />
-              {busyOp === "probe" ? "Checking…" : "Test Bridge"}
+              Retry Loading Blackthorn
             </button>
+          ) : <p role="status" className="text-[12px] text-sec">Checking the local bridge…</p>
+        ) : isWin ? (
+          <SubtlePanel className="space-y-2 text-[12px] leading-relaxed">
+            <p>
+              Arcium publishes prebuilt binaries for macOS and Linux. Install and run blackthorn serve
+              inside WSL2 on 127.0.0.1:{bridgePort} and Cloak will connect automatically.
+            </p>
+            <CopyButton
+              value={wslCommand}
+              label="Copy WSL2 Install & Start"
+              className="cloak-btn-secondary max-w-full !whitespace-normal"
+              announceMsg="Copied the install and start command. Paste it in your WSL2 terminal."
+              onAnnounce={onAnnounce}
+            />
+            <details>
+              <summary className="cursor-pointer text-sec">View command</summary>
+              <code className="mt-1 block font-mono-cloak text-[11.5px]">{wslCommand}</code>
+            </details>
+            {viaTorAtt && <p>Commands you run in WSL2 use its network settings, outside Cloak’s Tor connection.</p>}
+          </SubtlePanel>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 text-[12px]">
+              <p>{snap.cli.installed ? `CLI installed · ${snap.cli.version ?? "Version unknown"}` : "CLI not installed"}</p>
+              {!snap.cli.installed && (
+                <p className="text-sec">
+                  {snap.nativeCliSupported
+                    ? "Install the CLI to start a bridge on this device."
+                    : "Arcium provides a Linux CLI for x86_64 and arm64."}
+                </p>
+              )}
+              {snap.cli.installed && !snap.cli.supportsFullAttestation && (
+                <p className="text-sec">Update to version 0.9.1 or later for all 11 GPU checks.</p>
+              )}
+            </div>
+            {snap.nativeCliSupported && (
+              <button
+                type="button"
+                disabled={!networkAllowed || torBlocked || busyOp !== null}
+                onClick={() => void handleInstallCli()}
+                className={snap.cli.installed ? "cloak-btn-secondary" : "cloak-btn-primary"}
+              >
+                {busyOp === "install"
+                  ? "Installing…"
+                  : installError ? "Retry" : snap.cli.installed ? "Update CLI" : "Install CLI"}
+              </button>
+            )}
           </div>
-        </div>
-        {probe && (
+        )}
+        {snap && (isWin || snap.nativeCliSupported) && (
+          <div className="space-y-1 text-[11.5px] text-sec">
+            <OutsideLink href={CLI_RELEASE_URL} label={CLI_RELEASE_URL} variant="inline" className="max-w-full" />
+            {busyOp === "install" && !installNotice && <p role="status">Downloading the CLI and checking its version…</p>}
+            <StatusNote error={installError} />
+            {installNotice && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <StatusNote notice={installNotice} />
+                <button type="button" className="cloak-btn-secondary" onClick={() => setInstallNotice(null)}>
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {snap && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <div>
+              <p className="font-medium" role="status">{bridgeStatus}</p>
+              <p className="font-mono-cloak text-sec">127.0.0.1:{bridge?.port ?? bridgePort}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {bridge?.managed ? (
+                <button
+                  type="button"
+                  disabled={busyOp !== null}
+                  onClick={() => void handleStopBridge()}
+                  className="cloak-btn-secondary"
+                >
+                  {busyOp === "stop" ? "Stopping…" : "Stop Bridge"}
+                </button>
+              ) : !bridge?.running && !isWin && (snap.nativeCliSupported || snap.cli.installed) && (
+                <button
+                  type="button"
+                  disabled={!networkAllowed || busyOp !== null || !snap.cli.installed}
+                  onClick={() => void handleStartBridge()}
+                  className="cloak-btn-primary"
+                >
+                  {busyOp === "start" ? "Connecting…" : "Start Local Bridge"}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!networkAllowed || busyOp !== null}
+                onClick={() => void handleProbeBridge()}
+                className={`${isWin && !bridge?.running ? "cloak-btn-primary" : "cloak-btn-secondary"} inline-flex items-center gap-1.5`}
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={`h-3.5 w-3.5 ${busyOp === "probe" ? "motion-safe:animate-spin" : ""}`}
+                />
+                {busyOp === "probe" ? "Checking…" : "Test Bridge"}
+              </button>
+            </div>
+          </div>
+        )}
+        {bridge?.running && !bridge.managed && (
+          <p className="text-[11.5px] text-sec">
+            To stop the bridge, press Ctrl+C {isWin ? "in WSL2" : "in the terminal where you started it"}.
+          </p>
+        )}
+        <StatusNote error={setupError ?? bridge?.lastError} />
+        {probe && (!probe.reachable || bridge?.running !== false) && (
           <p className={`text-[12px] ${probe.reachable ? "text-ok" : "text-warn"}`}>
             {probe.detail}
           </p>
         )}
+        <div className="space-y-1.5">
+          <label htmlFor="blackthorn-model-select" className="text-[12.5px] font-medium block">
+            Model
+          </label>
+          <select
+            id="blackthorn-model-select"
+            value={modelAvailable ? selectedModel : ""}
+            disabled={!snap || !networkAllowed || busyOp !== null}
+            onChange={(e) =>
+              void handleSavePatch(
+                { selectedModelId: e.target.value },
+                `Selected Blackthorn model ${e.target.value}`,
+              )
+            }
+            className="cloak-input w-full min-w-0 max-w-full"
+          >
+            {!modelAvailable && <option value="" disabled>Choose a live model</option>}
+            {modelOptions.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          {!modelAvailable && <p className="text-[12px] text-warn">The bridge no longer lists your saved model.</p>}
+        </div>
+        <details className="text-[12px] text-sec">
+          <summary className="cursor-pointer">Connect coding agents through Cloak Incognito</summary>
+          <CopySnippet value={incogCmd} label="Cloak Incognito export command" onCopied={onAnnounce} multiline />
+        </details>
       </div>
 
       <div className="space-y-3 border-t border-hairline pt-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[12.5px] font-medium">GPU-Only MPC &amp; CC Attestation Inspector</p>
-            <p className="text-[11.5px] text-sec">
-              Cross-checks live <code className="font-mono-cloak">bt-api.arcium.com/v1/attestation/policy</code>{" "}
-              against pinned-HTTPS <code className="font-mono-cloak">statement.json</code> and the 3-party
-              Ed25519 roster. Run <code className="font-mono-cloak">blackthorn verify</code> for full
-              11-step cryptographic checks.
+            <h3 className="text-[13px] font-medium">GPU-Only MPC &amp; CC Attestation Inspector</h3>
+            <p className="mt-1 text-[12px] leading-relaxed text-sec">
+              Cloak checks the live policy and the three MPC participants against Arcium’s signed release.
+              Sigstore verifies the signer and the entry in the Rekor log.
+              {viaTorAtt
+                ? " Cloak skips local GPU checks while Tor is enabled."
+                : snap?.cli.supportsFullAttestation
+                  ? " The local CLI also runs 11 GPU checks."
+                  : isWin
+                    ? " Run ~/.local/bin/blackthorn verify in WSL2 for the 11 GPU checks."
+                    : " The full set of 11 GPU checks requires CLI version 0.9.1 or later."}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <OutsideLink
               href={TRANSPARENCY_URL}
               label="Transparency Repo"
@@ -441,7 +640,7 @@ export function BlackthornCloudPanel({
             />
             <button
               type="button"
-              disabled={!networkAllowed || torBlocked || busyOp !== null}
+              disabled={!snap || !networkAllowed || torBlocked || busyOp !== null}
               onClick={() => void handleVerifyLive()}
               className="cloak-btn-primary inline-flex items-center gap-1.5"
             >
@@ -456,16 +655,33 @@ export function BlackthornCloudPanel({
         {att ? (
           <SubtlePanel className="p-3.5 space-y-2.5 text-[12px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className={`font-semibold ${att.verified ? "text-ok" : "text-warn"}`}>
-                {att.summary}
+              <span className={`font-semibold ${att.verified && att.sigstoreVerified ? "text-ok" : "text-warn"}`}>
+                {att.sigstoreVerified ? att.summary : "Run Check Policy to verify this release with Sigstore."}
               </span>
               <span className="text-[11px] text-muted tabular-nums">
                 Checked {formatRelativeTime(att.verifiedAt)}
               </span>
             </div>
             <KvList
-              className="space-y-1 text-[11.5px]"
+              className="space-y-1.5 text-[11.5px] [&_.truncate]:whitespace-normal"
               rows={[
+                {
+                  label: "Sigstore Fulcio + Rekor",
+                  value: att.sigstoreVerified
+                    ? att.rekorLogIndex != null ? `Verified · Rekor #${att.rekorLogIndex}` : "Verified"
+                    : "Not verified",
+                },
+                {
+                  label: "Release signer",
+                  value: att.sigstoreSigner,
+                  show: Boolean(att.sigstoreSigner),
+                },
+                {
+                  label: "GPU hardware",
+                  value: `${att.cliGpuDevice} · Driver ${att.cliDriverVersion ?? "unknown"}`
+                    + ` · VBIOS ${att.cliVbiosVersion ?? "unknown"}`,
+                  show: Boolean(att.cliGpuDevice),
+                },
                 { label: "CPU TEE in trust chain", value: "None (GPU CC + 3-party MPC only)" },
                 { label: "Gateway policy SHA-256", value: shortMiddle(att.policy.policySha256, 12, 8), mono: true },
                 { label: "GPU root SHA-384", value: shortMiddle(att.policy.gpuRootSha384, 12, 8), mono: true },
@@ -484,15 +700,6 @@ export function BlackthornCloudPanel({
                   label: "MPC party roster",
                   value: `${att.mpcPartyCount}/3 pinned Ed25519 keys (${att.mpcRosterMatchesPinned ? "matched" : "mismatch"})`,
                 },
-                {
-                  label: "Rekor bundle (unverified)",
-                  value: !att.transparencyLogged
-                    ? "Statement mismatch"
-                    : att.rekorLogIndex != null
-                      ? `#${att.rekorLogIndex} (metadata only)`
-                      : "Not fetched (run blackthorn verify)",
-                  mono: att.transparencyLogged && att.rekorLogIndex != null,
-                },
               ]}
             />
             <Disclosure
@@ -500,7 +707,7 @@ export function BlackthornCloudPanel({
               open={checksOpen}
               onToggle={() => setChecksOpen((v) => !v)}
             >
-              <ul className="space-y-1.5 text-[11.5px]">
+              <ul className="space-y-2.5 text-[12px] leading-relaxed">
                 {[...att.checks, ...att.cliChecks].map((c, idx) => (
                   <li key={`${c.name}-${idx}`} className="flex items-start gap-2">
                     {c.ok ? (
@@ -509,8 +716,11 @@ export function BlackthornCloudPanel({
                       <XCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-err" />
                     )}
                     <div className="min-w-0 flex-1">
-                      <span className="font-medium text-ink">{c.name}:</span>{" "}
-                      <span className="text-sec break-words">{c.detail}</span>
+                      <p className="font-medium text-ink">
+                        <span className="sr-only">{c.ok ? "Passed" : "Failed"} </span>
+                        {c.name}
+                      </p>
+                      {c.detail && <p className="text-sec">{c.detail}</p>}
                     </div>
                   </li>
                 ))}
@@ -519,53 +729,9 @@ export function BlackthornCloudPanel({
           </SubtlePanel>
         ) : (
           <SubtlePanel className="p-3 text-[12px] text-sec">
-            Not checked yet. Click Check Policy to cross-check the live NVIDIA GPU CC policy against
-            statement.json without spending credits.
+            No checks yet. Check Policy verifies the release without using credits.
           </SubtlePanel>
         )}
-      </div>
-
-      <div className="space-y-2.5 border-t border-hairline pt-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-medium">
-            <Terminal aria-hidden="true" className="h-3.5 w-3.5 text-muted" />
-            <span>Local Sealing Bridge &amp; Coding Agents</span>
-          </div>
-          <span className="text-[11.5px] text-muted">
-            {snap?.cli.installed
-              ? `CLI detected${snap.cli.version ? ` (${snap.cli.version})` : ""}`
-              : isWin
-                ? "Windows: run CLI in WSL2"
-                : "CLI not detected on PATH"}
-          </span>
-        </div>
-        <p className="text-[11.5px] text-sec">
-          {snap?.cli.platformNote
-            ?? "Run blackthorn serve locally so prompts are sealed before leaving your machine. Coding agents connect via Cloak Incognito."}
-        </p>
-        <div className="rounded-[10px] border border-hairline bg-[#0F111A] text-[#E6E8F0] p-3 space-y-2 font-mono-cloak text-[11.5px]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#8E95AB]"># 1. Install Arcium Blackthorn CLI (macOS / Linux / WSL2)</span>
-            <CopyButton value={installCmd} label="Copy" ariaLabel="Copy Blackthorn install command" onAnnounce={onAnnounce} size="xs" />
-          </div>
-          <code className="block break-all text-[#D6DCED]">$ {installCmd}</code>
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
-            <span className="text-[#8E95AB]"># 2. Authenticate and start local GPU-CC sealing bridge</span>
-            <CopyButton
-              value={`blackthorn login && ${serveCmd}`}
-              label="Copy"
-              ariaLabel="Copy Blackthorn serve command"
-              onAnnounce={onAnnounce}
-              size="xs"
-            />
-          </div>
-          <code className="block break-all text-[#D6DCED]">$ blackthorn login &amp;&amp; {serveCmd}</code>
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
-            <span className="text-[#8E95AB]"># 3. Route coding agents through Cloak Incognito (Privacy Shield + Spend Guard)</span>
-            <CopyButton value={incogCmd} label="Copy" ariaLabel="Copy Cloak Incognito export command" onAnnounce={onAnnounce} size="xs" />
-          </div>
-          <code className="block break-all text-[#8CE9B5]">$ {incogCmd}</code>
-        </div>
       </div>
 
       <Disclosure
@@ -575,17 +741,20 @@ export function BlackthornCloudPanel({
       >
         <div className="space-y-3">
           <ToggleRow
-            title="Route policy checks over Tor"
-            description="Routes remote policy and statement.json checks through Tor (loopback inference always stays local)."
+            title="Use Tor for checks and downloads"
+            description={
+              "Cloak routes policy checks, Sigstore checks and CLI downloads over Tor. "
+              + "It skips local CLI hardware verification while Tor is enabled."
+            }
             disabled={!networkAllowed || busyOp !== null}
             checked={viaTorAtt}
             onChange={(next) =>
-              void handleSavePatch({ viaTorAttestation: next }, `Blackthorn policy Tor ${next ? "enabled" : "disabled"}`)
+              void handleSavePatch({ viaTorAttestation: next }, `Tor for Blackthorn checks and downloads ${next ? "on" : "off"}`)
             }
           />
           <ToggleRow
-            title="Require policy digest check (readiness)"
-            description="Flags readiness when live GPU-CC policy digest and statement.json cross-check have not passed."
+            title="Require a verified policy"
+            description="Cloak marks Blackthorn as ready only after the policy check passes."
             disabled={!networkAllowed || busyOp !== null}
             checked={Boolean(cfg?.requireVerifiedAttestation ?? true)}
             onChange={(next) =>

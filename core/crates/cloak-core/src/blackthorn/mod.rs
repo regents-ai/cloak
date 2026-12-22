@@ -16,9 +16,11 @@
 //! - Durable spend accounting (`spend_ledger`) is stored independently from
 //!   clearable UI/audit receipt history (`receipts`).
 
+pub mod bridge;
 pub mod mcp;
 pub mod network;
 pub mod policy;
+pub mod sigstore;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,22 +33,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::credentials::EncryptedCredentialStore;
 use crate::security_profile::SecurityProfile;
-use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
+use crate::storage::{
+    SecretStore, make_owner_only_dir, reject_symlink_path, write_owner_only_atomically,
+};
 
+pub use bridge::{
+    BlackthornBridgeStatus, blackthorn_bridge_status, record_blackthorn_bridge_probe,
+    start_managed_blackthorn_bridge, stop_managed_blackthorn_bridge,
+};
 pub use mcp::{
     BLACKTHORN_MCP_READ_TOOLS, BLACKTHORN_MCP_TOOLS, BlackthornMcpDispatchContext,
     blackthorn_mcp_tool_definitions, dispatch_blackthorn_mcp_tool, evaluate_blackthorn_readiness,
 };
 pub use network::{
-    BlackthornBridgeProbe, BlackthornCliInfo, detect_blackthorn_cli,
-    fetch_and_verify_blackthorn_attestation, probe_blackthorn_bridge, run_blackthorn_cli_verify,
+    BLACKTHORN_CLI_DOWNLOAD_BASE, BlackthornBridgeProbe, BlackthornCliInfo,
+    blackthorn_cli_platform_asset, detect_blackthorn_cli, detect_blackthorn_cli_in,
+    fetch_and_verify_blackthorn_attestation, install_blackthorn_cli, managed_blackthorn_cli_path,
+    probe_blackthorn_bridge, run_blackthorn_cli_verify, run_blackthorn_cli_verify_in,
 };
 pub use policy::{
-    BlackthornAttestationBundle, BlackthornPolicySummary, BlackthornTransparencyStatement,
-    BlackthornVerifyCheck, compute_policy_sha256, parse_blackthorn_cli_verify_json,
-    parse_gateway_policy, verify_policy_against_transparency,
+    BlackthornAttestationBundle, BlackthornCliVerifyReport, BlackthornPolicySummary,
+    BlackthornTransparencyStatement, BlackthornVerifyCheck, compute_policy_sha256,
+    parse_blackthorn_cli_verify_json, parse_blackthorn_cli_verify_report, parse_gateway_policy,
+    verify_policy_against_transparency,
 };
+pub use sigstore::{VerifiedSigstoreBundle, is_full_sigstore_bundle, verify_sigstore_bundle};
 
 pub const BLACKTHORN_DEFAULT_PORT: u16 = 8000;
 pub const BLACKTHORN_HOST: &str = "bt-api.arcium.com";
@@ -374,6 +387,14 @@ pub struct BlackthornPersistedState {
 
 pub fn blackthorn_state_path(data_dir: &Path) -> PathBuf {
     data_dir.join("blackthorn.json")
+}
+
+pub fn has_stored_blackthorn_api_key(data_dir: &Path) -> bool {
+    let path = data_dir.join("credentials.enc");
+    reject_symlink_path(&path).is_ok()
+        && path.is_file()
+        && EncryptedCredentialStore::open(path, SecretStore::new(data_dir))
+            .is_ok_and(|store| store.provider_api_key("blackthorn").is_some())
 }
 
 /// Strictly side-effect-free read of persisted Blackthorn state.
