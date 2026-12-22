@@ -22,7 +22,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::domains::door_gateway::load_readonly_cloak_config as load_readonly_config;
-use crate::domains::types::ServiceError;
+use crate::domains::types::{LifecycleEvent, ServiceError, ServiceEventKind};
 use crate::domains::workspace_agent::runtime::{
     load_provider_api_key_readonly, load_provider_wallet_readonly,
 };
@@ -389,15 +389,61 @@ pub fn cloud_route_uses_tor_toggle(route: DoorRoute) -> bool {
     )
 }
 
-pub fn cloud_route_effective_for_tool(tool_id: &str, route: DoorRoute) -> DoorRoute {
-    if route == DoorRoute::BoundlessX402
-        && matches!(
-            tool_id,
-            "claude-code" | "claude-desktop" | "codex" | "t3-desktop"
-        )
-    {
-        return DoorRoute::Tempo;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRouteCompatibility {
+    pub compatible: bool,
+    pub reason: Option<String>,
+    pub suggested_alternatives: Vec<DoorRoute>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncompatibleCloudApp {
+    pub app_name: String,
+    pub requested_route: DoorRoute,
+    pub reason: String,
+    pub suggested_alternatives: Vec<DoorRoute>,
+}
+
+/// Checks whether a coding app or tool ID supports `route` directly without silent substitution.
+pub fn cloud_route_compatibility_for_app(
+    app_name_or_tool_id: &str,
+    route: DoorRoute,
+) -> CloudRouteCompatibility {
+    let norm = app_name_or_tool_id.trim().to_ascii_lowercase();
+    let needs_non_x402 = matches!(
+        norm.as_str(),
+        "claude-code"
+            | "claude code"
+            | "claude-desktop"
+            | "claude desktop"
+            | "codex"
+            | "chatgpt"
+            | "t3-desktop"
+            | "t3 desktop"
+    );
+    if route == DoorRoute::BoundlessX402 && needs_non_x402 {
+        return CloudRouteCompatibility {
+            compatible: false,
+            reason: Some(
+                "Boundless · Base requires native Chat Completions; choose Boundless · Tempo or \
+                 Boundless · API key for this app."
+                    .into(),
+            ),
+            suggested_alternatives: vec![DoorRoute::Tempo, DoorRoute::BoundlessKey],
+        };
     }
+    CloudRouteCompatibility {
+        compatible: true,
+        reason: None,
+        suggested_alternatives: Vec::new(),
+    }
+}
+
+/// Preserves the caller's chosen route without silently substituting another payment rail.
+/// Use `cloud_route_compatibility_for_app` to inspect explicit incompatibilities and alternatives.
+pub fn cloud_route_effective_for_tool(_tool_id: &str, route: DoorRoute) -> DoorRoute {
     route
 }
 
@@ -406,7 +452,7 @@ pub(crate) struct CloudAgentRoutingState {
     pub selected_route: DoorRoute,
     pub enabled: bool,
     pub saved_non_cloud_route: DoorRoute,
-    pub suspended_app_names: Vec<String>,
+    pub suspended_app_ids: Vec<Uuid>,
 }
 
 impl Default for CloudAgentRoutingState {
@@ -415,7 +461,7 @@ impl Default for CloudAgentRoutingState {
             selected_route: DoorRoute::Tempo,
             enabled: false,
             saved_non_cloud_route: DoorRoute::Local,
-            suspended_app_names: Vec::new(),
+            suspended_app_ids: Vec::new(),
         }
     }
 }
@@ -438,6 +484,12 @@ pub struct CloudAgentRoutingSnapshot {
     pub active_session_label: Option<String>,
     pub allowance_label: String,
     pub per_call_cap_micro_usd: u64,
+    #[serde(default)]
+    pub skipped_local_only_apps: Vec<String>,
+    #[serde(default)]
+    pub skipped_paused_apps: Vec<String>,
+    #[serde(default)]
+    pub incompatible_apps: Vec<IncompatibleCloudApp>,
 }
 
 impl BoundlessRuntimeState {
@@ -1152,18 +1204,12 @@ impl DesktopService {
     }
 
     /// Strictly side-effect-free projection of the extensible Cloud Agent Routing switch,
-    /// active provider, Tor/Cloud Direct posture, and spending allowances.
+    /// active provider, Tor/Cloud Direct posture, spending allowances, and explicit app
+    /// posture/compatibility disclosures read directly from Door's gateway.
     pub fn cloud_routing_snapshot(&self) -> CloudAgentRoutingSnapshot {
         let door = self.door_gateway_snapshot();
         let boundless = self.boundless_snapshot();
-        let apps: Vec<cloak_core::state::ConnectedAppRecord> =
-            cloak_core::app_platform::read_bounded_json(
-                &self.data_dir().join("connected-apps.json"),
-                cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
-            )
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let (app_states, _apps_err) = self.connected_app_rules();
         let (
             state_enabled,
             selected_route,
@@ -1202,14 +1248,39 @@ impl DesktopService {
         };
         let paranoid = door.paranoid.enabled;
         let route_allowed = effective_profile.route_refusal(selected_route).is_none();
-        let routed_agent_count = apps
-            .iter()
-            .filter(|a| {
-                !a.policy.is_paused
-                    && !a.policy.local_only
-                    && a.policy.route.unwrap_or(cfg.default_route) != DoorRoute::Local
-            })
-            .count();
+        let mut routed_agent_count = 0usize;
+        let mut min_daily_cap: Option<u64> = None;
+        let mut skipped_local_only_apps = Vec::new();
+        let mut skipped_paused_apps = Vec::new();
+        let mut incompatible_apps = Vec::new();
+        for app in &app_states {
+            let Some(policy) = app.effective.as_ref() else {
+                continue;
+            };
+            if policy.is_paused {
+                skipped_paused_apps.push(app.saved.name.clone());
+                continue;
+            }
+            if policy.local_only {
+                skipped_local_only_apps.push(app.saved.name.clone());
+                continue;
+            }
+            if policy.route.unwrap_or(cfg.default_route) != DoorRoute::Local {
+                routed_agent_count += 1;
+            }
+            if let Some(cap) = policy.daily_limit_micro_usd {
+                min_daily_cap = Some(min_daily_cap.map_or(cap, |prev| prev.min(cap)));
+            }
+            let compat = cloud_route_compatibility_for_app(&app.saved.name, selected_route);
+            if !compat.compatible {
+                incompatible_apps.push(IncompatibleCloudApp {
+                    app_name: app.saved.name.clone(),
+                    requested_route: selected_route,
+                    reason: compat.reason.unwrap_or_default(),
+                    suggested_alternatives: compat.suggested_alternatives,
+                });
+            }
+        }
         let enabled = !locked
             && !offline
             && !apps_paused
@@ -1236,11 +1307,6 @@ impl DesktopService {
             let mins = s.remaining_secs.div_ceil(60);
             format!("{} · {rem} left ({mins}m)", s.rail.short_label())
         });
-        let min_daily_cap = apps
-            .iter()
-            .filter(|a| !a.policy.is_paused && !a.policy.local_only)
-            .filter_map(|a| a.policy.daily_limit_micro_usd)
-            .min();
         let allowance_label = if let Some(ref sess) = active_session_label {
             sess.clone()
         } else if let Some(cap) = min_daily_cap {
@@ -1270,14 +1336,16 @@ impl DesktopService {
             active_session_label,
             allowance_label,
             per_call_cap_micro_usd: boundless.per_call_cap_micro_usd,
+            skipped_local_only_apps,
+            skipped_paused_apps,
+            incompatible_apps,
         }
     }
 
-    /// Toggles Cloud Agent Routing ON or OFF for ANY cloud `DoorRoute`.
-    /// ON: upgrades `LocalOnly` -> `PrivateCloud` (unless Offline/Paranoid blocks it), resumes
-    /// CloakDoor, restores suspended cloud coding apps, and reconciles managed Tor.
-    /// OFF: unconditionally revokes active 1h Boundless sessions, restores non-cloud default route,
-    /// and flips cloud-routed coding apps to `local_only = true`.
+    /// Toggles Cloud Agent Routing ON or OFF for ANY cloud `DoorRoute` through Door's
+    /// single revision-aware Connected Apps gateway.
+    /// Explicit per-app `local_only` and `is_paused` rules are never silently overridden,
+    /// and incompatible apps are preserved and reported rather than silently substituted.
     pub fn cloud_routing_set_enabled(
         &self,
         enable: bool,
@@ -1325,29 +1393,29 @@ impl DesktopService {
                 )));
             }
             if !door_snap.paranoid.enabled && profile.route_refusal(target).is_some() {
-                let _ = self.handle_lifecycle_event(
-                    crate::domains::types::LifecycleEvent::SecurityProfileChanged(
-                        cloak_core::security_profile::SecurityProfile::PrivateCloud,
-                    ),
-                );
+                self.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
+                    cloak_core::security_profile::SecurityProfile::PrivateCloud,
+                ))?;
             }
             let ro_dir = self.lock_inner().readonly_host_dir.clone();
             let current_cfg = load_readonly_config(&self.data_dir(), ro_dir.as_deref());
-            let suspended_names = {
+            let suspended_ids = self
+                .lock_inner()
+                .boundless
+                .cloud_routing
+                .suspended_app_ids
+                .clone();
+            self.handle_lifecycle_event(LifecycleEvent::DoorPaused(false))?;
+            self.update_connected_apps_cloud_posture(true, target, &suspended_ids)?;
+            self.door_gateway_set_default_route(target);
+            {
                 let mut g = self.lock_inner();
                 if current_cfg.default_route == DoorRoute::Local {
                     g.boundless.cloud_routing.saved_non_cloud_route = DoorRoute::Local;
                 }
                 g.boundless.cloud_routing.selected_route = target;
                 g.boundless.cloud_routing.enabled = true;
-                std::mem::take(&mut g.boundless.cloud_routing.suspended_app_names)
-            };
-            self.door_gateway_set_default_route(target);
-            let _ = self
-                .handle_lifecycle_event(crate::domains::types::LifecycleEvent::DoorPaused(false));
-            let _ = self.update_connected_apps_cloud_posture(true, target, &suspended_names);
-            {
-                let mut g = self.lock_inner();
+                g.boundless.cloud_routing.suspended_app_ids.clear();
                 broadcast_workspace_update(&mut g, None);
             }
             Ok(self.cloud_routing_snapshot())
@@ -1359,19 +1427,12 @@ impl DesktopService {
                 g.boundless.cloud_routing.saved_non_cloud_route
             };
             self.door_gateway_set_default_route(restore_route);
-            let suspended = self
-                .update_connected_apps_cloud_posture(false, restore_route, &[])
-                .unwrap_or_default();
+            let suspended = self.update_connected_apps_cloud_posture(false, restore_route, &[])?;
             {
                 let mut g = self.lock_inner();
-                for name in suspended {
-                    if !g
-                        .boundless
-                        .cloud_routing
-                        .suspended_app_names
-                        .contains(&name)
-                    {
-                        g.boundless.cloud_routing.suspended_app_names.push(name);
+                for id in suspended {
+                    if !g.boundless.cloud_routing.suspended_app_ids.contains(&id) {
+                        g.boundless.cloud_routing.suspended_app_ids.push(id);
                     }
                 }
                 broadcast_workspace_update(&mut g, None);
@@ -1381,7 +1442,8 @@ impl DesktopService {
     }
 
     /// Selects ANY cloud provider (`DoorRoute`) for Cloud Agent Routing; updates active Door
-    /// default route and compatible connected coding apps immediately if routing is enabled.
+    /// default route and compatible non-paused, non-local-only connected apps through Door's
+    /// revision-aware gateway.
     pub fn cloud_routing_select_route(
         &self,
         route: DoorRoute,
@@ -1389,13 +1451,40 @@ impl DesktopService {
         if route == DoorRoute::Local {
             return self.cloud_routing_set_enabled(false, None);
         }
-        let was_enabled = {
-            let mut g = self.lock_inner();
+        let (was_enabled, offline) = {
+            let g = self.lock_inner();
             if g.meta.locked {
                 return Err(ServiceError::ExecutionBlocked(
                     "Unlock Cloak before switching cloud providers.".into(),
                 ));
             }
+            (
+                g.boundless.cloud_routing.enabled,
+                g.meta.offline_session_enforced,
+            )
+        };
+        if was_enabled {
+            if offline {
+                return Err(ServiceError::ExecutionBlocked(
+                    "End Offline Session before switching cloud providers.".into(),
+                ));
+            }
+            let door_snap = self.door_gateway_snapshot();
+            if door_snap.paranoid.enabled
+                && cloak_core::security_profile::SecurityProfile::AnonCloud
+                    .route_refusal(route)
+                    .is_some()
+            {
+                return Err(ServiceError::ExecutionBlocked(format!(
+                    "{} requires turning off Paranoid Mode (or switch to Anon Inference / NEAR AI).",
+                    cloud_route_short_label(route)
+                )));
+            }
+            self.update_connected_apps_cloud_posture(true, route, &[])?;
+            self.door_gateway_set_default_route(route);
+        }
+        {
+            let mut g = self.lock_inner();
             g.boundless.cloud_routing.selected_route = route;
             if !matches!(
                 route,
@@ -1403,14 +1492,6 @@ impl DesktopService {
             ) {
                 g.boundless.invalidate_all();
             }
-            g.boundless.cloud_routing.enabled
-        };
-        if was_enabled {
-            self.door_gateway_set_default_route(route);
-            let _ = self.update_connected_apps_cloud_posture(true, route, &[]);
-        }
-        {
-            let mut g = self.lock_inner();
             broadcast_workspace_update(&mut g, None);
         }
         Ok(self.cloud_routing_snapshot())
@@ -1434,62 +1515,69 @@ impl DesktopService {
                 "Transport mode cannot be toggled for this provider or posture.".into(),
             ));
         }
-        let _ = self.door_gateway_set_token_tor(use_tor);
+        let gw = self.door_gateway_set_token_tor(use_tor);
+        if let Some(err) = gw.last_error.or(gw.policy_error) {
+            return Err(ServiceError::ExecutionBlocked(err));
+        }
         Ok(self.cloud_routing_snapshot())
     }
 
-    fn mutate_connected_apps_file<R: Default>(
-        &self,
-        err_prefix: &str,
-        mutate: impl FnOnce(&mut Vec<cloak_core::state::ConnectedAppRecord>) -> (bool, R),
-    ) -> Result<R, ServiceError> {
-        let path = self.data_dir().join("connected-apps.json");
-        if std::fs::symlink_metadata(&path).is_err() {
-            return Ok(R::default());
-        }
-        crate::domains::agent_home::reject_store_and_lock_symlink(&path, "connected-apps.json")
-            .map_err(ServiceError::ExecutionBlocked)?;
-        cloak_core::storage::with_file_lock::<R, std::io::Error>(&path, || {
-            cloak_core::storage::reject_symlink_path(&path)?;
-            let mut apps: Vec<cloak_core::state::ConnectedAppRecord> =
-                cloak_core::app_platform::read_bounded_json(
-                    &path,
-                    cloak_core::app_platform::DEFAULT_JOURNAL_MAX_BYTES,
-                )?
-                .unwrap_or_default();
-            let (changed, out) = mutate(&mut apps);
-            if changed {
-                let mut bytes = serde_json::to_vec_pretty(&apps)
-                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-                bytes.push(b'\n');
-                cloak_core::storage::write_owner_only_atomically(&path, &bytes)?;
-            }
-            Ok(out)
-        })
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("{err_prefix}: {e}")))
-    }
-
-    /// Sets or clears a per-app daily spend cap across all connected cloud coding apps.
+    /// Sets or clears a per-app daily spend cap across connected non-local coding apps
+    /// exclusively through Door's single revision-aware Connected Apps gateway.
     pub fn cloud_routing_apply_allowance(
         &self,
         daily_limit_micro_usd: Option<u64>,
     ) -> Result<usize, ServiceError> {
-        if self.lock_inner().meta.locked {
+        if daily_limit_micro_usd == Some(0) {
             return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before updating spending caps.".into(),
+                "Daily spend cap must be greater than $0 (or clear to remove the cap).".into(),
             ));
         }
-        let updated = self.mutate_connected_apps_file("Could not update allowances", |apps| {
-            let mut count = 0usize;
-            for app in apps.iter_mut() {
-                if app.policy.route != Some(DoorRoute::Local) {
-                    app.policy.daily_limit_micro_usd = daily_limit_micro_usd;
-                    count += 1;
-                }
+        let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
+        let rt = {
+            let g = self.lock_inner();
+            if g.meta.locked {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Unlock Cloak before updating spending caps.".into(),
+                ));
             }
-            (count > 0, count)
-        })?;
+            g.door_gateway.get().ok_or_else(|| {
+                ServiceError::ExecutionBlocked("App rules are unavailable.".into())
+            })?
+        };
+        if rt.is_readonly_or_closed() {
+            return Err(ServiceError::ExecutionBlocked(
+                "App rules are read-only in this session.".into(),
+            ));
+        }
+        let (apps, read_err) = rt.door_state.file_app_states();
+        if let Some(err) = read_err {
+            return Err(ServiceError::ExecutionBlocked(format!(
+                "Could not read Connected Apps: {err}"
+            )));
+        }
+        let mut updated = 0usize;
+        for app in apps {
+            let Some(mut policy) = app.effective else {
+                continue;
+            };
+            if policy.local_only || policy.route == Some(DoorRoute::Local) {
+                continue;
+            }
+            if policy.daily_limit_micro_usd != daily_limit_micro_usd {
+                policy.daily_limit_micro_usd = daily_limit_micro_usd;
+                rt.door_state
+                    .edit_file_app(app.saved.id, app.revision, Some(policy))
+                    .map_err(|e| {
+                        self.lock_inner()
+                            .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+                        ServiceError::ExecutionBlocked(format!("Could not update allowances: {e}"))
+                    })?;
+            }
+            updated += 1;
+        }
         let mut g = self.lock_inner();
+        g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
         broadcast_workspace_update(&mut g, None);
         Ok(updated)
     }
@@ -1498,45 +1586,84 @@ impl DesktopService {
         &self,
         enable: bool,
         target_route: DoorRoute,
-        restore_names: &[String],
-    ) -> Result<Vec<String>, ServiceError> {
-        self.mutate_connected_apps_file("Could not update connected apps", |apps| {
-            let mut touched = Vec::new();
-            let mut changed = false;
-            for app in apps.iter_mut() {
-                if enable {
-                    let is_cloud = app.policy.route.is_some_and(|r| r != DoorRoute::Local);
-                    let was_suspended = restore_names.iter().any(|n| n == &app.name);
-                    if is_cloud || was_suspended {
-                        if app.policy.local_only {
-                            app.policy.local_only = false;
-                            changed = true;
-                        }
-                        let compat = if target_route == DoorRoute::BoundlessX402
-                            && matches!(
-                                app.name.as_str(),
-                                "Claude Code" | "Claude Desktop" | "ChatGPT" | "T3 Desktop"
-                            ) {
-                            DoorRoute::Tempo
-                        } else {
-                            target_route
-                        };
-                        if app.policy.route != Some(compat) {
-                            app.policy.route = Some(compat);
-                            changed = true;
-                        }
-                        touched.push(app.name.clone());
-                    }
-                } else if !app.policy.local_only
-                    && app.policy.route.is_none_or(|r| r != DoorRoute::Local)
-                {
-                    app.policy.local_only = true;
-                    changed = true;
-                    touched.push(app.name.clone());
-                }
+        restore_ids: &[Uuid],
+    ) -> Result<Vec<Uuid>, ServiceError> {
+        let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
+        let rt = {
+            let g = self.lock_inner();
+            if g.meta.locked {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Unlock Cloak before updating connected apps.".into(),
+                ));
             }
-            (changed, touched)
-        })
+            g.door_gateway.get().ok_or_else(|| {
+                ServiceError::ExecutionBlocked("App rules are unavailable.".into())
+            })?
+        };
+        if rt.is_readonly_or_closed() {
+            return Ok(Vec::new());
+        }
+        let (apps, read_err) = rt.door_state.file_app_states();
+        if let Some(err) = read_err {
+            return Err(ServiceError::ExecutionBlocked(format!(
+                "Could not read Connected Apps: {err}"
+            )));
+        }
+        let mut touched = Vec::new();
+        let mut attempted_edit = false;
+        for app in apps {
+            let Some(mut policy) = app.effective else {
+                continue;
+            };
+            // Always preserve explicit per-app Pause and Local Only posture.
+            if policy.is_paused || policy.local_only {
+                continue;
+            }
+            if enable {
+                let is_cloud = policy.route.is_some_and(|r| r != DoorRoute::Local);
+                let was_suspended = restore_ids.contains(&app.saved.id);
+                if !(is_cloud || was_suspended) {
+                    continue;
+                }
+                if !cloud_route_compatibility_for_app(&app.saved.name, target_route).compatible {
+                    continue;
+                }
+                if policy.route != Some(target_route) {
+                    policy.route = Some(target_route);
+                    attempted_edit = true;
+                    rt.door_state
+                        .edit_file_app(app.saved.id, app.revision, Some(policy))
+                        .map_err(|e| {
+                            self.lock_inner()
+                                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+                            ServiceError::ExecutionBlocked(format!(
+                                "Could not update {}: {e}",
+                                app.saved.name
+                            ))
+                        })?;
+                }
+                touched.push(app.saved.id);
+            } else if policy.route.is_some_and(|r| r != DoorRoute::Local) {
+                policy.route = Some(DoorRoute::Local);
+                attempted_edit = true;
+                rt.door_state
+                    .edit_file_app(app.saved.id, app.revision, Some(policy))
+                    .map_err(|e| {
+                        self.lock_inner()
+                            .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+                        ServiceError::ExecutionBlocked(format!(
+                            "Could not update {}: {e}",
+                            app.saved.name
+                        ))
+                    })?;
+                touched.push(app.saved.id);
+            }
+        }
+        if attempted_edit {
+            self.lock_inner()
+                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+        }
+        Ok(touched)
     }
 }
 

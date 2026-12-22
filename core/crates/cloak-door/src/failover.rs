@@ -1,6 +1,6 @@
 //! Smart Private Cloud provider ordering, normalized routing outcomes, and cooldowns.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
 use serde::{Deserialize, Serialize};
@@ -148,6 +148,22 @@ pub fn classify_routing_outcome(
     mk(RoutingOutcomeKind::Unavailable, 0, false, can_fallback, false, false)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCooldownSnapshot {
+    pub model_id: String,
+    pub remaining_secs: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCooldownSnapshot {
+    pub route: DoorRoute,
+    pub provider_outcome: Option<RoutingOutcomeKind>,
+    pub provider_remaining_secs: u64,
+    pub busy_models: Vec<ModelCooldownSnapshot>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ProviderHealth {
     resting_until: HashMap<DoorRoute, (Instant, RoutingOutcomeKind)>,
@@ -200,6 +216,46 @@ impl ProviderHealth {
     }
     pub fn is_model_busy(&self, route: DoorRoute, model_id: &str, now: Instant) -> bool {
         self.model_busy_until.get(&(route, model_id.to_string())).is_some_and(|&u| u > now)
+    }
+    /// Passive, side-effect-free snapshot of all active provider-level and model-level cooldowns.
+    pub fn cooldown_snapshots(&self, now: Instant) -> Vec<ProviderCooldownSnapshot> {
+        let mut by_route: BTreeMap<&'static str, ProviderCooldownSnapshot> = BTreeMap::new();
+        for (&route, &(until, kind)) in &self.resting_until {
+            if until > now {
+                let remaining_secs = until.saturating_duration_since(now).as_secs().max(1);
+                by_route.insert(
+                    route.as_str(),
+                    ProviderCooldownSnapshot {
+                        route,
+                        provider_outcome: Some(kind),
+                        provider_remaining_secs: remaining_secs,
+                        busy_models: Vec::new(),
+                    },
+                );
+            }
+        }
+        for ((route, model_id), &until) in &self.model_busy_until {
+            if until > now {
+                let remaining_secs = until.saturating_duration_since(now).as_secs().max(1);
+                let entry = by_route
+                    .entry(route.as_str())
+                    .or_insert_with(|| ProviderCooldownSnapshot {
+                        route: *route,
+                        provider_outcome: None,
+                        provider_remaining_secs: 0,
+                        busy_models: Vec::new(),
+                    });
+                entry.busy_models.push(ModelCooldownSnapshot {
+                    model_id: model_id.clone(),
+                    remaining_secs,
+                });
+            }
+        }
+        let mut out: Vec<ProviderCooldownSnapshot> = by_route.into_values().collect();
+        for item in &mut out {
+            item.busy_models.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+        }
+        out
     }
     pub fn plan_for_model(
         &self, preset: SmartPrivatePreset, profile: SecurityProfile, model_id: Option<&str>,

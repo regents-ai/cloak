@@ -1,7 +1,9 @@
 //! Unified Cloud Usage Accounting, Venice DIEM & Rate Limits, Pre-Send Cloud Cost
 //! Estimates, Funds Activity Analytics/Exports, and Tray Credit Glance (macOS 0.7.0 parity).
 use std::collections::BTreeMap; use chrono::{DateTime, Duration, Utc}; use serde::{Deserialize, Serialize}; use serde_json::{Value, json}; use crate::security_profile::DoorRoute;
-use crate::spend_guard::{SpendReceipt, SpendReceiptStatus, format_micro_usd};
+use crate::spend_guard::{
+    SpendCostSource, SpendFundingKind, SpendReceipt, SpendReceiptStatus, format_micro_usd,
+};
 /// How a cloud turn was funded: directly from a self-custodial wallet or from a
 /// provider account/API-key credit bucket (e.g. Venice DIEM / USD / bundled credits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")] pub enum CloudFundingKind { WalletPayment, AccountCredit, }
@@ -167,40 +169,136 @@ pub fn estimate_approx_tokens<S: AsRef<str>>(messages: &[S]) -> u64 { messages.i
 impl CloudActivityEvent {
     pub fn from_spend_receipt(receipt: &SpendReceipt) -> Self { Self::from_spend_receipt_with_app_name(receipt, None) }
     pub fn from_spend_receipt_with_app_name(receipt: &SpendReceipt, app_name: Option<&str>) -> Self {
-        let (status, cost_source, amount) = match receipt.status {
-            SpendReceiptStatus::Settled => (
-                CloudUsageStatus::Settled,
-                if receipt.actual_charge_micro_usd.is_some() { CloudCostSource::Reported } else { CloudCostSource::Estimated },
-                receipt.actual_charge_micro_usd.or(Some(receipt.authorized_max_micro_usd)),
-            ),
-            SpendReceiptStatus::Reserved => (CloudUsageStatus::Estimated, CloudCostSource::Estimated, Some(receipt.authorized_max_micro_usd)),
-            SpendReceiptStatus::Ambiguous => (CloudUsageStatus::Unresolved, CloudCostSource::Unknown, receipt.actual_charge_micro_usd),
-            SpendReceiptStatus::Released => (CloudUsageStatus::Released, CloudCostSource::Reported, Some(0)),
-            SpendReceiptStatus::Failed => (CloudUsageStatus::Failed, CloudCostSource::Reported, Some(0)),
+        let funding_kind = match receipt.effective_funding_kind() {
+            SpendFundingKind::WalletPayment => CloudFundingKind::WalletPayment,
+            SpendFundingKind::AccountCredit => CloudFundingKind::AccountCredit,
         };
+        let explicit_source = receipt.cost_source.map(|src| match src {
+            SpendCostSource::Reported => CloudCostSource::Reported,
+            SpendCostSource::Estimated => CloudCostSource::Estimated,
+            SpendCostSource::Unknown => CloudCostSource::Unknown,
+        });
+        let (status, cost_source, amount) = match receipt.status {
+            SpendReceiptStatus::Settled => {
+                let src = explicit_source.unwrap_or(if receipt.actual_charge_micro_usd.is_some() {
+                    CloudCostSource::Reported
+                } else {
+                    CloudCostSource::Estimated
+                });
+                let st = match src {
+                    CloudCostSource::Unknown => CloudUsageStatus::Unresolved,
+                    CloudCostSource::Estimated => CloudUsageStatus::Estimated,
+                    CloudCostSource::Reported => CloudUsageStatus::Settled,
+                };
+                let amt = if st == CloudUsageStatus::Unresolved {
+                    None
+                } else {
+                    receipt
+                        .actual_charge_micro_usd
+                        .or(Some(receipt.authorized_max_micro_usd))
+                };
+                (st, src, amt)
+            }
+            SpendReceiptStatus::Reserved => (
+                CloudUsageStatus::Estimated,
+                explicit_source.unwrap_or(CloudCostSource::Estimated),
+                Some(receipt.authorized_max_micro_usd),
+            ),
+            SpendReceiptStatus::Ambiguous => (
+                CloudUsageStatus::Unresolved,
+                explicit_source.unwrap_or(CloudCostSource::Unknown),
+                receipt.actual_charge_micro_usd,
+            ),
+            SpendReceiptStatus::Released => {
+                (CloudUsageStatus::Released, CloudCostSource::Reported, Some(0))
+            }
+            SpendReceiptStatus::Failed => {
+                (CloudUsageStatus::Failed, CloudCostSource::Reported, Some(0))
+            }
+        };
+        let source = if receipt.app_id.is_some() { "app" } else { "chat" }.to_string();
         if let Some(payment) = &receipt.boundless {
             let net = payment.net_cost(receipt.authorized_max_micro_usd);
-            let unresolved = status == CloudUsageStatus::Settled && net.is_none();
+            let refund_pending = payment.refund_pending();
+            let unresolved = (status == CloudUsageStatus::Settled && net.is_none()) || refund_pending;
+            let refund_note = if let Some(ref rep) = payment.reported_refund
+                && payment.refund.is_some()
+            {
+                Some(format!(
+                    "Refund verified (−{})",
+                    format_micro_usd(rep.amount_micro_usd)
+                ))
+            } else if refund_pending
+                && let Some(ref rep) = payment.reported_refund
+            {
+                Some(format!(
+                    "Refund pending ({})",
+                    format_micro_usd(rep.amount_micro_usd)
+                ))
+            } else if payment.needs_manual_tx && payment.debit.is_none() {
+                Some("Payment check needed".into())
+            } else {
+                receipt.usage_detail_summary()
+            };
             return Self {
-                id: receipt.id.to_string(), timestamp: receipt.timestamp, source: "app".into(),
-                app_name: app_name.unwrap_or(if receipt.app_id.is_some() { "Connected app" } else { "Chat" }).into(),
-                provider: receipt.provider.clone(), model: payment.model.clone(), funding_kind: CloudFundingKind::WalletPayment,
+                id: receipt.id.to_string(),
+                timestamp: receipt.timestamp,
+                source,
+                app_name: app_name
+                    .unwrap_or(if receipt.app_id.is_some() { "Connected app" } else { "Chat" })
+                    .into(),
+                provider: receipt.provider.clone(),
+                model: payment.model.clone(),
+                funding_kind,
                 cost_source: if unresolved { CloudCostSource::Unknown } else { cost_source },
                 status: if unresolved { CloudUsageStatus::Unresolved } else { status },
-                prompt_tokens: None, completion_tokens: None,
-                compute_value_micro_usd: if status == CloudUsageStatus::Settled { net } else { amount },
-                diem_credits_micro_usd: None, usd_credits_micro_usd: None, eth_spent_gwei: None,
-                rail_label: "Boundless · Base".into(), note: None,
+                prompt_tokens: None,
+                completion_tokens: None,
+                compute_value_micro_usd: if unresolved {
+                    None
+                } else if status == CloudUsageStatus::Settled {
+                    net
+                } else {
+                    amount
+                },
+                diem_credits_micro_usd: receipt.diem_credits_micro_usd,
+                usd_credits_micro_usd: receipt.usd_credits_micro_usd,
+                eth_spent_gwei: None,
+                rail_label: "Boundless · Base".into(),
+                note: refund_note,
             };
         }
-        let is_eth = receipt.provider.eq_ignore_ascii_case("zkapi"); Self {
-            id: receipt.id.to_string(), timestamp: receipt.timestamp, source: "app".into(), app_name: app_name.map(str::to_string)
-                .or_else(|| receipt.app_id.map(|id| id.to_string())).unwrap_or_else(|| "Cloak".into()), provider: receipt.provider.clone(),
-            model: if receipt.service.trim().is_empty() { "auto".into() } else { receipt.service.clone() }, funding_kind: CloudFundingKind::WalletPayment,
-            cost_source, status, prompt_tokens: None,
-            completion_tokens: None, compute_value_micro_usd: (!is_eth).then_some(amount).flatten(), diem_credits_micro_usd: None, usd_credits_micro_usd: None,
-            eth_spent_gwei: None, rail_label: receipt.network.map_or_else(|| receipt.asset.clone(), |n| format!("{} {}", n.name(), receipt.asset)),
-            note: (!receipt.leaves_this_device.trim().is_empty()).then(|| receipt.leaves_this_device.clone()), } } }
+        let is_eth = receipt.provider.eq_ignore_ascii_case("zkapi");
+        let note = receipt.usage_detail_summary().or_else(|| {
+            (!receipt.leaves_this_device.trim().is_empty()).then(|| receipt.leaves_this_device.clone())
+        });
+        Self {
+            id: receipt.id.to_string(),
+            timestamp: receipt.timestamp,
+            source,
+            app_name: app_name
+                .map(str::to_string)
+                .or_else(|| receipt.app_id.map(|id| id.to_string()))
+                .unwrap_or_else(|| "Cloak".into()),
+            provider: receipt.provider.clone(),
+            model: if receipt.service.trim().is_empty() {
+                "auto".into()
+            } else {
+                receipt.service.clone()
+            },
+            funding_kind,
+            cost_source,
+            status,
+            prompt_tokens: None,
+            completion_tokens: None,
+            compute_value_micro_usd: (!is_eth).then_some(amount).flatten(),
+            diem_credits_micro_usd: receipt.diem_credits_micro_usd,
+            usd_credits_micro_usd: receipt.usd_credits_micro_usd,
+            eth_spent_gwei: None,
+            rail_label: receipt.rail_label(),
+            note,
+        }
+    } }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct ProviderSpendBreakdown { pub provider: String, pub turn_count: usize,
     #[serde(rename = "totalMicroUSD", alias = "totalMicroUsd")] pub total_micro_usd: u64, pub eth_spent_gwei: u64, }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct CloudSpendAnalytics { pub range: ActivityRangeFilter,

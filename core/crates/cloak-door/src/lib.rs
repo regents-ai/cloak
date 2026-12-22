@@ -68,7 +68,10 @@ pub use decisions::{
     PrivacyShieldV2Assessment, SmartRouteDecision, SystemOneResponse,
 };
 pub use error::DoorFailure;
-pub use failover::{CancellationStage, NormalizedRoutingOutcome, ProviderHealth, RoutingOutcomeKind, classify_routing_outcome, select_auto_routes};
+pub use failover::{
+    CancellationStage, ModelCooldownSnapshot, NormalizedRoutingOutcome, ProviderCooldownSnapshot,
+    ProviderHealth, RoutingOutcomeKind, classify_routing_outcome, select_auto_routes,
+};
 pub use llama_runtime::{
     ChatTemplate, LlamaRuntimeError, ManagedLlamaConfig, ManagedLlamaRuntime, ManagedLlamaStatus,
     build_llama_server_args, locate_llama_server,
@@ -102,9 +105,10 @@ pub use sender::{
 };
 pub use server::{
     BoundlessApprovalChoice, BoundlessReview, BoundlessReviewStep, BoundlessTaskSession,
-    BoxFuture, DoorServer, DoorState, GuestDoor, GuestLine, LiveParanoidReadiness,
-    LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES, MAX_REQUEST_BODY_BYTES, Reworder,
-    UpstreamAdapter, build_router, verify_door_connection,
+    BoxFuture, DoorRoutingEvent, DoorRoutingOutcome, DoorServer, DoorState, DoorTransportKind,
+    GuestDoor, GuestLine, LiveParanoidReadiness, LoopbackUpstreamAdapter, MAX_ACTIVITY_ENTRIES,
+    MAX_REQUEST_BODY_BYTES, Reworder, SkippedRouteAttempt, UpstreamAdapter, build_router,
+    effective_transport_for_route, verify_door_connection,
 };
 pub use zkapi::{
     PAY_FRAME_ANSWER, PAY_FRAME_HELD, PAY_MAX_FRAME_BYTES, PAY_VSOCK_PORT, PayAnswerPayload,

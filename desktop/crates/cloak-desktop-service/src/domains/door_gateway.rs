@@ -59,7 +59,10 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 use crate::domains::context_backend::DesktopContextBackend;
-use crate::domains::types::{ContextPermissionPromptDto, LifecycleEvent, ServiceError};
+use crate::domains::types::{
+    ConnectedAppSpendLimits, ContextPermissionPromptDto, DoorRoutingMapSnapshot,
+    DoorRoutingOutcome, LifecycleEvent, ProviderCooldownSnapshot, ServiceError, ServiceEventKind,
+};
 pub use crate::domains::types::{
     DOOR_GATEWAY_POLICY_FILE, DOOR_GATEWAY_POLICY_VERSION, DoorCoverSnapshot, DoorGatewayConfig,
     DoorGatewayPolicy, DoorGatewaySnapshot, DoorParanoidSnapshot, DoorRewriteSnapshot,
@@ -922,6 +925,10 @@ struct DoorGatewayInit {
 }
 
 impl DoorGatewayRuntime {
+    pub(crate) fn is_readonly_or_closed(&self) -> bool {
+        self.fixture_mode || self.has_external_readonly_host || self.closed.load(Ordering::Acquire)
+    }
+
     fn cover_history(&self) -> &CoverLog {
         self.cover_log
             .get_or_init(|| Arc::new(CoverLog::open(self.data_dir.join("cover-log.jsonl"))))
@@ -2506,6 +2513,160 @@ impl DesktopService {
         });
         rows.truncate(120);
         Ok(rows)
+    }
+
+    /// Passive, zero-network read of active provider and per-model cooldowns from Door's
+    /// `ProviderHealth` table. Strictly side-effect free.
+    pub fn door_provider_cooldowns(&self) -> Vec<ProviderCooldownSnapshot> {
+        if self.lock_inner().meta.locked {
+            return Vec::new();
+        }
+        self.door_rt().door_state.provider_cooldowns()
+    }
+
+    /// Updates per-app daily, monthly, and per-request spend caps through Door's single
+    /// revision-aware Connected Apps gateway without modifying routing, pause, or Local Only rules.
+    pub fn set_connected_app_spend_limits(
+        &self,
+        generation: u64,
+        app_id: Uuid,
+        revision: Uuid,
+        limits: ConnectedAppSpendLimits,
+    ) -> Result<(), String> {
+        if limits.daily_limit_micro_usd == Some(0)
+            || limits.monthly_limit_micro_usd == Some(0)
+            || limits.per_request_limit_micro_usd == Some(0)
+        {
+            return Err(
+                "Spend limits must be greater than $0 (or leave blank to remove the cap).".into(),
+            );
+        }
+        if let (Some(per_req), Some(daily)) = (
+            limits.per_request_limit_micro_usd,
+            limits.daily_limit_micro_usd,
+        ) && per_req > daily
+        {
+            return Err("Per-request spend cap cannot exceed the daily spend cap.".into());
+        }
+        if let (Some(daily), Some(monthly)) =
+            (limits.daily_limit_micro_usd, limits.monthly_limit_micro_usd)
+            && daily > monthly
+        {
+            return Err("Daily spend cap cannot exceed the monthly spend cap.".into());
+        }
+        let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
+        let rt = {
+            let g = self.lock_inner();
+            if g.meta.locked || g.meta.service_generation != generation {
+                return Err("Session changed. Reopen the app rules.".into());
+            }
+            g.door_gateway.get().ok_or("App rules are unavailable.")?
+        };
+        if rt.is_readonly_or_closed() {
+            return Err("App rules are read-only in this session.".into());
+        }
+        let (apps, read_err) = rt.door_state.file_app_states();
+        if let Some(err) = read_err {
+            return Err(format!("Could not read Connected Apps: {err}"));
+        }
+        let current = apps
+            .into_iter()
+            .find(|a| a.saved.id == app_id && a.revision == revision)
+            .ok_or("App rules changed. Review the current settings.")?;
+        let mut policy = current.effective.ok_or("This connection was removed.")?;
+        policy.daily_limit_micro_usd = limits.daily_limit_micro_usd;
+        policy.monthly_limit_micro_usd = limits.monthly_limit_micro_usd;
+        policy.per_request_limit_micro_usd = limits.per_request_limit_micro_usd;
+        let result = rt
+            .door_state
+            .edit_file_app(app_id, revision, Some(policy));
+        let mut g = self.lock_inner();
+        g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+        if result.is_ok() {
+            broadcast_workspace_update(&mut g, None);
+        }
+        result
+    }
+
+    /// Side-effect-free live snapshot of Door's bounded 200-event routing & privacy telemetry,
+    /// isolated blocked attempts, active cooldowns, and effective transport posture.
+    /// Metadata only — never includes raw prompts, replies, or secrets.
+    pub fn door_routing_map_snapshot(
+        &self,
+        expected_generation: u64,
+    ) -> Result<DoorRoutingMapSnapshot, ServiceError> {
+        let rt = {
+            let g = self.inner.lock().expect("service lock");
+            if g.meta.locked {
+                return Err(ServiceError::Locked(
+                    g.meta.lock_reason.clone().unwrap_or_default(),
+                ));
+            }
+            if g.meta.service_generation != expected_generation {
+                return Err(ServiceError::ExecutionBlocked(
+                    "The session changed.".into(),
+                ));
+            }
+            g.door_gateway.get().expect("door gateway initialized")
+        };
+        let cfg = rt.door_state.config();
+        let active_cooldowns = rt.door_state.provider_cooldowns();
+        let mut events = rt.door_state.list_routing_events();
+        let (
+            mut total_answered,
+            mut total_blocked,
+            mut total_fallback_hops,
+            mut total_masked_details,
+            mut total_restored_details,
+        ) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for ev in &mut events {
+            ev.app_name = cloak_core::redact_diagnostic_text(&ev.app_name);
+            ev.summary = cloak_core::redact_diagnostic_text(&ev.summary);
+            if let Some(ref mut reason) = ev.fallback_reason {
+                *reason = cloak_core::redact_diagnostic_text(reason);
+            }
+            for skipped in &mut ev.skipped_alternatives {
+                skipped.reason = cloak_core::redact_diagnostic_text(&skipped.reason);
+            }
+            match ev.outcome {
+                DoorRoutingOutcome::Answered => total_answered += 1,
+                DoorRoutingOutcome::Blocked => total_blocked += 1,
+                DoorRoutingOutcome::Cancelled | DoorRoutingOutcome::Error => {}
+            }
+            if ev.selected_route != ev.requested_route {
+                total_fallback_hops += 1;
+            }
+            total_masked_details = total_masked_details.saturating_add(ev.masked_count);
+            total_restored_details = total_restored_details.saturating_add(ev.restored_count);
+        }
+        let blocked_events = events
+            .iter()
+            .filter(|ev| ev.outcome == DoorRoutingOutcome::Blocked)
+            .cloned()
+            .collect();
+        let retained_count = events.len();
+        let default_transport =
+            cloak_door::effective_transport_for_route(&cfg, cfg.default_route);
+        Ok(DoorRoutingMapSnapshot {
+            events,
+            blocked_events,
+            active_cooldowns,
+            default_route: cfg.default_route,
+            default_provider: cfg.default_route.provider_name().into(),
+            default_transport,
+            security_profile: cfg.effective_security_profile(),
+            offline_session_enforced: cfg.offline_session_enforced,
+            door_paused: cfg.door_paused,
+            smart_auto_failover: cfg.smart_auto_failover,
+            retained_count,
+            retention_cap: cloak_door::MAX_ACTIVITY_ENTRIES,
+            total_answered,
+            total_blocked,
+            total_fallback_hops,
+            total_masked_details,
+            total_restored_details,
+            generated_at: Some(chrono::Utc::now()),
+        })
     }
 
     /// Returns a cloned snapshot of the active `CloakDoor` spend policy.

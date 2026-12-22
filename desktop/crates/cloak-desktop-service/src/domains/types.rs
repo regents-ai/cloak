@@ -1,8 +1,14 @@
 //! Public error, event, snapshot, lifecycle, and bounded subscriber types for `DesktopService`.
 
-use cloak_core::security_profile::SecurityProfile;
+use chrono::{DateTime, Utc};
+use cloak_core::cloud_usage::{CloudActivityEvent, CloudFundingKind, CloudSpendAnalytics};
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::{
     ContextPermissionScope, CoverLiveState, FirewallRewriteMode, ParanoidStatusSnapshot,
+};
+pub use cloak_door::{
+    DoorRoutingEvent, DoorRoutingOutcome, DoorTransportKind, ModelCooldownSnapshot,
+    ProviderCooldownSnapshot, RoutingOutcomeKind, SkippedRouteAttempt,
 };
 use cloak_preferences::PreferencesError;
 use serde::{Deserialize, Serialize};
@@ -635,4 +641,120 @@ pub struct DoorGatewaySnapshot {
     pub paranoid: DoorParanoidSnapshot,
     pub cover_traffic: DoorCoverSnapshot,
     pub rewrite: DoorRewriteSnapshot,
+}
+
+pub const SPEND_LEDGER_RETENTION_CAP: usize = cloak_door::MAX_ACTIVITY_ENTRIES;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudRefundStatus {
+    None,
+    Pending,
+    Verified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudReceiptSummaryRow {
+    pub event: CloudActivityEvent,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub authorized_max_micro_usd: u64,
+    pub actual_charge_micro_usd: Option<u64>,
+    pub network_fee_micro_usd: Option<u64>,
+    pub refund_status: CloudRefundStatus,
+    pub refunded_micro_usd: u64,
+    pub pending_refund_micro_usd: u64,
+    pub tx_hash: Option<String>,
+    pub is_pending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudActivitySnapshot {
+    pub analytics: CloudSpendAnalytics,
+    pub events: Vec<CloudActivityEvent>,
+    pub rows: Vec<CloudReceiptSummaryRow>,
+    pub settled_wallet_micro_usd: u64,
+    pub settled_account_credits_micro_usd: u64,
+    pub settled_diem_credits_micro_usd: u64,
+    pub estimated_wallet_micro_usd: u64,
+    pub estimated_account_credits_micro_usd: u64,
+    pub pending_reserved_micro_usd: u64,
+    pub pending_ambiguous_micro_usd: u64,
+    pub pending_count: usize,
+    pub refunded_verified_micro_usd: u64,
+    pub refunded_pending_micro_usd: u64,
+    pub refunded_count: usize,
+    pub failed_or_released_count: usize,
+    pub retained_count: usize,
+    pub retention_cap: usize,
+    pub ledger_corrupted: bool,
+    pub ledger_corruption_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudBalanceFreshness {
+    Live,
+    Cached,
+    Stale,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRailBalanceItem {
+    pub rail_id: String,
+    pub rail_name: String,
+    pub asset_label: String,
+    pub amount_display: String,
+    pub amount_micro_usd: Option<u64>,
+    pub reserved_display: Option<String>,
+    pub note: String,
+    pub funding_kind: CloudFundingKind,
+    pub separate_from_wallet: bool,
+    pub freshness: CloudBalanceFreshness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRailBalancesSnapshot {
+    pub wallet_rails: Vec<CloudRailBalanceItem>,
+    pub account_credit_rails: Vec<CloudRailBalanceItem>,
+    pub wallet_total_micro_usd: Option<u64>,
+    pub account_credits_total_micro_usd: Option<u64>,
+    pub sync_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedAppSpendLimits {
+    pub daily_limit_micro_usd: Option<u64>,
+    pub monthly_limit_micro_usd: Option<u64>,
+    pub per_request_limit_micro_usd: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorRoutingMapSnapshot {
+    pub events: Vec<DoorRoutingEvent>,
+    pub blocked_events: Vec<DoorRoutingEvent>,
+    pub active_cooldowns: Vec<ProviderCooldownSnapshot>,
+    pub default_route: DoorRoute,
+    pub default_provider: String,
+    pub default_transport: DoorTransportKind,
+    pub security_profile: SecurityProfile,
+    pub offline_session_enforced: bool,
+    pub door_paused: bool,
+    pub smart_auto_failover: bool,
+    pub retained_count: usize,
+    pub retention_cap: usize,
+    pub total_answered: usize,
+    pub total_blocked: usize,
+    pub total_fallback_hops: usize,
+    pub total_masked_details: usize,
+    pub total_restored_details: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_at: Option<DateTime<Utc>>,
 }

@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     ContextPermissionScope, CreatedAppResponse, DoorConnectionCheck, DoorRoute, NeuralSpanDetector,
@@ -21,6 +21,7 @@ use cloak_core::{
     SpendCostSource, SpendDecision, SpendFundingKind, SpendLedger, SpendPolicy, SpendQuote,
     SpendReceipt, SpendSnapshot, VenicePays, constant_time_eq, generate_app_api_key, hash_api_key,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
@@ -32,7 +33,7 @@ use crate::cloud::venice_other_model;
 use crate::context_api::{self, ContextBackend};
 use crate::decisions::{DecisionEngine, DecisionRequest, SystemOneResponse};
 use crate::error::DoorFailure;
-use crate::failover::ProviderHealth;
+use crate::failover::{ProviderCooldownSnapshot, ProviderHealth};
 use crate::hold::{self, Pricing};
 use crate::local_server::{
     EvidenceSource, ExecutionRequirements, LocalLoopbackClient, LocalServerError,
@@ -241,6 +242,114 @@ impl<V: Default> SessionLruMap<V> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DoorTransportKind {
+    Local,
+    Tor,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DoorRoutingOutcome {
+    Answered,
+    Blocked,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedRouteAttempt {
+    pub route: DoorRoute,
+    pub provider_name: String,
+    pub reason: String,
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoorRoutingEvent {
+    pub id: Uuid,
+    pub timestamp: DateTime<Utc>,
+    pub app_id: Option<Uuid>,
+    pub app_name: String,
+    pub endpoint: String,
+    pub requested_route: DoorRoute,
+    pub requested_provider: String,
+    pub selected_route: DoorRoute,
+    pub selected_provider: String,
+    pub model: Option<String>,
+    pub skipped_alternatives: Vec<SkippedRouteAttempt>,
+    pub fallback_reason: Option<String>,
+    pub transport: DoorTransportKind,
+    pub destination_host: Option<String>,
+    pub masked_count: usize,
+    pub restored_count: usize,
+    pub reworded_count: usize,
+    pub blocked_secret_kinds: Vec<String>,
+    pub prompt_tokens: Option<u64>,
+    pub cached_prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub duration_ms: u64,
+    pub status_code: u16,
+    pub outcome: DoorRoutingOutcome,
+    pub error_code: Option<String>,
+    pub summary: String,
+    pub blocked_action_hint: Option<String>,
+}
+
+pub fn effective_transport_for_route(cfg: &CloakConfig, route: DoorRoute) -> DoorTransportKind {
+    if route == DoorRoute::Local {
+        return DoorTransportKind::Local;
+    }
+    if route == DoorRoute::Zkapi || cfg.effective_security_profile().enforces_tor_and_cover() {
+        return DoorTransportKind::Tor;
+    }
+    let uses_tor = match route {
+        DoorRoute::Near => cfg.firewall_snapshot.near_tor,
+        DoorRoute::PrimeInference => cfg.prime_tor,
+        DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => cfg.orbio_tor,
+        DoorRoute::Pearl => cfg.pearl_tor,
+        DoorRoute::Blackthorn => cfg.blackthorn_tor,
+        DoorRoute::Gray => cfg.gray_via_tor,
+        DoorRoute::Venice
+        | DoorRoute::Surplus
+        | DoorRoute::Tempo
+        | DoorRoute::BoundlessX402
+        | DoorRoute::BoundlessKey => cfg.firewall_snapshot.token_tor,
+        _ => false,
+    };
+    if uses_tor { DoorTransportKind::Tor } else { DoorTransportKind::Direct }
+}
+
+fn blocked_action_hint_for(code: &str) -> Option<String> {
+    let hint = match code {
+        "secret_blocked" => "Remove or rotate the detected secret before resending.",
+        "app_paused" => "Resume this app in Connected Apps to allow new requests.",
+        "connected_apps_paused" => "Resume Connected Apps to allow new requests.",
+        "security_profile_blocked" | "private_cloud_off" => {
+            "Change the security posture or switch this app to an allowed route."
+        }
+        "budget_limit_exceeded" | "permission_budget_exhausted" | "task_margin_budget_exhausted" => {
+            "Raise the spend cap or wait for the current budget window to reset."
+        }
+        "spend_ledger_corrupted" | "spend_clock_rollback" | "spend_ledger_persistence_failed" => {
+            "Inspect and recover Spend Guardrails in Connected Apps before sending paid requests."
+        }
+        "neural_pii_unavailable" => {
+            "Start or reinstall the local privacy model, or allow standard masking."
+        }
+        "paranoid_payload_rejected" => {
+            "Review and confirm the exact outbound preview before resending."
+        }
+        "request_too_large" => "Trim the request size below 8 MiB and try again.",
+        _ => return None,
+    };
+    Some(hint.into())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveParanoidReadiness {
     pub tor_ready: bool,
@@ -256,6 +365,7 @@ struct DoorInner {
     config: CloakConfig, apps: Vec<ConnectedAppRecord>, apps_path: Option<PathBuf>, saved_apps: Vec<ConnectedAppRecord>,
     saved_apps_digest: Option<[u8; 32]>, app_revisions: HashMap<Uuid, watch::Sender<Uuid>>, apps_unavailable: bool,
     spend_ledger: SpendLedger, redaction_maps: SessionLruMap<RedactionMap>, activity: VecDeque<ActivityEntryDto>,
+    routing_events: VecDeque<DoorRoutingEvent>,
     models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>, provider_health: ProviderHealth, boxes: HashMap<Uuid, AgentBox>,
     memories: SessionLruMap<Arc<tokio::sync::Mutex<Memory>>>, live_paranoid_readiness: LiveParanoidReadiness,
     internal_agent_fingerprints: Vec<[u8; 32]>,
@@ -288,7 +398,9 @@ impl DoorState {
             inner: Arc::new(Mutex::new(DoorInner {
                 config, apps: Vec::new(), apps_path: None, saved_apps: Vec::new(), saved_apps_digest: None,
                 app_revisions: HashMap::new(), apps_unavailable: false, spend_ledger, redaction_maps: SessionLruMap::default(),
-                activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES), models_cache: HashMap::new(),
+                activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
+                routing_events: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
+                models_cache: HashMap::new(),
                 provider_health: ProviderHealth::default(), boxes: HashMap::new(), memories: SessionLruMap::default(),
                 live_paranoid_readiness: LiveParanoidReadiness::default(),
                 internal_agent_fingerprints: Vec::new(),
@@ -434,10 +546,19 @@ impl DoorState {
         g.apps.len() != before
     }
     pub fn list_recent_activity(&self) -> Vec<ActivityEntryDto> { self.lock_inner().activity.iter().cloned().collect() }
-    fn record_activity(&self, entry: ActivityEntryDto) {
+    pub fn list_routing_events(&self) -> Vec<DoorRoutingEvent> {
+        self.lock_inner().routing_events.iter().cloned().collect()
+    }
+    /// Passive, zero-network snapshot of active provider and per-model cooldown timers.
+    pub fn provider_cooldowns(&self) -> Vec<ProviderCooldownSnapshot> {
+        self.lock_inner().provider_health.cooldown_snapshots(Instant::now())
+    }
+    fn record_activity_with_routing(&self, entry: ActivityEntryDto, routing: DoorRoutingEvent) {
         let mut g = self.lock_inner();
         g.activity.push_front(entry);
         while g.activity.len() > MAX_ACTIVITY_ENTRIES { g.activity.pop_back(); }
+        g.routing_events.push_front(routing);
+        while g.routing_events.len() > MAX_ACTIVITY_ENTRIES { g.routing_events.pop_back(); }
         drop(g);
         self.changes.send_replace(());
     }
@@ -508,10 +629,22 @@ impl DoorState {
             .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
             .unwrap_or_else(|| DoorFailure::unavailable("route_unavailable", "No configured route is available for this app.")))
     }
+}
+
+struct RouteResolveArgs<'a> {
+    app: &'a AdmittedApp,
+    cfg: &'a CloakConfig,
+    requested_model: &'a str,
+    req: &'a ExecutionRequirements,
+    anthropic: bool,
+    strict_exact_model: bool,
+}
+
+impl DoorState {
     async fn resolve_route_and_model(
-        &self, app: &AdmittedApp, cfg: &CloakConfig, requested_model: &str,
-        req: &ExecutionRequirements, anthropic: bool, strict_exact_model: bool,
+        &self, args: RouteResolveArgs<'_>, skipped: &mut Vec<SkippedRouteAttempt>,
     ) -> Result<(DoorRoute, Vec<u8>, String), DoorFailure> {
+        let RouteResolveArgs { app, cfg, requested_model, req, anthropic, strict_exact_model } = args;
         let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let (mut first_refusal, mut first_failure, mut first_incompat, mut first_busy) = (None, None, None, None);
         for (idx, &route) in app.candidates.iter().enumerate() {
@@ -521,9 +654,35 @@ impl DoorState {
             for attempt in 0..2 {
                 let (list, ordered) = match self.load_candidate_models(app, route, has_fb).await {
                     Ok(Some(pair)) => pair,
-                    Ok(None) => break,
-                    Err(Ok(e)) => { first_failure.get_or_insert(e); break; }
-                    Err(Err(r)) => { first_refusal.get_or_insert(r); break; }
+                    Ok(None) => {
+                        skipped.push(SkippedRouteAttempt {
+                            route,
+                            provider_name: route.provider_name().into(),
+                            reason: "App is restricted to Local Only.".into(),
+                            error_code: Some("local_only".into()),
+                        });
+                        break;
+                    }
+                    Err(Ok(e)) => {
+                        skipped.push(SkippedRouteAttempt {
+                            route,
+                            provider_name: route.provider_name().into(),
+                            reason: e.message.clone(),
+                            error_code: Some(e.code.into()),
+                        });
+                        first_failure.get_or_insert(e);
+                        break;
+                    }
+                    Err(Err(r)) => {
+                        skipped.push(SkippedRouteAttempt {
+                            route,
+                            provider_name: route.provider_name().into(),
+                            reason: r.clone(),
+                            error_code: Some("security_profile_blocked".into()),
+                        });
+                        first_refusal.get_or_insert(r);
+                        break;
+                    }
                 };
                 match effective_model(route, &ordered, forced, requested_model, pref, anthropic, strict_exact_model) {
                     Ok(m) => { resolved = Some((list, m)); break; }
@@ -531,7 +690,16 @@ impl DoorState {
                         // Watchdog Caveat #1 & SM-04: refresh Pearl GET /models once on miss, never fall back to ordered.first().
                         self.invalidate_models_cache(Some(DoorRoute::Pearl));
                     }
-                    Err(e) => { first_failure.get_or_insert(e); break; }
+                    Err(e) => {
+                        skipped.push(SkippedRouteAttempt {
+                            route,
+                            provider_name: route.provider_name().into(),
+                            reason: e.message.clone(),
+                            error_code: Some(e.code.into()),
+                        });
+                        first_failure.get_or_insert(e);
+                        break;
+                    }
                 }
             }
             let Some((list, model)) = resolved else { continue };
@@ -546,6 +714,12 @@ impl DoorState {
                     if decision.selected.is_none() {
                         let reason = decision.rejected.first().map(|r| r.reason.as_str())
                             .unwrap_or("Selected target does not satisfy request capabilities.");
+                        skipped.push(SkippedRouteAttempt {
+                            route,
+                            provider_name: route.provider_name().into(),
+                            reason: reason.to_string(),
+                            error_code: Some("unsupported_capability".into()),
+                        });
                         first_incompat.get_or_insert_with(|| DoorFailure::unprocessable(
                             "unsupported_capability",
                             format!("{} ({model}) cannot satisfy this request: {reason}", route.provider_name()),
@@ -555,16 +729,31 @@ impl DoorState {
                 }
             }
             if has_fb && self.lock_inner().provider_health.is_model_busy(route, &model, Instant::now()) {
+                skipped.push(SkippedRouteAttempt {
+                    route,
+                    provider_name: route.provider_name().into(),
+                    reason: format!("{model} is temporarily busy in cooldown."),
+                    error_code: Some("model_busy".into()),
+                });
                 first_busy.get_or_insert((route, list, model));
                 continue;
             }
             return Ok((route, list, model));
         }
-        first_busy.ok_or_else(|| {
-            first_incompat.or(first_failure).or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
-                .unwrap_or_else(|| DoorFailure::unavailable("route_unavailable", "No configured route is available for this app."))
-        })
+        if let Some((route, list, model)) = first_busy {
+            skipped.retain(|s| s.route != route);
+            return Ok((route, list, model));
+        }
+        Err(first_incompat
+            .or(first_failure)
+            .or_else(|| first_refusal.map(DoorFailure::security_profile_blocked))
+            .unwrap_or_else(|| {
+                DoorFailure::unavailable("route_unavailable", "No configured route is available for this app.")
+            }))
     }
+}
+
+impl DoorState {
     fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
         let (paused, policy) = (self.lock_inner().config.door_paused, self.app_policy(app_id));
         if paused {
@@ -1481,28 +1670,148 @@ async fn handle_context_mcp(State(state): State<DoorState>, headers: HeaderMap, 
 
 #[derive(Clone)]
 struct ReqTrace {
-    state: DoorState, app_id: Option<Uuid>, app_name: String, route: DoorRoute, model: Option<String>,
-    endpoint: &'static str, shielded: usize, started: Instant, duration_zero: bool,
+    state: DoorState,
+    app_id: Option<Uuid>,
+    app_name: String,
+    requested_route: DoorRoute,
+    route: DoorRoute,
+    model: Option<String>,
+    endpoint: &'static str,
+    shielded: usize,
+    reworded: usize,
+    skipped: Vec<SkippedRouteAttempt>,
+    fallback_reason: Option<String>,
+    started: Instant,
+    duration_zero: bool,
+}
+
+struct RoutingRecordInput<'a> {
+    id: Uuid,
+    timestamp: DateTime<Utc>,
+    outcome: DoorRoutingOutcome,
+    status_code: u16,
+    restored_count: usize,
+    blocked_secret_kinds: Vec<String>,
+    error_code: Option<String>,
+    summary: String,
+    usage: Option<&'a cloak_core::NormalizedTokenUsage>,
 }
 
 impl ReqTrace {
     fn raw(
         state: &DoorState, app_id: Option<Uuid>, app_name: String, route: DoorRoute, endpoint: &'static str, started: Instant,
     ) -> Self {
-        Self { state: state.clone(), app_id, app_name, route, model: None, endpoint, shielded: 0, started, duration_zero: false }
+        Self {
+            state: state.clone(),
+            app_id,
+            app_name,
+            requested_route: route,
+            route,
+            model: None,
+            endpoint,
+            shielded: 0,
+            reworded: 0,
+            skipped: Vec::new(),
+            fallback_reason: None,
+            started,
+            duration_zero: false,
+        }
     }
     fn new(state: &DoorState, app: &AdmittedApp, endpoint: &'static str, started: Instant) -> Self {
         Self::raw(state, app.app_id(), app.name.clone(), app.primary, endpoint, started)
     }
     fn duration_ms(&self) -> u64 { if self.duration_zero { 0 } else { self.started.elapsed().as_millis() as u64 } }
-    fn log_stage(&self, stage: &str, err: &DoorFailure, blocked_secret_kinds: Vec<String>, summary: String) {
-        self.state.record_activity(ActivityEntryDto {
-            id: Uuid::new_v4(), timestamp: Utc::now(), app_id: self.app_id, app_name: self.app_name.clone(),
-            route: self.route, model: self.model.clone(), endpoint: self.endpoint.into(), stage: stage.into(),
-            status_code: err.status.as_u16(), shielded_count: self.shielded, restored_count: 0, blocked_secret_kinds,
-            error_code: Some(err.code.into()), summary, duration_ms: self.duration_ms(),
-            prompt_tokens: None, completion_tokens: None, cached_prompt_tokens: None, cache_write_tokens: None,
+    fn build_routing_event(&self, input: RoutingRecordInput<'_>) -> DoorRoutingEvent {
+        let cfg = self.state.config();
+        let transport = effective_transport_for_route(&cfg, self.route);
+        let destination_host = Some(if self.route == DoorRoute::Local {
+            "127.0.0.1".into()
+        } else {
+            self.route.destination_host().into()
         });
+        let fallback_reason = self.fallback_reason.clone().or_else(|| {
+            (self.route != self.requested_route).then(|| {
+                self.skipped
+                    .first()
+                    .map(|s| format!("{} skipped: {}", s.provider_name, s.reason))
+                    .unwrap_or_else(|| "Switched to next available provider.".into())
+            })
+        });
+        let blocked_action_hint = (input.outcome == DoorRoutingOutcome::Blocked)
+            .then(|| input.error_code.as_deref().and_then(blocked_action_hint_for))
+            .flatten();
+        DoorRoutingEvent {
+            id: input.id,
+            timestamp: input.timestamp,
+            app_id: self.app_id,
+            app_name: self.app_name.clone(),
+            endpoint: self.endpoint.into(),
+            requested_route: self.requested_route,
+            requested_provider: self.requested_route.provider_name().into(),
+            selected_route: self.route,
+            selected_provider: self.route.provider_name().into(),
+            model: self.model.clone(),
+            skipped_alternatives: self.skipped.clone(),
+            fallback_reason,
+            transport,
+            destination_host,
+            masked_count: self.shielded,
+            restored_count: input.restored_count,
+            reworded_count: self.reworded,
+            blocked_secret_kinds: input.blocked_secret_kinds,
+            prompt_tokens: input.usage.and_then(|u| u.prompt_tokens),
+            cached_prompt_tokens: input.usage.and_then(|u| u.cached_prompt_tokens),
+            completion_tokens: input.usage.and_then(|u| u.completion_tokens),
+            duration_ms: self.duration_ms(),
+            status_code: input.status_code,
+            outcome: input.outcome,
+            error_code: input.error_code,
+            summary: input.summary,
+            blocked_action_hint,
+        }
+    }
+    fn log_stage(&self, stage: &str, err: &DoorFailure, blocked_secret_kinds: Vec<String>, summary: String) {
+        let (id, timestamp) = (Uuid::new_v4(), Utc::now());
+        let outcome = match stage {
+            "blocked" => DoorRoutingOutcome::Blocked,
+            "cancelled" => DoorRoutingOutcome::Cancelled,
+            _ => DoorRoutingOutcome::Error,
+        };
+        let routing = self.build_routing_event(RoutingRecordInput {
+            id,
+            timestamp,
+            outcome,
+            status_code: err.status.as_u16(),
+            restored_count: 0,
+            blocked_secret_kinds: blocked_secret_kinds.clone(),
+            error_code: Some(err.code.into()),
+            summary: summary.clone(),
+            usage: None,
+        });
+        self.state.record_activity_with_routing(
+            ActivityEntryDto {
+                id,
+                timestamp,
+                app_id: self.app_id,
+                app_name: self.app_name.clone(),
+                route: self.route,
+                model: self.model.clone(),
+                endpoint: self.endpoint.into(),
+                stage: stage.into(),
+                status_code: err.status.as_u16(),
+                shielded_count: self.shielded,
+                restored_count: 0,
+                blocked_secret_kinds,
+                error_code: Some(err.code.into()),
+                summary,
+                duration_ms: self.duration_ms(),
+                prompt_tokens: None,
+                completion_tokens: None,
+                cached_prompt_tokens: None,
+                cache_write_tokens: None,
+            },
+            routing,
+        );
     }
     fn fail(&self, stage: &str, err: DoorFailure, summary: Option<String>) -> DoorFailure {
         self.log_stage(stage, &err, Vec::new(), summary.unwrap_or_else(|| err.message.clone()));
@@ -1511,14 +1820,42 @@ impl ReqTrace {
     fn err(&self, err: DoorFailure) -> DoorFailure { self.fail("error", err, None) }
     fn block(&self, err: DoorFailure, summary: Option<String>) -> DoorFailure { self.fail("blocked", err, summary) }
     fn log_answered(&self, restored_count: usize, summary: String, usage: Option<&cloak_core::NormalizedTokenUsage>) {
-        self.state.record_activity(ActivityEntryDto {
-            id: Uuid::new_v4(), timestamp: Utc::now(), app_id: self.app_id, app_name: self.app_name.clone(),
-            route: self.route, model: self.model.clone(), endpoint: self.endpoint.into(), stage: "answered".into(),
-            status_code: 200, shielded_count: self.shielded, restored_count, blocked_secret_kinds: Vec::new(),
-            error_code: None, summary, duration_ms: self.duration_ms(),
-            prompt_tokens: usage.and_then(|u| u.prompt_tokens), completion_tokens: usage.and_then(|u| u.completion_tokens),
-            cached_prompt_tokens: usage.and_then(|u| u.cached_prompt_tokens), cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
+        let (id, timestamp) = (Uuid::new_v4(), Utc::now());
+        let routing = self.build_routing_event(RoutingRecordInput {
+            id,
+            timestamp,
+            outcome: DoorRoutingOutcome::Answered,
+            status_code: 200,
+            restored_count,
+            blocked_secret_kinds: Vec::new(),
+            error_code: None,
+            summary: summary.clone(),
+            usage,
         });
+        self.state.record_activity_with_routing(
+            ActivityEntryDto {
+                id,
+                timestamp,
+                app_id: self.app_id,
+                app_name: self.app_name.clone(),
+                route: self.route,
+                model: self.model.clone(),
+                endpoint: self.endpoint.into(),
+                stage: "answered".into(),
+                status_code: 200,
+                shielded_count: self.shielded,
+                restored_count,
+                blocked_secret_kinds: Vec::new(),
+                error_code: None,
+                summary,
+                duration_ms: self.duration_ms(),
+                prompt_tokens: usage.and_then(|u| u.prompt_tokens),
+                completion_tokens: usage.and_then(|u| u.completion_tokens),
+                cached_prompt_tokens: usage.and_then(|u| u.cached_prompt_tokens),
+                cache_write_tokens: usage.and_then(|u| u.cache_write_tokens),
+            },
+            routing,
+        );
     }
 }
 
@@ -1699,19 +2036,36 @@ async fn run_completion_inner(
     let requests_economy = !force_local_req
         && (cloak_core::is_economy_auto_model(&requested_model) || is_economy_route_header(&headers));
     let economy_decision = if requests_economy {
-        Some(apply_economy_routing(&state, &headers, &cfg, &openai_bytes, &mut admitted).await.map_err(|err| {
-            (trace.route, trace.model) = (admitted.primary, Some(requested_model.clone()));
-            trace.block(err, None)
-        })?)
+        let dec = apply_economy_routing(&state, &headers, &cfg, &openai_bytes, &mut admitted)
+            .await
+            .map_err(|err| {
+                (trace.route, trace.model) = (admitted.primary, Some(requested_model.clone()));
+                trace.block(err, None)
+            })?;
+        if admitted.primary != trace.requested_route {
+            trace.fallback_reason = Some(dec.reason.clone());
+        }
+        Some(dec)
     } else { None };
     let exec_req = serde_json::from_slice::<Value>(&openai_bytes)
         .map(|v| extract_execution_requirements(&v, endpoint, false)).unwrap_or_default();
-    let (route, list, model) = state.resolve_route_and_model(
-        &admitted, &cfg, &requested_model, &exec_req, anthropic, strict_project_agent,
-    ).await.map_err(|err| {
-        (trace.route, trace.model) = (admitted.primary, Some(requested_model.clone()));
-        trace.err(err)
-    })?;
+    let (route, list, model) = match state.resolve_route_and_model(
+        RouteResolveArgs {
+            app: &admitted,
+            cfg: &cfg,
+            requested_model: &requested_model,
+            req: &exec_req,
+            anthropic,
+            strict_exact_model: strict_project_agent,
+        },
+        &mut trace.skipped,
+    ).await {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            (trace.route, trace.model) = (admitted.primary, Some(requested_model.clone()));
+            return Err(trace.err(err));
+        }
+    };
     if boundless_base && (route != admitted.primary || model != requested_model) {
         return Err(DoorFailure::invalid("The selected Boundless model is unavailable."));
     }
@@ -1780,6 +2134,7 @@ async fn run_completion_inner(
         Ok((Err(PrivacyShieldError::EncodeFailed(m)), _)) => return Err(DoorFailure::internal("shield_encode_failed", m)),
         Err(_) => return Err(DoorFailure::internal("shield_task_failed", "Privacy shield task failed.")),
     };
+    trace.reworded = reworded;
     trace.shielded = masked_count;
     let mut outbound_bytes = if boundless_base {
         // Keep the approved stream flag and usage options. The generic bridge rewrites them.
