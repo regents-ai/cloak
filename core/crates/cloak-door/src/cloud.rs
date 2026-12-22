@@ -1026,6 +1026,7 @@ pub struct CloudRouteSettings {
     pub gray_exclude_relay_changes: bool,
     pub gray_via_tor: bool,
     pub gray_pin_ref: Option<String>,
+    pub fireworks_residency: cloak_core::FireworksResidency,
     pub spend_policy: SpendPolicy,
     pub security_profile: cloak_core::SecurityProfile,
 }
@@ -1044,6 +1045,7 @@ impl Default for CloudRouteSettings {
             blackthorn_require_attestation: true,
             gray_routing_mode: cloak_core::GrayRoutingMode::Standard, gray_trusted_hosts: true,
             gray_exclude_relay_changes: false, gray_via_tor: false, gray_pin_ref: None,
+            fireworks_residency: cloak_core::FireworksResidency::Global,
             spend_policy: SpendPolicy::enabled_defaults(), security_profile: cloak_core::SecurityProfile::LocalOnly, } } }
 impl CloudRouteSettings {
     pub fn from_config(cfg: &CloakConfig) -> Self { Self { near_tor: cfg.firewall_snapshot.near_tor, near_require_signature: cfg.firewall_snapshot.near_require_signature,
@@ -1061,6 +1063,7 @@ impl CloudRouteSettings {
             gray_routing_mode: cfg.gray_routing_mode, gray_trusted_hosts: cfg.gray_trusted_hosts,
             gray_exclude_relay_changes: cfg.gray_exclude_relay_changes, gray_via_tor: cfg.gray_via_tor,
             gray_pin_ref: cfg.gray_pin_ref.clone(),
+            fireworks_residency: cfg.fireworks_residency,
             spend_policy: cfg.spend_policy.clone(), security_profile: cfg.security_profile(), } } }
 enum VenicePayer { Key(String), Wallet { address: String, key: WalletSigningKey } }
 /// The helper for `service` (NEAR or Phala), so a missing helper is named for the service asked.
@@ -1222,7 +1225,7 @@ impl CompositeUpstreamAdapter {
         matches!(
             route,
             PrimeInference | BoundlessKey | OpenRouter | Engy | DeepInfra | AkashMl | Dolphin
-                | Malibu | Antseed | Chutes | OrbioGateway | Pearl | Blackthorn | Gray
+                | Fireworks | Malibu | Antseed | Chutes | OrbioGateway | Pearl | Blackthorn | Gray
         )
     }
     fn map_orbio_err(e: cloak_core::OrbioError) -> DoorFailure {

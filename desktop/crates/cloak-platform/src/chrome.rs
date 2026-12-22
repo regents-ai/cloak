@@ -261,6 +261,7 @@ sub_route_enum! {
         DeepInfra => "deepinfra" | ["deep-infra"],
         AkashMl => "akashml" | ["akash-ml", "akash"],
         Dolphin => "dolphin" | ["dphn", "dolphin-network", "dolphin_network"],
+        Fireworks => "fireworks" | ["fireworks-ai", "fireworks_ai", "fireworksai"],
         Malibu => "malibu",
         Chutes => "chutes" | ["sn64"],
         Orbio => "orbio" | ["orbio_incognito", "orbio_gateway", "orbio-incognito", "orbio-gateway"],

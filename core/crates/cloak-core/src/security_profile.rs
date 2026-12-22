@@ -51,6 +51,7 @@ pub enum DoorRoute {
     Blackthorn,
     Gray,
     Dolphin,
+    Fireworks,
 }
 
 type RouteMeta = (
@@ -72,13 +73,13 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 };
 
 impl DoorRoute {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus,
         Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
-        Self::Blackthorn, Self::Gray, Self::Dolphin,
+        Self::Blackthorn, Self::Gray, Self::Dolphin, Self::Fireworks,
     ];
 
     /// Parses any canonical route slug (`as_str`) or documented CLI alias into a [`DoorRoute`].
@@ -100,6 +101,7 @@ impl DoorRoute {
             "arcium" | "arcium_blackthorn" => Some(Self::Blackthorn),
             "gray_ai" | "grayai" | "megaeth_gray" => Some(Self::Gray),
             "dphn" | "dolphin_network" | "dolphin_ai" => Some(Self::Dolphin),
+            "fireworks_ai" | "fireworksai" => Some(Self::Fireworks),
             _ => None,
         }
     }
@@ -165,6 +167,10 @@ impl DoorRoute {
             Self::Dolphin => (
                 "dolphin", "Dolphin", "Dolphin", "Dolphin · Decentralized Inference Pool", "Dolphin", "lighthouse.dphn.ai", true,
                 "Dolphin API key", "Prepaid Dolphin USD credits at app.dphn.ai (HTTP 402 when exhausted).",
+            ),
+            Self::Fireworks => (
+                "fireworks", "Fireworks", "Fireworks", "Fireworks · Audited Serverless ZDR", "Fireworks", "api.fireworks.ai", true,
+                "Fireworks API key", "Prepaid Fireworks USD credits at app.fireworks.ai (default serverless ZDR; Trail of Bits assessed).",
             ),
             Self::Malibu => (
                 "malibu", "Malibu", "Malibu", "Malibu · Apple Silicon Pool", "Malibu", "api.malibu.tech", true,
@@ -332,7 +338,8 @@ impl SecurityProfile {
             | DoorRoute::Pearl
             | DoorRoute::Blackthorn
             | DoorRoute::Gray
-            | DoorRoute::Dolphin => {
+            | DoorRoute::Dolphin
+            | DoorRoute::Fireworks => {
                 self.allows_token_inference()
             }
         }

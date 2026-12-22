@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use cloak_core::control::Reason;
+use cloak_core::fireworks::FireworksResidency;
 use cloak_core::models::{
     default_models_dir, detect_system_memory_gib, inspect_rewording_model, rewording_model,
     verify_rewording_model,
@@ -688,6 +689,19 @@ pub(crate) fn load_readonly_cloak_config(
             cfg.blackthorn_port = port;
         }
         cfg.blackthorn_tor = state.config.via_tor_attestation;
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FireworksStateFile {
+        #[serde(default)]
+        residency: FireworksResidency,
+    }
+    if let Some(fw) = read_bounded_json_opt::<FireworksStateFile>(
+        &data_dir.join("fireworks_state.json"),
+        64 * 1024,
+        "fireworks_state.json",
+    ) {
+        cfg.fireworks_residency = fw.residency;
     }
     cfg
 }
@@ -2413,6 +2427,26 @@ impl DesktopService {
             });
             rt.composite.sync_from_config(&cfg);
         }
+    }
+
+    pub fn set_fireworks_residency(&self, residency: FireworksResidency) -> Result<(), String> {
+        let path = self.data_dir().join("fireworks_state.json");
+        with_locked_gateway_file(&path, "fireworks_state.json", || {
+            let mut bytes = serde_json::to_vec_pretty(&json!({ "residency": residency }))
+                .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+            bytes.push(b'\n');
+            write_owner_only_atomically(&path, &bytes)
+        })
+        .map_err(|e| format!("Could not save Fireworks residency: {e}"))?;
+        if let Some(rt) = self.lock_inner().door_gateway.get() {
+            let cfg = rt.door_state.update_config(|cfg| {
+                cfg.fireworks_residency = residency;
+            });
+            rt.composite.sync_from_config(&cfg);
+            rt.door_state
+                .invalidate_models_cache(Some(DoorRoute::Fireworks));
+        }
+        Ok(())
     }
 
     pub(crate) fn init_door_gateway(&self) {

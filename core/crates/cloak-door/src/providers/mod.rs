@@ -7,6 +7,7 @@ pub mod chutes;
 pub mod deepinfra;
 pub mod dolphin;
 pub mod engy;
+pub mod fireworks;
 pub mod gray;
 pub mod malibu;
 pub mod opengradient;
@@ -93,6 +94,12 @@ pub use dolphin::{
     parse_dolphin_pool_stats,
 };
 pub use engy::{ENGY_API_BASE, EngyHooks, TOPLOC_UNVERIFIED_NOTE, extract_toploc_evidence};
+pub use fireworks::{
+    FIREWORKS_CONSOLE_URL, FIREWORKS_DEFAULT_MODEL, FIREWORKS_DEFAULT_US_MODEL,
+    FIREWORKS_GLOBAL_API_BASE, FIREWORKS_TRUST_CENTER_URL, FIREWORKS_US_API_BASE,
+    FIREWORKS_ZDR_POLICY_URL, FireworksHooks, FireworksResidency, is_fireworks_first_party_model,
+    resolve_fireworks_model_for_residency,
+};
 pub use gray::{GrayHooks, extract_gray_receipt_evidence};
 pub use malibu::{MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks};
 pub use opengradient::{
@@ -122,6 +129,9 @@ fn hooks_for_route(route: DoorRoute, s: &CloudRouteSettings, for_inference: bool
         DoorRoute::DeepInfra => Box::new(DeepInfraHooks),
         DoorRoute::AkashMl => Box::new(AkashMlHooks),
         DoorRoute::Dolphin => Box::new(DolphinHooks),
+        DoorRoute::Fireworks => Box::new(FireworksHooks {
+            residency: s.fireworks_residency,
+        }),
         DoorRoute::Malibu => Box::new(MalibuHooks {
             attribution_opt_in: s.malibu_attribution, security_profile: s.security_profile, conversation_id: None,
         }),

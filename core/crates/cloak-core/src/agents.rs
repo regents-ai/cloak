@@ -302,6 +302,7 @@ impl PrimeModelProfile {
             DoorRoute::Engy => Some("engy"), DoorRoute::DeepInfra => Some("deepinfra"),
             DoorRoute::AkashMl => Some("akashml"),
             DoorRoute::Dolphin => Some("dolphin"),
+            DoorRoute::Fireworks => Some("fireworks"),
             DoorRoute::Malibu => Some("malibu"),
             DoorRoute::Gray => Some("gray"),
             DoorRoute::Antseed => Some("antseed"),
