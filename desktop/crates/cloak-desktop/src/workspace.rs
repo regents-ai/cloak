@@ -172,18 +172,23 @@ type ClosedWindowTrayHandler = Arc<dyn Fn(TrayAction, &mut App) + Send + Sync>;
 struct ClosedWindowTrayHandlerGlobal(Option<ClosedWindowTrayHandler>);
 impl Global for ClosedWindowTrayHandlerGlobal {}
 
-pub fn set_closed_window_tray_handler(handler: Option<ClosedWindowTrayHandler>, cx: &mut App) {
-    if handler.is_none() && !cx.has_global::<ClosedWindowTrayHandlerGlobal>() {
+fn set_opt_global<G: Global + Default, T>(
+    slot: fn(&mut G) -> &mut Option<T>,
+    val: Option<T>,
+    cx: &mut App,
+) {
+    if val.is_none() && !cx.has_global::<G>() {
         return;
     }
-    cx.default_global::<ClosedWindowTrayHandlerGlobal>().0 = handler;
+    *slot(cx.default_global::<G>()) = val;
+}
+
+pub fn set_closed_window_tray_handler(handler: Option<ClosedWindowTrayHandler>, cx: &mut App) {
+    set_opt_global::<ClosedWindowTrayHandlerGlobal, _>(|g| &mut g.0, handler, cx);
 }
 
 pub fn set_pending_tray_action(action: Option<TrayAction>, cx: &mut App) {
-    if action.is_none() && !cx.has_global::<PendingTrayActionGlobal>() {
-        return;
-    }
-    cx.default_global::<PendingTrayActionGlobal>().0 = action;
+    set_opt_global::<PendingTrayActionGlobal, _>(|g| &mut g.0, action, cx);
 }
 
 pub fn take_pending_tray_action(cx: &mut App) -> Option<TrayAction> {
@@ -359,8 +364,7 @@ fn rail_item_button(
             div()
                 .text_sm()
                 .when(vertical, |d| d.text_size(px(10.)).line_height(px(12.)))
-                .when(spec.selected, |d| d.font_semibold())
-                .when(!spec.selected, |d| d.font_medium())
+                .when_else(spec.selected, |d| d.font_semibold(), |d| d.font_medium())
                 .text_color(label_color)
                 .truncate()
                 .child(spec.label)
@@ -666,11 +670,12 @@ impl WorkspaceWindow {
         let cloud = self.service.cloud_routing_snapshot();
         let profile_label = self.host_readonly.read(cx).tray.profile_label.clone();
         let avail = crate::updater::updater_available_version(cx);
-        let next = build_tray_menu_state_from(
+        let s = self.session.read(cx);
+        let next = build_tray_menu_state(
             &door,
             Some(&cloud),
-            self.session.read(cx),
-            &profile_label,
+            (s.locked, s.offline_session_enforced, s.security_profile),
+            profile_label,
             avail,
         );
         apply_native_tray_state(next, cx);
@@ -683,7 +688,7 @@ impl WorkspaceWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.onboarding.modal_open || self.is_any_break_ui_active(cx) {
+        if self.is_any_break_ui_active(cx) {
             cx.activate(true);
             window.activate_window();
             return;
@@ -706,32 +711,42 @@ impl WorkspaceWindow {
             cx.activate(true);
             window.activate_window();
         };
+        if matches!(action, TrayAction::LockNow | TrayAction::Quit) {
+            if action == TrayAction::LockNow {
+                self.onboarding.close_for_lock();
+                self.execute_tray_action(TrayMenuAction::LockNow, window, cx);
+                self.sync_updater_posture(cx);
+            } else {
+                request_quit(self.service.clone(), cx);
+            }
+            self.sync_native_tray_state(cx);
+            return;
+        }
+        if self.onboarding.modal_open {
+            activate(window, cx);
+            self.sync_native_tray_state(cx);
+            return;
+        }
         if let Some(menu) = tray_action_to_menu(action) {
             activate(window, cx);
-            if !self.onboarding.modal_open {
-                self.execute_tray_action(menu, window, cx);
-            }
+            self.execute_tray_action(menu, window, cx);
             self.sync_native_tray_state(cx);
             return;
         }
         match action {
             TrayAction::OpenCloak => activate(window, cx),
             TrayAction::ToggleDoor => {
-                if self.onboarding.modal_open {
+                let s = self.session.read(cx);
+                let door = self.service.door_gateway_snapshot();
+                if s.locked
+                    || s.offline_session_enforced
+                    || door.suspended
+                    || self.is_any_break_ui_active(cx)
+                {
                     activate(window, cx);
+                    self.execute_tray_action(TrayMenuAction::ShowApps, window, cx);
                 } else {
-                    let s = self.session.read(cx);
-                    let door = self.service.door_gateway_snapshot();
-                    if s.locked
-                        || s.offline_session_enforced
-                        || door.suspended
-                        || self.is_any_break_ui_active(cx)
-                    {
-                        activate(window, cx);
-                        self.execute_tray_action(TrayMenuAction::ShowApps, window, cx);
-                    } else {
-                        self.toggle_connected_apps(cx);
-                    }
+                    self.toggle_connected_apps(cx);
                 }
             }
             TrayAction::ToggleCloudRouting => self.run_cloud_tray_op(
@@ -762,27 +777,22 @@ impl WorkspaceWindow {
             ),
             TrayAction::CloudAllowance => {
                 let cur = self.service.cloud_routing_snapshot();
-                if cur.active_session_label.is_some()
-                    && !self.onboarding.modal_open
-                    && !self.is_any_break_ui_active(cx)
-                {
+                if cur.active_session_label.is_some() && !self.is_any_break_ui_active(cx) {
                     self.service.revoke_boundless_session("tray_stop");
                     self.refresh_all_stores(cx);
                     cx.notify();
                 } else {
                     activate(window, cx);
-                    if !self.onboarding.modal_open {
-                        let sub = cloak_platform::chrome::CloudSubRoute::from_alias(
-                            cur.selected_route.as_str(),
-                        )
-                        .unwrap_or(cloak_platform::chrome::CloudSubRoute::Boundless);
-                        self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
-                    }
+                    let sub = cloak_platform::chrome::CloudSubRoute::from_alias(
+                        cur.selected_route.as_str(),
+                    )
+                    .unwrap_or(cloak_platform::chrome::CloudSubRoute::Boundless);
+                    self.navigate_destination(CloakDestination::Cloud { sub }, window, cx);
                 }
             }
             TrayAction::OpenQuickBar | TrayAction::OpenCommandWheel => {
                 activate(window, cx);
-                if !self.session.read(cx).locked && !self.onboarding.modal_open {
+                if !self.session.read(cx).locked {
                     let cmd = if action == TrayAction::OpenQuickBar {
                         ShellCommand::ToggleQuickBar
                     } else {
@@ -793,24 +803,16 @@ impl WorkspaceWindow {
             }
             TrayAction::CheckUpdates => {
                 activate(window, cx);
-                if !self.onboarding.modal_open {
-                    self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
-                    if matches!(
-                        crate::updater::updater_snapshot(cx).state,
-                        crate::updater::UpdaterState::Idle
-                            | crate::updater::UpdaterState::UpToDate { .. }
-                            | crate::updater::UpdaterState::Error(_)
-                    ) {
-                        self.trigger_live_update_check(cx);
-                    }
+                self.execute_tray_action(TrayMenuAction::CheckUpdates, window, cx);
+                if matches!(
+                    crate::updater::updater_snapshot(cx).state,
+                    crate::updater::UpdaterState::Idle
+                        | crate::updater::UpdaterState::UpToDate { .. }
+                        | crate::updater::UpdaterState::Error(_)
+                ) {
+                    self.trigger_live_update_check(cx);
                 }
             }
-            TrayAction::LockNow => {
-                self.onboarding.close_for_lock();
-                self.execute_tray_action(TrayMenuAction::LockNow, window, cx);
-                self.sync_updater_posture(cx);
-            }
-            TrayAction::Quit => request_quit(self.service.clone(), cx),
             _ => {}
         }
         self.sync_native_tray_state(cx);
@@ -1179,14 +1181,15 @@ impl WorkspaceWindow {
         }
     }
 
-    fn apply_snapshot_to_stores(&mut self, snap: &ServiceSnapshot, cx: &mut Context<Self>) {
-        let (prev_gen, prev_locked) = {
-            let s = self.session.read(cx);
-            (s.service_generation, s.locked)
-        };
-        if snap.service_generation != prev_gen || (!prev_locked && snap.locked) {
+    fn cancel_presence_if_session_changed(&mut self, next_gen: u64, next_locked: bool, cx: &App) {
+        let s = self.session.read(cx);
+        if next_gen != s.service_generation || (!s.locked && next_locked) {
             self.cancel_pending_presence_task(None);
         }
+    }
+
+    fn apply_snapshot_to_stores(&mut self, snap: &ServiceSnapshot, cx: &mut Context<Self>) {
+        self.cancel_presence_if_session_changed(snap.service_generation, snap.locked, cx);
         self.session.update(cx, |s, cx| {
             s.apply_snapshot(snap);
             cx.notify();
@@ -1352,13 +1355,7 @@ impl WorkspaceWindow {
                 reason,
                 os_auth_in_progress,
             } => {
-                let (prev_gen, prev_locked) = {
-                    let s = self.session.read(cx);
-                    (s.service_generation, s.locked)
-                };
-                if live_gen != prev_gen || (!prev_locked && locked) {
-                    self.cancel_pending_presence_task(None);
-                }
+                self.cancel_presence_if_session_changed(live_gen, locked, cx);
                 if let Ok(snap) = self.service.snapshot() {
                     self.apply_snapshot_to_stores(&snap, cx);
                     self.refresh_host_readonly_store(cx);
@@ -1458,21 +1455,14 @@ impl WorkspaceWindow {
                 cx,
             );
         };
+        let closed_msg =
+            |state: &str| format!("Closed review for {pid}: request is now '{state}'.");
         if is_terminal_review_state(&entry.state) {
-            return self.close_review_with_notice(
-                format!("Closed review for {pid}: request is now '{}'.", entry.state),
-                cx,
-            );
+            return self.close_review_with_notice(closed_msg(&entry.state), cx);
         }
         match self.service.open_owner_review(&pid) {
             Ok(proj) if is_terminal_review_state(&proj.review_state) => {
-                self.close_review_with_notice(
-                    format!(
-                        "Closed review for {pid}: request is now '{}'.",
-                        proj.review_state
-                    ),
-                    cx,
-                );
+                self.close_review_with_notice(closed_msg(&proj.review_state), cx);
             }
             Ok(proj) => {
                 let live_gen = snap.service_generation;
@@ -1652,6 +1642,12 @@ impl WorkspaceWindow {
         cx.notify();
     }
 
+    fn is_unlocked_at_gen(&self, expected_svc_gen: u64) -> bool {
+        self.service
+            .snapshot()
+            .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+    }
+
     pub(crate) fn apply_door_config_from_ui(
         &mut self,
         cfg: DoorGatewayConfig,
@@ -1679,11 +1675,7 @@ impl WorkspaceWindow {
         crate::integration_shell::spawn_bg_guarded(
             cx,
             move || svc.door_gateway_apply_config(cfg),
-            move |this, _| {
-                this.service
-                    .snapshot()
-                    .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
-            },
+            move |this, _| this.is_unlocked_at_gen(expected_svc_gen),
             move |this, snap, cx| {
                 if sync_cover.is_some() || sync_rewrite.is_some() {
                     let live = this.service.door_gateway_snapshot();
@@ -1719,10 +1711,7 @@ impl WorkspaceWindow {
             move |this, cx| {
                 this.door_action_gen == my_gen
                     && !this.session.read(cx).locked
-                    && this
-                        .service
-                        .snapshot()
-                        .is_ok_and(|s| !s.locked && s.service_generation == expected_svc_gen)
+                    && this.is_unlocked_at_gen(expected_svc_gen)
             },
             move |this, snap, cx| {
                 let notice = snap.paranoid.last_notice.clone();
@@ -1873,19 +1862,7 @@ impl WorkspaceWindow {
             .collect();
 
         let settings_sel = !self.help_open && self.active_sphere == CloakSphere::Settings;
-        let pill_variant = |base: Hsla, hover: Hsla, active: Hsla, fg: Hsla, cx: &App| {
-            ButtonCustomVariant::new(cx)
-                .color(base)
-                .foreground(fg)
-                .hover(hover)
-                .active(active)
-        };
-        let t = cx.theme();
-        let (pill_base, pill_hover, muted_fg) = (
-            t.foreground.opacity(0.30),
-            t.foreground.opacity(0.11),
-            t.muted_foreground,
-        );
+        let muted_fg = cx.theme().muted_foreground;
         let tokens = ThemeTokens::of(cx);
         let footer_btn = |id,
                           label,
@@ -1933,6 +1910,64 @@ impl WorkspaceWindow {
             },
             cx,
         );
+        let pill_px = if icon_only || (vertical && profile_lbl == "Paranoid") {
+            2.
+        } else if compact {
+            5.
+        } else {
+            7.
+        };
+        let profile_pill = Button::new("rail-security-profile-pill")
+            .xsmall()
+            .h_auto()
+            .max_w_full()
+            .px(px(pill_px))
+            .py(px(3.))
+            .rounded(px(999.))
+            .accessibility_id("rail-security-profile-pill")
+            .accessibility_label(format!("Security Profile: {profile_lbl}"))
+            .when(show_tips, |b| {
+                b.tooltip(
+                    SECURITY_PROFILE_AGENT_SPEC
+                        .tooltip_text(Some("cloak capabilities --json"), Some(&paranoid_ep)),
+                )
+            })
+            .custom(neutral_pill_variant(muted_fg, cx))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_workspace_setting(SettingsAnchor::Connections, window, cx);
+            }))
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .gap_1()
+                    .when(icon_only, |r| r.flex_col().gap_0p5())
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(profile_dot),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .font_medium()
+                            .text_color(muted_fg)
+                            .child(profile_lbl),
+                    ),
+            );
+        let profile_badge = SECURITY_PROFILE_AGENT_SPEC.badge(
+            "agent-badge-security-profile",
+            Some("cloak capabilities --json"),
+            Some(&paranoid_ep),
+            show_tips,
+            cx,
+        );
         v_flex()
             .id("cloak-sphere-rail")
             .w(rail_w)
@@ -1959,76 +1994,8 @@ impl WorkspaceWindow {
                     .border_color(tokens.divider)
                     .gap(px(if compact { 5. } else { 8. }))
                     .items_center()
-                    .child(
-                        Button::new("rail-security-profile-pill")
-                            .xsmall()
-                            .h_auto()
-                            .max_w_full()
-                            .px(px(
-                                if icon_only || (vertical && profile_lbl == "Paranoid") {
-                                    2.
-                                } else if compact {
-                                    5.
-                                } else {
-                                    7.
-                                },
-                            ))
-                            .py(px(3.))
-                            .rounded(px(999.))
-                            .accessibility_id("rail-security-profile-pill")
-                            .accessibility_label(format!("Security Profile: {profile_lbl}"))
-                            .when(show_tips, |b| {
-                                b.tooltip(SECURITY_PROFILE_AGENT_SPEC.tooltip_text(
-                                    Some("cloak capabilities --json"),
-                                    Some(&paranoid_ep),
-                                ))
-                            })
-                            .custom(pill_variant(
-                                pill_base, pill_hover, pill_hover, muted_fg, cx,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_workspace_setting(
-                                    SettingsAnchor::Connections,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .child(
-                                h_flex()
-                                    .max_w_full()
-                                    .gap_1()
-                                    .when(icon_only, |r| r.flex_col().gap_0p5())
-                                    .items_center()
-                                    .justify_center()
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .size(px(6.))
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .bg(profile_dot),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(9.5))
-                                            .font_medium()
-                                            .text_color(muted_fg)
-                                            .child(profile_lbl),
-                                    ),
-                            ),
-                    )
-                    .when_some(
-                        SECURITY_PROFILE_AGENT_SPEC.badge(
-                            "agent-badge-security-profile",
-                            Some("cloak capabilities --json"),
-                            Some(&paranoid_ep),
-                            show_tips,
-                            cx,
-                        ),
-                        |el, badge| el.child(badge),
-                    )
+                    .child(profile_pill)
+                    .children(profile_badge)
                     .child(help_btn)
                     .child(settings_btn),
             )
@@ -2041,14 +2008,9 @@ impl WorkspaceWindow {
         }
         let text = format!("Return to {label}");
         Some(
-            UiSurface::bar()
-                .id("return-breadcrumb-bar")
+            UiSurface::banner_bar("return-breadcrumb-bar", cx)
                 .px_3()
                 .py_1()
-                .justify_between()
-                .bg(cx.theme().secondary)
-                .border_b_1()
-                .border_color(cx.theme().border)
                 .child(
                     Button::new("return-breadcrumb-go")
                         .xsmall()
@@ -2065,9 +2027,10 @@ impl WorkspaceWindow {
                                 .child(div().text_xs().font_medium().child(text)),
                         ),
                 )
-                .child(close_x_btn(
+                .child(Btn::close_icon(
                     "return-breadcrumb-dismiss",
                     "Dismiss return bar",
+                    12.,
                     cx.listener(|this, _, _, cx| {
                         this.return_link = None;
                         cx.notify();
@@ -2172,13 +2135,7 @@ impl WorkspaceWindow {
                     .hover(cx.theme().primary.opacity(0.22)),
             )
         } else {
-            b.custom(
-                ButtonCustomVariant::new(cx)
-                    .color(cx.theme().foreground.opacity(0.30))
-                    .foreground(cx.theme().foreground)
-                    .hover(cx.theme().foreground.opacity(0.11))
-                    .active(cx.theme().foreground.opacity(0.15)),
-            )
+            b.custom(neutral_pill_variant(cx.theme().foreground, cx))
         }
     }
 
@@ -2239,16 +2196,17 @@ impl WorkspaceWindow {
             door.paranoid.enabled || sess.offline_session_enforced || sess.locked || in_break;
         let paranoid_on = door.paranoid.enabled;
         let paranoid_lbl = Format::pick(paranoid_on, "Paranoid Mode: ON", "Paranoid Mode");
-        let paranoid_btn = Btn::of(
+        let paranoid_btn = Btn::view(
             "traffic-paranoid-toggle",
             paranoid_lbl,
             if paranoid_on { Btn::Danger } else { Btn::Ghost },
             in_break || sess.locked,
-            cx.listener(move |this, _, _, cx| {
+            move |this, cx| {
                 if !this.session.read(cx).locked && !this.is_any_break_ui_active(cx) {
                     this.toggle_paranoid_mode_from_ui(!paranoid_on, cx);
                 }
-            }),
+            },
+            cx,
         )
         .when(!paranoid_on, |b| {
             b.with_variant(ButtonVariant::Default).outline()
@@ -2313,6 +2271,45 @@ impl WorkspaceWindow {
         .into_iter()
         .filter_map(|(msg, col)| msg.map(|m| div().text_xs().text_color(col).child(m)))
         .collect();
+        let door_btn = Btn::view(
+            "traffic-door-toggle",
+            door_btn_lbl,
+            Btn::Ghost,
+            in_break || sess.locked || sess.offline_session_enforced || door.suspended,
+            Self::toggle_connected_apps,
+            cx,
+        )
+        .with_variant(ButtonVariant::Default);
+        let proofs_btn = Btn::v_win_act(
+            "traffic-open-proofs",
+            "Status & Proofs ›",
+            Btn::Ghost,
+            |this, w, cx| this.open_workspace_setting(SettingsAnchor::StatusAndProofs, w, cx),
+            cx,
+        );
+        let close_btn = Btn::close_icon(
+            "traffic-close",
+            "Close network inspector",
+            12.,
+            cx.listener(|this, _, _, cx| {
+                this.traffic_inspector_open = false;
+                cx.notify();
+            }),
+        );
+        let summary = UiSurface::quiet(
+            format!(
+                "CloakDoor localhost:{port} ({door_state}) · Tor {} · Cover: {} · Rewriter: {}",
+                Format::pick(
+                    door.cover_traffic.tor_available,
+                    "SOCKS5 connected",
+                    "not running",
+                ),
+                door.cover_traffic.status_label,
+                door.rewrite.status_label,
+            ),
+            cx,
+        )
+        .font_features(ThemeTokens::tabular_nums());
         v_flex()
             .id("network-traffic-inspector-bar")
             .w_full()
@@ -2333,55 +2330,14 @@ impl WorkspaceWindow {
                             .min_w_0()
                             .gap_0p5()
                             .child(UiSurface::heading_xs(profile_name))
-                            .child(
-                                UiSurface::quiet(
-                                    format!(
-                                        "CloakDoor localhost:{port} ({door_state}) · Tor {} · Cover: {} · Rewriter: {}",
-                                        Format::pick(
-                                            door.cover_traffic.tor_available,
-                                            "SOCKS5 connected",
-                                            "not running",
-                                        ),
-                                        door.cover_traffic.status_label,
-                                        door.rewrite.status_label,
-                                    ),
-                                    cx,
-                                )
-                                .font_features(ThemeTokens::tabular_nums()),
-                            )
+                            .child(summary)
                             .children(alerts),
                     )
                     .child(
                         UiSurface::row_wrap()
-                            .child(
-                                Btn::of(
-                                    "traffic-door-toggle",
-                                    door_btn_lbl,
-                                    Btn::Ghost,
-                                    in_break || sess.locked || sess.offline_session_enforced || door.suspended,
-                                    cx.listener(|this, _, _, cx| this.toggle_connected_apps(cx)),
-                                )
-                                .with_variant(ButtonVariant::Default),
-                            )
-                            .child(Btn::ghost(
-                                "traffic-open-proofs",
-                                "Status & Proofs ›",
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_workspace_setting(
-                                        SettingsAnchor::StatusAndProofs,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ))
-                            .child(close_x_btn(
-                                "traffic-close",
-                                "Close network inspector",
-                                cx.listener(|this, _, _, cx| {
-                                    this.traffic_inspector_open = false;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(door_btn)
+                            .child(proofs_btn)
+                            .child(close_btn),
                     ),
             )
             .child(
@@ -2394,15 +2350,11 @@ impl WorkspaceWindow {
                     .items_start()
                     .child(UiSurface::row_wrap().gap_1().children(prof_btns))
                     .child(
-                        UiSurface::row_wrap()
-                            .gap_2()
-                            .child(paranoid_btn)
-                            .when(sess.locked, |el| {
-                                el.child(UiSurface::quiet(
-                                    "Unlock Cloak to change Paranoid Mode",
-                                    cx,
-                                ))
+                        UiSurface::row_wrap().gap_2().child(paranoid_btn).children(
+                            sess.locked.then(|| {
+                                UiSurface::quiet("Unlock Cloak to change Paranoid Mode", cx)
                             }),
+                        ),
                     ),
             )
             .into_any_element()
@@ -2410,26 +2362,50 @@ impl WorkspaceWindow {
 
     fn render_agents_popover(&self, pending: usize, cx: &mut Context<Self>) -> AnyElement {
         let nav_btn = |id: &'static str, lbl: &'static str, kind: Btn, dest: CloakDestination| {
-            Btn::act(
+            Btn::v_win_act(
                 id,
                 lbl,
                 kind,
-                cx.listener(move |this, _, window, cx| {
+                move |this, window, cx| {
                     let from_lbl = this.active_sphere.rail_label().to_owned();
                     let from_dest = Self::default_destination_for_sphere(this.active_sphere);
                     this.navigate_with_return(from_lbl, from_dest, dest.clone(), window, cx);
-                }),
+                },
+                cx,
             )
         };
-        UiSurface::bar()
-            .id("regents-agents-popover-bar")
-            .px_4()
-            .py_2()
-            .gap_3()
-            .justify_between()
-            .bg(cx.theme().secondary)
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let home_btn = nav_btn(
+            "agents-pop-open-home",
+            "Agent Home ›",
+            Btn::Ghost,
+            CloakDestination::Apps {
+                sub: AppsSubRoute::AgentHome,
+            },
+        );
+        let regents_btn = nav_btn(
+            "agents-pop-open-regents",
+            "Open Regents ›",
+            Btn::Primary,
+            CloakDestination::regents(RegentsSubRoute::Gallery),
+        );
+        let close_btn = Btn::close_icon(
+            "agents-pop-close",
+            "Close agents popover",
+            12.,
+            cx.listener(|this, _, _, cx| {
+                this.agents_popover_open = false;
+                cx.notify();
+            }),
+        );
+        let count_lbl = UiSurface::quiet(
+            format!(
+                "{} awaiting review",
+                Format::plural(pending, "pending proposal", "pending proposals"),
+            ),
+            cx,
+        )
+        .font_features(ThemeTokens::tabular_nums());
+        UiSurface::banner_bar("regents-agents-popover-bar", cx)
             .child(
                 h_flex()
                     .gap_2()
@@ -2439,46 +2415,14 @@ impl WorkspaceWindow {
                         v_flex()
                             .gap_0p5()
                             .child(UiSurface::heading_xs("Regents Agents & Connected Apps"))
-                            .child(
-                                UiSurface::quiet(
-                                    format!(
-                                        "{} awaiting review",
-                                        Format::plural(
-                                            pending,
-                                            "pending proposal",
-                                            "pending proposals",
-                                        ),
-                                    ),
-                                    cx,
-                                )
-                                .font_features(ThemeTokens::tabular_nums()),
-                            ),
+                            .child(count_lbl),
                     ),
             )
             .child(
                 UiSurface::row_wrap()
-                    .child(nav_btn(
-                        "agents-pop-open-home",
-                        "Agent Home ›",
-                        Btn::Ghost,
-                        CloakDestination::Apps {
-                            sub: AppsSubRoute::AgentHome,
-                        },
-                    ))
-                    .child(nav_btn(
-                        "agents-pop-open-regents",
-                        "Open Regents ›",
-                        Btn::Primary,
-                        CloakDestination::regents(RegentsSubRoute::Gallery),
-                    ))
-                    .child(close_x_btn(
-                        "agents-pop-close",
-                        "Close agents popover",
-                        cx.listener(|this, _, _, cx| {
-                            this.agents_popover_open = false;
-                            cx.notify();
-                        }),
-                    )),
+                    .child(home_btn)
+                    .child(regents_btn)
+                    .child(close_btn),
             )
             .into_any_element()
     }
@@ -2500,21 +2444,27 @@ impl WorkspaceWindow {
         } else {
             cx.theme().foreground
         };
-        let quick_btn = topbar_toggle_btn(
+        let cmd_btn = |spec, icon, active, cmd: ShellCommand| {
+            topbar_toggle_btn(
+                spec,
+                BrandMark::icon(icon, 13.).into_any_element(),
+                (active, sess.locked, compact),
+                cx.listener(move |this, _, w, cx| {
+                    let _ = this.dispatch_shell_command(cmd.clone(), w, cx);
+                }),
+            )
+        };
+        let quick_btn = cmd_btn(
             ("topbar-quick-bar", "Toggle Quick Bar", "Quick"),
-            BrandMark::icon(LucideIcon::Search, 13.).into_any_element(),
-            (self.is_quick_bar_open(cx), sess.locked, compact),
-            cx.listener(|this, _, w, cx| {
-                let _ = this.dispatch_shell_command(ShellCommand::ToggleQuickBar, w, cx);
-            }),
+            LucideIcon::Search,
+            self.is_quick_bar_open(cx),
+            ShellCommand::ToggleQuickBar,
         );
-        let wheel_btn = topbar_toggle_btn(
+        let wheel_btn = cmd_btn(
             ("topbar-command-wheel", "Toggle Command Wheel", "Wheel"),
-            BrandMark::icon(LucideIcon::Compass, 13.).into_any_element(),
-            (self.is_command_wheel_open(cx), sess.locked, compact),
-            cx.listener(|this, _, w, cx| {
-                let _ = this.dispatch_shell_command(ShellCommand::ToggleCommandWheel, w, cx);
-            }),
+            LucideIcon::Compass,
+            self.is_command_wheel_open(cx),
+            ShellCommand::ToggleCommandWheel,
         );
         let agents_btn = topbar_toggle_btn(
             ("topbar-regents-agents", "Regents Agents", "Agents"),
@@ -2535,12 +2485,45 @@ impl WorkspaceWindow {
         } else {
             self.active_sphere.full_title()
         };
+        let door_badge = CLOAKDOOR_AGENT_SPEC.badge(
+            "agent-badge-cloakdoor",
+            Some("cloak home status --json"),
+            Some(&door_ep),
+            show_tips,
+            cx,
+        );
+        let sigil = self
+            .render_network_traffic_sigil(&sess, door, compact, cx)
+            .when(show_tips, |b| {
+                b.tooltip(
+                    CLOAKDOOR_AGENT_SPEC
+                        .tooltip_text(Some("cloak home status --json"), Some(&door_ep)),
+                )
+            });
+        let right = h_flex()
+            .min_w_0()
+            .gap_1p5()
+            .items_center()
+            .flex_wrap()
+            .child(quick_btn)
+            .child(wheel_btn)
+            .child(agents_btn)
+            .child(sigil)
+            .children(door_badge)
+            .children(sess.locked.then(|| {
+                Btn::v_primary(
+                    "topbar-unlock",
+                    Format::pick(sess.os_auth_in_progress, "Authenticating…", "Unlock"),
+                    sess.os_auth_in_progress,
+                    Self::request_verified_unlock,
+                    cx,
+                )
+            }));
         h_flex()
             .id("cloak-top-status-bar")
             .w_full()
             .min_w_0()
-            .when(compact, |el| el.px_2().py_1p5())
-            .when(!compact, |el| el.px_4().py_2())
+            .when_else(compact, |el| el.px_2().py_1p5(), |el| el.px_4().py_2())
             .gap_2()
             .items_center()
             .justify_between()
@@ -2578,69 +2561,27 @@ impl WorkspaceWindow {
                         div()
                             .min_w_0()
                             .truncate()
-                            .when(compact, |el| el.text_sm())
-                            .when(!compact, |el| el.text_base())
+                            .when_else(compact, |d| d.text_sm(), |d| d.text_base())
                             .font_semibold()
                             .child(title),
                     )
-                    .when(self.help_open, |el| {
-                        el.child(
-                            Btn::of(
-                                "help-replay-onboarding",
-                                "Replay Onboarding & Tour",
-                                Btn::Ghost,
-                                sess.locked,
-                                cx.listener(|this, _, w, cx| {
-                                    this.replay_onboarding_and_tour(w, cx)
-                                }),
-                            )
-                            .tooltip(Format::pick(
-                                sess.locked,
-                                "Unlock Cloak to replay onboarding",
-                                "Reopen the Welcome to Cloak guide and Route Tour",
-                            )),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_1p5()
-                    .items_center()
-                    .flex_wrap()
-                    .child(quick_btn)
-                    .child(wheel_btn)
-                    .child(agents_btn)
-                    .child(
-                        self.render_network_traffic_sigil(&sess, door, compact, cx)
-                            .when(show_tips, |b| {
-                                b.tooltip(
-                                    CLOAKDOOR_AGENT_SPEC.tooltip_text(
-                                        Some("cloak home status --json"),
-                                        Some(&door_ep),
-                                    ),
-                                )
-                            }),
-                    )
-                    .when_some(
-                        CLOAKDOOR_AGENT_SPEC.badge(
-                            "agent-badge-cloakdoor",
-                            Some("cloak home status --json"),
-                            Some(&door_ep),
-                            show_tips,
+                    .children(self.help_open.then(|| {
+                        Btn::v_win(
+                            "help-replay-onboarding",
+                            "Replay Onboarding & Tour",
+                            Btn::Ghost,
+                            sess.locked,
+                            Self::replay_onboarding_and_tour,
                             cx,
-                        ),
-                        |el, badge| el.child(badge),
-                    )
-                    .when(sess.locked, |el| {
-                        el.child(Btn::primary(
-                            "topbar-unlock",
-                            Format::pick(sess.os_auth_in_progress, "Authenticating…", "Unlock"),
-                            sess.os_auth_in_progress,
-                            cx.listener(|this, _, _, cx| this.request_verified_unlock(cx)),
+                        )
+                        .tooltip(Format::pick(
+                            sess.locked,
+                            "Unlock Cloak to replay onboarding",
+                            "Reopen the Welcome to Cloak guide and Route Tour",
                         ))
-                    }),
+                    })),
             )
+            .child(right)
     }
 
     fn sync_context_prompt_focus(
@@ -2698,6 +2639,22 @@ impl WorkspaceWindow {
         }
     }
 
+    fn handle_onboarding_modal_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.onboarding.modal_open {
+            return false;
+        }
+        if ev.keystroke.key == "escape" {
+            self.dismiss_onboarding_modal(true, window, cx);
+            cx.stop_propagation();
+        }
+        true
+    }
+
     fn handle_root_capture_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -2725,14 +2682,10 @@ impl WorkspaceWindow {
             cx.stop_propagation();
             return;
         }
-        if self.is_settings_recording_shortcut(cx) || self.session.read(cx).locked {
-            return;
-        }
-        if self.onboarding.modal_open {
-            if ev.keystroke.key == "escape" {
-                self.dismiss_onboarding_modal(true, window, cx);
-                cx.stop_propagation();
-            }
+        if self.is_settings_recording_shortcut(cx)
+            || self.session.read(cx).locked
+            || self.handle_onboarding_modal_key(ev, window, cx)
+        {
             return;
         }
         if Self::is_explicit_shell_overlay_chord(&ev.keystroke)
@@ -2752,11 +2705,7 @@ impl WorkspaceWindow {
             return;
         }
         let locked = self.session.read(cx).locked;
-        if self.onboarding.modal_open && !locked {
-            if ev.keystroke.key == "escape" {
-                self.dismiss_onboarding_modal(true, window, cx);
-                cx.stop_propagation();
-            }
+        if !locked && self.handle_onboarding_modal_key(ev, window, cx) {
             return;
         }
         if !locked && self.handle_shell_shortcut(&ev.keystroke, window, cx) {
@@ -2878,16 +2827,27 @@ fn init_native_tray(
         service.door_gateway_snapshot(),
         service.cloud_routing_snapshot(),
     );
-    if cx.has_global::<NativeTrayGlobal>() {
-        let avail = crate::updater::updater_available_version(cx);
-        apply_native_tray_state(
-            build_tray_menu_state_from(&door, Some(&cloud), sess, profile_label, avail),
-            cx,
-        );
+    let posture = (
+        sess.locked,
+        sess.offline_session_enforced,
+        sess.security_profile,
+    );
+    let has_tray = cx.has_global::<NativeTrayGlobal>();
+    let avail = has_tray
+        .then(|| crate::updater::updater_available_version(cx))
+        .flatten();
+    let init_state = build_tray_menu_state(
+        &door,
+        Some(&cloud),
+        posture,
+        profile_label.to_owned(),
+        avail,
+    );
+    if has_tray {
+        apply_native_tray_state(init_state, cx);
         return;
     }
     let ident = crate::updater::current_bundle_identity(cx);
-    let init_state = build_tray_menu_state_from(&door, Some(&cloud), sess, profile_label, None);
     let cfg = NativeTrayConfig {
         bundle_id: ident.bundle_id,
         display_name: ident.display_name,
@@ -3040,17 +3000,13 @@ fn is_terminal_review_state(st: &str) -> bool {
     )
 }
 
-fn close_x_btn(
-    id: &'static str,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Button {
-    Button::new(id)
-        .xsmall()
-        .ghost()
-        .accessibility_label(label)
-        .on_click(on_click)
-        .child(BrandMark::icon(LucideIcon::X, 12.))
+fn neutral_pill_variant(fg: Hsla, cx: &App) -> ButtonCustomVariant {
+    let f = cx.theme().foreground;
+    ButtonCustomVariant::new(cx)
+        .color(f.opacity(0.30))
+        .foreground(fg)
+        .hover(f.opacity(0.11))
+        .active(f.opacity(0.15))
 }
 
 fn topbar_toggle_btn(
@@ -3166,9 +3122,7 @@ pub fn sync_native_tray_after_lock(
         build_tray_menu_state(
             door,
             None,
-            locked,
-            offline_session,
-            security_profile,
+            (locked, offline_session, security_profile),
             profile_label,
             avail,
         ),
@@ -3179,9 +3133,7 @@ pub fn sync_native_tray_after_lock(
 fn build_tray_menu_state(
     door: &DoorGatewaySnapshot,
     cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
-    locked: bool,
-    offline_session: bool,
-    security_profile: SecurityProfile,
+    (locked, offline_session, security_profile): (bool, bool, SecurityProfile),
     profile_label: String,
     available_version: Option<String>,
 ) -> TrayMenuState {
@@ -3215,27 +3167,63 @@ fn build_tray_menu_state(
     }
 }
 
-fn build_tray_menu_state_from(
-    door: &DoorGatewaySnapshot,
-    cloud: Option<&cloak_desktop_service::CloudAgentRoutingSnapshot>,
-    sess: &AppSession,
-    profile_label: &str,
-    available_version: Option<String>,
-) -> TrayMenuState {
-    build_tray_menu_state(
-        door,
-        cloud,
-        sess.locked,
-        sess.offline_session_enforced,
-        sess.security_profile,
-        profile_label.to_owned(),
-        available_version,
-    )
-}
-
 impl Focusable for WorkspaceWindow {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.window_focus.clone()
+    }
+}
+
+impl WorkspaceWindow {
+    fn render_main_body(
+        &mut self,
+        window: &mut Window,
+        pane_w: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = self.session.read(cx);
+        if s.locked {
+            let reason = s
+                .lock_reason
+                .clone()
+                .unwrap_or_else(|| "Locked. Re-authenticate to continue.".into());
+            let busy = s.os_auth_in_progress;
+            let unlock = Btn::v_primary(
+                "wallet-unlock-btn",
+                Format::pick(busy, "Authenticating…", "Re-authenticate (Fresh Snapshot)"),
+                busy,
+                Self::request_verified_unlock,
+                cx,
+            )
+            .small();
+            return EmptyState::new("workspace-lock-curtain", "Cloak is locked", reason)
+                .icon(LucideIcon::Lock)
+                .centered()
+                .action(unlock)
+                .render(cx)
+                .size_full()
+                .bg(ThemeTokens::of(cx).canvas)
+                .border_0()
+                .into_any_element();
+        }
+        if self.help_open {
+            return self.render_help_guide_surface(cx).into_any_element();
+        }
+        match self.active_sphere {
+            CloakSphere::Chat => self.render_chat_sphere(cx).into_any_element(),
+            CloakSphere::Local => self
+                .render_local_sphere_with_tabs(window, pane_w, cx)
+                .into_any_element(),
+            CloakSphere::Cloud => self.render_cloud_sphere(cx).into_any_element(),
+            CloakSphere::Apps => self
+                .render_apps_and_review(window, pane_w, cx)
+                .into_any_element(),
+            CloakSphere::PrivateFunds => self
+                .render_private_funds_sphere(window, cx)
+                .into_any_element(),
+            CloakSphere::Work => self.render_work_sphere(cx).into_any_element(),
+            CloakSphere::Regents => self.render_regents_sphere(cx).into_any_element(),
+            CloakSphere::Settings => self.render_settings_sphere(cx).into_any_element(),
+        }
     }
 }
 
@@ -3306,6 +3294,34 @@ impl Render for WorkspaceWindow {
             .then(|| self.render_onboarding_modal(&door, window, cx))
             .flatten();
 
+        let context_banner = self
+            .active_context_prompt
+            .is_none()
+            .then(|| self.render_live_context_prompt_banner(cx))
+            .flatten();
+        let main_body = self.render_main_body(window, pane_w, cx);
+        let top_strip = self.render_top_status_strip(&door, layout, narrow_collapse, cx);
+        let main_col = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(top_strip)
+            .children(popover)
+            .children(breadcrumb)
+            .children(tour_strip)
+            .children(context_banner)
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(main_body)
+                    .when(self.rail_peek_open, |b| {
+                        b.child(self.render_sidebar(&door, rail_layout, dense, rail_w, cx))
+                    }),
+            )
+            .when(SHOW_BREAK_UI && !sess.locked, |col| {
+                col.child(self.render_floating_break_ui_bar(cx))
+            });
         div()
             .id("cloak-desktop-root")
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
@@ -3347,97 +3363,9 @@ impl Render for WorkspaceWindow {
                     .when(!narrow_collapse, |row| {
                         row.child(self.render_sidebar(&door, rail_layout, dense, rail_w, cx))
                     })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(self.render_top_status_strip(&door, layout, narrow_collapse, cx))
-                            .when_some(popover, |col, p| col.child(p))
-                            .when_some(breadcrumb, |col, b| col.child(b))
-                            .when_some(tour_strip, |col, t| col.child(t))
-                            .when_some(
-                                self.active_context_prompt
-                                    .is_none()
-                                    .then(|| self.render_live_context_prompt_banner(cx))
-                                    .flatten(),
-                                |col, b| col.child(b),
-                            )
-                            .child(div().flex_1().overflow_hidden().map(|el| {
-                                let s = self.session.read(cx);
-                                let body = if s.locked {
-                                    let reason = s.lock_reason.clone().unwrap_or_else(|| {
-                                        "Locked. Re-authenticate to continue.".into()
-                                    });
-                                    let busy = s.os_auth_in_progress;
-                                    let unlock = Btn::primary(
-                                        "wallet-unlock-btn",
-                                        Format::pick(
-                                            busy,
-                                            "Authenticating…",
-                                            "Re-authenticate (Fresh Snapshot)",
-                                        ),
-                                        busy,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.request_verified_unlock(cx)
-                                        }),
-                                    )
-                                    .small();
-                                    el.child(
-                                        EmptyState::new(
-                                            "workspace-lock-curtain",
-                                            "Cloak is locked",
-                                            reason,
-                                        )
-                                        .icon(LucideIcon::Lock)
-                                        .centered()
-                                        .action(unlock)
-                                        .render(cx)
-                                        .size_full()
-                                        .bg(ThemeTokens::of(cx).canvas)
-                                        .border_0(),
-                                    )
-                                } else if self.help_open {
-                                    el.child(self.render_help_guide_surface(cx))
-                                } else {
-                                    match self.active_sphere {
-                                        CloakSphere::Chat => el.child(self.render_chat_sphere(cx)),
-                                        CloakSphere::Local => el.child(
-                                            self.render_local_sphere_with_tabs(window, pane_w, cx),
-                                        ),
-                                        CloakSphere::Cloud => {
-                                            el.child(self.render_cloud_sphere(cx))
-                                        }
-                                        CloakSphere::Apps => el
-                                            .child(self.render_apps_and_review(window, pane_w, cx)),
-                                        CloakSphere::PrivateFunds => {
-                                            el.child(self.render_private_funds_sphere(window, cx))
-                                        }
-                                        CloakSphere::Work => el.child(self.render_work_sphere(cx)),
-                                        CloakSphere::Regents => {
-                                            el.child(self.render_regents_sphere(cx))
-                                        }
-                                        CloakSphere::Settings => {
-                                            el.child(self.render_settings_sphere(cx))
-                                        }
-                                    }
-                                };
-                                body.when(self.rail_peek_open, |b| {
-                                    b.child(self.render_sidebar(
-                                        &door,
-                                        rail_layout,
-                                        dense,
-                                        rail_w,
-                                        cx,
-                                    ))
-                                })
-                            }))
-                            .when(SHOW_BREAK_UI && !self.session.read(cx).locked, |col| {
-                                col.child(self.render_floating_break_ui_bar(cx))
-                            }),
-                    ),
+                    .child(main_col),
             )
             .children(self.render_shell_overlays(window, cx))
-            .when_some(onboarding_modal, |root, modal| root.child(modal))
+            .children(onboarding_modal)
     }
 }

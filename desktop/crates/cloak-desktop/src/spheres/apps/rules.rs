@@ -95,10 +95,6 @@ pub fn ledger_backup_row(
         .into_any_element()
 }
 
-fn kind_if(on: bool) -> Btn {
-    if on { Btn::Primary } else { Btn::Ghost }
-}
-
 fn ui_sw(
     id: &'static str,
     a11y: &'static str,
@@ -568,7 +564,17 @@ impl WorkspaceWindow {
         .render(cx);
         let share_card = self.render_connected_apps_share_card(cx).into_any_element();
         let backup = ledger_backup_row(self.service.clone(), can_mut, App::reveal_path, cx);
-        let boundless = self.boundless_rows(can_mut, cx);
+        let boundless = if can_mut {
+            self.render_boundless_task_session_rows(
+                "apps-stop-boundless-session",
+                "Active 1-hour Base budget",
+                "remaining",
+                32,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
@@ -630,42 +636,6 @@ impl WorkspaceWindow {
                 "Automatic secret blocking and reversible local PII masking before requests leave this device.", cx);
         self.add_firewall(page, ui, stamp, can_mut, cx)
             .finish_scroll(cx)
-    }
-
-    fn boundless_rows(&self, can_mut: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !can_mut {
-            return Vec::new();
-        }
-        let now = chrono::Utc::now().timestamp();
-        self.service
-            .boundless_task_sessions()
-            .into_iter()
-            .map(|s| {
-                let (rem, id) = (((s.expires_at_unix - now).max(0) + 59) / 60, s.app_id);
-                let sub = format!(
-                    "{} / {} USDC spent · {} · ~{rem}m remaining",
-                    cloak_core::format_micro_usd(s.spent_micro_usd),
-                    cloak_core::format_micro_usd(s.cap_micro_usd),
-                    Format::middle_truncate(&s.model, 32)
-                );
-                let act = (
-                    format!("apps-stop-boundless-session-{id}"),
-                    "Stop",
-                    Btn::Danger,
-                    false,
-                );
-                Row::view_action(
-                    format!("{} · Active 1-hour Base budget", s.app_name),
-                    sub,
-                    act,
-                    move |t, cx| {
-                        t.service.revoke_boundless_task_session(id);
-                        cx.notify();
-                    },
-                    cx,
-                )
-            })
-            .collect()
     }
 
     fn one_time_lease_row(
@@ -1010,7 +980,7 @@ impl WorkspaceWindow {
                 Btn::view(
                     format!("qc-provider-{}", r.as_str()),
                     cloud_route_short_label(r),
-                    kind_if(r == route),
+                    Btn::active_kind(r == route),
                     !can_mut || stamp.offline,
                     move |t, cx| match t.service.cloud_routing_select_route(r) {
                         Ok(n) => t.finish_cloud_op(
@@ -1052,7 +1022,7 @@ impl WorkspaceWindow {
             .child(Btn::view(
                 "qc-transport-toggle-btn",
                 Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
-                kind_if(cloud.token_tor),
+                Btn::active_kind(cloud.token_tor),
                 !can_mut || !cloud.can_toggle_tor,
                 move |t, cx| {
                     if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
@@ -1076,7 +1046,7 @@ impl WorkspaceWindow {
             .child(Btn::view(
                 "qc-custom-cap-toggle-btn",
                 "Custom…",
-                kind_if(ui.quick_connect_custom_cap_open),
+                Btn::active_kind(ui.quick_connect_custom_cap_open),
                 !can_mut,
                 |t, cx| {
                     t.update_apps_ui(cx, |st| {
@@ -1085,13 +1055,14 @@ impl WorkspaceWindow {
                 },
                 cx,
             ))
-            .child(Btn::act(
+            .child(Btn::v_win_act(
                 "qc-open-provider-settings-btn",
                 prov_lbl,
                 Btn::Ghost,
-                cx.listener(move |t, _, w, cx| {
+                move |t, w, cx| {
                     t.navigate_destination(CloakDestination::Cloud { sub }, w, cx);
-                }),
+                },
+                cx,
             ));
         let prov_row = v_flex()
             .px_3()
@@ -1186,11 +1157,7 @@ impl WorkspaceWindow {
                     (
                         format!("qc-switch-{tid}"),
                         format!("Use {t_lbl}"),
-                        if compat.compatible {
-                            Btn::Primary
-                        } else {
-                            Btn::Ghost
-                        },
+                        Btn::active_kind(compat.compatible),
                         ToolChange::SwitchRoute { route: target },
                         target,
                     )
@@ -1208,7 +1175,7 @@ impl WorkspaceWindow {
                     (
                         format!("qc-connect-{tid}"),
                         l,
-                        kind_if(det && compat.compatible),
+                        Btn::active_kind(det && compat.compatible),
                         ToolChange::WireCloud {
                             route: target,
                             daily_cap: None,

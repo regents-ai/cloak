@@ -1116,16 +1116,14 @@ fn render_proposal_row(
     match entry.action.clone() {
         ProposalActionKind::Wallet => {
             if let Some(pid) = p.wallet_proposal_id.clone() {
-                let cb = cx.listener(move |t, _, w, cx| t.open_proposal_review(&pid, w, cx));
-                right = right.child(Btn::of(
-                    format!(
-                        "ah-open-wallet-{}",
-                        p.wallet_proposal_id.as_deref().unwrap_or("")
-                    ),
+                let id = format!("ah-open-wallet-{pid}");
+                right = right.child(Btn::v_win(
+                    id,
                     "Review",
                     Btn::Primary,
                     locked,
-                    cb,
+                    move |t, w, cx| t.open_proposal_review(&pid, w, cx),
+                    cx,
                 ));
             }
         }
@@ -1177,20 +1175,20 @@ fn render_proposal_row(
                     false,
                 ),
                 VerifiedProposalKind::ShieldedPrivatePay { summary } => {
-                    let cb = cx.listener(|t, _, w, cx| {
-                        t.navigate_destination(
-                            CloakDestination::PrivateFunds {
-                                sub: PrivateFundsSubRoute::PrivacyPools,
-                            },
-                            w,
-                            cx,
-                        );
-                    });
-                    right = right.child(Btn::act(
+                    right = right.child(Btn::v_win_act(
                         format!("ah-pf-open-{short}"),
                         "Open Pool",
                         Btn::Ghost,
-                        cb,
+                        |t, w, cx| {
+                            t.navigate_destination(
+                                CloakDestination::PrivateFunds {
+                                    sub: PrivateFundsSubRoute::PrivacyPools,
+                                },
+                                w,
+                                cx,
+                            );
+                        },
+                        cx,
                     ));
                     (
                         "ah-pf",
@@ -1239,22 +1237,22 @@ fn render_proposal_row(
             target_id,
             label,
         } => {
-            let cb = cx.listener(move |t, _, w, cx| {
-                if matches!(
-                    dest,
-                    CloakDestination::Local {
-                        sub: LocalSubRoute::Notebooks
-                    }
-                ) {
-                    t.stage_pending_notebook_target(target_id.clone(), cx);
-                }
-                t.navigate_destination(dest.clone(), w, cx);
-            });
-            right = right.child(Btn::act(
+            right = right.child(Btn::v_win_act(
                 format!("ah-open-domain-{ix}"),
                 label,
                 Btn::Ghost,
-                cb,
+                move |t, w, cx| {
+                    if matches!(
+                        dest,
+                        CloakDestination::Local {
+                            sub: LocalSubRoute::Notebooks
+                        }
+                    ) {
+                        t.stage_pending_notebook_target(target_id.clone(), cx);
+                    }
+                    t.navigate_destination(dest.clone(), w, cx);
+                },
+                cx,
             ));
         }
         ProposalActionKind::ReadOnly => {}

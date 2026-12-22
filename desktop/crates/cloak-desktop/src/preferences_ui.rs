@@ -412,13 +412,9 @@ impl WorkspaceWindow {
                     .into_any_element(),
                 )).render(cx))
             .when_some(store.status_notice.clone(), |el, msg| {
-                el.child(
-                    div().id("ai-profile-status-notice").child(
-                        PostureBanner::new(NoticeTone::Neutral, "Preference Update")
-                            .body(msg)
-                            .render(cx),
-                    ),
-                )
+                el.child(div().id("ai-profile-status-notice").child(
+                    PostureBanner::note(NoticeTone::Neutral, "Preference Update", msg, cx),
+                ))
             })
             .child(self.render_deliberate_capture_card(capture_input, capture_warning, cx))
             .when_some(pending_candidate, |el, cand| {
@@ -647,14 +643,12 @@ impl WorkspaceWindow {
             ),
         ))
         .when_some(capture_warning, |el, warn| {
-            el.child(
-                PostureBanner::new(
-                    NoticeTone::SecurityOrange,
-                    "Possible Project Detail or One-Off Fact",
-                )
-                .body(warn)
-                .render(cx),
-            )
+            el.child(PostureBanner::note(
+                NoticeTone::SecurityOrange,
+                "Possible Project Detail or One-Off Fact",
+                warn,
+                cx,
+            ))
         })
     }
 

@@ -8,7 +8,6 @@
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{Ordering, compiler_fence};
 use std::time::Duration;
 
 use cloak_core::credentials::EncryptedCredentialStore;
@@ -28,6 +27,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
+pub(crate) use crate::integration_shell::{
+    spawn_bg_apply as spawn_bg_ui, wipe_clipboard_digest, wipe_opt_secret, wipe_secret_string,
+};
 use crate::state::AbortSlot;
 
 /// Explicit domain posture badges so Private Funds never substitutes Cloud `token_tor`.
@@ -39,21 +41,7 @@ pub(crate) const REGENTS_ONLINE_BADGE: (&str, PrivacyBadgeTone) =
 pub(crate) type ClipboardDigest = ([u8; 16], [u8; 32]);
 
 pub(crate) fn wipe_bytes(bytes: &mut [u8]) {
-    bytes
-        .iter_mut()
-        .for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
-    compiler_fence(Ordering::SeqCst);
-}
-
-pub(crate) fn wipe_secret_string(secret: &mut String) {
-    unsafe { wipe_bytes(secret.as_bytes_mut()) };
-    secret.clear();
-}
-
-pub(crate) fn wipe_opt_secret(opt: &mut Option<String>) {
-    if let Some(mut s) = opt.take() {
-        wipe_secret_string(&mut s);
-    }
+    crate::integration_shell::wipe_bytes(bytes);
 }
 
 pub(crate) fn make_clipboard_digest(secret: &str) -> ClipboardDigest {
@@ -61,20 +49,8 @@ pub(crate) fn make_clipboard_digest(secret: &str) -> ClipboardDigest {
     (salt, salted_clipboard_digest(&salt, secret))
 }
 
-pub(crate) fn wipe_clipboard_digest((salt, digest): &mut ClipboardDigest) {
-    wipe_bytes(salt);
-    wipe_bytes(digest);
-}
-
-pub(crate) fn scrub_clipboard_digest(cx: &mut App, mut target: ClipboardDigest) {
-    if let Some(mut cur) = cx.read_from_clipboard().and_then(|i| i.text()) {
-        let hit = salted_clipboard_digest(&target.0, &cur) == target.1;
-        wipe_secret_string(&mut cur);
-        if hit {
-            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
-        }
-    }
-    wipe_clipboard_digest(&mut target);
+pub(crate) fn scrub_clipboard_digest(cx: &mut App, target: ClipboardDigest) {
+    let _ = crate::integration_shell::scrub_clipboard_if_digest_matches(cx, target);
 }
 
 pub(crate) fn copy_ephemeral_secret(
@@ -207,18 +183,6 @@ pub(crate) fn spawn_tokio_checked<V: 'static, T: Send + 'static>(
                 apply(view, out, cx);
             }
         });
-    })
-    .detach();
-}
-
-pub(crate) fn spawn_bg_ui<V: 'static, T: Send + 'static>(
-    cx: &mut Context<V>,
-    work: impl FnOnce() -> T + Send + 'static,
-    apply: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
-) {
-    cx.spawn(async move |weak, cx| {
-        let out = cx.background_executor().spawn(async move { work() }).await;
-        let _ = weak.update(cx, |view, cx| apply(view, out, cx));
     })
     .detach();
 }
@@ -465,12 +429,12 @@ pub(crate) fn unavailable_integration_card(
     action: Option<Button>,
     cx: &App,
 ) -> Stateful<Div> {
-    let notice = PostureBanner::new(
+    let notice = PostureBanner::note(
         NoticeTone::SecurityOrange,
         format!("{title} unavailable in this build"),
+        reason.to_owned(),
+        cx,
     )
-    .body(reason.to_owned())
-    .render(cx)
     .when_some(action, |b, btn| b.child(h_flex().child(btn)));
     let kv: Vec<_> = rows
         .into_iter()

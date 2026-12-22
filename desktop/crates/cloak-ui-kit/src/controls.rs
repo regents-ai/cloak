@@ -7,10 +7,10 @@ use std::rc::Rc;
 
 use gpui_kit::base::{SelectableText, StyledExt as _};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle,
+    ActiveTheme as _, Disableable as _, Sizable as _, VirtualListScrollHandle, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{Dialog, DialogEntrance},
+    dialog::{Dialog, DialogEntrance, DialogId},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     switch::Switch,
@@ -140,6 +140,18 @@ macro_rules! btn_shorthands {
         }
         btn_shorthands!($($rest)*);
     };
+    (view_w $name:ident ( $( $extra:ident : $ety:ty ),* ) => $target:ident ( $( $arg:expr ),* ); $($rest:tt)*) => {
+        pub fn $name<V: 'static>(
+            id: impl Into<ElementId>,
+            label: impl Into<SharedString>,
+            $( $extra: $ety, )*
+            f: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+            cx: &Context<V>,
+        ) -> Button {
+            Self::$target(id, label, $( $arg, )* cx.listener(move |v, _, w, cx| f(v, w, cx)))
+        }
+        btn_shorthands!($($rest)*);
+    };
 }
 
 /// Unified button hierarchy & factory constructors (Primary / Ghost / Danger / Choice / Toggle).
@@ -220,6 +232,22 @@ impl Btn {
         view v_primary(dis: bool) => of(Self::Primary, dis);
         view v_choice(active: bool) => choice(active);
         view v_toggle(active: bool) => toggle(active);
+        view_w v_win(kind: Self, dis: bool) => of(kind, dis);
+        view_w v_win_act(kind: Self) => of(kind, false);
+    }
+
+    pub fn close_icon(
+        id: impl Into<ElementId>,
+        a11y_label: impl Into<SharedString>,
+        size: f32,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Button {
+        a11y_btn(id)
+            .xsmall()
+            .ghost()
+            .accessibility_label(a11y_label)
+            .on_click(on_click)
+            .child(BrandMark::icon(LucideIcon::X, size))
     }
 
     pub fn icon_choice(
@@ -278,10 +306,7 @@ impl UiSurface {
         cx: &App,
     ) -> Stateful<Div> {
         let head = Self::labeled_stack(Self::heading_xs(title), subtitle, cx).flex_grow_min(140.);
-        let bar = Self::bar()
-            .justify_between()
-            .child(head)
-            .when_some(right, |b, el| b.child(el));
+        let bar = Self::bar().justify_between().child(head).children(right);
         Self::card(id, cx).child(bar)
     }
 
@@ -335,6 +360,18 @@ impl UiSurface {
 
     pub fn bar() -> Div {
         h_row(8.).flex_wrap()
+    }
+
+    pub fn banner_bar(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+        Self::bar()
+            .id(id)
+            .px_4()
+            .py_2()
+            .gap_3()
+            .justify_between()
+            .bg(cx.theme().secondary)
+            .border_b_1()
+            .border_color(cx.theme().border)
     }
 
     pub fn row_wrap() -> Div {
@@ -965,7 +1002,7 @@ impl MetricStrip {
                             .font_features(ThemeTokens::tabular_nums())
                             .text_color(tokens.fg),
                     )
-                    .when_some(item.sub, |t, s| t.child(UiSurface::quiet_trunc(s, cx)))
+                    .children(item.sub.map(|s| UiSurface::quiet_trunc(s, cx)))
             }))
     }
 
@@ -1000,10 +1037,10 @@ impl MeterCard {
         );
         let top = h_between(8.)
             .child(head_left)
-            .when_some(head_right, |r, el| r.child(shrink0(el)));
+            .children(head_right.map(shrink0));
         let bottom = h_between(8.)
             .child(tab_quiet(foot.0, cx).min_w_0().truncate())
-            .when_some(foot.1, |r, right| r.child(tab_trunc(right, 120., cx)));
+            .children(foot.1.map(|right| tab_trunc(right, 120., cx)));
         UiSurface::rounded(id, cx)
             .p_2p5()
             .gap(px(6.))
@@ -1020,28 +1057,22 @@ impl MeterCard {
         let spent = spent_pct.min(100);
         let held = held_pct.min(100u64.saturating_sub(spent));
         let hold_col: Hsla = NoticeTone::SecurityOrange.border_color(cx).into();
+        let segments: [(u64, Hsla); 2] = [
+            (spent, tone.border_color(cx).into()),
+            (held, hold_col.opacity(0.65)),
+        ];
         h_flex()
             .w_full()
             .h(px(4.))
             .rounded_full()
             .bg(cx.theme().border)
             .overflow_hidden()
-            .when(spent > 0, |row| {
-                row.child(
-                    div()
-                        .h_full()
-                        .w(relative(spent as f32 / 100.0))
-                        .bg(tone.border_color(cx)),
-                )
-            })
-            .when(held > 0, |row| {
-                row.child(
-                    div()
-                        .h_full()
-                        .w(relative(held as f32 / 100.0))
-                        .bg(hold_col.opacity(0.65)),
-                )
-            })
+            .children(
+                segments
+                    .into_iter()
+                    .filter(|(p, _)| *p > 0)
+                    .map(|(p, bg)| div().h_full().w(relative(p as f32 / 100.0)).bg(bg)),
+            )
     }
 
     pub fn linear(
@@ -1425,7 +1456,7 @@ impl EmptyState {
             })
             .child(title)
             .child(body)
-            .when_some(self.action, |el, act| el.child(act))
+            .children(self.action)
     }
 
     pub fn quiet_group(
@@ -1457,6 +1488,29 @@ impl ConfirmSheet {
             .title(title.into())
             .centered()
             .w(px(safe_px(width, 460.0)))
+    }
+
+    pub fn view_dialog<V: 'static>(
+        title: impl Into<SharedString>,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        build: impl Fn(Dialog, Entity<V>, &mut Window, &mut App) -> Dialog + 'static,
+    ) -> Option<DialogId> {
+        if window.has_active_dialog(cx) {
+            return None;
+        }
+        let weak = cx.weak_entity();
+        let title: SharedString = title.into();
+        let w = safe_px(width, 460.0);
+        Some(window.open_dialog(cx, move |dialog, window, cx| {
+            let Some(view) = weak.upgrade() else {
+                return dialog;
+            };
+            let dialog = Self::dialog(dialog, title.clone(), w)
+                .width(px(w).min(window.viewport_size().width - px(32.)));
+            build(dialog, view, window, cx)
+        }))
     }
 
     pub fn modal(
@@ -1646,13 +1700,13 @@ impl ClearSignSheet {
         .when_some(self.posture, |el, (lbl, tone)| {
             el.child(h_flex().child(StatusPill::privacy(lbl, tone, cx)))
         })
-        .when_some(warn_el, |el, w| el.child(w))
-        .when_some(fields_el, |el, f| el.child(f))
+        .children(warn_el)
+        .children(fields_el)
         .when(!self.checks.is_empty(), |el| {
             el.child(v_col(6.).children(self.checks))
         })
         .children(self.extras)
-        .when_some(self.actions, |el, a| el.child(a))
+        .children(self.actions)
     }
 }
 
@@ -1853,8 +1907,8 @@ impl ActionBar {
             .when(self.compact, SectionTabs::horizontal_scroll)
             .when(!self.compact, |r| r.flex_wrap())
             .children(self.secondaries.into_iter().map(shrink0))
-            .when_some(self.danger, |r, el| r.child(shrink0(el)))
-            .when_some(self.primary, |r, el| r.child(shrink0(el)));
+            .children(self.danger.map(shrink0))
+            .children(self.primary.map(shrink0));
         let has_lead = self.leading.is_some();
         h_flex()
             .id(self.id)
@@ -1993,7 +2047,7 @@ impl WaterfallEntry {
             .map(|pct| waterfall_chip(format!("{}%", pct.min(100)), false, tokens));
         let left = h_row(8.)
             .flex_grow_min(140.)
-            .when_some(self.mark, |r, m| r.child(shrink0(m)))
+            .children(self.mark.map(shrink0))
             .child(
                 UiSurface::labeled_stack(
                     trunc(self.label).text_sm().font_medium(),
@@ -2011,10 +2065,10 @@ impl WaterfallEntry {
         let right = UiSurface::row_wrap()
             .flex_shrink_0()
             .gap_1p5()
-            .when_some(weight_chip, |r, w| r.child(w))
-            .when_some(self.meta, |r, m| r.child(tab_trunc(m, 112., cx)))
+            .children(weight_chip)
+            .children(self.meta.map(|m| tab_trunc(m, 112., cx)))
             .child(cooldown)
-            .when_some(self.trailing, |r, t| r.child(shrink0(t)));
+            .children(self.trailing.map(shrink0));
         h_between(8.)
             .id(self.id)
             .px_3()
@@ -2072,15 +2126,13 @@ impl WaterfallTier {
                     r.child(StatusPill::privacy(lbl, tone, cx))
                 }),
         );
-        let head_left = head_left.when_some(self.subtitle, |c, sub| {
-            c.child(UiSurface::quiet_wrap(sub, cx))
-        });
+        let head_left = head_left.children(self.subtitle.map(|sub| UiSurface::quiet_wrap(sub, cx)));
         let header = h_between(8.)
             .flex_wrap()
             .px_3()
             .py_2()
             .child(head_left)
-            .when_some(self.header_action, |r, a| r.child(shrink0(a)));
+            .children(self.header_action.map(shrink0));
         let rows: Vec<AnyElement> = self.entries.into_iter().map(|e| e.render_row(cx)).collect();
         let body = if rows.is_empty() {
             EmptyState::padded_quiet("No routes configured in this tier.", cx)
@@ -2144,6 +2196,6 @@ impl WaterfallTierList {
                 stack = stack.child(tier.render_card(cx));
             }
         }
-        stack.when_some(self.footer, |el, f| el.child(f))
+        stack.children(self.footer)
     }
 }

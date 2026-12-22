@@ -4,6 +4,9 @@
 
 use super::attach_local_file;
 use super::state::{ChatCtx, ChatViewCtx, banner, h_between, inset_box, marked_btn, set_pane_open};
+pub(crate) use cloak_desktop_service::domains::host_fs_ops::{
+    ProjectRailEntry, scan_project_files_bounded,
+};
 use cloak_desktop_service::{ConversationThread, ProjectGrant, StagedFileStatus, StagedPatch};
 use cloak_ui_kit::{
     BrandMark, Btn, EmptyState, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone,
@@ -12,132 +15,13 @@ use cloak_ui_kit::{
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::fs;
-use std::path::Path;
 
 pub(crate) const PROJECT_RAIL_MIN_WIDTH_PX: f32 = 900.0;
 pub(crate) const MAX_RAIL_ENTRIES: usize = 120;
 pub(crate) const MAX_RAIL_DEPTH: usize = 3;
-const NOISY_DIRS: &[&str] = &[
-    ".git",
-    "node_modules",
-    "target",
-    ".next",
-    ".turbo",
-    "__pycache__",
-    ".venv",
-    "dist",
-    "build",
-    ".DS_Store",
-];
 
 pub(crate) fn should_auto_show_project_rail(vp_w: f32, compact: bool, narrow_320: bool) -> bool {
     !compact && !narrow_320 && vp_w >= PROJECT_RAIL_MIN_WIDTH_PX
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProjectRailEntry {
-    pub rel_path: String,
-    pub name: String,
-    pub depth: usize,
-    pub is_dir: bool,
-    pub byte_len: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ProjectRailScanResult {
-    pub entries: Vec<ProjectRailEntry>,
-    pub truncated: bool,
-    pub error: Option<String>,
-}
-
-fn is_excluded(name: &str, patterns: &[String]) -> bool {
-    let low = name.to_ascii_lowercase();
-    NOISY_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name))
-        || patterns.iter().any(|raw| {
-            let p = raw.trim().to_ascii_lowercase();
-            !p.is_empty()
-                && p.strip_suffix('*').map_or_else(
-                    || p.strip_prefix('*').map_or(low == p, |s| low.ends_with(s)),
-                    |pre| low.starts_with(pre),
-                )
-        })
-}
-
-/// Strictly read-only, symlink-skipping, secret-excluding, depth- and count-bounded listing.
-pub(crate) fn scan_project_files_bounded(
-    root: &Path,
-    excl: &[String],
-    max_n: usize,
-    max_d: usize,
-) -> ProjectRailScanResult {
-    let mut out = ProjectRailScanResult::default();
-    if !root.is_dir() {
-        out.error = Some("Connected folder is no longer accessible.".into());
-        return out;
-    }
-    walk_dir(root, root, 0, (max_d, max_n.max(1)), excl, &mut out);
-    out
-}
-
-fn walk_dir(
-    root: &Path,
-    dir: &Path,
-    depth: usize,
-    (max_d, max_n): (usize, usize),
-    excl: &[String],
-    out: &mut ProjectRailScanResult,
-) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        if depth == 0 && out.error.is_none() {
-            out.error = Some("Could not read folder contents.".into());
-        }
-        return;
-    };
-    let mut items: Vec<_> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let ft = (!is_excluded(&name, excl))
-                .then(|| e.file_type().ok())
-                .flatten()
-                .filter(|t| !t.is_symlink())?;
-            let is_dir = ft.is_dir();
-            let len = if is_dir {
-                0
-            } else {
-                e.metadata().map_or(0, |m| m.len())
-            };
-            Some((name, e.path(), is_dir, len))
-        })
-        .collect();
-    items.sort_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
-    });
-    for (name, path, is_dir, byte_len) in items {
-        if out.entries.len() >= max_n {
-            out.truncated = true;
-            return;
-        }
-        let rel_path = path
-            .strip_prefix(root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| name.clone());
-        out.entries.push(ProjectRailEntry {
-            rel_path,
-            name,
-            depth,
-            is_dir,
-            byte_len,
-        });
-        if is_dir && depth + 1 < max_d {
-            walk_dir(root, &path, depth + 1, (max_d, max_n), excl, out);
-            if out.truncated {
-                return;
-            }
-        }
-    }
 }
 
 pub(crate) fn connect_project_folder(ctx: &ChatCtx, w: &mut Window, cx: &mut App) {
