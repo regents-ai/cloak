@@ -147,7 +147,11 @@ impl WorkspaceWindow {
                     cx.observe(&ws, |_, _, cx| cx.notify()).detach();
                 }
                 cx.observe_window_activation(w, |p, w, cx| {
-                    if w.is_window_active() && !p.closing && cx.windows().contains(&p.main) {
+                    if !w.is_window_active() {
+                        let _ = p
+                            .parent
+                            .update(cx, |ws, cx| ws.cancel_shortcut_recording(cx));
+                    } else if !p.closing && cx.windows().contains(&p.main) {
                         let _ = p.parent.update(cx, |ws, cx| {
                             let l = cloak_platform::LoginItem::current();
                             ws.update_settings_ui(cx, |s| s.login_item = l);

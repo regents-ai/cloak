@@ -156,7 +156,7 @@ const NOTIF_CATEGORIES: &[PrefToggle] = &[
 ];
 
 const APP_SHORTCUT_TOP: &[(&str, &str, &str)] = &[
-    ("New Private Chat", "⌘N", "Ctrl+N"),
+    ("New Chat", "⌘N", "Ctrl+N"),
     (
         "Switch Chat Mode (Local / NEAR / Cloud / Anon)",
         "⌘1–4",

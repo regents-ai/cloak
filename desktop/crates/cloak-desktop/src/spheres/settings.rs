@@ -131,15 +131,77 @@ impl WorkspaceWindow {
         crate::spheres::chat::popout::close_all_popouts_for_lock(cx);
     }
 
-    pub(crate) fn is_settings_recording_shortcut(&self, cx: &mut App) -> bool {
-        if self.active_sphere != CloakSphere::Settings
-            || self.help_open
-            || !cx.has_global::<SettingsGlobal>()
-        {
-            return false;
+    pub(crate) fn is_settings_recording_shortcut(&self, cx: &App) -> bool {
+        let visible = match self.settings_presentation {
+            Presentation::Open { .. } => true,
+            Presentation::Inline => {
+                self.active_sphere == CloakSphere::Settings
+                    && !self.help_open
+                    && !self.onboarding.modal_open
+                    && self.active_context_prompt.is_none()
+            }
+            _ => false,
+        };
+        visible
+            && !self.session.read(cx).locked
+            && SettingsGlobal::win(cx, &self.window_id).is_some_and(|s| {
+                s.active_tab == SettingsTab::Shortcuts
+                    && s.recording_shortcut_id.is_some()
+                    && s.draft(SettingsInputField::Search).trim().is_empty()
+            })
+    }
+
+    pub(crate) fn cancel_shortcut_recording(&self, cx: &mut Context<Self>) {
+        if is_recording_shortcut(&self.window_id, cx) {
+            self.update_settings_ui(cx, |s| {
+                s.recording_shortcut_id = None;
+                s.shortcut_error = None;
+            });
         }
-        let st = self.settings_entry(cx).0;
-        st.active_tab == SettingsTab::Shortcuts && st.recording_shortcut_id.is_some()
+    }
+
+    // GPUI resolves menu bindings before ordinary key-down handlers. Capture the chord
+    // first, but keep recording active until the rest of this event has been delivered.
+    pub(crate) fn listen_for_shortcuts(
+        main: WindowId,
+        wid: String,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let owner = cx.weak_entity();
+        cx.intercept_keystrokes(move |ev, w, cx| {
+            if !is_recording_shortcut(&wid, cx) {
+                return;
+            }
+            let _ = owner.update(cx, |this, cx| {
+                let target = match this.settings_presentation {
+                    Presentation::Open { panel, .. } => panel.window_id(),
+                    Presentation::Inline => main,
+                    _ => return,
+                };
+                if w.window_handle().window_id() != target {
+                    return;
+                }
+                if !this.is_settings_recording_shortcut(cx)
+                    || w.has_active_dialog(cx)
+                    || !this.settings_entry(cx).0.focus_handle.is_focused(w)
+                {
+                    this.cancel_shortcut_recording(cx);
+                    return;
+                }
+                cx.stop_propagation();
+                let key = ev.keystroke.clone();
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |ws, cx| {
+                        if ws.is_settings_recording_shortcut(cx) {
+                            ws.update_settings_both(cx, |ui, prefs| {
+                                ((), ui.record_keystroke(&key, prefs))
+                            });
+                        }
+                    });
+                });
+            });
+        })
     }
 
     pub(crate) fn set_sidebar_auto_collapse(&self, auto: bool, cx: &mut Context<Self>) {
@@ -747,7 +809,7 @@ impl WorkspaceWindow {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                if this.update_settings_both(cx, |ui, prefs| ui.handle_key_down(ev, prefs)) {
+                if this.is_settings_recording_shortcut(cx) {
                     cx.stop_propagation();
                     return;
                 }

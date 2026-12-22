@@ -28,8 +28,8 @@ use cloak_platform::{
 use cloak_ui_kit::{AgentDetailsSpec, BreakUiMode, ElementTier, Format, InputCap};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, KeyDownEvent,
-    Keystroke, Subscription, WeakEntity, Window, WindowId,
+    App, AppContext as _, BorrowAppContext as _, Entity, FocusHandle, Global, Keystroke,
+    Subscription, WeakEntity, Window, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -790,27 +790,23 @@ impl SettingsUiState {
         }
     }
 
-    pub fn handle_key_down(
-        &mut self,
-        ev: &KeyDownEvent,
-        prefs: &mut PersistedSettings,
-    ) -> (bool, bool) {
+    pub fn record_keystroke(&mut self, k: &Keystroke, prefs: &mut PersistedSettings) -> bool {
         let Some(id) = self.l.recording_shortcut_id.clone() else {
-            return (false, false);
+            return false;
         };
-        let key = normalize_hotkey_key_name(ev.keystroke.key.as_str());
+        let key = normalize_hotkey_key_name(k.key.as_str());
         if key == "escape" {
             self.l.recording_shortcut_id = None;
             self.l.shortcut_error = None;
-            return (true, false);
+            return false;
         }
         if matches!(
             key.as_str(),
             "shift" | "control" | "ctrl" | "alt" | "option" | "cmd" | "super" | "meta" | "platform"
         ) {
-            return (true, false);
+            return false;
         }
-        let m = ev.keystroke.modifiers;
+        let m = k.modifiers;
         let mods = [
             (m.platform, "cmd"),
             (m.control, "ctrl"),
@@ -821,7 +817,7 @@ impl SettingsUiState {
         .filter(|&(on, _)| on)
         .map(|(_, n)| n.to_owned())
         .collect();
-        (true, self.assign_shortcut(prefs, &id, mods, key))
+        self.assign_shortcut(prefs, &id, mods, key)
     }
 
     pub(super) fn assign_shortcut(

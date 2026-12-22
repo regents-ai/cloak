@@ -1,7 +1,7 @@
 //! Secondary GPUI Pop-Out Chat window (`⌘⇧P / Ctrl+Shift+P` + sidebar/toolbar toggle),
 //! strictly bound to a single `thread_id` with per-thread draft, scroll position, save-history
-//! control, single-stream `Stop` authority, atomic frame persistence, and unconditional teardown
-//! on thread delete or session lock (`PRD §4`, `0.11.5` `AppDelegate+Windows.swift` parity).
+//! control, single-stream `Stop` authority, atomic frame persistence, and a private cover for unsaved work
+//! on session lock (`PRD §4`, `0.11.5` `AppDelegate+Windows.swift` parity).
 
 use super::saved_work::SavedWork;
 use super::state::{
@@ -14,7 +14,7 @@ use crate::window_frame::{
     POPOUT_WINDOW_FRAME, PersistedWindowFrame, attach_window_frame_debounced_quit,
     default_window_bounds, load_clamped_window_bounds, save_window_frame_atomic,
 };
-use crate::window_menu::{CloseWindow, TogglePopOutChat};
+use crate::window_menu::{CloseWindow, FocusMainWindow, TogglePopOutChat};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
@@ -1084,10 +1084,21 @@ impl Render for PopOutChatWindow {
                         }
                     });
                 }
-                return div()
+                return v_flex()
                     .id("popout-chat-locked")
                     .size_full()
-                    .bg(cx.theme().background);
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Cloak is locked")
+                    .child(Btn::act(
+                        "popout-open-cloak",
+                        "Open Cloak",
+                        Btn::Primary,
+                        |_, w, cx| w.dispatch_action(Box::new(FocusMainWindow), cx),
+                    ));
             }
             self.close_now(w, cx);
             return div().id("popout-chat-locked").size_full();

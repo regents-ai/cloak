@@ -574,6 +574,13 @@ impl WorkspaceWindow {
         init_native_tray(&service, &init_sess, &init_profile_label, cx);
         init_door_bootstrap(&service, &window_id, cx);
         let close_sub = bind_workspace_close_sub(my_win_id, &window_id, &service, cx);
+        let shortcuts = Self::listen_for_shortcuts(my_win_id, window_id.clone(), cx);
+        cx.observe_window_activation(window, |ws, w, cx| {
+            if !w.is_window_active() && matches!(ws.settings_presentation, Presentation::Inline) {
+                ws.cancel_shortcut_recording(cx);
+            }
+        })
+        .detach();
         let stream_task = spawn_event_wakeup_loop(my_handle, wakeup_rx, cx);
 
         let window_focus = cx.focus_handle();
@@ -679,7 +686,7 @@ impl WorkspaceWindow {
             door_action_gen: 0,
             door_cover_gen: 0,
             door_rewrite_gen: 0,
-            _subscriptions: vec![amount_sub, close_sub],
+            _subscriptions: vec![amount_sub, close_sub, shortcuts],
             _stream_task: Some(stream_task),
         }
     }
@@ -2834,6 +2841,13 @@ fn init_native_hotkeys(
                     return;
                 }
                 let Some((handle, ent)) = pick_live_workspace_target(cx) else {
+                    let destination = match action.as_str() {
+                        "quick_bar" => TrayAction::OpenQuickBar,
+                        "command_wheel" => TrayAction::OpenCommandWheel,
+                        "pop_out_chat" => TrayAction::OpenChat,
+                        _ => TrayAction::OpenCloak,
+                    };
+                    dispatch_tray_action_on_app(destination, cx);
                     return;
                 };
                 let _ = cx.update_window(handle, |_, window, cx| {

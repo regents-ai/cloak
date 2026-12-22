@@ -842,13 +842,25 @@ impl GlobalHotkeySpec {
         if let Some(m) = msg {
             return invalid(m);
         }
-        let reserved = (mods.len() == 1
-            && matches!(mods[0].as_str(), "cmd" | "ctrl")
-            && matches!(lower_key.as_str(), "q" | "w" | "c" | "v" | "x" | "tab"))
+        let primary = PlatformCapabilities::current().primary_modifier_name();
+        let key = lower_key.as_str();
+        let app_command = mods.iter().any(|m| m == primary)
+            && ((mods.len() == 1
+                && matches!(
+                    key,
+                    "n" | "a" | "f" | "z" | "," | "[" | "]" | "1" | "2" | "3" | "4"
+                ))
+                || (mods.len() == 2
+                    && mods.iter().any(|m| m == "alt")
+                    && matches!(key, "s" | "1" | "2" | "3" | "4" | "5" | "6" | "7")));
+        let reserved = app_command
+            || (mods.len() == 1
+                && matches!(mods[0].as_str(), "cmd" | "ctrl")
+                && matches!(lower_key.as_str(), "q" | "w" | "c" | "v" | "x" | "tab"))
             || (mods.len() == 1 && mods[0] == "alt" && lower_key == "f4");
         if reserved {
             return Err(PlatformError::InvalidInput(format!(
-                "shortcut '{}' conflicts with a reserved system shortcut",
+                "{} is already in use. Try another shortcut.",
                 self.display_keys
             )));
         }

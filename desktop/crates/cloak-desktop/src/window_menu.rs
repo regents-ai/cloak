@@ -1,6 +1,9 @@
 //! Native application menus and standard shortcuts. Workspace actions run in the focused window.
 use crate::request_quit;
+use crate::workspace::{dispatch_tray_action_on_app, pick_live_workspace_target};
 use cloak_desktop_service::DesktopService;
+use cloak_platform::TrayAction;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 gpui_kit::actions!(
@@ -25,6 +28,32 @@ fn on_active_window(cx: &mut App, f: impl FnOnce(&mut Window)) {
     if let Some(active) = cx.active_window() {
         let _ = cx.update_window(active, |_, w, _| f(w));
     }
+}
+
+// The focused workspace handles these actions first. A secondary window can
+// return them to that same command path once its own dispatch has finished.
+fn forward_to_workspace(action: impl Action, reopen: TrayAction, cx: &mut App) {
+    let source = cx.active_window();
+    cx.defer(move |cx| {
+        if let Some(from) = source
+            && cx
+                .update_window(from, |_, w, cx| w.has_active_dialog(cx))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let Some((handle, _)) = pick_live_workspace_target(cx) else {
+            dispatch_tray_action_on_app(reopen, cx);
+            return;
+        };
+        if Some(handle) != source {
+            cx.activate(true);
+            let _ = cx.update_window(handle, |_, window, cx| {
+                window.activate_window();
+                window.dispatch_action(Box::new(action), cx);
+            });
+        }
+    });
 }
 
 pub fn install_window_actions(service: DesktopService, cx: &mut App) {
@@ -66,10 +95,16 @@ pub fn install_window_actions(service: DesktopService, cx: &mut App) {
     cx.on_action(|_: &MinimizeWindow, cx| on_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &ZoomWindow, cx| on_active_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &FocusMainWindow, cx| {
-        if let Some((handle, _)) = crate::workspace::pick_live_workspace_target(cx) {
-            cx.activate(true);
-            let _ = cx.update_window(handle, |_, w, _| w.activate_window());
-        }
+        cx.defer(|cx| dispatch_tray_action_on_app(TrayAction::OpenCloak, cx));
+    });
+    cx.on_action(|_: &ShowSettings, cx| {
+        forward_to_workspace(ShowSettings, TrayAction::OpenSettings, cx)
+    });
+    cx.on_action(|_: &NewLocalChat, cx| {
+        forward_to_workspace(NewLocalChat, TrayAction::OpenChat, cx)
+    });
+    cx.on_action(|_: &ToggleChatSidebar, cx| {
+        forward_to_workspace(ToggleChatSidebar, TrayAction::OpenChat, cx)
     });
     cx.set_menus([
         Menu::new("Cloak").items(app_items),

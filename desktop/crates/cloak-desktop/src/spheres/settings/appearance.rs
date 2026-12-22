@@ -583,8 +583,7 @@ impl WorkspaceWindow {
                 );
                 let body = col(8.)
                     .child(UiSurface::quiet(
-                        "Hide workspaces you don't use to keep Cloak's left rail uncluttered. \
-                         Hidden sections stay reachable via Search, Command Wheel, or Show All.",
+                        "Choose which sections appear in the sidebar. Use Show All to restore them.",
                         cx,
                     ))
                     .child(choices)
