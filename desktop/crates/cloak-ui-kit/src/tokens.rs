@@ -65,6 +65,7 @@ pub struct ThemeTokens {
     pub canvas: Hsla,
     pub sidebar_surface: Hsla,
     pub card_surface: Hsla,
+    pub control_surface: Hsla,
     pub nav_active_bg: Hsla,
     pub nav_active_fg: Hsla,
     pub nav_muted_fg: Hsla,
@@ -86,17 +87,18 @@ impl ThemeTokens {
         let dark = t.is_dark();
         let a = |d, l| if dark { d } else { l };
         let ink = Hsla::from(rgb(if dark { 0xFFFFFF } else { 0x000000 }));
-        let sidebar_surface = t.background.blend(ink.opacity(a(0.035, 0.022)));
+        let sidebar_surface = t.sidebar;
         Self {
             dark,
             canvas: t.background,
             sidebar_surface,
             card_surface: t.secondary,
+            control_surface: t.muted,
             nav_active_bg: sidebar_surface.blend(ink.opacity(a(0.11, 0.07))),
             nav_active_fg: t.foreground,
             nav_muted_fg: t.foreground.opacity(a(0.72, 0.76)),
             border_subtle: t.border,
-            divider: t.foreground.opacity(a(0.10, 0.07)),
+            divider: t.foreground.opacity(a(0.08, 0.07)),
             fg: t.foreground,
             muted_fg: t.muted_foreground,
             accent: t.primary,
@@ -136,8 +138,8 @@ impl NoticeTone {
             Self::Neutral => (0x3A3A3C, 0xD1D1D6),
             Self::InfoBlue => (0x0A84FF, 0x007AFF),
             Self::LiveGreen => (0x30D158, 0x34C759),
-            Self::SecurityOrange => (0xFF9230, 0xFF8D28),
-            Self::ErrorRed => (0xFF4245, 0xFF383C),
+            Self::SecurityOrange => (0xFF9F0A, 0xFF9500),
+            Self::ErrorRed => (0xFF453A, 0xFF3B30),
         };
         if dark { d } else { l }
     }
@@ -145,9 +147,18 @@ impl NoticeTone {
     pub fn border_color(self, cx: &App) -> Rgba {
         rgb(self.border_hex(cx.theme().is_dark()))
     }
+
+    pub fn subtle_border(self, cx: &App) -> Hsla {
+        let tok = ThemeTokens::of(cx);
+        if self == Self::Neutral {
+            tok.border_subtle
+        } else {
+            Hsla::from(self.border_color(cx)).opacity(if tok.dark { 0.48 } else { 0.38 })
+        }
+    }
 }
 
-/// Okabe-Ito colorblind-safe privacy posture tones paired with explicit non-color shape markers.
+/// Semantic privacy posture tones paired with explicit non-color shape markers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivacyBadgeTone {
     LocalOnly,
@@ -158,22 +169,30 @@ pub enum PrivacyBadgeTone {
 }
 
 impl PrivacyBadgeTone {
-    const fn meta(self) -> (u32, &'static str) {
+    const fn meta(self) -> (NoticeTone, u32, &'static str) {
         match self {
-            Self::LocalOnly => (0x009E73, "[L]"),
-            Self::AnonymousTor => (0x56B4E9, "[T]"),
-            Self::PrivateCloud => (0xE69F00, "[C]"),
-            Self::Caution => (0xD55E00, "[!]"),
-            Self::Neutral => (0x6B7280, "[-]"),
+            Self::LocalOnly => (NoticeTone::LiveGreen, 0x34C759, "[L]"),
+            Self::AnonymousTor => (NoticeTone::InfoBlue, 0x007AFF, "[T]"),
+            Self::PrivateCloud => (NoticeTone::SecurityOrange, 0xFF9500, "[C]"),
+            Self::Caution => (NoticeTone::ErrorRed, 0xFF3B30, "[!]"),
+            Self::Neutral => (NoticeTone::Neutral, 0x8E8E93, "[-]"),
         }
     }
 
-    pub const fn accent_hex(self) -> u32 {
+    pub const fn notice_tone(self) -> NoticeTone {
         self.meta().0
     }
 
-    pub const fn shape_marker(self) -> &'static str {
+    pub const fn accent_hex(self) -> u32 {
         self.meta().1
+    }
+
+    pub fn accent_color(self, cx: &App) -> Rgba {
+        self.notice_tone().border_color(cx)
+    }
+
+    pub const fn shape_marker(self) -> &'static str {
+        self.meta().2
     }
 }
 

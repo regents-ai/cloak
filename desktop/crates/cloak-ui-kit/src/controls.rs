@@ -48,7 +48,11 @@ pub(crate) trait CraftLayoutExt: Styled + Sized {
     }
 
     fn toned_card(self, radius: f32, tone: NoticeTone, cx: &App) -> Self {
-        self.card_chrome(radius, cx.theme().secondary, tone.border_color(cx).into())
+        self.card_chrome(
+            radius,
+            ThemeTokens::of(cx).card_surface,
+            tone.subtle_border(cx),
+        )
     }
 }
 
@@ -330,7 +334,7 @@ impl UiSurface {
         v_col(4.)
             .p_2()
             .rounded(px(ThemeTokens::RADIUS_INPUT))
-            .bg(cx.theme().secondary)
+            .bg(ThemeTokens::of(cx).control_surface)
     }
 
     pub fn inset_text(text: impl Into<SharedString>, muted: bool, cx: &App) -> Div {
@@ -351,7 +355,7 @@ impl UiSurface {
     }
 
     pub fn divider(cx: &App) -> Div {
-        div().w_full().h(px(1.)).bg(cx.theme().border)
+        div().w_full().h(px(1.)).bg(ThemeTokens::of(cx).divider)
     }
 
     pub fn col() -> Div {
@@ -626,9 +630,11 @@ impl Row {
     }
 
     pub fn render(self, cx: &App) -> Div {
+        let has_body = self.body.is_some();
         let title_el = div()
             .wrap_safe()
-            .text_sm()
+            .text_size(px(13.))
+            .line_height(px(18.))
             .font_medium()
             .text_color(cx.theme().foreground)
             .child(self.title);
@@ -640,8 +646,10 @@ impl Row {
         let stacked = self.stacked;
         let row = if stacked {
             v_col(8.)
-        } else {
+        } else if has_body {
             h_between(8.).items_start().flex_wrap()
+        } else {
+            h_between(8.).items_center().flex_wrap()
         };
         row.px_3()
             .py_2p5()
@@ -1341,7 +1349,15 @@ impl StatusPill {
     }
 
     pub fn privacy(label: impl Into<SharedString>, tone: PrivacyBadgeTone, cx: &App) -> Div {
-        let alpha = if cx.theme().is_dark() { 0.22 } else { 0.14 };
+        let dark = cx.theme().is_dark();
+        let accent: Hsla = tone.accent_color(cx).into();
+        let (bg_a, bd_a) = if tone == PrivacyBadgeTone::Neutral {
+            (if dark { 0.16 } else { 0.12 }, 0.22)
+        } else if dark {
+            (0.14, 0.28)
+        } else {
+            (0.10, 0.24)
+        };
         h_flex()
             .flex_shrink_0()
             .wrap_safe()
@@ -1350,7 +1366,9 @@ impl StatusPill {
             .gap_1()
             .items_center()
             .rounded_full()
-            .bg(Hsla::from(rgb(tone.accent_hex())).opacity(alpha))
+            .bg(accent.opacity(bg_a))
+            .border_1()
+            .border_color(accent.opacity(bd_a))
             .text_xs()
             .text_color(cx.theme().foreground)
             .whitespace_nowrap()

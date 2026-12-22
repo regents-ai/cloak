@@ -168,7 +168,7 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
             tips,
             run,
             cur: None,
-            page: FormPageBuilder::new(id).gap(30.),
+            page: FormPageBuilder::new(id).gap(20.),
         }
     }
 
@@ -448,13 +448,14 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
         ctrl: impl IntoElement,
     ) -> AnyElement {
         hrow(4.)
-            .px(px(10.))
-            .py(px(8.))
+            .px_3()
+            .py_2p5()
             .child(
                 div()
                     .min_w_0()
                     .text_size(px(13.))
-                    .line_height(px(16.))
+                    .line_height(px(18.))
+                    .font_medium()
                     .child(title),
             )
             .child(info_btn(id, title, note, self.cx))
@@ -596,12 +597,15 @@ impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
 
     pub fn keys(&mut self, rows: &[(&'static str, &'static str, &'static str)]) {
         let caps = cloak_platform::PlatformCapabilities::current();
+        let tok = ThemeTokens::of(self.cx);
         for &(title, mac, other) in rows {
             let pill = muted(11., caps.pick_shortcut_label(mac, other), self.cx)
                 .px(px(8.))
                 .py(px(3.))
                 .rounded(px(ThemeTokens::RADIUS_INPUT))
-                .bg(self.cx.theme().foreground.opacity(0.08))
+                .bg(tok.control_surface)
+                .border_1()
+                .border_color(tok.divider)
                 .line_height(px(13.))
                 .font_medium()
                 .flex_shrink_0();
@@ -831,7 +835,7 @@ impl WorkspaceWindow {
         &self,
         (id, a11y): (&'static str, &'static str),
         choices: Vec<(&'static str, T)>,
-        (active, dis, small): (T, bool, bool),
+        (active, dis, _small): (T, bool, bool),
         on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -840,12 +844,12 @@ impl WorkspaceWindow {
             .find(|(_, v)| *v == active)
             .map_or("", |(l, _)| *l);
         let owner = cx.weak_entity();
-        let b = Button::new(id)
+        Button::new(id)
             .ghost()
+            .xsmall()
             .disabled(dis)
             .accessibility_id(id)
-            .accessibility_label(a11y);
-        (if small { b.small() } else { b.xsmall() })
+            .accessibility_label(a11y)
             .label(label)
             .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
             .dropdown_menu(move |menu, _, _| {

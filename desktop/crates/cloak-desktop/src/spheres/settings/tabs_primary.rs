@@ -596,15 +596,15 @@ impl WorkspaceWindow {
                     .into_any_element()
             }))
             .render(p.cx)
-            .px(px(10.))
-            .py(px(12.));
+            .px_3()
+            .py_3();
         let rel_link =
             Button::new("settings-release-page")
                 .ghost()
                 .w_full()
                 .h_auto()
-                .px(px(10.))
-                .py(px(8.))
+                .px_3()
+                .py_2p5()
                 .accessibility_id("settings-release-page")
                 .accessibility_label("Cloak releases on GitHub")
                 .on_click(p.cx.listener(|t, _, w, cx| {
@@ -614,17 +614,11 @@ impl WorkspaceWindow {
                     hrow(8.)
                         .text_color(p.cx.theme().link)
                         .child(BrandMark::icon(LucideIcon::ExternalLink, 12.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(10.))
-                                .child(Format::pick(
-                                    manual,
-                                    "View GitHub Releases",
-                                    RELEASES_PAGE_URL,
-                                )),
-                        ),
+                        .child(div().min_w_0().truncate().text_xs().child(Format::pick(
+                            manual,
+                            "View GitHub Releases",
+                            RELEASES_PAGE_URL,
+                        ))),
                 );
         p.sec("settings-host-os-section", "", Some(A::Updates));
         p.el(hero);
@@ -860,12 +854,15 @@ impl WorkspaceWindow {
         let packs_col = self.render_runtime_packs_col(narrow, break_mode, p.cx);
         p.free_at(A::RuntimePacks, packs_col);
 
+        let tok = ThemeTokens::of(p.cx);
         let prof_locked = door.paranoid.enabled || sess.offline_session_enforced || dis;
         let prof_btns = h_flex()
             .w_full()
             .rounded(px(ThemeTokens::RADIUS_ROW))
-            .p(px(2.))
-            .bg(p.cx.theme().muted)
+            .p(px(3.))
+            .bg(tok.control_surface)
+            .border_1()
+            .border_color(tok.divider)
             .gap(px(3.))
             .flex_wrap()
             .children(
@@ -909,7 +906,7 @@ impl WorkspaceWindow {
                 PriAct::SetParanoid,
             )
             .tooltip(tip);
-        let prof_card = col(10.).p(px(10.)).child(prof_btns).child(
+        let prof_card = col(10.).px_3().py_2p5().child(prof_btns).child(
             hrow(4.)
                 .child(
                     muted(
@@ -1479,7 +1476,7 @@ impl WorkspaceWindow {
                         .icon(LucideIcon::Globe)
                         .centered()
                         .render(cx)
-                        .bg(ThemeTokens::of(cx).card_surface)
+                        .bg(cx.theme().transparent)
                         .border_0()
                         .px(px(16.))
                         .pt(px(28.))

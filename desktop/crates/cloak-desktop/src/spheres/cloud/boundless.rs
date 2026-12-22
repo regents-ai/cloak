@@ -14,7 +14,7 @@ use cloak_desktop_service::domains::door_gateway::{
 };
 use cloak_ui_kit::{
     ActionBar, BrandLogo, BrandMark, Btn, ConfirmSheet, FormPageBuilder, Format, InputCap,
-    LucideIcon, NoticeTone, PostureBanner, Row, UiSurface,
+    LucideIcon, NoticeTone, PostureBanner, Row, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -91,40 +91,52 @@ impl BoundlessUi {
 }
 
 fn method_button(method: BoundlessMethod, selected: bool, busy: bool, cx: &App) -> Button {
-    let dark = cx.theme().is_dark();
-    let (label, hint, fill, border) = match method {
+    let tok = ThemeTokens::of(cx);
+    let (label, hint, fill, border): (&str, &str, Hsla, Hsla) = match method {
         BoundlessMethod::Base => (
             "Base",
             "Pay per request in USDC on Base",
-            rgb(0x0000ff),
-            rgb(if dark { 0x4684ff } else { 0x0000ff }),
+            rgb(0x0000ff).into(),
+            if tok.dark {
+                NoticeTone::InfoBlue.border_color(cx).into()
+            } else {
+                rgb(0x0000ff).into()
+            },
         ),
         BoundlessMethod::Tempo => (
             "Tempo",
             "USDC.e deposit channel on Tempo",
-            rgb(0xffffff),
-            rgb(if dark { 0xd8d8d8 } else { 0x808080 }),
+            rgb(0xffffff).into(),
+            tok.fg.opacity(if tok.dark { 0.72 } else { 0.42 }),
         ),
         BoundlessMethod::ApiKey => (
             "API Key",
             "Pay with your Boundless account API key",
-            rgb(if dark { 0x262629 } else { 0x1c1c1e }),
-            rgb(if dark { 0x6b7280 } else { 0x52525b }),
+            if tok.dark {
+                tok.control_surface
+            } else {
+                tok.fg
+            },
+            tok.fg.opacity(if tok.dark { 0.36 } else { 0.30 }),
         ),
     };
     let light_ink = if selected {
         method != BoundlessMethod::Tempo
     } else {
-        dark
+        tok.dark
     };
-    let ink: Hsla = rgb(if light_ink { 0xffffff } else { 0x1c1c1e }).into();
+    let ink: Hsla = if selected {
+        rgb(if light_ink { 0xffffff } else { 0x1c1c1e }).into()
+    } else {
+        tok.fg
+    };
     let bg = if selected {
-        fill.into()
+        fill
     } else {
         cx.theme().transparent
     };
     let variant = ButtonCustomVariant::new(cx)
-        .color(border.into())
+        .color(border)
         .foreground(ink)
         .hover(if selected { bg } else { ink.opacity(0.08) })
         .active(if selected { bg } else { ink.opacity(0.14) });

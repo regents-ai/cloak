@@ -9,7 +9,7 @@ use cloak_ui_kit::{
     UiSurface,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    Sizable as _, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     h_flex,
     input::{Textarea, TextareaState},
@@ -529,8 +529,7 @@ impl WorkspaceWindow {
                     .aria_description(draft.preview.clone())
                     .test_support()
                     .flex_shrink_0()
-                    .text_sm()
-                    .bg(cx.theme().secondary);
+                    .text_sm();
                 el.child(UiSurface::heading_xs(title)).child(b)
             })
             .child(UiSurface::quiet(note, cx).w_full())

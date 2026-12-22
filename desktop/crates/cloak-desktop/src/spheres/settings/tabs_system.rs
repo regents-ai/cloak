@@ -418,8 +418,7 @@ impl WorkspaceWindow {
                             .id("settings-report-text")
                             .flex_shrink_0()
                             .p_3()
-                            .text_sm()
-                            .bg(cx.theme().secondary),
+                            .text_sm(),
                     )
                     .into_any_element();
                 let footer = ActionBar::new("settings-report-actions")
@@ -798,13 +797,7 @@ impl WorkspaceWindow {
         } else {
             let intro = "Cloak works in any combination of Local AI, Cloud, Work, and Private Money — \
                          install or update only the optional packs you use.";
-            rows.push(
-                muted(10., intro, cx)
-                    .px(px(10.))
-                    .py(px(10.))
-                    .line_height(px(13.))
-                    .into_any_element(),
-            );
+            rows.push(UiSurface::quiet(intro, cx).px_3().py_2().into_any_element());
             for group in PACK_GROUPS {
                 let (title, sub) = pack_group_meta(group);
                 let bit = 1u8 << (group as u8);
@@ -854,20 +847,20 @@ impl WorkspaceWindow {
                     .gap(px(1.))
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(15.))
+                            .text_size(px(13.))
+                            .line_height(px(18.))
                             .font_medium()
                             .child(title),
                     )
-                    .child(muted(10., sub, cx).line_height(px(13.)));
+                    .child(UiSurface::quiet(sub, cx));
                 let btn_id = format!("settings-packs-{group:?}");
                 rows.push(
                     Button::new(btn_id.clone())
                         .ghost()
                         .w_full()
                         .h_auto()
-                        .px(px(10.))
-                        .py(px(13.))
+                        .px_3()
+                        .py_2p5()
                         .aria_expanded(open)
                         .accessibility_id(btn_id)
                         .accessibility_label(title)
@@ -875,7 +868,10 @@ impl WorkspaceWindow {
                             hrow(10.)
                                 .child(BrandMark::icon(chev, 12.))
                                 .child(meta)
-                                .child(muted(10., status.unwrap_or_else(|| "Optional".into()), cx)),
+                                .child(UiSurface::quiet(
+                                    status.unwrap_or_else(|| "Optional".into()),
+                                    cx,
+                                )),
                         )
                         .on_click(cx.listener(move |t, _, _, cx| {
                             t.update_settings_ui(cx, |u| u.expanded_packs ^= bit)
@@ -1585,7 +1581,7 @@ impl WorkspaceWindow {
                         .flex_1()
                         .p_2()
                         .gap_0p5()
-                        .bg(p.cx.theme().background)
+                        .bg(ThemeTokens::of(p.cx).canvas)
                         .child(UiSurface::heading_xs(format!(
                             "{} ({ok}/{})",
                             sec.title(),
@@ -1826,7 +1822,7 @@ impl WorkspaceWindow {
             .icon(LucideIcon::Command)
             .centered()
             .render(p.cx)
-            .bg(ThemeTokens::of(p.cx).card_surface)
+            .bg(p.cx.theme().transparent)
             .border_0()
             .min_h(px(167.));
             p.el(empty);

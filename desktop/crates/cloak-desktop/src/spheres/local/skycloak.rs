@@ -14,7 +14,7 @@ use cloak_ui_kit::{
 #[cfg(not(feature = "pack-p2p-serving"))]
 use cloak_ui_kit::{EmptyState, FormPageBuilder, PageHeader, UiSurface};
 #[cfg(feature = "pack-p2p-serving")]
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, input::Input, v_flex};
+use gpui_kit::component::{Sizable as _, input::Input, v_flex};
 use gpui_kit::*;
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -533,7 +533,7 @@ impl WorkspaceWindow {
                             .px_2p5()
                             .py_1p5()
                             .rounded(px(ThemeTokens::RADIUS_ROW))
-                            .bg(cx.theme().secondary)
+                            .bg(ThemeTokens::of(cx).control_surface)
                             .child(UiSurface::selectable_text(
                                 format!("skycloak-lite-check-text-{idx}"),
                                 format!("[{status}] {label}: {detail}"),

@@ -222,7 +222,7 @@ pub(crate) fn render_running_activity_bar(
         .rounded(px(ThemeTokens::RADIUS_ROW))
         .bg(t.card_surface)
         .border_1()
-        .border_color(rgb(NoticeTone::InfoBlue.border_hex(t.dark)))
+        .border_color(NoticeTone::InfoBlue.subtle_border(cx))
         .child(StatusPill::dot(NoticeTone::InfoBlue, 6.0, cx))
         .child(
             div()

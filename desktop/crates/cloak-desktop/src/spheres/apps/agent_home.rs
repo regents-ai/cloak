@@ -1068,7 +1068,6 @@ fn render_draft_preview(
         cx.listener(|t, _, _, cx| t.update_apps_ui(cx, |st| st.draft_preview = None)),
         cx,
     )
-    .bg(cx.theme().secondary)
     .child(UiSurface::quiet(prev.proposal.exact_effect, cx))
     .child(UiSurface::inset_text(
         Format::end_truncate(&prev.content, 480),

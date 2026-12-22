@@ -365,7 +365,7 @@ impl WorkWorkbenchView {
                 div()
                     .text_xs()
                     .font_semibold()
-                    .text_color(rgb(NoticeTone::LiveGreen.border_hex(is_dark)))
+                    .text_color(NoticeTone::LiveGreen.border_color(cx))
                     .child("Running"),
             )
         });
@@ -935,6 +935,6 @@ impl WorkWorkbenchView {
         }
         sheet
             .render(cx)
-            .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
+            .border_color(NoticeTone::InfoBlue.subtle_border(cx))
     }
 }

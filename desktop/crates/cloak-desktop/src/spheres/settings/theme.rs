@@ -103,6 +103,7 @@ impl Appearance {
             layer(if dark { 0.12 } else { 0.10 })
         };
         let (hov, prs) = (layer(0.055), layer(0.095));
+        let ctrl_track = layer(if dark { 0.075 } else { 0.055 });
         let sel = if def_l {
             rgb(0xe3edff).into()
         } else {
@@ -136,8 +137,9 @@ impl Appearance {
             set_c!(sep => title_bar_border, border, window_border, input, sidebar_border, table_row_border);
             set_c!(acc => primary, button_primary, ring, caret, slider_bar, progress_bar,
                 sidebar_primary, list_active_border, list_highlight_foreground, table_active_border);
-            set_c!(card => secondary, button_secondary, list_even, list_head, tab, table_even, table_head, table_foot);
-            set_c!(hov => button_hover, secondary_hover, button_secondary_hover, muted, list_hover, table_hover);
+            set_c!(card => secondary, button_secondary, group_box, list_even, list_head, tab, table_even, table_head, table_foot);
+            set_c!(hov => button_hover, secondary_hover, button_secondary_hover, list_hover, table_hover);
+            set_c!(ctrl_track => muted);
             set_c!(prs => button_active, secondary_active, button_secondary_active);
             set_c!(over => primary_foreground, button_primary_foreground, sidebar_primary_foreground);
             set_c!(ah => primary_hover, button_primary_hover, link_hover);
@@ -145,13 +147,12 @@ impl Appearance {
             set_c!(sel => accent, list_active, table_active);
             set_c!(quiet => muted_foreground, tab_foreground, table_foot_foreground);
             set_c!(sfg => danger_foreground, warning_foreground, success_foreground);
-            (c.danger, c.danger_hover, c.danger_active) = tone(0xb42318, 0xff7168);
-            (c.warning, c.warning_hover, c.warning_active) = tone(0x994400, 0xffb340);
-            (c.success, c.success_hover, c.success_active) = tone(0x146b2c, 0x54d873);
+            (c.danger, c.danger_hover, c.danger_active) = tone(0xd92d20, 0xff453a);
+            (c.warning, c.warning_hover, c.warning_active) = tone(0xff9500, 0xff9f0a);
+            (c.success, c.success_hover, c.success_active) = tone(0x146b2c, 0x30d158);
             c.green = c.success;
             c.overlay = blk.opacity(if dark { 0.46 } else { 0.22 });
             c.button = if dark { prs } else { base };
-            c.group_box = layer(0.032);
             c.selection = acc.opacity(0.28);
             c.switch = layer(0.16);
             c.switch_thumb = wht;
@@ -161,7 +162,7 @@ impl Appearance {
                 pair(0x0068da, 0x419cff)
             };
             c.sidebar = rail;
-            c.sidebar_foreground = rail.blend(ink.opacity(0.5));
+            c.sidebar_foreground = rail.blend(ink.opacity(if dark { 0.68 } else { 0.62 }));
             c.sidebar_accent = if def_l {
                 rgb(0xcddbf3).into()
             } else {

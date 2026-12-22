@@ -60,7 +60,7 @@ use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
-    PostureBanner, Row, SectionTabs, UiSurface,
+    PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -937,9 +937,9 @@ fn provider_error_card(radius: f32, cx: &App) -> Div {
         .px_3()
         .gap_1()
         .rounded(px(radius))
-        .bg(cx.theme().secondary)
+        .bg(ThemeTokens::of(cx).card_surface)
         .border_1()
-        .border_color(rgb(NoticeTone::ErrorRed.border_hex(cx.theme().is_dark())))
+        .border_color(NoticeTone::ErrorRed.subtle_border(cx))
 }
 
 fn tor_blocked_banner(provider: &str, cx: &App) -> Div {

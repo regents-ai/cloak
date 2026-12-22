@@ -90,7 +90,7 @@ pub(crate) mod gallery {
     use crate::workspace::WorkspaceWindow;
     use cloak_ui_kit::{BrandMark, Btn, LucideIcon, NoticeTone, UiSurface};
     use gpui_kit::component::{
-        ActiveTheme as _, Sizable as _,
+        Sizable as _,
         button::{Button, ButtonVariants as _},
     };
     use gpui_kit::prelude::FluentBuilder as _;
@@ -145,7 +145,7 @@ pub(crate) mod gallery {
             .cursor_pointer()
             .on_click(cx.listener(open))
             .when(pinned, |card| {
-                let blue = Hsla::from(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())));
+                let blue: Hsla = NoticeTone::InfoBlue.border_color(cx).into();
                 card.child(
                     div()
                         .absolute()

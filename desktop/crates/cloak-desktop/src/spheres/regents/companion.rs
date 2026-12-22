@@ -22,7 +22,6 @@ use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, UiSurface,
 };
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -1843,7 +1842,7 @@ impl RegentsWorkbenchView {
             }),
             cx,
         )
-        .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
+        .border_color(NoticeTone::InfoBlue.subtle_border(cx))
         .child(chips)
         .when_some(sel, |el, a| {
             let head = format!(

@@ -2,6 +2,7 @@
 use super::SettingsUiState;
 use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
+use cloak_ui_kit::ThemeTokens;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 
@@ -111,23 +112,19 @@ impl Sections {
             .top(-px(12.))
             .size_0()
             .anchor_scroll(self.pending.clone());
-        let bar = div()
-            .absolute()
-            .left_0()
-            .top(px(3.))
-            .bottom(px(3.))
-            .w(px(3.))
-            .rounded_full()
-            .bg(cx.theme().primary);
         div()
             .id("settings-current-section")
             .relative()
             .w_full()
             .min_w_0()
             .flex_shrink_0()
+            .p(px(4.))
+            .rounded(px(ThemeTokens::RADIUS_CARD + 3.))
+            .bg(cx.theme().primary.opacity(0.06))
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.35))
             .child(pin)
             .child(content)
-            .child(bar)
             .into_any_element()
     }
 }

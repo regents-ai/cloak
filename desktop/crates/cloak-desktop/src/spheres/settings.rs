@@ -670,10 +670,10 @@ impl WorkspaceWindow {
             .rounded_full()
             .p(px(2.))
             .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().button)
+            .border_color(ThemeTokens::of(cx).divider)
+            .bg(ThemeTokens::of(cx).control_surface)
             .child(arrow(false, !can_back))
-            .child(div().h(px(14.)).w(px(1.)).bg(cx.theme().border))
+            .child(div().h(px(14.)).w(px(1.)).bg(ThemeTokens::of(cx).divider))
             .child(arrow(true, !can_fwd));
         let heading = if query.trim().is_empty() {
             meta.title
@@ -931,7 +931,9 @@ impl WorkspaceWindow {
             .h(px(41.))
             .flex_shrink_0()
             .rounded(px(ThemeTokens::RADIUS_ROW))
-            .bg(cx.theme().foreground.opacity(0.04))
+            .bg(ThemeTokens::of(cx).card_surface)
+            .border_1()
+            .border_color(ThemeTokens::of(cx).divider)
             .accessibility_label("Open Cloak main window")
             .child(hrow(9.).px(px(8.)).child(crown).child(eng_meta))
             .on_click(cx.listener(|this, _, w, cx| {

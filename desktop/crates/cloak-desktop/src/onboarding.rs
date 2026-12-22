@@ -585,7 +585,7 @@ impl WorkspaceWindow {
         }
         let idx = self.onboarding.active_index(self.active_sphere);
         let spec = &TOUR_ROUTES[idx];
-        let accent = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
+        let accent = NoticeTone::InfoBlue.border_color(cx);
         let badge = StatusPill::label(
             format!("Tour {}/{} · {}", idx + 1, TOUR_ROUTES.len(), spec.name),
             NoticeTone::InfoBlue,

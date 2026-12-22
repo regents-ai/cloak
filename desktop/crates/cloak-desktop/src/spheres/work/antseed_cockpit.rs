@@ -212,7 +212,7 @@ fn cell_bg(lvl: u8, dark: bool, cx: &App) -> Hsla {
         (3, false) => 0.70,
         _ => 1.0,
     };
-    Hsla::from(rgb(LiveGreen.border_hex(dark))).opacity(a)
+    Hsla::from(LiveGreen.border_color(cx)).opacity(a)
 }
 
 #[cfg(feature = "pack-p2p-serving")]

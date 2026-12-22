@@ -663,7 +663,7 @@ pub(crate) fn render_wrapped_url_row(
                         .min_w_0()
                         .cursor_pointer()
                         .text_xs()
-                        .text_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
+                        .text_color(NoticeTone::InfoBlue.border_color(cx))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(click_url.clone()));
                             this.set_local_status_notice(

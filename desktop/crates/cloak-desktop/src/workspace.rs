@@ -1808,8 +1808,8 @@ impl WorkspaceWindow {
         let paranoid_ep = format!("http://127.0.0.1:{door_port}/v1/cloak/paranoid/status");
         let (icon_only, vertical) = (layout == LayoutTier::Medium, layout == LayoutTier::Wide);
         let dark = cx.theme().is_dark();
-        let orange: Hsla = rgb(NoticeTone::SecurityOrange.border_hex(dark)).into();
-        let green: Hsla = rgb(NoticeTone::LiveGreen.border_hex(dark)).into();
+        let orange: Hsla = NoticeTone::SecurityOrange.border_color(cx).into();
+        let green: Hsla = NoticeTone::LiveGreen.border_color(cx).into();
         let purple: Hsla = rgb(if dark { 0xdb34f2 } else { 0xcb30e0 }).into();
         let (profile_lbl, profile_dot) = if door.paranoid.enabled {
             let degraded = door.paranoid.status.missing_prerequisite.is_some()
@@ -3136,7 +3136,11 @@ fn sigil_posture(
             SecurityProfile::AnonCloud => (
                 LucideIcon::Shield,
                 Format::pick(tor, "Tor", "Tor off"),
-                if tor { 0x56B4E9u32 } else { orange },
+                if tor {
+                    NoticeTone::InfoBlue.border_hex(dark)
+                } else {
+                    orange
+                },
                 tor,
                 door.running,
             ),

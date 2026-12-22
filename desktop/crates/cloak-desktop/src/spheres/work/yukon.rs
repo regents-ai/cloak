@@ -1247,7 +1247,7 @@ impl YukonPanelView {
                 .max_w(px(28.))
                 .h(px(h))
                 .rounded_sm()
-                .bg(pt_color(pt.promoted, pt.is_record))
+                .bg(pt_color(pt.promoted, pt.is_record, cx))
                 .when(self.ui.receipt == Some(pt.id), |d| {
                     d.border_2().border_color(cx.theme().foreground)
                 });
@@ -1680,11 +1680,11 @@ fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) ->
 }
 
 #[cfg(feature = "pack-work-markets")]
-fn pt_color(promo: bool, front: bool) -> Rgba {
+fn pt_color(promo: bool, front: bool, cx: &App) -> Rgba {
     match (promo, front) {
-        (true, _) => rgb(0x16a34a),
-        (_, true) => rgb(0x007aff),
-        _ => rgb(0x6b7280),
+        (true, _) => LiveGreen.border_color(cx),
+        (_, true) => InfoBlue.border_color(cx),
+        _ => Neutral.border_color(cx),
     }
 }
 

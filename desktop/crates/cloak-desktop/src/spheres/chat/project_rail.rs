@@ -12,7 +12,7 @@ use cloak_ui_kit::{
     BrandMark, Btn, EmptyState, Format, InspectorDrawer, LucideIcon, NavTreeRow, NoticeTone,
     ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -98,7 +98,7 @@ fn diff_jump_card(p: &StagedPatch, fw: bool, ctx: &ChatCtx, cx: &App) -> Statefu
         .p_2()
         .gap_1p5()
         .bg(ThemeTokens::of(cx).canvas)
-        .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
+        .border_color(NoticeTone::InfoBlue.subtle_border(cx))
         .child(banner(
             NoticeTone::InfoBlue,
             "Sandboxed Diff Review",

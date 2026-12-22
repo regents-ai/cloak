@@ -367,8 +367,8 @@ impl WorkspaceWindow {
         let thumbs = h_flex()
             .w_full()
             .min_w_0()
-            .px(px(10.))
-            .py(px(14.))
+            .px_3()
+            .py_3()
             .gap(px(18.))
             .items_start()
             .when(narrow, |r| r.flex_col())
@@ -406,18 +406,25 @@ impl WorkspaceWindow {
         let customize = Button::new("iface-customize-sidebar")
             .ghost()
             .w_full()
-            .h(px(36.))
-            .px(px(10.))
+            .h_auto()
+            .px_3()
+            .py_2p5()
             .disabled(dis)
             .accessibility_id("iface-customize-sidebar")
             .accessibility_label("Customize sidebar")
             .child(
-                hrow(5.)
-                    .child(div().text_size(px(13.)).child("Customize sidebar"))
+                hrow(6.)
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_medium()
+                            .child("Customize sidebar"),
+                    )
                     .child(div().flex_1())
                     .child(
                         muted(
-                            11.,
+                            12.,
                             format!("{shown} of {} visible", workspaces().count()),
                             cx,
                         )
@@ -429,12 +436,15 @@ impl WorkspaceWindow {
                     ),
             )
             .on_click(cx.listener(|this, _, w, cx| this.customize_sidebar(w, cx)));
+        let tok = ThemeTokens::of(cx);
         let density_ctrl = h_flex()
             .flex_wrap()
             .p(px(3.))
-            .gap(px(4.))
-            .rounded_full()
-            .bg(cx.theme().foreground.opacity(0.06))
+            .gap(px(3.))
+            .rounded(px(ThemeTokens::RADIUS_ROW))
+            .bg(tok.control_surface)
+            .border_1()
+            .border_color(tok.divider)
             .children(PaneDensityPref::ALL.iter().copied().map(|v| {
                 let ic = if v == PaneDensityPref::Compact {
                     LucideIcon::Columns2
