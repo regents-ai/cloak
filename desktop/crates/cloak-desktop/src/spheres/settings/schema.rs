@@ -626,6 +626,7 @@ pub struct SettingsUiState {
     pub bound_window_id: Option<WindowId>,
     pub parent: Option<WeakEntity<WorkspaceWindow>>,
     pub inputs: Option<SettingsInputs>,
+    inputs_window_id: Option<WindowId>,
     _subs: Vec<Subscription>,
     input_subs: Vec<Subscription>,
     pub(super) async_slots: [SlotState; 5],
@@ -693,6 +694,7 @@ impl SettingsUiState {
             bound_window_id: None,
             parent: None,
             inputs: None,
+            inputs_window_id: None,
             _subs: Vec::new(),
             input_subs: Vec::new(),
             async_slots: Default::default(),
@@ -1269,7 +1271,7 @@ impl SettingsGlobal {
         let _ = Self::ensure(wid, db, cx);
         if let Some(p) = parent {
             Self::with_win(cx, wid, |s| {
-                s.parent.get_or_insert(p);
+                s.parent = Some(p);
             });
         }
         let live = w.window_handle().window_id();
@@ -1294,6 +1296,7 @@ impl SettingsGlobal {
         });
         Self::with_win(cx, wid, |s| {
             s.bound_window_id = Some(live);
+            s._subs.clear();
             s._subs.push(sub);
         });
     }
@@ -1325,7 +1328,15 @@ impl SettingsGlobal {
         cx: &mut App,
     ) {
         let _ = Self::ensure(wid, db, cx);
-        if Self::win(cx, wid).is_some_and(|s| s.inputs.is_none()) {
+        let live_win = window.window_handle().window_id();
+        let parent_id = parent.entity_id();
+        let needs_mount = Self::win(cx, wid).is_some_and(|s| {
+            s.inputs.is_none()
+                || s.inputs_window_id != Some(live_win)
+                || s.parent.as_ref().map(|p| p.entity_id()) != Some(parent_id)
+        });
+        if needs_mount {
+            Self::sync_inputs(wid, None, cx);
             let init = cx.global::<Self>().windows[wid].l.drafts.clone();
             let mut subs = Vec::with_capacity(7);
             let h = window.window_handle();
@@ -1363,23 +1374,31 @@ impl SettingsGlobal {
             });
             Self::with_win(cx, wid, |s| {
                 s.parent = Some(parent);
-                if s.inputs.is_none() {
-                    s.inputs = Some(inputs);
-                    s.input_subs = subs;
-                }
+                s.inputs = Some(inputs);
+                s.inputs_window_id = Some(live_win);
+                s.input_subs = subs;
             });
         } else {
             Self::with_win(cx, wid, |s| {
-                s.parent.get_or_insert(parent);
+                s.parent = Some(parent);
             });
         }
         Self::sync_inputs(wid, Some(window), cx);
     }
 
-    pub(super) fn unmount_panel(wid: &str, cx: &mut App) {
+    pub(super) fn unmount_panel(wid: &str, panel_window_id: Option<WindowId>, cx: &mut App) {
+        if !Self::win(cx, wid)
+            .is_some_and(|u| panel_window_id.is_none_or(|id| u.inputs_window_id == Some(id)))
+        {
+            return;
+        }
         Self::sync_inputs(wid, None, cx);
         Self::with_win(cx, wid, |u| {
+            if panel_window_id.is_some_and(|id| u.inputs_window_id != Some(id)) {
+                return;
+            }
             u.inputs = None;
+            u.inputs_window_id = None;
             u.input_subs.clear();
             u.l.sections = Default::default();
             u.l.recording_shortcut_id = None;
@@ -1575,6 +1594,7 @@ impl SettingsGlobal {
                     ui.popout_chat.close_on_lock(&mut ui.chrome_manager);
                     ui.async_slots.iter_mut().for_each(SlotState::invalidate);
                     ui.inputs = None;
+                    ui.inputs_window_id = None;
                     ui.input_subs.clear();
                     ui.l = LockClearedState::default();
                     if let Some(p) = g.prefs_by_path.get(&ui.prefs_path) {

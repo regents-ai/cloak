@@ -69,15 +69,50 @@ enum Review {
 struct Windows {
     editors: Vec<WeakEntity<SavedWork>>,
     quitting: bool,
+    quit_pending: bool,
     review: BTreeMap<Review, AnyWindowHandle>,
 }
 impl Global for Windows {}
+impl Windows {
+    fn ensure(cx: &mut App) {
+        if !cx.has_global::<Self>() {
+            cx.set_global(Self::default());
+            cx.on_window_closed(|cx, id| {
+                cx.global_mut::<Self>()
+                    .review
+                    .retain(|_, o| o.window_id() != id);
+            })
+            .detach();
+        }
+    }
+}
 
 fn is_unlocked(s: &DesktopService) -> bool {
     s.snapshot().is_ok_and(|s| !s.locked)
 }
-fn is_quitting(cx: &App) -> bool {
-    cx.global::<Windows>().quitting
+pub(super) fn is_quitting(cx: &App) -> bool {
+    cx.try_global::<Windows>()
+        .is_some_and(|w| w.quitting || w.quit_pending)
+}
+pub(super) fn has_quit_review(w: &mut Window, cx: &mut App) -> bool {
+    let Some(owner) = cx
+        .try_global::<Windows>()
+        .and_then(|g| g.review.get(&Review::Quit).copied())
+    else {
+        return false;
+    };
+    let open = if owner == w.window_handle() {
+        w.has_active_dialog(cx)
+    } else {
+        match owner.update(cx, |_, w, cx| w.has_active_dialog(cx)) {
+            Ok(open) => open,
+            Err(_) => cx.windows().contains(&owner),
+        }
+    };
+    if !open {
+        cx.global_mut::<Windows>().review.remove(&Review::Quit);
+    }
+    open
 }
 
 fn focus_existing(
@@ -95,15 +130,16 @@ fn focus_existing(
     if cur == Some(owner) {
         return w.is_some_and(|w| w.has_active_dialog(cx));
     }
-    let open = owner
-        .update(cx, |_, w, cx| {
-            let open = w.has_active_dialog(cx);
-            if open {
-                w.activate_window();
-            }
-            open
-        })
-        .unwrap_or(false);
+    let open = match owner.update(cx, |_, w, cx| {
+        let open = w.has_active_dialog(cx);
+        if open {
+            w.activate_window();
+        }
+        open
+    }) {
+        Ok(open) => open,
+        Err(_) => cx.windows().contains(&owner),
+    };
     if !open {
         cx.global_mut::<Windows>().review.remove(key);
     }
@@ -200,6 +236,8 @@ enum BarCmd {
     Waiting,
 }
 
+type DeferredCloseHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 pub(crate) struct SavedWork {
     service: DesktopService,
     secondary: bool,
@@ -215,6 +253,7 @@ pub(crate) struct SavedWork {
     debounce: Option<Task<()>>,
     writing: Option<String>,
     closing: Option<CloseIntent>,
+    on_deferred_close: Option<DeferredCloseHandler>,
     submits: BTreeMap<String, Submit>,
     message: Option<String>,
     editing: BTreeMap<String, QuestionEdit>,
@@ -247,15 +286,7 @@ impl SavedWork {
         w: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        if !cx.has_global::<Windows>() {
-            cx.set_global(Windows::default());
-            cx.on_window_closed(|cx, id| {
-                cx.global_mut::<Windows>()
-                    .review
-                    .retain(|_, o| o.window_id() != id)
-            })
-            .detach();
-        }
+        Windows::ensure(cx);
         let ed = cx.new(|cx: &mut Context<Self>| {
             let events = service.subscribe_events(None);
             let locked = !is_unlocked(&service);
@@ -298,6 +329,7 @@ impl SavedWork {
                 debounce: None,
                 writing: None,
                 closing: None,
+                on_deferred_close: None,
                 submits: BTreeMap::new(),
                 message: None,
                 editing: BTreeMap::new(),
@@ -621,10 +653,22 @@ impl SavedWork {
             if let Some(intent) = self.closing.take()
                 && self.prepare_close(intent, w, cx)
             {
-                if intent == CloseIntent::Dock {
-                    super::popout::set_pending_dock(&self.thread_id, true, cx);
+                if let Some(finish) = self.on_deferred_close.clone() {
+                    self.closing = Some(intent);
+                    let (ed, win) = (cx.weak_entity(), self.window);
+                    cx.defer(move |cx| {
+                        let _ = cx.update_window(win, |_, w, cx| {
+                            let ok = ed
+                                .update(cx, |e, _| e.closing.take() == Some(intent))
+                                .unwrap_or(false);
+                            if ok {
+                                finish(intent == CloseIntent::Dock, w, cx);
+                            }
+                        });
+                    });
+                } else {
+                    w.remove_window();
                 }
-                w.remove_window();
             }
             return;
         };
@@ -1129,6 +1173,15 @@ before requesting this action again."
             || inp.value() != self.displayed
             || self.editing.values().any(|e| e.changed(cx))
     }
+    pub(super) fn set_on_deferred_close(
+        &mut self,
+        f: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) {
+        self.on_deferred_close = Some(Rc::new(f));
+    }
+    pub(super) fn has_pending_close(&self) -> bool {
+        self.closing == Some(CloseIntent::Close)
+    }
     pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.prepare_close(CloseIntent::Close, w, cx)
     }
@@ -1142,22 +1195,14 @@ before requesting this action again."
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.closing = None;
         self.capture(w, cx);
-        if is_quitting(cx) {
+        let prev = self.closing.take();
+        if is_quitting(cx) || has_quit_review(w, cx) {
             return false;
         }
-        if let Some(&h) = cx.global::<Windows>().review.get(&Review::Quit) {
-            let open = if h == self.window {
-                w.has_active_dialog(cx)
-            } else {
-                h.update(cx, |_, w, cx| w.has_active_dialog(cx))
-                    .unwrap_or(false)
-            };
-            if open {
-                return false;
-            }
-            cx.global_mut::<Windows>().review.remove(&Review::Quit);
+        if intent == CloseIntent::Dock && prev == Some(CloseIntent::Close) {
+            self.closing = prev;
+            return false;
         }
         if intent == CloseIntent::Close
             && !cloak_platform::PlatformCapabilities::current().supports_dock_reopen_without_windows
@@ -2032,15 +2077,16 @@ fn live_editors(cx: &App) -> Vec<Entity<SavedWork>> {
 
 fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
     let (mut waiting, mut issues) = (false, Unwritten::default());
+    let clear_pending = drain || is_quitting(cx);
     for ed in live_editors(cx) {
         let _ = ed.read(cx).window.update(cx, |_, w, cx| {
             ed.update(cx, |e, cx| {
-                if drain {
+                if clear_pending {
                     e.closing = None;
                     e.submits.clear();
-                    if !e.locked {
-                        e.sync(w, cx);
-                    }
+                }
+                if drain && !e.locked {
+                    e.sync(w, cx);
                 }
                 waiting |= e.writing.is_some();
                 let inp = e.input.read(cx);
@@ -2072,16 +2118,21 @@ fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
 }
 
 pub fn request_quit(service: DesktopService, cx: &mut App) {
+    Windows::ensure(cx);
+    if is_quitting(cx) {
+        return;
+    }
+    cx.global_mut::<Windows>().quit_pending = true;
     cx.defer(move |cx| {
-        if !cx.default_global::<Windows>().quitting
-            && !focus_existing(&Review::Quit, None, None, cx)
-        {
+        cx.global_mut::<Windows>().quit_pending = false;
+        if !cx.global::<Windows>().quitting && !focus_existing(&Review::Quit, None, None, cx) {
             settle(service, None, cx);
         }
     });
 }
 
 fn settle(svc: DesktopService, discard: Option<Rc<Unwritten>>, cx: &mut App) {
+    Windows::ensure(cx);
     cx.global_mut::<Windows>().quitting = true;
     cx.refresh_windows();
     cx.spawn(async move |cx| {
@@ -2243,9 +2294,18 @@ fn quit_dialog(
         let act = |discard: bool| {
             let (it, s) = (items.clone(), svc.clone());
             move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
+                if is_quitting(cx) {
+                    return;
+                }
                 close_review(w, cx);
                 let (s, prev) = (s.clone(), discard.then(|| it.clone()));
-                cx.defer(move |cx| settle(s, prev, cx));
+                cx.global_mut::<Windows>().quit_pending = true;
+                cx.defer(move |cx| {
+                    cx.global_mut::<Windows>().quit_pending = false;
+                    if !cx.global::<Windows>().quitting {
+                        settle(s, prev, cx);
+                    }
+                });
             }
         };
         let mut acts = UiSurface::row_wrap().gap_2();

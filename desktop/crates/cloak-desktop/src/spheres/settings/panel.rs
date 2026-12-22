@@ -22,7 +22,9 @@ pub(crate) enum Presentation {
     Inline,
     Closed,
     AfterUnlock,
-    Opening,
+    Opening {
+        main: AnyWindowHandle,
+    },
     Open {
         main: AnyWindowHandle,
         panel: AnyWindowHandle,
@@ -31,16 +33,32 @@ pub(crate) enum Presentation {
 
 struct SettingsWindow {
     parent: WeakEntity<WorkspaceWindow>,
-    _main_closed: Subscription,
+    main: AnyWindowHandle,
+    closing: bool,
+    _win_closed: Subscription,
 }
 
 impl Render for SettingsWindow {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(parent) = self
-            .parent
-            .upgrade()
-            .filter(|p| !p.read(cx).session.read(cx).locked)
-        else {
+        let my_id = w.window_handle().window_id();
+        let parent = (!self.closing && cx.windows().contains(&self.main))
+            .then(|| self.parent.upgrade())
+            .flatten()
+            .filter(|p| {
+                let ws = p.read(cx);
+                !ws.session.read(cx).locked
+                    && match ws.settings_presentation {
+                        Presentation::Opening { main } => main == self.main,
+                        Presentation::Open { main, panel } => {
+                            main == self.main && panel.window_id() == my_id
+                        }
+                        Presentation::Inline | Presentation::Closed | Presentation::AfterUnlock => {
+                            false
+                        }
+                    }
+            });
+        let Some(parent) = parent else {
+            self.closing = true;
             w.remove_window();
             return div();
         };
@@ -56,6 +74,24 @@ impl WorkspaceWindow {
         self.settings_presentation = Presentation::Closed;
     }
 
+    pub(super) fn is_detached_settings_window(&self, w: &Window) -> bool {
+        match self.settings_presentation {
+            Presentation::Opening { main } => main.window_id() != w.window_handle().window_id(),
+            Presentation::Open { panel, .. } => panel.window_id() == w.window_handle().window_id(),
+            Presentation::Inline | Presentation::Closed | Presentation::AfterUnlock => false,
+        }
+    }
+
+    fn detach_panel(&mut self, panel_id: WindowId, cx: &mut Context<Self>) {
+        if matches!(
+            self.settings_presentation,
+            Presentation::Open { panel, .. } if panel.window_id() == panel_id
+        ) {
+            self.settings_presentation = Presentation::Closed;
+        }
+        SettingsGlobal::unmount_panel(&self.window_id, Some(panel_id), cx);
+    }
+
     pub(crate) fn select_settings_tab(&self, sub: SettingsSubRoute, cx: &mut Context<Self>) {
         self.update_settings_ui(cx, |ui| ui.select_tab(sub));
     }
@@ -68,7 +104,7 @@ impl WorkspaceWindow {
             return true;
         }
         match self.settings_presentation {
-            Presentation::Opening => return true,
+            Presentation::Opening { .. } => return true,
             Presentation::Open { panel, .. }
                 if panel.window_id() == w.window_handle().window_id()
                     || cx
@@ -76,6 +112,9 @@ impl WorkspaceWindow {
                         .is_ok() =>
             {
                 return true;
+            }
+            Presentation::Open { panel, .. } => {
+                SettingsGlobal::unmount_panel(&self.window_id, Some(panel.window_id()), cx);
             }
             _ => {}
         }
@@ -88,7 +127,7 @@ impl WorkspaceWindow {
         let (main, dir, parent) = (w.window_handle(), self.service.data_dir(), cx.weak_entity());
         let (display_id, bounds) = load_clamped_window_bounds(&dir, FRAME, cx);
         self.update_settings_ui(cx, |s| s.login_item = cloak_platform::LoginItem::current());
-        self.settings_presentation = Presentation::Opening;
+        self.settings_presentation = Presentation::Opening { main };
         let opts = WindowOptions {
             display_id,
             window_bounds: Some(bounds),
@@ -102,12 +141,13 @@ impl WorkspaceWindow {
         };
         let task = gpui_kit::open_window(opts, cx, move |w, cx| {
             let panel = w.window_handle();
+            let panel_id = panel.window_id();
             let view = cx.new(|cx: &mut Context<SettingsWindow>| {
                 if let Some(ws) = parent.upgrade() {
                     cx.observe(&ws, |_, _, cx| cx.notify()).detach();
                 }
                 cx.observe_window_activation(w, |p, w, cx| {
-                    if w.is_window_active() {
+                    if w.is_window_active() && !p.closing && cx.windows().contains(&p.main) {
                         let _ = p.parent.update(cx, |ws, cx| {
                             let l = cloak_platform::LoginItem::current();
                             ws.update_settings_ui(cx, |s| s.login_item = l);
@@ -115,29 +155,24 @@ impl WorkspaceWindow {
                     }
                 })
                 .detach();
-                let main_closed = cx.on_window_closed(move |cx, closed| {
+                let owner_close = parent.clone();
+                let win_closed = cx.on_window_closed(move |cx, closed| {
                     if closed == main.window_id() {
                         let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                    } else if closed == panel_id {
+                        let _ = owner_close.update(cx, |ws, cx| ws.detach_panel(panel_id, cx));
                     }
                 });
-                let owner = parent.clone();
+                let owner_release = parent.clone();
                 cx.on_release(move |_, cx| {
-                    let _ = owner.update(cx, |ws, cx| {
-                        let open = matches!(
-                            ws.settings_presentation,
-                            Presentation::Open { panel: c, .. }
-                                if c.window_id() == panel.window_id()
-                        );
-                        if open {
-                            ws.settings_presentation = Presentation::Closed;
-                            SettingsGlobal::unmount_panel(&ws.window_id, cx);
-                        }
-                    });
+                    let _ = owner_release.update(cx, |ws, cx| ws.detach_panel(panel_id, cx));
                 })
                 .detach();
                 SettingsWindow {
                     parent,
-                    _main_closed: main_closed,
+                    main,
+                    closing: false,
+                    _win_closed: win_closed,
                 }
             });
             attach_window_frame_persistence(&view, dir, FRAME, w, cx);
@@ -145,32 +180,61 @@ impl WorkspaceWindow {
         });
         cx.spawn(async move |owner, cx| {
             let opened = task.await;
-            let _ = owner.update(cx, |ws, cx| match opened {
-                Ok((panel, _)) => {
-                    ws.settings_presentation = Presentation::Open { main, panel };
-                    if ws.session.read(cx).locked {
-                        ws.close_settings_window(cx);
-                    } else {
+            let panel_if_ok = opened.as_ref().ok().map(|(panel, _)| *panel);
+            let updated = owner.update(cx, |ws, cx| {
+                let opening_this = matches!(
+                    ws.settings_presentation,
+                    Presentation::Opening { main: m } if m == main
+                );
+                match opened {
+                    Ok((panel, _)) => {
+                        let main_live = cx.windows().contains(&main);
+                        let panel_live = cx.windows().contains(&panel);
+                        if !main_live || !panel_live || ws.session.read(cx).locked || !opening_this
+                        {
+                            if opening_this {
+                                ws.settings_presentation = Presentation::Closed;
+                            }
+                            if panel_live {
+                                cx.defer(move |cx| {
+                                    let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+                                });
+                            }
+                            SettingsGlobal::unmount_panel(
+                                &ws.window_id,
+                                Some(panel.window_id()),
+                                cx,
+                            );
+                            return;
+                        }
+                        ws.settings_presentation = Presentation::Open { main, panel };
                         let focus = ws.settings_entry(cx).0.focus_handle.clone();
                         let _ = cx.update_window(panel, |_, w, cx| {
                             w.focus(&focus, cx);
                             w.activate_window();
                         });
                     }
-                }
-                Err(_) => {
-                    ws.settings_presentation = Presentation::Closed;
-                    let _ = cx.update_window(main, |_, w, cx| {
-                        w.prompt(
-                            PromptLevel::Warning,
-                            "Couldn’t open Settings",
-                            None,
-                            &["OK"],
-                            cx,
-                        )
-                    });
+                    Err(_) => {
+                        if opening_this {
+                            ws.settings_presentation = Presentation::Closed;
+                        }
+                        let _ = cx.update_window(main, |_, w, cx| {
+                            w.prompt(
+                                PromptLevel::Warning,
+                                "Couldn’t open Settings",
+                                None,
+                                &["OK"],
+                                cx,
+                            )
+                        });
+                    }
                 }
             });
+            if updated.is_err()
+                && let Some(panel) = panel_if_ok
+            {
+                let _ = cx.update_window(panel, |_, w, _| w.remove_window());
+            }
         })
         .detach();
         true

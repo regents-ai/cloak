@@ -939,25 +939,22 @@ impl WindowStore {
             if closed_id != live_id {
                 return;
             }
-            let (key, cb) = (close_key.clone(), on_close.clone());
-            cx.defer(move |cx| {
-                if let Some(mut val) = cx
-                    .has_global::<G>()
-                    .then(|| {
-                        cx.update_global::<G, Option<T>>(|g, _| {
-                            let s = g.store_mut();
-                            if s.bound_windows.get(&key) != Some(&closed_id) {
-                                return None;
-                            }
-                            s.bound_windows.remove(&key);
-                            s.evict(&key)
-                        })
+            if let Some(mut val) = cx
+                .has_global::<G>()
+                .then(|| {
+                    cx.update_global::<G, Option<T>>(|g, _| {
+                        let s = g.store_mut();
+                        if s.bound_windows.get(&close_key) != Some(&closed_id) {
+                            return None;
+                        }
+                        s.bound_windows.remove(&close_key);
+                        s.evict(&close_key)
                     })
-                    .flatten()
-                {
-                    cb(&mut val, cx);
-                }
-            });
+                })
+                .flatten()
+            {
+                on_close(&mut val, cx);
+            }
         });
         let s = cx.default_global::<G>().store_mut();
         let prev = s

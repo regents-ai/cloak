@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Closing Settings or returning a chat to its main window now keeps the right editor and respects an unfinished quit.
 - Saved chats remember the selected model after an interrupted first answer. Viewing history no longer checks the keyring on every refresh.
 - Retry save now remembers a failed request to start saving a chat. You can retry without resending the question.
 

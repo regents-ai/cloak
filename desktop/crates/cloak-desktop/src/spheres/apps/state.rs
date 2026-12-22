@@ -998,10 +998,6 @@ pub fn door_status_label(
 cloak_ui_kit::impl_window_store_global!(tuple pub AppsSphereGlobal, AppsUiState);
 
 impl AppsSphereGlobal {
-    pub fn ensure_window_eviction(window_id: &str, window: &mut Window, cx: &mut App) {
-        WindowStore::ensure_eviction::<AppsUiState, Self>(window_id, window, cx);
-    }
-
     pub fn bind_window_lifecycle(
         window_id: &str,
         session_entity: &Entity<AppSession>,
@@ -1010,7 +1006,18 @@ impl AppsSphereGlobal {
         cx: &mut Context<WorkspaceWindow>,
     ) {
         let live_id = window.window_handle().window_id();
-        Self::ensure_window_eviction(window_id, window, cx);
+        let svc = service.clone();
+        WindowStore::ensure_eviction_with::<AppsUiState, Self>(
+            window_id,
+            window,
+            cx,
+            move |state, cx| {
+                if let Some(banner) = state.one_time_lease.take() {
+                    banner.wipe();
+                }
+                state.lease_clipboard.scrub(&svc, cx);
+            },
+        );
         if cx
             .default_global::<Self>()
             .0
@@ -1021,20 +1028,7 @@ impl AppsSphereGlobal {
         {
             return;
         }
-        let (wid_c, svc_c, wid) = (window_id.to_owned(), service.clone(), window_id.to_owned());
-        let close_sub = cx.on_window_closed(move |cx, closed| {
-            if closed == live_id
-                && let Some((b, clip)) = cx
-                    .try_global::<Self>()
-                    .and_then(|g| g.0.windows.get(&wid_c))
-                    .map(|st| (st.one_time_lease.clone(), st.lease_clipboard.clone()))
-            {
-                if let Some(b) = b {
-                    b.wipe();
-                }
-                clip.scrub(&svc_c, cx);
-            }
-        });
+        let wid = window_id.to_owned();
         let sub = cx.observe(session_entity, move |this, sess_ent, cx| {
             let stamp = stamp_from_session(sess_ent.read(cx));
             let st = cx.default_global::<Self>().0.entry_mut(&wid);
@@ -1054,7 +1048,7 @@ impl AppsSphereGlobal {
         });
         cx.default_global::<Self>()
             .0
-            .extend_subscriptions(window_id, [close_sub, sub]);
+            .extend_subscriptions(window_id, [sub]);
     }
 }
 

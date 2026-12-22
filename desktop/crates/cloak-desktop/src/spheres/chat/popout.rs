@@ -80,6 +80,9 @@ struct PopOutGlobal {
 }
 impl Global for PopOutGlobal {}
 impl PopOutGlobal {
+    fn is_quitting(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|g| g.quitting) || super::saved_work::is_quitting(cx)
+    }
     fn entry<'a>(tid: &str, cx: &'a App) -> Option<&'a PopOutEntry> {
         cx.try_global::<Self>()?.entries.get(tid)
     }
@@ -113,7 +116,8 @@ pub(super) fn set_pending_dock(tid: &str, pending: bool, cx: &mut App) {
     });
 }
 fn ensure_main_for_dock(svc: &DesktopService, tid: &str, cx: &mut App) -> bool {
-    let reopen = crate::workspace::pick_live_workspace_target(cx).is_none()
+    let reopen = !PopOutGlobal::is_quitting(cx)
+        && crate::workspace::pick_live_workspace_target(cx).is_none()
         && is_unlocked(svc)
         && svc.workspace_thread_by_id(tid).is_some();
     if reopen {
@@ -145,11 +149,12 @@ fn restore_thread(
 }
 
 pub fn has_pending_dock_for_window(closed_id: WindowId, cx: &App) -> bool {
-    cx.try_global::<PopOutGlobal>().is_some_and(|g| {
-        g.entries
-            .values()
-            .any(|e| e.window_id == closed_id && e.pending_dock)
-    })
+    !PopOutGlobal::is_quitting(cx)
+        && cx.try_global::<PopOutGlobal>().is_some_and(|g| {
+            g.entries
+                .values()
+                .any(|e| e.window_id == closed_id && e.pending_dock)
+        })
 }
 pub(crate) fn is_thread_popped_out(tid: &str, cx: &App) -> bool {
     PopOutGlobal::entry(tid, cx).is_some()
@@ -185,6 +190,9 @@ fn focus_in_main(
     cx: &mut App,
 ) {
     cx.defer(move |cx| {
+        if PopOutGlobal::is_quitting(cx) {
+            return;
+        }
         cx.activate(true);
         let target = crate::workspace::pick_live_workspace_target(cx)
             .or_else(|| fb_e.upgrade().map(|_| (fb_h, fb_e)));
@@ -209,6 +217,9 @@ fn focus_in_main(
 }
 
 pub(crate) fn dock_focused_popout_if_active(cx: &mut App) -> bool {
+    if PopOutGlobal::is_quitting(cx) {
+        return false;
+    }
     let Some(g) = cx.try_global::<PopOutGlobal>() else {
         return false;
     };
@@ -294,7 +305,8 @@ pub fn close_all_popouts_for_lock(cx: &mut App) {
         g.main_scrolls.clear();
         g.ret_scrolls.clear();
         let (mut close, mut hide) = (Vec::new(), Vec::new());
-        for (tid, entry) in std::mem::take(&mut g.entries) {
+        for (tid, mut entry) in std::mem::take(&mut g.entries) {
+            entry.pending_dock = false;
             if entry
                 .view
                 .upgrade()
@@ -374,6 +386,9 @@ fn dock_from_main(
     main_w: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
 ) -> bool {
+    if PopOutGlobal::is_quitting(cx) || super::saved_work::has_quit_review(main_w, cx) {
+        return false;
+    }
     let Some((h, v)) = PopOutGlobal::entry(tid, cx).map(PopOutEntry::target) else {
         return false;
     };
@@ -384,7 +399,14 @@ fn dock_from_main(
                 .unwrap_or(true);
             if ok {
                 pw.remove_window();
-            } else {
+            } else if !PopOutGlobal::is_quitting(cx)
+                && v.read_with(cx, |p, cx| {
+                    !p.closed_cleanly
+                        && is_unlocked(&p.service)
+                        && !p.editor.read(cx).has_pending_close()
+                })
+                .unwrap_or(false)
+            {
                 pw.activate_window();
             }
             ok
@@ -393,7 +415,13 @@ fn dock_from_main(
     if !ok {
         return false;
     }
-    if let Some(e) = cx.global_mut::<PopOutGlobal>().entries.remove(tid) {
+    if let Some(e) = PopOutGlobal::with_mut(cx, |g, _| {
+        (g.entries.get(tid)?.handle == h)
+            .then(|| g.entries.remove(tid))
+            .flatten()
+    })
+    .flatten()
+    {
         e.save_frame();
     }
     restore_thread(ws, tid, main_w, cx);
@@ -424,12 +452,13 @@ fn register_opened(
     cx: &mut App,
 ) {
     PopOutGlobal::ensure(cx);
+    let saved_quitting = super::saved_work::is_quitting(cx);
     let cur = cx.update_global::<PopOutGlobal, _>(|g, _| {
         let ok = g.opening.get(&tid) == Some(&seqs.0);
         if ok {
             g.opening.remove(&tid);
         }
-        ok && g.lock_gen == seqs.1 && !g.quitting
+        ok && g.lock_gen == seqs.1 && !g.quitting && !saved_quitting
     });
     let Ok((win_h, view)) = opened else { return };
     if !cur || svc.workspace_thread_by_id(&tid).is_none() || !is_unlocked(&svc) {
@@ -452,6 +481,7 @@ fn register_opened(
         if closed_id != live_id {
             return;
         }
+        let saved_quitting = super::saved_work::is_quitting(cx);
         let rem = PopOutGlobal::with_mut(cx, |g, _| {
             (g.entries.get(&tid_c)?.window_id == closed_id)
                 .then(|| g.entries.remove(&tid_c).map(|e| (e, g.quitting)))
@@ -460,7 +490,7 @@ fn register_opened(
         .flatten();
         let Some((e, quitting)) = rem else { return };
         e.save_frame();
-        if !e.pending_dock || quitting {
+        if !e.pending_dock || quitting || saved_quitting || !is_unlocked(&svc) {
             notify_parent(e.parent_window, cx);
         } else if !ensure_main_for_dock(&svc, &tid_c, cx) {
             focus_in_main(
@@ -498,7 +528,11 @@ fn popout_or_focus(
     cx: &mut Context<WorkspaceWindow>,
 ) -> bool {
     let svc = &ws.service;
-    if tid.is_empty() || svc.workspace_thread_by_id(tid).is_none() {
+    if tid.is_empty()
+        || PopOutGlobal::is_quitting(cx)
+        || super::saved_work::has_quit_review(main_w, cx)
+        || svc.workspace_thread_by_id(tid).is_none()
+    {
         return false;
     }
     PopOutGlobal::ensure(cx);
@@ -617,6 +651,18 @@ impl PopOutChatWindow {
             w,
             cx,
         );
+        let wd = cx.weak_entity();
+        editor.update(cx, |e, _| {
+            e.set_on_deferred_close(move |dock, w, cx| {
+                let _ = wd.update(cx, |this, cx| {
+                    if dock {
+                        this.dock_self(w, cx);
+                    } else if !this.closed_cleanly && this.request_close(w, cx) {
+                        w.remove_window();
+                    }
+                });
+            });
+        });
         let mut scroller = TranscriptScroller::new(cx);
         if let Some(t) = init {
             scroller.sync(&t.messages, t.messages.len(), spec.initial_scroll, cx);
@@ -709,6 +755,7 @@ impl PopOutChatWindow {
         cx.notify();
     }
     fn close_now(&mut self, w: &mut Window, cx: &mut App) {
+        self.closed_cleanly = true;
         set_pending_dock(&self.thread_id, false, cx);
         self._stream_task = None;
         w.remove_window();
@@ -717,10 +764,14 @@ impl PopOutChatWindow {
         self.closed_cleanly = true;
         let frame = PersistedWindowFrame::capture_windowed(w, cx);
         let pos = self.scroller.position(cx);
-        let rem = cx.update_global::<PopOutGlobal, _>(|g, _| {
+        let my_id = w.window_handle().window_id();
+        let rem = PopOutGlobal::with_mut(cx, |g, _| {
             g.ret_scrolls.insert(self.thread_id.clone(), pos);
-            g.entries.remove(&self.thread_id)
-        });
+            (g.entries.get(&self.thread_id)?.window_id == my_id)
+                .then(|| g.entries.remove(&self.thread_id))
+                .flatten()
+        })
+        .flatten();
         let dir = rem
             .as_ref()
             .and_then(|e| e.frame_data_dir.as_ref())
@@ -735,24 +786,32 @@ impl PopOutChatWindow {
     }
     fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         set_pending_dock(&self.thread_id, false, cx);
+        if self.closed_cleanly {
+            return true;
+        }
+        if !is_unlocked(&self.service) && self.editor.read(cx).has_local_work(cx) {
+            return false;
+        }
         if !self.editor.update(cx, |e, cx| e.close(w, cx)) {
             return false;
         }
-        if !self.closed_cleanly {
-            self.finish_close(w, cx);
-            notify_parent(self.parent_entity.clone(), cx);
-        }
+        self.finish_close(w, cx);
+        notify_parent(self.parent_entity.clone(), cx);
         true
     }
     fn close_for_dock(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.editor.update(cx, |e, cx| e.close_for_dock(w, cx)) {
+        if self.closed_cleanly
+            || PopOutGlobal::is_quitting(cx)
+            || !is_unlocked(&self.service)
+            || !self.editor.update(cx, |e, cx| e.close_for_dock(w, cx))
+        {
             return false;
         }
         self.finish_close(w, cx);
         true
     }
     fn dock_self(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.closed_cleanly || !is_unlocked(&self.service) || !self.close_for_dock(w, cx) {
+        if !self.close_for_dock(w, cx) {
             return;
         }
         // Reopen before removing the last window so Windows and Linux stay running.

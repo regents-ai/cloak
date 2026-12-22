@@ -117,7 +117,9 @@ impl WorkspaceWindow {
 
     pub(crate) fn sync_settings_from_router(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
+        if !self.is_detached_settings_window(w) {
+            SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
+        }
         if SettingsGlobal::consume_latest_destination(&self.window_id, &db, cx) {
             cx.notify();
         }
@@ -341,7 +343,9 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Result<ExternalBrowserConfirmState, String> {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
+        if !self.is_detached_settings_window(w) {
+            SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
+        }
         let res = SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |s| {
             s.open_external_link(origin, url, offline)
         });
