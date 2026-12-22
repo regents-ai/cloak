@@ -269,6 +269,25 @@ final class ShieldedWalletEngine {
         )
     }
 
+    struct PersonalSignMessageResponse: Decodable, Sendable {
+        let address, digestHex, signatureHex, purpose: String
+    }
+
+    func personalSignMessage(
+        message: String,
+        expectedAddress: String?,
+        purpose: String
+    ) async throws -> PersonalSignMessageResponse {
+        var fields: [(key: String, value: Data)] = [
+            ("message", try ShieldedWalletJSON.value(message)),
+            ("purpose", try ShieldedWalletJSON.value(purpose)),
+        ]
+        if let expectedAddress, !expectedAddress.isEmpty {
+            fields.append(("expectedAddress", try ShieldedWalletJSON.value(expectedAddress)))
+        }
+        return try decode(PersonalSignMessageResponse.self, from: await request("personalSignMessage", fields))
+    }
+
     func defiReadState(_ req: DefiReadStateRequest) async throws -> DefiReadStateResponse {
         try decodeRPC(
             await request("defiReadState", merging: try req.encodeRPC()),

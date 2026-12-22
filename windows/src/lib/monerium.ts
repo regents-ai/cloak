@@ -4,6 +4,7 @@ export type MoneriumAccountKind =
   | "selfCustodyEoa"
   | "safeV141"
   | "privateFundsBridge";
+export type MoneriumRecipientKind = "company" | "individual";
 export type MoneriumOrderKind = "issue" | "redeem";
 export type MoneriumOrderState = "placed" | "pending" | "processed" | "rejected";
 export type MoneriumOrderPhase =
@@ -152,6 +153,8 @@ export interface MoneriumOrderIntentDto {
   accountKind: MoneriumAccountKind;
   sourceAddress: string;
   recipientName: string;
+  recipientKind?: MoneriumRecipientKind;
+  recipientCountry?: string | null;
   recipientIban: string;
   amountCents: number;
   memo?: string | null;
@@ -172,6 +175,8 @@ export interface MoneriumOrderDraftDto {
   accountKind: MoneriumAccountKind;
   sourceAddress: string;
   recipientName: string;
+  recipientKind?: MoneriumRecipientKind;
+  recipientCountry?: string | null;
   recipientIban: string;
   amountCents: number;
   memo?: string | null;
@@ -218,6 +223,10 @@ export interface MoneriumStatusDto {
   environment: MoneriumEnvironment;
   apiBase: string;
   apiVersionHeader: string;
+  configuredClientId?: string | null;
+  clientIdSource?: string | null;
+  useTor?: boolean;
+  activeWalletAddress?: string | null;
   egress: MoneriumEgressDecisionDto;
   session: MoneriumSessionStatusDto;
   journal: MoneriumJournalDto;
@@ -351,12 +360,42 @@ export function formatEurCents(cents: number): string {
   return `€${whole.toLocaleString("en-US")}.${String(frac).padStart(2, "0")}`;
 }
 
+export const MONERIUM_RECIPIENT_KIND_OPTIONS: Array<{
+  value: MoneriumRecipientKind;
+  label: string;
+}> = [
+  { value: "company", label: "Company" },
+  { value: "individual", label: "Individual" },
+];
+
+export function validateCounterpartDetails(
+  kind: MoneriumRecipientKind,
+  recipientName: string,
+  countryOverride: string,
+  normalizedIban: string,
+): string | null {
+  const clean = recipientName.trim();
+  if (!clean || clean.length > 140) return "Recipient name must be 1–140 characters.";
+  const cc = countryOverride.trim().toUpperCase();
+  if (cc && !/^[A-Z]{2}$/.test(cc)) {
+    return "Recipient country must be a 2-letter ISO code (e.g. DE, FR, IS).";
+  }
+  if (!cc && !/^[A-Z]{2}/.test(normalizedIban)) {
+    return "Enter a 2-letter ISO recipient country code.";
+  }
+  if (kind === "individual" && clean.split(/\s+/).filter(Boolean).length < 2) {
+    return "Individual recipients require first and last name (or choose Company).";
+  }
+  return null;
+}
+
 export interface MoneriumReviewGateInput {
   environment: MoneriumEnvironment;
   productionOptedIn: boolean;
   requiresRiskAck: boolean;
   riskAcknowledged: boolean;
   signatureHex: string;
+  useCloakWallet?: boolean;
 }
 
 export interface MoneriumReviewGateResult {
@@ -380,6 +419,9 @@ export function evaluateMoneriumReviewGate(
       blockingReason:
         "Review and acknowledge the clear-signing risk notices first.",
     };
+  }
+  if (input.useCloakWallet) {
+    return { canAuthorize: true, blockingReason: null };
   }
   const sig = input.signatureHex.trim();
   if (!/^0x[0-9a-fA-F]{128,132}$/.test(sig)) {

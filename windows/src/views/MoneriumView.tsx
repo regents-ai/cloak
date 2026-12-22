@@ -33,6 +33,7 @@ import { errText, formatDateTime } from "../lib/format";
 import {
   MONERIUM_ACCOUNT_OPTIONS,
   MONERIUM_CHAIN_OPTIONS,
+  MONERIUM_RECIPIENT_KIND_OPTIONS,
   MoneriumAsyncGuard,
   computeVirtualWindow,
   evaluateMoneriumReviewGate,
@@ -40,6 +41,7 @@ import {
   formatIbanDisplay,
   parseEurToCents,
   validateAndNormalizeIban,
+  validateCounterpartDetails,
   type MoneriumAccountKind,
   type MoneriumChain,
   type MoneriumEnvironment,
@@ -48,6 +50,7 @@ import {
   type MoneriumOrderDto,
   type MoneriumOrderIntentDto,
   type MoneriumPreparedOrderDto,
+  type MoneriumRecipientKind,
   type MoneriumSiweChallengeDto,
   type MoneriumStatusDto,
 } from "../lib/monerium";
@@ -156,6 +159,9 @@ export function MoneriumView({
   const guardRef = useRef(new MoneriumAsyncGuard());
   const mountedRef = useRef(true);
   const reconciledRef = useRef(false);
+  const preferTorRef = useRef(true);
+  const prefilledClientEnvRef = useRef<MoneriumEnvironment | null>(null);
+  const prefilledAddrRef = useRef(false);
 
   const [env, setEnv] = useState<MoneriumEnvironment>("sandbox");
   const [preferTor, setPreferTor] = useState(true);
@@ -187,6 +193,8 @@ export function MoneriumView({
   // Send SEPA order form
   const [sendChain, setSendChain] = useState<MoneriumChain>("gnosis");
   const [accountKind, setAccountKind] = useState<MoneriumAccountKind>("selfCustodyEoa");
+  const [recipientKind, setRecipientKind] = useState<MoneriumRecipientKind>("company");
+  const [recipientCountry, setRecipientCountry] = useState("");
   const [sourceAddress, setSourceAddress] = useState("");
   const [recipientName, setRecipientName] = useState("");
   const [recipientIban, setRecipientIban] = useState("");
@@ -225,15 +233,27 @@ export function MoneriumView({
         if (!mountedRef.current || !guardRef.current.isExact(token)) return;
         setStatus(next);
         setError(null);
-        if (!sourceAddress && next.journal.ibans[0]?.address) {
-          setSourceAddress(next.journal.ibans[0].address);
+        if (typeof next.useTor === "boolean") {
+          preferTorRef.current = next.useTor;
+          setPreferTor(next.useTor);
+        }
+        if (prefilledClientEnvRef.current !== targetEnv && next.configuredClientId) {
+          prefilledClientEnvRef.current = targetEnv;
+          const cid = next.configuredClientId;
+          setOauthClientId((cur) => cur || cid);
+        }
+        const fallbackAddr = next.activeWalletAddress || next.journal.ibans[0]?.address;
+        if (!prefilledAddrRef.current && fallbackAddr) {
+          prefilledAddrRef.current = true;
+          setSourceAddress((cur) => cur || fallbackAddr);
+          setSiweAddress((cur) => cur || fallbackAddr);
         }
       } catch (err) {
         if (!mountedRef.current || !guardRef.current.isExact(token)) return;
         setError(errText(err));
       }
     },
-    [sourceAddress],
+    [],
   );
 
   // Lifecycle: pause polling/auto-sync when hidden; reconcile once on first mount
@@ -258,23 +278,24 @@ export function MoneriumView({
         }
       }
       if (mountedRef.current && guardRef.current.isSameGeneration(token)) {
-        await loadStatus(env, preferTor);
+        await loadStatus(env, preferTorRef.current);
       }
     };
     void run();
-  }, [isVisible, env, preferTor, loadStatus]);
+  }, [isVisible, env, loadStatus]);
 
   // Poll status softly only while visible and awaiting loopback OAuth completion
   useEffect(() => {
     if (!isVisible || !status?.session.hasPendingOauth) return;
     const id = window.setInterval(() => {
-      void loadStatus(env, preferTor);
+      void loadStatus(env, preferTorRef.current);
     }, 3000);
     return () => window.clearInterval(id);
-  }, [isVisible, status?.session.hasPendingOauth, env, preferTor, loadStatus]);
+  }, [isVisible, status?.session.hasPendingOauth, env, loadStatus]);
 
   const handleSwitchEnvironment = (nextEnv: MoneriumEnvironment) => {
     guardRef.current.bumpGeneration();
+    prefilledClientEnvRef.current = null;
     setEnv(nextEnv);
     setStatus(null);
     if (nextEnv === "sandbox") {
@@ -282,6 +303,7 @@ export function MoneriumView({
     }
     setPrepared(null);
     setOauthStarted(null);
+    setOauthClientId("");
     setSiweChallenge(null);
     setNotice(null);
     setError(null);
@@ -290,6 +312,7 @@ export function MoneriumView({
   const runAction = async (
     label: string,
     fn: () => Promise<void>,
+    overrideTor?: boolean,
   ) => {
     const token = guardRef.current.bumpRevision();
     setBusy(true);
@@ -297,7 +320,7 @@ export function MoneriumView({
     try {
       await fn();
       if (!mountedRef.current || !guardRef.current.isSameGeneration(token)) return;
-      await loadStatus(env, preferTor);
+      await loadStatus(env, overrideTor ?? preferTorRef.current);
       onAnnounce(label);
     } catch (err) {
       if (!mountedRef.current || !guardRef.current.isSameGeneration(token)) return;
@@ -382,6 +405,64 @@ export function MoneriumView({
     });
   };
 
+  const handleToggleTor = (nextTor: boolean) =>
+    void runAction(
+      nextTor ? "Monerium routed over Tor" : "Monerium set to Direct HTTPS",
+      async () => {
+        await moneriumIpc.setUseTor(nextTor);
+        preferTorRef.current = nextTor;
+        setPreferTor(nextTor);
+        setNotice(
+          nextTor
+            ? "Monerium traffic routes over Tor."
+            : "Monerium set to Direct HTTPS (shielded pools still require Tor).",
+        );
+      },
+      nextTor,
+    );
+
+  const handleSaveClientId = () =>
+    void runAction("Saved Monerium OAuth Client ID", async () => {
+      await moneriumIpc.saveClientId(env, oauthClientId.trim() || undefined);
+      setNotice("Saved Monerium OAuth Client ID.");
+    });
+
+  const handleSignAndLinkWallet = () => {
+    const profileId = status?.session.defaultProfile ?? "";
+    const addr = siweAddress.trim() || status?.activeWalletAddress || "";
+    if (!profileId || !addr) return;
+    void runAction("Signed & linked Cloak Wallet to Monerium", async () => {
+      await moneriumIpc.signAndLinkAddress({
+        environment: env,
+        profileId,
+        chain: siweChain,
+        address: addr,
+      });
+      setSiweOpen(false);
+      setSiweChallenge(null);
+      setSiweSignature("");
+      setSourceAddress(addr);
+      setNotice("Signed with Cloak Wallet and linked address to Monerium.");
+    });
+  };
+
+  const handleMoveIban = (iban: string) => {
+    const targetAddr = sourceAddress.trim() || status?.activeWalletAddress || "";
+    if (!targetAddr) {
+      setError("Enter or open a linked 0x address before moving your IBAN.");
+      return;
+    }
+    void runAction("Moved dedicated SEPA IBAN", async () => {
+      await moneriumIpc.moveIban({
+        environment: env,
+        iban,
+        chain: sendChain,
+        address: targetAddr,
+      });
+      setNotice(`Moved dedicated IBAN to ${sendChain}.`);
+    });
+  };
+
   const handleProvisionIban = () => {
     const targetAddr = sourceAddress.trim() || siweAddress.trim();
     if (!targetAddr) {
@@ -415,6 +496,8 @@ export function MoneriumView({
   const applyDraftToForm = (draft: MoneriumOrderDraftDto) => {
     setSendChain(draft.chain);
     setAccountKind(draft.accountKind);
+    setRecipientKind(draft.recipientKind ?? "company");
+    setRecipientCountry(draft.recipientCountry ?? "");
     setSourceAddress(draft.sourceAddress);
     setRecipientName(draft.recipientName);
     setRecipientIban(formatIbanDisplay(draft.recipientIban));
@@ -431,6 +514,16 @@ export function MoneriumView({
       setError("Recipient IBAN failed ISO 13616 MOD-97 check.");
       return;
     }
+    const detailsErr = validateCounterpartDetails(
+      recipientKind,
+      recipientName,
+      recipientCountry,
+      normalizedIban,
+    );
+    if (detailsErr) {
+      setError(detailsErr);
+      return;
+    }
     if (parseEurToCents(amountEur) === null) {
       setError("Enter a positive EUR amount with up to two decimal places.");
       return;
@@ -443,6 +536,8 @@ export function MoneriumView({
         accountKind,
         sourceAddress: sourceAddress.trim(),
         recipientName: recipientName.trim(),
+        recipientKind,
+        recipientCountry: recipientCountry.trim().toUpperCase() || undefined,
         recipientIban: normalizedIban,
         amountEur: amountEur.trim(),
         memo: memo.trim() || undefined,
@@ -454,6 +549,23 @@ export function MoneriumView({
     });
   };
 
+  const activeWalletMatches = useCallback(
+    (addr: string) =>
+      Boolean(
+        status?.activeWalletAddress
+          && (!addr.trim()
+            || addr.trim().toLowerCase() === status.activeWalletAddress.toLowerCase()),
+      ),
+    [status?.activeWalletAddress],
+  );
+
+  const useWalletForReview = Boolean(
+    prepared
+      && prepared.intent.accountKind === "selfCustodyEoa"
+      && activeWalletMatches(prepared.intent.sourceAddress)
+      && !reviewSig.trim(),
+  );
+
   const handleExecuteOrder = () => {
     if (!prepared) return;
     const gate = evaluateMoneriumReviewGate({
@@ -462,20 +574,30 @@ export function MoneriumView({
       requiresRiskAck: prepared.intent.preview.requiresRiskAck,
       riskAcknowledged: reviewRiskAck,
       signatureHex: reviewSig,
+      useCloakWallet: useWalletForReview,
     });
     if (!gate.canAuthorize) {
       setError(gate.blockingReason ?? "Review requirements are incomplete.");
       return;
     }
     void runAction("SEPA wire authorized and submitted", async () => {
-      await moneriumIpc.executeOrder({
-        environment: prepared.intent.environment,
-        viaTor: preferTor,
-        intentId: prepared.intent.intentId,
-        signature: reviewSig.trim(),
-        riskAcknowledged: reviewRiskAck,
-        submitRemote: true,
-      });
+      if (useWalletForReview) {
+        await moneriumIpc.signAndExecuteOrder({
+          environment: prepared.intent.environment,
+          intentId: prepared.intent.intentId,
+          riskAcknowledged: reviewRiskAck,
+          submitRemote: true,
+        });
+      } else {
+        await moneriumIpc.executeOrder({
+          environment: prepared.intent.environment,
+          viaTor: preferTor,
+          intentId: prepared.intent.intentId,
+          signature: reviewSig.trim(),
+          riskAcknowledged: reviewRiskAck,
+          submitRemote: true,
+        });
+      }
       setPrepared(null);
       setReviewSig("");
       setReviewRiskAck(false);
@@ -551,8 +673,9 @@ export function MoneriumView({
       requiresRiskAck: prepared.intent.preview.requiresRiskAck,
       riskAcknowledged: reviewRiskAck,
       signatureHex: reviewSig,
+      useCloakWallet: useWalletForReview,
     });
-  }, [prepared, productionOptedIn, reviewRiskAck, reviewSig]);
+  }, [prepared, productionOptedIn, reviewRiskAck, reviewSig, useWalletForReview]);
 
   const authLabel = status?.ownerAuthLabel
     ?? (platform === "linux" ? "Polkit owner check" : "Windows Hello");
@@ -607,8 +730,9 @@ export function MoneriumView({
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-sec">
             <input
               type="checkbox"
+              disabled={busy}
               checked={preferTor}
-              onChange={(e) => setPreferTor(e.target.checked)}
+              onChange={(e) => handleToggleTor(e.target.checked)}
             />
             <span>Route via Tor</span>
           </label>
@@ -786,16 +910,28 @@ export function MoneriumView({
                           {iban.bic ? ` · BIC ${iban.bic}` : ""}
                         </p>
                       </div>
-                      {onSwitchRail && (
-                        <button
-                          type="button"
-                          onClick={() => onSwitchRail("evm")}
-                          className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[11.5px]"
-                        >
-                          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
-                          <span>Shield EURe in Private Funds</span>
-                        </button>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {status?.session.connected && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleMoveIban(iban.iban)}
+                            className="cloak-btn-secondary text-[11.5px]"
+                          >
+                            Move to {sendChain}
+                          </button>
+                        )}
+                        {onSwitchRail && (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchRail("evm")}
+                            className="cloak-btn-secondary inline-flex items-center gap-1.5 text-[11.5px]"
+                          >
+                            <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5" />
+                            <span>Shield EURe in Private Funds</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <CopyableField
                       label="SEPA Instant IBAN"
@@ -835,9 +971,9 @@ export function MoneriumView({
 
             <div className="grid gap-3 sm:grid-cols-2">
               {(status?.supportedChains ?? []).map((chain) => {
-                const bal = (status?.journal.balances ?? []).find(
-                  (b) => b.chain === chain.chain,
-                );
+                const chainCents = (status?.journal.balances ?? [])
+                  .filter((b) => b.chain === chain.chain)
+                  .reduce((sum, b) => sum + b.amountCents, 0);
                 return (
                   <SubtlePanel key={chain.chain} className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
@@ -845,7 +981,7 @@ export function MoneriumView({
                         {chain.displayName} EURe
                       </span>
                       <span className="font-mono-cloak text-[12.5px] font-semibold tabular-nums select-text">
-                        {bal ? formatEurCents(bal.amountCents) : "€0.00"}
+                        {formatEurCents(chainCents)}
                       </span>
                     </div>
                     <p className="font-mono-cloak text-[11px] text-sec truncate select-text">
@@ -989,37 +1125,55 @@ export function MoneriumView({
                 />
               </FormRow>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                <FormRow label="Recipient Full Name" htmlFor={recipientInputId}>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <FormRow label="Recipient Type">
+                  <SegmentedControl<MoneriumRecipientKind>
+                    ariaLabel="Recipient type"
+                    value={recipientKind}
+                    onChange={setRecipientKind}
+                    options={MONERIUM_RECIPIENT_KIND_OPTIONS}
+                  />
+                </FormRow>
+                <FormRow label={recipientKind === "individual" ? "Recipient First & Last Name" : "Company Name"} htmlFor={recipientInputId}>
                   <input
                     id={recipientInputId}
                     type="text"
                     value={recipientName}
                     onChange={(e) => setRecipientName(e.target.value)}
-                    placeholder="Alice Example"
+                    placeholder={recipientKind === "individual" ? "Alice Example" : "Northwind GmbH"}
                     className="cloak-input w-full"
                   />
                 </FormRow>
-                <FormRow
-                  label="Amount (EUR)"
-                  htmlFor={amountInputId}
-                  hint={
-                    parsedLiveCents !== null
-                      ? `Exact integer cents: ${formatEurCents(parsedLiveCents)}`
-                      : "Up to 2 decimal places (exact cents, no floats)"
-                  }
-                >
+                <FormRow label="Country (ISO-2, optional)" hint="Defaults to IBAN country">
                   <input
-                    id={amountInputId}
                     type="text"
-                    inputMode="decimal"
-                    value={amountEur}
-                    onChange={(e) => setAmountEur(e.target.value)}
-                    placeholder="125.50"
+                    maxLength={2}
+                    value={recipientCountry}
+                    onChange={(e) => setRecipientCountry(e.target.value.toUpperCase())}
+                    placeholder="DE"
                     className="cloak-input font-mono-cloak w-full"
                   />
                 </FormRow>
               </div>
+              <FormRow
+                label="Amount (EUR)"
+                htmlFor={amountInputId}
+                hint={
+                  parsedLiveCents !== null
+                    ? `Exact integer cents: ${formatEurCents(parsedLiveCents)}`
+                    : "Up to 2 decimal places (exact cents, no floats)"
+                }
+              >
+                <input
+                  id={amountInputId}
+                  type="text"
+                  inputMode="decimal"
+                  value={amountEur}
+                  onChange={(e) => setAmountEur(e.target.value)}
+                  placeholder="125.50"
+                  className="cloak-input font-mono-cloak w-full"
+                />
+              </FormRow>
 
               <FormRow
                 label="Recipient SEPA IBAN"
@@ -1166,14 +1320,37 @@ export function MoneriumView({
         subtitle="OAuth 2.0 PKCE (S256). Tokens are sealed locally and never written in plaintext."
       >
         <div className="space-y-3">
-          <FormRow label="OAuth Client ID (optional)">
-            <input
-              type="text"
-              value={oauthClientId}
-              onChange={(e) => setOauthClientId(e.target.value)}
-              placeholder="cloak-monerium-desktop"
-              className="cloak-input font-mono-cloak w-full"
-            />
+          <FormRow
+            label="OAuth Client ID"
+            hint={
+              status?.clientIdSource
+                ? `Active source: ${status.clientIdSource}`
+                : "Register a PKCE app in Monerium Portal or set CLOAK_MONERIUM_*_CLIENT_ID."
+            }
+          >
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={oauthClientId}
+                onChange={(e) => setOauthClientId(e.target.value)}
+                placeholder="Monerium OAuth UUID"
+                className="cloak-input font-mono-cloak flex-1"
+              />
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleSaveClientId}
+                className="cloak-btn-secondary shrink-0"
+              >
+                Save
+              </button>
+              <OutsideLink
+                href={env === "production" ? "https://monerium.app" : "https://monerium.dev"}
+                label="Portal"
+                variant="inline"
+                className="shrink-0 self-center text-[12px]"
+              />
+            </div>
           </FormRow>
           <FormRow label="Email prefill (optional)">
             <input
@@ -1256,7 +1433,17 @@ export function MoneriumView({
               className="cloak-input font-mono-cloak w-full"
             />
           </FormRow>
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            {activeWalletMatches(siweAddress) && (
+              <button
+                type="button"
+                disabled={busy || !status?.session.defaultProfile}
+                onClick={handleSignAndLinkWallet}
+                className="cloak-btn-primary"
+              >
+                Sign &amp; Link with Cloak Wallet ({authLabel})
+              </button>
+            )}
             <button
               type="button"
               disabled={busy || !siweAddress.trim()}
@@ -1373,8 +1560,16 @@ export function MoneriumView({
             )}
 
             <FormRow
-              label="Wallet Signature over placeOrderMessage (0x…)"
-              hint="Paste the 65-byte EIP-191 or Safe EIP-1271 signature from your local wallet."
+              label={
+                useWalletForReview
+                  ? "External / Safe Signature Override (optional — Cloak Wallet ready)"
+                  : "Wallet Signature over placeOrderMessage (0x…)"
+              }
+              hint={
+                useWalletForReview
+                  ? "Leave blank to sign directly with your open Cloak Wallet after owner confirmation."
+                  : "Paste the 65-byte EIP-191 or Safe EIP-1271 signature from your local wallet."
+              }
             >
               <input
                 type="text"
@@ -1392,7 +1587,11 @@ export function MoneriumView({
             )}
 
             <ConfirmActionBar
-              confirmLabel={`Authorize with ${authLabel}`}
+              confirmLabel={
+                useWalletForReview
+                  ? `Sign & Send with Cloak Wallet (${authLabel})`
+                  : `Authorize with ${authLabel}`
+              }
               busyLabel="Authorizing…"
               busy={busy}
               disabled={!reviewGate?.canAuthorize}

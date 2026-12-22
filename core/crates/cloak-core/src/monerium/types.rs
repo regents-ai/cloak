@@ -94,7 +94,7 @@ impl MoneriumChain {
     pub const fn sandbox_api_name(self) -> &'static str {
         match self {
             Self::Gnosis => "chiado",
-            Self::Base => "base-sepolia",
+            Self::Base => "basesepolia",
             Self::Ethereum => "sepolia",
             Self::Polygon => "amoy",
         }
@@ -129,8 +129,8 @@ impl MoneriumChain {
         }
     }
 
-    /// Official Monerium EURe v2 mainnet contract addresses (Production); sandbox contracts
-    /// are resolved dynamically per testnet deployment.
+    /// Official Monerium EURe v2 contract addresses verified against live
+    /// `api.monerium.app/tokens` (Production) and `api.monerium.dev/tokens` (Sandbox).
     pub const fn eure_contract_address(self, env: MoneriumEnvironment) -> Option<&'static str> {
         match (self, env) {
             (Self::Gnosis, MoneriumEnvironment::Production) => {
@@ -145,7 +145,18 @@ impl MoneriumChain {
             (Self::Polygon, MoneriumEnvironment::Production) => {
                 Some("0xE0aEa583266584DafBB3f9C3211d5588c73fEa8d")
             }
-            (_, MoneriumEnvironment::Sandbox) => None,
+            (Self::Gnosis, MoneriumEnvironment::Sandbox) => {
+                Some("0x7a47605930002CC2Cd2c3c408D1F33fc2a18aB71")
+            }
+            (Self::Base, MoneriumEnvironment::Sandbox) => {
+                Some("0x29F37F6adCa168B79B8d9567eab9BE3fBF21db85")
+            }
+            (Self::Ethereum, MoneriumEnvironment::Sandbox) => {
+                Some("0x67b34b93ac295c985e856E5B8A20D83026b580Eb")
+            }
+            (Self::Polygon, MoneriumEnvironment::Sandbox) => {
+                Some("0xeD5D0B6C5BEFfDd607639094397C223536B0Bae7")
+            }
         }
     }
 
@@ -193,6 +204,96 @@ impl MoneriumAccountKind {
             other => Err(MoneriumError::InvalidInput(format!(
                 "unsupported accountKind '{other}'"
             ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoneriumRecipientKind {
+    Individual,
+    #[default]
+    Company,
+}
+
+impl MoneriumRecipientKind {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Individual => "Individual",
+            Self::Company => "Company",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, MoneriumError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "company" | "business" | "corporate" => Ok(Self::Company),
+            "individual" | "person" | "personal" => Ok(Self::Individual),
+            other => Err(MoneriumError::InvalidInput(format!(
+                "unsupported recipientKind '{other}' (expected 'individual' or 'company')"
+            ))),
+        }
+    }
+}
+
+/// Validates and normalizes an ISO-3166-1 alpha-2 country code for SEPA counterpart details,
+/// falling back to the 2-letter country prefix of a validated IBAN when omitted.
+pub fn resolve_recipient_country(
+    country_override: Option<&str>,
+    normalized_iban: &str,
+) -> Result<String, MoneriumError> {
+    if let Some(raw) = country_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let up = raw.to_ascii_uppercase();
+        if up.len() == 2 && up.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Ok(up);
+        }
+        return Err(MoneriumError::InvalidInput(
+            "recipient country must be a 2-letter ISO code (e.g. DE, FR, IS)".into(),
+        ));
+    }
+    let prefix = normalized_iban.get(0..2).unwrap_or("");
+    if prefix.len() == 2 && prefix.bytes().all(|b| b.is_ascii_uppercase()) {
+        return Ok(prefix.to_string());
+    }
+    Err(MoneriumError::InvalidInput(
+        "could not determine 2-letter ISO recipient country from IBAN".into(),
+    ))
+}
+
+/// Builds the Monerium API v2 `counterpart.details` JSON object (`companyName` + `country`,
+/// or `firstName` + `lastName` + `country`).
+pub fn build_counterpart_details_json(
+    kind: MoneriumRecipientKind,
+    recipient_name: &str,
+    country_override: Option<&str>,
+    normalized_iban: &str,
+) -> Result<serde_json::Value, MoneriumError> {
+    let clean = recipient_name.trim();
+    if clean.is_empty() || clean.len() > 140 {
+        return Err(MoneriumError::InvalidInput(
+            "recipient name must be between 1 and 140 characters".into(),
+        ));
+    }
+    let country = resolve_recipient_country(country_override, normalized_iban)?;
+    match kind {
+        MoneriumRecipientKind::Company => Ok(json!({
+            "companyName": clean,
+            "country": country,
+        })),
+        MoneriumRecipientKind::Individual => {
+            let mut parts = clean.split_whitespace();
+            let first = parts.next().unwrap_or("");
+            let last = parts.collect::<Vec<_>>().join(" ");
+            if first.is_empty() || last.is_empty() {
+                return Err(MoneriumError::InvalidInput(
+                    "Individual recipients require both first and last name (or choose Company)."
+                        .into(),
+                ));
+            }
+            Ok(json!({
+                "firstName": first,
+                "lastName": last,
+                "country": country,
+            }))
         }
     }
 }
@@ -649,14 +750,37 @@ pub fn eur_cents_to_atomic_18(cents: u64) -> String {
     atomic.to_string()
 }
 
-/// Computes canonical EIP-191 `personal_sign` digest (`0x` + 64 hex chars).
-pub fn eip191_message_digest_hex(message: &str) -> String {
+/// Computes canonical EIP-191 `personal_sign` digest bytes.
+pub fn eip191_message_digest_bytes(message: &str) -> [u8; 32] {
     let bytes = message.as_bytes();
     let prefix = format!("\x19Ethereum Signed Message:\n{}", bytes.len());
     let mut preimage = Vec::with_capacity(prefix.len() + bytes.len());
     preimage.extend_from_slice(prefix.as_bytes());
     preimage.extend_from_slice(bytes);
-    format!("0x{}", hex::encode(keccak256(&preimage)))
+    keccak256(&preimage)
+}
+
+/// Computes canonical EIP-191 `personal_sign` digest (`0x` + 64 hex chars).
+pub fn eip191_message_digest_hex(message: &str) -> String {
+    format!("0x{}", hex::encode(eip191_message_digest_bytes(message)))
+}
+
+/// Verifies a 65-byte EIP-191 EOA signature against `expected_address` via secp256k1 ecrecover.
+pub fn verify_eoa_eip191_signature(
+    expected_address: &str,
+    message: &str,
+    signature_hex: &str,
+) -> Result<String, MoneriumError> {
+    let expected = validate_evm_address(expected_address, "address")?;
+    let digest = eip191_message_digest_bytes(message);
+    let recovered = crate::surplus::recover_eth_signer(&digest, signature_hex.trim())
+        .map_err(|e| MoneriumError::InvalidInput(format!("EIP-191 signature invalid: {e}")))?;
+    if !recovered.eq_ignore_ascii_case(&expected) {
+        return Err(MoneriumError::InvalidInput(format!(
+            "EIP-191 signature recovered {recovered}, expected {expected}"
+        )));
+    }
+    Ok(recovered)
 }
 
 /// Builds the canonical Monerium v2 `placeOrderMessage` string signed for SEPA redeem orders.

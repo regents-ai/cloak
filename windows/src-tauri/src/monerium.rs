@@ -15,19 +15,22 @@ use std::time::Duration;
 use chrono::{Duration as ChronoDuration, Utc};
 use cloak_core::monerium::{
     BeginMoneriumExecutionInput, MONERIUM_API_V2_ACCEPT, MONERIUM_LOOPBACK_REDIRECT_URI,
-    MoneriumAccountKind, MoneriumCallPosture, MoneriumChain, MoneriumClient, MoneriumEnvironment,
-    MoneriumError, PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
+    MONERIUM_OWNERSHIP_MESSAGE, MoneriumAccountKind, MoneriumCallPosture, MoneriumChain,
+    MoneriumClient, MoneriumEnvironment, MoneriumError, MoneriumRecipientKind,
+    PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
     begin_verified_monerium_execution, build_eip4361_siwe_message, clear_monerium_display_history,
     dismiss_monerium_draft, evaluate_monerium_egress, finalize_monerium_execution,
     format_eur_cents, format_iban_display, is_ambiguous_http_status,
-    load_monerium_accounting_read_only, load_monerium_journal_read_only, parse_eur_to_cents,
-    prepare_monerium_redeem_order, reconcile_monerium_interrupted_on_startup,
-    record_monerium_sync_snapshot, update_monerium_daily_limit,
+    load_monerium_accounting_read_only, load_monerium_config_read_only,
+    load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
+    reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
+    resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
+    update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sha256_hex;
 use serde_json::{Value, json};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
@@ -95,21 +98,47 @@ pub(crate) fn abort_pending_oauth() {
     abort_oauth_listener();
 }
 
+fn persisted_use_tor(rt: &CloakRuntime) -> bool {
+    load_monerium_config_read_only(&rt.data_dir)
+        .map(|c| c.use_tor)
+        .unwrap_or(true)
+}
+
 fn live_posture_and_client(
     rt: &CloakRuntime,
     env: MoneriumEnvironment,
-    prefer_tor: bool,
 ) -> (MoneriumCallPosture, MoneriumClient) {
     let cfg_live = rt.door_state.config();
-    let tor_live = platform_io::tor_socks5h_proxy(rt);
+    let use_tor = persisted_use_tor(rt);
+    let tor_live = if use_tor {
+        platform_io::tor_socks5h_proxy(rt)
+    } else {
+        None
+    };
     let live_posture = MoneriumCallPosture {
         profile: cfg_live.effective_security_profile(),
         offline_enforced: cfg_live.offline_session_enforced,
-        prefer_tor: tor_live.is_some() || prefer_tor,
+        prefer_tor: use_tor,
         production_opted_in: env.is_production() && is_production_unlocked_for(rt, &cfg_live),
     };
     let live_client = MoneriumClient::new(rt.data_dir.clone(), env, tor_live);
     (live_posture, live_client)
+}
+
+async fn verify_owner_monerium(
+    rt: &CloakRuntime,
+    app: &AppHandle,
+    cfg: &cloak_core::CloakConfig,
+    label: &str,
+) -> Result<u64, AppError> {
+    let policy_before = taskmarket_auth::observe_live_policy(rt, cfg)?;
+    let prompt = taskmarket_auth::build_action_prompt(
+        label,
+        &policy_before.posture_hash,
+        policy_before.policy_epoch,
+    );
+    taskmarket_auth::verify_owner_and_recheck_epoch(rt, app, &prompt, &policy_before).await?;
+    Ok(policy_before.policy_epoch)
 }
 
 fn map_err(e: MoneriumError) -> AppError {
@@ -157,6 +186,15 @@ fn parse_account_kind(p: &Value) -> Result<MoneriumAccountKind, AppError> {
         .map(|k| k.unwrap_or(MoneriumAccountKind::SelfCustodyEoa))
 }
 
+fn parse_recipient_kind(p: &Value) -> Result<MoneriumRecipientKind, AppError> {
+    p.get("recipientKind")
+        .and_then(Value::as_str)
+        .map(MoneriumRecipientKind::parse)
+        .transpose()
+        .map_err(map_err)
+        .map(|k| k.unwrap_or(MoneriumRecipientKind::Company))
+}
+
 fn req_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, AppError> {
     p.get(key)
         .and_then(Value::as_str)
@@ -191,13 +229,13 @@ pub async fn monerium_action(
     let profile = cfg.effective_security_profile();
     let offline = cfg.offline_session_enforced;
     let env = parse_env(&p)?;
-    let tor_proxy = platform_io::tor_socks5h_proxy(&rt);
-    let cfg_tor = tor_proxy.is_some();
-    let prefer_tor = platform_io::resolve_via_tor(
-        cfg_tor,
-        &p,
-        "Tor routing is active; refusing to downgrade Monerium requests to direct HTTPS.",
-    )?;
+    let use_tor = persisted_use_tor(&rt);
+    let tor_proxy = if use_tor {
+        platform_io::tor_socks5h_proxy(&rt)
+    } else {
+        None
+    };
+    let prefer_tor = use_tor;
     // Never trust client-supplied `productionOptedIn`; derive strictly from backend-verified state.
     let production_opted_in = env.is_production() && is_production_unlocked_for(&rt, &cfg);
     let posture = MoneriumCallPosture {
@@ -223,6 +261,12 @@ pub async fn monerium_action(
             let session = client.session_status(now);
             let journal = load_monerium_journal_read_only(&rt.data_dir, env).map_err(map_err)?;
             let accounting = load_monerium_accounting_read_only(&rt.data_dir).map_err(map_err)?;
+            let resolved_cid = resolved_monerium_client_id(&rt.data_dir, env);
+            let active_wallet =
+                match app.try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>() {
+                    Some(w) => w.active_public_address(&rt).await,
+                    None => None,
+                };
             let daily_spend = accounting.summary_for(env, now);
             let last_oauth_error = LAST_OAUTH_ERROR.lock().ok().and_then(|g| g.clone());
             let chains: Vec<Value> = MoneriumChain::ALL
@@ -241,6 +285,10 @@ pub async fn monerium_action(
                 "environment": env.as_str(),
                 "apiBase": env.api_base(),
                 "apiVersionHeader": MONERIUM_API_V2_ACCEPT,
+                "configuredClientId": resolved_cid.as_ref().map(|(id, _)| id.as_str()),
+                "clientIdSource": resolved_cid.as_ref().map(|(_, src)| *src),
+                "useTor": use_tor,
+                "activeWalletAddress": active_wallet,
                 "egress": egress,
                 "session": session,
                 "journal": journal,
@@ -252,6 +300,18 @@ pub async fn monerium_action(
                 "lastOauthError": last_oauth_error,
             }))
         }
+        "save_client_id" => {
+            let cid = p.get("clientId").and_then(Value::as_str);
+            let saved = save_monerium_client_id(&rt.data_dir, env, cid).map_err(map_err)?;
+            Ok(json!({ "clientId": saved.client_id_for(env) }))
+        }
+        "set_use_tor" => {
+            let next = p.get("useTor").and_then(Value::as_bool).ok_or_else(|| {
+                AppError::InvalidInput("missing required boolean 'useTor'".into())
+            })?;
+            let saved = save_monerium_use_tor(&rt.data_dir, next).map_err(map_err)?;
+            Ok(json!({ "useTor": saved.use_tor }))
+        }
         "unlock_production" => {
             if offline || profile != SecurityProfile::PrivateCloud {
                 return Err(AppError::SecurityProfileBlocked(
@@ -259,14 +319,13 @@ pub async fn monerium_action(
                         .into(),
                 ));
             }
-            let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-            let prompt = taskmarket_auth::build_action_prompt(
+            let epoch = verify_owner_monerium(
+                &rt,
+                &app,
+                &cfg,
                 "Unlock Monerium Production (Live EUR Mainnet)",
-                &policy_before.posture_hash,
-                policy_before.policy_epoch,
-            );
-            taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
-                .await?;
+            )
+            .await?;
             let cfg_live = rt.door_state.config();
             if cfg_live.offline_session_enforced
                 || cfg_live.effective_security_profile() != SecurityProfile::PrivateCloud
@@ -276,8 +335,8 @@ pub async fn monerium_action(
                     "Security posture changed during verification; Production stays locked.".into(),
                 ));
             }
-            PRODUCTION_UNLOCKED_EPOCH.store(policy_before.policy_epoch, Ordering::SeqCst);
-            Ok(json!({ "productionUnlocked": true, "policyEpoch": policy_before.policy_epoch }))
+            PRODUCTION_UNLOCKED_EPOCH.store(epoch, Ordering::SeqCst);
+            Ok(json!({ "productionUnlocked": true, "policyEpoch": epoch }))
         }
         "lock_production" => {
             lock_production_state();
@@ -291,20 +350,22 @@ pub async fn monerium_action(
         "start_oauth" => {
             set_last_oauth_error(None);
             if env.is_production() {
-                let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-                let prompt = taskmarket_auth::build_action_prompt(
-                    "Connect Monerium Production (Live EUR)",
-                    &policy_before.posture_hash,
-                    policy_before.policy_epoch,
-                );
-                taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
+                verify_owner_monerium(&rt, &app, &cfg, "Connect Monerium Production (Live EUR)")
                     .await?;
+            }
+            if let Some(cid) = p
+                .get("clientId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = save_monerium_client_id(&rt.data_dir, env, Some(cid)).map_err(map_err)?;
             }
             let redirect_uri = p
                 .get("redirectUri")
                 .and_then(Value::as_str)
                 .unwrap_or(MONERIUM_LOOPBACK_REDIRECT_URI);
-            let (live_posture, live_client) = live_posture_and_client(&rt, env, prefer_tor);
+            let (live_posture, live_client) = live_posture_and_client(&rt, env);
             abort_oauth_listener();
             let listener = if redirect_uri == MONERIUM_LOOPBACK_REDIRECT_URI {
                 Some(
@@ -345,8 +406,7 @@ pub async fn monerium_action(
                     .await
                     {
                         Ok((code, state)) => {
-                            let (bg_posture, bg_client) =
-                                live_posture_and_client(&rt_bg, env, prefer_tor);
+                            let (bg_posture, bg_client) = live_posture_and_client(&rt_bg, env);
                             bg_client
                                 .exchange_oauth_code(bg_posture, &state, &code, Utc::now())
                                 .await
@@ -412,32 +472,46 @@ pub async fn monerium_action(
             .map_err(map_err)?;
             platform_io::to_json_value(challenge)
         }
-        "link_address" => {
+        "link_address" | "sign_and_link_address" => {
             let chain = parse_chain(&p)?;
             let profile_id = req_str(&p, "profileId")?;
             let address = req_str(&p, "address")?;
-            let signature = req_str(&p, "signature")?;
-            let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-            let prompt = taskmarket_auth::build_action_prompt(
-                &format!(
-                    "Link {} wallet {} to Monerium {}",
-                    chain.display_name(),
-                    address,
-                    env.display_name()
-                ),
-                &policy_before.posture_hash,
-                policy_before.policy_epoch,
+            let use_wallet = action == "sign_and_link_address";
+            let label = format!(
+                "{} {} wallet {} to Monerium {}",
+                if use_wallet {
+                    "Sign with Cloak Wallet & link"
+                } else {
+                    "Link"
+                },
+                chain.display_name(),
+                address,
+                env.display_name()
             );
-            taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
-                .await?;
-            let (live_posture, live_client) = live_posture_and_client(&rt, env, prefer_tor);
+            verify_owner_monerium(&rt, &app, &cfg, &label).await?;
+            let signature = if use_wallet {
+                let wallet_mgr = app
+                    .try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>()
+                    .ok_or_else(|| AppError::Runtime("Cloak Wallet manager unavailable.".into()))?;
+                wallet_mgr
+                    .personal_sign_message(
+                        &rt,
+                        MONERIUM_OWNERSHIP_MESSAGE.to_owned(),
+                        Some(address.to_owned()),
+                        "monerium_link_address",
+                    )
+                    .await?
+            } else {
+                req_str(&p, "signature")?.to_owned()
+            };
+            let (live_posture, live_client) = live_posture_and_client(&rt, env);
             live_client
                 .link_address(
                     live_posture,
                     profile_id,
                     address,
                     chain,
-                    signature,
+                    &signature,
                     Utc::now(),
                 )
                 .await
@@ -446,22 +520,34 @@ pub async fn monerium_action(
         "provision_iban" => {
             let chain = parse_chain(&p)?;
             let address = req_str(&p, "address")?;
-            let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-            let prompt = taskmarket_auth::build_action_prompt(
-                &format!(
-                    "Provision Monerium {} IBAN on {} for {}",
-                    env.display_name(),
-                    chain.display_name(),
-                    address
-                ),
-                &policy_before.posture_hash,
-                policy_before.policy_epoch,
+            let label = format!(
+                "Provision Monerium {} IBAN on {} for {}",
+                env.display_name(),
+                chain.display_name(),
+                address
             );
-            taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
-                .await?;
-            let (live_posture, live_client) = live_posture_and_client(&rt, env, prefer_tor);
+            verify_owner_monerium(&rt, &app, &cfg, &label).await?;
+            let (live_posture, live_client) = live_posture_and_client(&rt, env);
             live_client
                 .provision_iban(live_posture, address, chain, Utc::now())
+                .await
+                .map_err(map_err)
+        }
+        "move_iban" => {
+            let chain = parse_chain(&p)?;
+            let iban = req_str(&p, "iban")?;
+            let address = req_str(&p, "address")?;
+            let label = format!(
+                "Move Monerium {} IBAN {} to {} on {}",
+                env.display_name(),
+                format_iban_display(iban),
+                address,
+                chain.display_name()
+            );
+            verify_owner_monerium(&rt, &app, &cfg, &label).await?;
+            let (live_posture, live_client) = live_posture_and_client(&rt, env);
+            live_client
+                .move_iban(live_posture, iban, address, chain, Utc::now())
                 .await
                 .map_err(map_err)
         }
@@ -478,6 +564,8 @@ pub async fn monerium_action(
             let _ = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
             let chain = parse_chain(&p)?;
             let account_kind = parse_account_kind(&p)?;
+            let recipient_kind = parse_recipient_kind(&p)?;
+            let recipient_country = p.get("recipientCountry").and_then(Value::as_str);
             let source_address = req_str(&p, "sourceAddress")?;
             let recipient_name = req_str(&p, "recipientName")?;
             let recipient_iban = req_str(&p, "recipientIban")?;
@@ -494,6 +582,8 @@ pub async fn monerium_action(
                     account_kind,
                     source_address,
                     recipient_name,
+                    recipient_kind,
+                    recipient_country,
                     recipient_iban,
                     amount_cents,
                     memo,
@@ -508,9 +598,9 @@ pub async fn monerium_action(
             .map_err(map_err)?;
             platform_io::to_json_value(prepared)
         }
-        "execute_order" => {
+        "execute_order" | "sign_and_execute_order" => {
             let intent_id = req_str(&p, "intentId")?;
-            let signature = req_str(&p, "signature")?;
+            let use_wallet = action == "sign_and_execute_order";
             let risk_acknowledged = p
                 .get("riskAcknowledged")
                 .and_then(Value::as_bool)
@@ -533,40 +623,71 @@ pub async fn monerium_action(
                         "Unknown Monerium order intent '{intent_id}' in {}",
                         env.display_name()
                     ))
-                })?;
+                })?
+                .clone();
             if preview_intent.environment != env {
                 return Err(AppError::InvalidInput(
                     "Requested environment does not match prepared intent environment.".into(),
                 ));
             }
-            let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-            let prompt = taskmarket_auth::build_action_prompt(
-                &format!(
-                    "Authorize Monerium {} SEPA wire: {} to {}",
-                    preview_intent.environment.display_name(),
-                    format_eur_cents(preview_intent.amount_cents),
-                    format_iban_display(&preview_intent.recipient_iban),
-                ),
-                &policy_before.posture_hash,
-                policy_before.policy_epoch,
+            let label = format!(
+                "{} Monerium {} SEPA wire: {} to {}",
+                if use_wallet {
+                    "Sign with Cloak Wallet & send"
+                } else {
+                    "Authorize"
+                },
+                preview_intent.environment.display_name(),
+                format_eur_cents(preview_intent.amount_cents),
+                format_iban_display(&preview_intent.recipient_iban),
             );
-            taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
-                .await?;
+            verify_owner_monerium(&rt, &app, &cfg, &label).await?;
+            let signature = if use_wallet {
+                if preview_intent.account_kind != MoneriumAccountKind::SelfCustodyEoa {
+                    return Err(AppError::InvalidInput(
+                        "Cloak Wallet 1-click signing only applies to Self-Custody EOA orders."
+                            .into(),
+                    ));
+                }
+                let wallet_mgr = app
+                    .try_state::<Arc<crate::shielded_wallet::ShieldedWalletManager>>()
+                    .ok_or_else(|| AppError::Runtime("Cloak Wallet manager unavailable.".into()))?;
+                wallet_mgr
+                    .personal_sign_message(
+                        &rt,
+                        preview_intent.preview.place_order_message.clone(),
+                        Some(preview_intent.source_address.clone()),
+                        "monerium_redeem_order",
+                    )
+                    .await?
+            } else {
+                req_str(&p, "signature")?.to_owned()
+            };
+            if preview_intent.account_kind == MoneriumAccountKind::SelfCustodyEoa {
+                verify_eoa_eip191_signature(
+                    &preview_intent.source_address,
+                    &preview_intent.preview.place_order_message,
+                    &signature,
+                )
+                .map_err(map_err)?;
+            }
 
-            let cfg_live = rt.door_state.config();
-            let tor_live = platform_io::tor_socks5h_proxy(&rt);
-            let live_prod_unlocked =
-                env.is_production() && is_production_unlocked_for(&rt, &cfg_live);
+            let (live_posture, live_client) = live_posture_and_client(&rt, env);
+            let tor_live = if live_posture.prefer_tor {
+                platform_io::tor_socks5h_proxy(&rt)
+            } else {
+                None
+            };
             let locked = begin_verified_monerium_execution(
                 &rt.data_dir,
                 &BeginMoneriumExecutionInput {
                     env,
                     intent_id,
-                    profile: cfg_live.effective_security_profile(),
-                    offline_enforced: cfg_live.offline_session_enforced,
-                    prefer_tor: tor_live.is_some() || prefer_tor,
+                    profile: live_posture.profile,
+                    offline_enforced: live_posture.offline_enforced,
+                    prefer_tor: live_posture.prefer_tor,
                     tor_socks_proxy: tor_live.as_deref(),
-                    production_opted_in: live_prod_unlocked,
+                    production_opted_in: live_posture.production_opted_in,
                     risk_acknowledged,
                     owner_verified: true,
                 },
@@ -582,14 +703,6 @@ pub async fn monerium_action(
             if !submit_remote {
                 return Ok(json!({ "intent": locked, "submittedRemote": false }));
             }
-            let live_posture = MoneriumCallPosture {
-                profile: cfg_live.effective_security_profile(),
-                offline_enforced: cfg_live.offline_session_enforced,
-                prefer_tor: tor_live.is_some() || prefer_tor,
-                production_opted_in: live_prod_unlocked,
-            };
-            let live_client =
-                MoneriumClient::new(rt.data_dir.clone(), locked.environment, tor_live);
             match live_client
                 .submit_redeem_order(
                     live_posture,
@@ -599,9 +712,11 @@ pub async fn monerium_action(
                         amount_cents: locked.amount_cents,
                         recipient_iban: &locked.recipient_iban,
                         recipient_name: &locked.recipient_name,
+                        recipient_kind: locked.recipient_kind,
+                        recipient_country: locked.recipient_country.as_deref(),
                         memo: locked.memo.as_deref(),
                         message: &locked.preview.place_order_message,
-                        signature,
+                        signature: &signature,
                     },
                     Utc::now(),
                 )
@@ -664,18 +779,12 @@ pub async fn monerium_action(
         "update_daily_limit" => {
             let limit_eur = req_str(&p, "limitEur")?;
             let cents = parse_eur_to_cents(limit_eur).map_err(map_err)?;
-            let policy_before = taskmarket_auth::observe_live_policy(&rt, &cfg)?;
-            let prompt = taskmarket_auth::build_action_prompt(
-                &format!(
-                    "Set Monerium {} daily EUR limit to {}",
-                    env.display_name(),
-                    format_eur_cents(cents)
-                ),
-                &policy_before.posture_hash,
-                policy_before.policy_epoch,
+            let label = format!(
+                "Set Monerium {} daily EUR limit to {}",
+                env.display_name(),
+                format_eur_cents(cents)
             );
-            taskmarket_auth::verify_owner_and_recheck_epoch(&rt, &app, &prompt, &policy_before)
-                .await?;
+            verify_owner_monerium(&rt, &app, &cfg, &label).await?;
             let summary = update_monerium_daily_limit(&rt.data_dir, env, cents, Utc::now())
                 .map_err(map_err)?;
             platform_io::to_json_value(summary)

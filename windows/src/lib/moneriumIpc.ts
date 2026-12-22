@@ -9,6 +9,7 @@ import type {
   MoneriumOrderDraftDto,
   MoneriumOrderIntentDto,
   MoneriumPreparedOrderDto,
+  MoneriumRecipientKind,
   MoneriumSessionStatusDto,
   MoneriumSiweChallengeDto,
   MoneriumStatusDto,
@@ -20,6 +21,13 @@ export const moneriumIpc = {
       environment: env,
       viaTor,
     }),
+  saveClientId: (environment: MoneriumEnvironment, clientId?: string) =>
+    cloakIpc.moneriumAction<{ clientId?: string | null }>("save_client_id", {
+      environment,
+      clientId,
+    }),
+  setUseTor: (useTor: boolean) =>
+    cloakIpc.moneriumAction<{ useTor: boolean }>("set_use_tor", { useTor }),
   unlockProduction: () =>
     cloakIpc.moneriumAction<{ productionUnlocked: boolean; policyEpoch: number }>(
       "unlock_production",
@@ -63,12 +71,24 @@ export const moneriumIpc = {
     address: string;
     signature: string;
   }) => cloakIpc.moneriumAction<Record<string, unknown>>("link_address", params),
+  signAndLinkAddress: (params: {
+    environment: MoneriumEnvironment;
+    profileId: string;
+    chain: MoneriumChain;
+    address: string;
+  }) => cloakIpc.moneriumAction<Record<string, unknown>>("sign_and_link_address", params),
   provisionIban: (params: {
     environment: MoneriumEnvironment;
     viaTor?: boolean;
     chain: MoneriumChain;
     address: string;
   }) => cloakIpc.moneriumAction<Record<string, unknown>>("provision_iban", params),
+  moveIban: (params: {
+    environment: MoneriumEnvironment;
+    iban: string;
+    chain: MoneriumChain;
+    address: string;
+  }) => cloakIpc.moneriumAction<Record<string, unknown>>("move_iban", params),
   sync: (params: {
     environment: MoneriumEnvironment;
     viaTor?: boolean;
@@ -85,6 +105,8 @@ export const moneriumIpc = {
     accountKind: MoneriumAccountKind;
     sourceAddress: string;
     recipientName: string;
+    recipientKind?: MoneriumRecipientKind;
+    recipientCountry?: string;
     recipientIban: string;
     amountEur: string;
     memo?: string;
@@ -103,6 +125,16 @@ export const moneriumIpc = {
       intent: MoneriumOrderIntentDto;
       submittedRemote: boolean;
     }>("execute_order", params),
+  signAndExecuteOrder: (params: {
+    environment: MoneriumEnvironment;
+    intentId: string;
+    riskAcknowledged: boolean;
+    submitRemote?: boolean;
+  }) =>
+    cloakIpc.moneriumAction<{
+      intent: MoneriumOrderIntentDto;
+      submittedRemote: boolean;
+    }>("sign_and_execute_order", params),
   dismissDraft: (environment: MoneriumEnvironment, draftId: string) =>
     cloakIpc.moneriumAction<MoneriumOrderDraftDto>("dismiss_draft", {
       environment,

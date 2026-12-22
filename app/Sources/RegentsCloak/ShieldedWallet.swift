@@ -933,6 +933,51 @@ final class ShieldedWallet {
         try await runStateless { try await $0.hardwareSignTx(req) }
     }
 
+    private static let offlineOpenNetworkJSON =
+        Data("{\"chainID\":1,\"rpc\":\"https://ethereum-rpc.publicnode.com\"}".utf8)
+
+    private static func withOfflineVaultEngine<T>(
+        _ body: (ShieldedWalletEngine, ShieldedWalletOpened) async throws -> T
+    ) async throws -> T {
+        guard var secret = try ShieldedWalletVault.read() else { throw ShieldedWalletProblem.noWallet }
+        defer { Places.zeroize(&secret) }
+        let folder = Places.support.appending(path: "Shielded Wallet")
+        try? Places.makeOwnerOnly(folder)
+        let eng = try await ShieldedWalletEngine.start(
+            network: nil,
+            transport: nil,
+            allowArtifactLoopback: false
+        )
+        defer { eng.end() }
+        let opened = try await eng.open(
+            secret: secret,
+            network: offlineOpenNetworkJSON,
+            stateDirectory: folder,
+            requirePrewarmedArtifacts: false
+        )
+        return try await body(eng, opened)
+    }
+
+    static func offlineVaultPublicAddress() async -> String? {
+        if let live = ShieldedWallet.ifInitialized?.openedPublicAddress { return live }
+        guard (try? ShieldedWalletVault.exists()) == true else { return nil }
+        return try? await withOfflineVaultEngine { _, opened in opened.publicAddress }
+    }
+
+    static func offlinePersonalSignMessage(
+        message: String,
+        expectedAddress: String?,
+        purpose: String
+    ) async throws -> String {
+        try await withOfflineVaultEngine { eng, _ in
+            try await eng.personalSignMessage(
+                message: message,
+                expectedAddress: expectedAddress,
+                purpose: purpose
+            ).signatureHex
+        }
+    }
+
     func readDefiState(_ req: DefiReadStateRequest) async throws -> DefiReadStateResponse {
         guard online else { throw ShieldedWalletProblem.offline }
         guard canRunTorAllowanceRPC else { throw ShieldedWalletProblem.torUnavailable }

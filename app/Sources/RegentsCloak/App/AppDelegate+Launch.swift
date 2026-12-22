@@ -539,6 +539,9 @@ extension AppDelegate {
             if (url.scheme == "cloak" || url.scheme == "cloak-dev"), url.host == "oauth", url.path == "/orbio/callback" {
                 orbioMode.handleOAuthCallback(url: url)
                 showPrivateCloudSettings(.orbio)
+            } else if (url.scheme == "cloak" || url.scheme == "cloak-dev"), url.host == "oauth", url.path == "/monerium/callback" {
+                MoneriumStore.shared.handleOAuthCallback(url: url)
+                showShieldedWallet(rail: .monerium)
             } else if url.scheme == "cloak", url.host == "credits" { showCredits() }
             else if let dispatched = WidgetBridge.dispatchedCommand(from: url) { handleExternalURLCommand(dispatched.command, id: dispatched.id, authenticated: WidgetBridge.hasValidToken(in: url)) }
         }

@@ -6,18 +6,23 @@
 //! to native macOS Swift (`CloakFFI`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration as StdDuration;
 
 use chrono::{Duration, Utc};
 use cloak_core::app_platform::DomainMcpCallContext;
 use cloak_core::monerium::{
-    BeginMoneriumExecutionInput, MONERIUM_API_V2_ACCEPT, MoneriumAccountKind, MoneriumCallPosture,
-    MoneriumChain, MoneriumClient, MoneriumEnvironment, MoneriumError, PrepareRedeemOrderInput,
-    StartOAuthRequest, SubmitRedeemOrderRequest, begin_verified_monerium_execution,
-    build_eip4361_siwe_message, clear_monerium_display_history, dismiss_monerium_draft,
-    dispatch_monerium_mcp_tool, evaluate_monerium_egress, finalize_monerium_execution,
-    is_ambiguous_http_status, load_monerium_accounting_read_only, load_monerium_journal_read_only,
-    parse_eur_to_cents, prepare_monerium_redeem_order, reconcile_monerium_interrupted_on_startup,
-    record_monerium_sync_snapshot, update_monerium_daily_limit,
+    BeginMoneriumExecutionInput, MONERIUM_API_V2_ACCEPT, MONERIUM_LOOPBACK_REDIRECT_URI,
+    MoneriumAccountKind, MoneriumCallPosture, MoneriumChain, MoneriumClient, MoneriumEnvironment,
+    MoneriumError, MoneriumRecipientKind, PrepareRedeemOrderInput, StartOAuthRequest,
+    SubmitRedeemOrderRequest, begin_verified_monerium_execution, build_eip4361_siwe_message,
+    clear_monerium_display_history, dismiss_monerium_draft, dispatch_monerium_mcp_tool,
+    evaluate_monerium_egress, finalize_monerium_execution, is_ambiguous_http_status,
+    load_monerium_accounting_read_only, load_monerium_config_read_only,
+    load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
+    reconcile_monerium_interrupted_on_startup, record_monerium_sync_snapshot,
+    resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
+    update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
@@ -26,6 +31,31 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{FfiError, FfiResult, val};
+
+static LAST_OAUTH_ERROR: Mutex<Option<String>> = Mutex::new(None);
+static OAUTH_LOOPBACK_TASK: Mutex<Option<tokio::task::JoinHandle<()>>> = Mutex::new(None);
+
+fn set_last_oauth_error(err: Option<String>) {
+    if let Ok(mut g) = LAST_OAUTH_ERROR.lock() {
+        *g = err;
+    }
+}
+
+fn abort_oauth_loopback() {
+    if let Ok(mut g) = OAUTH_LOOPBACK_TASK.lock()
+        && let Some(h) = g.take()
+    {
+        h.abort();
+    }
+}
+
+fn is_loopback_listening() -> bool {
+    OAUTH_LOOPBACK_TASK
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|h| !h.is_finished()))
+        .unwrap_or(false)
+}
 
 fn default_true() -> bool {
     true
@@ -42,8 +72,8 @@ struct MoneriumNetParams {
     security_profile: Option<SecurityProfile>,
     #[serde(default)]
     offline_session_enforced: bool,
-    #[serde(default = "default_true")]
-    prefer_tor: bool,
+    #[serde(default)]
+    prefer_tor: Option<bool>,
     #[serde(default)]
     tor_socks_proxy: Option<String>,
     #[serde(default)]
@@ -64,13 +94,7 @@ impl MoneriumNetParams {
         FfiError,
     > {
         let dir = self.data_dir.clone().unwrap_or_else(default_data_dir);
-        let env = self
-            .environment
-            .as_deref()
-            .map(MoneriumEnvironment::parse)
-            .transpose()
-            .map_err(map_err)?
-            .unwrap_or(MoneriumEnvironment::Sandbox);
+        let env = parse_env(self.environment.as_deref())?;
         let (profile, offline) = clamp_policy(
             self.security_profile.unwrap_or(SecurityProfile::LocalOnly),
             self.offline_session_enforced,
@@ -80,10 +104,15 @@ impl MoneriumNetParams {
             .clone()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let prefer_tor = self.prefer_tor.unwrap_or_else(|| {
+            load_monerium_config_read_only(&dir)
+                .map(|c| c.use_tor)
+                .unwrap_or(true)
+        });
         let posture = MoneriumCallPosture {
             profile,
             offline_enforced: offline,
-            prefer_tor: self.prefer_tor,
+            prefer_tor,
             production_opted_in: self.production_opted_in,
         };
         Ok((dir, env, posture, tor_proxy))
@@ -92,6 +121,13 @@ impl MoneriumNetParams {
 
 fn map_err(e: MoneriumError) -> FfiError {
     FfiError::new(e.code(), e.to_string())
+}
+
+fn parse_env(raw: Option<&str>) -> Result<MoneriumEnvironment, FfiError> {
+    raw.map(MoneriumEnvironment::parse)
+        .transpose()
+        .map_err(map_err)
+        .map(|v| v.unwrap_or(MoneriumEnvironment::Sandbox))
 }
 
 fn parse_chain(raw: Option<&str>) -> Result<MoneriumChain, FfiError> {
@@ -106,6 +142,13 @@ fn parse_account_kind(raw: Option<&str>) -> Result<MoneriumAccountKind, FfiError
         .transpose()
         .map_err(map_err)
         .map(|k| k.unwrap_or(MoneriumAccountKind::SelfCustodyEoa))
+}
+
+fn parse_recipient_kind(raw: Option<&str>) -> Result<MoneriumRecipientKind, FfiError> {
+    raw.map(MoneriumRecipientKind::parse)
+        .transpose()
+        .map_err(map_err)
+        .map(|k| k.unwrap_or(MoneriumRecipientKind::Company))
 }
 
 fn require_owner_verified(verified: bool, action: &str) -> Result<(), FfiError> {
@@ -151,7 +194,10 @@ pub(crate) fn dispatch(
             let session = client.session_status(now);
             let journal = load_monerium_journal_read_only(&dir, env).map_err(map_err)?;
             let accounting = load_monerium_accounting_read_only(&dir).map_err(map_err)?;
+            let cfg = load_monerium_config_read_only(&dir).unwrap_or_default();
+            let resolved_cid = resolved_monerium_client_id(&dir, env);
             let daily_spend = accounting.summary_for(env, now);
+            let last_oauth_error = LAST_OAUTH_ERROR.lock().ok().and_then(|g| g.clone());
             let chains: Vec<Value> = MoneriumChain::ALL
                 .iter()
                 .map(|&c| {
@@ -168,12 +214,45 @@ pub(crate) fn dispatch(
                 "environment": env.as_str(),
                 "apiBase": env.api_base(),
                 "apiVersionHeader": MONERIUM_API_V2_ACCEPT,
+                "configuredClientId": resolved_cid.as_ref().map(|(id, _)| id.as_str()),
+                "clientIdSource": resolved_cid.as_ref().map(|(_, src)| *src),
+                "useTor": cfg.use_tor,
+                "loopbackListening": is_loopback_listening(),
+                "lastOauthError": last_oauth_error,
                 "egress": egress,
                 "session": session,
                 "journal": journal,
                 "dailySpend": daily_spend,
                 "supportedChains": chains,
             }))
+        }
+        "monerium.save_client_id" => {
+            let p = ffi_params!(
+                params;
+                #[serde(default)] data_dir: Option<PathBuf>,
+                #[serde(default)] environment: Option<String>,
+                #[serde(default)] client_id: Option<String>,
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let env = parse_env(p.environment.as_deref())?;
+            let cfg =
+                save_monerium_client_id(&dir, env, p.client_id.as_deref()).map_err(map_err)?;
+            val(json!({ "clientId": cfg.client_id_for(env) }))
+        }
+        "monerium.set_use_tor" => {
+            let p = ffi_params!(
+                params;
+                #[serde(default)] data_dir: Option<PathBuf>,
+                use_tor: bool,
+            );
+            let dir = p.data_dir.unwrap_or_else(default_data_dir);
+            let cfg = save_monerium_use_tor(&dir, p.use_tor).map_err(map_err)?;
+            val(json!({ "useTor": cfg.use_tor }))
+        }
+        "monerium.abort_oauth" => {
+            abort_oauth_loopback();
+            set_last_oauth_error(None);
+            val(json!({ "aborted": true }))
         }
         "monerium.reconcile_startup" => {
             let p = ffi_params!(default params; #[serde(default)] data_dir: Option<PathBuf>);
@@ -196,7 +275,26 @@ pub(crate) fn dispatch(
             if env.is_production() {
                 require_owner_verified(p.owner_verified, "monerium.start_oauth (Production)")?;
             }
-            let client = make_client(&dir, env, tor_proxy);
+            if let Some(cid) = p
+                .client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = save_monerium_client_id(&dir, env, Some(cid)).map_err(map_err)?;
+            }
+            abort_oauth_loopback();
+            set_last_oauth_error(None);
+            let use_loopback = p.redirect_uri.as_deref() == Some(MONERIUM_LOOPBACK_REDIRECT_URI);
+            let listener = if use_loopback {
+                Some(
+                    rt().block_on(MoneriumClient::bind_loopback_callback())
+                        .map_err(map_err)?,
+                )
+            } else {
+                None
+            };
+            let client = make_client(&dir, env, tor_proxy.clone());
             let started = client
                 .start_pkce_oauth(
                     posture,
@@ -209,6 +307,53 @@ pub(crate) fn dispatch(
                     now,
                 )
                 .map_err(map_err)?;
+            if let Some(listener) = listener {
+                let bg_dir = dir.clone();
+                let bg_tor = tor_proxy.clone();
+                let init_profile = posture.profile;
+                let init_offline = posture.offline_enforced;
+                let prod_opted_in = posture.production_opted_in;
+                let handle = rt().spawn(async move {
+                    let res = match MoneriumClient::await_loopback_callback(
+                        listener,
+                        StdDuration::from_secs(300),
+                    )
+                    .await
+                    {
+                        Ok((code, state)) => {
+                            let (live_profile, live_offline) =
+                                clamp_policy(init_profile, init_offline);
+                            if live_offline || live_profile != SecurityProfile::PrivateCloud {
+                                Err(MoneriumError::PolicyBlocked {
+                                    code: "security_posture_changed".into(),
+                                    message: "Security posture changed before OAuth callback; exchange cancelled.".into(),
+                                })
+                            } else {
+                                let live_use_tor = load_monerium_config_read_only(&bg_dir)
+                                    .map(|c| c.use_tor)
+                                    .unwrap_or(true);
+                                let live_posture = MoneriumCallPosture {
+                                    profile: live_profile,
+                                    offline_enforced: live_offline,
+                                    prefer_tor: live_use_tor,
+                                    production_opted_in: prod_opted_in,
+                                };
+                                let live_proxy = if live_use_tor { bg_tor } else { None };
+                                let bg_client = make_client(&bg_dir, env, live_proxy);
+                                bg_client
+                                    .exchange_oauth_code(live_posture, &state, &code, Utc::now())
+                                    .await
+                                    .map(|_| ())
+                            }
+                        }
+                        Err(e) => Err(e),
+                    };
+                    set_last_oauth_error(res.err().map(|e| e.to_string()));
+                });
+                if let Ok(mut g) = OAUTH_LOOPBACK_TASK.lock() {
+                    *g = Some(handle);
+                }
+            }
             val(started)
         }
         "monerium.complete_oauth" => {
@@ -223,11 +368,15 @@ pub(crate) fn dispatch(
             let status = rt()
                 .block_on(client.exchange_oauth_code(posture, &p.state, &p.code, now))
                 .map_err(map_err)?;
+            abort_oauth_loopback();
+            set_last_oauth_error(None);
             val(status)
         }
         "monerium.disconnect" => {
             let p: MoneriumNetParams = crate::parse_params(params)?;
             let (dir, env, _, _) = p.resolve(clamp_policy)?;
+            abort_oauth_loopback();
+            set_last_oauth_error(None);
             let client = make_client(&dir, env, None);
             rt().block_on(client.disconnect_local()).map_err(map_err)?;
             val(client.session_status(now))
@@ -241,13 +390,7 @@ pub(crate) fn dispatch(
                 #[serde(default)] nonce: Option<String>,
                 #[serde(default)] ttl_seconds: Option<i64>,
             );
-            let env = p
-                .environment
-                .as_deref()
-                .map(MoneriumEnvironment::parse)
-                .transpose()
-                .map_err(map_err)?
-                .unwrap_or(MoneriumEnvironment::Sandbox);
+            let env = parse_env(p.environment.as_deref())?;
             let chain = parse_chain(p.chain.as_deref())?;
             let nonce = p
                 .nonce
@@ -308,6 +451,24 @@ pub(crate) fn dispatch(
                 .map_err(map_err)?;
             val(out)
         }
+        "monerium.move_iban" => {
+            let p = ffi_params!(
+                params;
+                #[serde(flatten)] net: MoneriumNetParams,
+                iban: String,
+                address: String,
+                #[serde(default)] chain: Option<String>,
+                #[serde(default)] owner_verified: bool,
+            );
+            require_owner_verified(p.owner_verified, "monerium.move_iban")?;
+            let (dir, env, posture, tor_proxy) = p.net.resolve(clamp_policy)?;
+            let chain = parse_chain(p.chain.as_deref())?;
+            let client = make_client(&dir, env, tor_proxy);
+            let out = rt()
+                .block_on(client.move_iban(posture, &p.iban, &p.address, chain, now))
+                .map_err(map_err)?;
+            val(out)
+        }
         "monerium.sync" => {
             let p = ffi_params!(
                 params;
@@ -330,6 +491,8 @@ pub(crate) fn dispatch(
                 #[serde(default)] account_kind: Option<String>,
                 source_address: String,
                 recipient_name: String,
+                #[serde(default)] recipient_kind: Option<String>,
+                #[serde(default)] recipient_country: Option<String>,
                 recipient_iban: String,
                 amount_eur: String,
                 #[serde(default)] memo: Option<String>,
@@ -349,6 +512,8 @@ pub(crate) fn dispatch(
                     account_kind: parse_account_kind(p.account_kind.as_deref())?,
                     source_address: &p.source_address,
                     recipient_name: &p.recipient_name,
+                    recipient_kind: parse_recipient_kind(p.recipient_kind.as_deref())?,
+                    recipient_country: p.recipient_country.as_deref(),
                     recipient_iban: &p.recipient_iban,
                     amount_cents,
                     memo: p.memo.as_deref(),
@@ -374,6 +539,20 @@ pub(crate) fn dispatch(
                 #[serde(default)] submit_remote: bool,
             );
             let (dir, env, posture, tor_proxy) = p.net.resolve(clamp_policy)?;
+            let journal_snap = load_monerium_journal_read_only(&dir, env).map_err(map_err)?;
+            if let Some(preview_intent) = journal_snap
+                .intents
+                .iter()
+                .find(|i| i.intent_id == p.intent_id)
+                && preview_intent.account_kind == MoneriumAccountKind::SelfCustodyEoa
+            {
+                verify_eoa_eip191_signature(
+                    &preview_intent.source_address,
+                    &preview_intent.preview.place_order_message,
+                    &p.signature,
+                )
+                .map_err(map_err)?;
+            }
             let locked = begin_verified_monerium_execution(
                 &dir,
                 &BeginMoneriumExecutionInput {
@@ -411,6 +590,8 @@ pub(crate) fn dispatch(
                     amount_cents: locked.amount_cents,
                     recipient_iban: &locked.recipient_iban,
                     recipient_name: &locked.recipient_name,
+                    recipient_kind: locked.recipient_kind,
+                    recipient_country: locked.recipient_country.as_deref(),
                     memo: locked.memo.as_deref(),
                     message: &locked.preview.place_order_message,
                     signature: &p.signature,
@@ -475,13 +656,7 @@ pub(crate) fn dispatch(
                 draft_id: String,
             );
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let env = p
-                .environment
-                .as_deref()
-                .map(MoneriumEnvironment::parse)
-                .transpose()
-                .map_err(map_err)?
-                .unwrap_or(MoneriumEnvironment::Sandbox);
+            let env = parse_env(p.environment.as_deref())?;
             val(dismiss_monerium_draft(&dir, env, &p.draft_id).map_err(map_err)?)
         }
         "monerium.clear_history" => {
@@ -491,13 +666,7 @@ pub(crate) fn dispatch(
                 #[serde(default)] environment: Option<String>,
             );
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let env = p
-                .environment
-                .as_deref()
-                .map(MoneriumEnvironment::parse)
-                .transpose()
-                .map_err(map_err)?
-                .unwrap_or(MoneriumEnvironment::Sandbox);
+            let env = parse_env(p.environment.as_deref())?;
             val(clear_monerium_display_history(&dir, env).map_err(map_err)?)
         }
         "monerium.update_daily_limit" => {
@@ -510,13 +679,7 @@ pub(crate) fn dispatch(
             );
             require_owner_verified(p.owner_verified, "monerium.update_daily_limit")?;
             let dir = p.data_dir.unwrap_or_else(default_data_dir);
-            let env = p
-                .environment
-                .as_deref()
-                .map(MoneriumEnvironment::parse)
-                .transpose()
-                .map_err(map_err)?
-                .unwrap_or(MoneriumEnvironment::Sandbox);
+            let env = parse_env(p.environment.as_deref())?;
             let cents = parse_eur_to_cents(&p.limit_eur).map_err(map_err)?;
             val(update_monerium_daily_limit(&dir, env, cents, now).map_err(map_err)?)
         }

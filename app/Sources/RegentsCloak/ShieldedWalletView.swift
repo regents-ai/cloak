@@ -105,7 +105,7 @@ struct ShieldedWalletView: View {
             ZamaWorkspaceView()
         case .monerium:
             MoneriumWorkspaceView(
-                isVisible: rail == .monerium,
+                isVisible: isVisible && rail == .monerium,
                 onSwitchRail: { rail = $0 }
             )
         case .gnosisVpn:
