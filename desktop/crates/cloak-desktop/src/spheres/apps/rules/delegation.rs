@@ -15,12 +15,6 @@ const EFFORTS: &[(&str, &str)] = &[
     ("high", "High"),
     ("xhigh", "XHigh"),
 ];
-const THREADS: &[(Option<u32>, &str)] = &[
-    (None, "Auto"),
-    (Some(2), "2"),
-    (Some(4), "4"),
-    (Some(8), "8"),
-];
 
 type Draft = (SubagentDelegationConfig, Entity<InputState>);
 
@@ -79,8 +73,9 @@ pub(super) fn subagent_delegation_panel(
         };
         (status.claude_configured, status.claude_backup_exists, cfg)
     };
+    let default_model = Format::pick(codex, "cloak-local-only", "cloak-local");
     if !cfgd {
-        seed.default_subagent_model = Some("cloak-local".into());
+        seed.default_subagent_model = Some(default_model.into());
     }
     let model_id = seed.default_subagent_model.as_deref();
     if model_id.is_some() && safe_model(model_id).is_none() {
@@ -91,7 +86,7 @@ pub(super) fn subagent_delegation_panel(
     let key = format!("subagent-{tid}-{gen_id}");
     let draft = window.use_keyed_state(key, cx, move |w, cx| {
         let model = cx.new(|cx| {
-            let mut i = InputCap::capped_input(w, cx, "cloak-local", 96);
+            let mut i = InputCap::capped_input(w, cx, default_model, 96);
             if let Some(m) = seed.default_subagent_model.clone() {
                 i.set_value(m, w, cx);
             }
@@ -129,13 +124,17 @@ pub(super) fn subagent_delegation_panel(
         on_ap,
         cx,
     );
-    let pill = Format::pick(cfgd, "Configured", "Not set");
+    let pill = if cfgd {
+        Format::pick(codex, "Split profiles", "Configured")
+    } else {
+        "Not set"
+    };
     let tone = if cfgd {
         NoticeTone::LiveGreen
     } else {
         NoticeTone::Neutral
     };
-    let title = Format::pick(codex, "Codex subagents", "Claude subagent");
+    let title = Format::pick(codex, "Codex split profiles", "Claude subagent");
     let hdr = bar()
         .child(UiSurface::quiet(title, cx))
         .child(StatusPill::label(pill, tone, cx))
@@ -163,13 +162,13 @@ pub(super) fn subagent_delegation_panel(
             }),
             cx,
         );
-        let tr = pick_row(
-            "Threads",
-            ("sub-thr", THREADS, cfg.max_concurrent_threads_per_session),
-            (dis, &draft, |c, v| c.max_concurrent_threads_per_session = v),
-            cx,
+        let hint = Format::pick(
+            cfgd,
+            "Run `codex exec -p cloak_local` ($0 local) or `codex exec -p cloak_cloud` (cloud).",
+            "Writes ~/.codex/cloak_local.config.toml & cloak_cloud.config.toml \
+             (`codex exec -p cloak_local` / `-p cloak_cloud`).",
         );
-        panel = panel.child(er).child(tr);
+        panel = panel.child(er).child(UiSurface::quiet(hint, cx));
     }
     Some(panel.into_any_element())
 }

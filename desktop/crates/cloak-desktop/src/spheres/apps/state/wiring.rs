@@ -121,6 +121,12 @@ fn reject_tool_write_symlinks(
     if home.join(".config/fish").is_dir() {
         paths.push(AgentAutoWirer::fish_conf_path(home));
     }
+    if id == "codex" {
+        paths.extend([
+            home.join(".codex/cloak_local.config.toml"),
+            home.join(".codex/cloak_cloud.config.toml"),
+        ]);
+    }
     if id == "claude-desktop" {
         paths.extend([
             home.join(".claude/settings.json"),
@@ -382,14 +388,18 @@ pub fn execute_tool_change(
             service.check_wiring_session(generation)?;
             if let Some(mut cfg) = config {
                 (cfg.apply_codex, cfg.apply_claude_code, cfg.apply_pi) = (codex, !codex, false);
-                AgentAutoWirer::write_subagent_delegation(&cfg, home, Some(&dir))
+                let out = AgentAutoWirer::write_subagent_delegation(&cfg, home, Some(&dir))
                     .map_err(|e| e.to_string())?;
-                Ok(format!("Updated {} subagents.", spec.name))
+                Ok(out.summary)
             } else {
                 let changed = AgentAutoWirer::restore_tool_subagents(spec.id, home, &dir)
                     .map_err(|e| e.to_string())?;
                 Ok(if changed.is_some() {
-                    format!("Restored {} subagents.", spec.name)
+                    format!(
+                        "Restored {} {}.",
+                        spec.name,
+                        Format::pick(codex, "split profiles", "subagents")
+                    )
                 } else {
                     "Nothing to restore.".into()
                 })
