@@ -3,6 +3,29 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.11.12</title>
+            <pubDate>Tue, 22 Dec 2026 13:04:10 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1772</sparkle:version>
+            <sparkle:shortVersionString>0.11.12</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.12 for Mac
+
+- Adds Arcium Blackthorn Direct CVM API mode (Intel TDX + Blackwell B300) with DeepSeek V4.1 Flash 1214 by default.
+- Adds ZDR privacy verification for Boundless across Tempo MPP, Base x402, and API key routes.
+- Fixes Antseed Colony Join shell-var & .zip imports with tight picker filtering and adds a universal Back arrow.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Regents-Cloak-0.11.12-1772.dmg" length="123588083" type="application/octet-stream" sparkle:edSignature="QOcK2qcg+Vh9UIZja0vULkNJuv/WTiLpBMF540LgvFwd6KuB2K48kzfBPGv1vuumrc6ccWUhqGfddcMQyitbAA=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1766.delta" sparkle:deltaFrom="1766" length="15617607" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="93n3xvMlTn/jcobdt2OiY2y6CdT3/EokN8XN69tr7A5tnGlQBzj5QgTomwqbN1Z86w77ur1KLWkhggR9HZhqBA=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1710.delta" sparkle:deltaFrom="1710" length="29052550" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="T7T3X+6TDONCSQYMIvkjeKSfkgjh6fEeSkEgyxG6ofgzhz4Pl6E77KTJ4h98oTrSz+5LbRDzlJ/1gxf1LIFiAQ=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.12-1772/Cloak1772-1704.delta" sparkle:deltaFrom="1704" length="53732274" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="XI6NnmncDXlEL1L6u8UpWcYkbZpGvWrks7jsxDzFlrbaL7uLV+E8nF5mcFCjghteSk3dofzTFPlzXQEnzSx0AQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.11.11</title>
             <pubDate>Mon, 21 Dec 2026 21:14:09 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
