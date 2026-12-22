@@ -6,7 +6,11 @@ import os
 public enum CloakBonjourConstants {
     public static let serviceType = "_cloak-handoff._tcp.", domain = "local."
     public static let defaultPort: UInt16 = 17654, protocolVersion = 2
+    #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
     public static let capabilities = "wallets,approvals,guardian,chat,screenshots,transfers,control,earn,aztec-zktls"
+    #else
+    public static let capabilities = "wallets,approvals,guardian,chat,screenshots,transfers,control,earn"
+    #endif
 }
 
 public enum CloakDesktopPlatform: String, Codable, CaseIterable, Sendable {

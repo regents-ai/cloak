@@ -490,8 +490,13 @@ public enum AztecHandoffQRCodec {
 }
 
 public enum AztecZkTlsPrivacyGuard {
-    /// Enabled across release and dev builds, backed by the native Rust cryptographic zkTLS verifier.
+    /// Gated to DEBUG / dev-preview builds until audited production Nitro PCR0 / notary / DKIM
+    /// trust anchors and live onchain L1/L2 Revolut zkTLS settlement contracts are pinned.
+    #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
     public static let isPreviewStubEnabled = true
+    #else
+    public static let isPreviewStubEnabled = false
+    #endif
     public static let isCryptographicVerifierEnabled = true
     /// 256 KiB ceiling matching the HTTP JSON envelope cap (~192 KiB raw decoded bytes).
     public static let maxProofPayloadBytes = 256 * 1024
@@ -525,6 +530,13 @@ public enum AztecZkTlsPrivacyGuard {
     public static func isValidSha256Digest(_ raw: String) -> Bool {
         guard raw.hasPrefix("sha256:"), raw.count == 71 else { return false }
         return raw.dropFirst(7).unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    public static func isValidOnchainTxHash(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("0x"), trimmed.count == 66 else { return false }
+        let body = trimmed.dropFirst(2)
+        return body.allSatisfy { $0.isASCII && $0.isHexDigit } && body.contains(where: { $0 != "0" })
     }
 
     public static func sha256Digest(_ data: Data) -> String {
@@ -1076,7 +1088,9 @@ public final class AztecZkTlsHandoffStore {
         if approved {
             if current.localProofVerified,
                let noteCommitment,
-               AztecZkTlsPrivacyGuard.isValidSha256Digest(noteCommitment)
+               AztecZkTlsPrivacyGuard.isValidSha256Digest(noteCommitment),
+               let txHash,
+               AztecZkTlsPrivacyGuard.isValidOnchainTxHash(txHash)
             {
                 current.status = .settledShielded
                 current.noteCommitment = noteCommitment
@@ -1084,10 +1098,12 @@ public final class AztecZkTlsHandoffStore {
                 current.errorMessage = nil
             } else if current.localProofVerified {
                 current.status = .provingAztecNote
-                current.noteCommitment = nil
+                if let noteCommitment, AztecZkTlsPrivacyGuard.isValidSha256Digest(noteCommitment) {
+                    current.noteCommitment = noteCommitment
+                }
                 current.txHash = nil
                 current.errorMessage = note
-                    ?? "Verified proof approved; unlock your Aztec account on \(current.network) to finish PXE note settlement."
+                    ?? "Verified proof approved; awaiting confirmed onchain L1/L2 settlement tx."
             } else {
                 current.status = .approvedPreviewStub
                 current.noteCommitment = nil

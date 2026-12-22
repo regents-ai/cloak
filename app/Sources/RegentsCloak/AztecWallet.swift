@@ -488,6 +488,7 @@ final class AztecWallet {
         #if DEBUG || CLOAK_SHIELDED_WALLET_DEV
         if isBreakUIFixture { return }
         #endif
+        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else { return }
         revolutHandoffError = nil
         let expectedLock = lockGen
         let expectedSession = sessionGen
@@ -544,16 +545,15 @@ final class AztecWallet {
                 reloadRevolutHandoffs()
                 return
             }
-            let settled = await settleVerifiedRevolutHandoff(liveSession)
+            let prepared = await settleVerifiedRevolutHandoff(liveSession)
             guard lockGen == expectedLock, sessionGen == expectedSession else { return }
             _ = try Self.sharedHandoffStore.reconcileApproval(
                 approvalId: approvalId,
                 approved: true,
-                note: settled == nil
-                    ? "Verified proof approved; unlock your Aztec account on \(liveSession.network) to finish PXE settlement."
-                    : nil,
-                noteCommitment: settled?.noteCommitment,
-                txHash: settled?.txHash
+                note: prepared?.statusNote
+                    ?? "Verified proof approved; awaiting matching token & confirmed onchain L1/L2 settlement tx.",
+                noteCommitment: prepared?.noteCommitment,
+                txHash: nil
             )
             if let uuid = UUID(uuidString: approvalId) {
                 try? await AppDelegate.current?.conversations.phone.cancelRemoteApproval(id: uuid)
@@ -565,16 +565,23 @@ final class AztecWallet {
         }
     }
 
-    /// Attempts live Aztec PXE settlement for a cryptographically verified Revolut zkTLS handoff.
-    /// Returns a validated `sha256:` note commitment from the sandboxed PXE helper when ready.
+    /// Prepares a deterministic local Aztec bridge note commitment for a cryptographically verified
+    /// Revolut zkTLS handoff. Does NOT claim `.settledShielded` (`txHash` remains `nil` until a
+    /// real confirmed L1/L2 settlement tx exists) and refuses missing target tokens or non-USD FX.
     func settleVerifiedRevolutHandoff(
         _ session: AztecZkTlsHandoffSession
-    ) async -> (noteCommitment: String, txHash: String?)? {
-        guard session.localProofVerified,
+    ) async -> (noteCommitment: String, statusNote: String)? {
+        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled,
+              session.localProofVerified,
               AztecZkTlsPrivacyGuard.wireNetwork(for: network) == session.network,
               account != nil,
               !needsReconcile,
               let eng = engine else { return nil }
+        guard session.fiatCurrency == .usd else {
+            revolutHandoffError = "Direct \(session.targetAsset.rawValue) note preparation requires USD fiat input "
+                + "(no implicit 1:1 \(session.fiatCurrency.rawValue)/USD conversion)."
+            return nil
+        }
         let wantedSymbol = session.targetAsset == .oxdai ? "DAI" : session.targetAsset.rawValue
         let eligible = availableTokens.filter {
             $0.verified || (network == .sandbox && $0.isLocalSandboxFixture == true)
@@ -582,7 +589,10 @@ final class AztecWallet {
         guard let token = eligible.first(where: {
             $0.symbol.caseInsensitiveCompare(session.targetAsset.rawValue) == .orderedSame
                 || $0.symbol.caseInsensitiveCompare(wantedSymbol) == .orderedSame
-        }) ?? eligible.first else { return nil }
+        }) else {
+            revolutHandoffError = "No verified \(session.targetAsset.rawValue) bridge token is available on \(network.title)."
+            return nil
+        }
         let major = session.fiatAmountMinor / 100
         let minor = abs(session.fiatAmountMinor % 100)
         let decimalText = "\(major).\(String(format: "%02d", minor))"
@@ -615,7 +625,9 @@ final class AztecWallet {
             let opID = UUID()
             activeOpID = opID
             try? await refreshSnapshot(using: eng, opID: opID)
-            return (noteCommitment: digest, txHash: nil)
+            let note = "Prepared local bridge note (nonce \(res.depositNonce)); "
+                + "awaiting confirmed onchain L1/L2 settlement tx."
+            return (noteCommitment: digest, statusNote: note)
         } catch {
             if lockGen == expectedLock { revolutHandoffError = error.localizedDescription }
             return nil

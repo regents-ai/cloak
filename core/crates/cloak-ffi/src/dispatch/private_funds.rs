@@ -4,19 +4,21 @@ use std::path::PathBuf;
 
 use chrono::Utc;
 use cloak_core::app_platform::{DomainMcpCallContext, OwnerOnlyJournal};
-use cloak_core::approval_contract::ApprovalBindingV3;
+use cloak_core::approval_contract::{ApprovalBindingV3, ApprovalStage};
 use cloak_core::aztec_zktls_verifier::{
     AztecZkTlsScheme, ZkTlsVerifyConfig, ZkTlsVerifyInput, verify_zktls_proof,
 };
 use cloak_core::zama::{
     ZamaAccessGrantRequest, ZamaApprovalIntent, ZamaExecuteRequest, ZamaJournal, ZamaNetwork,
-    ZamaProposalStatus, ZamaSignEip1559Request, ZamaSigningPosture, ZamaTokenObserverPolicy,
-    ZamaUserDecryptSignRequest, advance_unwrap_to_ready_to_finish, complete_unwrap_finalization,
-    default_zama_journal_path, dismiss_zama_proposal_batch, dispatch_zama_mcp_tool,
-    evaluate_zama_egress, execute_verified_zama_action, load_zama_journal_read_only,
-    manage_zama_access_grant, mark_interrupted_ops_for_reconcile, persist_verified_wrapper,
+    ZamaPreparedTxSpec, ZamaProposalStatus, ZamaSignEip1559Request, ZamaSigningPosture,
+    ZamaStageSignedOpRequest, ZamaTokenObserverPolicy, ZamaUserDecryptSignRequest,
+    advance_unwrap_to_ready_to_finish, complete_unwrap_finalization, default_zama_journal_path,
+    dismiss_zama_proposal_batch, dispatch_zama_mcp_tool, evaluate_zama_egress,
+    execute_verified_zama_action, load_zama_journal_read_only, manage_zama_access_grant,
+    mark_interrupted_ops_for_reconcile, mark_zama_operation_broadcast, persist_verified_wrapper,
     prepare_zama_approval_review, reconcile_zama_operation_receipt, reviewed_zama_deployment,
-    sign_zama_eip1559_tx, sign_zama_user_decrypt_eip712, update_zama_proposal_status,
+    sign_zama_eip1559_tx, sign_zama_user_decrypt_eip712, stage_zama_signed_operation,
+    update_zama_proposal_status,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -199,7 +201,9 @@ pub(super) fn dispatch_zama(op: &str, params: Value) -> FfiResult {
                 to: String, data_hex: String, #[serde(default)] value_wei: Option<String>,
                 nonce: u64, gas_limit: u64, max_priority_fee_per_gas_wei: String,
                 max_fee_per_gas_wei: String, #[serde(default)] prior_step_max_fee_wei: Option<String>,
-                allowed_approve_token: Option<String>, #[serde(default)] actual_cost_micro_usd: u64,
+                allowed_approve_token: Option<String>, prepared_txs: Vec<ZamaPreparedTxSpec>,
+                tx_index: usize, #[serde(default)] expected_burnt_amount_handle: Option<String>,
+                #[serde(default)] actual_cost_micro_usd: u64,
             );
             let (dir, profile, offline) = p.net.resolve();
             let posture = ZamaSigningPosture {
@@ -223,6 +227,9 @@ pub(super) fn dispatch_zama(op: &str, params: Value) -> FfiResult {
                 max_fee_per_gas_wei: p.max_fee_per_gas_wei,
                 prior_step_max_fee_wei: p.prior_step_max_fee_wei.unwrap_or_else(|| "0".into()),
                 allowed_approve_token: p.allowed_approve_token,
+                prepared_txs: p.prepared_txs,
+                tx_index: p.tx_index,
+                expected_burnt_amount_handle: p.expected_burnt_amount_handle,
                 actual_cost_micro_usd: p.actual_cost_micro_usd,
             };
             val(sign_zama_eip1559_tx(&dir, posture, req, now).map_err(map_err)?)
@@ -230,11 +237,11 @@ pub(super) fn dispatch_zama(op: &str, params: Value) -> FfiResult {
         "zama.sign_user_decrypt_eip712" => {
             let p = ffi_params!(params;
                 #[serde(flatten)] net: ZamaNetParams,
-                network: String, private_key_hex: String, verifying_contract: String,
-                public_key_hex: String, contract_addresses: Vec<String>,
-                start_timestamp: u64, duration_days: u64,
+                network: String, private_key_hex: String, authorized_wrapper: String,
+                verifying_contract: String, public_key_hex: String,
+                contract_addresses: Vec<String>, start_timestamp: u64, duration_days: u64,
             );
-            let (_, profile, offline) = p.net.resolve();
+            let (dir, profile, offline) = p.net.resolve();
             let posture = ZamaSigningPosture {
                 profile,
                 offline_enforced: offline,
@@ -245,13 +252,34 @@ pub(super) fn dispatch_zama(op: &str, params: Value) -> FfiResult {
             let req = ZamaUserDecryptSignRequest {
                 network: ZamaNetwork::parse(&p.network).map_err(map_err)?,
                 private_key_hex: p.private_key_hex.into(),
+                authorized_wrapper: p.authorized_wrapper,
                 verifying_contract: p.verifying_contract,
                 public_key_hex: p.public_key_hex,
                 contract_addresses: p.contract_addresses,
                 start_timestamp: p.start_timestamp,
                 duration_days: p.duration_days,
             };
-            val(sign_zama_user_decrypt_eip712(posture, req).map_err(map_err)?)
+            val(sign_zama_user_decrypt_eip712(&dir, posture, req).map_err(map_err)?)
+        }
+        "zama.stage_signed_operation" => {
+            let req: ZamaStageSignedOpRequest = parse_params(params)?;
+            val(stage_zama_signed_operation(&dir, req, now).map_err(map_err)?)
+        }
+        "zama.mark_operation_broadcast" => {
+            let p = ffi_params!(params;
+                data_dir: Option<PathBuf>, op_id: String, tx_hash: String,
+                stage: ApprovalStage, #[serde(default)] source_proposal_id: Option<String>,
+            );
+            let dir = resolve_dir(p.data_dir);
+            val(mark_zama_operation_broadcast(
+                &dir,
+                &p.op_id,
+                &p.tx_hash,
+                p.stage,
+                p.source_proposal_id.as_deref(),
+                now,
+            )
+            .map_err(map_err)?)
         }
         "zama.reconcile_operation_receipt" => {
             let p = ffi_params!(params;
@@ -297,7 +325,7 @@ pub(super) fn dispatch_zama(op: &str, params: Value) -> FfiResult {
                 require_tor: None,
                 tor_socks_port: p.tor_socks_port,
                 tor_socks_unix_path: p.tor_socks_unix_path,
-                private_terms: Vec::new(),
+                private_terms: p.private_terms,
                 private_corpus: parse_corpus_pairs(p.private_corpus),
             };
             dispatch_zama_mcp_tool(&dir, &p.name, &p.arguments, &ctx).map_err(mcp_err)

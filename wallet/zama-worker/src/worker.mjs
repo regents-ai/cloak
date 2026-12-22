@@ -37,18 +37,21 @@ export const REVIEWED_REGISTRIES = Object.freeze({
     chainId: 11155111,
     wrapperRegistry: "0x2f0750Bbb0A246059d80e94c454586a7F27a128e",
     aclContract: "0xf0Ffdc93b7E186bC2f8CB3dAA75D86d1930A433D",
+    decryptionVerifyingContract: "0x5D8BD78e2ea6bbE41f26dFe9fdaEAa349e077478",
     defaultRelayerUrl: "https://relayer.testnet.zama.org",
   },
   ethereumMainnet: {
     chainId: 1,
     wrapperRegistry: "0xeb5015fF021DB115aCe010f23F55C2591059bBA0",
     aclContract: "0xcA2E8f1F656CD25C01F05d0b243Ab1ecd4a8ffb6",
+    decryptionVerifyingContract: "0x0f6024a97684f7d90ddb0fAAD79cB15F2C888D24",
     defaultRelayerUrl: "https://relayer.mainnet.zama.org",
   },
   polygonMainnet: {
     chainId: 137,
     wrapperRegistry: null,
     aclContract: null,
+    decryptionVerifyingContract: null,
     defaultRelayerUrl: "https://relayer.mainnet.zama.org",
   },
 });
@@ -262,10 +265,16 @@ export function createBrokerFetch({ brokerHttp, opId, relayerUrl, fheRpcUrl = nu
     });
     const status = Number(resp?.status ?? 500);
     const bytes = Buffer.from(resp?.bodyBase64 || "", "base64");
+    const responseHeaders = new Headers();
+    if (resp?.headers && typeof resp.headers === "object") {
+      for (const [k, v] of Object.entries(resp.headers)) {
+        if (k && v != null) responseHeaders.set(String(k), String(v));
+      }
+    }
     return {
       ok: status >= 200 && status < 300,
       status,
-      headers: new Map(),
+      headers: responseHeaders,
       async text() { return bytes.toString("utf8"); },
       async json() { return JSON.parse(bytes.toString("utf8") || "{}"); },
       async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
@@ -427,7 +436,8 @@ export async function revealBalance({
   if (!BYTES32_RE.test(ciphertextHandle)) throw new Error("Invalid confidentialBalanceOf ciphertext handle");
   const startTimestamp = Math.floor(Date.now() / 1000);
   const durationDays = 1;
-  const domain = { name: "Decryption", version: "1", chainId: net.chainId, verifyingContract: wrapper };
+  const verifyingContract = assertValidAddress(net.decryptionVerifyingContract, "decryptionVerifyingContract");
+  const domain = { name: "Decryption", version: "1", chainId: net.chainId, verifyingContract };
   const types = {
     UserDecryptRequestVerification: [
       { name: "publicKey", type: "bytes" },

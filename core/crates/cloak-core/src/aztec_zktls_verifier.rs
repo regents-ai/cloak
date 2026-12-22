@@ -246,6 +246,23 @@ fn parse_cbor(buf: &[u8], pos: &mut usize, depth: usize) -> Result<Cbor, ZkTlsVe
     let major = head >> 5;
     let addl = head & 0x1f;
     if major == 7 {
+        let skip = match addl {
+            0..=23 => 0usize,
+            24 => 1,
+            25 => 2,
+            26 => 4,
+            27 => 8,
+            _ => {
+                return Err(ZkTlsVerifyError::MalformedEncoding(
+                    "invalid or indefinite CBOR simple value".into(),
+                ));
+            }
+        };
+        let end = pos
+            .checked_add(skip)
+            .filter(|&e| e <= buf.len())
+            .ok_or_else(|| ZkTlsVerifyError::MalformedEncoding("truncated CBOR simple".into()))?;
+        *pos = end;
         return Ok(Cbor::Simple);
     }
     let arg = read_cbor_arg(buf, pos, addl)?;
@@ -390,12 +407,25 @@ fn read_der<'a>(input: &'a [u8]) -> Result<(DerElem<'a>, &'a [u8]), ZkTlsVerifyE
     ))
 }
 
+const OID_ECDSA_WITH_SHA384: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const OID_SECP384R1: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
+const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
+
 struct ParsedX509<'a> {
     tbs_der: &'a [u8],
     sig_der: &'a [u8],
+    issuer_der: &'a [u8],
+    subject_der: &'a [u8],
     ec_pubkey_uncompressed: &'a [u8],
     not_before_unix: i64,
     not_after_unix: i64,
+    is_ca: bool,
+    path_len_constraint: Option<usize>,
+    has_key_usage: bool,
+    digital_signature: bool,
+    key_cert_sign: bool,
 }
 
 fn parse_asn1_time(elem: DerElem<'_>) -> Result<i64, ZkTlsVerifyError> {
@@ -437,6 +467,92 @@ fn parse_asn1_time(elem: DerElem<'_>) -> Result<i64, ZkTlsVerifyError> {
     Ok(dt.timestamp())
 }
 
+fn parse_x509_extensions(
+    ext_wrapper_value: &[u8],
+) -> Result<(bool, Option<usize>, bool, bool, bool), ZkTlsVerifyError> {
+    let (ext_seq, ext_tail) = read_der(ext_wrapper_value)?;
+    if ext_seq.tag != 0x30 || !ext_tail.is_empty() {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "invalid X.509 Extensions SEQUENCE".into(),
+        ));
+    }
+    let mut is_ca = false;
+    let mut path_len: Option<usize> = None;
+    let mut has_ku = false;
+    let mut digital_sig = false;
+    let mut key_cert_sign = false;
+    let mut rem = ext_seq.value;
+    while !rem.is_empty() {
+        let (ext, next) = read_der(rem)?;
+        rem = next;
+        if ext.tag != 0x30 {
+            return Err(ZkTlsVerifyError::UntrustedAnchor(
+                "invalid X.509 Extension entry".into(),
+            ));
+        }
+        let (oid, er) = read_der(ext.value)?;
+        if oid.tag != 0x06 {
+            return Err(ZkTlsVerifyError::UntrustedAnchor(
+                "invalid X.509 Extension OID".into(),
+            ));
+        }
+        let (maybe_crit, er2) = read_der(er)?;
+        let val_octets = if maybe_crit.tag == 0x01 {
+            let (oct, _) = read_der(er2)?;
+            oct
+        } else {
+            maybe_crit
+        };
+        if val_octets.tag != 0x04 {
+            return Err(ZkTlsVerifyError::UntrustedAnchor(
+                "invalid X.509 Extension OCTET STRING".into(),
+            ));
+        }
+        if oid.value == OID_BASIC_CONSTRAINTS {
+            let (bc_seq, _) = read_der(val_octets.value)?;
+            if bc_seq.tag != 0x30 {
+                return Err(ZkTlsVerifyError::UntrustedAnchor(
+                    "invalid BasicConstraints SEQUENCE".into(),
+                ));
+            }
+            let mut bcur = bc_seq.value;
+            if !bcur.is_empty() {
+                let (first, bnext) = read_der(bcur)?;
+                if first.tag == 0x01 {
+                    is_ca = first.value.first().copied().unwrap_or(0) != 0;
+                    bcur = bnext;
+                }
+            }
+            if !bcur.is_empty() {
+                let (pl, _) = read_der(bcur)?;
+                if pl.tag == 0x02
+                    && !pl.value.is_empty()
+                    && pl.value.len() <= 2
+                    && pl.value[0] < 0x80
+                {
+                    let mut n = 0usize;
+                    for &b in pl.value {
+                        n = (n << 8) | (b as usize);
+                    }
+                    path_len = Some(n);
+                }
+            }
+        } else if oid.value == OID_KEY_USAGE {
+            let (ku_bits, _) = read_der(val_octets.value)?;
+            if ku_bits.tag != 0x03 || ku_bits.value.len() < 2 {
+                return Err(ZkTlsVerifyError::UntrustedAnchor(
+                    "invalid KeyUsage BIT STRING".into(),
+                ));
+            }
+            has_ku = true;
+            let b0 = ku_bits.value[1];
+            digital_sig = (b0 & 0x80) != 0;
+            key_cert_sign = (b0 & 0x04) != 0;
+        }
+    }
+    Ok((is_ca, path_len, has_ku, digital_sig, key_cert_sign))
+}
+
 fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
     let (cert_seq, tail) = read_der(der)?;
     if cert_seq.tag != 0x30 || !tail.is_empty() {
@@ -450,8 +566,19 @@ fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
             "invalid tbsCertificate".into(),
         ));
     }
-    let (_sig_alg, rem) = read_der(rem)?;
-    let (sig_bits, _) = read_der(rem)?;
+    let (outer_sig_alg, rem) = read_der(rem)?;
+    let (sig_bits, sig_tail) = read_der(rem)?;
+    if outer_sig_alg.tag != 0x30 || !sig_tail.is_empty() {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "invalid certificate signatureAlgorithm".into(),
+        ));
+    }
+    let (outer_alg_oid, _) = read_der(outer_sig_alg.value)?;
+    if outer_alg_oid.tag != 0x06 || outer_alg_oid.value != OID_ECDSA_WITH_SHA384 {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "Nitro certificate must use ecdsa-with-SHA384".into(),
+        ));
+    }
     if sig_bits.tag != 0x03 || sig_bits.value.first() != Some(&0) {
         return Err(ZkTlsVerifyError::UntrustedAnchor(
             "invalid certificate signature BIT STRING".into(),
@@ -463,15 +590,20 @@ fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
     let (first, next) = read_der(cur)?;
     cur = if first.tag == 0xa0 { next } else { cur };
     let (_serial, cur) = read_der(cur)?;
-    let (_alg, cur) = read_der(cur)?;
-    let (_issuer, cur) = read_der(cur)?;
-    let (validity, cur) = read_der(cur)?;
-    let (_subject, cur) = read_der(cur)?;
-    let (spki, _) = read_der(cur)?;
-
-    if validity.tag != 0x30 || spki.tag != 0x30 {
+    let (tbs_sig_alg, cur) = read_der(cur)?;
+    if tbs_sig_alg.full != outer_sig_alg.full {
         return Err(ZkTlsVerifyError::UntrustedAnchor(
-            "missing validity or SPKI".into(),
+            "tbsCertificate signature algorithm mismatch".into(),
+        ));
+    }
+    let (issuer, cur) = read_der(cur)?;
+    let (validity, cur) = read_der(cur)?;
+    let (subject, cur) = read_der(cur)?;
+    let (spki, mut ext_cur) = read_der(cur)?;
+
+    if issuer.tag != 0x30 || subject.tag != 0x30 || validity.tag != 0x30 || spki.tag != 0x30 {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "missing issuer, subject, validity, or SPKI".into(),
         ));
     }
     let (nb, v_rem) = read_der(validity.value)?;
@@ -479,7 +611,23 @@ fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
     let not_before_unix = parse_asn1_time(nb)?;
     let not_after_unix = parse_asn1_time(na)?;
 
-    let (_spki_alg, spki_rem) = read_der(spki.value)?;
+    let (spki_alg, spki_rem) = read_der(spki.value)?;
+    if spki_alg.tag != 0x30 {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "invalid SPKI algorithm SEQUENCE".into(),
+        ));
+    }
+    let (pk_oid, pk_params_rem) = read_der(spki_alg.value)?;
+    let (curve_oid, _) = read_der(pk_params_rem)?;
+    if pk_oid.tag != 0x06
+        || pk_oid.value != OID_EC_PUBLIC_KEY
+        || curve_oid.tag != 0x06
+        || curve_oid.value != OID_SECP384R1
+    {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "Nitro certificate SPKI must specify id-ecPublicKey with secp384r1".into(),
+        ));
+    }
     let (pk_bits, _) = read_der(spki_rem)?;
     if pk_bits.tag != 0x03 || pk_bits.value.first() != Some(&0) {
         return Err(ZkTlsVerifyError::UntrustedAnchor(
@@ -487,18 +635,43 @@ fn parse_x509_cert(der: &[u8]) -> Result<ParsedX509<'_>, ZkTlsVerifyError> {
         ));
     }
     let ec_pubkey_uncompressed = &pk_bits.value[1..];
-    // Uncompressed P-384 point is 0x04 || X(48) || Y(48) = 97 bytes.
     if ec_pubkey_uncompressed.len() != 97 || ec_pubkey_uncompressed[0] != 0x04 {
         return Err(ZkTlsVerifyError::UntrustedAnchor(
             "expected uncompressed P-384 public key in Nitro certificate".into(),
         ));
     }
+
+    let mut is_ca = false;
+    let mut path_len_constraint = None;
+    let mut has_key_usage = false;
+    let mut digital_signature = false;
+    let mut key_cert_sign = false;
+    while !ext_cur.is_empty() {
+        let (field, next) = read_der(ext_cur)?;
+        ext_cur = next;
+        if field.tag == 0xa3 {
+            let parsed_ext = parse_x509_extensions(field.value)?;
+            is_ca = parsed_ext.0;
+            path_len_constraint = parsed_ext.1;
+            has_key_usage = parsed_ext.2;
+            digital_signature = parsed_ext.3;
+            key_cert_sign = parsed_ext.4;
+        }
+    }
+
     Ok(ParsedX509 {
         tbs_der: tbs.full,
         sig_der,
+        issuer_der: issuer.full,
+        subject_der: subject.full,
         ec_pubkey_uncompressed,
         not_before_unix,
         not_after_unix,
+        is_ca,
+        path_len_constraint,
+        has_key_usage,
+        digital_signature,
+        key_cert_sign,
     })
 }
 
@@ -507,6 +680,11 @@ fn verify_nitro_cose_attestation(
     decoded: &[u8],
     cfg: &ZkTlsVerifyConfig,
 ) -> Result<VerifiedZkTlsProof, ZkTlsVerifyError> {
+    if cfg.allowed_nitro_pcr0_hex.is_empty() {
+        return Err(ZkTlsVerifyError::MissingTrustConfig(
+            "AWS Nitro enclave PCR0 allowlist".into(),
+        ));
+    }
     // Accept either raw COSE_Sign1 CBOR bytes OR JSON wrapper `{"attestationDocumentBase64": "..."}`.
     let cose_bytes: Vec<u8> = if decoded.first() == Some(&b'{') {
         let obj: Value = serde_json::from_slice(decoded).map_err(|_| {
@@ -655,8 +833,43 @@ fn verify_nitro_cose_attestation(
         }
         chain.push(parsed);
     }
-    for pair in chain.windows(2) {
+    // Verify pinned root self-signature and CA constraints.
+    let root = chain
+        .first()
+        .ok_or_else(|| ZkTlsVerifyError::UntrustedAnchor("empty cert chain".into()))?;
+    if !root.is_ca
+        || root.issuer_der != root.subject_der
+        || (root.has_key_usage && !root.key_cert_sign)
+    {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "Nitro root certificate missing CA constraints or self-issuance".into(),
+        ));
+    }
+    UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, root.ec_pubkey_uncompressed)
+        .verify(root.tbs_der, root.sig_der)
+        .map_err(|_| {
+            ZkTlsVerifyError::UntrustedAnchor("Nitro root self-signature invalid".into())
+        })?;
+    for (idx, pair) in chain.windows(2).enumerate() {
         let (issuer, child) = (&pair[0], &pair[1]);
+        if !issuer.is_ca || (issuer.has_key_usage && !issuer.key_cert_sign) {
+            return Err(ZkTlsVerifyError::UntrustedAnchor(
+                "Nitro issuing certificate lacks BasicConstraints CA:TRUE or keyCertSign".into(),
+            ));
+        }
+        if let Some(max_inter) = issuer.path_len_constraint {
+            let remaining_intermediates = chain.len().saturating_sub(idx + 2);
+            if remaining_intermediates > max_inter {
+                return Err(ZkTlsVerifyError::UntrustedAnchor(
+                    "Nitro X.509 pathLenConstraint exceeded".into(),
+                ));
+            }
+        }
+        if child.issuer_der != issuer.subject_der {
+            return Err(ZkTlsVerifyError::UntrustedAnchor(
+                "Nitro X.509 Issuer DN does not match parent Subject DN".into(),
+            ));
+        }
         UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, issuer.ec_pubkey_uncompressed)
             .verify(child.tbs_der, child.sig_der)
             .map_err(|_| {
@@ -670,6 +883,11 @@ fn verify_nitro_cose_attestation(
     let leaf = chain
         .last()
         .ok_or_else(|| ZkTlsVerifyError::UntrustedAnchor("empty cert chain".into()))?;
+    if leaf.is_ca || (leaf.has_key_usage && !leaf.digital_signature) {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "Nitro leaf certificate must be a non-CA signing certificate".into(),
+        ));
+    }
     let sig_structure = encode_cose_sig_structure(protected, payload);
     UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, leaf.ec_pubkey_uncompressed)
         .verify(&sig_structure, signature)
@@ -692,13 +910,11 @@ fn verify_nitro_cose_attestation(
         ));
     }
     let pcr0_hex = hex::encode(pcr0);
-    if !cfg.allowed_nitro_pcr0_hex.is_empty()
-        && !cfg.allowed_nitro_pcr0_hex.iter().any(|p| {
-            p.trim()
-                .trim_start_matches("0x")
-                .eq_ignore_ascii_case(&pcr0_hex)
-        })
-    {
+    if !cfg.allowed_nitro_pcr0_hex.iter().any(|p| {
+        p.trim()
+            .trim_start_matches("0x")
+            .eq_ignore_ascii_case(&pcr0_hex)
+    }) {
         return Err(ZkTlsVerifyError::UntrustedAnchor(
             "Nitro enclave PCR0 is not in the trusted verifier allowlist".into(),
         ));
@@ -793,6 +1009,12 @@ fn verify_notary_signed_attestation(
     }
     let c = &env.claims;
     check_timestamp_window(c.timestamp_unix, input.now)?;
+    let domain = c.server_domain.trim().to_ascii_lowercase();
+    if domain != "revolut.com" && !domain.ends_with(".revolut.com") {
+        return Err(ZkTlsVerifyError::ClaimMismatch(
+            "notary serverDomain must be revolut.com or a revolut.com subdomain".into(),
+        ));
+    }
     if !c.session_id.eq_ignore_ascii_case(input.session_id)
         || !c.intent_hash.eq_ignore_ascii_case(input.intent_hash)
         || !c.nullifier_hash.eq_ignore_ascii_case(input.nullifier_hash)
@@ -808,15 +1030,23 @@ fn verify_notary_signed_attestation(
     })?;
     let sig_bytes = hex::decode(env.signature_hex.trim().trim_start_matches("0x"))
         .map_err(|_| ZkTlsVerifyError::MalformedEncoding("invalid notary signatureHex".into()))?;
-    let pub_hex = key_norm
-        .split_once(':')
-        .map(|(_, h)| h)
-        .unwrap_or(&key_norm)
-        .trim_start_matches("0x");
+    let (key_prefix, raw_pub_hex) = key_norm.split_once(':').ok_or_else(|| {
+        ZkTlsVerifyError::UntrustedAnchor(
+            "notaryPubkey must include explicit algorithm prefix (secp256k1:/p256:/ed25519:)"
+                .into(),
+        )
+    })?;
+    let sig_alg = env.signature_algorithm.trim().to_ascii_lowercase();
+    if key_prefix != sig_alg {
+        return Err(ZkTlsVerifyError::InvalidSignature(
+            "notaryPubkey prefix does not match signatureAlgorithm".into(),
+        ));
+    }
+    let pub_hex = raw_pub_hex.trim_start_matches("0x");
     let pub_bytes = hex::decode(pub_hex)
         .map_err(|_| ZkTlsVerifyError::UntrustedAnchor("invalid notary pubkey hex".into()))?;
 
-    match env.signature_algorithm.trim().to_ascii_lowercase().as_str() {
+    match sig_alg.as_str() {
         "secp256k1" => {
             let vk = K256Vk::from_sec1_bytes(&pub_bytes).map_err(|_| {
                 ZkTlsVerifyError::UntrustedAnchor("invalid secp256k1 notary pubkey".into())
@@ -888,9 +1118,46 @@ struct DkimProofEnvelope {
     canonical_body: String,
     expected_body_hash_base64: String,
     signature_base64: String,
-    timestamp_unix: i64,
-    #[serde(default)]
-    metadata: BTreeMap<String, String>,
+}
+
+fn parse_signed_headers(canonical_headers: &str) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    let mut current_key: Option<String> = None;
+    for raw_line in canonical_headers.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(ref k) = current_key
+                && let Some(val) = map.get_mut(k)
+            {
+                val.push(' ');
+                val.push_str(line.trim());
+            }
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let key = name.trim().to_ascii_lowercase();
+            map.insert(key.clone(), value.trim().to_string());
+            current_key = Some(key);
+        }
+    }
+    map
+}
+
+fn parse_dkim_tag_list(header_val: &str) -> BTreeMap<String, String> {
+    let mut tags = BTreeMap::new();
+    for part in header_val.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            let key = k.trim().to_ascii_lowercase();
+            let val: String = v.chars().filter(|c| !c.is_whitespace()).collect();
+            if !key.is_empty() {
+                tags.insert(key, val);
+            }
+        }
+    }
+    tags
 }
 
 fn verify_dkim_email_proof(
@@ -911,7 +1178,6 @@ fn verify_dkim_email_proof(
             "DKIM signing domain must be revolut.com".into(),
         ));
     }
-    check_timestamp_window(env.timestamp_unix, input.now)?;
     if !cfg
         .trusted_dkim_pubkeys
         .iter()
@@ -921,44 +1187,106 @@ fn verify_dkim_email_proof(
             "DKIM public key is not in the trusted Revolut key allowlist".into(),
         ));
     }
-    // Verify DKIM body hash (`bh=`) matches canonical body.
-    let actual_bh = B64.encode(Sha256::digest(env.canonical_body.as_bytes()));
-    if actual_bh != env.expected_body_hash_base64.trim()
-        || !env
-            .canonical_headers
-            .contains(env.expected_body_hash_base64.trim())
-    {
-        return Err(ZkTlsVerifyError::InvalidSignature(
-            "DKIM body hash (bh=) does not match canonical email body/headers".into(),
+
+    // Parse and validate the signed RFC 6376 headers (`DKIM-Signature`, `From`, `Date`, `Subject`).
+    let headers = parse_signed_headers(&env.canonical_headers);
+    let dkim_hdr = headers.get("dkim-signature").ok_or_else(|| {
+        ZkTlsVerifyError::InvalidSignature(
+            "canonicalHeaders missing signed DKIM-Signature header".into(),
+        )
+    })?;
+    let dkim_tags = parse_dkim_tag_list(dkim_hdr);
+    let tag_d = dkim_tags.get("d").map(String::as_str).unwrap_or("");
+    if !tag_d.eq_ignore_ascii_case("revolut.com") {
+        return Err(ZkTlsVerifyError::UntrustedAnchor(
+            "DKIM-Signature d= tag must be revolut.com".into(),
         ));
     }
-    // Verify session/intent/nullifier/amount binding in signed DKIM metadata.
-    let meta_eq = |k: &str, expected: &str| {
-        env.metadata
-            .get(k)
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case(expected))
-    };
-    let amount_str = input.fiat_amount_minor.to_string();
-    if !meta_eq("sessionId", input.session_id)
-        || !meta_eq("intentHash", input.intent_hash)
-        || !meta_eq("nullifierHash", input.nullifier_hash)
-        || !meta_eq("fiatCurrency", input.fiat_currency)
-        || !meta_eq("fiatAmountMinor", &amount_str)
+    let tag_h: Vec<String> = dkim_tags
+        .get("h")
+        .map(|s| s.split(':').map(|x| x.to_ascii_lowercase()).collect())
+        .unwrap_or_default();
+    for required_hdr in ["from", "date", "subject"] {
+        if !tag_h.iter().any(|h| h == required_hdr) || !headers.contains_key(required_hdr) {
+            return Err(ZkTlsVerifyError::InvalidSignature(format!(
+                "DKIM-Signature must sign the '{required_hdr}' header"
+            )));
+        }
+    }
+    let from_val = headers
+        .get("from")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !from_val.contains("@revolut.com") {
+        return Err(ZkTlsVerifyError::ClaimMismatch(
+            "signed From header must belong to @revolut.com".into(),
+        ));
+    }
+    let date_val = headers.get("date").map(String::as_str).unwrap_or("");
+    let signed_date = DateTime::parse_from_rfc2822(date_val).map_err(|_| {
+        ZkTlsVerifyError::MalformedEncoding("signed Date header is not valid RFC 2822".into())
+    })?;
+    let signed_date_unix = signed_date.timestamp();
+    check_timestamp_window(signed_date_unix, input.now)?;
+
+    // Verify DKIM body hash (`bh=` tag inside DKIM-Signature) matches SHA-256(canonical_body).
+    let actual_bh = B64.encode(Sha256::digest(env.canonical_body.as_bytes()));
+    let tag_bh = dkim_tags.get("bh").map(String::as_str).unwrap_or("");
+    if actual_bh != env.expected_body_hash_base64.trim() || tag_bh != actual_bh {
+        return Err(ZkTlsVerifyError::InvalidSignature(
+            "DKIM-Signature bh= tag does not match canonical email body SHA-256".into(),
+        ));
+    }
+
+    // Verify exact session binding digest + fiat currency & decimal amount appear inside the
+    // DKIM-signed email body (locked by `bh=`), NEVER trusting unsigned outer JSON fields.
+    let binding = compute_zktls_session_binding_digest(
+        input.session_id,
+        input.intent_hash,
+        input.nullifier_hash,
+        input.fiat_currency,
+        input.fiat_amount_minor,
+    );
+    let binding_hex = hex::encode(binding);
+    let major = input.fiat_amount_minor / 100;
+    let minor = (input.fiat_amount_minor % 100).abs();
+    let expected_decimal = format!("{major}.{minor:02}");
+    let body_lower = env.canonical_body.to_ascii_lowercase();
+    let currency_lower = input.fiat_currency.trim().to_ascii_lowercase();
+    if !body_lower.contains(&binding_hex)
+        || !body_lower.contains(&currency_lower)
+        || !env.canonical_body.contains(&expected_decimal)
     {
         return Err(ZkTlsVerifyError::ClaimMismatch(
-            "DKIM proof metadata does not match handoff session/amount".into(),
+            "DKIM-signed email body does not contain the exact session binding digest, currency, and amount"
+                .into(),
         ));
     }
+
     let sig_bytes = B64
         .decode(env.signature_base64.trim())
         .map_err(|_| ZkTlsVerifyError::MalformedEncoding("invalid DKIM signatureBase64".into()))?;
-    match env.algorithm.trim().to_ascii_lowercase().as_str() {
+    let alg = env.algorithm.trim().to_ascii_lowercase();
+    let tag_a = dkim_tags
+        .get("a")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !tag_a.is_empty() && tag_a != alg && !(tag_a == "ed25519-sha256" && alg == "ed25519") {
+        return Err(ZkTlsVerifyError::InvalidSignature(
+            "DKIM-Signature a= tag does not match envelope algorithm".into(),
+        ));
+    }
+    match alg.as_str() {
         "rsa-sha256" => {
             let spki_b64 = env
                 .dkim_pubkey
                 .trim()
                 .strip_prefix("rsa-spki:")
-                .unwrap_or(env.dkim_pubkey.trim());
+                .ok_or_else(|| {
+                    ZkTlsVerifyError::UntrustedAnchor(
+                        "rsa-sha256 DKIM key must use rsa-spki: prefix".into(),
+                    )
+                })?;
             let key_der = B64.decode(spki_b64).map_err(|_| {
                 ZkTlsVerifyError::UntrustedAnchor("invalid RSA DKIM public key base64".into())
             })?;
@@ -973,7 +1301,11 @@ fn verify_dkim_email_proof(
                 .dkim_pubkey
                 .trim()
                 .strip_prefix("ed25519:")
-                .unwrap_or(env.dkim_pubkey.trim());
+                .ok_or_else(|| {
+                    ZkTlsVerifyError::UntrustedAnchor(
+                        "ed25519 DKIM key must use ed25519: prefix".into(),
+                    )
+                })?;
             let pk_bytes = hex::decode(pk_hex).map_err(|_| {
                 ZkTlsVerifyError::UntrustedAnchor("invalid Ed25519 DKIM public key hex".into())
             })?;
@@ -989,18 +1321,11 @@ fn verify_dkim_email_proof(
             )));
         }
     }
-    let binding = compute_zktls_session_binding_digest(
-        input.session_id,
-        input.intent_hash,
-        input.nullifier_hash,
-        input.fiat_currency,
-        input.fiat_amount_minor,
-    );
     Ok(VerifiedZkTlsProof {
         scheme: input.scheme,
         attestation_digest: format!("sha256:{}", hex::encode(Sha256::digest(decoded))),
         trust_anchor_id: "dkim:revolut.com".into(),
-        attested_at_unix: env.timestamp_unix,
-        session_binding_digest: format!("sha256:{}", hex::encode(binding)),
+        attested_at_unix: signed_date_unix,
+        session_binding_digest: format!("sha256:{binding_hex}"),
     })
 }

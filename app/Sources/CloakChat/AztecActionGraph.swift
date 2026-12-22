@@ -366,11 +366,15 @@ public struct AztecActionGraph: Codable, Equatable, Sendable {
             ),
             node(
                 .zkMoneyRevolutHandoff, surface: "zkmoney",
-                "Revolut zkTLS -> Private Aztec mobile handoff",
-                readyState: (s.network == .testnet && !s.online) ? .blocked : .needsHumanApproval,
-                blockers: (s.network == .testnet && !s.online) ? [offlineMsg] : [],
-                readyHint: "Creates a minimal-info QR for Regents Mobile; desktop cryptographically verifies "
-                    + "AWS Nitro, notary, or DKIM proofs before Touch ID approval and live Aztec PXE settlement."
+                "Revolut zkTLS -> Private Aztec mobile handoff (dev preview)",
+                readyState: AztecZkTlsPrivacyGuard.isPreviewStubEnabled
+                    ? (s.network == .testnet && !s.online ? .blocked : .needsHumanApproval)
+                    : .blocked,
+                blockers: AztecZkTlsPrivacyGuard.isPreviewStubEnabled
+                    ? (s.network == .testnet && !s.online ? [offlineMsg] : [])
+                    : ["Revolut zkTLS handoff stays dev-gated until audited trust anchors and L1/L2 settlement are pinned."],
+                readyHint: "Dev preview: creates a minimal-info QR for Regents Mobile; desktop cryptographically verifies "
+                    + "configured Nitro/notary/DKIM trust anchors before Touch ID approval."
             ),
         ]
 
@@ -514,10 +518,10 @@ public struct AztecActionGraph: Codable, Equatable, Sendable {
             ],
             "revolutZkTls": [
                 "capability": "aztec-zktls",
-                "enabled": AztecZkTlsPrivacyGuard.isCryptographicVerifierEnabled
+                "enabled": AztecZkTlsPrivacyGuard.isPreviewStubEnabled
                     && (input.network == .sandbox || input.online),
-                "isPreviewStub": false,
-                "cryptographicVerifier": true,
+                "isPreviewStub": true,
+                "cryptographicVerifier": AztecZkTlsPrivacyGuard.isCryptographicVerifierEnabled,
                 "wireNetwork": AztecZkTlsPrivacyGuard.wireNetwork(for: input.network),
                 "isPreviewNetwork": input.network != .mainnet,
                 "supportedCurrencies": AztecFiatCurrency.allCases.map(\.rawValue),

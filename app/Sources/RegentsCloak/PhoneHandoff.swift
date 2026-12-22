@@ -437,6 +437,7 @@ final class PhoneHandoff {
     }
 
     private func reconcileDecidedAztecApprovals(_ approvals: [CloakRemoteApprovalRequest]) {
+        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else { return }
         for req in approvals where (req.kind == .aztecZkTlsFund || req.kind == .aztecZkTlsClaim)
             && req.status != .pending
             && !resolvedAztecApprovals.contains(req.id)
@@ -452,16 +453,15 @@ final class PhoneHandoff {
                 var effectiveApproved = approved
                 var effectiveNote = note
                 var noteCommitment: String?
-                var txHash: String?
                 if approved, let session = matched {
                     if !session.localProofVerified {
                         effectiveApproved = false
                         effectiveNote = "Rejected: proof did not pass desktop cryptographic zkTLS verification."
                     } else if let wallet = AztecWallet.ifInitialized,
-                              let settled = await wallet.settleVerifiedRevolutHandoff(session)
+                              let prepared = await wallet.settleVerifiedRevolutHandoff(session)
                     {
-                        noteCommitment = settled.noteCommitment
-                        txHash = settled.txHash
+                        noteCommitment = prepared.noteCommitment
+                        effectiveNote = prepared.statusNote
                     }
                 }
                 do {
@@ -470,7 +470,7 @@ final class PhoneHandoff {
                         approved: effectiveApproved,
                         note: effectiveNote,
                         noteCommitment: noteCommitment,
-                        txHash: txHash
+                        txHash: nil
                     )
                     AztecWallet.ifInitialized?.reloadRevolutHandoffs()
                     NotificationCenter.default.post(name: AztecWallet.handoffUpdatedNotification, object: approvalId)
@@ -486,6 +486,13 @@ final class PhoneHandoff {
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         func errReply(_ code: Int, _ err: String, _ msg: String) -> (Int, Data?) {
             (code, try? JSONSerialization.data(withJSONObject: ["error": err, "message": msg]))
+        }
+        guard AztecZkTlsPrivacyGuard.isPreviewStubEnabled else {
+            return errReply(
+                501,
+                "aztec_preview_disabled",
+                "Revolut zkTLS preview handoff is disabled in production builds until trust anchors are pinned."
+            )
         }
         let store = AztecWallet.sharedHandoffStore
         let summary = AztecWallet.readOnlyCompanionSummary()
@@ -566,9 +573,18 @@ final class PhoneHandoff {
                 let fiatAmountMinor: Int
                 let proofCommitment: String
                 let proofPayloadBase64: String
+                let allowedNitroPcr0Hex: [String]
+                let trustedNotaryPubkeys: [String]
+                let trustedDkimPubkeys: [String]
             }
             struct VerifiedProofDTO: Decodable {
                 let trustAnchorId: String
+            }
+            func envAllowlist(_ key: String) -> [String] {
+                (ProcessInfo.processInfo.environment[key] ?? "")
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
             }
             let verifiedTrustAnchor: String
             do {
@@ -582,7 +598,10 @@ final class PhoneHandoff {
                         fiatCurrency: sub.publicSignals.fiatCurrency,
                         fiatAmountMinor: sub.publicSignals.fiatAmountMinor,
                         proofCommitment: sub.proofCommitment,
-                        proofPayloadBase64: sub.proofPayloadBase64
+                        proofPayloadBase64: sub.proofPayloadBase64,
+                        allowedNitroPcr0Hex: envAllowlist("CLOAK_AZTEC_ZKTLS_NITRO_PCR0"),
+                        trustedNotaryPubkeys: envAllowlist("CLOAK_AZTEC_ZKTLS_NOTARY_PUBKEYS"),
+                        trustedDkimPubkeys: envAllowlist("CLOAK_AZTEC_ZKTLS_DKIM_PUBKEYS")
                     )
                 )
                 verifiedTrustAnchor = verified.trustAnchorId

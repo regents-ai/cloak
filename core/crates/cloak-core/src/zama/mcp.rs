@@ -347,24 +347,25 @@ pub fn dispatch_zama_mcp_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("Confidential token transfer prepared by agent");
 
-            let scrub = |raw: &str, max_len: usize| -> Result<String, (u16, &'static str, String)> {
-                let g = guard_untrusted_text(
-                    raw,
-                    DEFAULT_GUARD_MAX_BYTES.min(max_len),
-                    &[],
-                    &ctx.private_corpus,
-                );
-                if !g.allowed {
-                    return Err((
+            let scrub =
+                |raw: &str, max_len: usize| -> Result<String, (u16, &'static str, String)> {
+                    let g = guard_untrusted_text(
+                        raw,
+                        DEFAULT_GUARD_MAX_BYTES.min(max_len),
+                        &ctx.private_terms,
+                        &ctx.private_corpus,
+                    );
+                    if !g.allowed {
+                        return Err((
                         400,
                         "disclosure_guard_blocked",
                         g.findings.first().cloned().unwrap_or_else(|| {
                             "Proposal rationale blocked by Cloak disclosure/injection guard.".into()
                         }),
                     ));
-                }
-                Ok(g.scrubbed_text)
-            };
+                    }
+                    Ok(g.scrubbed_text)
+                };
 
             let wrapper = validate_evm_address(wrapper_raw, "wrapperAddress")
                 .map_err(|e| (400, e.code(), e.to_string()))?;
@@ -426,11 +427,19 @@ pub fn dispatch_zama_mcp_tool(
                     let rec = item
                         .get("recipient")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| (400, "invalid_params", "batch item missing recipient".into()))?;
+                        .ok_or_else(|| {
+                            (400, "invalid_params", "batch item missing recipient".into())
+                        })?;
                     let amt = item
                         .get("amountAtomic")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| (400, "invalid_params", "batch item missing amountAtomic".into()))?;
+                        .ok_or_else(|| {
+                            (
+                                400,
+                                "invalid_params",
+                                "batch item missing amountAtomic".into(),
+                            )
+                        })?;
                     let rat = scrub(
                         item.get("rationale")
                             .and_then(Value::as_str)

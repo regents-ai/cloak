@@ -1,4 +1,5 @@
 import CloakControl
+import CryptoKit
 import Foundation
 import Security
 
@@ -125,6 +126,28 @@ public enum ZamaFeeBudget {
         let (nextTotal, addOverflow) = priorCumulativeWei.addingReportingOverflow(stepMax)
         guard !addOverflow, nextTotal <= approvedCapWei else { return nil }
         return nextTotal
+    }
+
+    /// Computes the deterministic host-side SHA-256 digest over the ordered prepared transactions,
+    /// matching Rust `compute_zama_prepared_tx_bundle_digest` (`[{"chainId":...,"data":...,"to":...,"value":...}]`).
+    public static func computePreparedTxBundleDigest(
+        _ txs: [(chainId: UInt64, to: String, data: String, value: String)]
+    ) -> String? {
+        guard !txs.isEmpty else { return nil }
+        let items: [[String: Any]] = txs.map { tx in
+            let cleanVal = tx.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [
+                "chainId": tx.chainId,
+                "data": tx.data.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                "to": tx.to.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                "value": cleanVal.isEmpty ? "0" : cleanVal,
+            ]
+        }
+        guard let json = try? JSONSerialization.data(
+            withJSONObject: items,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ) else { return nil }
+        return "sha256:" + SHA256.hash(data: json).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -283,6 +306,7 @@ public struct ZamaBrokerReply: Codable, Equatable, Sendable {
     public struct OkPayload: Codable, Equatable, Sendable {
         public let status: UInt16
         public let bodyBase64: String
+        public let headers: [String: String]?
     }
     public struct ErrPayload: Codable, Equatable, Sendable {
         public let code: String
@@ -294,11 +318,16 @@ public struct ZamaBrokerReply: Codable, Equatable, Sendable {
     public let ok: OkPayload?
     public let error: ErrPayload?
 
-    public static func success(id: UInt64, status: UInt16, body: Data) -> Self {
+    public static func success(
+        id: UInt64,
+        status: UInt16,
+        body: Data,
+        headers: [String: String]? = nil
+    ) -> Self {
         Self(
             type: "broker_http_reply",
             id: id,
-            ok: OkPayload(status: status, bodyBase64: body.base64EncodedString()),
+            ok: OkPayload(status: status, bodyBase64: body.base64EncodedString(), headers: headers),
             error: nil
         )
     }
@@ -375,7 +404,7 @@ public enum ZamaBrokerHTTP {
         maxBytes: Int = maxResponseBytes
     ) async -> ZamaBrokerReply {
         let cleanHeaders = ZamaBrokerPolicy.sanitizeWorkerHeaders(req.headers ?? [:])
-        switch await BrokerHTTPExecutor.perform(
+        switch await BrokerHTTPExecutor.performWithHeaders(
             method: req.method,
             allowedMethods: ZamaBrokerPolicy.allowedMethods,
             url: url,
@@ -387,7 +416,7 @@ public enum ZamaBrokerHTTP {
             redirectSourceLabel: "Zama endpoint"
         ) {
         case .success(let res):
-            return .success(id: req.id, status: res.status, body: res.body)
+            return .success(id: req.id, status: res.status, body: res.body, headers: res.headers)
         case .failure(let err):
             return .failure(id: req.id, code: err.code, message: err.message)
         }

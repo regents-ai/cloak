@@ -504,11 +504,28 @@ if [ "$pack_mode" = "slim" ]; then
 			sign --entitlements app/CloakNode.entitlements "$packs_stage/anon_funds_zama/node"
 			install -m 0644 "wallet/zama-worker/package.json" "$packs_stage/anon_funds_zama/worker/package.json"
 			install -m 0644 "wallet/zama-worker/src/worker.mjs" "$packs_stage/anon_funds_zama/worker/src/worker.mjs"
-			zama_tmp="$packs_out/anon_funds_zama.tar.gz"
-			COPYFILE_DISABLE=1 tar -czf "$zama_tmp" -C "$packs_stage" anon_funds_zama
-			zama_sha8=$(shasum -a 256 "$zama_tmp" | awk '{print substr($1, 1, 8)}')
-			zama_archive="$packs_out/Cloak-Runtime-anon-funds-zama-$zama_sha8.tar.gz"
-			mv "$zama_tmp" "$zama_archive"
+			if [ -d "wallet/zama-worker/node_modules/@zama-fhe/sdk" ]; then
+				ditto "wallet/zama-worker/node_modules" "$packs_stage/anon_funds_zama/worker/node_modules"
+			elif command -v npm >/dev/null 2>&1; then
+				zama_sdk_ver="$(python3 -c 'import json; p=json.load(open("wallet/zama-worker/package.json")); print(p.get("optionalDependencies",{}).get("@zama-fhe/sdk") or p.get("dependencies",{}).get("@zama-fhe/sdk",""))')"
+				if [ -n "$zama_sdk_ver" ]; then
+					(cd "$packs_stage/anon_funds_zama/worker" && ZAMA_SDK_TELEMETRY=off npm install --no-audit --no-fund --ignore-scripts --save-exact "@zama-fhe/sdk@$zama_sdk_ver")
+				fi
+			fi
+			if [ -d "$packs_stage/anon_funds_zama/worker/node_modules/@zama-fhe/sdk" ]; then
+				find "$packs_stage/anon_funds_zama/worker/node_modules" -type l -delete
+				find "$packs_stage/anon_funds_zama/worker/node_modules" -type d \( -name 'darwin-x64' -o -name 'win32-*' -o -name 'linux-*' \) -prune -exec rm -rf {} +
+				find "$packs_stage/anon_funds_zama/worker/node_modules" -type f -name '*.node' -print0 | while IFS= read -r -d '' addon; do
+					sign "$addon"
+				done
+				zama_tmp="$packs_out/anon_funds_zama.tar.gz"
+				COPYFILE_DISABLE=1 tar -czf "$zama_tmp" -C "$packs_stage" anon_funds_zama
+				zama_sha8=$(shasum -a 256 "$zama_tmp" | awk '{print substr($1, 1, 8)}')
+				zama_archive="$packs_out/Cloak-Runtime-anon-funds-zama-$zama_sha8.tar.gz"
+				mv "$zama_tmp" "$zama_archive"
+			else
+				rm -rf "$packs_stage/anon_funds_zama"
+			fi
 		fi
 	fi
 	[ -n "$dev" ] || [ "${CLOAK_ALLOW_PARTIAL_PACKS:-0}" = "1" ] || { [ -f "$vm_archive" ] && [ -f "$vmlx_archive" ] && [ -f "$ppv2_archive" ] && [ -f "$orbio_archive" ]; } || { echo "ERROR: incomplete slim runtime packs (vm='$vm_archive' vmlx='$vmlx_archive' ppv2='$ppv2_archive' orbio='$orbio_archive')." >&2; exit 1; }

@@ -13,31 +13,72 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::approval_contract::ApprovalBindingV3;
+use crate::approval_contract::{ApprovalBindingV3, ApprovalStage};
 use crate::credentials::keccak256;
+use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
 use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, encode_signed_eip1559_tx};
 use crate::zama::journal::{
-    ZamaApprovalIntent, ZamaOperationKind, validate_zama_action_preconditions,
-    verify_zama_approval_for_execution,
+    ZamaApprovalIntent, ZamaOperationKind, load_zama_journal_read_only,
+    validate_zama_action_preconditions, verify_zama_approval_for_execution,
 };
 use crate::zama::policy::{
     ZamaError, ZamaNetwork, evaluate_zama_egress, validate_evm_address,
     validate_positive_atomic_u128,
 };
-use crate::zama::registry::reviewed_zama_deployment;
+use crate::zama::registry::{ZamaWrapperVerificationStatus, reviewed_zama_deployment};
 
 const ERC20_APPROVE_SELECTOR: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
+const WRAP_SELECTOR: [u8; 4] = [0xbf, 0x37, 0x6c, 0x7a];
+const CONFIDENTIAL_TRANSFER_SELECTOR: [u8; 4] = [0x2f, 0xb7, 0x4e, 0x62];
+const UNWRAP_SELECTOR: [u8; 4] = [0x5b, 0xf4, 0xef, 0x06];
+const FINALIZE_UNWRAP_SELECTOR: [u8; 4] = [0x5b, 0xb6, 0x7a, 0x05];
 const SET_OPERATOR_SELECTOR: [u8; 4] = [0xd4, 0xfe, 0xbb, 0x96];
 const ACL_DELEGATE_USER_DECRYPT_SELECTOR: [u8; 4] = [0x04, 0xf6, 0x1a, 0x95];
 const ACL_REVOKE_USER_DECRYPT_SELECTOR: [u8; 4] = [0x66, 0x9e, 0x63, 0x16];
 const MAX_CALLDATA_BYTES: usize = 128 * 1024;
 const MIN_GAS_LIMIT: u64 = 21_000;
 const MAX_GAS_LIMIT: u64 = 15_000_000;
-const MAX_DECRYPT_DURATION_DAYS: u64 = 30;
+const MAX_DECRYPT_DURATION_DAYS: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZamaPreparedTxSpec {
+    pub chain_id: u64,
+    pub to: String,
+    pub data: String,
+    pub value: String,
+}
+
+/// Computes the deterministic host-side SHA-256 digest committing the exact ordered prepared
+/// transaction bundle `(chainId, to, data, value)` into `ApprovalBindingV3`.
+pub fn compute_zama_prepared_tx_bundle_digest(
+    txs: &[ZamaPreparedTxSpec],
+) -> Result<String, ZamaError> {
+    if txs.is_empty() {
+        return Err(signing_err(
+            "empty_prepared_txs",
+            "Prepared transaction bundle must contain at least one transaction.",
+        ));
+    }
+    let mut normalized = Vec::with_capacity(txs.len());
+    for tx in txs {
+        let to = validate_evm_address(&tx.to, "to")?.to_ascii_lowercase();
+        let data = decode_prefixed_hex(&tx.data, "data", MAX_CALLDATA_BYTES)?;
+        let value = parse_u128_decimal(&tx.value, "value")?;
+        normalized.push(json!({
+            "chainId": tx.chain_id,
+            "data": format!("0x{}", hex::encode(data)),
+            "to": to,
+            "value": value.to_string(),
+        }));
+    }
+    sha256_prefixed_jcs(&normalized).map_err(|e| signing_err("jcs_error", e.to_string()))
+}
 
 /// Live Cloak posture context passed into host-side Zama signing functions.
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +108,9 @@ pub struct ZamaSignEip1559Request {
     /// Optional ERC-20 token address permitted ONLY for exact-amount `approve(wrapper, amount)`
     /// during `MakeConfidential` step 1.
     pub allowed_approve_token: Option<String>,
+    pub prepared_txs: Vec<ZamaPreparedTxSpec>,
+    pub tx_index: usize,
+    pub expected_burnt_amount_handle: Option<String>,
     pub actual_cost_micro_usd: u64,
 }
 
@@ -84,6 +128,7 @@ pub struct ZamaSignedTxOutcome {
 pub struct ZamaUserDecryptSignRequest {
     pub network: ZamaNetwork,
     pub private_key_hex: Zeroizing<String>,
+    pub authorized_wrapper: String,
     pub verifying_contract: String,
     pub public_key_hex: String,
     pub contract_addresses: Vec<String>,
@@ -336,9 +381,170 @@ fn verify_set_operator_calldata(
     Ok(())
 }
 
+fn verify_dynamic_bytes_tail(
+    calldata: &[u8],
+    offset_word_start: usize,
+    expected_offset: u64,
+) -> Result<(), ZamaError> {
+    let head_end = offset_word_start + 32;
+    if calldata.len() < head_end + 32 || !(calldata.len() - 4).is_multiple_of(32) {
+        return Err(signing_err(
+            "invalid_abi_dynamic_bytes",
+            "Dynamic bytes ABI payload is truncated or misaligned.",
+        ));
+    }
+    if calldata[offset_word_start..head_end] != u64_word_32(expected_offset) {
+        return Err(signing_err(
+            "invalid_abi_offset",
+            "Dynamic bytes ABI offset does not match canonical head layout.",
+        ));
+    }
+    let len_word = &calldata[head_end..head_end + 32];
+    if len_word[..24] != [0u8; 24] {
+        return Err(signing_err(
+            "invalid_abi_length",
+            "Dynamic bytes ABI length overflows bounds.",
+        ));
+    }
+    let raw_len = u64::from_be_bytes(len_word[24..32].try_into().unwrap_or([0u8; 8])) as usize;
+    let padded_len = raw_len.div_ceil(32) * 32;
+    if head_end + 32 + padded_len != calldata.len() {
+        return Err(signing_err(
+            "invalid_abi_length",
+            "Dynamic bytes ABI length does not match calldata byte length.",
+        ));
+    }
+    if calldata[head_end + 32 + raw_len..].iter().any(|&b| b != 0) {
+        return Err(signing_err(
+            "invalid_abi_padding",
+            "Dynamic bytes ABI tail contains non-zero padding bytes.",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_wrap_calldata(
+    calldata: &[u8],
+    expected_recipient: &str,
+    expected_amount: u128,
+) -> Result<(), ZamaError> {
+    if calldata.len() != 68 || calldata[..4] != WRAP_SELECTOR {
+        return Err(signing_err(
+            "invalid_wrap_calldata",
+            "MakeConfidential step-2 calldata must be 68-byte wrap(address,uint256).",
+        ));
+    }
+    if calldata[4..36] != addr_word_32(expected_recipient)? {
+        return Err(signing_err(
+            "wrap_recipient_mismatch",
+            "wrap(address,uint256) recipient does not match the reviewed recipient.",
+        ));
+    }
+    if calldata[36..68] != u128_word_32(expected_amount) {
+        return Err(signing_err(
+            "wrap_amount_mismatch",
+            "wrap(address,uint256) amount does not match the reviewed amount.",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_confidential_transfer_calldata(
+    calldata: &[u8],
+    expected_recipient: &str,
+) -> Result<(), ZamaError> {
+    if calldata.len() < 132 || calldata[..4] != CONFIDENTIAL_TRANSFER_SELECTOR {
+        return Err(signing_err(
+            "invalid_transfer_calldata",
+            "ConfidentialTransfer calldata must invoke confidentialTransfer(address,bytes32,bytes).",
+        ));
+    }
+    if calldata[4..36] != addr_word_32(expected_recipient)? {
+        return Err(signing_err(
+            "transfer_recipient_mismatch",
+            "confidentialTransfer recipient does not match the reviewed recipient.",
+        ));
+    }
+    if calldata[36..68].iter().all(|&b| b == 0) {
+        return Err(signing_err(
+            "empty_ciphertext_handle",
+            "confidentialTransfer ciphertext handle cannot be all-zero.",
+        ));
+    }
+    verify_dynamic_bytes_tail(calldata, 68, 96)
+}
+
+fn verify_unwrap_calldata(
+    calldata: &[u8],
+    expected_from: &str,
+    expected_recipient: &str,
+) -> Result<(), ZamaError> {
+    if calldata.len() < 164 || calldata[..4] != UNWRAP_SELECTOR {
+        return Err(signing_err(
+            "invalid_unwrap_calldata",
+            "ConvertToPublic step-1 calldata must invoke unwrap(address,address,bytes32,bytes).",
+        ));
+    }
+    if calldata[4..36] != addr_word_32(expected_from)? {
+        return Err(signing_err(
+            "unwrap_sender_mismatch",
+            "unwrap 'from' address must match the Cloak signing account.",
+        ));
+    }
+    if calldata[36..68] != addr_word_32(expected_recipient)? {
+        return Err(signing_err(
+            "unwrap_recipient_mismatch",
+            "unwrap recipient does not match the reviewed recipient.",
+        ));
+    }
+    if calldata[68..100].iter().all(|&b| b == 0) {
+        return Err(signing_err(
+            "empty_ciphertext_handle",
+            "unwrap ciphertext handle cannot be all-zero.",
+        ));
+    }
+    verify_dynamic_bytes_tail(calldata, 100, 128)
+}
+
+fn verify_finalize_unwrap_calldata(
+    calldata: &[u8],
+    expected_handle: Option<&str>,
+    expected_amount: u128,
+) -> Result<(), ZamaError> {
+    if calldata.len() < 132 || calldata[..4] != FINALIZE_UNWRAP_SELECTOR {
+        return Err(signing_err(
+            "invalid_finalize_calldata",
+            "FinalPublish calldata must invoke finalizeUnwrap(bytes32,uint64,bytes).",
+        ));
+    }
+    if calldata[4..36].iter().all(|&b| b == 0) {
+        return Err(signing_err(
+            "empty_burnt_handle",
+            "finalizeUnwrap burntAmountHandle cannot be all-zero.",
+        ));
+    }
+    if let Some(raw_h) = expected_handle {
+        let expected_bytes = decode_prefixed_hex(raw_h, "expectedBurntAmountHandle", 32)?;
+        if expected_bytes.len() != 32 || calldata[4..36] != expected_bytes[..] {
+            return Err(signing_err(
+                "finalize_handle_mismatch",
+                "finalizeUnwrap burntAmountHandle does not match the recorded unwrap operation.",
+            ));
+        }
+    }
+    if calldata[36..68] != u128_word_32(expected_amount) {
+        return Err(signing_err(
+            "finalize_amount_mismatch",
+            "finalizeUnwrap cleartextAmount does not match the reviewed amount.",
+        ));
+    }
+    verify_dynamic_bytes_tail(calldata, 68, 96)
+}
+
 /// Signs a Zama EIP-1559 (Type-2) transaction inside Cloak's host custody boundary ONLY after
-/// live posture, `VerifiedValid` wrapper, live `PolicyEpochStore` `ApprovalBindingV3`, target
-/// contract binding, and cumulative gas fee ceiling checks all pass.
+/// live posture, `VerifiedValid` wrapper, live `PolicyEpochStore` `ApprovalBindingV3`,
+/// host-computed `preparedTxDigest` binding, exact per-operation 4-byte selector + ABI checks,
+/// and cumulative `gas_limit * max_fee_per_gas <= intent.max_fee_wei` ceiling checks all pass.
 pub fn sign_zama_eip1559_tx(
     data_dir: &Path,
     posture: ZamaSigningPosture<'_>,
@@ -379,6 +585,36 @@ pub fn sign_zama_eip1559_tx(
             "Zama confidential token transactions must have valueWei == 0.",
         ));
     }
+
+    // Bind the signed transaction byte-for-byte to the reviewed `preparedTxDigest` bundle.
+    let computed_bundle_digest = compute_zama_prepared_tx_bundle_digest(&req.prepared_txs)?;
+    if !computed_bundle_digest.eq_ignore_ascii_case(&req.intent.prepared_tx_digest) {
+        return Err(signing_err(
+            "prepared_tx_digest_mismatch",
+            "Prepared transaction bundle does not match the approved preparedTxDigest.",
+        ));
+    }
+    let expected_step = req.prepared_txs.get(req.tx_index).ok_or_else(|| {
+        signing_err(
+            "tx_index_out_of_bounds",
+            "txIndex is outside the reviewed prepared transaction bundle.",
+        )
+    })?;
+    let expected_step_to = validate_evm_address(&expected_step.to, "preparedTx.to")?;
+    let expected_step_data =
+        decode_prefixed_hex(&expected_step.data, "preparedTx.data", MAX_CALLDATA_BYTES)?;
+    let expected_step_value = parse_u128_decimal(&expected_step.value, "preparedTx.value")?;
+    if expected_step.chain_id != req.intent.network.chain_id()
+        || !expected_step_to.eq_ignore_ascii_case(&to)
+        || expected_step_data != calldata
+        || expected_step_value != value_wei
+    {
+        return Err(signing_err(
+            "tx_payload_mismatch",
+            "Transaction to/data/value/chainId does not match the approved prepared transaction step.",
+        ));
+    }
+
     if !(MIN_GAS_LIMIT..=MAX_GAS_LIMIT).contains(&req.gas_limit) {
         return Err(signing_err(
             "invalid_gas_limit",
@@ -410,6 +646,10 @@ pub fn sign_zama_eip1559_tx(
             ),
         ));
     }
+
+    let mut pk = req.private_key_hex;
+    let signer = EvmSecp256k1Signer::from_private_key_hex(std::mem::take(&mut *pk))
+        .map_err(|e| signing_err("signing_key_invalid", e.to_string()))?;
 
     let now_unix = now.timestamp().max(0) as u64;
     if matches!(
@@ -459,21 +699,54 @@ pub fn sign_zama_eip1559_tx(
                 "Transaction target does not match the verified Zama wrapper contract.",
             ));
         }
-    } else if matches!(
-        req.intent.kind,
-        ZamaOperationKind::SetOperator | ZamaOperationKind::RevokeOperator
-    ) {
-        verify_set_operator_calldata(
-            req.intent.kind,
-            &calldata,
-            &req.intent.recipient_or_target,
-            now_unix,
-        )?;
+    } else {
+        match req.intent.kind {
+            ZamaOperationKind::MakeConfidential => {
+                let amount = validate_positive_atomic_u128(
+                    &req.intent.plaintext_amount_atomic,
+                    "plaintextAmountAtomic",
+                )?;
+                verify_wrap_calldata(&calldata, &req.intent.recipient_or_target, amount)?;
+            }
+            ZamaOperationKind::ConfidentialTransfer => {
+                verify_confidential_transfer_calldata(&calldata, &req.intent.recipient_or_target)?;
+            }
+            ZamaOperationKind::ConvertToPublic => {
+                if req.intent.stage == ApprovalStage::FinalPublish {
+                    let amount = validate_positive_atomic_u128(
+                        &req.intent.plaintext_amount_atomic,
+                        "plaintextAmountAtomic",
+                    )?;
+                    verify_finalize_unwrap_calldata(
+                        &calldata,
+                        req.expected_burnt_amount_handle.as_deref(),
+                        amount,
+                    )?;
+                } else {
+                    verify_unwrap_calldata(
+                        &calldata,
+                        signer.payer_address(),
+                        &req.intent.recipient_or_target,
+                    )?;
+                }
+            }
+            ZamaOperationKind::SetOperator | ZamaOperationKind::RevokeOperator => {
+                verify_set_operator_calldata(
+                    req.intent.kind,
+                    &calldata,
+                    &req.intent.recipient_or_target,
+                    now_unix,
+                )?;
+            }
+            ZamaOperationKind::GrantDecryption | ZamaOperationKind::RevokeDecryption => {
+                return Err(signing_err(
+                    "tx_target_mismatch",
+                    "ACL delegation transactions must target the reviewed ACL contract.",
+                ));
+            }
+        }
     }
 
-    let mut pk = req.private_key_hex;
-    let signer = EvmSecp256k1Signer::from_private_key_hex(std::mem::take(&mut *pk))
-        .map_err(|e| signing_err("signing_key_invalid", e.to_string()))?;
     if req.intent.kind == ZamaOperationKind::GrantDecryption
         && signer
             .payer_address()
@@ -574,8 +847,11 @@ pub fn compute_zama_user_decrypt_eip712_digest(
     Ok(keccak256(&preimage))
 }
 
-/// Signs a Zama EIP-712 `UserDecryptRequestVerification` session request on the host.
+/// Signs a Zama EIP-712 `UserDecryptRequestVerification` session request on the host,
+/// pinning the exact reviewed `DECRYPTION` verifying contract, a single Touch-ID-authorized
+/// `VerifiedValid` wrapper address in `ZamaJournal`, and a 1-day session ceiling.
 pub fn sign_zama_user_decrypt_eip712(
+    data_dir: &Path,
     posture: ZamaSigningPosture<'_>,
     req: ZamaUserDecryptSignRequest,
 ) -> Result<ZamaSignedTypedDataOutcome, ZamaError> {
@@ -595,10 +871,52 @@ pub fn sign_zama_user_decrypt_eip712(
             }),
         });
     }
+    let expected_verifying = reviewed_zama_deployment(req.network)
+        .decryption_verifying_contract
+        .ok_or_else(|| {
+            signing_err(
+                "decryption_contract_unavailable",
+                "No reviewed Zama Decryption verifyingContract is configured for this network.",
+            )
+        })?;
+    let verifying = validate_evm_address(&req.verifying_contract, "verifyingContract")?;
+    if !verifying.eq_ignore_ascii_case(&expected_verifying) {
+        return Err(signing_err(
+            "verifying_contract_mismatch",
+            "EIP-712 verifyingContract must match the reviewed Zama Decryption contract.",
+        ));
+    }
+    let authorized_wrapper = validate_evm_address(&req.authorized_wrapper, "authorizedWrapper")?;
+    if req.contract_addresses.len() != 1
+        || !req.contract_addresses[0].eq_ignore_ascii_case(&authorized_wrapper)
+    {
+        return Err(signing_err(
+            "decrypt_scope_mismatch",
+            "EIP-712 contractAddresses must contain only the single authorized wrapper.",
+        ));
+    }
+    let journal = load_zama_journal_read_only(data_dir)?;
+    let is_verified = journal.verified_wrappers.iter().any(|w| {
+        w.network == req.network
+            && w.wrapper_address.eq_ignore_ascii_case(&authorized_wrapper)
+            && w.verification_status == ZamaWrapperVerificationStatus::VerifiedValid
+    });
+    if !is_verified {
+        return Err(signing_err(
+            "wrapper_not_verified",
+            "Authorized decryption wrapper is not VerifiedValid in ZamaJournal.",
+        ));
+    }
+    if req.duration_days != 1 {
+        return Err(signing_err(
+            "decrypt_duration_exceeded",
+            "Balance reveal decryption sessions are strictly limited to durationDays == 1.",
+        ));
+    }
     let pk_bytes = decode_prefixed_hex(&req.public_key_hex, "publicKeyHex", 1024)?;
     let digest = compute_zama_user_decrypt_eip712_digest(
         req.network.chain_id(),
-        &req.verifying_contract,
+        &verifying,
         &pk_bytes,
         &req.contract_addresses,
         req.start_timestamp,

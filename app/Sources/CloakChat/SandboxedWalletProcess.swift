@@ -419,6 +419,33 @@ public enum BrokerHTTPExecutor {
         maxBytes: Int,
         redirectSourceLabel: String
     ) async -> Result<(status: UInt16, body: Data), Failure> {
+        switch await performWithHeaders(
+            method: rawMethod,
+            allowedMethods: allowedMethods,
+            url: url,
+            headers: headers,
+            injectedHeaders: injectedHeaders,
+            bodyBase64: bodyBase64,
+            session: session,
+            maxBytes: maxBytes,
+            redirectSourceLabel: redirectSourceLabel
+        ) {
+        case .success(let res): return .success((res.status, res.body))
+        case .failure(let err): return .failure(err)
+        }
+    }
+
+    public static func performWithHeaders(
+        method rawMethod: String,
+        allowedMethods: Set<String>,
+        url: URL,
+        headers: [String: String],
+        injectedHeaders: [String: String] = [:],
+        bodyBase64: String?,
+        session: URLSession,
+        maxBytes: Int,
+        redirectSourceLabel: String
+    ) async -> Result<(status: UInt16, body: Data, headers: [String: String]), Failure> {
         let method = rawMethod.uppercased()
         guard allowedMethods.contains(method) else {
             return .failure(Failure(code: "disallowed_method", message: "Disallowed broker HTTP method."))
@@ -453,7 +480,14 @@ public enum BrokerHTTPExecutor {
                     }
                 }
             )
-            return .success((UInt16(clamping: max(0, http.statusCode)), data))
+            var respHeaders: [String: String] = [:]
+            for (k, v) in http.allHeaderFields {
+                let key = String(describing: k).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !key.isEmpty, key != "set-cookie" {
+                    respHeaders[key] = String(describing: v)
+                }
+            }
+            return .success((UInt16(clamping: max(0, http.statusCode)), data, respHeaders))
         } catch let err as Failure {
             return .failure(err)
         } catch let urlErr as URLError where urlErr.code == .dataLengthExceedsMaximum {
