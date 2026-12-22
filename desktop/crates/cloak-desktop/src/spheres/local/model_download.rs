@@ -1049,11 +1049,8 @@ mod tests {
         let mut out1 = None;
         while let Ok(ev) = rx1.recv_blocking() {
             match ev {
-                ModelDownloadEvent::Progress(p)
-                    if !cancelled
-                        && (p.file_index == 1
-                            || p.overall_bytes_downloaded >= f1_bytes.len() as u64) =>
-                {
+                // The last byte of file one arrives before verification and rename.
+                ModelDownloadEvent::Progress(p) if !cancelled && p.file_index == 1 => {
                     active1.request_cancel();
                     cancelled = true;
                     let (lock, cv) = &*slow_gate;
