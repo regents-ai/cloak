@@ -16,6 +16,8 @@ use cloak_core::aztec::{
     ZkMoneyInspectedLink, ZkMoneyProfile,
 };
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::domains::wallet_review::custody_bridge::RailConnectionState;
+use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
 use cloak_desktop_service::{AztecSendRequest, AztecServiceSnapshot, DesktopService, ServiceError};
 use cloak_pack_private_crypto::aztec::{
     action_graph_tone, blocked_action_summaries, classify_handoff_row, format_account_summary,
@@ -199,6 +201,22 @@ impl AztecUiState {
         self.active_handoff_qr = None;
     }
 
+    pub(super) fn mark_snapshot_stale(&mut self, clear_live_session: bool) {
+        self.snapshot_loaded = false;
+        if let Some(ref mut snap) = self.snapshot
+            && clear_live_session
+        {
+            (
+                snap.helper_running,
+                snap.account_open,
+                snap.account_address,
+                snap.account_type,
+                snap.tor_available,
+            ) = (false, false, None, None, false);
+            snap.balances.clear();
+        }
+    }
+
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
         self.clear_secrets();
@@ -288,8 +306,13 @@ impl WorkspaceWindow {
         self.pf_rail_result_bg(tor, |s| &mut s.aztec.busy_gen, false, work, ok, cx);
     }
 
-    fn aztec_refresh_snapshot(&self, cx: &mut Context<Self>) {
-        let net = with_window_state(cx, &self.window_id, |s| s.aztec.network);
+    pub(super) fn aztec_refresh_snapshot(&self, cx: &mut Context<Self>) {
+        let Some(net) = with_window_state(cx, &self.window_id, |s| {
+            (s.active_rail == PrivateFundsRailId::Aztec && s.aztec.busy_gen.is_none())
+                .then_some(s.aztec.network)
+        }) else {
+            return;
+        };
         self.pf_rail_bg(
             false,
             |s| &mut s.aztec.busy_gen,
@@ -680,7 +703,14 @@ impl WorkspaceWindow {
             && !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly;
         if online_unlocked && !a.snapshot_loaded && a.busy_gen.is_none() {
-            defer_pf(cx, |t, cx| t.aztec_refresh_snapshot(cx));
+            defer_pf(cx, |t, cx| {
+                let need = with_window_state(cx, &t.window_id, |s| {
+                    !s.aztec.snapshot_loaded && s.aztec.busy_gen.is_none()
+                });
+                if need {
+                    t.aztec_refresh_snapshot(cx);
+                }
+            });
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
         let set_tab =
@@ -717,7 +747,7 @@ impl WorkspaceWindow {
             );
             (curr, sc)
         });
-        let pack_ready = self.is_runtime_pack_ready("anon_funds_aztec", sess, cx);
+        let pack_ready = self.is_runtime_pack_verified("anon_funds_aztec", cx);
         let pack_row =
             self.render_inline_runtime_pack_row("anon_funds_aztec", "aztec-pack", sess, cx);
         let pack_notice = crate::runtime_packs::RuntimePacksGlobal::notice(&self.window_id, cx)
@@ -735,7 +765,10 @@ impl WorkspaceWindow {
             Net::Testnet => tor_ok,
             Net::Mainnet => false,
         };
-        let helper_ok = snap.is_some_and(|s| s.helper_staged) || pack_ready;
+        let helper_ok = pack_ready
+            || st
+                .rail_runtime_status(PrivateFundsRailId::Aztec)
+                .is_some_and(|r| r.connection != RailConnectionState::NotConnected);
         let acct_open = snap.is_some_and(|s| s.account_open);
         let has_w = snap.is_some_and(|s| s.has_wallet);
         let needs_rec = snap.is_some_and(|s| s.needs_reconcile);
@@ -788,7 +821,9 @@ impl WorkspaceWindow {
             }
         }
         let h_l = if helper_ok {
-            "Staged"
+            "Verified"
+        } else if snap.is_some_and(|s| s.helper_staged) {
+            "Unverified on disk"
         } else if snap.is_some() {
             "Missing"
         } else {

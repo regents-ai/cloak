@@ -56,13 +56,22 @@ enum Job {
 }
 
 impl TacitUiState {
-    pub(super) fn cancel_in_flight(&mut self) {
+    fn cancel_live_requests(&mut self) {
         for (_, id) in [self.live_req.take(), self.pq_req.take()]
             .into_iter()
             .flatten()
         {
             cancel_live_request(&id);
         }
+    }
+
+    pub(super) fn cancel_network_only(&mut self) {
+        self.cancel_live_requests();
+        self.pool_mining_opt_in = false;
+    }
+
+    pub(super) fn cancel_in_flight(&mut self) {
+        self.cancel_live_requests();
         self.vault_req = None;
     }
 

@@ -468,7 +468,11 @@ impl WorkspaceWindow {
         let show_sidebar = !st.sidebar_hidden && window.viewport_size().width >= px(900.);
         let (spec, mode) = (st.active_rail.spec(), self.break_ui_mode(cx));
         let shared_list = spec.list_heading.filter(|_| !locked_or_off).map(|heading| {
-            let outcomes = self.service.list_clear_sign_outcomes();
+            let outcomes = if mode == BreakUiMode::Normal {
+                self.service.list_clear_sign_outcomes()
+            } else {
+                Vec::new()
+            };
             let rows = rail_rows_for_mode_with_live(&st, st.active_rail, mode, &outcomes);
             self.render_virtualized_rail_rows(&st, heading, spec.list_empty, rows, cx)
                 .into_any_element()
@@ -513,7 +517,13 @@ impl WorkspaceWindow {
             cx,
         )))
         .notices(notice_els)
-        .maybe_modal(self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx))
+        .maybe_modal(
+            (!sess.locked)
+                .then(|| {
+                    self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
+                })
+                .flatten(),
+        )
         .asset_section(self.render_active_rail_content(&st, &sess, &funds, &posture, cx))
         .maybe_tx_section(shared_list);
         if show_sidebar {
@@ -689,6 +699,9 @@ impl WorkspaceWindow {
 
     pub(super) fn load_wallet_activity(&self, st: &PrivateFundsUiState, cx: &mut Context<Self>) {
         use state::ActivityLoad::*;
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         let seq = with_window_state(cx, &self.window_id, |s| {
             let seq = s.next_async_seq();
             s.activity.load = Reading(seq);
@@ -700,11 +713,16 @@ impl WorkspaceWindow {
             (st.sync.service_generation, st.sync.policy_epoch, false),
             |svc| models::wallet_activity(&svc),
             move |this, res, live_ok, cx| {
+                let preview = this.is_any_break_ui_active(cx);
                 this.pf_update(cx, |s| {
                     if matches!(s.activity.load, Reading(cur) if cur == seq) {
-                        s.activity.load = match res {
-                            Ok(rows) if live_ok => Ready(rows.into()),
-                            _ => Failed,
+                        s.activity.load = if preview || s.privacy_shield_hidden {
+                            Idle
+                        } else {
+                            match res {
+                                Ok(rows) if live_ok => Ready(rows.into()),
+                                _ => Failed,
+                            }
                         };
                     }
                 });

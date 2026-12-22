@@ -11,6 +11,7 @@ use cloak_core::zama::{
     ZamaOperationKind as Op, ZamaOperationPhase, ZamaProposalStatus,
     ZamaWrapperVerificationStatus as WrapSt,
 };
+use cloak_desktop_service::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
 use cloak_desktop_service::{DesktopService, ServiceError, ZamaActionRequest, ZamaServiceSnapshot};
 use cloak_pack_private_crypto::zama::{
     agent_balance_grant_request, clamp_agent_grant_hours, clamp_grant_hours,
@@ -120,10 +121,22 @@ impl ZamaUiState {
         self.busy_gen = None;
     }
 
-    pub(super) fn clear_secrets(&mut self) {
-        wipe_indexed_secrets(&ZAMA_SPECS, &mut self.drafts, &mut self.pending_sync_inputs);
+    pub(super) fn clear_volatile_balances(&mut self) {
         if let Some(ref mut snap) = self.snapshot {
             snap.volatile_balances.clear();
+        }
+    }
+
+    pub(super) fn clear_secrets(&mut self) {
+        wipe_indexed_secrets(&ZAMA_SPECS, &mut self.drafts, &mut self.pending_sync_inputs);
+        self.clear_volatile_balances();
+    }
+
+    pub(super) fn mark_snapshot_stale(&mut self) {
+        self.snapshot_loaded = false;
+        if let Some(ref mut snap) = self.snapshot {
+            snap.volatile_balances.clear();
+            snap.egress.allowed = false;
         }
     }
 
@@ -228,8 +241,13 @@ impl WorkspaceWindow {
         );
     }
 
-    fn zama_refresh_snapshot(&self, cx: &mut Context<Self>) {
-        let net = with_window_state(cx, &self.window_id, |s| s.zama.network);
+    pub(super) fn zama_refresh_snapshot(&self, cx: &mut Context<Self>) {
+        let Some(net) = with_window_state(cx, &self.window_id, |s| {
+            (s.active_rail == PrivateFundsRailId::Zama && s.zama.busy_gen.is_none())
+                .then_some(s.zama.network)
+        }) else {
+            return;
+        };
         self.pf_rail_bg(
             false,
             |s| &mut s.zama.busy_gen,
@@ -453,7 +471,14 @@ impl WorkspaceWindow {
             && !sess.offline_session_enforced
             && sess.security_profile == SecurityProfile::PrivateCloud;
         if policy_ok && !z.snapshot_loaded && z.busy_gen.is_none() {
-            defer_pf(cx, |t, cx| t.zama_refresh_snapshot(cx));
+            defer_pf(cx, |t, cx| {
+                let need = with_window_state(cx, &t.window_id, |s| {
+                    !s.zama.snapshot_loaded && s.zama.busy_gen.is_none()
+                });
+                if need {
+                    t.zama_refresh_snapshot(cx);
+                }
+            });
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
         let set_tab =

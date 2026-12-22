@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 const OVERVIEW_LOGO_PX: f32 = 55.;
 
-const fn rail_pack_unavailable(rail: Rail) -> bool {
+pub(super) const fn rail_pack_unavailable(rail: Rail) -> bool {
     #[cfg(feature = "pack-private-crypto")]
     {
         let _ = rail;

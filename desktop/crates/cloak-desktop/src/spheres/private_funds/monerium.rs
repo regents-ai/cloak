@@ -152,6 +152,26 @@ impl MoneriumUiState {
         }
     }
 
+    pub(super) fn mark_reload_pending(&mut self) {
+        self.orders = OrderSnapshot::Pending;
+    }
+
+    pub(super) fn clear_prod_unlock_only(&mut self) {
+        if let Some(ref mut sn) = self.snapshot {
+            sn.production_unlocked = false;
+        }
+    }
+
+    pub(super) fn mark_snapshot_stale(&mut self, clear_prod_unlock: bool) {
+        self.orders = OrderSnapshot::Pending;
+        if let Some(ref mut sn) = self.snapshot {
+            if clear_prod_unlock {
+                sn.production_unlocked = false;
+            }
+            sn.egress.allowed = false;
+        }
+    }
+
     pub(super) fn teardown(&mut self, hard: bool) {
         self.cancel_in_flight();
         (self.pending_oauth_start, self.pending_siwe) = (None, None);
@@ -857,7 +877,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn monerium_refresh_snapshot(&self, cx: &mut Context<Self>) {
+    pub(super) fn monerium_refresh_snapshot(&self, cx: &mut Context<Self>) {
         if self.service.snapshot().is_err() {
             return;
         }
@@ -1182,7 +1202,14 @@ impl WorkspaceWindow {
             || sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly;
         if !off && m.orders == OrderSnapshot::Pending && m.busy_gen.is_none() {
-            defer_pf(cx, |t, cx| t.monerium_refresh_snapshot(cx));
+            defer_pf(cx, |t, cx| {
+                let need = t.pf_mut(cx, |s| {
+                    s.monerium.orders == OrderSnapshot::Pending && s.monerium.busy_gen.is_none()
+                });
+                if need {
+                    t.monerium_refresh_snapshot(cx);
+                }
+            });
         }
         let connected = snap.is_some_and(|s| s.session.connected);
         let prod_ok = snap.is_some_and(|s| s.production_unlocked);

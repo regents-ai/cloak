@@ -657,22 +657,18 @@ impl WorkspaceWindow {
             ))
     }
 
-    pub(crate) fn is_runtime_pack_ready(
-        &self,
-        pack_id: &'static str,
-        sess: &AppSession,
-        cx: &mut App,
-    ) -> bool {
-        let policy = PackPolicy::from_session(sess);
+    pub(crate) fn is_runtime_pack_verified(&self, id: &str, cx: &mut App) -> bool {
+        let policy = PackPolicy::from_session(self.session.read(cx));
         let snap = RuntimePacksGlobal::sync_and_snapshot(
             &self.window_id,
             &self.service.data_dir(),
             policy,
             cx,
         );
-        snap.statuses
-            .get(pack_id)
-            .is_some_and(RuntimePackStatus::is_on_disk)
+        matches!(
+            snap.statuses.get(id),
+            Some(RuntimePackStatus::InstalledVerified { .. })
+        )
     }
 
     pub(crate) fn render_inline_runtime_pack_row(

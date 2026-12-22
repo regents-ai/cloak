@@ -2,6 +2,8 @@
 //! eviction from first mount), monotonic generation tokens, edge-triggered unconditional teardown,
 //! and volatile secret zeroization.
 
+mod session;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -15,9 +17,10 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     PrivateQuotePreview, RailRuntimeStatus, RailgunArtifactStatus, RailgunWalletSnapshot,
     SweepSimulation, VaultBackupResult,
 };
+#[cfg(feature = "pack-private-crypto")]
+use cloak_desktop_service::domains::wallet_review::private_funds_policy::SealBackupGate;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     AllowanceBadgeState, PrivateClearSignPlan, PrivateFundsRailId, PrivateTransportPolicy,
-    SealBackupGate,
 };
 use cloak_platform::chrome::PrivateFundsSubRoute;
 use cloak_ui_kit::BreakUiMode;
@@ -599,6 +602,48 @@ pub struct WalletRuntimeState {
     pub zcash_unknown_outcome_txs: Vec<String>,
 }
 
+impl WalletRuntimeState {
+    pub(super) fn clear_tor_custody_session(&mut self, keep_monerium: bool, keep_aztec: bool) {
+        (self.status_loaded, self.status_gen) = (false, None);
+        (
+            self.all.wallet_session,
+            self.all.wallet_opened_address,
+            self.all.wallet_private_address,
+            self.all.wallet_chain_id,
+            self.all.wallet_synced_block,
+            self.all.tor_endpoint,
+        ) = (None, None, None, None, 0, None);
+        if let Some(ws) = self.all.wallet_sidecar.as_mut() {
+            ws.running = false;
+        }
+        if let Some(zc) = self.all.zcash_sidecar.as_mut() {
+            zc.running = false;
+        }
+        (
+            self.all.zcash_unified_address,
+            self.all.zcash_spendable_zatoshis,
+            self.all.zcash_synced_height,
+            self.all.zcash_tip_height,
+        ) = (None, 0, 0, 0);
+        (
+            self.zcash_unified_address,
+            self.zcash_spendable_zatoshis,
+            self.zcash_synced_height,
+            self.zcash_tip_height,
+            self.public_address,
+            self.private_address,
+            self.chain_id,
+        ) = (None, 0, 0, 0, None, None, None);
+        self.all.rails.retain(|r| {
+            matches!(
+                r.rail,
+                PrivateFundsRailId::PqaiEthereum | PrivateFundsRailId::GnosisVpn
+            ) || (keep_monerium && r.rail == PrivateFundsRailId::Monerium)
+                || (keep_aztec && r.rail == PrivateFundsRailId::Aztec)
+        });
+    }
+}
+
 default_struct! {
     #[derive(Clone)]
     pub struct PoolState {
@@ -614,6 +659,7 @@ default_struct! {
 default_struct! {
     #[derive(Clone)]
     pub struct PreviewRailsState {
+        #[cfg(feature = "pack-private-crypto")]
         pub seal_backup_gate: SealBackupGate = SealBackupGate::NotExported,
         pub zama_wrapper_valid: bool,
         pub zama_wrapper_revoked: bool,
@@ -810,6 +856,10 @@ impl PrivateFundsUiState {
     }
 
     pub fn bump_generation(&mut self) -> u64 {
+        self.bump_generation_inner(false)
+    }
+
+    fn bump_generation_inner(&mut self, preserve_receipt: bool) -> u64 {
         #[cfg(feature = "pack-private-crypto")]
         {
             self.tacit.cancel_in_flight();
@@ -818,10 +868,10 @@ impl PrivateFundsUiState {
             self.aztec.cancel_in_flight();
             self.zama.cancel_in_flight();
         }
-        self.discard_pool_review();
+        self.discard_pool_review_inner(preserve_receipt);
         (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
-        self.discard_quote();
+        self.discard_quote_inner(preserve_receipt);
         self.ui_generation = self.ui_generation.saturating_add(1);
         self.ui_generation
     }
@@ -979,6 +1029,10 @@ impl PrivateFundsUiState {
     }
 
     pub(super) fn discard_pool_review(&mut self) {
+        self.discard_pool_review_inner(false);
+    }
+
+    fn discard_pool_review_inner(&mut self, preserve_receipt: bool) {
         if matches!(
             self.wallet_views.pending,
             Some((WalletRead::Prepare | WalletRead::RailgunPrepare, _))
@@ -991,18 +1045,31 @@ impl PrivateFundsUiState {
                 PrivateFundsRailId::PrivacyPoolsV2 | PrivateFundsRailId::Railgun
             )
         }) {
-            self.dismiss_clear_sign();
+            if !(preserve_receipt && self.cs.live_receipt.is_some()) {
+                self.dismiss_clear_sign();
+            }
             self.cs.dispatch_gen = None;
         }
     }
 
     pub(super) fn clear_pool(&mut self) {
-        self.discard_pool_review();
+        self.clear_pool_inner(false);
+    }
+
+    fn clear_pool_inner(&mut self, preserve_recovery: bool) {
+        self.discard_pool_review_inner(preserve_recovery);
+        let had_in_flight = preserve_recovery
+            && (self.ppv2.unknown_outcome_pending
+                || self
+                    .ppv2
+                    .readiness
+                    .as_ref()
+                    .is_some_and(|r| !r.in_flight_op_ids.is_empty()));
         (
             self.ppv2.readiness,
             self.ppv2.unknown_outcome_pending,
             self.ppv2.allocated_ephemeral,
-        ) = (None, false, None);
+        ) = (None, had_in_flight, None);
         (
             self.preview.railgun_snapshot,
             self.preview.railgun_artifacts,
@@ -1024,15 +1091,20 @@ impl PrivateFundsUiState {
     }
 
     pub fn discard_quote(&mut self) {
+        self.discard_quote_inner(false);
+    }
+
+    fn discard_quote_inner(&mut self, preserve_receipt: bool) {
         self.wallet_views.quote = None;
         if matches!(self.wallet_views.pending, Some((WalletRead::Quote, _))) {
             self.wallet_views.pending = None;
         }
-        if self
-            .cs
-            .plan
-            .as_ref()
-            .is_some_and(|p| p.rail == PrivateFundsRailId::Overview)
+        if !(preserve_receipt && self.cs.live_receipt.is_some())
+            && self
+                .cs
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.rail == PrivateFundsRailId::Overview)
         {
             self.dismiss_clear_sign();
         }
@@ -1050,144 +1122,6 @@ impl PrivateFundsUiState {
             self.cs.acks.clear();
             (self.cs.dry_run_confirmed, self.cs.mutated_banner) = (false, Some(reason.to_owned()));
         }
-    }
-
-    pub(super) fn sync_with_session(&mut self, sess: &AppSession) {
-        if self.active_modal != ActivePrivateModal::PrivacyAudit {
-            (self.wallet_views.vaults, self.wallet_views.sweep) = (None, None);
-            if matches!(
-                self.wallet_views.pending,
-                Some((WalletRead::Vaults | WalletRead::Sweep(_), _))
-            ) {
-                self.wallet_views.pending = None;
-            }
-        }
-        if self.privacy_shield_hidden {
-            self.activity.load = ActivityLoad::Idle;
-            self.wallet_views = WalletViews {
-                pending: self
-                    .wallet_views
-                    .pending
-                    .filter(|(k, _)| !k.shows_balances()),
-                ..Default::default()
-            };
-        }
-        if self.privacy_shield_hidden || self.active_modal != ActivePrivateModal::ClearSign {
-            self.discard_quote();
-        } else if self
-            .cs
-            .plan
-            .as_ref()
-            .filter(|p| p.rail == PrivateFundsRailId::Overview)
-            .is_some_and(|p| quote_expiry(p, self.wallet_views.quote.as_ref()).is_none())
-        {
-            self.discard_quote();
-            self.set_status("Preview expired. Review the request again.");
-        }
-        let initial = self.sync.profile.is_none();
-        let restricted =
-            sess.security_profile == SecurityProfile::LocalOnly || sess.offline_session_enforced;
-        let was_restricted =
-            self.sync.offline || self.sync.profile == Some(SecurityProfile::LocalOnly);
-        let became_locked = sess.locked && !self.sync.locked;
-        let became_unlocked = !initial && self.sync.locked && !sess.locked;
-        let profile_changed = !initial && self.sync.profile != Some(sess.security_profile);
-        let binding_changed = !initial
-            && (self.sync.service_generation, self.sync.policy_epoch)
-                != (sess.service_generation, sess.policy_epoch);
-        let tor_dropped = !initial && self.sync.tor_available && !sess.tor_available;
-        if (restricted && (initial || !was_restricted)) || became_locked {
-            let notice = if sess.offline_session_enforced {
-                "Offline Session enforced: rails and previews cleared."
-            } else if sess.security_profile == SecurityProfile::LocalOnly {
-                "Local only active: rails and previews cleared."
-            } else {
-                "Private Funds locked: viewing keys, previews, and approvals cleared."
-            };
-            self.force_volatile_teardown(Some(notice), true);
-        } else if became_unlocked {
-            self.cancel_pending_reviews();
-            (
-                self.cs.mutated_banner,
-                self.status_banner,
-                self.error_banner,
-            ) = (None, None, None);
-            #[cfg(feature = "pack-private-crypto")]
-            {
-                self.tacit.pool_mining_opt_in = false;
-            }
-            if restricted {
-                self.runtime.status_gen = None;
-                self.clear_sensitive_operations();
-                self.disconnect_rails();
-            } else {
-                self.runtime.status_loaded = false;
-                self.runtime.status_gen = None;
-                #[cfg(feature = "pack-private-crypto")]
-                if sess.security_profile != SecurityProfile::PrivateCloud {
-                    self.monerium.teardown(false);
-                    self.zama.teardown(false);
-                }
-            }
-        } else if binding_changed || profile_changed {
-            let notice =
-                binding_changed.then_some("Access changed. Review pending requests again.");
-            self.force_volatile_teardown(notice, false);
-            self.flag_stale_plan(sess.service_generation, sess.policy_epoch);
-        } else if tor_dropped {
-            self.revoke_network_previews();
-            #[cfg(feature = "pack-private-crypto")]
-            {
-                self.seal.cancel_network_only();
-                self.tacit.teardown(false);
-                if self.monerium.snapshot.as_ref().is_none_or(|s| s.use_tor) {
-                    self.monerium.teardown(false);
-                }
-                if self.aztec.network == cloak_core::aztec::AztecNetwork::Testnet {
-                    self.aztec.teardown(false);
-                }
-            }
-            if self.cs.plan.as_ref().is_some_and(|p| {
-                p.rail.spec().transport_policy == PrivateTransportPolicy::MandatoryTor
-            }) {
-                self.cs.mutated_banner =
-                    Some("Tor circuit dropped — acknowledgments cleared.".into());
-            }
-            self.set_status("Tor disconnected. Quotes paused.");
-        } else if restricted || sess.locked {
-            self.runtime.status_gen = None;
-            self.cancel_pending_reviews();
-            self.clear_sensitive_operations();
-            self.disconnect_rails();
-        }
-        if self.active_modal != ActivePrivateModal::SeedRecovery
-            && (self.recovery.evm_seed.is_some()
-                || self.recovery.zcash_seed.is_some()
-                || !self.recovery.import_draft.is_empty()
-                || !self.recovery.passphrase_draft.is_empty())
-        {
-            self.clear_recovery_secrets();
-            self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
-        }
-        #[cfg(feature = "pack-private-crypto")]
-        if sess.security_profile != SecurityProfile::PrivateCloud
-            || sess.offline_session_enforced
-            || !sess.tor_available
-        {
-            self.tacit.pool_mining_opt_in = false;
-        }
-        self.mark_session_synced(sess);
-    }
-
-    pub fn mark_session_synced(&mut self, sess: &AppSession) {
-        self.sync = SessionSyncStamp {
-            service_generation: sess.service_generation,
-            policy_epoch: sess.policy_epoch,
-            profile: Some(sess.security_profile),
-            offline: sess.offline_session_enforced,
-            locked: sess.locked,
-            tor_available: sess.tor_available,
-        };
     }
 
     pub fn clear_overview_data(&mut self) {
@@ -1213,31 +1147,32 @@ impl PrivateFundsUiState {
         self.cs.acks.clear();
         self.cs.staged_effect = None;
     }
-    fn revoke_network_previews(&mut self) {
-        self.bump_generation();
-        self.clear_pool();
-        self.discard_quote();
+    fn revoke_network_previews_inner(&mut self, preserve_recovery: bool) {
+        self.bump_generation_inner(preserve_recovery);
+        self.clear_pool_inner(preserve_recovery);
+        self.discard_quote_inner(preserve_recovery);
         self.cancel_pending_reviews();
-        (
-            self.ppv2.ens_resolved,
-            self.ens_last_result,
-            self.preview.lean_pcs_status,
-        ) = (None, None, None);
+        (self.ppv2.ens_resolved, self.ens_last_result) = (None, None);
+        if !preserve_recovery {
+            self.preview.lean_pcs_status = None;
+        }
         self.cs.dry_run_confirmed = false;
     }
     fn clear_sensitive_operations(&mut self) {
-        self.clear_pool();
+        self.clear_sensitive_operations_inner(false);
+    }
+    fn clear_sensitive_operations_inner(&mut self, preserve_recovery: bool) {
+        self.clear_pool_inner(preserve_recovery);
         (
             self.hw.scan_gen,
             self.safe_state_gen,
             self.defi_read_gen,
             self.defi_plan_gen,
         ) = (None, None, None, None);
-        (
-            self.recovery.busy_gen,
-            self.preview.railgun_vk_busy_gen,
-            self.cs.live_receipt,
-        ) = (None, None, None);
+        (self.recovery.busy_gen, self.preview.railgun_vk_busy_gen) = (None, None);
+        if !preserve_recovery {
+            self.cs.live_receipt = None;
+        }
         self.clear_revealed_secrets();
         self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
     }
@@ -1246,14 +1181,16 @@ impl PrivateFundsUiState {
         self.cs.mutated_banner = None;
         if self.active_modal == ActivePrivateModal::SeedRecovery {
             self.active_modal = ActivePrivateModal::None;
+            self.pending_modal_focus = false;
         }
     }
     fn flag_stale_plan(&mut self, generation: u64, epoch: u64) {
-        if self
-            .cs
-            .plan
-            .as_ref()
-            .is_some_and(|p| (p.service_generation, p.policy_epoch) != (generation, epoch))
+        if self.cs.live_receipt.is_none()
+            && self
+                .cs
+                .plan
+                .as_ref()
+                .is_some_and(|p| (p.service_generation, p.policy_epoch) != (generation, epoch))
         {
             self.cs.mutated_banner =
                 Some("Posture or generation changed — acknowledgments cleared.".into());
@@ -1261,7 +1198,8 @@ impl PrivateFundsUiState {
     }
 
     pub fn force_volatile_teardown(&mut self, notice: Option<&str>, hard_disconnect: bool) {
-        self.revoke_network_previews();
+        let preserve_recovery = !hard_disconnect;
+        self.revoke_network_previews_inner(preserve_recovery);
         #[cfg(feature = "pack-private-crypto")]
         {
             self.tacit.teardown(hard_disconnect);
@@ -1272,11 +1210,16 @@ impl PrivateFundsUiState {
         }
         self.clear_allowances();
         self.clear_activity();
-        self.clear_sensitive_operations();
+        self.clear_sensitive_operations_inner(preserve_recovery);
         self.preview.railgun_self_link_warning = None;
         if hard_disconnect {
             self.disconnect_rails();
+            self.active_modal = ActivePrivateModal::None;
+            self.pending_modal_focus = false;
+            (self.status_banner, self.error_banner, self.selected_item_id) = (None, None, None);
             self.overview_tab = OverviewTab::Balances;
+            self.rail_list_scroll = VirtualListScrollHandle::new();
+            self.modal_allowance_scroll = VirtualListScrollHandle::new();
             self.clear_overview_drafts();
             self.hw = HardwareState::default();
             (self.recovery.status_note, self.recovery.last_backup) = (None, None);
@@ -1291,9 +1234,10 @@ impl PrivateFundsUiState {
             (
                 self.safe_live_state,
                 self.safe_state_status,
+                self.safe_passkey_status,
                 self.defi_live_state,
                 self.defi_status,
-            ) = (None, None, None, None);
+            ) = (None, None, None, None, None);
             for s in [
                 &mut self.safe_address_draft,
                 &mut self.memo_draft,
