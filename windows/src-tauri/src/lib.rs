@@ -118,7 +118,8 @@ use zeroize::Zeroizing;
 
 use crate::contract::{
     ActivityEntryDto, AppRulesDto, AppStateSnapshot, BridgeExecuteRequestDto, BridgeQuoteDto, BridgeQuoteRequestDto, BridgeTransferRecordDto,
-    ChainBalanceSummaryDto, ChainWalletAddresses, ChatAttachment, ChatAttachmentKind, ChatHistoryMessage, ChatRole, ChatTurnFailure,
+    ChainBalanceSummaryDto, ChainWalletAddresses, ChatAttachmentKind, ChatHistoryMessage,
+    ChatTurnFailure,
     ChatTurnRequest, ChatTurnResponse, ChatTurnReviewDto, CloudSpendExportResultDto, ConnectedAppDto, CreatedAppResponse, DetectedCodingTool, DetectedCodingToolStatusDto,
     DiscoveredLocalServerDto, DoorConnectionCheck, DoorRefusalDto, DoorRoute, DoorStateDto, FirewallLevel, FirewallPreset, FirewallRewriteMode,
     FirewallRulePatch, GgufCatalogSnapshotDto, GgufModelStatusDto, LocalModelsEnhancedDto, ManagedLlamaStatusDto, ModelDownloadProgressEvent,
@@ -5904,7 +5905,7 @@ impl TempDirGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{ChatRole, FirewallSettingsSnapshot};
+    use crate::contract::{ChatAttachment, ChatRole, FirewallSettingsSnapshot};
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
 
     const LEAKED_SECRET: &str = "sk-proj-9999888877776666555544443333";
