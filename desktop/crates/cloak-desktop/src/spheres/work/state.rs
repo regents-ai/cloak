@@ -33,7 +33,7 @@ use crate::spheres::local::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::default_struct;
 use crate::state::{AbortSlot, AppSession, CloakSphere, GuardToken, HostReadOnlyStore};
-#[cfg(feature = "pack-work-markets")]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
 use crate::state::{CancelTask, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::agents::{DetectedCodingTool, LocalToolDetector};
@@ -657,7 +657,7 @@ impl WorkWorkbenchView {
         self.is_visible.then(|| self.snapshot_or_fail(cx))?
     }
 
-    #[cfg(feature = "pack-work-markets")]
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
     fn unlocked_visible_snap(&mut self, msg: &str, cx: &mut Cx) -> Option<ServiceSnapshot> {
         self.is_visible.then(|| self.unlocked_snapshot(msg, cx))?
     }
@@ -818,7 +818,7 @@ impl WorkWorkbenchView {
         }
     }
 
-    #[cfg(feature = "pack-work-markets")]
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
     pub(crate) fn live_tor_proxy_uri(&self, tor_ok: bool) -> Option<String> {
         self.service.discover_managed_tor_endpoint(tor_ok)
     }
@@ -1170,13 +1170,11 @@ impl WorkWorkbenchView {
 
     pub(crate) fn sync_session_posture(&mut self, s: &AppSession, cx: &mut App) -> bool {
         let lp = self.last_posture;
-        let down = s.offline_session_enforced
-            || s.security_profile != SecurityProfile::PrivateCloud
-            || s.locked;
-        let p_chg = s.security_profile != lp.profile
-            || s.offline_session_enforced != lp.offline
-            || s.tor_available != lp.tor_available;
         let posture = WorkPosture::from_session(s);
+        let down = !posture.is_online();
+        let p_chg = posture.profile != lp.profile
+            || posture.offline != lp.offline
+            || posture.tor_available != lp.tor_available;
         let drift = posture != lp;
         if !drift
             && !(s.locked
@@ -2063,7 +2061,7 @@ impl WorkWorkbenchView {
         if s.locked {
             return Err(locked.into());
         }
-        if s.offline_session_enforced || s.security_profile != SecurityProfile::PrivateCloud {
+        if !WorkPosture::from_snapshot(s).cloud_allowed() {
             return Err(offline.into());
         }
         let (tp, tu) = self.live_managed_tor_endpoint();
@@ -2100,7 +2098,7 @@ impl WorkWorkbenchView {
         )
     }
 
-    #[cfg(feature = "pack-work-markets")]
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
     fn spawn_private_cloud_fetch<T: Send + 'static>(
         &mut self,
         snap: &ServiceSnapshot,
@@ -2749,8 +2747,7 @@ impl WorkWorkbenchView {
         if normal && tab == WorkTabId::Poidh {
             return self.reconcile_poidh_pending_ops(cx);
         }
-        let online = !snap.offline_session_enforced
-            && snap.security_profile == SecurityProfile::PrivateCloud;
+        let online = WorkPosture::from_snapshot(&snap).cloud_allowed();
         if self.active_tab.spec().requires_private_cloud_online && !online {
             return self.fail(
                 "Reconciliation paused while Offline Session or non-Cloud mode is active.",
@@ -3392,9 +3389,7 @@ impl WorkWorkbenchView {
 
     #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn antseed_market_allowed(&self, s: &AppSession) -> bool {
-        !s.locked
-            && !s.offline_session_enforced
-            && s.security_profile != SecurityProfile::LocalOnly
+        WorkPosture::from_session(s).links_allowed()
             && (!self.antseed_via_tor(s) || s.tor_available)
     }
 

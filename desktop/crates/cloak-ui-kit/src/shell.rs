@@ -616,7 +616,7 @@ impl SectionTabs {
         items: &[(T, &'static str)],
         active: T,
         f: impl Fn(&mut V, T, &mut Context<V>) + 'static,
-        cx: &mut Context<V>,
+        cx: &Context<V>,
     ) -> Div {
         let weak = cx.weak_entity();
         Self::choices(prefix, items, active, move |val, _, cx| {

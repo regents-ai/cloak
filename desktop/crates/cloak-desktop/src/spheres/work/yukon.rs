@@ -1160,8 +1160,11 @@ impl YukonPanelView {
 
     fn open_ext(&self, url: &str, w: &mut Window, cx: &mut Cx) {
         if cloak_core::yukon::valid_external_url(url)
-            && self.fetch_guard(cx).is_some()
-            && crate::spheres::regents::browser_session_allowed(&self.service)
+            && let Some(request) = self.fetch_guard(cx)
+            && self
+                .service
+                .snapshot()
+                .is_ok_and(|s| request.matches_snapshot(&s))
         {
             crate::spheres::shared_integration::open_external_url_confirm_dialog(
                 &self.service,

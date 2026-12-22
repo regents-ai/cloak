@@ -24,7 +24,7 @@ use crate::spheres::local::registry::{
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::state::SwarmTransportMode;
 use crate::spheres::local::state::{LocalUiState, StudioTaskAbort, StudioToolTab, local_ui_entity};
-use crate::state::CloakSphere;
+use crate::state::{CloakSphere, SessionPosture};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::local_models_studio::{
     ArtifactProvenance, CompatibilityVerdict, HfInspectConfig, HfRepoInspection, HfSearchResponse,
@@ -992,7 +992,7 @@ impl WorkspaceWindow {
                     policy_btn(
                         "studio-lora-unfiltered-toggle",
                         Format::pick(lora_unfiltered, "Disable LoRA Pref", "Enable LoRA Pref"),
-                        active_button_style(lora_unfiltered),
+                        Btn::active_kind(lora_unfiltered),
                         !lora_unfiltered,
                         |p, n| p.lora_unfiltered_enabled = n,
                         Format::pick(
@@ -1055,7 +1055,7 @@ impl WorkspaceWindow {
                         Btn::of(
                             bid,
                             format!("Install ({sz})"),
-                            active_button_style(lora_unfiltered && online_ok),
+                            Btn::active_kind(lora_unfiltered && online_ok),
                             sess.locked || !online_ok,
                             cx.listener(move |t, _, _, cx| {
                                 t.handle_unfiltered_lora_download(&adapter, &name, cx);
@@ -1857,7 +1857,7 @@ impl WorkspaceWindow {
         req: ModelDownloadRequest,
         cx: &mut Context<Self>,
     ) {
-        if self.is_any_break_ui_active(cx) || !self.service.snapshot().is_ok_and(|s| !s.locked) {
+        if self.is_any_break_ui_active(cx) || self.model_service_generation().is_none() {
             return;
         }
         self.ensure_local_session_policy_observer(cx);
@@ -3555,10 +3555,6 @@ async fn finish_aborted_download_inspect(
     }
 }
 
-pub(super) fn active_button_style(active: bool) -> Btn {
-    if active { Btn::Primary } else { Btn::Ghost }
-}
-
 fn render_models_return_bar(
     ret_label: &'static str,
     ret_url: &'static str,
@@ -3600,10 +3596,7 @@ pub(super) fn choice_strip<T: Copy + PartialEq + 'static>(
     f: impl Fn(&mut WorkspaceWindow, T, &mut Context<WorkspaceWindow>) + 'static,
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
-    let weak = cx.weak_entity();
-    SectionTabs::choices(prefix, items, active, move |val, _, cx| {
-        let _ = weak.update(cx, |t, cx| f(t, val, cx));
-    })
+    SectionTabs::view_choices(prefix, items, active, f, cx)
 }
 
 pub(super) fn model_card(
@@ -3900,7 +3893,7 @@ fn model_download_button(
     Btn::of(
         id,
         label,
-        active_button_style(!disabled && is_pinned),
+        Btn::active_kind(!disabled && is_pinned),
         disabled,
         cx.listener(move |this, _, _, cx| {
             this.handle_model_download_click(&model_id, &display_name, cx);
@@ -4471,7 +4464,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn trigger_kv_cache_shred_async(&self, cx: &mut Context<Self>) {
-        if self.is_any_break_ui_active(cx) || !self.service.snapshot().is_ok_and(|s| !s.locked) {
+        if self.is_any_break_ui_active(cx) || self.model_service_generation().is_none() {
             return;
         }
         self.run_kv_cache_job(
@@ -4656,42 +4649,39 @@ impl WorkspaceWindow {
         );
     }
 
-    fn studio_hf_allowed(&self, cx: &mut Context<Self>) -> bool {
-        let sess = self.session.read(cx);
-        if sess.locked {
-            return false;
+    fn run_hf_lookup<T: Send + 'static, F>(
+        &self,
+        lookup: HfLookup,
+        work: impl FnOnce(HfInspectConfig) -> F,
+        apply: impl FnOnce(&mut LocalUiState, T) + 'static,
+        cx: &mut Context<Self>,
+    ) where
+        F: Future<Output = Result<T, StudioError>> + Send + 'static,
+    {
+        let Ok(snapshot) = self.service.snapshot() else {
+            return;
+        };
+        let start = SessionPosture::from_snapshot(&snapshot);
+        if start.locked || self.is_any_break_ui_active(cx) {
+            return;
         }
-        if !direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced) {
-            let msg = blocked_download_reason(sess.security_profile, sess.offline_session_enforced);
+        if !start.cloud_allowed() {
+            let msg = blocked_download_reason(start.profile, start.offline);
             self.update_local_ui(cx, |s| s.studio_error = Some(msg));
-            return false;
+            return;
         }
-        true
-    }
-
-    fn build_hf_inspect_config(&self, cx: &App) -> HfInspectConfig {
-        let sess = self.session.read(cx).clone();
-        let data_dir = self.service.data_dir();
-        HfInspectConfig {
-            security_profile: sess.security_profile,
-            offline_session_enforced: sess.offline_session_enforced,
+        let svc = self.service.clone();
+        let config = HfInspectConfig {
+            security_profile: start.profile,
+            offline_session_enforced: start.offline,
             host_ram_bytes: detect_system_memory_gib()
                 .unwrap_or(16)
                 .saturating_mul(1_073_741_824),
-            host_free_disk_bytes: available_volume_bytes(&data_dir),
+            host_free_disk_bytes: available_volume_bytes(&svc.data_dir()),
             is_apple_silicon: is_apple_silicon_host(),
             ..HfInspectConfig::default()
-        }
-    }
-
-    fn run_hf_lookup<T: Send + 'static>(
-        &self,
-        lookup: HfLookup,
-        work: impl Future<Output = Result<T, StudioError>> + Send + 'static,
-        apply: impl FnOnce(&mut LocalUiState, T) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let job = self.service.runtime_bridge().spawn(work);
+        };
+        let job = svc.runtime_bridge().spawn(work(config));
         let abort = job.abort_handle();
         let ent = local_ui_entity(&self.window_id, cx);
         let expected = ent.update(cx, |s, cx| {
@@ -4708,6 +4698,9 @@ impl WorkspaceWindow {
         let weak_ent = ent.downgrade();
         cx.spawn(async move |weak, cx| {
             let outcome = job.await;
+            let live_ok = svc
+                .snapshot()
+                .is_ok_and(|s| SessionPosture::from_snapshot(&s) == start);
             let _ = weak_ent.update(cx, |s, cx| {
                 let (generation, busy, slot) = lookup.slots(s);
                 if *generation != expected {
@@ -4717,6 +4710,10 @@ impl WorkspaceWindow {
                     ab.disarm();
                 }
                 *busy = false;
+                if !live_ok {
+                    cx.notify();
+                    return;
+                }
                 s.studio_error = match outcome {
                     Ok(Ok(value)) => {
                         apply(s, value);
@@ -4747,19 +4744,15 @@ impl WorkspaceWindow {
             s.studio_hf_gguf = None;
             s.studio_hf_mlx = None;
         });
-        if !self.studio_hf_allowed(cx) {
-            return;
-        }
         let repo_id = match normalize_hf_repo_id(&repo_raw) {
             Ok(id) => id,
             Err(err) => {
                 return self.update_local_ui(cx, |s| s.studio_error = Some(err.to_string()));
             }
         };
-        let cfg = self.build_hf_inspect_config(cx);
         self.run_hf_lookup(
             HfLookup::Inspect,
-            async move {
+            move |cfg| async move {
                 if is_mlx {
                     inspect_hf_mlx_repo(&repo_id, &cfg)
                         .await
@@ -4786,19 +4779,15 @@ impl WorkspaceWindow {
     }
 
     fn trigger_studio_hf_search(&self, query: String, is_mlx: bool, cx: &mut Context<Self>) {
-        if !self.studio_hf_allowed(cx) {
-            return;
-        }
         let trimmed = query.trim().to_owned();
         if trimmed.is_empty() {
             return self.update_local_ui(cx, |s| {
                 s.studio_error = Some("Enter a Hugging Face search query first.".into());
             });
         }
-        let cfg = self.build_hf_inspect_config(cx);
         self.run_hf_lookup(
             HfLookup::Search,
-            async move {
+            move |cfg| async move {
                 if is_mlx {
                     search_hf_mlx_repos(&trimmed, 8, &cfg).await
                 } else {
@@ -5115,7 +5104,7 @@ impl StudioCards<'_> {
                         Btn::of(
                             format!("studio-hf-cand-{ix}"),
                             format!("{}{size}", cand.quant_label),
-                            active_button_style(current_id == Some(cid.as_str())),
+                            Btn::active_kind(current_id == Some(cid.as_str())),
                             self.inspect_disabled,
                             cx.listener(move |this, _, _, cx| {
                                 this.trigger_studio_hf_inspect(

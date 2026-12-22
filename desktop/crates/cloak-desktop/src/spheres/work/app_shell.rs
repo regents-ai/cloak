@@ -21,7 +21,7 @@ use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 #[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
-#[cfg(feature = "pack-work-markets")]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +45,7 @@ pub(crate) struct WorkAsyncSlot {
 }
 
 impl WorkAsyncSlot {
-    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
     pub(crate) fn new(gen_id: u64) -> Self {
         Self {
             gen_id,
@@ -220,7 +220,7 @@ pub(crate) fn spawn_blocking_guarded<V: 'static, T: Send + 'static>(
 }
 
 /// Prompts for a single file or directory under `spawn_guarded`.
-#[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 pub(crate) fn spawn_path_picker<V: 'static>(
     view: &V,
     cx: &mut Context<V>,
@@ -264,7 +264,7 @@ pub(crate) fn action_banner(
         .id(id)
 }
 
-#[cfg(feature = "pack-work-markets")]
+#[cfg(any(feature = "pack-work-markets", feature = "pack-science-notebooks"))]
 pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
     id: &'static str,
     items: &[(T, &'static str)],
@@ -272,10 +272,7 @@ pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
     set: fn(&mut V, T, &mut Context<V>),
     cx: &Context<V>,
 ) -> Div {
-    let weak = cx.weak_entity();
-    cloak_ui_kit::SectionTabs::choices(id, items, active, move |val, _, cx| {
-        let _ = weak.update(cx, |this, cx| set(this, val, cx));
-    })
+    cloak_ui_kit::SectionTabs::view_choices(id, items, active, set, cx)
 }
 
 #[cfg(feature = "pack-work-markets")]
@@ -314,11 +311,7 @@ pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or, vs};
 
 // ── Universal Declarative Pack View-Model Renderer ──────────────────────────
 
-#[cfg(any(
-    feature = "pack-p2p-serving",
-    feature = "pack-work-markets",
-    feature = "pack-regents-network"
-))]
+#[cfg(any(feature = "pack-p2p-serving", feature = "pack-work-markets"))]
 mod view_model_render {
     use super::*;
     use cloak_pack_sdk::view_model::{
@@ -704,6 +697,7 @@ mod view_model_render {
         col
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn render_view_blocks<V: 'static, C: Clone + 'static>(
         blocks: Vec<ViewBlock<C>>,
         dispatch: fn(&mut V, C, &mut Window, &mut Context<V>),
@@ -713,11 +707,7 @@ mod view_model_render {
     }
 }
 
+#[cfg(any(feature = "pack-p2p-serving", feature = "pack-work-markets"))]
+pub(crate) use view_model_render::render_view_blocks_with_slots;
 #[cfg(feature = "pack-p2p-serving")]
-pub(crate) use view_model_render::map_tone;
-#[cfg(any(
-    feature = "pack-p2p-serving",
-    feature = "pack-work-markets",
-    feature = "pack-regents-network"
-))]
-pub(crate) use view_model_render::{render_view_blocks, render_view_blocks_with_slots};
+pub(crate) use view_model_render::{map_tone, render_view_blocks};

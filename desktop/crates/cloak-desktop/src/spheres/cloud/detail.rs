@@ -21,8 +21,7 @@ use crate::spheres::shared_integration::{
     readout_row, send_bounded_http, set_opt_input, tor_http_client, with_vault_lock,
 };
 use crate::state::{
-    AbortSlot, CloakSphere, GuardToken, MissingPack, Readiness, ReadinessChecks, readiness,
-    spawn_guarded,
+    CloakSphere, GuardToken, MissingPack, Readiness, ReadinessChecks, readiness, spawn_guarded,
 };
 use crate::workspace::WorkspaceWindow;
 use cloak_core::cloud_usage::VeniceAccountStatus;
@@ -87,8 +86,6 @@ impl Global for CloudLinkTimer {}
 struct CloudJobs {
     scope: Option<GuardToken>,
     missing_pack: Option<MissingPack>,
-    scan: AbortSlot,
-    key: AbortSlot,
 }
 
 #[derive(Default)]
@@ -1103,8 +1100,6 @@ impl WorkspaceWindow {
         }
         jobs.scope = scope;
         jobs.missing_pack = None;
-        jobs.scan.cancel();
-        jobs.key.cancel();
         let Some(st) = cx
             .default_global::<CloudSphereGlobal>()
             .0
@@ -1264,14 +1259,13 @@ impl WorkspaceWindow {
         mutate: fn(&mut CloudUiState, T),
         cx: &Context<Self>,
     ) -> Div {
-        let (wid, weak) = (self.window_id.clone(), cx.weak_entity());
-        SectionTabs::choices(id, items, active, move |val, _, cx| {
-            mutate(
-                cx.default_global::<CloudSphereGlobal>().entry_mut(&wid),
-                val,
-            );
-            let _ = weak.update(cx, |_, cx| cx.notify());
-        })
+        SectionTabs::view_choices(
+            id,
+            items,
+            active,
+            move |this: &mut Self, val, cx| this.update_cloud_ui(cx, |st| mutate(st, val)),
+            cx,
+        )
     }
 
     pub(super) fn ensure_cloud_session_observer(&self, cx: &mut Context<Self>) {
@@ -1323,9 +1317,20 @@ impl WorkspaceWindow {
                 this.sync_cloud_jobs(cx);
             });
             cx.on_release(|this, cx| {
-                cx.default_global::<CloudJobStore>()
-                    .0
-                    .remove(&this.window_id);
+                if cx.has_global::<CloudJobStore>() {
+                    cx.global_mut::<CloudJobStore>().0.remove(&this.window_id);
+                }
+                if cx.has_global::<CloudSphereGlobal>()
+                    && let Some(st) = cx
+                        .global_mut::<CloudSphereGlobal>()
+                        .0
+                        .windows
+                        .get_mut(&this.window_id)
+                {
+                    st.abort_in_flight_network_ops();
+                    st.vault_scan.cancel();
+                    st.provider_key.cancel();
+                }
             })
             .detach();
             let g = cx.default_global::<CloudSphereGlobal>();
@@ -1358,7 +1363,7 @@ impl WorkspaceWindow {
         let incognito = st.active_tab == CloudTab::Provider(CloudProviderKey::Orbio)
             && st.orbio_mode == OrbioModeTab::Incognito;
         let gen_id = st.vault_scan.begin();
-        let slot = cx.global::<CloudJobStore>().0[&self.window_id].scan.clone();
+        let slot = st.vault_scan.abort.clone();
         let (data_dir, handle) = (
             self.service.data_dir(),
             self.service.runtime_bridge().handle(),
@@ -1446,12 +1451,8 @@ impl WorkspaceWindow {
         }
         st.clear_provider_checks();
         let gen_id = st.provider_key.begin();
-        let jobs = &cx.global::<CloudJobStore>().0[&self.window_id];
-        let (slot, scan, handle) = (
-            jobs.key.clone(),
-            jobs.scan.clone(),
-            self.service.runtime_bridge().handle(),
-        );
+        let slot = st.provider_key.abort.clone();
+        let handle = self.service.runtime_bridge().handle();
         let started = spawn_guarded(
             self,
             cx,
@@ -1497,7 +1498,6 @@ impl WorkspaceWindow {
                     st.provider_key.finish_if(gen_id);
                     match res {
                         Ok((notice, snap)) => {
-                            scan.cancel();
                             st.vault_scan.cancel();
                             st.vault_snapshot = snap;
                             if removing && route_id == "venice" {
@@ -3543,23 +3543,22 @@ impl WorkspaceWindow {
         update: impl Fn(&mut CloudUiState, T) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let weak = cx.weak_entity();
-        Row::sub(
-            title,
-            sub,
-            SectionTabs::choices(id, items, active, move |val, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.apply_pearl_setting(
-                        |st| same(st, val),
-                        |st| persist_if(st, val),
-                        |p| persist(p, val),
-                        |st| update(st, val),
-                        cx,
-                    );
-                });
-            }),
+        let strip = SectionTabs::view_choices(
+            id,
+            items,
+            active,
+            move |this: &mut Self, val, cx| {
+                this.apply_pearl_setting(
+                    |st| same(st, val),
+                    |st| persist_if(st, val),
+                    |p| persist(p, val),
+                    |st| update(st, val),
+                    cx,
+                );
+            },
             cx,
-        )
+        );
+        Row::sub(title, sub, strip, cx)
     }
 
     fn render_pearl_panel(&self, panel: ProviderPanel<'_>, cx: &mut Context<Self>) -> Div {

@@ -293,21 +293,20 @@ impl SessionPosture {
         !self.offline && self.profile == SecurityProfile::PrivateCloud
     }
 
-    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
     pub(crate) fn is_online(self) -> bool {
         !self.locked && self.cloud_allowed()
     }
 
-    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+    #[cfg(any(
+        feature = "pack-work-markets",
+        feature = "pack-p2p-serving",
+        feature = "pack-science-notebooks"
+    ))]
     pub(crate) fn links_allowed(self) -> bool {
         !self.locked && !self.offline && self.profile != SecurityProfile::LocalOnly
     }
 
-    #[cfg(any(
-        feature = "pack-p2p-serving",
-        feature = "pack-work-markets",
-        feature = "pack-regents-network"
-    ))]
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn same_network_posture(self, other: Self) -> bool {
         !self.locked
             && self.policy_epoch == other.policy_epoch
@@ -674,7 +673,7 @@ impl GuardToken {
         })
     }
 
-    fn matches_snapshot(&self, s: &ServiceSnapshot) -> bool {
+    pub(crate) fn matches_snapshot(&self, s: &ServiceSnapshot) -> bool {
         !s.locked
             && self.service_gen == s.service_generation
             && self.policy_epoch == s.policy_epoch
