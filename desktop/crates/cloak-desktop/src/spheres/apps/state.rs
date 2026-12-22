@@ -303,8 +303,6 @@ pub struct CodingToolUiRow {
     pub per_app_paused: bool,
     pub configured_route: Option<DoorRoute>,
     pub daily_limit_micro_usd: Option<u64>,
-    pub monthly_limit_micro_usd: Option<u64>,
-    pub per_request_limit_micro_usd: Option<u64>,
     pub request_count: u64,
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,

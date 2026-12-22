@@ -5,17 +5,24 @@
 use super::super::break_ui::preview_spend_caps;
 use super::super::state::{AppsPostureStamp, AppsUiState, CodingToolUiRow, Slot};
 use crate::workspace::WorkspaceWindow;
+use cloak_core::security_profile::DoorRoute;
 use cloak_core::spend_guard::{AppSpendSummary, SpendPolicy, format_micro_usd};
 use cloak_desktop_service::domains::boundless_sessions::{
     CloudAgentRoutingSnapshot, cloud_route_short_label,
 };
+use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::domains::types::ConnectedAppSpendLimits;
 use cloak_desktop_service::parse_usd_micros_checked;
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, FormPageBuilder, Format, InputCap, MeterCard, NoticeTone,
     PostureBanner, Row, StatusPill, ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{Disableable as _, h_flex, input::Input, switch::Switch, v_flex};
+use gpui_kit::component::{
+    Disableable as _, h_flex,
+    input::{InputEvent, InputState},
+    switch::Switch,
+    v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -28,7 +35,20 @@ struct SpendAppItem {
     daily_limit: Option<u64>,
     monthly_limit: Option<u64>,
     per_request_limit: Option<u64>,
+    local_only: bool,
+    routed_local: bool,
+    paused: bool,
+    unsaved: bool,
+    pending_removal: bool,
     summary_override: Option<AppSpendSummary>,
+}
+
+struct SpendDraft {
+    inherit_global: bool,
+    daily: Entity<InputState>,
+    monthly: Entity<InputState>,
+    per_request: Entity<InputState>,
+    _subs: [Subscription; 3],
 }
 
 fn pct_of(part: u64, total: u64) -> u64 {
@@ -69,28 +89,19 @@ fn parse_optional_usd(raw: &str, label: &str) -> Result<Option<u64>, String> {
     Ok(Some(val))
 }
 
-fn validate_spend_limits(limits: &ConnectedAppSpendLimits) -> Result<(), String> {
-    if let (Some(per_req), Some(daily)) = (
-        limits.per_request_limit_micro_usd,
-        limits.daily_limit_micro_usd,
-    ) && per_req > daily
-    {
-        return Err("Per-request cap cannot exceed the daily cap.".into());
-    }
-    if let (Some(daily), Some(monthly)) =
-        (limits.daily_limit_micro_usd, limits.monthly_limit_micro_usd)
-        && daily > monthly
-    {
-        return Err("Daily cap cannot exceed the monthly cap.".into());
-    }
-    if let (Some(per_req), Some(monthly)) = (
-        limits.per_request_limit_micro_usd,
-        limits.monthly_limit_micro_usd,
-    ) && per_req > monthly
-    {
-        return Err("Per-request cap cannot exceed the monthly cap.".into());
-    }
-    Ok(())
+fn make_cap_input(
+    ph: &'static str,
+    init: String,
+    w: &mut Window,
+    cx: &mut Context<SpendDraft>,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        let mut s = InputCap::capped_input(w, cx, ph, 24);
+        if !init.is_empty() {
+            s.set_value(init, w, cx);
+        }
+        s
+    })
 }
 
 fn spend_meter_line(
@@ -98,27 +109,33 @@ fn spend_meter_line(
     spent: u64,
     held: u64,
     cap: Option<u64>,
-    is_custom: bool,
+    corrupted: bool,
     cx: &App,
 ) -> Div {
-    let scope = Format::pick(is_custom, "custom", "global");
     let hold_str = if held > 0 {
         format!(" (+ {} held)", format_micro_usd(held))
     } else {
         String::new()
     };
     let (pct_spent, pct_held, cap_label, tone) = match cap {
-        Some(limit) if limit > 0 => {
+        Some(_) if corrupted => (
+            100,
+            0,
+            "Blocked (ledger error)".into(),
+            NoticeTone::ErrorRed,
+        ),
+        Some(0) => (100, 0, "$0.00".into(), NoticeTone::ErrorRed),
+        Some(limit) => {
             let sp = pct_of(spent, limit);
-            let hp = pct_of(held, limit);
+            let hp = pct_of(held, limit).min(100u64.saturating_sub(sp));
             (
                 sp,
                 hp,
-                format!("{} ({scope})", format_micro_usd(limit)),
+                format_micro_usd(limit),
                 bar_tone(sp.saturating_add(hp)),
             )
         }
-        _ => (0, 0, "No limit".into(), NoticeTone::Neutral),
+        None => (0, 0, "No app cap".into(), NoticeTone::Neutral),
     };
     v_flex()
         .gap_1()
@@ -194,21 +211,36 @@ pub(super) fn quick_connect_policy_banner(
 
 impl WorkspaceWindow {
     pub(crate) fn clear_stale_spend_cap_error(&self, cx: &mut Context<Self>) {
-        let Some((app_id, rev, err_gen, _)) =
-            self.apps_ui(cx).and_then(|st| st.spend_cap_error.clone())
-        else {
-            return;
+        let (err_entry, exp_id) = match self.apps_ui(cx) {
+            Some(st) => (st.spend_cap_error.clone(), st.expanded_spend_app),
+            None => return,
         };
+        if err_entry.is_none() && exp_id.is_none() {
+            return;
+        }
         let live_gen = self.session.read(cx).service_generation;
-        let still_matches = err_gen == live_gen
-            && self
-                .service
-                .connected_app_rules()
-                .0
+        let (apps, apps_err) = self.service.connected_app_rules();
+        let clear_err = err_entry.is_some_and(|(app_id, rev, err_gen, _)| {
+            err_gen != live_gen
+                || apps_err.is_some()
+                || !apps
+                    .iter()
+                    .any(|a| a.saved.id == app_id && a.revision == rev && a.effective.is_some())
+        });
+        let clear_exp = exp_id.is_some_and(|app_id| {
+            !apps
                 .iter()
-                .any(|a| a.saved.id == app_id && a.revision == rev && a.effective.is_some());
-        if !still_matches {
-            self.update_apps_ui(cx, |st| st.spend_cap_error = None);
+                .any(|a| a.saved.id == app_id && a.effective.is_some())
+        });
+        if clear_err || clear_exp {
+            self.update_apps_ui(cx, |st| {
+                if clear_err {
+                    st.spend_cap_error = None;
+                }
+                if clear_exp {
+                    st.expanded_spend_app = None;
+                }
+            });
         }
     }
 
@@ -232,6 +264,31 @@ impl WorkspaceWindow {
                     format!("{name} now inherits global spend limits.")
                 } else {
                     format!("Saved per-app spend caps for {name}.")
+                })
+            },
+            cx,
+        );
+    }
+
+    fn retry_app_rule_save(
+        &self,
+        tool_id: Option<&'static str>,
+        name: String,
+        (app_id, rev): (Uuid, Uuid),
+        pending_removal: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_apps_ui(cx, |st| st.spend_cap_error = None);
+        self.run_wire_op(
+            "retrying app rule save",
+            tool_id,
+            true,
+            move |svc, gen_id, _, _| {
+                svc.edit_connected_app(gen_id, app_id, rev, AppRuleEdit::Retry)?;
+                Ok(if pending_removal {
+                    format!("Saved removal of {name}.")
+                } else {
+                    format!("Saved pending rules for {name}.")
                 })
             },
             cx,
@@ -274,19 +331,13 @@ impl WorkspaceWindow {
         } else {
             (Vec::new(), None)
         };
-        let global_monthly = policy
-            .monthly_limit_micro_usd
-            .map(format_micro_usd)
-            .unwrap_or_else(|| "None".into());
         let sec_sub = if policy.enabled {
             format!(
-                "Global defaults: {}/day · {global_monthly}/mo · {}/req · Resets 00:00 UTC daily & 1st UTC monthly.",
-                format_micro_usd(policy.daily_limit_micro_usd),
+                "Shared across apps · {} per request · Resets at 00:00 UTC",
                 format_micro_usd(policy.per_call_limit_micro_usd)
             )
         } else {
-            "Global Spend Guardrails are off; per-app caps below still enforce independent app limits."
-                .into()
+            "Shared limits off · Individual app caps still apply".into()
         };
         b = b.section_sub(
             "apps-per-app-spending-group",
@@ -299,6 +350,7 @@ impl WorkspaceWindow {
         } else {
             preview_corruption
         };
+        let corrupted = corruption_reason.is_some();
         if let Some(reason) = corruption_reason {
             b = b.row(
                 PostureBanner::new(
@@ -309,27 +361,64 @@ impl WorkspaceWindow {
                 .padded(cx),
             );
         }
-        let registered: Vec<SpendAppItem> = if mode != BreakUiMode::Normal {
-            preview_items
-                .into_iter()
-                .map(|p| SpendAppItem {
-                    app_id: p.app_id,
-                    rev: p.rev,
-                    tool_id: None,
-                    name: p.name,
-                    daily_limit: p.daily_limit,
-                    monthly_limit: p.monthly_limit,
-                    per_request_limit: p.per_request_limit,
-                    summary_override: Some(p.summary),
-                })
-                .collect()
-        } else {
-            let (live_apps, live_err) = self.service.connected_app_rules();
-            if live_err.is_none() {
-                live_apps
+        if policy.enabled && mode == BreakUiMode::Normal {
+            let shared = v_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .child(spend_meter_line(
+                    "Shared daily budget",
+                    snap.spent_today_micro_usd,
+                    snap.reserved_micro_usd,
+                    Some(policy.daily_limit_micro_usd),
+                    corrupted,
+                    cx,
+                ))
+                .when_some(policy.monthly_limit_micro_usd, |row, cap| {
+                    row.child(spend_meter_line(
+                        "Shared monthly budget",
+                        snap.spent_this_month_micro_usd,
+                        snap.reserved_this_month_micro_usd,
+                        Some(cap),
+                        corrupted,
+                        cx,
+                    ))
+                });
+            b = b.row(shared);
+        }
+        let door_paused =
+            mode == BreakUiMode::Normal && self.service.door_gateway_snapshot().paused;
+        let readonly_host =
+            mode == BreakUiMode::Normal && self.service.has_external_readonly_host();
+        let (registered, live_err): (Vec<SpendAppItem>, Option<String>) =
+            if mode != BreakUiMode::Normal {
+                let items = preview_items
                     .into_iter()
-                    .filter_map(|app| {
-                        let pol = app.effective?;
+                    .map(|p| SpendAppItem {
+                        app_id: p.app_id,
+                        rev: p.rev,
+                        tool_id: None,
+                        name: p.name,
+                        daily_limit: p.daily_limit,
+                        monthly_limit: p.monthly_limit,
+                        per_request_limit: p.per_request_limit,
+                        local_only: false,
+                        routed_local: false,
+                        paused: false,
+                        unsaved: false,
+                        pending_removal: false,
+                        summary_override: Some(p.summary),
+                    })
+                    .collect();
+                (items, None)
+            } else {
+                let (live_apps, live_err) = self.service.connected_app_rules();
+                let items = live_apps
+                    .into_iter()
+                    .map(|app| {
+                        let pending_removal = app.effective.is_none();
+                        let unsaved = app.effective.as_ref() != Some(&app.saved.policy);
+                        let pol = app.effective.as_ref().unwrap_or(&app.saved.policy);
                         let tool_id = tools
                             .iter()
                             .find(|t| {
@@ -337,7 +426,7 @@ impl WorkspaceWindow {
                                     || t.name == app.saved.name
                             })
                             .map(|t| t.id);
-                        Some(SpendAppItem {
+                        SpendAppItem {
                             app_id: app.saved.id,
                             rev: app.revision,
                             tool_id,
@@ -345,30 +434,41 @@ impl WorkspaceWindow {
                             daily_limit: pol.daily_limit_micro_usd,
                             monthly_limit: pol.monthly_limit_micro_usd,
                             per_request_limit: pol.per_request_limit_micro_usd,
+                            local_only: pol.local_only,
+                            routed_local: !pol.local_only && pol.route == Some(DoorRoute::Local),
+                            paused: pol.is_paused,
+                            unsaved,
+                            pending_removal,
                             summary_override: None,
-                        })
+                        }
                     })
-                    .collect()
+                    .collect();
+                (items, live_err)
+            };
+        let can_edit_store = can_mut && !readonly_host && live_err.is_none();
+        if let Some(ref err) = live_err {
+            let body = if registered.is_empty() {
+                err.clone()
             } else {
-                tools
-                    .iter()
-                    .filter_map(|t| {
-                        let (app_id, rev) = t.registration.filter(|_| !t.removed)?;
-                        Some(SpendAppItem {
-                            app_id,
-                            rev,
-                            tool_id: Some(t.id),
-                            name: t.name.to_owned(),
-                            daily_limit: t.daily_limit_micro_usd,
-                            monthly_limit: t.monthly_limit_micro_usd,
-                            per_request_limit: t.per_request_limit_micro_usd,
-                            summary_override: None,
-                        })
-                    })
-                    .collect()
-            }
-        };
+                format!("{err} · Showing last loaded rules read-only until resolved.")
+            };
+            b = b.row(
+                PostureBanner::new(NoticeTone::ErrorRed, "Connected Apps store unreadable")
+                    .body(body)
+                    .padded(cx),
+            );
+        } else if readonly_host {
+            b = b.row(PostureBanner::note(
+                NoticeTone::InfoBlue,
+                "Read-only session",
+                "Per-app spend caps are view-only while inspecting an external host directory.",
+                cx,
+            ));
+        }
         if registered.is_empty() {
+            if live_err.is_some() {
+                return b;
+            }
             return b.row(Row::kv_sub(
                 "No connected apps registered yet",
                 "Wire an app above to configure independent daily, monthly, and per-request spend caps.",
@@ -386,163 +486,273 @@ impl WorkspaceWindow {
             let is_custom = item.daily_limit.is_some()
                 || item.monthly_limit.is_some()
                 || item.per_request_limit.is_some();
-            let eff_daily = item
-                .daily_limit
-                .or(policy.enabled.then_some(policy.daily_limit_micro_usd));
-            let eff_monthly = item.monthly_limit.or(policy
-                .enabled
-                .then_some(policy.monthly_limit_micro_usd)
-                .flatten());
-            let eff_per_req = item
-                .per_request_limit
-                .or(policy.enabled.then_some(policy.per_call_limit_micro_usd));
-            let expanded = ui.expanded_spend_app == Some(app_id);
+            let per_request = match (item.per_request_limit, policy.enabled) {
+                (Some(cap), true) => Some(cap.min(policy.per_call_limit_micro_usd)),
+                (None, true) => Some(policy.per_call_limit_micro_usd),
+                (custom, false) => custom,
+            };
+            let expanded = !item.pending_removal && ui.expanded_spend_app == Some(app_id);
             let pending_hold = summary
                 .reserved_micro_usd
                 .max(summary.reserved_this_month_micro_usd);
-            let per_req_lbl = eff_per_req
-                .map(|m| format!("Per-request cap {}", format_micro_usd(m)))
-                .unwrap_or_else(|| "Per-request cap: None".into());
-            let ctrl = UiSurface::row_wrap()
-                .gap_1p5()
-                .child(StatusPill::label(
-                    Format::pick(is_custom, "Custom caps", "Inherits global"),
-                    if is_custom {
-                        NoticeTone::InfoBlue
-                    } else {
-                        NoticeTone::Neutral
-                    },
-                    cx,
-                ))
-                .when(pending_hold > 0, |r| {
-                    r.child(StatusPill::label(
-                        format!("{} held", format_micro_usd(pending_hold)),
+            let row_sub = if item.pending_removal {
+                "Access revoked in memory; removal not saved to disk yet.".to_owned()
+            } else {
+                let mut parts = vec![if item.local_only {
+                    "Local only · $0 (cloud spend caps inactive)".to_owned()
+                } else if let Some(lim) = per_request {
+                    format!("{} per request", format_micro_usd(lim))
+                } else {
+                    "No per-request cap".to_owned()
+                }];
+                if item.routed_local {
+                    parts.push("Routed local ($0)".into());
+                }
+                if item.paused {
+                    parts.push("Paused · requests blocked".into());
+                } else if door_paused {
+                    parts.push("All apps paused".into());
+                }
+                if item.unsaved {
+                    parts.push("Unsaved · restart may restore prior limits".into());
+                }
+                parts.join(" · ")
+            };
+            let retry_name = name.clone();
+            let retry_removal = item.pending_removal;
+            let ctrl = if item.pending_removal {
+                UiSurface::row_wrap()
+                    .gap_1p5()
+                    .child(StatusPill::label(
+                        "Pending removal",
                         NoticeTone::SecurityOrange,
                         cx,
                     ))
-                })
-                .child(Btn::v_ghost(
-                    format!("app-spend-edit-toggle-{app_id}"),
-                    Format::pick(expanded, "Hide", "Edit Caps"),
-                    move |t, cx| {
-                        t.update_apps_ui(cx, |st| {
-                            st.expanded_spend_app =
-                                (st.expanded_spend_app != Some(app_id)).then_some(app_id);
-                            st.spend_cap_error = None;
-                        });
-                    },
-                    cx,
-                ));
+                    .child(Btn::v_primary(
+                        format!("app-spend-retry-{app_id}"),
+                        "Retry Save",
+                        !can_edit_store || w_busy,
+                        move |t, cx| {
+                            t.retry_app_rule_save(
+                                tool_id,
+                                retry_name.clone(),
+                                (app_id, rev),
+                                retry_removal,
+                                cx,
+                            );
+                        },
+                        cx,
+                    ))
+            } else {
+                let (scope_lbl, scope_tone) = if item.local_only {
+                    ("Local only", NoticeTone::InfoBlue)
+                } else if is_custom {
+                    ("Custom caps", NoticeTone::InfoBlue)
+                } else {
+                    (
+                        Format::pick(policy.enabled, "Inherits global", "Inherits global (off)"),
+                        NoticeTone::Neutral,
+                    )
+                };
+                UiSurface::row_wrap()
+                    .gap_1p5()
+                    .child(StatusPill::label(scope_lbl, scope_tone, cx))
+                    .when(item.paused, |r| {
+                        r.child(StatusPill::label("Paused", NoticeTone::SecurityOrange, cx))
+                    })
+                    .when(item.unsaved, |r| {
+                        r.child(StatusPill::label("Unsaved", NoticeTone::SecurityOrange, cx))
+                    })
+                    .when(pending_hold > 0, |r| {
+                        r.child(StatusPill::label(
+                            format!("{} held", format_micro_usd(pending_hold)),
+                            NoticeTone::SecurityOrange,
+                            cx,
+                        ))
+                    })
+                    .when(item.unsaved, |r| {
+                        r.child(Btn::v_primary(
+                            format!("app-spend-retry-{app_id}"),
+                            "Retry Save",
+                            !can_edit_store || w_busy,
+                            move |t, cx| {
+                                t.retry_app_rule_save(
+                                    tool_id,
+                                    retry_name.clone(),
+                                    (app_id, rev),
+                                    false,
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(Btn::v_ghost(
+                        format!("app-spend-edit-toggle-{app_id}"),
+                        Format::pick(expanded, "Hide", "Edit Caps"),
+                        move |t, cx| {
+                            t.update_apps_ui(cx, |st| {
+                                st.expanded_spend_app =
+                                    (st.expanded_spend_app != Some(app_id)).then_some(app_id);
+                                st.spend_cap_error = None;
+                            });
+                        },
+                        cx,
+                    ))
+            };
             let meters = v_flex()
                 .px_3()
                 .pb_2p5()
                 .gap_2()
                 .child(spend_meter_line(
-                    "Daily budget",
+                    "App · daily",
                     summary.spent_today_micro_usd,
                     summary.reserved_micro_usd,
-                    eff_daily,
-                    item.daily_limit.is_some(),
+                    item.daily_limit,
+                    corrupted,
                     cx,
                 ))
                 .child(spend_meter_line(
-                    "Monthly budget",
+                    "App · monthly",
                     summary.spent_this_month_micro_usd,
                     summary.reserved_this_month_micro_usd,
-                    eff_monthly,
-                    item.monthly_limit.is_some(),
+                    item.monthly_limit,
+                    corrupted,
                     cx,
                 ));
             b = b.row(
                 v_flex()
                     .id(format!("app-spend-row-{app_id}"))
-                    .child(Row::sub(
-                        Format::end_truncate(&name, 42),
-                        per_req_lbl,
-                        ctrl,
-                        cx,
-                    ))
-                    .child(meters),
+                    .child(Row::sub(Format::end_truncate(&name, 42), row_sub, ctrl, cx))
+                    .when(!item.pending_removal, |el| el.child(meters)),
             );
             if expanded {
                 let d_init = micro_to_input(item.daily_limit);
                 let m_init = micro_to_input(item.monthly_limit);
                 let p_init = micro_to_input(item.per_request_limit);
-                let d_in = window.use_keyed_state(
-                    format!("app-cap-d-{app_id}-{rev}-{}", stamp.service_generation),
+                let init_inherit = !is_custom;
+                let (d0, m0, p0) = (d_init.clone(), m_init.clone(), p_init.clone());
+                let ws = cx.weak_entity();
+                let draft = window.use_keyed_state(
+                    format!(
+                        "app-spend-draft-{app_id}-{rev}-{}",
+                        stamp.service_generation
+                    ),
                     cx,
-                    |w, cx| {
-                        let mut s = InputCap::capped_input(w, cx, "Daily USD (blank = global)", 24);
-                        if !d_init.is_empty() {
-                            s.set_value(d_init.clone(), w, cx);
+                    move |w, cx| {
+                        let daily = make_cap_input("Daily USD (blank = global)", d0, w, cx);
+                        let monthly = make_cap_input("Monthly USD (blank = global)", m0, w, cx);
+                        let per_request =
+                            make_cap_input("Per-request USD (blank = global)", p0, w, cx);
+                        let _subs = [&daily, &monthly, &per_request].map(|ent| {
+                            let ws = ws.clone();
+                            cx.subscribe(ent, move |_: &mut SpendDraft, _, ev, cx| {
+                                if matches!(ev, InputEvent::Change) {
+                                    let _ = ws.update(cx, |this, cx| {
+                                        let has_err = this.apps_ui(cx).is_some_and(|st| {
+                                            st.spend_cap_error
+                                                .as_ref()
+                                                .is_some_and(|(aid, ..)| *aid == app_id)
+                                        });
+                                        if has_err {
+                                            this.update_apps_ui(cx, |st| st.spend_cap_error = None);
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
+                        });
+                        SpendDraft {
+                            inherit_global: init_inherit,
+                            daily,
+                            monthly,
+                            per_request,
+                            _subs,
                         }
-                        s
                     },
                 );
-                let m_in = window.use_keyed_state(
-                    format!("app-cap-m-{app_id}-{rev}-{}", stamp.service_generation),
-                    cx,
-                    |w, cx| {
-                        let mut s =
-                            InputCap::capped_input(w, cx, "Monthly USD (blank = global)", 24);
-                        if !m_init.is_empty() {
-                            s.set_value(m_init.clone(), w, cx);
-                        }
-                        s
-                    },
-                );
-                let p_in = window.use_keyed_state(
-                    format!("app-cap-p-{app_id}-{rev}-{}", stamp.service_generation),
-                    cx,
-                    |w, cx| {
-                        let mut s =
-                            InputCap::capped_input(w, cx, "Per-request USD (blank = global)", 24);
-                        if !p_init.is_empty() {
-                            s.set_value(p_init.clone(), w, cx);
-                        }
-                        s
-                    },
-                );
-                let (d_read, m_read, p_read) = (d_in.clone(), m_in.clone(), p_in.clone());
+                let (draft_inherit, d_in, m_in, p_in) = {
+                    let s = draft.read(cx);
+                    (
+                        s.inherit_global,
+                        s.daily.clone(),
+                        s.monthly.clone(),
+                        s.per_request.clone(),
+                    )
+                };
+                let d_val = d_in.read(cx).value();
+                let m_val = m_in.read(cx).value();
+                let p_val = p_in.read(cx).value();
+                let dirty = draft_inherit != init_inherit
+                    || (!draft_inherit
+                        && (d_val.trim() != d_init
+                            || m_val.trim() != m_init
+                            || p_val.trim() != p_init));
+                let can_edit_row = can_edit_store && !item.local_only;
+                let inputs_disabled = !can_edit_row || w_busy || draft_inherit;
+                let draft_apply = draft.clone();
                 let save_name = name.clone();
                 let save_gen = stamp.service_generation;
                 let save_btn = Btn::v_primary(
                     format!("app-spend-save-{app_id}"),
-                    "Save Caps",
-                    !can_mut || w_busy,
+                    "Apply Caps",
+                    !can_edit_row || w_busy || !dirty,
                     move |t, cx| {
+                        let (inh, d_raw, m_raw, p_raw) = {
+                            let s = draft_apply.read(cx);
+                            (
+                                s.inherit_global,
+                                s.daily.read(cx).value(),
+                                s.monthly.read(cx).value(),
+                                s.per_request.read(cx).value(),
+                            )
+                        };
+                        if inh {
+                            t.save_app_spend_limits(
+                                tool_id,
+                                save_name.clone(),
+                                (app_id, rev),
+                                ConnectedAppSpendLimits {
+                                    daily_limit_micro_usd: None,
+                                    monthly_limit_micro_usd: None,
+                                    per_request_limit_micro_usd: None,
+                                },
+                                true,
+                                cx,
+                            );
+                            return;
+                        }
                         let parsed = (|| {
                             let limits = ConnectedAppSpendLimits {
-                                daily_limit_micro_usd: parse_optional_usd(
-                                    &d_read.read(cx).value(),
-                                    "Daily cap",
-                                )?,
-                                monthly_limit_micro_usd: parse_optional_usd(
-                                    &m_read.read(cx).value(),
-                                    "Monthly cap",
-                                )?,
+                                daily_limit_micro_usd: parse_optional_usd(&d_raw, "Daily cap")?,
+                                monthly_limit_micro_usd: parse_optional_usd(&m_raw, "Monthly cap")?,
                                 per_request_limit_micro_usd: parse_optional_usd(
-                                    &p_read.read(cx).value(),
+                                    &p_raw,
                                     "Per-request cap",
                                 )?,
                             };
-                            validate_spend_limits(&limits)?;
+                            if limits.daily_limit_micro_usd.is_none()
+                                && limits.monthly_limit_micro_usd.is_none()
+                                && limits.per_request_limit_micro_usd.is_none()
+                            {
+                                return Err(
+                                    "Enter at least one custom USD cap, or turn Inherit global on."
+                                        .into(),
+                                );
+                            }
+                            limits.validate()?;
                             Ok::<_, String>(limits)
                         })();
                         match parsed {
-                            Ok(limits) => {
-                                let inh = limits.daily_limit_micro_usd.is_none()
-                                    && limits.monthly_limit_micro_usd.is_none()
-                                    && limits.per_request_limit_micro_usd.is_none();
-                                t.save_app_spend_limits(
-                                    tool_id,
-                                    save_name.clone(),
-                                    (app_id, rev),
-                                    limits,
-                                    inh,
-                                    cx,
-                                );
-                            }
+                            Ok(limits) => t.save_app_spend_limits(
+                                tool_id,
+                                save_name.clone(),
+                                (app_id, rev),
+                                limits,
+                                false,
+                                cx,
+                            ),
                             Err(err) => t.update_apps_ui(cx, |st| {
                                 st.spend_cap_error = Some((app_id, rev, save_gen, err));
                             }),
@@ -550,40 +760,27 @@ impl WorkspaceWindow {
                     },
                     cx,
                 );
-                let inherit_name = name.clone();
-                let seed_daily = policy.daily_limit_micro_usd.max(1_000);
-                let seed_monthly = policy
-                    .monthly_limit_micro_usd
-                    .filter(|&v| v > 0)
-                    .map(|v| v.max(seed_daily));
-                let seed_per_call = policy.per_call_limit_micro_usd.max(1_000).min(seed_daily);
+                let draft_sw = draft.clone();
                 let inherit_sw = Switch::new(format!("app-spend-inherit-sw-{app_id}"))
                     .accessibility_label(format!("Inherit global spend limits for {name}"))
-                    .checked(!is_custom)
-                    .disabled(!can_mut || w_busy)
+                    .checked(draft_inherit)
+                    .disabled(!can_edit_row || w_busy)
                     .on_click(cx.listener(move |t, inherit: &bool, _, cx| {
-                        let limits = if *inherit {
-                            ConnectedAppSpendLimits {
-                                daily_limit_micro_usd: None,
-                                monthly_limit_micro_usd: None,
-                                per_request_limit_micro_usd: None,
-                            }
-                        } else {
-                            ConnectedAppSpendLimits {
-                                daily_limit_micro_usd: Some(seed_daily),
-                                monthly_limit_micro_usd: seed_monthly,
-                                per_request_limit_micro_usd: Some(seed_per_call),
-                            }
-                        };
-                        t.save_app_spend_limits(
-                            tool_id,
-                            inherit_name.clone(),
-                            (app_id, rev),
-                            limits,
-                            *inherit,
-                            cx,
-                        );
+                        draft_sw.update(cx, |s, cx| {
+                            s.inherit_global = *inherit;
+                            cx.notify();
+                        });
+                        t.update_apps_ui(cx, |st| st.spend_cap_error = None);
                     }));
+                let staged_note = if item.local_only {
+                    Some("Disabled while Only use Local is on.")
+                } else if dirty && draft_inherit {
+                    Some("Staged: click Apply Caps to clear custom limits and inherit global.")
+                } else if dirty {
+                    Some("Staged custom caps — click Apply Caps to save.")
+                } else {
+                    None
+                };
                 let inline_err = ui
                     .spend_cap_error
                     .as_ref()
@@ -591,6 +788,31 @@ impl WorkspaceWindow {
                         *aid == app_id && *r == rev && *g == stamp.service_generation
                     })
                     .map(|(_, _, _, msg)| msg.clone());
+                let mut actions =
+                    ActionBar::new(format!("app-spend-actions-{app_id}")).primary(save_btn);
+                if dirty && can_edit_row {
+                    let draft_rst = draft.clone();
+                    let (d_r, m_r, p_r) = (d_in.clone(), m_in.clone(), p_in.clone());
+                    let (dr, mr, pr) = (d_init.clone(), m_init.clone(), p_init.clone());
+                    let reset_btn = Btn::v_win(
+                        format!("app-spend-reset-{app_id}"),
+                        "Reset",
+                        Btn::Ghost,
+                        w_busy,
+                        move |t, w, cx| {
+                            draft_rst.update(cx, |s, cx| {
+                                s.inherit_global = init_inherit;
+                                cx.notify();
+                            });
+                            d_r.update(cx, |i, cx| i.set_value(dr.clone(), w, cx));
+                            m_r.update(cx, |i, cx| i.set_value(mr.clone(), w, cx));
+                            p_r.update(cx, |i, cx| i.set_value(pr.clone(), w, cx));
+                            t.update_apps_ui(cx, |st| st.spend_cap_error = None);
+                        },
+                        cx,
+                    );
+                    actions = actions.secondary(reset_btn);
+                }
                 b = b.row(
                     v_flex()
                         .id(format!("app-spend-editor-{app_id}"))
@@ -604,8 +826,8 @@ impl WorkspaceWindow {
                                 .gap_2()
                                 .child(UiSurface::quiet(
                                     concat!(
-                                        "Inherit global defaults (turn off or enter custom USD ",
-                                        "caps below; never alters route, Local Only, or pause state)."
+                                        "Inherit global defaults (changes stay staged until ",
+                                        "Apply Caps; never alters route, Local Only, or pause)."
                                     ),
                                     cx,
                                 ))
@@ -614,10 +836,26 @@ impl WorkspaceWindow {
                         .child(
                             UiSurface::row_wrap()
                                 .gap_2()
-                                .child(Input::new(&d_in).flex_1().min_w(px(120.)))
-                                .child(Input::new(&m_in).flex_1().min_w(px(120.)))
-                                .child(Input::new(&p_in).flex_1().min_w(px(120.))),
+                                .child(UiSurface::flex_input(
+                                    format!("app-cap-d-{app_id}"),
+                                    120.0,
+                                    &d_in,
+                                    inputs_disabled,
+                                ))
+                                .child(UiSurface::flex_input(
+                                    format!("app-cap-m-{app_id}"),
+                                    120.0,
+                                    &m_in,
+                                    inputs_disabled,
+                                ))
+                                .child(UiSurface::flex_input(
+                                    format!("app-cap-p-{app_id}"),
+                                    120.0,
+                                    &p_in,
+                                    inputs_disabled,
+                                )),
                         )
+                        .when_some(staged_note, |el, note| el.child(UiSurface::quiet(note, cx)))
                         .when_some(inline_err, |el, msg| {
                             el.child(PostureBanner::note(
                                 NoticeTone::SecurityOrange,
@@ -626,11 +864,7 @@ impl WorkspaceWindow {
                                 cx,
                             ))
                         })
-                        .child(
-                            ActionBar::new(format!("app-spend-actions-{app_id}"))
-                                .primary(save_btn)
-                                .render(cx),
-                        ),
+                        .child(actions.render(cx)),
                 );
             }
         }

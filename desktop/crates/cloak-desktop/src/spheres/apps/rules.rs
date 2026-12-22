@@ -48,13 +48,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 const LEASE_TTL: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
-const CAP_PRESETS: &[(Option<u64>, &str)] = &[
-    (None, "Std"),
-    (Some(1_000_000), "$1"),
-    (Some(5_000_000), "$5"),
-    (Some(10_000_000), "$10"),
-    (Some(25_000_000), "$25"),
-];
+const CAP_PRESETS: &[&str] = &["1", "5", "10", "25"];
 
 pub fn ledger_backup_row(
     service: DesktopService,
@@ -443,24 +437,66 @@ impl WorkspaceWindow {
         self.sync_native_tray_state(cx);
     }
 
-    fn apply_cloud_allowance(&mut self, cap: Option<u64>, close: bool, cx: &mut Context<Self>) {
-        let res = self.service.cloud_routing_apply_allowance(cap).map(|n| {
-            let lbl = cap
-                .map(|m| format!("{}/day", format_micro_usd(m)))
-                .unwrap_or_else(|| "Standard Spend Guard".into());
-            if close {
-                self.update_apps_ui(cx, |st| st.quick_connect_custom_cap_open = false);
-            }
-            if n > 0 {
-                format!(
-                    "Applied {lbl} cap to {}.",
-                    Format::plural(n, "connected app", "connected apps")
-                )
-            } else {
-                format!("New apps will use {lbl} limits.")
-            }
-        });
-        self.finish_cloud_op(NoticeTone::LiveGreen, res, false, cx);
+    fn apply_cloud_allowance(&self, cap: Option<u64>, cx: &mut Context<Self>) {
+        let Some((stmp, _, _)) = self.guard_apps_mutation(
+            PostureRequirement::UnlockedLocal,
+            "updating per-app daily caps",
+            cx,
+        ) else {
+            return;
+        };
+        let Some(seq) = self.apps_ui_mut(cx).slot_mut(Slot::Wire).try_start() else {
+            return;
+        };
+        let (svc, gen_id) = (self.service.clone(), stmp.service_generation);
+        cx.notify();
+        spawn_bg_apply(
+            cx,
+            move || svc.cloud_routing_apply_allowance(gen_id, cap),
+            move |t, res, cx| {
+                let cur = t.apps_session_current(gen_id, cx) && !t.is_any_break_ui_active(cx);
+                let mut refresh = false;
+                t.update_apps_ui(cx, |st| {
+                    if !st.slot_mut(Slot::Wire).finish(seq) || !cur {
+                        return;
+                    }
+                    match res {
+                        Ok(out) => {
+                            refresh = out.updated > 0;
+                            st.quick_connect_custom_cap_open = out.eligible == 0;
+                            let (tone, msg) = if out.eligible == 0 {
+                                (
+                                    NoticeTone::InfoBlue,
+                                    "No active cloud apps to update.".into(),
+                                )
+                            } else if !refresh {
+                                (
+                                    NoticeTone::InfoBlue,
+                                    "All active cloud apps already match.".into(),
+                                )
+                            } else {
+                                let apps = Format::plural(out.updated, "app", "apps");
+                                let action = cap.map_or_else(
+                                    || format!("Removed the daily cap for {apps}."),
+                                    |m| format!("Set {}/day for {apps}.", format_micro_usd(m)),
+                                );
+                                (NoticeTone::LiveGreen, action)
+                            };
+                            st.set_notice(tone, msg);
+                        }
+                        Err(err) => {
+                            refresh = true;
+                            st.set_notice(NoticeTone::SecurityOrange, err.to_string());
+                        }
+                    }
+                });
+                if cur && refresh {
+                    t.refresh_all_stores(cx);
+                    t.trigger_tool_scan_async(false, cx);
+                }
+                t.sync_native_tray_state(cx);
+            },
+        );
     }
 
     fn toggle_cloud_master(&mut self, on: bool, route: DoorRoute, cx: &mut Context<Self>) {
@@ -1072,7 +1108,13 @@ impl WorkspaceWindow {
             "API Key & 20% Off…",
             "Provider Settings…",
         );
+        let allow_dis =
+            !can_mut || ui.slot(Slot::Wire).busy || self.service.has_external_readonly_host();
         let next_tor = !cloud.token_tor;
+        let inp =
+            window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
+                InputCap::capped_input(w, cx, "e.g. 50.00", 32)
+            });
         let allow_ctrl = UiSurface::row_wrap()
             .gap_1()
             .child(
@@ -1091,13 +1133,17 @@ impl WorkspaceWindow {
                 )
                 .disabled(!can_mut || !cloud.can_toggle_tor),
             )
-            .children(CAP_PRESETS.iter().copied().map(|(c, l)| {
-                Btn::view(
-                    format!("qc-cap-{l}"),
-                    l,
+            .children(CAP_PRESETS.iter().copied().map(|amount| {
+                let field = inp.clone();
+                Btn::v_win(
+                    format!("qc-cap-{amount}"),
+                    format!("${amount}"),
                     Btn::Ghost,
-                    !can_mut,
-                    move |t, cx| t.apply_cloud_allowance(c, false, cx),
+                    allow_dis,
+                    move |t, w, cx| {
+                        field.update(cx, |i, cx| i.set_value(amount, w, cx));
+                        t.update_apps_ui(cx, |st| st.quick_connect_custom_cap_open = true);
+                    },
                     cx,
                 )
             }))
@@ -1113,7 +1159,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 )
-                .disabled(!can_mut),
+                .disabled(allow_dis),
             )
             .child(Btn::v_win_act(
                 "qc-open-provider-settings-btn",
@@ -1135,29 +1181,35 @@ impl WorkspaceWindow {
                 b.row(n)
             })
             .row(prov_row)
-            .sub("Transport & Allowance", allow_sub, allow_ctrl, cx);
+            .sub("Transport & Daily Caps", allow_sub, allow_ctrl, cx);
         if ui.quick_connect_custom_cap_open {
-            let inp =
-                window.use_keyed_state(("qc-custom-cap", stamp.service_generation), cx, |w, cx| {
-                    InputCap::capped_input(w, cx, "e.g. 50.00", 32)
-                });
             let cap_in = inp.clone();
             let btn = Btn::v_primary(
                 "qc-custom-cap-apply-btn",
-                "Apply Custom USD/day",
-                !can_mut,
+                "Apply to all",
+                allow_dis,
                 move |t, cx| match parse_usd_micros_checked(&cap_in.read(cx).value()) {
-                    Ok(m) => t.apply_cloud_allowance(Some(m), true, cx),
+                    Ok(m) => t.apply_cloud_allowance(Some(m), cx),
                     Err(e) => t.apps_note(NoticeTone::SecurityOrange, e, cx),
                 },
                 cx,
             );
             b = b.input_action(
-                "Custom per-app daily cap (USD)",
-                "USD per app, e.g. 50 or 125.50.",
+                "Daily cap per app (USD)",
+                "Applies to all active cloud apps. Paused and local apps keep their limits.",
                 "qc-custom-cap-input",
                 &inp,
-                btn,
+                UiSurface::row_wrap()
+                    .gap_1()
+                    .child(Btn::view(
+                        "qc-clear-caps",
+                        "Remove daily caps",
+                        Btn::Ghost,
+                        allow_dis,
+                        |t, cx| t.apply_cloud_allowance(None, cx),
+                        cx,
+                    ))
+                    .child(btn),
                 cx,
             );
         }

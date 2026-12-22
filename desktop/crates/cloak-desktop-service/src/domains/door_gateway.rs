@@ -2530,27 +2530,7 @@ impl DesktopService {
         revision: Uuid,
         limits: ConnectedAppSpendLimits,
     ) -> Result<(), String> {
-        if limits.daily_limit_micro_usd == Some(0)
-            || limits.monthly_limit_micro_usd == Some(0)
-            || limits.per_request_limit_micro_usd == Some(0)
-        {
-            return Err(
-                "Spend limits must be greater than $0 (or leave blank to remove the cap).".into(),
-            );
-        }
-        if let (Some(per_req), Some(daily)) = (
-            limits.per_request_limit_micro_usd,
-            limits.daily_limit_micro_usd,
-        ) && per_req > daily
-        {
-            return Err("Per-request spend cap cannot exceed the daily spend cap.".into());
-        }
-        if let (Some(daily), Some(monthly)) =
-            (limits.daily_limit_micro_usd, limits.monthly_limit_micro_usd)
-            && daily > monthly
-        {
-            return Err("Daily spend cap cannot exceed the monthly spend cap.".into());
-        }
+        limits.validate()?;
         let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
         let rt = {
             let g = self.lock_inner();

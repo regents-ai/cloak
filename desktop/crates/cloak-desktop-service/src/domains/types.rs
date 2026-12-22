@@ -735,6 +735,27 @@ pub struct ConnectedAppSpendLimits {
     pub per_request_limit_micro_usd: Option<u64>,
 }
 
+impl ConnectedAppSpendLimits {
+    pub fn validate(self) -> Result<(), String> {
+        let day = self.daily_limit_micro_usd;
+        let month = self.monthly_limit_micro_usd;
+        let request = self.per_request_limit_micro_usd;
+        if [day, month, request].contains(&Some(0)) {
+            return Err("Use a positive amount or leave the cap blank.".into());
+        }
+        if request.zip(day).is_some_and(|(r, d)| r > d) {
+            return Err("Per-request cap exceeds the daily cap.".into());
+        }
+        if day.zip(month).is_some_and(|(d, m)| d > m) {
+            return Err("Daily cap exceeds the monthly cap.".into());
+        }
+        if request.zip(month).is_some_and(|(r, m)| r > m) {
+            return Err("Per-request cap exceeds the monthly cap.".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoorRoutingMapSnapshot {

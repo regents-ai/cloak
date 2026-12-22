@@ -22,7 +22,9 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::domains::door_gateway::load_readonly_cloak_config as load_readonly_config;
-use crate::domains::types::{LifecycleEvent, ServiceError, ServiceEventKind};
+use crate::domains::types::{
+    ConnectedAppSpendLimits, LifecycleEvent, ServiceError, ServiceEventKind,
+};
 use crate::domains::workspace_agent::runtime::{
     load_provider_api_key_readonly, load_provider_wallet_readonly,
 };
@@ -1252,7 +1254,7 @@ impl DesktopService {
         let paranoid = door.paranoid.enabled;
         let route_allowed = effective_profile.route_refusal(selected_route).is_none();
         let mut routed_agent_count = 0usize;
-        let mut min_daily_cap: Option<u64> = None;
+        let mut daily_caps = std::collections::BTreeSet::new();
         let mut skipped_local_only_apps = Vec::new();
         let mut skipped_paused_apps = Vec::new();
         let mut incompatible_apps = Vec::new();
@@ -1268,11 +1270,9 @@ impl DesktopService {
                 skipped_local_only_apps.push(app.saved.name.clone());
                 continue;
             }
-            if policy.route.unwrap_or(cfg.default_route) != DoorRoute::Local {
+            if uses_cloud_route(policy, cfg.default_route) {
                 routed_agent_count += 1;
-            }
-            if let Some(cap) = policy.daily_limit_micro_usd {
-                min_daily_cap = Some(min_daily_cap.map_or(cap, |prev| prev.min(cap)));
+                daily_caps.insert(policy.daily_limit_micro_usd);
             }
             let compat = cloud_route_compatibility_for_app(&app.saved.name, selected_route);
             if !compat.compatible {
@@ -1312,8 +1312,10 @@ impl DesktopService {
         });
         let allowance_label = if let Some(ref sess) = active_session_label {
             sess.clone()
-        } else if let Some(cap) = min_daily_cap {
-            format!("{}/day per app", format_micro_usd(cap))
+        } else if daily_caps.len() > 1 {
+            "Daily caps vary by app".into()
+        } else if let Some(Some(cap)) = daily_caps.first() {
+            format!("{}/day per app", format_micro_usd(*cap))
         } else if boundless.spend_guard_enabled {
             format!(
                 "Up to {}/req",
@@ -1525,23 +1527,24 @@ impl DesktopService {
         Ok(self.cloud_routing_snapshot())
     }
 
-    /// Sets or clears a per-app daily spend cap across connected non-local coding apps
-    /// exclusively through Door's single revision-aware Connected Apps gateway.
+    /// Validate the entire change before writing the first app. Door still owns
+    /// individual revisions and reports any disk failure after a partial change.
     pub fn cloud_routing_apply_allowance(
         &self,
+        generation: u64,
         daily_limit_micro_usd: Option<u64>,
-    ) -> Result<usize, ServiceError> {
-        if daily_limit_micro_usd == Some(0) {
-            return Err(ServiceError::ExecutionBlocked(
-                "Daily spend cap must be greater than $0 (or clear to remove the cap).".into(),
-            ));
-        }
+    ) -> Result<BulkAllowanceOutcome, ServiceError> {
         let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
         let rt = {
             let g = self.lock_inner();
             if g.meta.locked {
                 return Err(ServiceError::ExecutionBlocked(
                     "Unlock Cloak before updating spending caps.".into(),
+                ));
+            }
+            if g.meta.service_generation != generation {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Session changed. Reopen Connected Apps before updating spending caps.".into(),
                 ));
             }
             g.door_gateway.get().ok_or_else(|| {
@@ -1559,30 +1562,61 @@ impl DesktopService {
                 "Could not read Connected Apps: {err}"
             )));
         }
-        let mut updated = 0usize;
+        let default = rt.door_state.config().default_route;
+        let mut eligible = 0;
+        let mut changes = Vec::new();
         for app in apps {
             let Some(mut policy) = app.effective else {
                 continue;
             };
-            if policy.local_only || policy.route == Some(DoorRoute::Local) {
+            if !uses_cloud_route(&policy, default) {
                 continue;
             }
-            if policy.daily_limit_micro_usd != daily_limit_micro_usd {
-                policy.daily_limit_micro_usd = daily_limit_micro_usd;
-                rt.door_state
-                    .edit_file_app(app.saved.id, app.revision, Some(policy))
-                    .map_err(|e| {
-                        self.lock_inner()
-                            .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-                        ServiceError::ExecutionBlocked(format!("Could not update allowances: {e}"))
-                    })?;
+            eligible += 1;
+            if policy.daily_limit_micro_usd == daily_limit_micro_usd {
+                continue;
             }
-            updated += 1;
+            ConnectedAppSpendLimits {
+                daily_limit_micro_usd,
+                monthly_limit_micro_usd: policy.monthly_limit_micro_usd,
+                per_request_limit_micro_usd: policy.per_request_limit_micro_usd,
+            }
+            .validate()
+            .map_err(|reason| {
+                ServiceError::ExecutionBlocked(format!(
+                    "{}: {reason} No caps changed.",
+                    app.saved.name
+                ))
+            })?;
+            policy.daily_limit_micro_usd = daily_limit_micro_usd;
+            changes.push((app.saved, app.revision, policy));
         }
-        let mut g = self.lock_inner();
-        g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-        broadcast_workspace_update(&mut g, None);
-        Ok(updated)
+        let total = changes.len();
+        let mut written = 0usize;
+        for (saved, revision, policy) in changes {
+            if let Err(e) = rt
+                .door_state
+                .edit_file_app(saved.id, revision, Some(policy))
+            {
+                let mut g = self.lock_inner();
+                g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+                broadcast_workspace_update(&mut g, None);
+                return Err(ServiceError::ExecutionBlocked(format!(
+                    "Saved {written} of {total} changes. Check {} in Per-App Spend Caps: {e}",
+                    saved.name
+                )));
+            }
+            written += 1;
+        }
+        if written != 0 {
+            let mut g = self.lock_inner();
+            g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+            broadcast_workspace_update(&mut g, None);
+        }
+        Ok(BulkAllowanceOutcome {
+            eligible,
+            updated: written,
+        })
     }
 
     fn update_connected_apps_cloud_posture(
@@ -1668,6 +1702,16 @@ impl DesktopService {
         }
         Ok(touched)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkAllowanceOutcome {
+    pub eligible: usize,
+    pub updated: usize,
+}
+
+fn uses_cloud_route(policy: &cloak_core::ConnectedAppPolicy, default: DoorRoute) -> bool {
+    !policy.is_paused && !policy.local_only && policy.route.unwrap_or(default) != DoorRoute::Local
 }
 
 pub(crate) fn invalidate_boundless_in(g: &mut ServiceInner) {
