@@ -567,7 +567,7 @@ impl ChatCtx {
         on: bool,
         f: impl Fn(&ChatCtx, &mut Window, &mut App) + 'static,
     ) -> Button {
-        self.act(id, lbl, if on { Btn::Primary } else { Btn::Ghost }, f)
+        self.act(id, lbl, Btn::active_kind(on), f)
     }
     pub fn ui_act(
         &self,

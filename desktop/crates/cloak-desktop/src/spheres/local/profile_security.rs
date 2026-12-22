@@ -60,9 +60,6 @@ use uuid::Uuid;
 type WinCx<'a, 'b> = &'a mut Context<'b, WorkspaceWindow>;
 type WinRef<'a, 'b> = &'a Context<'b, WorkspaceWindow>;
 
-const fn kind_if(primary: bool) -> Btn {
-    if primary { Btn::Primary } else { Btn::Ghost }
-}
 fn mid(s: &str, n: usize) -> String {
     Fmt::middle_truncate(s, n)
 }
@@ -74,9 +71,6 @@ fn plural(n: usize, sg: &str, pl: &str) -> String {
 }
 fn read_ed(inp: &Entity<InputState>, cx: &App) -> String {
     inp.read(cx).value().to_string()
-}
-fn padded(el: impl IntoElement) -> Div {
-    div().px_3().py_2().child(el)
 }
 fn flex_in(id: &'static str, w: f32, inp: &Entity<InputState>, dis: bool) -> AnyElement {
     Ui::flex_input(id, w, inp, dis).into_any_element()
@@ -91,14 +85,6 @@ fn priv_pill(lbl: impl Into<SharedString>, local: bool, cx: &App) -> Div {
         },
         cx,
     )
-}
-fn note(
-    tone: Tone,
-    title: impl Into<SharedString>,
-    body: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    PostureBanner::new(tone, title).body(body).render(cx)
 }
 fn toggle_opt(slot: &mut Option<String>, val: &str) {
     *slot = (slot.as_deref() != Some(val)).then(|| val.to_owned());
@@ -294,56 +280,51 @@ fn ensure_broker_editor(
     WindowStore::ensure_eviction::<Entity<SecretsBrokerEditor>, SecretsBrokerEditorGlobal>(
         win_id, window, cx,
     );
-    if let Some(ed) = cx
-        .try_global::<SecretsBrokerEditorGlobal>()
-        .and_then(|g| g.inner.windows.get(win_id).cloned())
-    {
-        return ed;
-    }
-    let [
-        host_label,
-        vaults,
-        ssh_keys,
-        remote_host,
-        kh_alias,
-        kh_addr,
-        kh_port,
-    ] = [
-        ("Host label (e.g. local-desktop or devbox)", 40),
-        (
-            "Allowed 1Password vaults (comma-separated, e.g. Agents)",
-            512,
-        ),
-        (
-            "Allowed SSH key names (comma-separated, e.g. git-signing, dev)",
-            512,
-        ),
-        ("SSH host alias from ~/.ssh/config (e.g. devbox)", 128),
-        ("Alias (e.g. web01)", 64),
-        ("Address or hostname (e.g. 10.0.0.5)", 128),
-        ("Port (22)", 8),
-    ]
-    .map(|(ph, cap)| cx.new(|cx| InputCap::capped_input(window, cx, ph, cap)));
-    let created = cx.new(|_| SecretsBrokerEditor {
-        host_label,
-        vaults,
-        ssh_keys,
-        remote_host,
-        kh_alias,
-        kh_addr,
-        kh_port,
-        git_signing_only: false,
-        approval_cache_seconds: 0,
-        ssh_approval_max_minutes: 30,
-        hydrated_once: false,
-        last_policy_epoch: 0,
-        show_agent_snippet: false,
-    });
-    cx.default_global::<SecretsBrokerEditorGlobal>()
-        .inner
-        .windows
-        .insert(win_id.to_owned(), created.clone());
-    created
+    WindowStore::entity_or_init::<SecretsBrokerEditor, SecretsBrokerEditorGlobal>(
+        win_id,
+        cx,
+        |cx| {
+            let [
+                host_label,
+                vaults,
+                ssh_keys,
+                remote_host,
+                kh_alias,
+                kh_addr,
+                kh_port,
+            ] = [
+                ("Host label (e.g. local-desktop or devbox)", 40),
+                (
+                    "Allowed 1Password vaults (comma-separated, e.g. Agents)",
+                    512,
+                ),
+                (
+                    "Allowed SSH key names (comma-separated, e.g. git-signing, dev)",
+                    512,
+                ),
+                ("SSH host alias from ~/.ssh/config (e.g. devbox)", 128),
+                ("Alias (e.g. web01)", 64),
+                ("Address or hostname (e.g. 10.0.0.5)", 128),
+                ("Port (22)", 8),
+            ]
+            .map(|(ph, cap)| cx.new(|cx| InputCap::capped_input(window, cx, ph, cap)));
+            SecretsBrokerEditor {
+                host_label,
+                vaults,
+                ssh_keys,
+                remote_host,
+                kh_alias,
+                kh_addr,
+                kh_port,
+                git_signing_only: false,
+                approval_cache_seconds: 0,
+                ssh_approval_max_minutes: 30,
+                hydrated_once: false,
+                last_policy_epoch: 0,
+                show_agent_snippet: false,
+            }
+        },
+    )
 }
 
 #[derive(Clone)]
@@ -523,11 +504,9 @@ impl BrokerUi<'_, '_> {
             let btn = self.ed_mut(
                 format!("{prefix}-{v}"),
                 lbl,
-                kind_if(active == v),
+                Btn::active_kind(active == v),
                 dis,
-                move |e| {
-                    set(e, v);
-                },
+                move |e| set(e, v),
             );
             row = row.child(btn);
         }
@@ -825,9 +804,7 @@ impl WorkspaceWindow {
             "inbox-open-ai-profile",
             "AI Profile",
             false,
-            |t, cx| {
-                t.navigate_local_page(LocalPage::AiProfile, cx);
-            },
+            |t, cx| t.navigate_local_page(LocalPage::AiProfile, cx),
             cx,
         );
         let actions = ActionBar::new("inbox-header-actions")
@@ -860,7 +837,7 @@ impl WorkspaceWindow {
         );
         let sub = "Backed directly by <data_dir>/private-inbox/items.json (0600). \
                    Notes saved from Quick Bar appear here immediately and persist across restarts.";
-        let form = page_form(
+        page_form(
             "local-inbox-page",
             "Private Inbox",
             sub,
@@ -883,8 +860,8 @@ impl WorkspaceWindow {
                 Some(r.into()),
                 cx,
             )
-        });
-        form.standalone(
+        })
+        .standalone(
             Ui::input_bar("inbox-quick-note-input", note_inp.as_ref(), save_btn),
             cx,
         )
@@ -1294,26 +1271,13 @@ impl WorkspaceWindow {
             "Scanning…",
             Fmt::pick(os == "macos", "Scan This Mac", "Scan This Device"),
         );
-        let b_scan = Btn::v_primary(
-            "local-pqc-audit-run",
-            scan_lbl,
-            scan_dis,
-            Self::trigger_offline_pqc_audit,
-            cx,
-        );
-        let b_dir = Btn::view(
-            "local-pqc-audit-folder",
-            "Scan Folder…",
-            Btn::Ghost,
-            scan_dis,
-            Self::trigger_offline_pqc_repo_scan,
-            cx,
-        );
-        let pqc_sub = "Checks SSH, OpenSSL, CLI tools, and project folders offline. Read-only and sends nothing.";
         let pqc_hdr = PageHeader::new("Post-Quantum Readiness")
             .compact()
-            .subtitle(pqc_sub)
-            .right(Btn::pair(b_scan, b_dir))
+            .subtitle("Checks SSH, OpenSSL, CLI tools, and project folders offline. Read-only and sends nothing.")
+            .right(Btn::pair(
+                Btn::v_primary("local-pqc-audit-run", scan_lbl, scan_dis, Self::trigger_offline_pqc_audit, cx),
+                Btn::view("local-pqc-audit-folder", "Scan Folder…", Btn::Ghost, scan_dis, Self::trigger_offline_pqc_repo_scan, cx),
+            ))
             .render(cx);
         let pqc_rep = render_pqc_report(
             &ui_ent,
@@ -1371,19 +1335,13 @@ impl WorkspaceWindow {
             ),
             mode,
         );
-        let rescan = Btn::v_ghost(
-            "local-pack-rescan-disk",
-            "Rescan Disk",
-            Self::rescan_runtime_packs_on_disk,
-            cx,
-        );
         let hdr = PageHeader::new("Offline Data")
             .subtitle("Datasets download directly from their publishers. Runtime packs are verified before use.")
             .posture(
                 Fmt::pick(tor_ready, "Tor available for Private Money", "Tor offline"),
                 if tor_ready { Badge::AnonymousTor } else { Badge::Neutral },
             )
-            .right(rescan)
+            .right(Btn::v_ghost("local-pack-rescan-disk", "Rescan Disk", Self::rescan_runtime_packs_on_disk, cx))
             .render(cx);
         let hook = self
             .mount_runtime_packs_lifecycle_hook(cx)
@@ -1636,8 +1594,12 @@ impl WorkspaceWindow {
             move |this, cx| this.trigger_legacy_chat_import(read_input_raw(&path_btn, cx), kind, cx),
             cx,
         )
-        .when_some(err, |f, e| f.banner(Tone::ErrorRed, "Legacy Import Error", Some(e.into()), cx))
-        .when_some(report, |f, r| f.standalone(render_legacy_import_report(r, active_save, cx), cx))
+        .when_some(err, |f, e| {
+            f.banner(Tone::ErrorRed, "Legacy Import Error", Some(e.into()), cx)
+        })
+        .when_some(report, |f, r| {
+            f.standalone(render_legacy_import_report(r, active_save, cx), cx)
+        })
         .section_sub(
             "archive-v2-group",
             "Encrypted Folder Archives",
@@ -1790,15 +1752,14 @@ impl WorkspaceWindow {
                 format!("{} active", plural(inst_p, "pack", "packs")),
             ),
         ];
-        let mut jumps = Ui::bar();
-        for (ix, &(lbl, target)) in JUMPS.iter().enumerate() {
-            jumps = jumps.child(Btn::v_ghost(
+        let jumps = Ui::bar().children(JUMPS.iter().enumerate().map(|(ix, &(lbl, target))| {
+            Btn::v_ghost(
                 format!("overview-jump-{ix}"),
                 lbl,
                 move |t, cx| t.navigate_local_page(target, cx),
                 cx,
-            ));
-        }
+            )
+        }));
         let sub = "Unified readiness across all 7 Local pillars on this device.";
         page_form(
             "local-overview-page",
@@ -1962,19 +1923,21 @@ fn render_broker_policy_sections(
         "windows" => r"\\.\pipe\openssh-ssh-agent",
         _ => "~/.1password/agent.sock",
     };
-    let s_sock = mid(
-        b.map_or("<data_dir>/op-broker/secrets.sock", |s| {
-            &s.secrets_socket_path
-        }),
+    let b_mid = |get: fn(&SecretsBrokerRuntimeSnapshot) -> &str, fb, n| mid(b.map_or(fb, get), n);
+    let s_sock = b_mid(
+        |s| &s.secrets_socket_path,
+        "<data_dir>/op-broker/secrets.sock",
         48,
     );
-    let a_sock = mid(
-        b.map_or("<data_dir>/op-broker/agent.sock", |s| &s.agent_socket_path),
+    let a_sock = b_mid(
+        |s| &s.agent_socket_path,
+        "<data_dir>/op-broker/agent.sock",
         48,
     );
-    let up_sock = mid(b.map_or(def_up, |s| &s.upstream_agent_path), 48);
-    let kh_path = mid(
-        b.map_or("<data_dir>/op-broker/known_hosts", |s| &s.known_hosts_path),
+    let up_sock = b_mid(|s| &s.upstream_agent_path, def_up, 48);
+    let kh_path = b_mid(
+        |s| &s.known_hosts_path,
+        "<data_dir>/op-broker/known_hosts",
         52,
     );
     let pid_badge = match b.and_then(|s| s.pid) {
@@ -2020,7 +1983,7 @@ fn render_broker_policy_sections(
     let git_btn = ui.act(
         "secrets-git-signing-only",
         sign_lbl,
-        kind_if(git_only),
+        Btn::active_kind(git_only),
         dis || cfg_keys == 0,
         BrokerAction::GitSigningOnly(!git_only),
     );
@@ -2044,7 +2007,7 @@ fn render_broker_policy_sections(
     let ed_git_btn = ui.ed_mut(
         "secrets-editor-git-only",
         ed_git_lbl,
-        kind_if(ed.git_signing_only),
+        Btn::active_kind(ed.git_signing_only),
         dis,
         |e| e.git_signing_only = !e.git_signing_only,
     );
@@ -2087,7 +2050,7 @@ fn render_broker_policy_sections(
     );
     let ed_sub = "Configure allowed 1Password vaults, SSH key names, and approval TTLs. \
                   Saving writes policy.json (0600) and revokes active approvals.";
-    let host_bar = padded(Ui::input_bar(
+    let host_bar = Ui::padded(Ui::input_bar(
         "secrets-host-label-bar",
         Some(&ed.host_label),
         reload_btn,
@@ -2134,10 +2097,9 @@ fn render_broker_policy_sections(
         .row(ssh_row)
         .action_bar(policy_bar, ui.cx);
     if !approvals.is_empty() {
-        let hdr = format!("Active Timed Approvals ({})", approvals.len());
         form = form.section_sub(
             "secrets-broker-approvals-card",
-            hdr,
+            format!("Active Timed Approvals ({})", approvals.len()),
             "Hostbound SSH approvals currently cached in memory.",
             ui.cx,
         );
@@ -2210,7 +2172,7 @@ fn render_broker_remote_sections(
         .ed_mut(
             "secrets-toggle-agent-snippet",
             Fmt::pick(ed.show_agent_snippet, "Hide Snippet", "Show Snippet"),
-            kind_if(ed.show_agent_snippet),
+            Btn::active_kind(ed.show_agent_snippet),
             false,
             |e| e.show_agent_snippet = !e.show_agent_snippet,
         )
@@ -2313,7 +2275,7 @@ fn render_broker_remote_sections(
             ui.cx,
         )
         .when(ed.show_agent_snippet, |f| {
-            f.row(padded(Ui::selectable_mono(
+            f.row(Ui::padded(Ui::selectable_mono(
                 "secrets-agent-snippet-box",
                 snippet,
                 ui.cx,
@@ -2335,7 +2297,7 @@ fn render_broker_remote_sections(
             priv_pill(&t_badge, t_state == "running", ui.cx),
             ui.cx,
         )
-        .row(padded(Ui::input_bar(
+        .row(Ui::padded(Ui::input_bar(
             "secrets-remote-host-bar",
             Some(&ed.remote_host),
             Btn::pair(b_rcli, b_tun),
@@ -2363,10 +2325,9 @@ fn render_broker_remote_sections(
         );
     }
     if !recent_audit.is_empty() {
-        let hdr = format!("Recent Broker Audit ({})", recent_audit.len());
         form = form.section_sub(
             "secrets-broker-audit-card",
-            hdr,
+            format!("Recent Broker Audit ({})", recent_audit.len()),
             "Secret-free rotating audit.log (owner-only 0600).",
             ui.cx,
         );
@@ -2584,7 +2545,7 @@ fn render_pqc_report(
     );
     let (live_rep, scroll) = (ui.pqc_audit_report.clone(), ui.pqc_scroll.clone());
     let mut body = Ui::col().when_some(err, |el, e| {
-        el.child(note(Tone::ErrorRed, "Scan stopped", e, cx).id("local-pqc-error"))
+        el.child(PostureBanner::note(Tone::ErrorRed, "Scan stopped", e, cx).id("local-pqc-error"))
     });
     let Some(rep) = pqc_report_for_mode(live_rep, mode) else {
         let fb = if running {
@@ -2802,7 +2763,7 @@ fn render_pqc_live_probe(
             .then_some("Start Tor first to check a live website in Anonymous cloud mode.")
     });
     if let Some(reason) = blocked {
-        return body.child(note(
+        return body.child(PostureBanner::note(
             Tone::Neutral,
             "Live Website Check Unavailable",
             reason,
@@ -2819,22 +2780,20 @@ fn render_pqc_live_probe(
     let route = if tor_req {
         Ui::row_wrap().child(StatusPill::privacy("Tor required", Badge::AnonymousTor, cx))
     } else {
-        let lbl = Fmt::pick(
-            ui.pqc_probe_via_tor,
-            "Route via Tor: ON",
-            "Route via Tor: OFF",
-        );
-        let tog = ui_toggle(
+        Ui::row_wrap().child(ui_toggle(
             "local-pqc-probe-tor",
-            lbl,
+            Fmt::pick(
+                ui.pqc_probe_via_tor,
+                "Route via Tor: ON",
+                "Route via Tor: OFF",
+            ),
             ui.pqc_probe_via_tor,
             |s| {
                 s.pqc_probe_via_tor = !s.pqc_probe_via_tor;
                 s.invalidate_pqc_probe();
             },
             cx,
-        );
-        Ui::row_wrap().child(tog)
+        ))
     };
     let hint = "Tests whether a public HTTPS host negotiates TLS 1.3 hybrid X25519MLKEM768. \
                 Private and loopback addresses are blocked.";
@@ -2846,14 +2805,18 @@ fn render_pqc_live_probe(
     .child(route)
     .child(Ui::quiet(hint, cx))
     .when_some(ui.pqc_probe_error.clone(), |el, e| {
-        el.child(note(Tone::ErrorRed, "Endpoint check failed", e, cx))
+        el.child(PostureBanner::note(
+            Tone::ErrorRed,
+            "Endpoint check failed",
+            e,
+            cx,
+        ))
     })
     .when_some(ui.pqc_probe_result.as_ref(), |el, r| {
-        let acts = pqc_actions(&r.finding, false, sess.locked, cx);
         el.child(Row::sub(
             format!("{}:{} · {}", r.host, r.port, r.route_label),
             r.summary.clone(),
-            acts,
+            pqc_actions(&r.finding, false, sess.locked, cx),
             cx,
         ))
     })
@@ -2887,7 +2850,7 @@ fn render_offline_pack_group(
             cx,
         ))
         .when(group == OfflinePackGroup::PrivateMoneyTor, |el| {
-            el.child(note(
+            el.child(PostureBanner::note(
                 Tone::InfoBlue,
                 "Strict Tor-Only Boundary · Private Money Packs",
                 tor_body,
@@ -3089,7 +3052,12 @@ fn render_legacy_import_report(rep: LegacyChatImportReport, active_save: bool, c
             rep.source_path.display(),
             rep.store_kind.label()
         );
-        return Ui::col().child(note(Tone::Neutral, "No Legacy Chat History Found", msg, cx));
+        return Ui::col().child(PostureBanner::note(
+            Tone::Neutral,
+            "No Legacy Chat History Found",
+            msg,
+            cx,
+        ));
     }
     let saving_lbl = match rep.chat_saving_preference {
         Some(true) => "On (seeded once when unset)",
@@ -3154,7 +3122,7 @@ fn render_legacy_import_report(rep: LegacyChatImportReport, active_save: bool, c
             )
         });
         col = col
-            .child(note(Tone::SecurityOrange, title, body, cx))
+            .child(PostureBanner::note(Tone::SecurityOrange, title, body, cx))
             .child(Ui::group_rows("legacy-import-unreadable-group", rows, cx));
     }
     col

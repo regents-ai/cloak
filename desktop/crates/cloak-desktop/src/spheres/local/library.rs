@@ -15,7 +15,9 @@ use cloak_core::credentials::WalletSigningKey as SecretBuf;
 use cloak_core::library_archive::{Collection, open_archive_bytes, save_archive};
 use cloak_core::rag::media::{MediaCollection, digest as media_sha256_digest};
 use cloak_core::rag::{LocalFolderRagIndex, RagError, RagFolderSummary, verify_passage};
-use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
+use cloak_core::storage::{
+    read_bounded_regular_file_if_present, reject_symlink_path, write_owner_only_atomically,
+};
 use cloak_desktop_service::domains::workspace_agent::{
     MAX_CHAT_ATTACHMENT_BYTES, project_commit::ProjectRoot,
 };
@@ -303,17 +305,7 @@ impl LibraryRagState {
 cloak_ui_kit::impl_window_store_global!(LibraryRagGlobal, Entity<LibraryRagState>);
 
 fn library_rag_entity(window_id: &str, cx: &mut App) -> Entity<LibraryRagState> {
-    if let Some(global) = cx.try_global::<LibraryRagGlobal>()
-        && let Some(existing) = global.inner.windows.get(window_id)
-    {
-        return existing.clone();
-    }
-    let created = cx.new(|_| LibraryRagState::default());
-    cx.default_global::<LibraryRagGlobal>()
-        .inner
-        .windows
-        .insert(window_id.to_owned(), created.clone());
-    created
+    WindowStore::entity_for::<LibraryRagState, LibraryRagGlobal>(window_id, cx)
 }
 
 fn library_page_shell(id: &'static str, window_id: String) -> Stateful<Div> {
@@ -994,7 +986,7 @@ impl WorkspaceWindow {
                         .file_name()
                         .ok_or("Missing filename.")?;
                     let path = dir.path().join(name);
-                    fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                    write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string())?;
                     Some((dir, path))
                 } else {
                     None
@@ -1480,11 +1472,10 @@ impl WorkspaceWindow {
             cx,
         )
         .into_any_element();
-        let approved = grants.len().to_string();
         let metrics = [
             (
                 "Approved Folders",
-                approved,
+                grants.len().to_string(),
                 "Symlink-safe owner-scoped read".to_owned(),
             ),
             ("Indexed Passages", idx_val, idx_sub),
@@ -1515,19 +1506,15 @@ impl WorkspaceWindow {
             .child(MetricStrip::tuples(metrics, cx))
             .children(err_el)
             .when(!failed.is_empty() && live, |el| {
-                el.child(
-                    PostureBanner::new(
-                        NoticeTone::SecurityOrange,
-                        "Some Approved Folders Could Not Be Indexed",
-                    )
-                    .body(failed.join(" · "))
-                    .render(cx),
-                )
+                el.child(PostureBanner::note(
+                    NoticeTone::SecurityOrange,
+                    "Some Approved Folders Could Not Be Indexed",
+                    failed.join(" · "),
+                    cx,
+                ))
             })
             .children(renewal_note.map(|msg| {
-                PostureBanner::new(NoticeTone::LiveGreen, "Library Renewal Report")
-                    .body(msg)
-                    .render(cx)
+                PostureBanner::note(NoticeTone::LiveGreen, "Library Renewal Report", msg, cx)
             }))
             .children(ex_el)
             .children(

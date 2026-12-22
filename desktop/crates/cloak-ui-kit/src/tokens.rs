@@ -13,11 +13,12 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     tooltip::Tooltip,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use crate::controls::{Btn, CraftLayoutExt as _, PostureBanner, UiSurface, h_between, h_row};
+use crate::controls::{
+    Btn, CraftLayoutExt as _, PostureBanner, UiSurface, a11y_btn, h_between, h_row,
+};
 
 /// Single-source compile-time flag enabling dev-only `/break-ui` tooling and preview datasets.
 pub const SHOW_BREAK_UI: bool = cfg!(any(debug_assertions, feature = "fixture-pilot"));
@@ -249,9 +250,7 @@ impl AgentDetailsSpec {
             ("Details", "for agent")
         };
         enabled.then(|| {
-            let el_id: ElementId = id.into();
-            let a11y_id = a11y_id_from_element_id(&el_id);
-            Button::new(el_id)
+            a11y_btn(id)
                 .xsmall()
                 .outline()
                 .h_auto()
@@ -259,7 +258,6 @@ impl AgentDetailsSpec {
                 .py(px(2.))
                 .rounded(px(ThemeTokens::RADIUS_INPUT))
                 .border_color(border)
-                .when_some(a11y_id, |b, aid| b.accessibility_id(aid))
                 .accessibility_label(format!("Agent {kind}: {element_id} — click to copy"))
                 .tooltip(format!("{payload}\nClick to copy {suffix}"))
                 .on_click(move |_, _, cx| {
@@ -533,9 +531,7 @@ impl BreakUiHarness {
 
     pub fn preview_banner(mode: BreakUiMode, detail: impl Into<SharedString>, cx: &App) -> Div {
         let title = format!("BreakUI Preview ({})", mode.label());
-        PostureBanner::new(NoticeTone::InfoBlue, title)
-            .body(detail)
-            .render(cx)
+        PostureBanner::note(NoticeTone::InfoBlue, title, detail, cx)
     }
 }
 
@@ -878,6 +874,32 @@ impl<F: FnOnce(&mut Window, &mut App) + 'static> RenderOnce for WindowMountHook<
 pub struct WindowStore;
 
 impl WindowStore {
+    pub fn entity_or_init<T: 'static, G: WindowStoreGlobal<Entity<T>>>(
+        window_id: &str,
+        cx: &mut App,
+        init: impl FnOnce(&mut Context<T>) -> T,
+    ) -> Entity<T> {
+        if let Some(ent) = cx
+            .try_global::<G>()
+            .and_then(|g| g.store().windows.get(window_id).cloned())
+        {
+            return ent;
+        }
+        let ent = cx.new(init);
+        cx.default_global::<G>()
+            .store_mut()
+            .windows
+            .insert(window_id.to_owned(), ent.clone());
+        ent
+    }
+
+    pub fn entity_for<T: Default + 'static, G: WindowStoreGlobal<Entity<T>>>(
+        window_id: &str,
+        cx: &mut App,
+    ) -> Entity<T> {
+        Self::entity_or_init::<T, G>(window_id, cx, |_| T::default())
+    }
+
     pub fn mount_hook(on_mount: impl FnOnce(&mut Window, &mut App) + 'static) -> AnyElement {
         WindowMountHook(on_mount).into_any_element()
     }

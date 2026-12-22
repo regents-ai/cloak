@@ -4,7 +4,7 @@
 use crate::spheres::local::{
     catalog::friendly_os_name,
     content_tools::{read_input_raw, read_input_trimmed},
-    models_swarm::{active_button_style, download_progress},
+    models_swarm::download_progress,
     registry::{
         direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
     },
@@ -93,18 +93,7 @@ impl VoiceUiState {
 cloak_ui_kit::impl_window_store_global!(VoiceUiGlobal, Entity<VoiceUiState>);
 
 fn voice_ui_entity(win_id: &str, cx: &mut App) -> Entity<VoiceUiState> {
-    if let Some(ent) = cx
-        .try_global::<VoiceUiGlobal>()
-        .and_then(|g| g.inner.windows.get(win_id).cloned())
-    {
-        return ent;
-    }
-    let ent = cx.new(|_| VoiceUiState::default());
-    cx.default_global::<VoiceUiGlobal>()
-        .inner
-        .windows
-        .insert(win_id.to_owned(), ent.clone());
-    ent
+    WindowStore::entity_for::<VoiceUiState, VoiceUiGlobal>(win_id, cx)
 }
 
 fn ensure_voice_ui_mounted(
@@ -309,10 +298,6 @@ fn notes_for_break_mode(live: &[VoiceNote], mode: BreakUiMode) -> Vec<VoiceNote>
             })
             .collect(),
     }
-}
-
-fn banner(tone: NoticeTone, title: &str, body: impl Into<SharedString>, cx: &App) -> Div {
-    PostureBanner::new(tone, title).body(body).render(cx)
 }
 
 fn err_banner(
@@ -853,7 +838,7 @@ impl WorkspaceWindow {
             let msg = cap.unavailable_reason.clone().unwrap_or_else(|| {
                 "Offline synthesis playback is not ready on this host yet.".into()
             });
-            sec = sec.child(banner(
+            sec = sec.child(PostureBanner::note(
                 NoticeTone::Neutral,
                 "Local Audio Output Unavailable",
                 msg,
@@ -864,21 +849,30 @@ impl WorkspaceWindow {
             PlaybackState::Idle => {}
             PlaybackState::Synthesizing { turn_id } => {
                 let m = format!("Synthesizing offline audio ({turn_id})...");
-                sec = sec.child(banner(NoticeTone::InfoBlue, "Speech Output Status", m, cx));
+                sec = sec.child(PostureBanner::note(
+                    NoticeTone::InfoBlue,
+                    "Speech Output Status",
+                    m,
+                    cx,
+                ));
             }
             PlaybackState::Playing { turn_id } => {
                 let m = format!("Playing offline Supertonic 3 audio ({turn_id}).");
-                sec = sec.child(banner(NoticeTone::LiveGreen, "Speech Output Status", m, cx));
+                sec = sec.child(PostureBanner::note(
+                    NoticeTone::LiveGreen,
+                    "Speech Output Status",
+                    m,
+                    cx,
+                ));
             }
             PlaybackState::Error { reason } => {
-                let b = err_banner(
+                sec = sec.child(err_banner(
                     "Speech Output Status",
                     reason.clone(),
                     "voice-playback-err-dismiss",
                     DesktopService::voice_dismiss_playback_error,
                     cx,
-                );
-                sec = sec.child(b);
+                ));
             }
         }
         if !online_ok && !snap.pack_installed {
@@ -922,7 +916,7 @@ impl WorkspaceWindow {
         Btn::of(
             id,
             label,
-            active_button_style(stop),
+            Btn::active_kind(stop),
             !stop && !snap.live_mic_available,
             click,
         )
@@ -982,30 +976,28 @@ impl WorkspaceWindow {
             DictationState::Listening {
                 live_transcript, ..
             } if !live_transcript.is_empty() => {
-                let m = Format::end_truncate(live_transcript, 180);
-                sec = sec.child(banner(
+                sec = sec.child(PostureBanner::note(
                     NoticeTone::InfoBlue,
                     "Live On-Device Transcript",
-                    m,
+                    Format::end_truncate(live_transcript, 180),
                     cx,
                 ));
             }
             DictationState::Error { reason } => {
-                let b = err_banner(
+                sec = sec.child(err_banner(
                     "On-Device Dictation Notice",
                     reason.clone(),
                     "voice-dictation-err-dismiss",
                     DesktopService::voice_dismiss_dictation_error,
                     cx,
-                );
-                sec = sec.child(b);
+                ));
             }
             _ if cap.os == "linux" => {
                 let msg = cap
                     .unavailable_reason
                     .clone()
                     .unwrap_or_else(|| "On-device dictation is not yet available on Linux.".into());
-                sec = sec.child(banner(
+                sec = sec.child(PostureBanner::note(
                     NoticeTone::SecurityOrange,
                     "Linux On-Device Dictation Status",
                     msg,
@@ -1041,7 +1033,7 @@ impl WorkspaceWindow {
         let open_btn = Btn::view(
             format!("voice-note-open-{nid}"),
             Format::pick(is_sel, "Reopened", "Open"),
-            active_button_style(is_sel),
+            Btn::active_kind(is_sel),
             false,
             move |t, cx| t.open_voice_note(nid, prev.as_ref(), cx),
             cx,
@@ -1057,7 +1049,7 @@ impl WorkspaceWindow {
         let speak_btn = Btn::view(
             format!("voice-note-speak-{nid}"),
             Format::pick(speaking, "Stop", "Read Aloud"),
-            active_button_style(speaking),
+            Btn::active_kind(speaking),
             !synth_ok && !speaking,
             move |t, cx| t.speak_voice_note(&key, &transcript, cx),
             cx,
@@ -1145,7 +1137,7 @@ impl WorkspaceWindow {
             .id("voice-section-notes")
             .child(UiSurface::section_header(head, Some(sub.into()), cx))
             .when_some(notes_err, |c, err| {
-                c.child(banner(
+                c.child(PostureBanner::note(
                     NoticeTone::ErrorRed,
                     "Voice Notes Storage Error",
                     err,
@@ -1448,11 +1440,7 @@ impl WorkspaceWindow {
                 || "Local Summary (127.0.0.1)".into(),
                 |m| format!("Local Summary · {m} (127.0.0.1)"),
             );
-            card = card.child(
-                PostureBanner::new(NoticeTone::LiveGreen, lbl)
-                    .body(summary)
-                    .render(cx),
-            );
+            card = card.child(PostureBanner::note(NoticeTone::LiveGreen, lbl, summary, cx));
             if !note.action_items.is_empty() {
                 let items = note
                     .action_items

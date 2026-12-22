@@ -37,8 +37,8 @@ use cloak_platform::windows::WindowsConfinementAdapter;
 use cloak_platform::{ConfinementAdapter, PlatformCapabilities};
 use cloak_ui_kit::{
     ActionBar, BrandMark, BreakUiMode as BM, Btn, ConfirmSheet, CopySecretButton, EmptyState,
-    FormPageBuilder, Format, LucideIcon, MetricStrip, NoticeTone, PostureBanner, Row, ThemeTokens,
-    UiSurface, VirtualList,
+    FormPageBuilder, Format, LucideIcon, MetricStrip, NoticeTone, Row, ThemeTokens, UiSurface,
+    VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -233,17 +233,15 @@ impl WorkspaceWindow {
                 }
                 cx.notify();
             }
-            SysAct::SetFreeMem(free_memory) => {
-                let cur = self.service.model_preferences();
-                self.save_model_preferences(ModelPreferences { free_memory, ..cur }, cx);
-            }
-            SysAct::SetProofFresh(proof_freshness) => {
-                let cur = self.service.model_preferences();
-                self.save_model_preferences(ModelPreferences { proof_freshness, ..cur }, cx);
-            }
-            SysAct::SetVenice(venice_all_tiers) => {
-                let cur = self.service.model_preferences();
-                self.save_model_preferences(ModelPreferences { venice_all_tiers, ..cur }, cx);
+            SysAct::SetFreeMem(_) | SysAct::SetProofFresh(_) | SysAct::SetVenice(_) => {
+                let mut prefs = self.service.model_preferences();
+                match act {
+                    SysAct::SetFreeMem(v) => prefs.free_memory = v,
+                    SysAct::SetProofFresh(v) => prefs.proof_freshness = v,
+                    SysAct::SetVenice(v) => prefs.venice_all_tiers = v,
+                    _ => {}
+                }
+                self.save_model_preferences(prefs, cx);
             }
             SysAct::SetKvPersist(v) => self.set_kv_cache_persist_from_settings(v, cx),
             SysAct::ShredKv => self.trigger_kv_cache_shred_async(cx),
@@ -720,12 +718,6 @@ impl WorkspaceWindow {
                 Some(headline.into()),
                 p.cx,
             );
-            let disc = PostureBanner::new(
-                NoticeTone::Neutral,
-                "Scope Boundary (Design-Time Verification)",
-            )
-            .body(catalog.scope_disclaimer)
-            .render(p.cx);
             let specs_el = if spec_rows.is_empty() {
                 EmptyState::quiet_group(
                     "settings-group-formal-catalog",
@@ -757,7 +749,11 @@ impl WorkspaceWindow {
             };
             p.free(strip);
             p.free(hdr);
-            p.free(disc);
+            p.banner(
+                NoticeTone::Neutral,
+                "Scope Boundary (Design-Time Verification)",
+                catalog.scope_disclaimer,
+            );
             p.free(specs_el.flex_shrink_0());
         }
         p.finish()
@@ -1155,15 +1151,6 @@ impl WorkspaceWindow {
             || kv.shred_in_flight
             || SettingsGlobal::is_slot_pending(&self.window_id, AsyncSlot::KvToggle, p.cx);
         let venice_dis = readonly || policy.offline || !sess.security_profile.allows_any_cloud();
-        let venice_sw = p
-            .sw_act(
-                "settings-venice-anonymous",
-                models.venice_all_tiers,
-                venice_dis,
-                "Venice Anonymous",
-                SysAct::SetVenice,
-            )
-            .small();
         let shred = p.btn("settings-shred-kv", "Shred Now", kv_busy, SysAct::ShredKv);
         let kv_sw = p
             .sw_act(
@@ -1193,11 +1180,12 @@ impl WorkspaceWindow {
             "How long NEAR’s hardware check stays valid before Cloak checks again.",
             proof_menu,
         );
-        p.spec(
+        p.spec_act(
             &cloak_core::ui_settings_spec::SETTING_VENICE_ANONYMOUS,
             models.venice_all_tiers,
             venice_dis,
-            venice_sw,
+            venice_dis,
+            SysAct::SetVenice,
         );
         p.spec(
             &cloak_core::ui_settings_spec::SETTING_PERSIST_KV_CACHE,
@@ -1221,25 +1209,17 @@ impl WorkspaceWindow {
             p.note("settings-cache-state", txt, true);
         }
 
-        let tip_sw = p
-            .sw_act(
-                "settings-show-agent-tooltips",
-                prefs.show_agent_tooltips,
-                readonly,
-                "Show Agent Tooltips",
-                SysAct::SetAgentTooltips,
-            )
-            .small();
         p.sec(
             "settings-group-agent-tooltips",
             "Agent Inspection",
             Some(A::AgentTooltips),
         );
-        p.spec(
+        p.spec_act(
             &cloak_core::ui_settings_spec::SETTING_SHOW_AGENT_TOOLTIPS,
             prefs.show_agent_tooltips,
             readonly,
-            tip_sw,
+            readonly,
+            SysAct::SetAgentTooltips,
         );
 
         if restore_open {
@@ -1987,10 +1967,7 @@ impl WorkspaceWindow {
         );
         p.free(hdr);
         if let Some(m) = chrome_notice {
-            let b = PostureBanner::new(NoticeTone::InfoBlue, "Chrome Lifecycle")
-                .body(m)
-                .render(p.cx);
-            p.free(b);
+            p.banner(NoticeTone::InfoBlue, "Chrome Lifecycle", m);
         }
         self.add_dev_chrome_sec(&mut p, sess.locked, &tray, &wheel, tripwire, &slots);
         p.finish()
