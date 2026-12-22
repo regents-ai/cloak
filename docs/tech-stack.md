@@ -8,7 +8,7 @@
 
 **Mac 0.10.9 Beta (878).** Work adds public lookups and local review drafts. See [the integration guide](../INTEGRATIONS.md) for the data each provider receives. Beta and Stable use separate Sparkle feeds.
 
-> **Release scope.** Mac Stable and Beta are synchronized at `0.11.10` (including Multi-Tier Cloud Waterfall, Weighted Round Robin, Astra Persistent Mode, 1-click subagent delegation, Beginner Mode, and Network Watcher leak alert toasts). Windows and Linux source manifests remain at `0.11.6`.
+> **Release scope.** Mac Stable and Beta are synchronized at `0.11.11` (including Arcium Blackthorn GPU-CC + Sigstore/Rekor, Monerium SEPA/EURe clear-signing, NostrFace P2P model swarm, Adaptive KV-Spill & local frontier models, Wallet-Signer USB HID & Safe passkeys, Cloak Agent v1, Aztec/Zama/SEAL private rail upgrades, and Work suite upgrades atop `0.11.10`). Windows and Linux source manifests remain at `0.11.6`.
 > **Last verified against source:** `2026-12-21`.
 > **Audit status:** Beta software. Cloak includes bounded formal checks (`formal/`: **50 Everystate TLA+ models / 233 configs** + **6 OpenShell Z3 SMT checks** + **21 Lean 4 `CloakPPv2` theorems**), `scripts/check_budgets.py` (reads live split `MAX_LEGACY_PROD_LOC` + `MAX_DESKTOP_PROD_LOC` ceilings directly from source; tests, `formal/`, `app/Sources/RegentsCloak/Dev/`, and Rust `#[cfg(test)]` uncapped), and `scripts/bench_memory.py --smoke` (`13/13 [OK]`), but its full implementation has not yet undergone an independent third-party security audit.
 

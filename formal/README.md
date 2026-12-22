@@ -1,5 +1,7 @@
 # Regents Cloak Formal State-Machine & Policy Checks (`Everystate` + `OpenShell Z3`)
 
+**Mac 0.11.11 Stable + Beta.** The formal suite is unchanged (`50` Everystate TLA+ models / `233` configs, `6` OpenShell Z3 checks, `21` Lean 4 `CloakPPv2` theorems). Verify Blackthorn Sigstore/Rekor checks, Monerium OAuth PKCE & SEPA `ApprovalBindingV3` clear-signing, Wallet-Signer USB HID & Safe passkeys, Aztec/Zama/SEAL private rails, and [Boundless payment approval and receipt recovery](../docs/dev-runbook.md) separately.
+
 **Mac 0.11.10 Stable + Beta.** The formal suite is unchanged (`50` Everystate TLA+ models / `233` configs, `6` OpenShell Z3 checks, `21` Lean 4 `CloakPPv2` theorems). Verify Cloud Waterfall failover/cooldowns, subagent delegation backups, Network Watcher leak toasts, and [Boundless payment approval and receipt recovery](../docs/dev-runbook.md) separately.
 
 **macOS 0.11.7 Stable + Beta polish release atop the 3-OS 0.11.6 line (2026-12-17).** Unified `reference/formal-catalog.json` reports **50 Everystate TLA+ models (233 configs)**, **6 decisive OpenShell Z3 containment checks**, and **21 Lean 4 `CloakPPv2` theorems** (`196` trace checks) across macOS, Windows, and Linux Trust & Proofs surfaces. Formal checks verify modeled invariants in CI and do not substitute for desktop clean-installer verification or an external security audit.

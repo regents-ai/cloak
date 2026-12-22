@@ -248,9 +248,17 @@ struct YukonView: View {
                         Button { store.select(track) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 YukonLine(text: track.displayTitle, headline: true)
-                                YukonLine(text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)", secondary: true)
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityHint("Show requirements and results").accessibilityAddTraits(isSelected ? .isSelected : [])
+                                YukonLine(
+                                    text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)",
+                                    secondary: true
+                                )
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Show requirements and results")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         Divider()
                     }
                 }
@@ -265,9 +273,17 @@ struct YukonView: View {
                     Button { store.select(track) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             YukonLine(text: track.displayTitle, headline: true)
-                            YukonLine(text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)", secondary: true)
-                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityHint("Show requirements and results").accessibilityAddTraits(isSelected ? .isSelected : [])
+                            YukonLine(
+                                text: "\(track.state(at: now)) · \(track.host.rawValue) · \(track.measure)",
+                                secondary: true
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Show requirements and results")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                     if isSelected { details(track) }
                 }
             }
@@ -558,7 +574,9 @@ struct YukonView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     receiptRows(row, showID: false)
-                                    if let d = row.createdAt.flatMap(yukonDate) { YukonLine(text: d.formatted(), secondary: true, digits: true) }
+                                    if let d = row.createdAt.flatMap(yukonDate) {
+                                        YukonLine(text: d.formatted(), secondary: true, digits: true)
+                                    }
                                 }
                             }
                         }

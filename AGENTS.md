@@ -2,7 +2,7 @@
 
 Desktop release scope as of `2026-12-21`
 
-- **macOS Stable + Beta `0.11.10`.** Ships Multi-Tier Cloud Waterfall orchestration (drag-to-reorder, Fill first / Round robin / Weighted round robin, per-provider mute, automatic `15s → 60s → 180s` cooldowns, subagent-safe session affinity), GPT-6.3 Astra Persistent Mode worker streaming, 1-click Codex/Claude/Pi subagent delegation, unified Connected Apps (`1 USDC` default Base `x402` cap), the 7-chapter Beginner Mode Quickstart Gallery, and Network Watcher leak alert toasts. Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
+- **macOS Stable + Beta `0.11.11`.** Ships 17 audited lanes atop `0.11.10`: Arcium Blackthorn GPU-CC + Sigstore/Rekor attestation, Monerium SEPA Instant ↔ EURe (`ApprovalBindingV3` + 1-click Cloak Wallet EIP-191 clear-signing), NostrFace BIP-340/BEP-52 P2P catalog, Adaptive KV-Spill & speculative speed-guard local inference, Native Wallet-Signer USB HID & Safe passkey upgrades, Cloak Agent v1 hardening, Aztec/Zama/SEAL private rail upgrades, Darkbloom/NEAR broker, Taskmarket/Visa/Pearl/Bio/IMD/POIDH/Yukon upgrades, and 10-screen `/break-ui` fixes (`70x` faster Yukon 1k-row lists). Aztec, PQAI, SEAL, Tacit, Zama, and Zcash mainnet locks remain active.
 - **Windows 11 & Linux (`0.11.6` source / live prereleases):** Source manifests aligned at `0.11.6` for `windows-hyperv-boot.yml` and `linux-release.yml` (published prereleases remain on their live tags until `windows-0.11.6` / `linux-0.11.6` publish).
 
 Verify each platform's release record, signed artifact, and download independently before announcing availability. Never describe unshipped `main` commits as released.

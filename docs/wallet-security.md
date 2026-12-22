@@ -13,7 +13,7 @@ Keep recovery material offline. Never paste it into chat or a support ticket. Ch
 
 ## How Cloak stores each wallet
 
-Check which wallets your installed version lists before relying on a backup. Mac `0.11.10` (Stable + Beta) carries forward Boundless on Base automatic restart reconciliation, direct private-key export, and a `1 USDC` default Base `x402` per-request cap alongside custom 1-hour session caps. The Windows and Linux `0.11.6` source line keeps its existing wallet options.
+Check which wallets your installed version lists before relying on a backup. Mac `0.11.11` (Stable + Beta) adds Monerium SEPA Instant ↔ EURe 1-click Cloak Wallet EIP-191 clear-signing (`ApprovalBindingV3` + durable daily EUR caps), USB HID hardware signer address verification and Gnosis Safe P-256 passkeys, and Aztec/Zama/SEAL private rail upgrades atop `0.11.10`'s Boundless Base reconciliation and `1 USDC` default `x402` cap. The Windows and Linux `0.11.6` source line keeps its existing wallet options.
 
 | Mode & Rail | Asset & Chain | Where the key lives | Backup / Export |
 | --- | --- | --- | --- |

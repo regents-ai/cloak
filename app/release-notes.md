@@ -1,5 +1,5 @@
-Cloak 0.11.10 for Mac
+Cloak 0.11.11 for Mac
 
-- Adds Multi-Tier Cloud Waterfall with drag-to-reorder, Weighted Round Robin, provider mute, and auto cooldowns.
-- Adds 1-click Codex/Astra, Claude Code & Pi subagent delegation plus persistent 9h+ Astra worker streaming.
-- Adds Beginner Mode quickstart gallery (Settings → General) and Network Watcher leak alert toasts with bug reports.
+- Adds Arcium Blackthorn GPU-CC attestation, Monerium SEPA/EURe, NostrFace P2P catalog, and adaptive local inference.
+- Upgrades Wallet-Signer USB HID & Safe passkeys, Cloak Agent structured tools, and Darkbloom/NEAR/Pearl/Yukon/Visa.
+- Adds Aztec/Zama/SEAL private rail upgrades, Taskmarket 500 MiB media staging, and 70x faster Yukon 1k-row lists.
