@@ -2128,7 +2128,7 @@
       "engine": "nano",
       "chat_template_context": {},
       "answers": {
-        "label": "Inkling 2 Mini (Full Quality + Vision \u00b7 DFlash 2)",
+        "label": "Inkling 2 Mini (Full Quality + Vision · DFlash 2)",
         "memory_gib": 22.0,
         "context_tokens": 19456
       },
@@ -3527,6 +3527,829 @@
           "path": "tokenizer_config.json",
           "size": 431,
           "sha256": "2a52c8df497743a1f8ccd4b99e0b84548aae04a18df28f750b1cb04bcf75e996"
+        }
+      ]
+    },
+    {
+      "name": "qwen35-2b-gguf",
+      "role": "Fast & small 2B cross-platform GGUF chat model for 8-12 GB Macs and PCs: Unsloth Q4_K_M quantization of Qwen/Qwen3.5-2B (1.28 GB download, ~2.9 GB peak RAM, Apache-2.0) running on Cloak's bundled llama.cpp worker.",
+      "repo": "unsloth/Qwen3.5-2B-GGUF",
+      "revision": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+      "engine": "llama.cpp",
+      "only": [
+        "Qwen3.5-2B-Q4_K_M.gguf"
+      ],
+      "vendor_files": {
+        "from": "standin-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen 3.5 2B (Ultra-Fast · 8 GB)",
+        "memory_gib": 2.9,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-03-02T14:07:35.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen3.5-2B"
+      ],
+      "library": null,
+      "architectures": [
+        "Qwen3_5ForConditionalGeneration"
+      ],
+      "quantization": "Q4_K_M",
+      "total_bytes": 1280843595,
+      "files": [
+        {
+          "path": "Qwen3.5-2B-Q4_K_M.gguf",
+          "size": 1280835840,
+          "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 7755,
+          "sha256": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+          "from": "standin-base"
+        }
+      ]
+    },
+    {
+      "name": "gemma-4-e2b-gguf",
+      "role": "Compact multimodal 8-12 GB alternative: official ggml-org Q4_0 GGUF of google/gemma-4-E2B-it + Q8_0 vision projector and optional Q4_0 MTP drafter (3.40 GB download, ~3.8 GB peak RAM, Apache-2.0) on Cloak's bundled llama.cpp worker.",
+      "repo": "ggml-org/gemma-4-E2B-it-GGUF",
+      "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
+      "engine": "llama.cpp",
+      "only": [
+        "gemma-4-E2B-it-Q4_0.gguf",
+        "mmproj-gemma-4-E2B-it-Q8_0.gguf"
+      ],
+      "chat_template_context": {},
+      "answers": {
+        "label": "Gemma 4 E2B (Fast + Vision · 8 GB)",
+        "memory_gib": 3.8,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-11-12T09:56:59.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "google/gemma-4-E2B-it"
+      ],
+      "library": null,
+      "architectures": [
+        "Gemma4ForConditionalGeneration"
+      ],
+      "quantization": "Q4_0",
+      "drafters": [
+        {
+          "id": "gemma-4-e2b-mtp-q4-0",
+          "path": "mtp-gemma-4-E2B-it-Q4_0.gguf",
+          "repo": "ggml-org/gemma-4-E2B-it-GGUF",
+          "revision": "2a8538c2e2d4687953a86c422c7c623cfd022880",
+          "size": 59235872,
+          "sha256": "718d3a44057924d5840c65a0aeedf7929366adeeda92a2006955ccabaf645ef4",
+          "specType": "draft-mtp"
+        }
+      ],
+      "total_bytes": 3398849280,
+      "files": [
+        {
+          "path": "gemma-4-E2B-it-Q4_0.gguf",
+          "size": 2841481184,
+          "sha256": "8e30dff3ac4c8434c49a7036fa15564bdbb6044e42bf04550bf1a096ad7e6a52"
+        },
+        {
+          "path": "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+          "size": 557368096,
+          "sha256": "042cc2561806cd3b5cb5efb25cab76911e3100c43cc09d854904f921924b1429"
+        }
+      ]
+    },
+    {
+      "name": "inkling-mini-ud-q2-k-xl",
+      "role": "Accelerated 16-18 GB multimodal Inkling 2 Mini GGUF alternative: Unsloth Dynamic UD-Q2_K_XL + BF16 vision projector + optional Q8_0 DSpark drafter and Unfiltered LoRA (9.78 GB download, ~11.2 GB RAM, Apache-2.0).",
+      "repo": "unsloth/Inkling-2-Mini-GGUF",
+      "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+      "engine": "llama.cpp",
+      "only": [
+        "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+        "mmproj-BF16.gguf"
+      ],
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "unfiltered_lora": "inkling-mini-uncensored-lora",
+      "answers": {
+        "label": "Inkling 2 Mini (16 GB · Vision · UD-Q2_K_XL)",
+        "memory_gib": 11.2,
+        "context_tokens": 19456
+      },
+      "last_modified": "2026-11-23T16:29:50.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Mini"
+      ],
+      "library": null,
+      "architectures": [
+        "Inkling2LoopForConditionalGeneration"
+      ],
+      "quantization": "UD-Q2_K_XL",
+      "drafters": [
+        {
+          "id": "inkling-mini-dspark-q8-0",
+          "path": "dspark-Inkling-2-Mini-Q8_0.gguf",
+          "repo": "unsloth/Inkling-2-Mini-GGUF",
+          "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+          "size": 503889952,
+          "sha256": "3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0",
+          "specType": "draft-mtp"
+        }
+      ],
+      "total_bytes": 9780529236,
+      "files": [
+        {
+          "path": "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+          "size": 9138716608,
+          "sha256": "b42841608ea380ddde5a3f1125081357128a3c71b80d006246de4e31292fc6c1"
+        },
+        {
+          "path": "mmproj-BF16.gguf",
+          "size": 641805760,
+          "sha256": "2c165c78790e78a3f45a2d1e9e931083e52ee69d45ff2a0dc9c281fdf1a666e7"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
+      "name": "qwen4-35b-a3b-ud-iq2-m",
+      "role": "Dedicated 24 GB coding & vision sparse MoE (35B / 3B active, Apache-2.0) from Qwen/Qwen4-35B-A3B via Unsloth Dynamic UD-IQ2_M (15.09 GB core + 11.52 GB SSD-streamed Engram n-gram shard + F16 vision projector + optional DFlash 2 drafter; ~17.5 GB resident RAM on 24 GB Macs and 16-24 GB GPUs).",
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "engine": "llama.cpp",
+      "only": [
+        "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+        "mmproj-F16.gguf"
+      ],
+      "vendor_files": {
+        "from": "qwen4-35b-a3b-base",
+        "paths": [
+          "tokenizer-compat/chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen4 35B-A3B (24 GB Coding · Vision · UD-IQ2_M)",
+        "memory_gib": 17.5,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-08T06:25:25.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "library": null,
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": "UD-IQ2_M",
+      "min_engine_build": 13468,
+      "drafters": [
+        {
+          "id": "qwen4-35b-a3b-dflash2-gguf",
+          "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+          "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+          "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+          "size": 240356608,
+          "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 27512289433,
+      "files": [
+        {
+          "path": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+          "remote_path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+          "size": 15092736096,
+          "sha256": "8d1e8959bfc6d8311ddb67caf71b3334fccff0d74550abccf89b92babd1327cd"
+        },
+        {
+          "path": "Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+          "remote_path": "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 899283200,
+          "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"
+        },
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "from": "qwen4-35b-a3b-base"
+        }
+      ]
+    },
+    {
+      "name": "inkling-2-small-iq2-xxs",
+      "role": "Opt-in 192 GB+ first-class managed download for Thinking Machines Inkling 2 Small (594B MoE / 17B active, Apache-2.0): 4-shard IQ2_XXS-mix GGUF (150.01 GB) + F16 vision projector (658 MB) on Cloak's bundled llama.cpp worker.",
+      "repo": "peasantsmith/Inkling-2-Small-GGUF",
+      "revision": "edc8576bfa7b5e7ccc504edf08e23fc8aac4f104",
+      "engine": "llama.cpp",
+      "vendor_files": {
+        "from": "inkling-mini-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Inkling 2 Small 594B (192 GB+ · Vision · IQ2_XXS-mix)",
+        "memory_gib": 164.0,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-08T00:00:00.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "thinkingmachines/Inkling-2-Small"
+      ],
+      "library": null,
+      "architectures": [
+        "Inkling2LoopForConditionalGeneration"
+      ],
+      "quantization": "IQ2_XXS-mix",
+      "min_engine_build": 12858,
+      "total_bytes": 150670279604,
+      "files": [
+        {
+          "path": "Inkling-2-Small-IQ2_XXS-mix-00001-of-00004.gguf",
+          "size": 47542073792,
+          "sha256": "a6db219302258a24624b8fc30d66767d3d940a4c37aacd13e5d65a7822661355"
+        },
+        {
+          "path": "Inkling-2-Small-IQ2_XXS-mix-00002-of-00004.gguf",
+          "size": 47737423904,
+          "sha256": "6142dea565316e1d1f71689fa04ade629f4b71f11d3242e042f0bf7c09c56594"
+        },
+        {
+          "path": "Inkling-2-Small-IQ2_XXS-mix-00003-of-00004.gguf",
+          "size": 47672469440,
+          "sha256": "79ef9c2084c348a5d163f950baf8960a50554c7d245029d383d7875e51e4f43a"
+        },
+        {
+          "path": "Inkling-2-Small-IQ2_XXS-mix-00004-of-00004.gguf",
+          "size": 7060083040,
+          "sha256": "8b819c2bcee20f0176e27356408dafa5481be9562794545e73c9189667bd4d2f"
+        },
+        {
+          "path": "mmproj-Inkling-2-Small-F16.gguf",
+          "size": 658222560,
+          "sha256": "22061516ac3a28b71438b2ecf3f0be3b2451a3bd0fc53f7c481e802c66ec4c8c"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 6868,
+          "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+          "from": "inkling-mini-base"
+        }
+      ]
+    },
+    {
+      "name": "mistral-5-nemochonk-flash-422b-q2-k",
+      "role": "Opt-in 256-512 GB Mac Studio & workstation flagship: ggml-org 3-shard Q2_K GGUF of Mistral 5 NemoChonk-Flash-422B-A24B-Preview (422.1B MoE / 24.1B active, 192.12 GB weights + 1.86 GB Q8_0 vision projector + optional 9.44 GB MXFP4 MTP drafter) on llama.cpp b13595.",
+      "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+      "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+      "engine": "llama.cpp",
+      "last_modified": "2026-12-19T10:44:48.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "other",
+      "license_name": "mistral-5-ecosystem-open-weight-license",
+      "base_model": [
+        "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+      ],
+      "architectures": [
+        "MistralLarge5ForConditionalGeneration"
+      ],
+      "quantization": "Q2_K",
+      "answers": {
+        "label": "Mistral 5 NemoChonk-Flash 422B-A24B (256 GB+ · Q2_K · Vision)",
+        "memory_gib": 208.0,
+        "context_tokens": 32768
+      },
+      "drafters": [
+        {
+          "id": "mistral-5-nemochonk-flash-422b-mtp-mxfp4",
+          "path": "mtp-NemoChonk-Flash-422B-A24B-Preview-MXFP4.gguf",
+          "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+          "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+          "size": 9437354304,
+          "sha256": "93dcf84e61e6549af0ecdb3f218a8ad85c6e13410ad28ffb0d6078e63e4ebf02",
+          "specType": "draft-mtp"
+        }
+      ],
+      "total_bytes": 193979513920,
+      "files": [
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-Q2_K-00001-of-00003.gguf",
+          "size": 80524656384,
+          "sha256": "5dbf8a2bd69c76e66c10c4ef4713d6e5aea3de5aefd300ba8e0fbed161f8b51f"
+        },
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-Q2_K-00002-of-00003.gguf",
+          "size": 79360428800,
+          "sha256": "449483bdc904891abcd1753f243c6c767764fd66445abcbae4b9383fd8983022"
+        },
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-Q2_K-00003-of-00003.gguf",
+          "size": 32237982304,
+          "sha256": "1db5c5ee083e4f97c24599c4f020ee9968fbbb75cba424b4261341b18bf552f7"
+        },
+        {
+          "path": "mmproj-NemoChonk-Flash-422B-A24B-Preview-Q8_0.gguf",
+          "size": 1856446432,
+          "sha256": "69a40f5f796cc887cc50f19219398a8c3da85df95c0ba2a4fa501af3512e3b4b"
+        }
+      ]
+    },
+    {
+      "name": "mistral-5-nemochonk-flash-422b-mxfp4",
+      "role": "Opt-in 512 GB Mac Studio flagship (or 256 GB Studio with custom wired GPU memory limit): ggml-org native MXFP4 3-shard GGUF of Mistral 5 NemoChonk-Flash-422B-A24B-Preview (233.34 GB native MXFP4 + 1.86 GB Q8_0 vision projector + optional 9.44 GB MXFP4 MTP drafter) on llama.cpp b13595.",
+      "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+      "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+      "engine": "llama.cpp",
+      "last_modified": "2026-12-19T10:44:48.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "other",
+      "license_name": "mistral-5-ecosystem-open-weight-license",
+      "base_model": [
+        "mistralai/NemoChonk-Flash-422B-A24B-Preview"
+      ],
+      "architectures": [
+        "MistralLarge5ForConditionalGeneration"
+      ],
+      "quantization": "MXFP4",
+      "answers": {
+        "label": "Mistral 5 NemoChonk-Flash 422B-A24B (512 GB · Native MXFP4 · Vision)",
+        "memory_gib": 252.0,
+        "context_tokens": 32768
+      },
+      "drafters": [
+        {
+          "id": "mistral-5-nemochonk-flash-422b-mtp-mxfp4",
+          "path": "mtp-NemoChonk-Flash-422B-A24B-Preview-MXFP4.gguf",
+          "repo": "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+          "revision": "0ae3ff0111b4c61970dbc979d863cb626a465179",
+          "size": 9437354304,
+          "sha256": "93dcf84e61e6549af0ecdb3f218a8ad85c6e13410ad28ffb0d6078e63e4ebf02",
+          "specType": "draft-mtp"
+        }
+      ],
+      "total_bytes": 235201133632,
+      "files": [
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-MXFP4-00001-of-00003.gguf",
+          "size": 98845376256,
+          "sha256": "b99aee8b758e19103b687a1f8404d747ce7c7a60214745b8b0235cc3b8cbc4e9"
+        },
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-MXFP4-00002-of-00003.gguf",
+          "size": 98826193664,
+          "sha256": "7e22b353c5f738161ba0a637bef88ecda761139e3ab076f176ceeb63828cbed6"
+        },
+        {
+          "path": "NemoChonk-Flash-422B-A24B-Preview-MXFP4-00003-of-00003.gguf",
+          "size": 35673117280,
+          "sha256": "b26ae2e422fd06e88257489a2d2ae50cda6ad30cd44469837f7098b9dd18e8b8"
+        },
+        {
+          "path": "mmproj-NemoChonk-Flash-422B-A24B-Preview-Q8_0.gguf",
+          "size": 1856446432,
+          "sha256": "69a40f5f796cc887cc50f19219398a8c3da85df95c0ba2a4fa501af3512e3b4b"
+        }
+      ]
+    },
+    {
+      "name": "lfm3-1.7b-dflash2",
+      "role": "Ultra-fast 1.7B LiquidAI LFM3 GGUF (1.10 GB, ~1.68 GB peak RAM) paired with LiquidAI LFM3-1.7B-DFlash2 block-16 drafter (206 MB, --spec-type draft-dflash2 --spec-draft-n-max 15) on bundled llama.cpp b13595 for 8 GB Macs, older PCs, and instant local replies.",
+      "repo": "LiquidAI/LFM3-1.7B-GGUF",
+      "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+      "engine": "llama.cpp",
+      "only": [
+        "LFM3-1.7B-Q4_K_M.gguf"
+      ],
+      "chat_template_context": {},
+      "answers": {
+        "label": "Liquid LFM3 1.7B (Ultra-Fast · DFlash 2)",
+        "memory_gib": 1.8,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-20T00:00:00.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "other",
+      "license_name": "lfm1.0",
+      "base_model": [
+        "LiquidAI/LFM3-1.7B"
+      ],
+      "architectures": [
+        "Lfm3ForCausalLM"
+      ],
+      "quantization": "Q4_K_M",
+      "drafters": [
+        {
+          "id": "lfm3-1.7b-dflash2-q4-k-m",
+          "path": "LFM3-1.7B-DFlash2-Q4_K_M.gguf",
+          "repo": "LiquidAI/LFM3-1.7B-DFlash2-GGUF",
+          "revision": "d061c25fbbc1c516a1e0ff077e0195bf860d2277",
+          "size": 206208736,
+          "sha256": "1cc8d1243dbf03d7c3e11e29293f809db664dc3f54724a3561e2c30373569204",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 1099627808,
+      "files": [
+        {
+          "path": "LFM3-1.7B-Q4_K_M.gguf",
+          "size": 1099627808,
+          "sha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+        }
+      ]
+    },
+    {
+      "name": "lfm3-vl-2b-dflash2",
+      "role": "Ultra-fast 2B multimodal LiquidAI LFM3-VL GGUF (1.10 GB + 203 MB Q8_0 vision projector, ~2.2 GB peak RAM) paired with LiquidAI LFM3-VL-2B-DFlash2 block-16 drafter (206 MB, --spec-type draft-dflash2 --spec-draft-n-max 15) on bundled llama.cpp b13595.",
+      "repo": "LiquidAI/LFM3-VL-2B-GGUF",
+      "revision": "1add221a5ea6c047fcf1eaaf2d247939d7cf8849",
+      "engine": "llama.cpp",
+      "only": [
+        "LFM3-VL-2B-Q4_K_M.gguf",
+        "mmproj-LFM3-VL-2B-Q8_0.gguf"
+      ],
+      "chat_template_context": {},
+      "answers": {
+        "label": "Liquid LFM3-VL 2B (Fast Vision · DFlash 2)",
+        "memory_gib": 2.4,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-20T00:00:00.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "other",
+      "license_name": "lfm1.0",
+      "base_model": [
+        "LiquidAI/LFM3-VL-2B"
+      ],
+      "architectures": [
+        "Lfm3VlForConditionalGeneration"
+      ],
+      "quantization": "Q4_K_M",
+      "drafters": [
+        {
+          "id": "lfm3-vl-2b-dflash2-q4-k-m",
+          "path": "LFM3-VL-2B-DFlash2-Q4_K_M.gguf",
+          "repo": "LiquidAI/LFM3-VL-2B-DFlash2-GGUF",
+          "revision": "029d22bdaef815fd6ec44e9a6b01521b947a1729",
+          "size": 206208800,
+          "sha256": "da5ad8f9a458a5efafe19354751ce9f98f58d01cc369c49ff43a3276311a0ec4",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 1302659680,
+      "files": [
+        {
+          "path": "LFM3-VL-2B-Q4_K_M.gguf",
+          "size": 1099627808,
+          "sha256": "56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb"
+        },
+        {
+          "path": "mmproj-LFM3-VL-2B-Q8_0.gguf",
+          "size": 203031872,
+          "sha256": "c5c5b58d544a18da919172d2d0368090ea1a4a351b6feb7f8a326a264a5918ab"
+        }
+      ]
+    },
+    {
+      "name": "gemma-4-e4b-gguf",
+      "role": "Compact multimodal 4B Gemma 4 E4B GGUF (4.59 GB Q4_0 + 560 MB Q8_0 vision projector + optional 60 MB Q4_0 MTP drafter, Apache-2.0) tailored for Ryzen 780M/890M integrated graphics, 6-8 GB GPUs, and 12-16 GB laptops.",
+      "repo": "ggml-org/gemma-4-E4B-it-GGUF",
+      "revision": "8903cb408c7df39cde2ed15fac397e6d7be92951",
+      "engine": "llama.cpp",
+      "only": [
+        "gemma-4-E4B-it-Q4_0.gguf",
+        "mmproj-gemma-4-E4B-it-Q8_0.gguf"
+      ],
+      "chat_template_context": {},
+      "answers": {
+        "label": "Gemma 4 E4B (iGPU & 6 GB GPU · Vision)",
+        "memory_gib": 6.0,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-11-12T09:56:59.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "google/gemma-4-E4B-it"
+      ],
+      "architectures": [
+        "Gemma4ForConditionalGeneration"
+      ],
+      "quantization": "Q4_0",
+      "drafters": [
+        {
+          "id": "gemma-4-e4b-mtp-q4-0",
+          "path": "mtp-gemma-4-E4B-it-Q4_0.gguf",
+          "repo": "ggml-org/gemma-4-E4B-it-GGUF",
+          "revision": "8903cb408c7df39cde2ed15fac397e6d7be92951",
+          "size": 59678240,
+          "sha256": "d19a11e4fd5019967d9296f77f4d3e139c8903909f70c3a9cf009c9af4b9b88d",
+          "specType": "draft-mtp"
+        }
+      ],
+      "total_bytes": 5150682240,
+      "files": [
+        {
+          "path": "gemma-4-E4B-it-Q4_0.gguf",
+          "size": 4590807392,
+          "sha256": "a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2"
+        },
+        {
+          "path": "mmproj-gemma-4-E4B-it-Q8_0.gguf",
+          "size": 559874848,
+          "sha256": "9257f21a0f5358204b4a612cff83fad2e56412f4f607f0049331ce60c0cf9d34"
+        }
+      ]
+    },
+    {
+      "name": "qwen35-9b-gguf",
+      "role": "Dedicated everyday multimodal chat & tool-calling Qwen 3.5 9B profile (Unsloth UD-Q4_K_XL 5.97 GB + F16 vision projector 918 MB, Apache-2.0, thinking enabled, no rewriter grammar) tailored for 8 GB VRAM GPUs (RTX 3060 Ti/4060, RX 6600) and 16 GB iGPU PCs.",
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+      "engine": "llama.cpp",
+      "only": [
+        "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+        "mmproj-F16.gguf"
+      ],
+      "vendor_files": {
+        "from": "small-lead-base",
+        "paths": [
+          "chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen 3.5 9B (8 GB GPU · Vision · UD-Q4_K_XL)",
+        "memory_gib": 7.8,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-03-02T14:08:36.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen3.5-9B"
+      ],
+      "architectures": [
+        "Qwen3_5ForConditionalGeneration"
+      ],
+      "quantization": "UD-Q4_K_XL",
+      "total_bytes": 6884269420,
+      "files": [
+        {
+          "path": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+          "size": 5966095584,
+          "sha256": "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 918166080,
+          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+        },
+        {
+          "path": "chat_template.jinja",
+          "size": 7756,
+          "sha256": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+          "from": "small-lead-base"
+        }
+      ]
+    },
+    {
+      "name": "qwen4-35b-a3b-ora-2.6bpw",
+      "role": "Standout 16 GB GPU coding MoE: Ora Computing 2.6bpw mixed-sensitivity Qwen4 35B-A3B (11.87 GB GPU core + 11.52 GB SSD-streamed Engram shard = 23.39 GB; 97.9% accuracy retention, 59 tok/s on NVIDIA T4 with MTP, Apache-2.0) + optional DFlash 2 drafter on llama.cpp b13595.",
+      "repo": "oracomputing/Qwen4-35B-A3B-Ora-GGUF",
+      "revision": "9ec7eff2ded6ad0ed4b62ed43c0de63f1065e07b",
+      "engine": "llama.cpp",
+      "vendor_files": {
+        "from": "qwen4-35b-a3b-base",
+        "paths": [
+          "tokenizer-compat/chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen4 35B-A3B (16 GB GPU Coding · Ora 2.6bpw)",
+        "memory_gib": 13.0,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-18T00:00:00.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": "Ora-2.6bpw",
+      "drafters": [
+        {
+          "id": "qwen4-35b-a3b-dflash2-gguf",
+          "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+          "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+          "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+          "size": 240356608,
+          "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 23388872793,
+      "files": [
+        {
+          "path": "Qwen4-35B-A3B-Ora-2.6bpw-00001-of-00002.gguf",
+          "size": 11868602656,
+          "sha256": "76d60580d7a213024e579e729b12a2d9405ed359b08aa3073ef8094617738558"
+        },
+        {
+          "path": "Qwen4-35B-A3B-Ora-2.6bpw-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        },
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "from": "qwen4-35b-a3b-base"
+        }
+      ]
+    },
+    {
+      "name": "qwen4-35b-a3b-ora-3.5bpw",
+      "role": "High-accuracy 20-24 GB GPU coding MoE: Ora Computing 3.5bpw mixed-sensitivity Qwen4 35B-A3B (15.49 GB GPU core + 11.52 GB SSD-streamed Engram shard = 27.01 GB; 99.7% accuracy retention, 128 tok/s on NVIDIA A10G with MTP, Apache-2.0) + optional DFlash 2 drafter on llama.cpp b13595.",
+      "repo": "oracomputing/Qwen4-35B-A3B-Ora-GGUF",
+      "revision": "9ec7eff2ded6ad0ed4b62ed43c0de63f1065e07b",
+      "engine": "llama.cpp",
+      "vendor_files": {
+        "from": "qwen4-35b-a3b-base",
+        "paths": [
+          "tokenizer-compat/chat_template.jinja"
+        ]
+      },
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen4 35B-A3B (24 GB GPU Coding · Ora 3.5bpw)",
+        "memory_gib": 16.5,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-18T00:00:00.000Z",
+      "min_engine_build": 13468,
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen4-35B-A3B"
+      ],
+      "architectures": [
+        "Qwen4MoeForConditionalGeneration"
+      ],
+      "quantization": "Ora-3.5bpw",
+      "drafters": [
+        {
+          "id": "qwen4-35b-a3b-dflash2-gguf",
+          "path": "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
+          "repo": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+          "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
+          "size": 240356608,
+          "sha256": "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
+          "specType": "draft-dflash2"
+        }
+      ],
+      "total_bytes": 27007443033,
+      "files": [
+        {
+          "path": "Qwen4-35B-A3B-Ora-3.5bpw-00001-of-00002.gguf",
+          "size": 15487172896,
+          "sha256": "3073cfd6b0e88d4ee3130ce0dcf8cc6a2b472fe92a6e2f3ec15c44ea2ef9c857"
+        },
+        {
+          "path": "Qwen4-35B-A3B-Ora-3.5bpw-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        },
+        {
+          "path": "chat_template.jinja",
+          "remote_path": "tokenizer-compat/chat_template.jinja",
+          "size": 11897,
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "from": "qwen4-35b-a3b-base"
+        }
+      ]
+    },
+    {
+      "name": "qwen38-27b-ud-q4-k-m",
+      "role": "Cross-OS dense 27B coding & vision GGUF for 24-32 GB Windows/Linux GPUs and 32 GB+ Macs: Unsloth Qwen3.8-27B UD-Q4_K_M (16.56 GB) + F16 vision projector (928 MB, Apache-2.0) on llama.cpp b13595.",
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+      "engine": "llama.cpp",
+      "chat_template_context": {},
+      "answers": {
+        "label": "Qwen 3.8 27B (24-32 GB GPU · Vision · UD-Q4_K_M)",
+        "memory_gib": 19.5,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-11-18T00:00:00.000Z",
+      "gated": false,
+      "license": "apache-2.0",
+      "license_name": null,
+      "base_model": [
+        "Qwen/Qwen3.8-27B"
+      ],
+      "architectures": [
+        "Qwen3_8ForConditionalGeneration"
+      ],
+      "quantization": "UD-Q4_K_M",
+      "total_bytes": 17491867232,
+      "files": [
+        {
+          "path": "Qwen3.8-27B-UD-Q4_K_M.gguf",
+          "size": 16564259744,
+          "sha256": "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529"
+        },
+        {
+          "path": "mmproj-F16.gguf",
+          "size": 927607488,
+          "sha256": "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"
+        }
+      ]
+    },
+    {
+      "name": "mistral-5-nemochonk-nano-95b-dmix-q3",
+      "role": "48 GB workstation & 48-64 GB Mac MoE flagship: Me-Daniel DMix-Q3_K_S GGUF of Mistral 5 NemoChonk-Nano 95B-A7B (41.08 GB single file, ~39.1 GiB at 32K on RTX PRO 6000, KL 0.0460, text-only) on llama.cpp b13595.",
+      "repo": "Me-Daniel/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "revision": "ae9edce8531f4e5d086a6a738e76035883ab0d46",
+      "engine": "llama.cpp",
+      "min_engine_build": 13468,
+      "chat_template_context": {},
+      "answers": {
+        "label": "Mistral 5 NemoChonk-Nano 95B (48 GB GPU · DMix-Q3_K_S)",
+        "memory_gib": 42.5,
+        "context_tokens": 32768
+      },
+      "last_modified": "2026-12-20T00:00:00.000Z",
+      "gated": false,
+      "license": "other",
+      "license_name": "mistral-5-ecosystem-open-weight-license",
+      "base_model": [
+        "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+      ],
+      "architectures": [
+        "MistralLarge5ForConditionalGeneration"
+      ],
+      "quantization": "DMix-Q3_K_S",
+      "total_bytes": 41081469408,
+      "files": [
+        {
+          "path": "NemoChonk-Nano-95B-A7B-Preview-41.4G-DMix-Q3_K_S.gguf",
+          "size": 41081469408,
+          "sha256": "b86713fc1433acacdaebc9b609e30c65f55a4f6c083042690d3812d7e82d5794"
         }
       ]
     }

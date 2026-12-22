@@ -78,7 +78,11 @@ pub const WELL_KNOWN_LOCAL_SERVERS: &[(&str, u16, &str)] = &[
     ("LM Studio", 1234, "LM Studio OpenAI + /api/v0/models"),
     ("mlx-serve", 11234, "mlx-serve OpenAI + /health"),
     ("Splash", 8000, "Splash / vLLM / oMLX / muse-inference"),
-    (GENERIC_SERVER, 8080, "llama-server / TensorFold / Basalt"),
+    (
+        GENERIC_SERVER,
+        8080,
+        "llama-server / Gufo / OpenVINO / Loom / TensorFold / Basalt / Strata / Kinetic",
+    ),
     ("Jan", 1337, "Jan local API"),
     ("SGLang", 30000, "SGLang local API"),
 ];

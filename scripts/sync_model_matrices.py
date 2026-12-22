@@ -39,7 +39,13 @@ def validate_matrices(allowed: dict, recommended: dict) -> list[str]:
             if mid not in tier_allowed: errs.append(f"SUBSET VIOLATION: tier '{tid}' recommends '{mid}' which is NOT in its allowedModelIds"); continue
             m = models[mid]
             if m["minRamGiB"] > at["maxRamGiB"]: errs.append(f"RAM VIOLATION: tier '{tid}' maxRam={at['maxRamGiB']} < '{mid}' minRam={m['minRamGiB']}")
-            eff_vram = int(at["maxRamGiB"] * 0.75) if at["platform"] in ("macos", "ios") else at["minVramGiB"]
+            eff_vram = (
+                int(at["maxRamGiB"] * 0.75)
+                if at["platform"] in ("macos", "ios")
+                else int(at["minRamGiB"] * 0.75)
+                if "-apu-" in at["tierId"]
+                else at["minVramGiB"]
+            )
             if m["minVramGiB"] > 0 and eff_vram < m["minVramGiB"]: errs.append(f"VRAM VIOLATION: tier '{tid}' effVram={eff_vram} < '{mid}' minVram={m['minVramGiB']}")
             if m["minChipTier"] > at["minChipTier"] and at["platform"] == "macos" and at["maxRamGiB"] < 64:
                 errs.append(f"CHIP TIER VIOLATION: tier '{tid}' chipTier={at['minChipTier']} < '{mid}' {m['minChipTier']}")

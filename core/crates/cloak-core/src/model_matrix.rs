@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use crate::models::{GpuBackend, detect_gpu_backend, detect_linux_vram_bytes, detect_system_memory_gib};
+use crate::models::{GpuBackend, detect_gpu_backend, detect_gpu_vram_bytes, detect_system_memory_gib};
 use crate::provider_catalog::{CATALOG_SIGNING_PUBKEYS_ED25519, CATALOG_TRUST_GENERATION, compare_catalog_revisions, is_production_accepted_pubkey};
 use crate::security_profile::SecurityProfile;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
@@ -71,7 +71,7 @@ pub fn backend_wire_name(b: GpuBackend) -> &'static str { match b { GpuBackend::
         GpuBackend::Rocm => "rocm", GpuBackend::Vulkan => "vulkan", GpuBackend::CpuAvx2 | GpuBackend::CpuArm64 => "cpu", } }
 pub fn detect_host_machine_spec(free_disk_bytes: Option<u64>, chip_tier: u8) -> MachineSpecQuery {
     let ram_gib = detect_system_memory_gib().unwrap_or(16).min(u32::MAX as u64) as u32;
-    let vram_gib = detect_linux_vram_bytes().map(|b| (b / (1024 * 1024 * 1024)) as u32); MachineSpecQuery {
+    let vram_gib = detect_gpu_vram_bytes().map(|b| (b / (1024 * 1024 * 1024)) as u32); MachineSpecQuery {
         platform: current_platform_name().into(), ram_gib, vram_gib, backend: Some(backend_wire_name(detect_gpu_backend()).into()),
         chip_tier, free_disk_gib: free_disk_bytes.map(|b| (b / 1_000_000_000) as u32), } }
 pub fn validate_matrix_pair(allowed: &AllowedModelMatrix, recommended: &RecommendedModelMatrix) -> Result<(), String> {
@@ -207,9 +207,14 @@ pub fn resolve_machine_model_matrix(allowed: &AllowedModelMatrix, recommended: &
     let model_map: HashMap<&str, &MatrixModelEntry> = allowed.models.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut roles_for_model: HashMap<&str, Vec<String>> = HashMap::new();
     if let Some(rt) = rec_tier { for (role, mid) in &rt.by_role { roles_for_model.entry(mid.as_str()).or_default().push(role.clone()); } }
+    let model_vram_budget = if matched_tier.tier_id.contains("-apu-") && eff_vram == 0 {
+        ((query.ram_gib as f64) * 0.75) as u32
+    } else {
+        eff_vram
+    };
     let mut allowed_models = Vec::new(); let mut recommended_models = Vec::new(); let mut disk_constrained_ids = Vec::new();
     for mid in &matched_tier.allowed_model_ids { let Some(&m) = model_map.get(mid.as_str()) else { continue };
-        let fits_ram = query.ram_gib >= m.min_ram_gib; let fits_vram = m.min_vram_gib == 0 || eff_vram >= m.min_vram_gib;
+        let fits_ram = query.ram_gib >= m.min_ram_gib; let fits_vram = m.min_vram_gib == 0 || model_vram_budget >= m.min_vram_gib;
         let fits_disk = query.free_disk_gib.is_none_or(|d| d >= m.min_free_disk_gib);
         if !fits_disk { disk_constrained_ids.push(m.id.clone()); }
         let mut r_roles = roles_for_model.get(m.id.as_str()).cloned().unwrap_or_default(); r_roles.sort();
