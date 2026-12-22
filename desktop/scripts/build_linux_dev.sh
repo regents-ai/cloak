@@ -234,8 +234,10 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
 
   TOR_STATUS="skipped (local tor binary not found)"
   TOR_CANDIDATES=()
+  explicit_tor=""
   if [ -n "${CLOAK_TOR_DIR:-}" ]; then
-    TOR_CANDIDATES+=("$CLOAK_TOR_DIR/tor")
+    explicit_tor="${CLOAK_TOR_DIR%/}/tor"
+    TOR_CANDIDATES+=("$explicit_tor")
   fi
   TOR_CANDIDATES+=(
     "$ROOT/desktop/packaging/assets/tor/tor"
@@ -245,13 +247,16 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     TOR_CANDIDATES+=("/usr/bin/tor")
   fi
   for tor_src in "${TOR_CANDIDATES[@]}"; do
-    if [ -f "$tor_src" ] && [ -x "$tor_src" ]; then
+    if [[ -f "$tor_src" && ( -x "$tor_src" || "$tor_src" == "$explicit_tor" ) ]]; then
       install -m 0755 "$tor_src" "$APPDIR/usr/bin/tor"
-      for lib in "${tor_src%/*}"/libevent*.so*; do
-        if [ -f "$lib" ]; then
-          install -m 0644 "$lib" "$APPDIR/usr/lib/regents-cloak/"
-        fi
-      done
+      tor_dir="${tor_src%/*}"
+      if [ "$tor_dir" != "/usr/bin" ]; then
+        for lib in "$tor_dir"/lib{event*,ssl,crypto,z,zstd,lzma,seccomp}.so*; do
+          if [ -f "$lib" ]; then
+            install -m 0644 "$lib" "$APPDIR/usr/lib/regents-cloak/"
+          fi
+        done
+      fi
       TOR_STATUS="staged from $tor_src -> usr/bin/tor"
       break
     fi
@@ -324,16 +329,6 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
       fi
     fi
   fi
-
-  if [ -n "${CLOAK_TOR_DIR:-}" ] && [ -f "$CLOAK_TOR_DIR/tor" ]; then
-    mkdir -p "$APPDIR/usr/lib/regents-cloak/tor"
-    install -m 0755 "$CLOAK_TOR_DIR/tor" "$APPDIR/usr/lib/regents-cloak/tor/tor"
-    for lib in "$CLOAK_TOR_DIR/"*.so*; do
-      if [ -f "$lib" ]; then
-        install -m 0755 "$lib" "$APPDIR/usr/lib/regents-cloak/tor/$(basename "$lib")"
-      fi
-    done
-  fi
 fi
 
 echo "    tor : ${TOR_STATUS}"
@@ -375,7 +370,6 @@ candidates = [
     manifest_dir / "web-tools/cloak-web",
     manifest_dir / "web-tools/firecrawl-local",
     manifest_dir / "llama-runtime/llama-server",
-    manifest_dir / "tor/tor",
 ]
 llama_dir = manifest_dir / "llama-runtime"
 if llama_dir.is_dir():
@@ -383,29 +377,62 @@ if llama_dir.is_dir():
         if lib.is_file() and not lib.is_symlink():
             candidates.append(lib)
 pins = []
+seen_parts = set()
 for target in candidates:
     if target.is_file():
+        part = target.name.replace("-", "_")
+        if part in seen_parts:
+            continue
         rel = os.path.relpath(target, manifest_dir).replace(os.sep, "/")
         pins.append({
-            "part": target.name.replace("-", "_"),
+            "part": part,
             "path": rel,
             "sha256": sha256_file(target),
         })
+        seen_parts.add(part)
+
+def normalize_pack(pack: dict) -> dict:
+    norm = dict(pack)
+    for src, dst in (
+        ("archive_url", "archiveUrl"),
+        ("archive_size", "archiveSize"),
+        ("archive_sha256", "archiveSha256"),
+        ("target_os", "targetOs"),
+        ("target_arch", "targetArch"),
+    ):
+        if src in norm and dst not in norm:
+            norm[dst] = norm.pop(src)
+    return norm
 
 runtime_packs = []
+seen_packs = set()
+
+def merge_runtime_doc(doc: dict) -> None:
+    for extra_pin in doc.get("pins") or []:
+        if isinstance(extra_pin, dict):
+            part = extra_pin.get("part")
+            if part and part not in seen_parts:
+                pins.append(extra_pin)
+                seen_parts.add(part)
+    raw_packs = list(doc.get("runtimePacks") or []) + list(doc.get("runtime_packs") or [])
+    for pack in raw_packs:
+        if isinstance(pack, dict):
+            pid = pack.get("id")
+            if pid and pid not in seen_packs:
+                runtime_packs.append(normalize_pack(pack))
+                seen_packs.add(pid)
+
 if packs_manifest_arg.strip():
     pm_path = Path(packs_manifest_arg.strip())
     if not pm_path.is_file():
         raise SystemExit(f"missing --runtime-packs-manifest file: {pm_path}")
-    pm = json.loads(pm_path.read_text(encoding="utf-8"))
-    seen_parts = {p["part"] for p in pins}
-    for extra_pin in pm.get("pins", []):
-        if isinstance(extra_pin, dict) and extra_pin.get("part") not in seen_parts:
-            pins.append(extra_pin)
-            seen_parts.add(extra_pin.get("part"))
-    for pack in pm.get("runtimePacks", pm.get("runtime_packs", [])):
-        if isinstance(pack, dict):
-            runtime_packs.append(pack)
+    merge_runtime_doc(json.loads(pm_path.read_text(encoding="utf-8")))
+
+fragments = (os.environ.get("CLOAK_RUNTIME_PACK_FRAGMENTS_DIR") or "").strip()
+if fragments:
+    for frag_path in sorted(Path(fragments).glob("*.manifest-fragment.json")):
+        if frag_path.is_file():
+            merge_runtime_doc(json.loads(frag_path.read_text(encoding="utf-8")))
 
 manifest = {
     "channel": channel,
