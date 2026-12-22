@@ -3,6 +3,29 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.11.11</title>
+            <pubDate>Mon, 21 Dec 2026 21:14:09 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1766</sparkle:version>
+            <sparkle:shortVersionString>0.11.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.11 for Mac
+
+- Adds Arcium Blackthorn GPU-CC attestation, Monerium SEPA/EURe, NostrFace P2P catalog, and adaptive local inference.
+- Upgrades Wallet-Signer USB HID & Safe passkeys, Cloak Agent structured tools, and Darkbloom/NEAR/Pearl/Yukon/Visa.
+- Adds Aztec/Zama/SEAL private rail upgrades, Taskmarket 500 MiB media staging, and 70x faster Yukon 1k-row lists.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Regents-Cloak-0.11.11-1766.dmg" length="123522548" type="application/octet-stream" sparkle:edSignature="LfxlrhJ6VmH8Hf23RPKlFZb75mrwhy/iDfNRmIxT0NjMAPP7+KFXW6MFLnZlEUht7w5GhZMOF81nn8oVkTpKBw=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1710.delta" sparkle:deltaFrom="1710" length="28643546" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="SxSSkynIKtbaW2IzrGEDRodUnEDB/fykxb7KLP4oxH479cDfmyCs06io4U/XJoT3+sZiynXoHDq06WNneOpMCw=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1704.delta" sparkle:deltaFrom="1704" length="53337520" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="7nBCE3Cep5yAMnt08FJh6+RMJehn5yGTpXWtGScQ+Mi7oPJA6zwv0qMTsQxrTMM9EHwDaY9UHyZQHFut1Vk4Bg=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1703.delta" sparkle:deltaFrom="1703" length="53335171" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="DQO7hq6YHJzIvJpsZIDgaGim5WTXUWAZDu49zG4Q/oY0qmZoWB9w8i+oUlvXXpQMFPE9w0RaBMshLv+bhCmYDw=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.11.10</title>
             <pubDate>Mon, 21 Dec 2026 17:15:09 -0500</pubDate>
             <link>https://regents.sh/cloak</link>
