@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Saved chats remember the selected model after an interrupted first answer. Viewing history no longer checks the keyring on every refresh.
 - Retry save now remembers a failed request to start saving a chat. You can retry without resending the question.
 
 - Fixed a crash when the first local answer finished. Chat now groups tools, model details and conversation actions in menus.

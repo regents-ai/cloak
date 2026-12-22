@@ -113,7 +113,25 @@ struct GateSessionBucket {
     records: Vec<GateRecordEntry>,
     ram_bytes: usize,
     disk_bytes: u64,
+    backing: Option<SecretBacking>,
     last_error: Option<String>,
+}
+
+// Read the sealed header only when loading or writing history. UI snapshots must never
+// probe the system keyring, which can launch a process and block the service lock.
+fn sealed_file_stats(path: &Path) -> (u64, Option<SecretBacking>) {
+    use std::io::Read as _;
+
+    let Ok(mut file) = fs::File::open(path) else {
+        return (0, None);
+    };
+    let bytes = file.metadata().map_or(0, |m| m.len());
+    let mut header = [0; 8];
+    let backing = file
+        .read_exact(&mut header)
+        .ok()
+        .and_then(|()| SecretStore::envelope_backing(&header));
+    (bytes, backing)
 }
 
 fn record_bytes(payload: &str) -> usize {
@@ -405,6 +423,7 @@ impl HostGateStore {
             prev_seq = record.seq;
             ram_bytes += record_bytes(&record.payload_json);
         }
+        let (disk_bytes, backing) = sealed_file_stats(path);
         let bucket = GateSessionBucket {
             retention: GateSessionRetention::SavedEncrypted,
             writer_token: format!("writer-{id}"),
@@ -412,7 +431,8 @@ impl HostGateStore {
             last_seq: payload.last_seq,
             records: payload.records,
             ram_bytes,
-            disk_bytes: fs::metadata(path).map_or(0, |meta| meta.len()),
+            disk_bytes,
+            backing,
             last_error: None,
         };
         self.sessions.insert(id, bucket);
@@ -491,15 +511,18 @@ impl HostGateStore {
         Ok(safe_id)
     }
 
-    pub(crate) fn backing_label(&self, retention: GateSessionRetention) -> String {
+    fn backing_label(retention: GateSessionRetention, backing: Option<SecretBacking>) -> String {
         match retention {
             GateSessionRetention::UnsavedRamOnly => "RAM only · 0 bytes on disk".into(),
-            GateSessionRetention::SavedEncrypted => match self.secret_store.backing() {
-                SecretBacking::MacosKeychain => "Encrypted · macOS Keychain (AEAD)".into(),
-                SecretBacking::WindowsDpapi => "Encrypted · Windows DPAPI (AEAD)".into(),
-                SecretBacking::SecretService => "Encrypted · Secret Service (AEAD)".into(),
-                SecretBacking::PassphraseDerived => "Encrypted · Passphrase key (AEAD)".into(),
-                SecretBacking::LocalKeyFile => "Encrypted · Local sealed key (AEAD)".into(),
+            GateSessionRetention::SavedEncrypted => match backing {
+                None => "Encrypted history".into(),
+                Some(SecretBacking::MacosKeychain) => "Encrypted · macOS Keychain (AEAD)".into(),
+                Some(SecretBacking::WindowsDpapi) => "Encrypted · Windows DPAPI (AEAD)".into(),
+                Some(SecretBacking::SecretService) => "Encrypted · Secret Service (AEAD)".into(),
+                Some(SecretBacking::PassphraseDerived) => {
+                    "Encrypted · Passphrase key (AEAD)".into()
+                }
+                Some(SecretBacking::LocalKeyFile) => "Encrypted · Local sealed key (AEAD)".into(),
             },
         }
     }
@@ -523,6 +546,7 @@ impl HostGateStore {
                 records: Vec::new(),
                 ram_bytes: 0,
                 disk_bytes: 0,
+                backing: None,
                 last_error: None,
             });
         Ok((b.writer_token.clone(), b.epoch))
@@ -546,6 +570,7 @@ impl HostGateStore {
             let bucket = self.bucket_mut(session_id)?;
             bucket.retention = retention;
             bucket.disk_bytes = 0;
+            bucket.backing = None;
             bucket.last_error = None;
             return Ok(());
         }
@@ -778,7 +803,7 @@ impl HostGateStore {
             backing_label: if last_error.is_some() {
                 "Save error · kept in RAM only".into()
             } else {
-                self.backing_label(retention)
+                Self::backing_label(retention, bucket.and_then(|b| b.backing))
             },
             record_count: bucket.map_or(0, |bucket| bucket.records.len()),
             last_seq: bucket.map_or(0, |bucket| bucket.last_seq),
@@ -828,7 +853,7 @@ impl HostGateStore {
         self.save_json(&path, &payload, aad.as_bytes())
             .map_err(|err| self.storage_error(session_id, err))?;
         let bucket = self.bucket_mut(session_id)?;
-        bucket.disk_bytes = fs::metadata(path).map_or(0, |meta| meta.len());
+        (bucket.disk_bytes, bucket.backing) = sealed_file_stats(&path);
         bucket.last_error = None;
         Ok(())
     }

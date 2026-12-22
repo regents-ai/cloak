@@ -20,7 +20,7 @@ use super::gate_store::{GateSessionRetention, HostGateStore};
 use super::project_commit::{ProjectCommit, ReviewState};
 use super::{
     AgentRunState, ChatAttachment, ChatGuard, ChatMode, ConversationThread, GateRecordKind,
-    LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord, TurnNearProof,
+    LocalModelChoice, MessageCompletionStatus, PersistedAttachmentRecord, RouteLock, TurnNearProof,
     TurnSubmissionOutcome, WorkspaceAgentSnapshot, WorkspaceAgentState, WorkspaceMessage,
     finish_ws_update, new_empty_thread, reconstruct_thread_from_records, sha256_hex, short_now,
     validate_agent_attachments,
@@ -269,6 +269,8 @@ pub(crate) struct PersistedPartialTurn {
     pub asst_msg_id: u64,
     pub asst_text: String,
     pub mode: ChatMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteLock>,
     pub stream_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_status: Option<MessageCompletionStatus>,
@@ -875,6 +877,17 @@ fn restore_partial_turn_onto_thread(
         pt.completion_status
             .get_or_insert(MessageCompletionStatus::Interrupted);
     }
+    // Before the first answer there may be no completed turn to restore the route from.
+    if t.messages.is_empty()
+        && t.locked_route.is_none()
+        && let Some(route) = &pt.route
+    {
+        t.mode = pt.mode;
+        t.selected_route_id.clone_from(&route.route_id);
+        t.selected_model_id.clone_from(&route.model_id);
+        t.selected_model.clone_from(&route.model_name);
+        t.locked_route = Some(route.clone());
+    }
     pt.ensure_messages(t);
     if !pt.completed {
         // A tool can finish before the first answer token. A missing reply
@@ -1256,6 +1269,7 @@ fn capture_partial_turn_from_thread(
         asst_msg_id,
         asst_text,
         mode: t.mode,
+        route: t.locked_route.clone(),
         stream_seq,
         completion_status,
         completed: false,

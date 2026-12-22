@@ -3654,7 +3654,7 @@ impl DesktopService {
         {
             let _ = self.refresh_local_models_off_lock();
         }
-        let mut g = self.lock_inner();
+        let mut g = self.lock_active_chat_writer();
         let profile = wire_to_profile(&g.meta.security_profile);
         let offline = g.meta.offline_session_enforced;
         let def = route_by_id(route_id);
@@ -3681,9 +3681,14 @@ impl DesktopService {
             .workspace_agent
             .resolve_explicit_selection(route_id, model_id, model_name);
         let mut route_applied = false;
+        let mut save_selection = false;
         if let Some(t) = g.workspace_agent.active_thread_mut() {
             let empty_local = route_id == "local" && t.has_unselected_local_lock();
             if empty_local || t.locked_route.is_none() {
+                save_selection = t.saved
+                    && (t.selected_route_id != route_id
+                        || t.selected_model_id != chosen.model_id
+                        || t.selected_model != chosen.display_name);
                 if empty_local {
                     t.apply_local_model(chosen.model_id.clone(), chosen.display_name.clone());
                 } else {
@@ -3730,6 +3735,11 @@ impl DesktopService {
             displaced = g.workspace_agent.take_agent_session(&active_id);
             g.workspace_agent.sync_worker_contract_for_active();
             g.workspace_agent.bump_search_revision();
+            if save_selection {
+                g = self.save_chat(g, &active_id, |g| {
+                    g.workspace_agent.persist_thread_meta(&active_id)
+                });
+            }
         }
         let snap = finish_ws_update(&mut g, None);
         drop(g);
@@ -4137,7 +4147,16 @@ impl DesktopService {
         target_thread_id: Option<&str>,
         expected_service_gen: Option<u64>,
     ) -> Result<WorkspaceAgentSnapshot, String> {
-        let pinned_gen = {
+        // Import can take seconds. A later choice in this thread takes precedence.
+        let selection = |t: &ConversationThread| {
+            (
+                t.active_run_generation,
+                t.selected_route_id.clone(),
+                t.selected_model_id.clone(),
+                t.selected_model.clone(),
+            )
+        };
+        let (pinned_gen, original) = {
             let g = self.lock_inner();
             if g.meta.locked {
                 return Err("Unlock Cloak before importing a local model.".into());
@@ -4147,7 +4166,10 @@ impl DesktopService {
             {
                 return Err("Session changed before local model import started.".into());
             }
-            expected_service_gen.unwrap_or(g.meta.service_generation)
+            let original = target_thread_id
+                .and_then(|id| g.workspace_agent.thread_by_id(id))
+                .map(selection);
+            (g.meta.service_generation, original)
         };
         let trimmed = path.trim();
         let res = if trimmed.is_empty() {
@@ -4174,6 +4196,7 @@ impl DesktopService {
                     && gen_ok
                     && let Some(tid) = target_thread_id
                     && let Some(t) = g.workspace_agent.thread_mut_by_id(tid)
+                    && original.as_ref() == Some(&selection(t))
                     && !t.run_state.is_active()
                     && !matches!(t.run_state, AgentRunState::AwaitingApproval { .. })
                 {
@@ -4192,29 +4215,28 @@ impl DesktopService {
             .unwrap_or_else(|| "Imported Local GGUF".into());
         let (_, display_label) = imported_model_labels(&entry.model_id, &canon);
 
-        {
-            let mut g = self.lock_inner();
-            let gen_ok = g.meta.service_generation == pinned_gen;
+        if let Some(tid) = target_thread_id {
+            let mut g = self.lock_chat_writer(tid);
             if !g.meta.locked
-                && gen_ok
-                && let Some(tid) = target_thread_id
+                && g.meta.service_generation == pinned_gen
                 && let Some(t) = g.workspace_agent.thread_mut_by_id(tid)
+                && original.as_ref() == Some(&selection(t))
+                && (t.locked_route.is_none() || t.has_unselected_local_lock())
             {
-                if t.locked_route.is_none() || t.has_unselected_local_lock() {
-                    t.apply_local_model(Some(entry.model_id), display_label);
-                }
+                t.apply_local_model(Some(entry.model_id), display_label);
                 if t.staged_patch.is_none()
                     && matches!(t.run_state, AgentRunState::NeedsReview { .. })
                 {
                     t.run_state = AgentRunState::Ready;
                 }
                 t.last_submission_rejected = None;
-                t.log_event(
-                    "model",
-                    format!("Imported local model '{label}' offline (zero network traffic)."),
-                );
+                t.log_event("model", format!("Imported local model '{label}' offline."));
+                let saved = t.saved;
                 if g.workspace_agent.active_thread_id == tid {
                     g.workspace_agent.sync_worker_contract_for_active();
+                }
+                if saved {
+                    g = self.save_chat(g, tid, |g| g.workspace_agent.persist_thread_meta(tid));
                 }
                 broadcast_workspace_update(&mut g, Some(tid.to_owned()));
             }
