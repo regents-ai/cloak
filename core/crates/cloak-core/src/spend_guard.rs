@@ -1,5 +1,31 @@
 mod boundless_payment;
-pub use boundless_payment::{AppLimits, BoundlessPayment, BoundlessProof, VerifiedTransfer};
+pub use boundless_payment::{
+    AppLimits, BoundlessPayment, BoundlessProof, BoundlessReservationContext,
+    OperationLifecycleStage, VerifiedTransfer,
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpendSettlementDetail {
+    pub cost_source: Option<SpendCostSource>,
+    pub diem_credits_micro_usd: Option<u64>,
+    pub usd_credits_micro_usd: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectUsageEntry {
+    pub idempotency_key: String,
+    pub service: String,
+    pub provider: String,
+    pub funding_kind: SpendFundingKind,
+    pub network: Option<PaymentNetworkId>,
+    pub asset: String,
+    pub compute_micro_usd: Option<u64>,
+    pub cost_source: SpendCostSource,
+    pub diem_credits_micro_usd: Option<u64>,
+    pub usd_credits_micro_usd: Option<u64>,
+    pub unresolved: bool,
+    pub leaves_this_device: String,
+}
 use std::collections::{BTreeMap, BTreeSet}; use std::fs; use std::path::{Path, PathBuf}; use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use serde::{Deserialize, Deserializer, Serialize}; const APPLE_REF_EPOCH_UNIX_SECS: f64 = 978_307_200.0;
 fn parse_flexible_ts_value(v: &serde_json::Value) -> Option<DateTime<Utc>> { match v {
@@ -206,10 +232,47 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
             self.receipts = fresh.receipts; self.daily_committed_micro_usd = fresh.daily_committed_micro_usd; self.daily_committed_by_app_micro_usd = fresh.daily_committed_by_app_micro_usd;
             self.monthly_committed_micro_usd = fresh.monthly_committed_micro_usd; self.monthly_committed_by_app_micro_usd = fresh.monthly_committed_by_app_micro_usd;
             self.corrupt_state = None; self.quarantined_path = None; self.high_water_timestamp = fresh.high_water_timestamp; } }
-    fn with_locked_disk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { let Some(path) = self.file.clone() else { return f(self); };
-        if !path.parent().is_some_and(|p| p.is_dir()) { return f(self); } let mut slot = Some(f);
-        if let Ok(r) = storage::with_file_lock::<R, std::io::Error>(&path, || { self.reload_if_changed(); Ok((slot.take().unwrap())(self)) }) { return r; }
-        (slot.take().unwrap())(self) }
+    fn try_with_locked_disk<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let Some(path) = self.file.clone() else {
+            return f(self);
+        };
+        if !path.parent().is_some_and(|p| p.is_dir()) {
+            let reason = format!(
+                "spend ledger parent directory unavailable for {}",
+                path.display()
+            );
+            self.last_persistence_error = Some(reason.clone());
+            return Err(reason);
+        }
+        storage::with_file_lock::<Result<R, String>, std::io::Error>(&path, || {
+            self.reload_if_changed();
+            Ok(f(self))
+        })
+        .map_err(|e| {
+            let reason = format!("lock spend ledger {}: {e}", path.display());
+            self.last_persistence_error = Some(reason.clone());
+            reason
+        })?
+    }
+    fn with_locked_disk<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(path) = self.file.clone() else {
+            return f(self);
+        };
+        if !path.parent().is_some_and(|p| p.is_dir()) {
+            return f(self);
+        }
+        let mut slot = Some(f);
+        if let Ok(r) = storage::with_file_lock::<R, std::io::Error>(&path, || {
+            self.reload_if_changed();
+            Ok((slot.take().unwrap())(self))
+        }) {
+            return r;
+        }
+        (slot.take().unwrap())(self)
+    }
     fn fold_future_clock_poison(&mut self, now: DateTime<Utc>) -> bool { let (dk, mk, mut changed) = (day_key(now), month_key(now), false);
         for (map, cutoff) in [(&mut self.daily_committed_micro_usd, dk.as_str()), (&mut self.monthly_committed_micro_usd, mk.as_str())] {
             let fut: Vec<_> = map.iter().filter(|(k, _)| k.as_str() > cutoff).map(|(k, &v)| (k.clone(), v)).collect();
@@ -324,50 +387,257 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         if let Err(ref e) = res { self.restore_ram_state(prev); self.last_persistence_error = Some(e.clone()); } else { self.last_persistence_error = None; }
         res
     }
-    pub fn settle(&mut self, reservation_id: Uuid, actual_micro_usd: u64, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>) {
-        self.settle_detailed(reservation_id, actual_micro_usd, network_fee_micro_usd, tx_hash, None, None, None); }
-    #[allow(clippy::too_many_arguments)] pub fn settle_detailed(&mut self, reservation_id: Uuid, actual_micro_usd: u64, network_fee_micro_usd: Option<u64>, tx_hash: Option<String>,
-        cost_source: Option<SpendCostSource>, diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>,) { self.with_locked_disk(|s| {
-        if !s.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
-        let prev = s.snapshot_ram_state();
-        let Some(r) = s.find_reserved_mut(reservation_id) else { return }; r.actual_charge_micro_usd = Some(actual_micro_usd); r.network_fee_micro_usd = network_fee_micro_usd;
-        r.tx_hash = tx_hash; r.status = SpendReceiptStatus::Settled; r.cost_source = cost_source; r.diem_credits_micro_usd = diem_credits_micro_usd;
-        r.usd_credits_micro_usd = usd_credits_micro_usd; let (committed, ts, app_id) = (actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0)), r.timestamp, r.app_id);
-        s.record_committed_spend(committed, ts, app_id); let _ = s.commit_or_rollback(prev); }); }
-    pub fn mark_ambiguous(&mut self, reservation_id: Uuid) { self.mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown); }
-    pub fn mark_ambiguous_with_source(&mut self, reservation_id: Uuid, cost_source: SpendCostSource) { self.with_locked_disk(|s| {
-        if !s.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
-        let prev = s.snapshot_ram_state();
-        let Some(r) = s.find_reserved_mut(reservation_id) else { return };
-        r.status = SpendReceiptStatus::Ambiguous; r.cost_source = Some(cost_source); let (ceiling, ts, app_id) = (r.authorized_max_micro_usd, r.timestamp, r.app_id);
-        s.record_committed_spend(ceiling, ts, app_id); let _ = s.commit_or_rollback(prev); }); }
-    #[allow(clippy::too_many_arguments)] pub fn record_direct_usage(&mut self, idempotency_key: String, service: String, provider: String, funding_kind: SpendFundingKind,
-        network: Option<PaymentNetworkId>, asset: String, compute_micro_usd: Option<u64>, cost_source: SpendCostSource,
-        diem_credits_micro_usd: Option<u64>, usd_credits_micro_usd: Option<u64>, unresolved: bool, leaves_this_device: String, now: DateTime<Utc>,) { self.with_locked_disk(|s| {
-        if s.corrupt_state.is_some() || s.receipts.iter().any(|r| r.idempotency_key == idempotency_key) { return; }
-        let prev = s.snapshot_ram_state();
-        let effective_now = s.high_water_timestamp.filter(|&h| now < h).unwrap_or(now); let is_credit = funding_kind == SpendFundingKind::AccountCredit;
-        let chain_id = if is_credit { None } else { network.map(PaymentNetworkId::chain_id) };
-        if s.high_water_timestamp.is_none_or(|h| effective_now > h) { s.high_water_timestamp = Some(effective_now); } s.receipts.insert(0, SpendReceipt {
-            boundless: None,
-            id: Uuid::new_v4(),
+    pub fn try_settle(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+    ) -> Result<(), String> {
+        self.try_settle_detailed(
+            reservation_id,
+            actual_micro_usd,
+            network_fee_micro_usd,
+            tx_hash,
+            SpendSettlementDetail::default(),
+        )
+    }
+    pub fn try_settle_detailed(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+        detail: SpendSettlementDetail,
+    ) -> Result<(), String> {
+        self.try_with_locked_disk(|s| {
+            if !s
+                .receipts
+                .iter()
+                .any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved)
+            {
+                return Ok(());
+            }
+            let prev = s.snapshot_ram_state();
+            let Some(r) = s.find_reserved_mut(reservation_id) else {
+                return Ok(());
+            };
+            r.actual_charge_micro_usd = Some(actual_micro_usd);
+            r.network_fee_micro_usd = network_fee_micro_usd;
+            r.tx_hash = tx_hash;
+            r.status = SpendReceiptStatus::Settled;
+            r.cost_source = detail.cost_source;
+            r.diem_credits_micro_usd = detail.diem_credits_micro_usd;
+            r.usd_credits_micro_usd = detail.usd_credits_micro_usd;
+            let committed = actual_micro_usd.saturating_add(network_fee_micro_usd.unwrap_or(0));
+            let (ts, app_id) = (r.timestamp, r.app_id);
+            s.record_committed_spend(committed, ts, app_id);
+            s.commit_or_rollback(prev)
+        })
+    }
+    pub fn settle(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+    ) {
+        if let Err(err) = self.try_settle(
+            reservation_id,
+            actual_micro_usd,
+            network_fee_micro_usd,
+            tx_hash,
+        ) {
+            self.last_persistence_error = Some(err);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn settle_detailed(
+        &mut self,
+        reservation_id: Uuid,
+        actual_micro_usd: u64,
+        network_fee_micro_usd: Option<u64>,
+        tx_hash: Option<String>,
+        cost_source: Option<SpendCostSource>,
+        diem_credits_micro_usd: Option<u64>,
+        usd_credits_micro_usd: Option<u64>,
+    ) {
+        let detail = SpendSettlementDetail {
+            cost_source,
+            diem_credits_micro_usd,
+            usd_credits_micro_usd,
+        };
+        if let Err(err) = self.try_settle_detailed(
+            reservation_id,
+            actual_micro_usd,
+            network_fee_micro_usd,
+            tx_hash,
+            detail,
+        ) {
+            self.last_persistence_error = Some(err);
+        }
+    }
+    pub fn try_mark_ambiguous(&mut self, reservation_id: Uuid) -> Result<(), String> {
+        self.try_mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown)
+    }
+    pub fn try_mark_ambiguous_with_source(
+        &mut self,
+        reservation_id: Uuid,
+        cost_source: SpendCostSource,
+    ) -> Result<(), String> {
+        self.try_with_locked_disk(|s| {
+            if !s
+                .receipts
+                .iter()
+                .any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved)
+            {
+                return Ok(());
+            }
+            let prev = s.snapshot_ram_state();
+            let Some(r) = s.find_reserved_mut(reservation_id) else {
+                return Ok(());
+            };
+            r.status = SpendReceiptStatus::Ambiguous;
+            r.cost_source = Some(cost_source);
+            let (ceiling, ts, app_id) = (r.authorized_max_micro_usd, r.timestamp, r.app_id);
+            s.record_committed_spend(ceiling, ts, app_id);
+            s.commit_or_rollback(prev)
+        })
+    }
+    pub fn mark_ambiguous(&mut self, reservation_id: Uuid) {
+        self.mark_ambiguous_with_source(reservation_id, SpendCostSource::Unknown);
+    }
+    pub fn mark_ambiguous_with_source(
+        &mut self,
+        reservation_id: Uuid,
+        cost_source: SpendCostSource,
+    ) {
+        if let Err(err) = self.try_mark_ambiguous_with_source(reservation_id, cost_source) {
+            self.last_persistence_error = Some(err);
+        }
+    }
+    pub fn try_record_direct_usage(
+        &mut self,
+        entry: DirectUsageEntry,
+        now: DateTime<Utc>,
+    ) -> Result<(), String> {
+        self.try_with_locked_disk(|s| {
+            if s.corrupt_state.is_some()
+                || s.receipts
+                    .iter()
+                    .any(|r| r.idempotency_key == entry.idempotency_key)
+            {
+                return Ok(());
+            }
+            let prev = s.snapshot_ram_state();
+            let effective_now = s.high_water_timestamp.filter(|&h| now < h).unwrap_or(now);
+            let is_credit = entry.funding_kind == SpendFundingKind::AccountCredit;
+            let chain_id = if is_credit {
+                None
+            } else {
+                entry.network.map(PaymentNetworkId::chain_id)
+            };
+            if s.high_water_timestamp.is_none_or(|h| effective_now > h) {
+                s.high_water_timestamp = Some(effective_now);
+            }
+            let status = if entry.unresolved || entry.cost_source == SpendCostSource::Unknown {
+                SpendReceiptStatus::Ambiguous
+            } else {
+                SpendReceiptStatus::Settled
+            };
+            s.receipts.insert(
+                0,
+                SpendReceipt {
+                    boundless: None,
+                    id: Uuid::new_v4(),
+                    idempotency_key: entry.idempotency_key,
+                    app_id: None,
+                    timestamp: effective_now,
+                    service: entry.service,
+                    provider: entry.provider,
+                    recipient: None,
+                    network: if is_credit { None } else { entry.network },
+                    chain_id,
+                    asset: entry.asset,
+                    authorized_max_micro_usd: entry.compute_micro_usd.unwrap_or(0),
+                    actual_charge_micro_usd: entry.compute_micro_usd,
+                    network_fee_micro_usd: None,
+                    tx_hash: None,
+                    status,
+                    leaves_this_device: entry.leaves_this_device,
+                    funding_kind: Some(entry.funding_kind),
+                    cost_source: Some(entry.cost_source),
+                    diem_credits_micro_usd: entry.diem_credits_micro_usd,
+                    usd_credits_micro_usd: entry.usd_credits_micro_usd,
+                },
+            );
+            if let Some(c) = entry.compute_micro_usd.filter(|&c| c > 0) {
+                s.record_committed_spend(c, effective_now, None);
+            }
+            s.commit_or_rollback(prev)
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_direct_usage(
+        &mut self,
+        idempotency_key: String,
+        service: String,
+        provider: String,
+        funding_kind: SpendFundingKind,
+        network: Option<PaymentNetworkId>,
+        asset: String,
+        compute_micro_usd: Option<u64>,
+        cost_source: SpendCostSource,
+        diem_credits_micro_usd: Option<u64>,
+        usd_credits_micro_usd: Option<u64>,
+        unresolved: bool,
+        leaves_this_device: String,
+        now: DateTime<Utc>,
+    ) {
+        let entry = DirectUsageEntry {
             idempotency_key,
-            app_id: None,
-            timestamp: effective_now,
             service,
             provider,
-            recipient: None,
-            network: if is_credit { None } else { network }, chain_id, asset, authorized_max_micro_usd: compute_micro_usd.unwrap_or(0),
-            actual_charge_micro_usd: compute_micro_usd, network_fee_micro_usd: None, tx_hash: None,
-            status: if unresolved || cost_source == SpendCostSource::Unknown { SpendReceiptStatus::Ambiguous } else { SpendReceiptStatus::Settled },
-            leaves_this_device, funding_kind: Some(funding_kind), cost_source: Some(cost_source), diem_credits_micro_usd, usd_credits_micro_usd, });
-        if let Some(c) = compute_micro_usd.filter(|&c| c > 0) { s.record_committed_spend(c, effective_now, None); } let _ = s.commit_or_rollback(prev); });
+            funding_kind,
+            network,
+            asset,
+            compute_micro_usd,
+            cost_source,
+            diem_credits_micro_usd,
+            usd_credits_micro_usd,
+            unresolved,
+            leaves_this_device,
+        };
+        if let Err(err) = self.try_record_direct_usage(entry, now) {
+            self.last_persistence_error = Some(err);
+        }
     }
-    pub fn release(&mut self, reservation_id: Uuid, failed: bool) { self.with_locked_disk(|s| {
-        if !s.receipts.iter().any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved) { return; }
-        let prev = s.snapshot_ram_state();
-        let Some(r) = s.find_reserved_mut(reservation_id) else { return };
-        r.status = if failed { SpendReceiptStatus::Failed } else { SpendReceiptStatus::Released }; let _ = s.commit_or_rollback(prev); }); }
+    pub fn try_release(&mut self, reservation_id: Uuid, failed: bool) -> Result<(), String> {
+        self.try_with_locked_disk(|s| {
+            if !s
+                .receipts
+                .iter()
+                .any(|r| r.id == reservation_id && r.status == SpendReceiptStatus::Reserved)
+            {
+                return Ok(());
+            }
+            let prev = s.snapshot_ram_state();
+            let Some(r) = s.find_reserved_mut(reservation_id) else {
+                return Ok(());
+            };
+            r.status = if failed {
+                SpendReceiptStatus::Failed
+            } else {
+                SpendReceiptStatus::Released
+            };
+            s.commit_or_rollback(prev)
+        })
+    }
+    pub fn release(&mut self, reservation_id: Uuid, failed: bool) {
+        if let Err(err) = self.try_release(reservation_id, failed) {
+            self.last_persistence_error = Some(err);
+        }
+    }
     /// Idempotently reconciles a `Reserved` or post-crash `Ambiguous` reservation to `Settled` or `Failed`
     /// without double-counting committed spend. Returns `Ok(true)` if transitioned, `Ok(false)` if already terminal.
     pub fn reconcile_reservation(
@@ -378,7 +648,7 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         tx_hash: Option<String>,
         failed: bool,
     ) -> Result<bool, String> {
-        self.with_locked_disk(|s| {
+        self.try_with_locked_disk(|s| {
             let Some(idx) = s.receipts.iter().position(|r| r.id == reservation_id) else {
                 return Ok(false);
             };
@@ -455,12 +725,27 @@ impl SpendLedger { const MAX_TRACKED_DAYS: usize = 14; const MAX_TRACKED_MONTHS:
         self.daily_committed_by_app_micro_usd.clear(); self.monthly_committed_micro_usd.clear(); self.monthly_committed_by_app_micro_usd.clear();
         self.high_water_timestamp = Some(now); if carry_forward_spent_today_micro_usd > 0 { self.record_committed_spend(carry_forward_spent_today_micro_usd, now, None); }
         self.last_persistence_error = self.persist().err(); backup }
-    pub fn clear_history(&mut self) { self.with_locked_disk(|s| {
-        if s.corrupt_state.is_some() { return; }
-        let prev = s.receipts.clone();
-        s.receipts.retain(SpendReceipt::needs_recovery);
-        if let Err(err) = s.persist() { s.receipts = prev; s.last_persistence_error = Some(err); } else { s.last_persistence_error = None; }
-    }); }
+    pub fn try_clear_history(&mut self) -> Result<(), String> {
+        self.try_with_locked_disk(|s| {
+            if s.corrupt_state.is_some() {
+                return Ok(());
+            }
+            let prev = s.receipts.clone();
+            s.receipts.retain(SpendReceipt::needs_recovery);
+            if let Err(err) = s.persist() {
+                s.receipts = prev;
+                s.last_persistence_error = Some(err.clone());
+                return Err(err);
+            }
+            s.last_persistence_error = None;
+            Ok(())
+        })
+    }
+    pub fn clear_history(&mut self) {
+        if let Err(err) = self.try_clear_history() {
+            self.last_persistence_error = Some(err);
+        }
+    }
     fn find_reserved_mut(&mut self, id: Uuid) -> Option<&mut SpendReceipt> { self.receipts.iter_mut().find(|r| r.id == id && r.status == SpendReceiptStatus::Reserved) }
     fn totals_today(&self, now: DateTime<Utc>) -> (u64, u64) { let dk = day_key(now);
         let spent = self.daily_committed_micro_usd.range(dk.clone()..).fold(0u64, |a, (_, &v)| a.saturating_add(v));

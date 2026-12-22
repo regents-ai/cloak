@@ -5,6 +5,7 @@
 
 use crate::domains::wallet_review::custody_bridge::OWNED_CLIPBOARD_MARKER;
 use chrono::Utc;
+pub use cloak_core::spend_guard::OperationLifecycleStage;
 use cloak_preferences::PreferencesDocument;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,60 @@ impl ActivityOutcome {
             Self::OutcomeUnknown => "Outcome unknown",
         }
     }
+
+    pub const fn lifecycle_stage(self) -> OperationLifecycleStage {
+        match self {
+            Self::PreviewDryRun => OperationLifecycleStage::Prepared,
+            Self::AwaitingSignature => OperationLifecycleStage::Reserved,
+            Self::Submitted => OperationLifecycleStage::PossiblySent,
+            Self::Confirmed => OperationLifecycleStage::Verified,
+            Self::RevertedWithFees | Self::Expired => OperationLifecycleStage::Cancelled,
+            Self::OutcomeUnknown => OperationLifecycleStage::NeedsReconciliation,
+        }
+    }
+}
+
+/// Durable paid operation row stored atomically in SQLite WAL alongside `SpendLedger`.
+/// Cleanly separates inference completion (`inference_succeeded`), finalized payment
+/// verification (`payment_verified`), and finalized refund verification (`refund_verified`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurableOperationRecord {
+    pub operation_id: String,
+    pub rail: String,
+    pub caller_id: String,
+    pub task_id: Option<String>,
+    pub service_generation: u64,
+    pub stage: OperationLifecycleStage,
+    pub request_digest: String,
+    pub approval_binding_json: Option<String>,
+    pub approval_digest: Option<String>,
+    pub policy_epoch: u64,
+    pub posture_hash: String,
+    pub spend_reservation_id: Option<String>,
+    pub reserved_micro_usd: u64,
+    pub settled_micro_usd: Option<u64>,
+    pub refunded_micro_usd: Option<u64>,
+    pub inference_succeeded: bool,
+    pub payment_tx_hash: Option<String>,
+    pub payment_verified: bool,
+    pub refund_tx_hash: Option<String>,
+    pub refund_verified: bool,
+    pub last_error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DurableOperationPatch {
+    pub settled_micro_usd: Option<u64>,
+    pub refunded_micro_usd: Option<u64>,
+    pub inference_succeeded: Option<bool>,
+    pub payment_tx_hash: Option<String>,
+    pub payment_verified: Option<bool>,
+    pub refund_tx_hash: Option<String>,
+    pub refund_verified: Option<bool>,
+    pub last_error: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +252,48 @@ pub struct AttemptRecord {
     pub updated_at: String,
 }
 
+impl AttemptRecord {
+    /// Strictly read-only projection onto the unified durable operation lifecycle.
+    pub fn lifecycle_stage(&self) -> OperationLifecycleStage {
+        let verified = self.tx_observations.iter().any(|o| o.receipt_verified);
+        match self.stage.as_str() {
+            "preview" | "dry_run" => OperationLifecycleStage::Prepared,
+            "authorized" | "reserved" | "awaiting_signature" | "awaiting_hardware_signature" => {
+                OperationLifecycleStage::Reserved
+            }
+            "dispatch_claimed" | "submitted" | "broadcast" | "awaiting_confirmation" => {
+                OperationLifecycleStage::PossiblySent
+            }
+            "confirmed" if verified => OperationLifecycleStage::Verified,
+            "confirmed" => OperationLifecycleStage::PossiblySent,
+            "cancelled" | "canceled" | "declined" | "expired" | "reverted_with_fees"
+            | "reverted" | "failed" => OperationLifecycleStage::Cancelled,
+            _ => OperationLifecycleStage::NeedsReconciliation,
+        }
+    }
+}
+
+impl ProposalRecord {
+    /// Strictly read-only projection onto the unified durable operation lifecycle.
+    pub fn lifecycle_stage(
+        &self,
+        latest_attempt: Option<&AttemptRecord>,
+    ) -> OperationLifecycleStage {
+        if let Some(att) = latest_attempt {
+            return att.lifecycle_stage();
+        }
+        match self.review_state.as_str() {
+            "awaiting_review" => OperationLifecycleStage::Prepared,
+            "authorized" => OperationLifecycleStage::Approved,
+            "declined" | "grant_revoked" | "cancelled" | "expired" => {
+                OperationLifecycleStage::Cancelled
+            }
+            other => OperationLifecycleStage::from_stage_str(other)
+                .unwrap_or(OperationLifecycleStage::NeedsReconciliation),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdempotencyLookup {
     Fresh,
@@ -235,6 +332,12 @@ const ATTEMPT_COLS: &str = "attempt_id, proposal_id, revision, attempt_index, st
     reserved_principal_json, reserved_fee_json, actual_fee_json, held_positions_json, \
     chain_instance_gen, nonce_allocated, rpc_caller_disconnected, last_error, created_at, \
     updated_at";
+const PAID_OP_COLS: &str = "operation_id, rail, caller_id, task_id, service_generation, stage, \
+    request_digest, approval_binding_json, approval_digest, policy_epoch, posture_hash, \
+    spend_reservation_id, reserved_micro_usd, settled_micro_usd, refunded_micro_usd, \
+    inference_succeeded, payment_tx_hash, payment_verified, refund_tx_hash, refund_verified, \
+    last_error, created_at, updated_at";
+const STARTUP_RECONCILED_GEN_KEY: &str = "startup_reconciled_gen_v1";
 const UPSERT_META_SQL: &str = "INSERT INTO service_meta (key, value) VALUES (?1, ?2) \
     ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
@@ -318,7 +421,9 @@ impl HostLedger {
         )?;
         for p in &sidecars {
             if std::fs::symlink_metadata(p).is_ok() {
-                let _ = cloak_core::storage::set_owner_only_file_permissions(p);
+                cloak_core::storage::set_owner_only_file_permissions(p).map_err(|e| {
+                    LedgerError::Corrupt(format!("ledger permissions {}: {e}", p.display()))
+                })?;
             }
         }
         let ledger = Self { conn };
@@ -366,12 +471,33 @@ impl HostLedger {
             CREATE TABLE IF NOT EXISTS clear_sign_outcomes (
                 attempt_id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL,
                 record_json TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS paid_operations (
+                operation_id TEXT PRIMARY KEY, rail TEXT NOT NULL, caller_id TEXT NOT NULL,
+                task_id TEXT, service_generation INTEGER NOT NULL, stage TEXT NOT NULL,
+                request_digest TEXT NOT NULL, approval_binding_json TEXT, approval_digest TEXT,
+                policy_epoch INTEGER NOT NULL, posture_hash TEXT NOT NULL,
+                spend_reservation_id TEXT, reserved_micro_usd INTEGER NOT NULL,
+                settled_micro_usd INTEGER, refunded_micro_usd INTEGER,
+                inference_succeeded INTEGER NOT NULL DEFAULT 0, payment_tx_hash TEXT,
+                payment_verified INTEGER NOT NULL DEFAULT 0, refund_tx_hash TEXT,
+                refund_verified INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             );",
         )?;
-        let _ = self.conn.execute(
-            "ALTER TABLE attempts ADD COLUMN held_positions_json TEXT",
-            [],
-        );
+        let has_held_col = {
+            let mut stmt = self.conn.prepare("PRAGMA table_info(attempts)")?;
+            let cols = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            cols.iter().any(|c| c == "held_positions_json")
+        };
+        if !has_held_col {
+            self.conn.execute(
+                "ALTER TABLE attempts ADD COLUMN held_positions_json TEXT",
+                [],
+            )?;
+        }
         if self.load_meta_raw()?.is_none() {
             self.save_meta(&ServiceMeta::default())?;
         }
@@ -749,7 +875,7 @@ impl HostLedger {
                  WHERE proposal_id = ?1",
                 params![p.proposal_id, new_state, Utc::now().to_rfc3339()],
             )?;
-            let _ = insert_audit(
+            insert_audit(
                 &tx,
                 &p.proposal_id,
                 p.revision,
@@ -880,6 +1006,226 @@ impl HostLedger {
             self.conn
                 .query_row("SELECT MAX(seq) FROM audit_events", [], |r| r.get(0))?;
         Ok(max_seq.unwrap_or(0) as u64)
+    }
+
+    /// Atomically persists a paid operation in `Reserved` stage (exact request digest,
+    /// `ApprovalBindingV3`, policy epoch, posture hash, and spending reservation ID)
+    /// BEFORE any signing or external dispatch.
+    pub fn commit_operation_reserved(
+        &mut self,
+        rec: &DurableOperationRecord,
+    ) -> Result<RedactedEventSummary, LedgerError> {
+        if rec.stage != OperationLifecycleStage::Reserved {
+            return Err(LedgerError::Corrupt(format!(
+                "commit_operation_reserved requires Reserved stage, got {:?}",
+                rec.stage
+            )));
+        }
+        if rec.operation_id.trim().is_empty() || rec.request_digest.trim().is_empty() {
+            return Err(LedgerError::Corrupt(
+                "paid operation requires non-empty operation_id and request_digest".into(),
+            ));
+        }
+        let tx = self.immediate_tx()?;
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT stage FROM paid_operations WHERE operation_id = ?1",
+                params![rec.operation_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(existing_stage) = exists {
+            tx.rollback()?;
+            return Err(LedgerError::Corrupt(format!(
+                "paid operation {} already exists in stage {existing_stage}",
+                rec.operation_id
+            )));
+        }
+        insert_paid_operation_tx(&tx, rec)?;
+        let ev = insert_audit(
+            &tx,
+            &rec.operation_id,
+            rec.policy_epoch,
+            "paid_operation_reserved",
+            &format!(
+                "Reserved {} operation {} (max {} micro-USD).",
+                rec.rail, rec.operation_id, rec.reserved_micro_usd
+            ),
+        )?;
+        tx.commit()?;
+        Ok(ev)
+    }
+
+    /// Atomically compare-and-sets a paid operation's lifecycle stage and metadata.
+    /// Rejects illegal state transitions and never silently discards persistence errors.
+    pub fn transition_operation_stage(
+        &mut self,
+        operation_id: &str,
+        expected_stages: &[OperationLifecycleStage],
+        next_stage: OperationLifecycleStage,
+        patch: DurableOperationPatch,
+        event_kind: &str,
+        audit_msg: &str,
+    ) -> Result<DurableOperationRecord, LedgerError> {
+        let tx = self.immediate_tx()?;
+        let current = tx
+            .query_row(
+                &format!("SELECT {PAID_OP_COLS} FROM paid_operations WHERE operation_id = ?1"),
+                params![operation_id],
+                decode_paid_operation_row,
+            )
+            .optional()?
+            .transpose()?
+            .ok_or_else(|| {
+                LedgerError::Corrupt(format!("missing paid operation {operation_id}"))
+            })?;
+        if !expected_stages.contains(&current.stage) {
+            tx.rollback()?;
+            return Err(LedgerError::Corrupt(format!(
+                "invalid lifecycle transition for {operation_id}: {:?} -> {:?}",
+                current.stage, next_stage
+            )));
+        }
+        if next_stage == OperationLifecycleStage::Verified
+            && !patch.payment_verified.unwrap_or(current.payment_verified)
+        {
+            tx.rollback()?;
+            return Err(LedgerError::Corrupt(format!(
+                "cannot mark paid operation {operation_id} Verified without verified debit proof"
+            )));
+        }
+        let mut updated = current;
+        updated.stage = next_stage;
+        if let Some(v) = patch.settled_micro_usd {
+            updated.settled_micro_usd = Some(v);
+        }
+        if let Some(v) = patch.refunded_micro_usd {
+            updated.refunded_micro_usd = Some(v);
+        }
+        if let Some(v) = patch.inference_succeeded {
+            updated.inference_succeeded = v;
+        }
+        if let Some(v) = patch.payment_tx_hash {
+            updated.payment_tx_hash = Some(v);
+        }
+        if let Some(v) = patch.payment_verified {
+            updated.payment_verified = v;
+        }
+        if let Some(v) = patch.refund_tx_hash {
+            updated.refund_tx_hash = Some(v);
+        }
+        if let Some(v) = patch.refund_verified {
+            updated.refund_verified = v;
+        }
+        if let Some(err_opt) = patch.last_error {
+            updated.last_error = err_opt;
+        }
+        updated.updated_at = Utc::now().to_rfc3339();
+        insert_paid_operation_tx(&tx, &updated)?;
+        insert_audit(
+            &tx,
+            &updated.operation_id,
+            updated.policy_epoch,
+            event_kind,
+            audit_msg,
+        )?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Strictly side-effect-free lookup of a durable paid operation.
+    pub fn get_operation(
+        &self,
+        operation_id: &str,
+    ) -> Result<Option<DurableOperationRecord>, LedgerError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PAID_OP_COLS} FROM paid_operations WHERE operation_id = ?1"
+        ))?;
+        stmt.query_row(params![operation_id], decode_paid_operation_row)
+            .optional()?
+            .transpose()
+    }
+
+    /// Strictly side-effect-free listing of all durable paid operations.
+    pub fn list_operations(&self) -> Result<Vec<DurableOperationRecord>, LedgerError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {PAID_OP_COLS} FROM paid_operations ORDER BY created_at DESC"
+        ))?;
+        stmt.query_map([], decode_paid_operation_row)?
+            .map(|r| r?)
+            .collect()
+    }
+
+    /// Strictly side-effect-free check for any unresolved operation blocking automatic retry.
+    pub fn has_blocking_operation(&self, rail: &str, caller_id: &str) -> Result<bool, LedgerError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(1) FROM paid_operations
+             WHERE rail = ?1 AND caller_id = ?2
+               AND stage IN ('reserved', 'possiblySent', 'needsReconciliation')",
+            params![rail, caller_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Strictly side-effect-free check indicating whether explicit startup reconciliation has
+    /// run for the current `service_generation`.
+    pub fn needs_startup_reconciliation(&self) -> Result<bool, LedgerError> {
+        let live_gen = self.load_meta()?.service_generation;
+        let recorded = get_meta_kv(&self.conn, STARTUP_RECONCILED_GEN_KEY)?
+            .and_then(|s| s.parse::<u64>().ok());
+        Ok(recorded != Some(live_gen))
+    }
+
+    /// Explicit startup-only crash reconciliation (NEVER invoked by `open`, `get_*`, or
+    /// `list_*`). Moves interrupted operations from earlier `service_generation`s out of
+    /// `Reserved` / `PossiblySent` into `NeedsReconciliation`, preserving holds and blocking
+    /// duplicate retries.
+    pub fn reconcile_startup_operations(&mut self) -> Result<Vec<String>, LedgerError> {
+        let live_gen = self.load_meta()?.service_generation;
+        let tx = self.immediate_tx()?;
+        let recorded =
+            get_meta_kv(&tx, STARTUP_RECONCILED_GEN_KEY)?.and_then(|s| s.parse::<u64>().ok());
+        if recorded == Some(live_gen) {
+            tx.rollback()?;
+            return Ok(Vec::new());
+        }
+        let stale: Vec<(String, u64)> = {
+            let mut stmt = tx.prepare(
+                "SELECT operation_id, policy_epoch FROM paid_operations
+                 WHERE service_generation < ?1
+                   AND stage IN ('reserved', 'possiblySent')",
+            )?;
+            stmt.query_map(params![live_gen as i64], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let now = Utc::now().to_rfc3339();
+        let mut reconciled = Vec::with_capacity(stale.len());
+        for (op_id, policy_epoch) in stale {
+            tx.execute(
+                "UPDATE paid_operations
+                 SET stage = 'needsReconciliation',
+                     last_error = COALESCE(last_error, 'Interrupted across restart; verify before retrying.'),
+                     updated_at = ?2
+                 WHERE operation_id = ?1",
+                params![op_id, now],
+            )?;
+            insert_audit(
+                &tx,
+                &op_id,
+                policy_epoch,
+                "paid_operation_needs_reconciliation",
+                &format!(
+                    "Startup reconciliation marked interrupted operation {op_id} as NeedsReconciliation."
+                ),
+            )?;
+            reconciled.push(op_id);
+        }
+        upsert_meta_kv(&tx, STARTUP_RECONCILED_GEN_KEY, &live_gen.to_string())?;
+        tx.commit()?;
+        Ok(reconciled)
     }
 }
 
@@ -1022,6 +1368,104 @@ fn decode_attempt_row(
             chain_instance_gen,
             nonce_allocated: nonce_allocated.map(|n| n as u64),
             rpc_caller_disconnected: rpc_disc != 0,
+            last_error,
+            created_at,
+            updated_at,
+        })
+    })())
+}
+
+fn insert_paid_operation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    r: &DurableOperationRecord,
+) -> Result<(), LedgerError> {
+    tx.execute(
+        &format!(
+            "INSERT OR REPLACE INTO paid_operations ({PAID_OP_COLS}) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)"
+        ),
+        params![
+            r.operation_id,
+            r.rail,
+            r.caller_id,
+            r.task_id,
+            r.service_generation as i64,
+            r.stage.as_str(),
+            r.request_digest,
+            r.approval_binding_json,
+            r.approval_digest,
+            r.policy_epoch as i64,
+            r.posture_hash,
+            r.spend_reservation_id,
+            r.reserved_micro_usd as i64,
+            r.settled_micro_usd.map(|v| v as i64),
+            r.refunded_micro_usd.map(|v| v as i64),
+            i64::from(r.inference_succeeded),
+            r.payment_tx_hash,
+            i64::from(r.payment_verified),
+            r.refund_tx_hash,
+            i64::from(r.refund_verified),
+            r.last_error,
+            r.created_at,
+            r.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn decode_paid_operation_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Result<DurableOperationRecord, LedgerError>> {
+    let (operation_id, rail, caller_id, task_id) =
+        (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+    let (service_generation, stage_str): (i64, String) = (row.get(4)?, row.get(5)?);
+    let (request_digest, approval_binding_json, approval_digest) =
+        (row.get(6)?, row.get(7)?, row.get(8)?);
+    let (policy_epoch, posture_hash, spend_reservation_id): (i64, String, Option<String>) =
+        (row.get(9)?, row.get(10)?, row.get(11)?);
+    let (reserved_micro_usd, settled_micro_usd, refunded_micro_usd): (
+        i64,
+        Option<i64>,
+        Option<i64>,
+    ) = (row.get(12)?, row.get(13)?, row.get(14)?);
+    let (inf_ok, payment_tx_hash, pay_ver, refund_tx_hash, ref_ver): (
+        i64,
+        Option<String>,
+        i64,
+        Option<String>,
+        i64,
+    ) = (
+        row.get(15)?,
+        row.get(16)?,
+        row.get(17)?,
+        row.get(18)?,
+        row.get(19)?,
+    );
+    let (last_error, created_at, updated_at) = (row.get(20)?, row.get(21)?, row.get(22)?);
+    Ok((|| -> Result<DurableOperationRecord, LedgerError> {
+        let stage = OperationLifecycleStage::from_stage_str(&stage_str)
+            .ok_or_else(|| LedgerError::Corrupt(format!("invalid operation stage {stage_str}")))?;
+        Ok(DurableOperationRecord {
+            operation_id,
+            rail,
+            caller_id,
+            task_id,
+            service_generation: service_generation as u64,
+            stage,
+            request_digest,
+            approval_binding_json,
+            approval_digest,
+            policy_epoch: policy_epoch as u64,
+            posture_hash,
+            spend_reservation_id,
+            reserved_micro_usd: reserved_micro_usd as u64,
+            settled_micro_usd: settled_micro_usd.map(|v| v as u64),
+            refunded_micro_usd: refunded_micro_usd.map(|v| v as u64),
+            inference_succeeded: inf_ok != 0,
+            payment_tx_hash,
+            payment_verified: pay_ver != 0,
+            refund_tx_hash,
+            refund_verified: ref_ver != 0,
             last_error,
             created_at,
             updated_at,

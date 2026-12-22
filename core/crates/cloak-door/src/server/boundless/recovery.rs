@@ -47,6 +47,21 @@ impl DoorState {
         }
         failure.map_or(Ok(checked), Err)
     }
+    pub(super) async fn check_payment_by_id(
+        &self,
+        sender: &SenderSidecarClient,
+        id: Uuid,
+    ) -> Result<(), DoorFailure> {
+        let Some(receipt) = self
+            .all_spend_receipts()
+            .into_iter()
+            .find(|r| r.id == id && r.boundless.is_some())
+        else {
+            return Ok(());
+        };
+        self.check_payment(sender, &receipt).await
+    }
+
     async fn check_payment(&self, sender: &SenderSidecarClient, r: &SpendReceipt) -> Result<(), DoorFailure> {
         let p = r.boundless.as_ref().ok_or_else(DoorFailure::invalid_upstream)?;
         if r.chain_id != Some(8453) || r.provider != "boundless_x402" { return Err(stopped("Payment network mismatch.")); }
