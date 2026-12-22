@@ -32,6 +32,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | `LuminousProgressRing` / `TransferRingCard` | GPU-animated comet progress ring (`motion.rs`) on `gpui_kit::base::motion::spring` + `AnimationExt`: cobalt sweep + bloom, halftone dot-matrix comet plume, indeterminate mode, spring `100% → ✓` completion morph, `reduce_motion` & zero-cost idle. |
 | `MetricStrip` / `MetricItem` | Responsive KPI strip with tabular numerals, truncation safety, and `.primary()` emphasis. |
 | `ValueCard` / `LocalAiCard` | A square illustration and one action for the whole card. Add `LocalAiCard::new("local-ai")` to a column to walk through a prompt, local processing and a reply. From `desktop`, run `cargo run -p cloak-ui-kit --example value_card`. Use `-- --dark --reduce-motion` to preview the static artwork. |
+| `IntegrationCard` / `INTEGRATION_CARDS` | Browse 100 entries with `cargo run -p cloak-ui-kit --example integrations` from `desktop`. Each card uses the app theme and opens an offline example. Select entries by `id` or `section` and give each a column at least 282 logical pixels wide. |
 | `MeterCard` | Compact telemetry card: `MeterCard::linear` (Spend Guard / VRAM), `MeterCard::histogram` (24-bin), `MeterCard::bar`. |
 | `VirtualList` | Framed virtualized list (`fixed`, `flex`, `uniform`, `uniform_or_empty`, `row`, `selectable_row`, `or_empty`). |
 | `StatusPill` | Calm inline indicator (`StatusPill::label`, `StatusPill::dot`, `StatusPill::privacy`). |
