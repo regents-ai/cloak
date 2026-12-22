@@ -193,7 +193,7 @@ try {
                     (Join-Path $Root "windows\scripts\stage-llama.py")
                 ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
                 if ($StageLlamaScript) {
-                    Write-Host "==> Staging pinned llama-server.exe b13468 (Vulkan + CPU + CRT) -> llama-runtime\"
+                    Write-Host "==> Staging pinned llama-server.exe b13595 (Vulkan + CPU + CRT) -> llama-runtime\"
                     & python $StageLlamaScript $StageLlamaDir
                     if ($LASTEXITCODE) { exit $LASTEXITCODE }
                     $StagedLlamaServer = Test-Path -LiteralPath (Join-Path $StageLlamaDir "llama-server.exe")

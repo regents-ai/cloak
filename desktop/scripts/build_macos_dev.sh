@@ -45,7 +45,7 @@ Options:
   --debug         Build unoptimized debug binaries for fast iteration
   --no-install    Stage, sign, and verify in a temp dir without writing to /Applications
   --no-helpers    Skip building/staging bundled helpers (agent, share-worker, llama-server, handoff, dictate, check-host, cloak-web, cloak-wallet)
-  --no-llama      Skip staging bundled llama.cpp b13468 llama-server (same as CLOAK_SKIP_LLAMA_SERVER=1)
+  --no-llama      Skip staging bundled llama.cpp b13595 llama-server (same as CLOAK_SKIP_LLAMA_SERVER=1)
   --no-web-tools  Skip optional web-tools/build.py (cloak-web + firecrawl-local) build
   --with-wallet   Require building/staging cloak-wallet into Contents/Helpers/ (fail fast if unavailable)
   --no-wallet     Skip building/staging cloak-wallet (overrides --release default and CLOAK_WALLET_BIN)
@@ -438,10 +438,10 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   fi
   STAGED_HELPERS+=("cloak-agent" "cloak-share-worker" "cloak-near" "cloak-sender")
 
-  # Stage pinned llama.cpp b13468 into Contents/Helpers/ (never loose dylibs in Contents/MacOS/).
+  # Stage pinned llama.cpp b13595 into Contents/Helpers/ (never loose dylibs in Contents/MacOS/).
   # CI-safe offline controls: CLOAK_SKIP_LLAMA_SERVER=1 skips staging; CLOAK_LLAMA_SERVER_DIR stages pre-fetched files.
-  LLAMA_TAG="b13468"
-  LLAMA_ARM64_SHA="933d0ac3a2725b55c5a672f616f2169a35ef071d559323f1de818e7eaeb99b3e"
+  LLAMA_TAG="b13595"
+  LLAMA_ARM64_SHA="a533f85387d54eb7c6a60b0c056f82ff2a04c7f5dc95d72944014eef29c89517"
   LLAMA_RUNTIME_DYLIBS=(
     libllama-server-impl.dylib
     libllama-common.1.dylib
@@ -716,7 +716,7 @@ fi
 echo "==> Helper staging summary:"
 echo "    cloak-agent / cloak-share-worker : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
 echo "    cloak-near / cloak-sender        : $([ "$BUNDLE_HELPERS" -eq 1 ] && echo 'staged -> Contents/Helpers/' || echo 'skipped (--no-helpers)')"
-echo "    llama-server (b13468)            : ${LLAMA_SERVER_STATUS}"
+echo "    llama-server (b13595)            : ${LLAMA_SERVER_STATUS}"
 echo "    tor                              : ${TOR_STATUS}"
 echo "    cloak-wallet                     : ${WALLET_STATUS}"
 echo "    cloak-handoff                    : ${HANDOFF_STATUS}"

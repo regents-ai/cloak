@@ -8,30 +8,61 @@ from tempfile import TemporaryDirectory
 
 from _stage_common import default_arch, download_verified, extract_tar_members
 
-TAG = "b13468"
-RELEASE_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}"
+TAG = "b13595"
+ROCM_FALLBACK_TAG = "b13468"
+RELEASE_BASE = "https://github.com/ggml-org/llama.cpp/releases/download"
 LICENSE_URL = f"https://raw.githubusercontent.com/ggml-org/llama.cpp/{TAG}/LICENSE"
 LICENSE_SHA = "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 
-# Official SHA-256 digests published on the ggml-org/llama.cpp b13468 release.
-ASSETS: dict[tuple[str, str], tuple[str, str]] = {
-    ("x64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz", "a8fc6238ae7864d6b7ad700f2da635add4c841b894db6b954c8ef7cc860344c9"),
-    ("arm64", "vulkan"): (f"llama-{TAG}-bin-ubuntu-vulkan-arm64.tar.gz", "e2ebbf2b99a0e6a04efeb03f8d82c5fb15e13cfd9dfda6ec9da57c9a5308d084"),
-    ("x64", "cpu"): (f"llama-{TAG}-bin-ubuntu-x64.tar.gz", "2f6ea9c46364f656f37def5a3ca20ff08b6cc9bda67b5551cdf0d6ac48f4a126"),
-    ("arm64", "cpu"): (f"llama-{TAG}-bin-ubuntu-arm64.tar.gz", "5c621ff49278ff72c5f925353b0055b0c29e8c1248bbd18d9eea1b0fb1936eb7"),
-    ("x64", "cuda-12.8"): (f"llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "c09ce103b527ce6692c755b1bb18e17556d17de6c0bed94c7421fb743fff3c4d"),
-    ("x64", "rocm"): (f"llama-{TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz", "edc8af6129f54553980025ff7c65c05a00298c6328b9cc5c8d794b13c5f66dda"),
+# Official SHA-256 digests published on ggml-org/llama.cpp b13595 (commit 3f463db4).
+# Ubuntu ROCm retains b13468 fallback because b13595 omits Ubuntu ROCm release tarballs.
+ASSETS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("x64", "vulkan"): (
+        TAG,
+        f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz",
+        "6da533fbf3d2b75721c83e6cc47e0b2f358b5d9323d62fafb80b1206ff3415a6",
+    ),
+    ("arm64", "vulkan"): (
+        TAG,
+        f"llama-{TAG}-bin-ubuntu-vulkan-arm64.tar.gz",
+        "f66d5aebad7c3af659aa7d8bd69206a995d214fcadc85c9a122160f840c9ca17",
+    ),
+    ("x64", "cpu"): (
+        TAG,
+        f"llama-{TAG}-bin-ubuntu-x64.tar.gz",
+        "a7a16bb3e3af3a8a4e88c279bc6b7edcb3de1b3d1246dc021cc6a6b147eb03fc",
+    ),
+    ("arm64", "cpu"): (
+        TAG,
+        f"llama-{TAG}-bin-ubuntu-arm64.tar.gz",
+        "c89b0fced0229d879a29b392ddb56dd1d384ea6c8ad441bde88175ddaec1af14",
+    ),
+    ("x64", "cuda-12.8"): (
+        TAG,
+        f"llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        "81dc73a167603ab9ecbef374ab4ee0054f330e8a0f509aac84c44907e93e9297",
+    ),
+    ("x64", "rocm"): (
+        ROCM_FALLBACK_TAG,
+        f"llama-{ROCM_FALLBACK_TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz",
+        "edc8af6129f54553980025ff7c65c05a00298c6328b9cc5c8d794b13c5f66dda",
+    ),
 }
-CUDART_ASSETS: dict[tuple[str, str], tuple[str, str]] = {
-    ("x64", "cuda-12.8"): (f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz", "a948f26ea9c8696c548778de76bd15af3680e74b0de7e2a71484aa1fe0c70531"),
+CUDART_ASSETS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("x64", "cuda-12.8"): (
+        TAG,
+        f"cudart-llama-{TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        "6076f9c926c24ca7ad6b4e69dd02927fa2dc8ecb50bd3aaa1f612a18500e969f",
+    ),
 }
 
 
 def stage(output: Path, arch: str, backend: str, include_cudart: bool) -> None:
     key = (arch, backend)
     if key not in ASSETS:
-        raise ValueError(f"Unsupported arch/backend {arch}/{backend}. Supported: {', '.join(f'{a}/{b}' for a, b in sorted(ASSETS))}")
-    filename, digest = ASSETS[key]
+        supported = ", ".join(f"{a}/{b}" for a, b in sorted(ASSETS))
+        raise ValueError(f"Unsupported arch/backend {arch}/{backend}. Supported: {supported}")
+    asset_tag, filename, digest = ASSETS[key]
     output.mkdir(parents=True, exist_ok=True)
     vulkan_dir = output / "vulkan"
 
@@ -46,14 +77,20 @@ def stage(output: Path, arch: str, backend: str, include_cudart: bool) -> None:
 
     with TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        packs = [(filename, digest, backend == "vulkan")]
+        packs = [(asset_tag, filename, digest, backend == "vulkan")]
         if include_cudart and key in CUDART_ASSETS:
             packs.append((*CUDART_ASSETS[key], False))
         extracted: list[str] = []
-        for pack_name, pack_sha, isolate_vk in packs:
+        for pack_tag, pack_name, pack_sha, isolate_vk in packs:
             archive = tmp_dir / pack_name
-            print(f"Downloading {pack_name} (pinned SHA-256 verified)...")
-            download_verified(f"{RELEASE_BASE}/{pack_name}", pack_sha, archive, user_agent="RegentsCloak-Stage/0.9.4", timeout=120)
+            print(f"Downloading {pack_name} ({pack_tag}, pinned SHA-256 verified)...")
+            download_verified(
+                f"{RELEASE_BASE}/{pack_tag}/{pack_name}",
+                pack_sha,
+                archive,
+                user_agent="RegentsCloak-Stage/0.9.4",
+                timeout=120,
+            )
             extracted.extend(extract_tar_members(archive, output, pick(isolate_vk), {"llama-server"}))
         license_path = tmp_dir / "LICENSE"
         download_verified(LICENSE_URL, LICENSE_SHA, license_path, user_agent="RegentsCloak-Stage/0.9.4", timeout=120)

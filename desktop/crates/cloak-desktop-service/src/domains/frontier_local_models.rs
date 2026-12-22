@@ -1,6 +1,6 @@
 //! Frontier local model profiles, hardware-tier recommendation rules, and DFlash 2
 //! speculative-draft pairings for `Muse Glimmer 1.5 30B`, `Mistral 5 NemoChonk-Nano-95B-A7B`,
-//! and `Qwen4 35B-A3B` on unified `llama.cpp b13468`, `vmlx-worker`, and `nano-worker`.
+//! and `Qwen4 35B-A3B` on unified `llama.cpp b13595`, `vmlx-worker`, and `nano-worker`.
 //!
 //! Designed as a standalone service-layer module that `spheres/local/catalog.rs` can wire
 //! directly without duplicating hardware-tier or tool-safety invariants.
@@ -19,6 +19,11 @@ use cloak_core::models::{
 use serde::{Deserialize, Serialize};
 
 pub const CONTEXT_WINDOW_1M_TOKENS: u32 = 1_048_576;
+/// Minimum `llama.cpp` build carrying PR `#35283` (`common/parsers/muse.cpp` token-aware Muse
+/// parser) required for Muse Glimmer 1.5 30B structured tool calling in Nanocode.
+pub const MIN_MUSE_TOOL_CALL_LLAMA_BUILD: u32 = 13_580;
+/// Unified pinned `llama.cpp` release build (`b13595`, commit `3f463db4`).
+pub const PINNED_LLAMA_BUILD: u32 = 13_595;
 pub const INKLING_ORA_26_ID: &str = "inkling-mini-ora-2.6bpw";
 pub const QWEN4_35B_UD_Q3_ID: &str = "qwen4-35b-a3b-ud-q3";
 pub const QWEN35_4B_VMLX_ID: &str = "qwen35-4b-vmlx";
@@ -204,74 +209,75 @@ macro_rules! dflash2_pairings {
 }
 
 frontier_profiles! {
-    // Muse Glimmer keeps supports_tools=false until local tool-call harness verifies Muse rounds.
+    // Muse Glimmer 1.5 tool calling is enabled on llama.cpp >= b13580 (bundled b13595 PR #35283
+    // unified Muse parser + bundled hardened coding template).
     MUSE_GLIMMER_15_Q4_XL => "Muse Glimmer 1.5 30B (1M Context · Vision · DFlash 2)" | "muse-glimmer-1.5"
-        | (GLIMMER_Q4_MIN_RAM_GIB, 32) | (20.5, 17.35) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
-        | { supports_tools: false, supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
+        | (GLIMMER_Q4_MIN_RAM_GIB, 32) | (20.5, 17.35) | "llama.cpp (b13595 + libmtmd + DFlash 2)"
+        | { supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MUSE_GLIMMER_15 => "Muse Glimmer 1.5 30B (Meta INT4 · Vision · DFlash 2)" | "muse-glimmer-1.5"
-        | (24, 32) | (19.5, 17.35) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
-        | { supports_tools: false, supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
+        | (24, 32) | (19.5, 17.35) | "llama.cpp (b13595 + libmtmd + DFlash 2)"
+        | { supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MUSE_GLIMMER_15_COMPACT => "Muse Glimmer 1.5 30B Compact (Text · IQ2_XXS)" | "muse-glimmer-1.5"
-        | (16, 16) | (12.0, 8.92) | "llama.cpp (b13468 + DFlash 2)"
-        | { default_local_context_tokens: 16_384, supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+        | (16, 16) | (12.0, 8.92) | "llama.cpp (b13595 + DFlash 2)"
+        | { default_local_context_tokens: 16_384, reasoning_effort_levels: EFFORT_GLIMMER,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4-0"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MUSE_GLIMMER_15_UNCENSORED_IQ4_XS => "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)" | "muse-glimmer-1.5"
-        | (24, 24) | (18.0, 15.22) | "llama.cpp (b13468 + DFlash 2)"
-        | { supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+        | (24, 24) | (18.0, 15.22) | "llama.cpp (b13595 + DFlash 2)"
+        | { reasoning_effort_levels: EFFORT_GLIMMER,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2 => "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)"
-        | "muse-glimmer-1.5" | (16, 16) | (12.5, 9.80) | "llama.cpp (b13468 + DFlash 2)"
-        | { default_local_context_tokens: 16_384, supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+        | "muse-glimmer-1.5" | (16, 16) | (12.5, 9.80) | "llama.cpp (b13595 + DFlash 2)"
+        | { default_local_context_tokens: 16_384, reasoning_effort_levels: EFFORT_GLIMMER,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low),
             dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MISTRAL_5_NEMOCHONK_MXFP4 => "Mistral 5 NemoChonk-Nano 95B-A7B (MXFP4 · Vision · 1M)" | "mistral-5-nemochonk"
-        | (NEMOCHONK_MIN_RAM_GIB, 96) | (60.0, 55.21) | "llama.cpp (b13468 + libmtmd + MTP)"
+        | (NEMOCHONK_MIN_RAM_GIB, 96) | (60.0, 55.21) | "llama.cpp (b13595 + libmtmd + MTP)"
         | { supports_vision: true, reasoning_effort_levels: EFFORT_NEMOCHONK,
             default_reasoning_effort: Some(ReasoningEffortLevel::High),
             dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
             speculative_kind: SpeculativeDraftKind::NativeMtp, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     MISTRAL_5_NEMOCHONK_UD_Q4 => "Mistral 5 NemoChonk-Nano 95B-A7B (Unsloth UD-Q4_K_XL · Vision)"
-        | "mistral-5-nemochonk" | (NEMOCHONK_MIN_RAM_GIB, 96) | (61.5, 56.72) | "llama.cpp (b13468 + libmtmd + MTP)"
+        | "mistral-5-nemochonk" | (NEMOCHONK_MIN_RAM_GIB, 96) | (61.5, 56.72) | "llama.cpp (b13595 + libmtmd + MTP)"
         | { supports_vision: true, reasoning_effort_levels: EFFORT_NEMOCHONK,
             default_reasoning_effort: Some(ReasoningEffortLevel::High),
             dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
             speculative_kind: SpeculativeDraftKind::NativeMtp, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     NEMOTRON_CASCADE_3_Q5_0 => "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)" | "nemotron-cascade-3"
-        | (NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, 32) | (23.5, 21.82) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | (NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, 32) | (23.5, 21.82) | "llama.cpp (b13595 · nemotron_h_moe)"
         | { min_engine_build: Some(12_858) };
     NEMOTRON_CASCADE_3_IQ4_NL => "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)" | "nemotron-cascade-3"
-        | (NEMOTRON_CASCADE_3_MIN_RAM_GIB, 24) | (20.5, 18.53) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | (NEMOTRON_CASCADE_3_MIN_RAM_GIB, 24) | (20.5, 18.53) | "llama.cpp (b13595 · nemotron_h_moe)"
         | { min_engine_build: Some(12_858) };
     NEMOTRON_CASCADE_3_Q5_0_XL => "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)" | "nemotron-cascade-3"
-        | (NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, 48) | (27.0, 24.41) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | (NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, 48) | (27.0, 24.41) | "llama.cpp (b13595 · nemotron_h_moe)"
         | { default_reasoning_effort: Some(ReasoningEffortLevel::High), min_engine_build: Some(12_858) };
     NEMOTRON_CASCADE_3_MLX_4BIT => "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)" | "nemotron-cascade-3"
         | (NEMOTRON_CASCADE_3_MIN_RAM_GIB, 24) | (18.5, 17.79) | "vmlx-swift (nemotron_h)"
         | { apple_silicon_only: true };
     QWEN4_35B_UD_Q3_ID => "Qwen4 35B-A3B (Vision · MoE · DFlash 2)" | "qwen4"
-        | (32, 32) | (21.5, 31.78) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
+        | (32, 32) | (21.5, 31.78) | "llama.cpp (b13595 + libmtmd + DFlash 2)"
         | { supports_vision: true, dflash2_draft_id: Some("qwen4-35b-a3b-dflash2-gguf"),
             speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
     INKLING_ORA_26_ID => "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)" | "inkling-2-mini"
-        | (16, 16) | (10.2, 9.09) | "llama.cpp (b13468 + libmtmd)"
+        | (16, 16) | (10.2, 9.09) | "llama.cpp (b13595 + libmtmd)"
         | { context_window_tokens: 19_456, default_local_context_tokens: 19_456, supports_vision: true };
     QWEN35_4B_VMLX_ID => "Qwen 3.5 4B (Fast + Vision)" | "qwen35"
         | (8, 8) | (5.0, 3.1) | "vmlx-swift (MLXVLM)"
         | { context_window_tokens: 32_768, supports_vision: true,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low), apple_silicon_only: true };
     QWEN35_4B_GGUF_ID => "Qwen 3.5 4B (Fast + Vision)" | "qwen35"
-        | (8, 8) | (4.2, 3.41) | "llama.cpp (b13468 + libmtmd)"
+        | (8, 8) | (4.2, 3.41) | "llama.cpp (b13595 + libmtmd)"
         | { context_window_tokens: 32_768, supports_vision: true,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low) };
     QWEN38_FLASH_NEXT_2L_ID => "Qwen 3.8 Flash Next (64 GB+)" | "qwen38-flash-next"
@@ -538,13 +544,13 @@ pub fn catalog_recommendation_priority(ram_gib: u32, is_apple_silicon: bool) -> 
     if is_everyday_default(tier.default_agent_model_id) {
         push_unique(tier.default_agent_model_id);
     }
+    if ram_gib >= 32 {
+        push_unique(QWEN4_35B_UD_Q3_ID);
+    }
     for &id in tier.featured_frontier_ids {
         if is_everyday_default(id) {
             push_unique(id);
         }
-    }
-    if ram_gib >= 32 {
-        push_unique(QWEN4_35B_UD_Q3_ID);
     }
     if ram_gib >= 16 {
         push_unique(INKLING_ORA_26_ID);
@@ -557,17 +563,36 @@ pub fn catalog_recommendation_priority(ram_gib: u32, is_apple_silicon: bool) -> 
     order
 }
 
-/// Resolves the best tool-capable model for Agent / Nanocode threads, guaranteeing that
-/// models lacking verified tool support (such as `muse-glimmer-1.5-30b-iq2-xxs`) are never
-/// auto-selected.
-pub fn select_agent_safe_model(
+/// Returns whether `model_id` supports structured tool calling (e.g., for Nanocode) on a
+/// `llama.cpp` build (`None` assumes Cloak's bundled [`PINNED_LLAMA_BUILD`] `b13595`).
+///
+/// Muse Glimmer 1.5 30B requires `>= b13580` (PR `#35283` unified Muse parser + hardened coding
+/// template, satisfied by bundled `b13595`).
+pub fn supports_tool_calling(model_id: &str, llama_build: Option<u32>) -> bool {
+    let Some(profile) = frontier_model_by_id(model_id) else {
+        return true;
+    };
+    if !profile.supports_tools {
+        return false;
+    }
+    if profile.family == "muse-glimmer-1.5" {
+        return llama_build.unwrap_or(PINNED_LLAMA_BUILD) >= MIN_MUSE_TOOL_CALL_LLAMA_BUILD;
+    }
+    true
+}
+
+/// Resolves the best tool-capable model for Agent / Nanocode threads on `llama_build` (`None`
+/// assumes Cloak's bundled `b13595`), guaranteeing that models lacking tool support on the
+/// active runtime build are never auto-selected.
+pub fn select_agent_safe_model_for_build(
     preferred_candidates: &[&str],
     ram_gib: u32,
     is_apple_silicon: bool,
+    llama_build: Option<u32>,
 ) -> Option<&'static FrontierModelProfile> {
     for &id in preferred_candidates {
         if let Some(profile) = frontier_model_by_id(id)
-            && profile.supports_tools
+            && supports_tool_calling(profile.id, llama_build)
             && profile.min_ram_gib <= ram_gib
             && (!profile.apple_silicon_only || is_apple_silicon)
         {
@@ -575,7 +600,17 @@ pub fn select_agent_safe_model(
         }
     }
     let tier = recommend_for_hardware_tier(ram_gib, is_apple_silicon);
-    frontier_model_by_id(tier.default_agent_model_id).filter(|p| p.supports_tools)
+    frontier_model_by_id(tier.default_agent_model_id)
+        .filter(|p| supports_tool_calling(p.id, llama_build))
+}
+
+/// Resolves the best tool-capable model for Agent / Nanocode threads on Cloak's bundled `b13595`.
+pub fn select_agent_safe_model(
+    preferred_candidates: &[&str],
+    ram_gib: u32,
+    is_apple_silicon: bool,
+) -> Option<&'static FrontierModelProfile> {
+    select_agent_safe_model_for_build(preferred_candidates, ram_gib, is_apple_silicon, None)
 }
 
 /// Resolves Contract 5 single-precedence speculative capability for a frontier model profile,
