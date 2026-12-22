@@ -106,7 +106,16 @@ export interface AppRulesDto { localOnly: boolean | null; route: DoorRoute | nul
 export interface CreatedAppResponse { app: ConnectedAppDto; oneTimeApiKey: string; }
 export interface ActivityEntryDto { id: string; timestamp: string; appName: string; route: DoorRoute; model: string; status: "allowed" | "scrubbed" | "blocked" | string; secretsBlocked: number; entitiesMasked: number; secretKinds: string[]; costMicroUsd: number; costKnown?: boolean; summary: string; destinationHost: string; privacyMode: string; signatureStatus: string | null; redactedWirePreview: string; promptTokens?: number; completionTokens?: number; cachedPromptTokens?: number; cacheWriteTokens?: number; }
 export interface ScrubPreviewResult { scrubbed: string; secretCount: number; secretKinds: string[]; entityCount: number; }
-export interface ChatAttachment { name: string; text: string; truncated: boolean; kind?: ChatAttachmentKind; detail?: string | null; imageDataBase64?: string | null; imageMimeType?: string | null; }
+export interface ChatAttachment {
+  name: string;
+  text: string;
+  truncated: boolean;
+  kind?: ChatAttachmentKind;
+  detail?: string | null;
+  imageDataBase64?: string | null;
+  imageMimeType?: string | null;
+  videoDataUri?: string | null;
+}
 export interface ChatHistoryMessage { role: "user" | "assistant"; content: string; reworded: string | null; attachments: ChatAttachment[]; }
 export type TurnWording = { kind: "asWritten" } | { kind: "original" } | { kind: "reworded"; text: string };
 export interface ChatTurnRequest { turnId: string; chatId: string; route: DoorRoute; model: string; prompt: string; wording: TurnWording; history: ChatHistoryMessage[]; attachments: ChatAttachment[]; allowScrubAndSend?: boolean; useRag: boolean; continued?: boolean; reviewed?: string; pays?: VenicePays; allowDegradedNeural?: boolean; localServerUrl?: string | null; omitLocalContext?: boolean; }

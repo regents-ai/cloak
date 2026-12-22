@@ -7,7 +7,11 @@ extension Chat {
     var localModelCapabilities: LocalModelCapabilities {
         if let ext = settings.externalLocalSelection {
             let server = DiscoveredLocalModel.ServerKind(rawValue: ext.serverName) ?? .lmStudio
-            return LocalModelCatalog.externalCapabilities(server: server, modelID: ext.modelID)
+            return LocalModelCatalog.externalCapabilities(
+                server: server,
+                modelID: ext.modelID,
+                discoveredSupportsVideo: ext.supportsVideo
+            )
         }
         return LocalModelCatalog.builtInRecord(for: answerDownload?.model.name)?.capabilities
             ?? LocalModelCapabilities(images: false, tools: false, streaming: true, reasoningEffort: true)

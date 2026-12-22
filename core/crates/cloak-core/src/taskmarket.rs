@@ -3648,7 +3648,11 @@ impl TaskmarketController {
         {
             let expired = op.approval_expires_at.is_some_and(|exp| Utc::now() >= exp);
             let needs_bio = biometric_verified && !op.biometric_verified;
-            if !expired && !needs_bio {
+            let artifact_changed = artifact_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some_and(|aid| !op.effective_artifact_ids().iter().any(|cur| cur == aid));
+            if !expired && !needs_bio && !artifact_changed {
                 return Ok(op);
             }
             op.reset_approval_to_prepared();

@@ -253,7 +253,11 @@ public enum LocalModelCatalog {
         }
     }
 
-    public static func externalCapabilities(server: DiscoveredLocalModel.ServerKind, modelID: String) -> LocalModelCapabilities {
+    public static func externalCapabilities(
+        server: DiscoveredLocalModel.ServerKind,
+        modelID: String,
+        discoveredSupportsVideo: Bool? = nil
+    ) -> LocalModelCapabilities {
         if server == .mlxExl3 {
             // mlx-exl3 preview server is text-only (no vision, audio, tools, or response_format).
             return LocalModelCapabilities(images: false, video: false, tools: false, streaming: true, reasoningEffort: false)
@@ -269,7 +273,7 @@ public enum LocalModelCatalog {
         ]
         let vision = visionTokens.contains(where: l.contains)
             || (l.contains("inkling-2") && [DiscoveredLocalModel.ServerKind.splash, .mlxServe, .omlx, .lmStudio].contains(server))
-        let video = server == .omlx && !textOnly
+        let video = server == .omlx && (discoveredSupportsVideo ?? false) && !textOnly
             && ["muse-glimmer", "glimmer", "qwen4", "qwen3.8", "qwen3.6", "qwen3.5"].contains(where: l.contains)
         let toolTokens = [
             "qwen", "daisyrose", "inkling", "llama3", "llama-3", "llama4", "mistral", "devstral",

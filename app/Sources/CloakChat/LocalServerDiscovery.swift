@@ -6,7 +6,7 @@ public enum EvidenceSource: String, Codable, Equatable, Hashable, Sendable {
     case unknown, nameInferred, providerDeclared, qualified
 }
 
-public enum InputModality: String, Codable, Equatable, Hashable, Sendable { case text, image, audio }
+public enum InputModality: String, Codable, Equatable, Hashable, Sendable { case text, image, audio, video }
 public enum RequirementMode: String, Codable, Equatable, Hashable, Sendable { case none, optional, required }
 
 public struct ExecutionRequirements: Codable, Equatable, Sendable {

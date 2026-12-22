@@ -34,7 +34,7 @@ export function MyWorkTab() {
       ...(artChecks.nonEmptyText ? [{ kind: "nonEmptyText" }] : []),
       ...(artChecks.csvNormalized ? [{ kind: "csvNormalized", expectedHeaders: [], minRows: 1, maxRows: null }] : []),
       ...(artChecks.jsonValid ? [{ kind: "jsonValid" }] : []),
-      ...(artChecks.fileSizeBounds ? [{ kind: "fileSizeBounds", minBytes: 1, maxBytes: 10_485_760 }] : []),
+      ...(artChecks.fileSizeBounds ? [{ kind: "fileSizeBounds", minBytes: 1, maxBytes: H.MAX_DELIVERABLE_BYTES }] : []),
     ];
     void tm.act("stage_and_check_artifact", {
       taskId: form.artTaskId.trim(), sourcePath: form.artPath.trim(),

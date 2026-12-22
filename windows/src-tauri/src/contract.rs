@@ -48,7 +48,12 @@ pub fn normalize_bridge_status(raw: &str) -> String {
 }
 pub fn takes_response_effort(model: &str) -> bool {
     let name: String = model.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
-    ["inkling", "qwen4", "qwen3", "deepseek-r1", "deepseek-v4", "deepseekv4", "daisyrose", "gpt-oss"].iter().any(|f| name.contains(f))
+    [
+        "inkling", "qwen4", "qwen3", "deepseek-r1", "deepseek-v4",
+        "deepseekv4", "daisyrose", "gpt-oss", "glimmer", "nemochonk",
+    ]
+    .iter()
+    .any(|f| name.contains(f))
 }
 
 camel_enum!(tagged_copy "state" pub enum DoorStateDto { Closed, Open { port: u16 }, Refused { refusal: DoorRefusalDto } });
@@ -142,6 +147,7 @@ pub_dtos! {
     struct ChatAttachment {
         name: String, #[serde(default)] text: String, #[serde(default)] truncated: bool, #[serde(default)] kind: ChatAttachmentKind,
         #[serde(default)] detail: Option<String>, #[serde(default)] image_data_base64: Option<String>, #[serde(default)] image_mime_type: Option<String>,
+        #[serde(default)] video_data_uri: Option<String>,
     }
     struct ChatHistoryMessage { role: ChatRole, content: String, reworded: Option<String>, attachments: Vec<ChatAttachment> }
     struct ChatTurnRequest {

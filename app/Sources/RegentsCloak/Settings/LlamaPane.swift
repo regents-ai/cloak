@@ -774,7 +774,11 @@ struct LlamaPane: View {
             } else {
                 ForEach(discovered) { model in
                     let selected = externalSelection?.baseURL == model.baseURL && externalSelection?.modelID == model.modelID
-                    let caps = LocalModelCatalog.externalCapabilities(server: model.server, modelID: model.modelID)
+                    let caps = LocalModelCatalog.externalCapabilities(
+                        server: model.server,
+                        modelID: model.modelID,
+                        discoveredSupportsVideo: model.supportsVideo
+                    )
                     let serverTitle = model.serverVersion.map { "\(model.server.rawValue) \($0)" } ?? model.server.rawValue
                     Button { settings.selectExternalLocal(model) } label: {
                         HStack(alignment: .top, spacing: 8) {

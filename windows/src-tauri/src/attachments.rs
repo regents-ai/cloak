@@ -135,7 +135,95 @@ fn hms(seconds: f64, round: bool) -> (u64, u64, u64) { let t = if round { second
 fn length_words(seconds: f64) -> String { match hms(seconds, true) { (h, m, _) if h > 0 => format!("{h}h {m}m"), (0, m, s) if m > 0 => format!("{m}m {s}s"), (_, _, s) => format!("{s}s") } }
 fn timestamp(seconds: f64, with_hours: bool) -> String { let (h, m, s) = hms(seconds, false); if with_hours || h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") } }
 fn text_attachment(name: String, text: String, truncated: bool, kind: ChatAttachmentKind, detail: Option<String>) -> ChatAttachment {
-    ChatAttachment { name, text, truncated, kind, detail, image_data_base64: None, image_mime_type: None }
+    ChatAttachment { name, text, truncated, kind, detail, image_data_base64: None, image_mime_type: None, video_data_uri: None }
+}
+
+pub(crate) fn has_inline_video(attachments: &[ChatAttachment]) -> bool {
+    attachments.iter().any(|a| a.kind == ChatAttachmentKind::Video && a.video_data_uri.is_some())
+}
+
+pub(crate) async fn server_supports_inline_video(base_url: &str, model: &str) -> bool {
+    let want = base_url.trim().trim_end_matches('/');
+    let servers = cloak_door::discover_loopback_servers_with_custom(
+        Duration::from_millis(600),
+        &[want.to_string()],
+    )
+    .await;
+    servers.into_iter().filter(|s| s.base_url.trim_end_matches('/') == want).any(|s| {
+        s.target_evidence.iter().any(|ev| {
+            ev.exact_model_id == model
+                && (ev.advertised_capabilities.iter().any(|c| c == "video")
+                    || ev.qualified_capabilities.iter().any(|c| c == "video"))
+        }) || s
+            .model_capabilities
+            .get(model)
+            .is_some_and(|caps| caps.iter().any(|c| c == "video"))
+    })
+}
+
+pub(crate) async fn maybe_attach_video(
+    messages: &mut [serde_json::Value],
+    server_url: Option<&str>,
+    model: &str,
+    attachments: &[ChatAttachment],
+) {
+    if !has_inline_video(attachments) {
+        return;
+    }
+    let supports_video = match server_url {
+        Some(url) => server_supports_inline_video(url, model).await,
+        None => false,
+    };
+    attach_video_to_last_user_message(messages, attachments, supports_video);
+}
+
+pub(crate) fn attach_video_to_last_user_message(
+    messages: &mut [serde_json::Value],
+    attachments: &[ChatAttachment],
+    supports_video: bool,
+) {
+    let uris: Vec<&str> = attachments
+        .iter()
+        .filter(|a| a.kind == ChatAttachmentKind::Video)
+        .filter_map(|a| a.video_data_uri.as_deref())
+        .filter(|u| u.starts_with("data:video/mp4;base64,"))
+        .take(2)
+        .collect();
+    if uris.is_empty() {
+        return;
+    }
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    if !supports_video {
+        let silent_only = attachments
+            .iter()
+            .any(|a| a.kind == ChatAttachmentKind::Video && a.text.is_empty() && a.video_data_uri.is_some());
+        if silent_only && let Some(txt) = last.get("content").and_then(|v| v.as_str()).map(str::to_string) {
+            let note = concat!(
+                "[System note: The attached MP4 video has no audio transcript and the selected ",
+                "local server does not advertise inline MP4 video decoding (use muse-inference or oMLX 0.8.8+).]"
+            );
+            last["content"] = serde_json::Value::String(format!("{note}\n\n{txt}"));
+        }
+        return;
+    }
+    let mut parts = match last.get("content").cloned() {
+        Some(serde_json::Value::Array(arr)) => arr,
+        Some(serde_json::Value::String(s)) => vec![json!({ "type": "text", "text": s })],
+        _ => Vec::new(),
+    };
+    for uri in uris {
+        parts.push(json!({ "type": "video_url", "video_url": { "url": uri } }));
+    }
+    last["content"] = serde_json::Value::Array(parts);
+}
+
+pub(crate) fn format_local_server_err(err: &impl std::fmt::Debug) -> String {
+    let raw = format!("{err:?}");
+    cloak_door::format_muse_inference_error(&raw)
+        .or_else(|| cloak_door::format_omlx_error(&raw))
+        .unwrap_or_else(|| "The model couldn't answer. Try again, or check it in Local Models.".into())
 }
 
 fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppError> {
@@ -152,13 +240,59 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
     let video = VIDEO_EXTENSIONS.contains(&ext.as_str());
     if video || AUDIO_EXTENSIONS.contains(&ext.as_str()) {
         if File::open(&resolved).and_then(|f| f.metadata()).map_err(|_| unreadable())?.len() > MAX_RECORDING_BYTES { return Err(AppError::InvalidInput(format!("Couldn't read \"{name}\" (over 500 MB)."))); }
-        let heard = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path)).map_err(|w| AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words())))?;
-        if heard.phrases.is_empty() { return Err(AppError::InvalidInput(format!("No speech was found in \"{name}\"."))); }
-        let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
-        let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
-        let (kind, heading, scope, badge) = if video { (ChatAttachmentKind::Video, "Video audio-track transcript", "audio track transcription only", "Audio track") } else { (ChatAttachmentKind::Audio, "Audio transcript", "transcription only", "Transcript") };
-        let (text, truncated) = clamp_text(&format!("{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}", heard.locale, lines.join("\n")), MAX_TRANSCRIPT_CHARACTERS);
-        return Ok(text_attachment(name, text, truncated, kind, Some(format!("{length} · {badge}"))));
+        let encoded_mp4 = if video && ext == "mp4" {
+            let mut mp4_bytes = Vec::new();
+            let cap = 20 * 1024 * 1024_u64;
+            if File::open(&resolved).and_then(|f| f.take(cap + 1).read_to_end(&mut mp4_bytes)).is_ok()
+                && mp4_bytes.len() as u64 <= cap
+            {
+                cloak_core::encode_mp4_data_uri(&mp4_bytes).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let heard_res = tokio::runtime::Handle::current().block_on(read_media_transcript(powershell, path));
+        match heard_res {
+            Ok(heard) if !heard.phrases.is_empty() => {
+                let (with_hours, length) = (heard.seconds >= 3600.0, length_words(heard.seconds));
+                let lines: Vec<String> = heard.phrases.iter().map(|(at, w)| format!("[{}] {w}", timestamp(*at, with_hours))).collect();
+                let (kind, heading, scope, badge) = if video {
+                    (
+                        ChatAttachmentKind::Video,
+                        "Video audio-track transcript",
+                        "audio track transcription only",
+                        "Audio track",
+                    )
+                } else {
+                    (
+                        ChatAttachmentKind::Audio,
+                        "Audio transcript",
+                        "transcription only",
+                        "Transcript",
+                    )
+                };
+                let transcript = format!(
+                    "{heading}: {name} ({length}, {}, Windows Speech, {scope}; no translation or speaker labels)\n\n{}",
+                    heard.locale,
+                    lines.join("\n"),
+                );
+                let (text, truncated) = clamp_text(&transcript, MAX_TRANSCRIPT_CHARACTERS);
+                let mut att = text_attachment(name, text, truncated, kind, Some(format!("{length} · {badge}")));
+                att.video_data_uri = encoded_mp4;
+                return Ok(att);
+            }
+            _ if encoded_mp4.is_some() => {
+                return Ok(ChatAttachment {
+                    name, text: String::new(), truncated: false, kind: ChatAttachmentKind::Video,
+                    detail: Some("MP4 video".into()), image_data_base64: None, image_mime_type: None,
+                    video_data_uri: encoded_mp4,
+                });
+            }
+            Ok(_) => return Err(AppError::InvalidInput(format!("No speech was found in \"{name}\"."))),
+            Err(w) => return Err(AppError::InvalidInput(format!("Couldn't transcribe \"{name}\". {}", w.words()))),
+        }
     }
     let mut bytes = Vec::new();
     File::open(&resolved).and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(|_| unreadable())?;
@@ -169,7 +303,16 @@ fn read(path: &Path, powershell: Option<&Path>) -> Result<ChatAttachment, AppErr
         let seen = read_pictures(powershell, &bytes, None).inspect_err(note_unread).map(|t| t.concat()).unwrap_or_default();
         let (text, truncated) = if seen.is_empty() { (String::new(), false) } else { clamp_text(&format!("Image: {name} ({dims})\nExtracted content (on-device document OCR):\n{seen}"), MAX_CHARACTERS) };
         let badge = if text.is_empty() { "Photo" } else { "Text" };
-        return Ok(ChatAttachment { name, text, truncated, kind: ChatAttachmentKind::Image, detail: Some(format!("{dims} · {badge}")), image_data_base64: Some(b64), image_mime_type: Some(mime) });
+        return Ok(ChatAttachment {
+            name,
+            text,
+            truncated,
+            kind: ChatAttachmentKind::Image,
+            detail: Some(format!("{dims} · {badge}")),
+            image_data_base64: Some(b64),
+            image_mime_type: Some(mime),
+            video_data_uri: None,
+        });
     }
     if ext == "pdf" {
         let pages = read_pdf_pages(&bytes, MAX_CHARACTERS).map_err(|r| AppError::InvalidInput(format!("Couldn't read \"{name}\" ({r}).")))?;

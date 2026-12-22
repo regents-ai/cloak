@@ -84,8 +84,20 @@ extension Chat {
                 if self.answering[id]?.requestID == requestID { self.answered(turn, in: id, .failure(.stopped), model: modelName) }
                 return
             }
+            let silentVideoNote: String? = (!supportsVideo && attachments.contains(where: {
+                $0.kind == .video && !$0.hasExtractedText && $0.videoDataURI != nil
+            }))
+                ? "[System note: The attached MP4 video has no spoken audio transcript, "
+                    + "and the active local model does not support inline video. "
+                    + "Inform the user to switch to muse-inference or oMLX 0.8.8+ for direct video decoding.]"
+                : nil
             let groundingBlock = grounding?.injectedSystemBlock.trimmingCharacters(in: .whitespacesAndNewlines)
-            let localParts = [groundingBlock?.isEmpty == false ? groundingBlock : nil, projectNotesBlock, builtContext].compactMap { $0 }
+            let localParts = [
+                groundingBlock?.isEmpty == false ? groundingBlock : nil,
+                projectNotesBlock,
+                builtContext,
+                silentVideoNote,
+            ].compactMap { $0 }
             let localContext: String? = localParts.isEmpty ? nil : localParts.joined(separator: "\n\n")
             let userMessage = LocalMessage.user(
                 LocalContextBuilder.inject(localContext, into: promptText),

@@ -37,7 +37,8 @@ final class AppSettings {
         case localUseDownloadedVoice, spendGuardEnabled, spendDailyLimitUSD
         case spendMonthlyLimitUSD, spendPerCallLimitUSD, spendAllowedNetworks
         case localReasoningEffort, externalLocalServerURL, externalLocalModelID
-        case externalLocalServerName, externalLocalEngine, customLocalServerEndpoints, smartPrivatePreset, smartAutoFailover
+        case externalLocalServerName, externalLocalEngine, externalLocalSupportsVideo
+        case customLocalServerEndpoints, smartPrivatePreset, smartAutoFailover
         case servingPauseOnBattery, servingPauseOnHighThermal, servingQuietHoursEnabled
         case servingQuietStartHour, servingQuietEndHour, servingInUseComputePercent
         case servingInUseMaxRAMGB, servingIdleComputePercent, servingIdleMaxRAMGB
@@ -529,7 +530,10 @@ final class AppSettings {
         set { write(\.showAgentTooltips, .showAgentTooltips, newValue) }
     }
     struct ExternalLocalSelection: Equatable, Sendable {
-        let serverName: String; let baseURL: URL; let modelID: String
+        let serverName: String
+        let baseURL: URL
+        let modelID: String
+        let supportsVideo: Bool
         var displayName: String {
             DiscoveredLocalModel.cleanDisplayName(for: modelID)
         }
@@ -569,9 +573,19 @@ final class AppSettings {
                 defaults.set(model.baseURL.absoluteString, forKey: Key.externalLocalServerURL.rawValue)
                 defaults.set(model.modelID, forKey: Key.externalLocalModelID.rawValue)
                 defaults.set(model.server.rawValue, forKey: Key.externalLocalEngine.rawValue)
+                defaults.set(model.supportsVideo, forKey: Key.externalLocalSupportsVideo.rawValue)
                 defaults.removeObject(forKey: Key.externalLocalServerName.rawValue)
             } else {
-                for k in [Key.externalLocalServerURL, .externalLocalModelID, .externalLocalServerName, .externalLocalEngine] { defaults.removeObject(forKey: k.rawValue) }
+                let keys: [Key] = [
+                    .externalLocalServerURL,
+                    .externalLocalModelID,
+                    .externalLocalServerName,
+                    .externalLocalEngine,
+                    .externalLocalSupportsVideo,
+                ]
+                for k in keys {
+                    defaults.removeObject(forKey: k.rawValue)
+                }
             }
         }
     }
@@ -583,7 +597,10 @@ final class AppSettings {
         // Older versions used TensorFold as the fallback for every unrecognized server.
         let legacy = defaults.string(forKey: Key.externalLocalServerName.rawValue)
         let name = defaults.string(forKey: Key.externalLocalEngine.rawValue) ?? (legacy == "TensorFold" ? nil : legacy)
-        return ExternalLocalSelection(serverName: name ?? "Local server", baseURL: url, modelID: modelID)
+        let resolvedName = name ?? "Local server"
+        let supportsVideo = defaults.bool(forKey: Key.externalLocalSupportsVideo.rawValue)
+            || resolvedName.caseInsensitiveCompare(DiscoveredLocalModel.ServerKind.museInference.rawValue) == .orderedSame
+        return ExternalLocalSelection(serverName: resolvedName, baseURL: url, modelID: modelID, supportsVideo: supportsVideo)
     }
     var smartPrivatePreset: SmartPrivatePreset { get { raw(\.smartPrivatePreset, .smartPrivatePreset, default: .fast) } set { write(\.smartPrivatePreset, .smartPrivatePreset, newValue.rawValue) } }
     // MARK: - Inference Serving QoS Guardrails

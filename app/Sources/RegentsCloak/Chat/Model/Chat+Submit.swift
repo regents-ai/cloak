@@ -87,7 +87,9 @@ extension Chat {
             let attachments = localAttachments
             resetLocalAttachments()
             let messageText: String = if trimmed.isEmpty && !attachments.isEmpty {
-                if attachments.allSatisfy({ $0.kind == .audio || $0.kind == .video }) {
+                if attachments.allSatisfy({ $0.kind == .video && !$0.hasExtractedText }) {
+                    "Describe what happens in the attached video."
+                } else if attachments.allSatisfy({ $0.kind == .audio || $0.kind == .video }) {
                     "Summarize the attached transcript and list key takeaways."
                 } else if attachments.allSatisfy({ $0.kind == .image && !$0.hasExtractedText }) {
                     "Describe what you see in the attached image."

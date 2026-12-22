@@ -3180,7 +3180,10 @@ async fn answer_chat_turn(
             }
         }
         let local_ctx = if request.omit_local_context { None } else { local_memory::build_local_context_prefix(&runtime.data_dir, &cfg) };
-        let messages = local_chat_messages(local_ctx.as_deref(), turn.rag_context.as_deref(), turn.history, turn.prompt, &request.attachments);
+        let mut messages = local_chat_messages(
+            local_ctx.as_deref(), turn.rag_context.as_deref(), turn.history, turn.prompt, &request.attachments,
+        );
+        attachments::maybe_attach_video(&mut messages, cfg.local_server_url.as_deref(), &request.model, &request.attachments).await;
         let LocalReply { reply, model: used_model, mut guarantees, failure, stopped: local_stopped } =
             unless_stopped(&stopped, dispatch_local_loopback(runtime, &cfg, &request.model, &messages, scrub.secret_count, |p| { let _ = on_reply.send(p.into()); })).await.unwrap_or_else(|| LocalReply::stopped(&request.model));
         append_context_chips(&mut guarantees, 0, citations.as_deref());
@@ -3393,7 +3396,11 @@ async fn dispatch_local_loopback(runtime: &CloakRuntime, cfg: &CloakConfig, requ
                 let ans = Some(text).filter(|t| !t.trim().is_empty());
                 LocalReply { failure: ans.is_none().then_some(ChatTurnFailure::MayHaveSent), reply: ans.unwrap_or_else(|| "The model returned an empty reply. Try again.".into()), model, guarantees, stopped: false }
             }
-            Err(err) => { session_log::note("model", format!("{kind} could not answer: {err:?}")); LocalReply { reply: "The model couldn't answer. Try again, or check it in Local Models.".into(), model, guarantees, failure: Some(ChatTurnFailure::MayHaveSent), stopped: false } }
+            Err(err) => {
+                session_log::note("model", format!("{kind} could not answer: {err:?}"));
+                let reply = attachments::format_local_server_err(&err);
+                LocalReply { reply, model, guarantees, failure: Some(ChatTurnFailure::MayHaveSent), stopped: false }
+            }
         };
     }
     let secret_note = match local_secret_count { 0 => String::new(), 1 => " The secret Cloak found stayed on this PC.".into(), n => format!(" The {n} secrets Cloak found stayed on this PC.") };
@@ -6090,8 +6097,8 @@ mod tests {
 
     #[test]
     fn attached_files_never_reach_a_cloud_provider() {
-        let file = ChatAttachment { name: "deploy.env".into(), text: format!("TOKEN={LEAKED_SECRET}"), truncated: false, kind: ChatAttachmentKind::Text, detail: None, image_data_base64: None, image_mime_type: None };
-        let image = ChatAttachment { name: "photo.png".into(), text: String::new(), truncated: false, kind: ChatAttachmentKind::Image, detail: Some("1×1".into()), image_data_base64: Some("iVBORw0KGgo=".into()), image_mime_type: Some("image/png".into()) };
+        let file = ChatAttachment { name: "deploy.env".into(), text: format!("TOKEN={LEAKED_SECRET}"), truncated: false, kind: ChatAttachmentKind::Text, detail: None, image_data_base64: None, image_mime_type: None, video_data_uri: None };
+        let image = ChatAttachment { name: "photo.png".into(), text: String::new(), truncated: false, kind: ChatAttachmentKind::Image, detail: Some("1×1".into()), image_data_base64: Some("iVBORw0KGgo=".into()), image_mime_type: Some("image/png".into()), video_data_uri: None };
         let attached_now = ChatTurnRequest { history: Vec::new(), attachments: vec![file.clone()], ..cloud_turn_with_secret_in_history(true) };
         let mut attached_earlier = cloud_turn_with_secret_in_history(true);
         attached_earlier.history[1].attachments = vec![file];

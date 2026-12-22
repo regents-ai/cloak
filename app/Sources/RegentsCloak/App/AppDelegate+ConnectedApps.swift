@@ -56,7 +56,12 @@ extension AppDelegate {
         case .local:
             if let ext = s.externalLocalSelection {
                 let mid = ov ?? ext.modelID, kind = DiscoveredLocalModel.ServerKind(rawValue: ext.serverName) ?? .ollama
-                return .resolve(routeTitle: route.providerName, isLocal: true, isNear: false, modelID: mid, externalCaps: LocalModelCatalog.externalCapabilities(server: kind, modelID: mid))
+                return .resolve(
+                    routeTitle: route.providerName, isLocal: true, isNear: false, modelID: mid,
+                    externalCaps: LocalModelCatalog.externalCapabilities(
+                        server: kind, modelID: mid, discoveredSupportsVideo: ext.supportsVideo
+                    )
+                )
             }
             let mid = ov ?? s.answerModel ?? dm
             return .resolve(routeTitle: route.providerName, isLocal: true, isNear: false, modelID: mid, localRecord: LocalModelCatalog.builtInRecord(for: mid))

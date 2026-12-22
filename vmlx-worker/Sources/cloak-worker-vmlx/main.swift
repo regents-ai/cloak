@@ -64,7 +64,6 @@ struct CloakVmlxWorkerMain {
             else { return (nil, false, false) }
             let modelType = root["model_type"] as? String
             let hasVision = modelType == "qwen4_exp"
-                || (modelType == "muse_glimmer" && root["vision_config"] != nil)
                 || root["vision_config"] != nil
                 || root["visual"] != nil
             let hasProcessor = FileManager.default.fileExists(atPath: directory.appending(path: "preprocessor_config.json").path)
