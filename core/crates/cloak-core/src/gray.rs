@@ -1178,7 +1178,7 @@ pub fn build_gray_agent_route_plan(input: GrayRoutePlanInput<'_>) -> GrayAgentRo
         "export OPENAI_BASE_URL=\"{base_url}\"\nexport OPENAI_API_KEY=\"<Cloak Connected App token>\"\nexport OPENAI_MODEL=\"{model}\""
     );
     let lane_verify_snippet = format!(
-        "curl -fsSLO {GRAY_LANE_VERIFY_URL}\nnode gray-lane-verify-{GRAY_LANE_VERIFY_VERSION}.mjs \
+        "curl -fsSLO {GRAY_LANE_VERIFY_URL} && node gray-lane-verify-{GRAY_LANE_VERIFY_VERSION}.mjs \
          check <x-receipt-id> --request request.json --response response.bin"
     );
     let recipe = |id: &str, label: &str, snippet: String, note: &str| GrayHarnessRecipe {

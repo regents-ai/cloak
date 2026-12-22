@@ -13,8 +13,7 @@ impl WorkspaceWindow {
         let preview = self.is_any_break_ui_active(cx);
         let probing = st.runtime.status_gen.is_some();
         let evm_ready = st.wallet_sidecar_ready();
-        let zc_ready = st.runtime.zcash_pack_installed
-            || self.is_runtime_pack_verified("anon_funds_zcash", cx);
+        let zc_ready = st.zcash_ready(self.runtime_pack_status("anon_funds_zcash", cx).as_ref());
         let evm_unavail = if probing {
             Some("Checking wallet…")
         } else if !evm_ready {

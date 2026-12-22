@@ -454,12 +454,15 @@ pub(crate) fn render_message_card(
             super::completion_status_suffix(msg.completion_status),
         )
     };
-    let head = UiSurface::quiet(
-        format!("{who} · {} · {}{sfx}", msg.mode.label(), msg.created_at),
-        cx,
-    )
-    .font_semibold()
-    .font_features(ThemeTokens::tabular_nums());
+    let mut label = format!("{who} · {}", msg.mode.label());
+    if !msg.created_at.is_empty() {
+        label.push_str(" · ");
+        label.push_str(&msg.created_at);
+    }
+    label.push_str(sfx);
+    let head = UiSurface::quiet(label, cx)
+        .font_semibold()
+        .font_features(ThemeTokens::tabular_nums());
     let hdr = match actions {
         Some(a) => h_between(8.).child(head).child(a).into_any_element(),
         None => head.into_any_element(),
@@ -694,10 +697,7 @@ impl ChatCtx {
         let rx = cx.prompt_for_paths(opts);
         let ctx = self.clone();
         w.spawn(cx, async move |cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else { return };
+            let result = rx.await;
             let _ = cx.update(|w, cx| {
                 let p = ctx.parent.read(cx);
                 let ok = !p.session.read(cx).locked
@@ -706,8 +706,17 @@ impl ChatCtx {
                         .service
                         .snapshot()
                         .is_ok_and(|s| !s.locked && Some(s.service_generation) == cap_gen);
-                if ok {
-                    on_pick(path, &ctx, w, cx);
+                if !ok {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            on_pick(path, &ctx, w, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => ctx.toast("Couldn’t open the file picker.", cx),
                 }
             });
         })

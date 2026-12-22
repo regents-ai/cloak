@@ -38,17 +38,7 @@ pub fn aztec_mcp_tool_definitions() -> Vec<Value> {
 }
 
 fn has_staged_aztec_helper(data_dir: &Path) -> bool {
-    let bin = if cfg!(windows) { "cloak-aztec-helper.exe" } else { "cloak-aztec-helper" };
-    [
-        data_dir.join("runtime-packs/anon_funds_aztec").join(bin),
-        data_dir.join("packs/anon_funds_aztec").join(bin),
-        data_dir.join("binaries").join(bin),
-    ]
-    .iter()
-    .any(|p| {
-        std::fs::symlink_metadata(p)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0)
-    })
+    crate::sidecar_integrity::runtime_pack::locate_aztec_helper_binary(data_dir).is_some()
 }
 
 pub fn dispatch_aztec_mcp_tool(

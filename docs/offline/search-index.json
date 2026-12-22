@@ -894,13 +894,14 @@
       ],
       "headings": [
         "Aztec Stage 1 & Tacit / STARFISH",
-        "1. Zama Confidential Tokens (`Private \u2192 Zama`, Public Sepolia Preview in `0.11.2`)",
-        "2. SEAL (`Private \u2192 SEAL`, Cross-Platform Sepolia Preview in `0.12.0`)",
-        "3. Aztec Private Preview (`zk.money`, Public Testnet-Only Preview in `0.11.5`)",
-        "4. Tacit & STARFISH V2 (Public Preview \u00b7 `0.11.5` Stable)",
+        "Before you start",
+        "1. Zama Confidential Tokens",
+        "2. SEAL",
+        "3. Aztec Private Preview",
+        "4. Tacit & STARFISH V2",
         "Try combining with\u2026"
       ],
-      "bodyExcerpt": "Aztec Stage 1 & Tacit / STARFISH Sandboxed, testnet-only Aztec Stage 1 adapter and dev-preview Tacit & STARFISH V2 archive verifier / ERC-8810 PQ (both excluded from production bundles). Updated for Cloak 0.11.5 (Mac Stable & Beta \u00b7 0.11.5 Win/Linux Beta) Cloak's Private workspace includes four public testnet/preview rails in Mac 0.11.5 (1517) Stable & Beta \u2014 Aztec Private preview ( zk.money ) , Zama Confidential Tokens (Sepolia) , SEAL (Sepolia) , and Tacit & STARFISH V2 \u2014while keeping mainnet execution compile-locked off across every preview rail and keeping optional Aztec/SEAL/PQ runtime-pack binaries strictly excluded from production Cloak.app bundles ( scripts/verify prod exclusion.py ). Public testnet/preview promotion & honest boundaries ( 0.11.5-1517 Mac Stable & Beta): - Aztec Private ( zk.money ) , Zama (Sepolia) , SEAL (Sepolia) , and Tacit & STARFISH V2 (alongside PQAI Ethereum hegota-devnet-0 ) are public Mac 0.11.5 (1517) Stable & Beta previews for sandbox/testnet and offline archive/contract inspection. None has completed an independent third-party audit, and mainnet execution remains compile-locked off across all of them. - Optional runtime-pack binaries excluded fr"
+      "bodyExcerpt": "Aztec Stage 1 & Tacit / STARFISH Use Private to explore Aztec on a sandbox or testnet, Zama and SEAL on Sepolia, or a Tacit archive. Preview only. These integrations do not support mainnet transfers. Choose the network shown on the card. If an action needs an optional pack, Cloak lists it separately. Before you start - Check which network, account and token a request uses before approving it. - Some actions need a separate download. If Cloak cannot verify a required pack, the action stays unavailable. - If an operation is interrupted, check its history before trying again. 1. Zama Confidential Tokens Open Private \u2192 Zama to review a Sepolia proposal or manage balance access. A proposal alone never sends tokens. 1. Draft a confidential payment without sharing your balance: Local connected agents inspect public token policies ( cloak zama status ), read non-secret activity ( cloak zama list activity ), and draft payment proposals ( cloak zama propose payment ) for your review in Assets \u2014without seeing your decrypted balance, changing permissions, or signing. Reading a decrypted balance ( cloak zama read balance status ) is rejected ( 403 ) until you grant temporary per-token read acce"
     },
     {
       "key": "cloak/wallets",

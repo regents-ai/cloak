@@ -12,9 +12,8 @@ use super::state::{
     AppsPostureStamp, AppsUiState, CancelHandle, CodingToolUiRow, LeaseResult, OneTimeLeaseBanner,
     Slot, ToolChange, check_remote_mcp_store_safe, door_status_label, download_neural_pii,
     execute_batch_cloud_connect, execute_tool_change, format_lease_scope_note,
-    inspect_neural_pii_readonly, load_remote_leases_readonly, neural_pii_dir,
-    patch_gateway_firewall, remove_neural_pii_blocking, stamp_from_session, store_notice,
-    unscanned_tools,
+    inspect_neural_pii_readonly, load_remote_leases_readonly, patch_gateway_firewall,
+    remove_neural_pii_blocking, stamp_from_session, store_notice, unscanned_tools,
 };
 use crate::integration_shell::{
     PostureRequirement, spawn_await_apply, spawn_bg_apply, spawn_bg_guarded,
@@ -382,12 +381,16 @@ impl WorkspaceWindow {
             NoticeTone::InfoBlue,
             "Downloading and SHA-256 verifying NewmeanPII model…",
         );
-        let (dir, (tx, rx)) = (self.service.data_dir(), smol::channel::bounded(1));
+        let (dir, svc, (tx, rx)) = (
+            self.service.data_dir(),
+            self.service.clone(),
+            smol::channel::bounded(1),
+        );
         let abort = self
             .service
             .runtime_bridge()
             .spawn(async move {
-                let r = download_neural_pii(&neural_pii_dir(&dir)).await;
+                let r = download_neural_pii(&svc).await;
                 let _ = tx.try_send((r, inspect_neural_pii_readonly(&dir).ok()));
             })
             .abort_handle();

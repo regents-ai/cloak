@@ -1046,7 +1046,7 @@ impl DesktopService {
         Ok(())
     }
 
-    pub(super) fn verify_and_consume_presence(
+    pub(crate) fn verify_and_consume_presence(
         &self,
         presence: &PresenceEvidence,
         audit_kind: &str,

@@ -1155,8 +1155,11 @@ impl WorkspaceWindow {
                 let p = SettingsGlobal::ensure(&self.window_id, &db, cx).1;
                 (p.save_chat_history, p.hidden_spheres.clone())
             };
-            if next_save != prev_save {
-                let _ = self.service.workspace_set_default_save_history(next_save);
+            if next_save != prev_save
+                && let Some(enabled) = next_save
+                && !self.service.door_gateway_snapshot().paranoid.enabled
+            {
+                let _ = self.service.workspace_set_default_save_history(enabled);
             }
             if next_hidden != prev_hidden {
                 let weak = cx.weak_entity();

@@ -193,6 +193,14 @@
       "reviewedBy": "monerium-gpui-lean"
     },
     {
+      "domainId": "gnosis_vpn",
+      "prefixes": ["cloak_gnosis_vpn_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "gnosis-vpn-hopr-mixnet"
+    },
+    {
       "domainId": "siwa",
       "prefixes": ["cloak_siwa_"],
       "remoteAllowedByDefault": false,

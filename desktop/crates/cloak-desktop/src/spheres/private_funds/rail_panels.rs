@@ -1927,26 +1927,6 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                            off mainnet; upstream ZK-WHIR over GF(2^128) remains research-stage.";
                 (msg, pq, pq_act)
             }
-            Rail::GnosisVpn => {
-                let tor = pick(
-                    self.p.session.tor_available,
-                    "Proxy reachable",
-                    "Proxy unavailable",
-                );
-                let bound =
-                    "Gnosis Chain (100) · disconnects unconditionally on Local only / Offline";
-                let r = vec![
-                    ("Private Funds Tor", tor.into()),
-                    (
-                        "Required Binaries",
-                        "gnosis_vpn-{ctl,root,worker} (SHA-256 pinned)".into(),
-                    ),
-                    ("Network Boundary", bound.into()),
-                ];
-                let msg = "Gnosis VPN HOPR mixnet tunnel requires signed gnosis_vpn-{ctl,root,worker} \
-                           daemon binaries and Normal Web; Private Funds Tor remains independent.";
-                (msg, r, None)
-            }
             _ => {
                 let spec = rail.spec();
                 let r = vec![
@@ -1958,11 +1938,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         };
         let action = action.or_else(|| {
             rail_website(rail).map(|url| {
-                let id = if rail == Rail::GnosisVpn {
-                    "pf-unavail-site-gnosis-vpn".to_owned()
-                } else {
-                    format!("pf-unavail-site-{}", rail.key())
-                };
+                let id = format!("pf-unavail-site-{}", rail.key());
                 let cb = self
                     .cx
                     .listener(move |t, _, w, cx| t.review_rail_website(url, w, cx));
@@ -2676,7 +2652,8 @@ impl WorkspaceWindow {
             Rail::Tacit | Rail::Seal | Rail::Aztec | Rail::Zama | Rail::Monerium => {
                 ui.panel_unavailable_rail().into_any_element()
             }
-            Rail::PqaiEthereum | Rail::GnosisVpn => ui.panel_unavailable_rail().into_any_element(),
+            Rail::PqaiEthereum => ui.panel_unavailable_rail().into_any_element(),
+            Rail::GnosisVpn => ui.w.panel_gnosis_vpn_view(panel, ui.cx).into_any_element(),
             Rail::NativeSignerDefi => ui.panel_native_signer().into_any_element(),
         }
     }

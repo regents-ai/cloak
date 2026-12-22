@@ -417,11 +417,11 @@ dflash2_pairings! {
     // LiquidAI LFM3 block-16 DFlash 2 drafters (predict 15 next tokens per verify step).
     LFM3_1_7B_DFLASH2 => "lfm3-1.7b-dflash2-q4-k-m" | "LiquidAI/LFM3-1.7B-DFlash2-GGUF"
         | "d061c25fbbc1c516a1e0ff077e0195bf860d2277" | "LFM3-1.7B-DFlash2-Q4_K_M.gguf"
-        | 206_321_984 | "1cc8d1243dbf03d7c3e11e29293f809db664dc3f54724a3561e2c30373569204"
+        | 206_208_736 | "1cc8d1243dbf03d7c3e11e29293f809db664dc3f54724a3561e2c30373569204"
         | (16, 15) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
     LFM3_VL_2B_DFLASH2 => "lfm3-vl-2b-dflash2-q4-k-m" | "LiquidAI/LFM3-VL-2B-DFlash2-GGUF"
         | "029d22bdaef815fd6ec44e9a6b01521b947a1729" | "LFM3-VL-2B-DFlash2-Q4_K_M.gguf"
-        | 206_321_984 | "da5ad8f9a458a5efafe19354751ce9f98f58d01cc369c49ff43a3276311a0ec4"
+        | 206_208_800 | "da5ad8f9a458a5efafe19354751ce9f98f58d01cc369c49ff43a3276311a0ec4"
         | (16, 15) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
     // 256-expert top-8 MoE peaks at n_max=3..4 before routed expert fanout increases verify cost.
     QWEN4_35B_UD_Q3_ID => "qwen4-35b-a3b-dflash2-gguf" | "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
@@ -1171,12 +1171,17 @@ mod tests {
     use cloak_core::models::load_curated_catalog;
 
     #[test]
-    fn sixteen_to_twenty_four_gb_keeps_inkling_default_over_compact_glimmer() {
+    fn sixteen_to_thirty_one_gb_keeps_inkling_chat_and_uses_qwen_for_coding_at_twenty_four() {
         for ram in [16, 20, 24, 31] {
             for mac in [true, false] {
                 let rec = recommend_for_hardware_tier(ram, mac);
                 assert_eq!(rec.default_chat_model_id, INKLING_ORA_26_ID);
-                assert_eq!(rec.default_agent_model_id, INKLING_ORA_26_ID);
+                let coding = if ram >= QWEN4_IQ2_MIN_RAM_GIB {
+                    QWEN4_35B_UD_IQ2_M
+                } else {
+                    INKLING_ORA_26_ID
+                };
+                assert_eq!(rec.default_agent_model_id, coding);
                 let pick = frontier_model_by_id(rec.default_chat_model_id).unwrap();
                 assert!(pick.supports_tools && pick.supports_vision);
             }

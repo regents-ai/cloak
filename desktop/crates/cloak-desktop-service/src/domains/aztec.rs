@@ -49,8 +49,6 @@ use uuid::Uuid;
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::agent_home::resolve_live_policy_for_mutation;
 #[cfg(feature = "pack-private-crypto")]
-use crate::domains::runtime_packs::select_private_runtime_pack_root;
-#[cfg(feature = "pack-private-crypto")]
 use crate::domains::types::{PresenceEvidence, ServiceError};
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::confined_worker::{
@@ -60,8 +58,10 @@ use crate::domains::wallet_review::confined_worker::{
 #[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
 #[cfg(feature = "pack-private-crypto")]
-use crate::domains::wallet_review::{is_regular_non_symlink, load_or_create_sealed_32b_hex};
+use crate::domains::wallet_review::load_or_create_sealed_32b_hex;
 use crate::service::DesktopService;
+#[cfg(feature = "pack-private-crypto")]
+use cloak_core::sidecar_integrity::runtime_pack::locate_aztec_helper_binary;
 
 #[cfg(feature = "pack-private-crypto")]
 const AZTEC_DB_KEY_FILE: &str = "aztec/db-key.enc";
@@ -234,29 +234,6 @@ impl Drop for AztecRuntimeSlot {
     fn drop(&mut self) {
         self.teardown();
     }
-}
-
-#[cfg(feature = "pack-private-crypto")]
-fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
-    let bin = format!("cloak-aztec-helper{}", std::env::consts::EXE_SUFFIX);
-    #[cfg(debug_assertions)]
-    if let Ok(env_path) = std::env::var("CLOAK_AZTEC_HELPER_BIN") {
-        let p = PathBuf::from(env_path.trim());
-        if is_regular_non_symlink(&p) {
-            return Some(p);
-        }
-    }
-    let exe = std::env::current_exe().ok();
-    if let Some(root) =
-        select_private_runtime_pack_root(data_dir, exe.as_deref(), "anon_funds_aztec")
-    {
-        return Some(root.join(&bin));
-    }
-    let mut legacy = vec![data_dir.join("binaries").join(&bin)];
-    if let Some(dir) = exe.as_deref().and_then(Path::parent) {
-        legacy.push(dir.join(&bin));
-    }
-    legacy.into_iter().find(|p| is_regular_non_symlink(p))
 }
 
 #[cfg(feature = "pack-private-crypto")]
@@ -511,9 +488,7 @@ impl DesktopService {
     ) -> Result<Value, ServiceError> {
         let dir = self.data_dir();
         let bin = locate_aztec_helper_binary(&dir).ok_or_else(|| {
-            ServiceError::ExecutionBlocked(
-                "Install the SHA-256-verified anon_funds_aztec runtime pack first.".into(),
-            )
+            ServiceError::ExecutionBlocked("Install the verified Aztec runtime pack first.".into())
         })?;
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
         if slot.child.is_none() {
@@ -660,7 +635,7 @@ impl DesktopService {
         }
         let db_key_hex = load_or_create_sealed_32b_hex(
             &dir,
-            "aztec",
+            &db_path,
             AZTEC_DB_KEY_FILE,
             AZTEC_DB_KEY_AAD,
             "Aztec DB key",

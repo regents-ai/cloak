@@ -48,6 +48,8 @@ pub(crate) struct MuseBackendState {
     pub runtime_gen: u64,
     pub probed: bool,
     pub probing: bool,
+    pub last_checked: Option<String>,
+    pub notice: Option<String>,
     pub detection: MuseInferenceDetectionReport,
     pub disable_dflash: bool,
     pub phase: ManagedMusePhase,
@@ -63,6 +65,8 @@ impl Default for MuseBackendState {
             runtime_gen: 1,
             probed: false,
             probing: false,
+            last_checked: None,
+            notice: None,
             detection: MuseInferenceDetectionReport::default(),
             disable_dflash: false,
             phase: ManagedMusePhase::Stopped,
@@ -113,6 +117,7 @@ impl MuseBackendState {
     pub(crate) fn cancel_all(&mut self) {
         self.probe_gen = self.probe_gen.saturating_add(1);
         self.probing = false;
+        self.notice = None;
         self.stop();
     }
 
@@ -134,6 +139,10 @@ impl WorkspaceWindow {
         &self,
         cx: &mut Context<Self>,
     ) {
+        self.trigger_muse_detection_with_feedback(false, cx);
+    }
+
+    fn trigger_muse_detection_with_feedback(&self, manual: bool, cx: &mut Context<Self>) {
         if !PlatformCapabilities::current().supports_muse_inference()
             || self.session.read(cx).locked
             || self.service.is_fixture_mode()
@@ -144,14 +153,32 @@ impl WorkspaceWindow {
         self.bump_and_spawn_local_bg(
             true,
             |s| &mut s.engines.muse.probe_gen,
-            |s| {
+            move |s| {
                 s.engines.muse.probing = true;
                 s.engines.muse.error = None;
+                if manual {
+                    s.engines.muse.notice = Some("Checking for muse-inference CLI…".into());
+                }
             },
             |data_dir| detect_muse_inference_readonly(&data_dir),
-            |s, rep, _| {
+            move |s, rep, _| {
+                let checked = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
                 s.engines.muse.probed = true;
                 s.engines.muse.probing = false;
+                s.engines.muse.last_checked = Some(checked.clone());
+                if manual {
+                    s.engines.muse.notice = Some(match &rep.binary {
+                        Some(b) => format!(
+                            "Checked at {checked} — found muse-inference ({}) at {}.",
+                            b.source_label,
+                            b.path.display()
+                        ),
+                        None => format!(
+                            "Checked at {checked} — muse-inference is still not installed. Run \
+                             Step 1 below, then click Detect Runtime again."
+                        ),
+                    });
+                }
                 s.engines.muse.detection = rep;
             },
             cx,
@@ -382,6 +409,8 @@ impl WorkspaceWindow {
         let det = live.map(|s| s.muse.detection.clone()).unwrap_or_default();
         let disable_dflash = ui.engines.muse.disable_dflash;
         let muse_probed = ui.engines.muse.probed;
+        let muse_checked = live.and_then(|s| s.muse.last_checked.clone());
+        let muse_notice = live.and_then(|s| s.muse.notice.clone());
         let muse_err = live.and_then(|s| s.muse.error.clone());
         let phase = live.map(|s| s.muse.phase.clone()).unwrap_or_default();
         let model_inp = ui.engines.muse.model_path.clone();
@@ -441,14 +470,27 @@ impl WorkspaceWindow {
             ManagedMusePhase::Failed(msg) => ("Failed", NoticeTone::ErrorRed, msg.clone()),
         };
 
+        let checked_suffix = muse_checked
+            .as_deref()
+            .map(|ts| format!(" · Last checked {ts}"))
+            .unwrap_or_default();
         let install_sub = if fixture && break_mode == BreakUiMode::Normal {
             "Offline fixture mode active — host runtime detection is skipped.".into()
         } else if let Some(ref b) = det.binary {
-            format!("Installed · {} · {}", b.source_label, b.path.display())
+            format!(
+                "Installed · {} · {}{checked_suffix}",
+                b.source_label,
+                b.path.display()
+            )
         } else if muse_probed && break_mode == BreakUiMode::Normal {
-            det.install_hint.clone()
+            format!("{}{checked_suffix}", det.install_hint)
         } else {
             "Not checked yet (click Detect Runtime).".into()
+        };
+        let detect_kind = if det.binary.is_none() && has_live && !fixture {
+            Btn::Primary
+        } else {
+            Btn::Ghost
         };
 
         let mut rows: Vec<AnyElement> = vec![
@@ -458,10 +500,10 @@ impl WorkspaceWindow {
                 (
                     "muse-runtime-detect-btn",
                     Format::pick(probing, "Detecting…", "Detect Runtime"),
-                    Btn::Ghost,
+                    detect_kind,
                     probing || controls_disabled,
                 ),
-                |this, cx| this.trigger_muse_detection(cx),
+                |this, cx| this.trigger_muse_detection_with_feedback(true, cx),
                 cx,
             ),
             Row::sub(
@@ -484,6 +526,56 @@ impl WorkspaceWindow {
                 cx,
             ),
         ];
+
+        rows.extend(engine_notice(
+            "muse-runtime-notice",
+            NoticeTone::InfoBlue,
+            "muse-inference",
+            muse_notice,
+            cx,
+        ));
+        if det.binary.is_none() && has_live && !fixture {
+            let pull_cmd = match caps.muse_inference_backend {
+                cloak_platform::MuseInferenceBackend::MacOsMetalExecuTorch => {
+                    "muse-inference pull glimmer --variant metal-int4-text-vision"
+                }
+                _ => "muse-inference pull glimmer --variant cuda-int4-text-vision",
+            };
+            let steps: [(&str, &str, &str); 2] = [
+                (
+                    "muse-step-1",
+                    "Step 1 · Install muse-inference CLI",
+                    "uv tool install muse-inference",
+                ),
+                (
+                    "muse-step-2",
+                    "Step 2 · Pull vision & video model export",
+                    pull_cmd,
+                ),
+            ];
+            for (id, title, cmd) in steps {
+                let copy_btn = Btn::of(
+                    format!("{id}-copy"),
+                    "Copy Command",
+                    Btn::Ghost,
+                    locked,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd.to_owned()));
+                        this.update_local_ui(cx, |s| {
+                            s.engines.muse.error = None;
+                            s.engines.muse.notice = Some(format!("Copied `{cmd}` to clipboard."));
+                        });
+                    }),
+                );
+                rows.push(Row::selectable(id, title, cmd, true, copy_btn, cx));
+            }
+            rows.push(Row::kv_sub(
+                "Step 3 · Detect & Start",
+                "After installing, click Detect Runtime above, then click Start below.",
+                "Ready after install",
+                cx,
+            ));
+        }
 
         if !det.skipped_symlinks.is_empty() {
             rows.push(

@@ -657,18 +657,11 @@ impl WorkspaceWindow {
             ))
     }
 
-    pub(crate) fn is_runtime_pack_verified(&self, id: &str, cx: &mut App) -> bool {
+    pub(crate) fn runtime_pack_status(&self, id: &str, cx: &mut App) -> Option<RuntimePackStatus> {
         let policy = PackPolicy::from_session(self.session.read(cx));
-        let snap = RuntimePacksGlobal::sync_and_snapshot(
-            &self.window_id,
-            &self.service.data_dir(),
-            policy,
-            cx,
-        );
-        matches!(
-            snap.statuses.get(id),
-            Some(RuntimePackStatus::InstalledVerified { .. })
-        )
+        RuntimePacksGlobal::sync_and_snapshot(&self.window_id, &self.service.data_dir(), policy, cx)
+            .statuses
+            .remove(id)
     }
 
     pub(crate) fn render_inline_runtime_pack_row(

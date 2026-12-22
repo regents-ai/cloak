@@ -119,6 +119,8 @@ mod imp {
         pub runtime_gen: u64,
         pub probed: bool,
         pub probing: bool,
+        pub last_checked: Option<String>,
+        pub notice: Option<String>,
         pub detection: MlxDetectionReport,
         pub selected_kind: ManagedMlxKind,
         pub phase: ManagedMlxPhase,
@@ -166,6 +168,7 @@ mod imp {
         pub(crate) fn cancel_all(&mut self) {
             self.probe_gen = self.probe_gen.saturating_add(1);
             self.probing = false;
+            self.notice = None;
             self.stop();
         }
     }
@@ -187,6 +190,10 @@ mod imp {
             &self,
             cx: &mut Context<Self>,
         ) {
+            self.trigger_mlx_detection_with_feedback(false, cx);
+        }
+
+        fn trigger_mlx_detection_with_feedback(&self, manual: bool, cx: &mut Context<Self>) {
             if self.session.read(cx).locked
                 || self.service.is_fixture_mode()
                 || self.is_any_break_ui_active(cx)
@@ -196,14 +203,20 @@ mod imp {
             self.bump_and_spawn_local_bg(
                 true,
                 |s| &mut s.engines.mlx.probe_gen,
-                |s| {
+                move |s| {
                     s.engines.mlx.probing = true;
                     s.engines.mlx.error = None;
+                    if manual {
+                        s.engines.mlx.notice =
+                            Some("Checking for mlx-serve and oMLX binaries…".into());
+                    }
                 },
                 |dir| detect_mlx_binaries_readonly(&dir),
-                |s, rep, _| {
+                move |s, rep, _| {
+                    let checked = chrono::Utc::now().format("%H:%M:%S UTC").to_string();
                     s.engines.mlx.probed = true;
                     s.engines.mlx.probing = false;
+                    s.engines.mlx.last_checked = Some(checked.clone());
                     if !rep
                         .binaries
                         .iter()
@@ -211,6 +224,30 @@ mod imp {
                         && let Some(first) = rep.binaries.first()
                     {
                         s.engines.mlx.selected_kind = first.kind;
+                    }
+                    if manual {
+                        let sel = s.engines.mlx.selected_kind;
+                        let found = rep.binaries.iter().find(|b| b.kind == sel);
+                        s.engines.mlx.notice = Some(match found {
+                            Some(b) if b.pin_error.is_none() => format!(
+                                "Checked at {checked} — found {} ({}) at {}.",
+                                b.kind.label(),
+                                b.source_label,
+                                b.path.display()
+                            ),
+                            Some(b) => format!(
+                                "Checked at {checked} — {} found at {}, blocked: {}",
+                                b.kind.label(),
+                                b.path.display(),
+                                b.pin_error.as_deref().unwrap_or("verification failed")
+                            ),
+                            None => format!(
+                                "Checked at {checked} — {} is still not installed in Cloak \
+                                 runtimes, Homebrew, or ~/.local/bin. Run Step 1 below, then click \
+                                 Detect Runtimes again.",
+                                sel.label()
+                            ),
+                        });
                     }
                     s.engines.mlx.detection = rep;
                 },
@@ -462,17 +499,25 @@ mod imp {
             let can_start =
                 !ctrl_dis && !is_running && active_bin.is_some_and(|b| b.pin_error.is_none());
             let (badge, tone, detail) = phase.status_summary();
+            let checked_suffix = live
+                .and_then(|s| s.mlx.last_checked.as_deref())
+                .map(|ts| format!(" · Last checked {ts}"))
+                .unwrap_or_default();
             let engine_sub = if fixture && break_mode == BreakUiMode::Normal {
                 "Offline fixture mode active — host runtime detection is skipped.".into()
             } else if let Some(b) = active_bin {
                 match &b.pin_error {
-                    Some(pe) => format!("{} — blocked: {pe}", b.path.display()),
-                    None => format!("Installed · {} · {}", b.source_label, b.path.display()),
+                    Some(pe) => format!("{} — blocked: {pe}{checked_suffix}", b.path.display()),
+                    None => format!(
+                        "Installed · {} · {}{checked_suffix}",
+                        b.source_label,
+                        b.path.display()
+                    ),
                 }
             } else if ui.engines.mlx.probed && break_mode == BreakUiMode::Normal {
                 format!(
                     "{} not installed (checked Cloak runtime-packs, runtimes, Homebrew, and \
-                     ~/.local/bin; unverified symlinks skipped).",
+                     ~/.local/bin; unverified symlinks skipped).{checked_suffix}",
                     selected.label()
                 )
             } else {
@@ -484,7 +529,62 @@ mod imp {
                 ui.engines.config.approved_server_url.as_deref() == Some(u.as_str())
                     && ui.engines.config.routing_enabled
             });
+            let mlx_notice = live.and_then(|s| s.mlx.notice.clone());
             let mlx_err = live.and_then(|s| s.mlx.error.clone());
+            let needs_install = active_bin.is_none() && live.is_some() && !fixture;
+            let detect_kind = if needs_install {
+                Btn::Primary
+            } else {
+                Btn::Ghost
+            };
+            let install_cmd = match selected {
+                ManagedMlxKind::MlxServe => {
+                    "brew tap ddalcu/mlx-serve https://github.com/ddalcu/mlx-serve && brew install mlx-serve"
+                }
+                ManagedMlxKind::Omlx => {
+                    "brew tap jundot/omlx https://github.com/jundot/omlx && brew install omlx"
+                }
+            };
+            let setup_rows: Vec<AnyElement> = if needs_install {
+                let copy_btn = Btn::of(
+                    "mlx-copy-install-cmd",
+                    "Copy Command",
+                    Btn::Ghost,
+                    locked,
+                    cx.listener(move |t, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(install_cmd.to_owned()));
+                        t.update_local_ui(cx, |s| {
+                            s.engines.mlx.error = None;
+                            s.engines.mlx.notice = Some(format!(
+                                "Copied {} Homebrew install command to clipboard.",
+                                selected.label()
+                            ));
+                        });
+                    }),
+                );
+                vec![
+                    Row::selectable(
+                        "mlx-step-1-install",
+                        format!("Step 1 · Install {} via Homebrew", selected.label()),
+                        install_cmd,
+                        true,
+                        copy_btn,
+                        cx,
+                    ),
+                    Row::kv_sub(
+                        "Step 2 · Detect & Launch",
+                        format!(
+                            "After installing {}, click Detect Runtimes above, choose a local MLX \
+                             model folder below, and click Start.",
+                            selected.label()
+                        ),
+                        "Ready after install",
+                        cx,
+                    ),
+                ]
+            } else {
+                Vec::new()
+            };
 
             let kind_strip = UiSurface::row_wrap()
                 .child(StatusPill::label(badge, tone, cx))
@@ -580,10 +680,10 @@ mod imp {
                     (
                         "mlx-runtime-detect-btn",
                         Format::pick(probing, "Detecting…", "Detect Runtimes"),
-                        Btn::Ghost,
+                        detect_kind,
                         probing || ctrl_dis,
                     ),
-                    |t, cx| t.trigger_mlx_detection(cx),
+                    |t, cx| t.trigger_mlx_detection_with_feedback(true, cx),
                     cx,
                 )
                 .sub(
@@ -592,6 +692,14 @@ mod imp {
                     kind_strip,
                     cx,
                 )
+                .rows(engine_notice(
+                    "mlx-runtime-notice",
+                    NoticeTone::InfoBlue,
+                    "Managed MLX Runtime",
+                    mlx_notice,
+                    cx,
+                ))
+                .rows(setup_rows)
                 .when(!det.skipped_symlinks.is_empty(), |f| {
                     f.row(UiSurface::quiet(
                         format!(

@@ -231,6 +231,7 @@ pub enum LifecycleEvent {
     SystemSleep,
     ScreenSleep,
     SessionLock,
+    LockPrivate,
     UserSwitch,
     EmergencyLockdown,
     OfflineEnforced(bool),

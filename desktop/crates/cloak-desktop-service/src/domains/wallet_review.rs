@@ -299,20 +299,18 @@ pub(crate) fn is_regular_non_symlink(path: &std::path::Path) -> bool {
 
 pub(crate) fn load_or_create_sealed_32b_hex(
     data_dir: &std::path::Path,
-    dir_name: &str,
+    database: &std::path::Path,
     rel_path: &str,
     aad: &[u8],
     label: &str,
 ) -> Result<String, ServiceError> {
     use cloak_core::storage::{
         SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
-        reject_symlink_path, write_owner_only_atomically,
+        reject_symlink_path, set_owner_only_file_permissions,
     };
     use rand::RngCore;
+    use std::io::Write;
 
-    make_owner_only_dir(&data_dir.join(dir_name)).map_err(|e| {
-        ServiceError::ExecutionBlocked(format!("Could not prepare {dir_name} dir: {e}"))
-    })?;
     let path = data_dir.join(rel_path);
     reject_symlink_path(&path)
         .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe {label} path: {e}")))?;
@@ -333,14 +331,32 @@ pub(crate) fn load_or_create_sealed_32b_hex(
         plain.fill(0);
         return Ok(hex_key);
     }
+    if database.try_exists().map_err(|e| {
+        ServiceError::ExecutionBlocked(format!("Could not check the wallet database: {e}"))
+    })? {
+        return Err(ServiceError::ExecutionBlocked(format!(
+            "This wallet needs its original {label}. Restore it from a backup."
+        )));
+    }
     let mut raw = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut raw);
-    let sealed = store
-        .protect(&raw, aad)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal {label}: {e}")))?;
+    let sealed = store.protect(&raw, aad);
     let hex_key = hex::encode(raw);
     raw.fill(0);
-    write_owner_only_atomically(&path, &sealed)
+    let sealed = sealed
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal {label}: {e}")))?;
+    // Two windows can start setup together. Never replace the key already used by one.
+    let dir = path.parent().unwrap_or(data_dir);
+    let persist = || -> std::io::Result<()> {
+        make_owner_only_dir(dir)?;
+        let mut key = tempfile::NamedTempFile::new_in(dir)?;
+        set_owner_only_file_permissions(key.path())?;
+        key.write_all(&sealed)?;
+        key.as_file().sync_all()?;
+        key.persist_noclobber(&path)?;
+        Ok(())
+    };
+    persist()
         .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not persist {label}: {e}")))?;
     Ok(hex_key)
 }
@@ -3482,7 +3498,7 @@ pub mod seal_backend {
 
     #[derive(Clone)]
     pub enum SealJob {
-        LoadDisk,
+        LoadDisk { manual: bool },
         PickAndPinBinary(String),
         ProvisionSigner,
         VerifyBackupFile,
@@ -3525,7 +3541,7 @@ pub mod seal_backend {
     impl SealJob {
         pub fn meta(&self) -> (&'static str, bool, bool) {
             match self {
-                Self::LoadDisk => ("Checking SEAL state…", false, false),
+                Self::LoadDisk { .. } => ("Checking SEAL state…", false, false),
                 Self::PickAndPinBinary(_) => ("Pinning local SEAL binary…", false, false),
                 Self::ProvisionSigner => ("Creating Sepolia signer…", false, false),
                 Self::VerifyBackupFile => ("Verifying backup file…", false, false),
@@ -3984,15 +4000,33 @@ pub mod seal_backend {
         };
         let marks_stale = job.marks_stale();
         let (mut action, words) = match job {
-            SealJob::LoadDisk => {
+            SealJob::LoadDisk { manual } => {
                 let disk = load_disk(&dir);
                 let signer = seal_signer_status(&dir, &wdir).ok();
                 let (binary, binary_note) = match resolve_binary(&dir, &disk) {
                     Ok(b) => (b, None),
                     Err(e) => (None, Some(e)),
                 };
+                let status_msg = manual.then(|| {
+                    let checked = chrono::Utc::now().format("%H:%M:%S UTC");
+                    match (&binary, &binary_note) {
+                        (Some((v, src)), _) => format!(
+                            "Checked SEAL files at {checked} — verified {} binary ({}).",
+                            src.label(),
+                            short_sha256(&v.sha256_hex)
+                        ),
+                        (None, Some(note)) => {
+                            format!("Checked SEAL files at {checked} — {note}")
+                        }
+                        (None, None) => format!(
+                            "Checked SEAL files at {checked} — no verified seal binary found yet. \
+                             Install the anon_funds_seal pack above or pin a local binary."
+                        ),
+                    }
+                });
                 return Ok(Some(SealJobOutcome {
                     disk: Some(disk),
+                    status_msg,
                     binary,
                     binary_note,
                     signer,

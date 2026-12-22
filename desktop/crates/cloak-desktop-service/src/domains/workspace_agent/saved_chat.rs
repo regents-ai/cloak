@@ -266,8 +266,14 @@ pub(crate) struct PersistedPartialTurn {
     pub run_gen: u64,
     pub user_msg_id: u64,
     pub user_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_created_at: String,
     pub asst_msg_id: u64,
     pub asst_text: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asst_created_at: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<String>,
     pub mode: ChatMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<RouteLock>,
@@ -704,7 +710,10 @@ impl PersistedPartialTurn {
 
     fn user_message(&self) -> WorkspaceMessage {
         let text = self.user_text.clone();
-        WorkspaceMessage::new(self.user_msg_id, "user", text, self.mode, Vec::new(), false)
+        let mut message =
+            WorkspaceMessage::new(self.user_msg_id, "user", text, self.mode, Vec::new(), false);
+        message.created_at.clone_from(&self.user_created_at);
+        message
     }
 
     fn assistant_message(&self) -> WorkspaceMessage {
@@ -714,9 +723,10 @@ impl PersistedPartialTurn {
             "assistant",
             text,
             self.mode,
-            Vec::new(),
+            self.citations.clone(),
             false,
         );
+        message.created_at.clone_from(&self.asst_created_at);
         message.completion_status = self.completion_status;
         message
     }
@@ -1006,13 +1016,13 @@ pub(crate) fn scope_for_thread(g: &ServiceInner, t: &ConversationThread) -> Save
     }
 }
 
-fn matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
+pub(crate) fn matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
     g.workspace_agent
         .thread_by_id(&scope.thread_id)
         .is_some_and(|t| scope_for_thread(g, t) == *scope)
 }
 
-fn unlocked_matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
+pub(super) fn unlocked_matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
     !g.meta.locked && matches_scope(g, scope)
 }
 
@@ -1137,7 +1147,11 @@ fn pending_save_targets_locked(g: &ServiceInner) -> Vec<FlushSaveTarget> {
         .collect()
 }
 
-fn unresolved_ops(wa: &WorkspaceAgentState, id: &str, mut ops: Vec<String>) -> Vec<String> {
+pub(super) fn unresolved_ops(
+    wa: &WorkspaceAgentState,
+    id: &str,
+    mut ops: Vec<String>,
+) -> Vec<String> {
     if let Some(reconciled) = wa.reconciled_intent_ops.get(id) {
         ops.extend_from_slice(reconciled);
     }
@@ -1290,8 +1304,11 @@ fn capture_partial_turn_from_thread(
         run_gen,
         user_msg_id: user.id,
         user_text: user.content.clone(),
+        user_created_at: user.created_at.clone(),
         asst_msg_id,
         asst_text,
+        asst_created_at: asst_msg.map(|m| m.created_at.clone()).unwrap_or_default(),
+        citations: asst_msg.map(|m| m.citations.clone()).unwrap_or_default(),
         mode: t.mode,
         route: t.locked_route.clone(),
         stream_seq,

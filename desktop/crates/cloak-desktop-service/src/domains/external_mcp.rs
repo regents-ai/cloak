@@ -1267,21 +1267,33 @@ for raw in sys.stdin:
         assert_eq!(svc.estimated_external_mcp_schema_tokens(), 0);
 
         // Lifecycle teardown on Offline/LocalOnly/Lock disconnects all live sessions.
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::OfflineEnforced(true));
+        svc.handle_lifecycle_event(LifecycleEvent::OfflineEnforced(true))
+            .expect("go offline");
         let after_off = svc.external_mcp_snapshot();
         assert!(!after_off.servers[0].connected);
 
-        // Remote server is blocked in LocalOnly/Offline.
-        let _ = svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
+        // Local Only disconnects the old session. The offline stdio server remains usable.
+        svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
             SecurityProfile::LocalOnly,
-        ));
-        assert!(after_off.servers[0].blocked_reason.is_some());
+        ))
+        .expect("select Local Only");
+        assert!(
+            svc.external_mcp_snapshot().servers[0]
+                .blocked_reason
+                .is_none()
+        );
     }
 
     #[test]
     fn service_import_mcp_json_blocks_remote_under_local_only() {
         let dir = TempDir::new().unwrap();
         let svc = DesktopService::open_production(dir.path(), None).unwrap();
+        svc.handle_lifecycle_event(
+            crate::domains::types::LifecycleEvent::SecurityProfileChanged(
+                cloak_core::security_profile::SecurityProfile::LocalOnly,
+            ),
+        )
+        .expect("select Local Only");
         let raw = r#"{
             "mcpServers": {
                 "github": {
@@ -1294,7 +1306,6 @@ for raw in sys.stdin:
         assert_eq!(count, 1);
         assert_eq!(snap.servers.len(), 1);
         assert!(snap.servers[0].requires_network);
-        // Default profile is LocalOnly, so remote GitHub server must report an honest block reason.
         assert!(snap.servers[0].blocked_reason.is_some());
         assert!(svc.external_mcp_refresh_tools("github").is_err());
         assert!(svc.workspace_external_mcp_tools().is_empty());

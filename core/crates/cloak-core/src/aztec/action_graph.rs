@@ -157,7 +157,7 @@ fn resolve_phase(s: &AztecActionGraphInput, helper_ready: bool, network_ready: b
          "Downloading and verifying SHA-256 pins for anon_funds_aztec.", "Installing…", true)
     } else if !helper_ready {
         (P::RuntimeMissing, "Runtime Pack Required", "warning", A::InstallRuntimePack, "Install Aztec Private Runtime Pack",
-         "Stage the SHA-256-verified cloak-aztec-helper pack over Tor before creating or unlocking an Aztec account.",
+         "Install the verified Aztec runtime pack over Tor before creating or unlocking an account.",
          "Install Runtime Pack", true)
     } else if !network_ready {
         (P::OfflineBlocked, "Network / Tor Required", "warning", A::EnableNetwork, "Enable Tor or switch to Local Sandbox",

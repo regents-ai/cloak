@@ -1099,15 +1099,8 @@ pub fn inspect_neural_pii_readonly(data_dir: &Path) -> Result<NeuralPiiDiskSnaps
     })
 }
 
-pub async fn download_neural_pii(dir: &Path) -> Result<NeuralPiiDiskSnapshot, String> {
-    let mgr = NeuralPiiManager::new(dir);
-    reject_neural_pii_symlinks(dir, &mgr)?;
-    let mdir = mgr.model_directory();
-    for f in mgr.pinned_files() {
-        storage::reject_symlink_path(&mdir.join(f.path))
-            .map_err(|e| format!("Refused symlink Neural PII file: {e}"))?;
-    }
-    let s = mgr.download_and_load().await?;
+pub async fn download_neural_pii(svc: &DesktopService) -> Result<NeuralPiiDiskSnapshot, String> {
+    let s = svc.download_neural_pii_model().await?;
     if !s.is_installed_on_disk || !matches!(s.status, NeuralPiiStatus::Ready) {
         return Err(format!(
             "Neural PII model did not pass verification ({}).",
@@ -1164,12 +1157,7 @@ pub fn remove_neural_pii_blocking(
     dir: &Path,
     svc: &DesktopService,
 ) -> Result<(NeuralPiiDiskSnapshot, Result<DoorGatewayPolicy, String>), String> {
-    let pdir = neural_pii_dir(dir);
-    let mgr = NeuralPiiManager::new(&pdir);
-    reject_neural_pii_symlinks(&pdir, &mgr)?;
-    if let NeuralPiiStatus::Failed { message } = mgr.remove_model() {
-        return Err(message);
-    }
+    let _ = svc.remove_neural_pii_model()?;
     let disk = inspect_neural_pii_readonly(dir)?;
     if disk.is_installed_on_disk {
         return Err("Model files could not be removed from disk.".into());

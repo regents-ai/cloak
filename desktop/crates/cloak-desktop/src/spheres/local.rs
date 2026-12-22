@@ -31,7 +31,7 @@ pub(crate) use registry::{
     blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
     render_virtual_rows, render_wrapped_url_row,
 };
-pub(crate) use state::{LocalUiState, ensure_local_inputs, local_ui_entity};
+pub(crate) use state::{CaptureReview, LocalUiState, ensure_local_inputs, local_ui_entity};
 
 use crate::spheres::local::registry::{
     LOCAL_PILLARS, LocalPage, LocalPillar, page_spec, pillar_spec, resolve_page_from_route_alias,

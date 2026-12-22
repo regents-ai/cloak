@@ -27,24 +27,10 @@ impl RailCx<'_, '_, '_> {
             ),
         };
         let (pend, preview) = (&st.runtime.zcash_unknown_outcome_txs, !self.live());
-        let zc_pack = crate::runtime_packs::RuntimePacksGlobal::sync_and_snapshot(
-            &self.w.window_id,
-            &self.w.service.data_dir(),
-            crate::runtime_packs::PackPolicy::from_session(self.p.session),
-            self.cx,
-        )
-        .statuses
-        .remove("anon_funds_zcash");
-        let zc_unverified = matches!(
-            zc_pack,
-            Some(crate::runtime_packs::RuntimePackStatus::InstalledUnverified { .. })
-        );
-        let ready = st.runtime.zcash_pack_installed
-            || matches!(
-                zc_pack,
-                Some(crate::runtime_packs::RuntimePackStatus::InstalledVerified { .. })
-            )
-            || preview;
+        let pack = self.w.runtime_pack_status("anon_funds_zcash", self.cx);
+        let ready = st.zcash_ready(pack.as_ref());
+        let opened = st.runtime.zcash_unified_address.is_some();
+        let existing = st.runtime.all.zcash_wallet_exists;
         let rec_dis = net_blk
             || pend.is_empty()
             || st.wallet_views.pending.is_some()
@@ -52,38 +38,44 @@ impl RailCx<'_, '_, '_> {
             || preview;
         let off = self.p.policy.requires_hard_teardown || self.p.session.locked;
         let seed_dis = !ready || preview || off;
-        let seed_lbl = if ready {
-            "Create / Restore 24-Word Seed…"
-        } else if zc_unverified {
-            "Verify Zcash Pack First"
+        let label = if opened {
+            "Back up…"
+        } else if existing {
+            "Open wallet…"
         } else {
-            "Install Zcash Pack First"
+            "Set up…"
         };
         let seed_btn = self
             .modal(
                 "zcash-open-seed-recovery",
-                seed_lbl,
-                st.runtime.zcash_unified_address.is_none() && !seed_dis,
+                label,
+                !opened && !seed_dis,
                 Modal::SeedRecovery,
             )
             .disabled(seed_dis);
-        let s_ok = "Create, restore, or export encrypted 0600 Zcash backup behind fresh OS Owner Presence.";
-        let s_no = if zc_unverified {
-            "Zcash pack files are on disk but unverified. Click Verify above before creating or restoring a seed."
-        } else {
-            "Install the SHA-256-verified Zcash runtime pack above before creating or restoring a seed."
-        };
         let seed_sub = if preview {
-            "Preview only. Leave preview to manage a Zcash wallet."
+            "Leave preview to manage your wallet."
         } else if off {
             self.p.policy.detail.as_str()
+        } else if !ready {
+            use crate::runtime_packs::RuntimePackStatus as Pack;
+            match pack {
+                Some(Pack::InstalledUnverified { .. }) => "Verify the pack above to continue.",
+                Some(Pack::Unpublished) => "The pack is unavailable for this build.",
+                Some(s) if s.is_busy() => "Preparing Zcash…",
+                _ => "Install the pack above to continue.",
+            }
+        } else if opened {
+            "Save an encrypted backup."
+        } else if existing {
+            "Use your 24 words to reopen this wallet."
         } else {
-            pick(ready, s_ok, s_no)
+            "Create a wallet or restore one with 24 words."
         };
-        let rec_lbl = pick(
+        let rec_lbl = Format::pick(
             reading(st, WalletRead::Reconcile),
             "Checking…",
-            "Reconcile Pending",
+            "Check status",
         );
         let rec_act = ("zcash-reconcile-pending", rec_lbl, Btn::Primary, rec_dis);
         let rec_cb = |t: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>| {
@@ -97,7 +89,7 @@ impl RailCx<'_, '_, '_> {
             bal_m,
             "Exact zatoshis · zero transparent t-addresses",
         );
-        let m2 = metric("Sync Height", sync, "Pinned cloak-zcash-wallet over Tor");
+        let m2 = metric("Sync height", sync, "Testnet · Tor");
         let mut pg = FormPageBuilder::new("zcash-panel").gap(12.);
         if !pend.is_empty() {
             let n = Format::plural(pend.len(), "pending tx", "pending txs");
@@ -105,15 +97,22 @@ impl RailCx<'_, '_, '_> {
             let h = "Post-Broadcast Reconciliation Required";
             pg = pg.banner(NoticeTone::SecurityOrange, h, Some(m.into()), self.cx);
         }
-        let seed_t = "Isolated 24-Word Zcash Orchard Seed & Recovery";
-        let rec_s = "Unconditional teardown on Tor loss, Local only, or Offline.";
+        let rec_s = if net_blk {
+            "Connect to Tor to check pending transactions."
+        } else if !opened {
+            "Reopen your wallet to check pending transactions."
+        } else {
+            "Check without sending again."
+        };
         pg = pg
             .metrics([m1, m2], self.cx)
             .bare_section("zcash-controls", self.cx)
             .row(status)
             .row(pack)
-            .sub(seed_t, seed_sub, seed_btn, self.cx)
-            .view_action("Note Recovery & Reconcile", rec_s, rec_act, rec_cb, self.cx);
+            .sub("Zcash wallet · Testnet", seed_sub, seed_btn, self.cx);
+        if !pend.is_empty() {
+            pg = pg.view_action("Pending transactions", rec_s, rec_act, rec_cb, self.cx);
+        }
         let b32 = |d: &str| {
             d.bytes()
                 .all(|b| b"qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(&b))

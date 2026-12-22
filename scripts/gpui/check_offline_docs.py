@@ -147,10 +147,8 @@ def main() -> int:
                     "platform": args.platform,
                     "status": "pass",
                     "kind": "contract-test",
-                    "testIds": [
-                        "scripts/gpui/check_offline_docs.py",
-                        "recovery_and_lifecycle::offline_guide_manifest_pages_search_links_and_damaged_fallbacks",
-                    ],
+                    # This command verifies the bundled pages and search index only.
+                    "testIds": ["scripts/gpui/check_offline_docs.py"],
                 }
                 if args.commit:
                     rec["commit"] = args.commit

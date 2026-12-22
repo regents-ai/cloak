@@ -146,17 +146,22 @@ impl WorkspaceWindow {
             return;
         }
         let expected_gen = self.session.read(cx).service_generation;
+        let unlock_target = if self.session.read(cx).locked {
+            "Cloak and Private Money"
+        } else {
+            "Private Money"
+        };
         self.presence_request_gen = self.presence_request_gen.saturating_add(1);
         let my_gen = self.presence_request_gen;
         self.unlock_failed = false;
         self.session.update(cx, |s, cx| {
             s.os_auth_in_progress = true;
-            s.last_notice = Some("Confirm your identity to unlock Private…".into());
+            s.last_notice = Some(format!("Confirm your identity to unlock {unlock_target}…"));
             cx.notify();
         });
         cx.notify();
         let rx = self.service.request_owner_presence_async(
-            "Confirm it is you to unlock Private Money in Regents Cloak.",
+            format!("Confirm your identity to unlock {unlock_target}."),
             expected_gen,
         );
         self.pending_presence_task = Some(cx.spawn(async move |weak, cx| {

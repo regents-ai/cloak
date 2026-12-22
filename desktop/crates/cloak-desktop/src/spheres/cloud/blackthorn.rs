@@ -184,9 +184,9 @@ impl WorkspaceWindow {
         let command = if wsl {
             let base = BLACKTHORN_CLI_DOWNLOAD_BASE;
             format!(
-                "v=$(curl -fsS {base}/latest) && curl -fsSLo blackthorn \
-                 \"{base}/blackthorn_$(uname -m)_linux_$v\" && chmod +x blackthorn && \
-                 ./blackthorn login && ./blackthorn serve --port {port}"
+                "v=$(curl -fsS {base}/latest | tr -d '\\r\\n ') && [ -n \"$v\" ] && \
+                 curl -fsSLo blackthorn \"{base}/blackthorn_$(uname -m)_linux_$v\" && \
+                 chmod +x blackthorn && ./blackthorn login && ./blackthorn serve --port {port}"
             )
         } else {
             format!("blackthorn login && blackthorn serve --port {port}")

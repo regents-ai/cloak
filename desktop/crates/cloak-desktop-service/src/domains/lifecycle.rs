@@ -479,7 +479,7 @@ impl DesktopService {
         let mut cancelled_unclaimed = Vec::new();
         let mut preserved_claimed = Vec::new();
         let mut door_action: Option<DoorLifecycleAction> = None;
-        let mut pause_save = Ok(());
+        let mut lifecycle_save = Ok(());
         let mut custody_teardown_reason: Option<&'static str> = None;
         let mut custody_clear_tor_cache = false;
         let cancel_seal_all = matches!(
@@ -488,6 +488,7 @@ impl DesktopService {
                 | LifecycleEvent::SystemSleep
                 | LifecycleEvent::ScreenSleep
                 | LifecycleEvent::SessionLock
+                | LifecycleEvent::LockPrivate
                 | LifecycleEvent::UserSwitch
                 | LifecycleEvent::EmergencyLockdown
         );
@@ -575,7 +576,7 @@ impl DesktopService {
                     if let Some(rt) = g.door_gateway.get() {
                         rt.pause_save_pending.store(true, Ordering::Release);
                     }
-                    pause_save = Err(err);
+                    lifecycle_save = Err(err);
                 }
                 door_action = Some(DoorLifecycleAction::DoorPaused(paused));
                 if paused {
@@ -787,27 +788,31 @@ impl DesktopService {
                 preserved_claimed = g.claimed_attempt_ids()?;
                 format!("Sensitive state cleared ({custody_msg}).")
             }
-            LifecycleEvent::SessionLock
+            LifecycleEvent::LockPrivate
+            | LifecycleEvent::SessionLock
             | LifecycleEvent::UserSwitch
             | LifecycleEvent::EmergencyLockdown => {
                 g.pending_oauth_callbacks.clear();
                 g.abort_monerium_loopback();
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 let (door_msg, custody_msg, lock_msg) = match event {
+                    LifecycleEvent::LockPrivate => {
+                        ("Private locked.", "private lock", "Private locked.")
+                    }
                     LifecycleEvent::SessionLock => (
                         "CloakDoor stopped on OS session lock. Unlock to restart.",
                         "OS session lock",
-                        "Private locked. Unlock to view Private Money.",
+                        "Cloak is locked.",
                     ),
                     LifecycleEvent::UserSwitch => (
                         "CloakDoor stopped on OS user switch. Unlock to restart.",
                         "OS user switch",
-                        "Private locked after user switch.",
+                        "Cloak locked after a user switch.",
                     ),
                     _ => (
                         "CloakDoor stopped by Emergency Lockdown. Unlock to restart.",
                         "emergency lockdown",
-                        "Private locked.",
+                        "Emergency Lockdown is active.",
                     ),
                 };
                 custody_teardown_reason = Some(custody_msg);
@@ -817,7 +822,8 @@ impl DesktopService {
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
                 g.invalidate_presence();
                 crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-                if g.fixture_mode {
+                // Lock & Wipe is scoped to Private. Explicit session locks stop every surface.
+                if event != LifecycleEvent::LockPrivate || g.fixture_mode {
                     hard_locked = true;
                     g.meta.locked = true;
                     door_action = Some(DoorLifecycleAction::HardSuspend(door_msg));
@@ -840,13 +846,22 @@ impl DesktopService {
                     );
                     let _ = g.skycloak.emergency_stop_locked("hard_lock_teardown");
                 }
-                g.save_lifecycle_meta()?;
-                preserved_claimed = g.claimed_attempt_ids()?;
-                let live_gen = g.meta.service_generation;
-                let live_epoch = g.meta.policy_epoch;
-                let lock_audit =
-                    format!("Private lock teardown at gen {live_gen} epoch {live_epoch}.");
-                g.audit_system("private_lock_teardown", &lock_audit);
+                // Still stop active work and notify every window if storage is unavailable.
+                lifecycle_save = g.save_lifecycle_meta();
+                match g.claimed_attempt_ids() {
+                    Ok(ids) => preserved_claimed = ids,
+                    Err(err) => lifecycle_save = lifecycle_save.and(Err(err)),
+                }
+                let scope = if hard_locked {
+                    "hard_lock_teardown"
+                } else {
+                    "private_lock_teardown"
+                };
+                let lock_audit = format!(
+                    "{lock_msg} Generation {}, epoch {}.",
+                    g.meta.service_generation, g.meta.policy_epoch
+                );
+                g.audit_system(scope, &lock_audit);
                 lock_msg.to_owned()
             }
             LifecycleEvent::OfflineEnforced(false) => {
@@ -922,6 +937,14 @@ impl DesktopService {
                 self.antseed_enforce_policy_teardown(
                     "Stopped Antseed and Colony because security posture changed or Cloak locked.",
                 );
+                let gnosis_reason = if locked {
+                    "session_locked"
+                } else if cur_offline {
+                    "offline_session_enforced"
+                } else {
+                    "security_profile_restricted"
+                };
+                self.gnosis_vpn_enforce_policy_teardown_async(gnosis_reason);
             }
             self.model_share_enforce_policy_teardown_async(cur_profile, cur_offline);
             if let Some(action) = door_action {
@@ -943,7 +966,7 @@ impl DesktopService {
                 },
             },
         );
-        pause_save.map(|()| ack)
+        lifecycle_save.map(|()| ack)
     }
 
     /// §5 Resource pressure: acquires at most 1 active `WorkLeaseKind::Prover` job via `MemoryGovernor`.

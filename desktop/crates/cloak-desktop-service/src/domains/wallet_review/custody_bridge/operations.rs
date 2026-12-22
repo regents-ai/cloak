@@ -31,7 +31,7 @@ use wallet_clear_sign_core::{
 
 use super::dispatch::{
     decode_railgun_snapshot, has_verified_seal_backup, is_pinned_sidecar_present,
-    probe_gnosis_vpn_daemon_socket, railgun_token_meta, summarize_wallet_snapshot,
+    railgun_token_meta, summarize_wallet_snapshot,
 };
 use super::sidecar::{ServiceCustodySlot, custody_slot_for_service};
 use super::tor_bridge::probe_private_funds_tor_socks;
@@ -128,10 +128,16 @@ fn validate_seed_words(raw: &str, expected_words: usize) -> Result<String, Servi
     Ok(normalized)
 }
 
+// Matches the worker’s database name under CLOAK_ZCASH_DATA_DIR.
+const ZCASH_DATABASE: &str = "zcash/wallet-testnet.sqlite";
+fn zcash_wallet_exists(data_dir: &Path) -> bool {
+    crate::domains::wallet_review::is_regular_non_symlink(&data_dir.join(ZCASH_DATABASE))
+}
+
 fn load_or_create_zcash_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
     crate::domains::wallet_review::load_or_create_sealed_32b_hex(
         data_dir,
-        "zcash",
+        &data_dir.join(ZCASH_DATABASE),
         "zcash/db.key.sealed",
         ZCASH_DB_KEY_AAD,
         "Zcash DB key",
@@ -1264,7 +1270,9 @@ impl DesktopService {
         bad_addr_err: &str,
     ) -> Result<(String, String, u64, Vec<String>), ServiceError> {
         let wallet_id = j_str_or(val, "walletId", "default");
-        let unified_address = j_str_or(val, "unifiedAddress", "");
+        let unified_address = j_nonempty(val, "unifiedAddress")
+            .ok_or_else(|| worker_err("Zcash did not return a receive address."))?
+            .to_owned();
         if is_blocked_zcash_address(&unified_address) {
             return Err(worker_err(bad_addr_err));
         }
@@ -1338,11 +1346,18 @@ impl DesktopService {
         presence: &PresenceEvidence,
     ) -> Result<ZcashRestoreResult, ServiceError> {
         let clean = ZeroizingText::new(validate_seed_words(mnemonic24, 24)?);
-        self.authorize_recovery(presence, "Zcash wallet restore")?;
+        self.authorize_recovery(presence, "Zcash wallet recovery")?;
         let slot = custody_slot_for_service(self);
+        // Restore creates a new database. Open instead checks the phrase against
+        // the existing account and returns its pending transactions.
+        let existing = zcash_wallet_exists(&slot.data_dir);
         let db_key = ZeroizingText::new(load_or_create_zcash_db_key_hex(&slot.data_dir)?);
         let (val, instance_id) = self.call_zcash_op_with_id(
-            "RestoreWallet",
+            if existing {
+                "OpenWallet"
+            } else {
+                "RestoreWallet"
+            },
             json!({
                 "mnemonic24": &*clean,
                 "dbKeyHex": &*db_key,
@@ -1364,10 +1379,14 @@ impl DesktopService {
                 birthday_height.unwrap_or(0),
                 "Refused non-Orchard transparent or Sapling Zcash address on restore.",
             )?;
-        self.record_custody_success(
-            "zcash_seed_restore",
-            "Restored isolated 24-word Zcash Orchard wallet via verified sidecar.",
-        );
+        if existing {
+            self.record_custody_success(
+                "zcash_wallet_open",
+                "Opened the existing Zcash testnet wallet.",
+            );
+        } else {
+            self.record_custody_success("zcash_seed_restore", "Restored a Zcash testnet wallet.");
+        }
         Ok(ZcashRestoreResult {
             wallet_id,
             network,
@@ -1590,14 +1609,8 @@ impl DesktopService {
             let name = format!("{stem}{ext}");
             is_pinned_sidecar_present(env, &[name.as_str()], subs, manifest.as_deref())
         };
-        let gnosis_bins_ok = [
-            ("CLOAK_GNOSIS_VPN_CTL_BIN", "gnosis_vpn-ctl"),
-            ("CLOAK_GNOSIS_VPN_ROOT_BIN", "gnosis_vpn-root"),
-            ("CLOAK_GNOSIS_VPN_WORKER_BIN", "gnosis_vpn-worker"),
-        ]
-        .iter()
-        .all(|(env, stem)| sidecar_ok(env, stem, &["gnosis-vpn", "binaries", ""]));
-        let gnosis_daemon_running = probe_gnosis_vpn_daemon_socket(&data_dir);
+        let (gnosis_bins_ok, gnosis_daemon_running, gnosis_det) =
+            crate::domains::gnosis_vpn::probe_gnosis_vpn_runtime_summary(&data_dir);
         let seal_bin_ok = self.verify_private_runtime_pack("anon_funds_seal")
             || sidecar_ok(
                 "CLOAK_SEAL_BIN",
@@ -1619,17 +1632,7 @@ impl DesktopService {
             &["tacit", "binaries", ""],
         );
         let tacit_view = starfish_journal::build_journal_view(&data_dir, Utc::now()).ok();
-        let aztec_ok = self.verify_private_runtime_pack("anon_funds_aztec")
-            || sidecar_ok(
-                "CLOAK_AZTEC_HELPER_BIN",
-                "cloak-aztec-helper",
-                &[
-                    "runtime-packs/anon_funds_aztec",
-                    "packs/anon_funds_aztec",
-                    "binaries",
-                    "",
-                ],
-            );
+        let aztec_ok = self.verify_private_runtime_pack("anon_funds_aztec");
 
         let conn_of = |connected: bool, staged: bool| match (connected, staged) {
             (true, _) => Conn::ConnectedSynced,
@@ -1694,9 +1697,9 @@ impl DesktopService {
         } else if aztec_live.1 {
             format!("Aztec {} helper running (wallet locked).", aztec_live.3)
         } else if aztec_ok {
-            "cloak-aztec-helper staged on disk; unlock or create an Aztec account.".into()
+            "Aztec is installed. Unlock or create an account.".into()
         } else {
-            "Install anon_funds_aztec runtime pack to unlock Aztec & zk.money.".into()
+            "Install the Aztec runtime pack to use Aztec and zk.money.".into()
         };
         let zama_worker_staged = self.verify_private_runtime_pack("anon_funds_zama");
         let zama_live = self
@@ -1712,13 +1715,6 @@ impl DesktopService {
             "anon_funds_zama pack staged; verify Sepolia wrapper onchain.".into()
         } else {
             "Install anon_funds_zama runtime pack or verify Sepolia wrapper onchain.".into()
-        };
-        let gnosis_det = if gnosis_daemon_running {
-            "gnosis_vpn-ctl daemon socket responsive."
-        } else if gnosis_bins_ok {
-            "gnosis_vpn binaries present; daemon offline."
-        } else {
-            "Sidecar / daemon not connected (gnosis_vpn binaries not staged)."
         };
         let mk = |rail, connection, detail: String, balance_summary| RailRuntimeStatus {
             rail,
@@ -1794,7 +1790,7 @@ impl DesktopService {
             mk(
                 Rail::GnosisVpn,
                 conn_of(gnosis_daemon_running, gnosis_bins_ok),
-                gnosis_det.into(),
+                gnosis_det,
                 None,
             ),
             mk(
@@ -1807,6 +1803,7 @@ impl DesktopService {
         let mut status = AllRailsRuntimeStatus {
             wallet_sidecar: Some(wallet_st),
             zcash_sidecar: Some(zcash_st),
+            zcash_wallet_exists: !posture.locked && zcash_wallet_exists(&data_dir),
             tor_endpoint: tor_ep,
             zama_wrapper_valid: zama_valid,
             zama_interrupted_count: zama_interrupted,

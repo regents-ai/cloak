@@ -18,6 +18,8 @@
 //!   betas), the program cannot vouch for its sidecars and the check is skipped.
 //!   Every other answer, an unreadable `current_exe()` included, keeps it on.
 
+pub mod runtime_pack;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

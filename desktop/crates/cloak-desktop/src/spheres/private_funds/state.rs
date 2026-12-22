@@ -596,7 +596,6 @@ pub struct WalletRuntimeState {
     pub public_address: Option<String>,
     pub private_address: Option<String>,
     pub chain_id: Option<u64>,
-    pub zcash_pack_installed: bool,
     pub zcash_synced_height: u64,
     pub zcash_tip_height: u64,
     pub zcash_unknown_outcome_txs: Vec<String>,
@@ -744,6 +743,7 @@ default_struct! {
         pub(super) aztec: super::aztec::AztecUiState,
         #[cfg(feature = "pack-private-crypto")]
         pub(super) zama: super::zama::ZamaUiState,
+        pub(super) gnosis_vpn: super::gnosis_vpn::GnosisVpnPanelState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
         pub pending_input_sync: Option<PrivateFundsRailId>,
@@ -868,6 +868,7 @@ impl PrivateFundsUiState {
             self.aztec.cancel_in_flight();
             self.zama.cancel_in_flight();
         }
+        self.gnosis_vpn.cancel_in_flight();
         self.discard_pool_review_inner(preserve_receipt);
         (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
@@ -879,6 +880,20 @@ impl PrivateFundsUiState {
     pub fn next_async_seq(&mut self) -> u64 {
         self.async_op_seq = self.async_op_seq.saturating_add(1);
         self.async_op_seq
+    }
+
+    pub fn zcash_ready(&self, pack: Option<&crate::runtime_packs::RuntimePackStatus>) -> bool {
+        use crate::runtime_packs::RuntimePackStatus as Pack;
+        match pack {
+            Some(Pack::InstalledVerified { .. }) => true,
+            Some(Pack::InstalledUnverified { .. }) => self
+                .runtime
+                .all
+                .zcash_sidecar
+                .as_ref()
+                .is_some_and(|s| s.staged && s.verified),
+            _ => false,
+        }
     }
 
     pub fn wallet_sidecar_ready(&self) -> bool {
@@ -933,9 +948,6 @@ impl PrivateFundsUiState {
         self.preview.zama_wrapper_valid =
             status.zama_wrapper_valid && !self.preview.zama_wrapper_revoked;
         self.preview.zama_interrupted_reconcile_count = status.zama_interrupted_count;
-        if let Some(ref zc) = status.zcash_sidecar {
-            rt.zcash_pack_installed = zc.staged && zc.verified;
-        }
         if let Some(ref ws) = status.wallet_sidecar {
             self.hw.sidecar_staged = Some(ws.staged && ws.verified);
         }
@@ -1208,6 +1220,7 @@ impl PrivateFundsUiState {
             self.aztec.teardown(hard_disconnect);
             self.zama.teardown(hard_disconnect);
         }
+        self.gnosis_vpn.teardown(hard_disconnect);
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations_inner(preserve_recovery);
