@@ -1,6 +1,7 @@
 //! Wallet proposal admission, mutation, exact-effect `ApprovalBindingV3` review,
 //! 7-step durable dispatch protocol, hold accounting, and crash reconciliation.
 
+pub(crate) mod confined_worker;
 pub mod custody_bridge;
 
 use chrono::{Duration, Utc};
@@ -1954,62 +1955,40 @@ fn parse_agent_wallet_proposal_row(
         VisibilityCode, compute_safe_tx_hashes_pure, decode_evm_calldata_local, eip55_checksum,
         parse_eip55_or_hex_address, parse_hex_bytes_strict,
     };
-    let proposal_id = row.get("proposalId")?.as_str()?.trim().to_owned();
-    let caller_id = row.get("callerId")?.as_str()?.trim().to_owned();
-    let caller_label = row
-        .get("callerLabel")
-        .and_then(serde_json::Value::as_str)
+    let str_opt = |k: &str| {
+        row.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let u64_or = |k: &str, d: u64| row.get(k).and_then(serde_json::Value::as_u64).unwrap_or(d);
+    let proposal_id = str_opt("proposalId")?.to_owned();
+    let caller_id = str_opt("callerId")?.to_owned();
+    let caller_label = str_opt("callerLabel")
         .unwrap_or("Local MCP Agent")
-        .trim()
         .to_owned();
-    let idem_key = row
-        .get("idempotencyKey")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(&proposal_id)
-        .trim()
-        .to_owned();
-    let kind = row.get("kind")?.as_str()?.trim();
-    let chain_id = row
-        .get("chainId")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(1);
-    let target_bytes = parse_eip55_or_hex_address(row.get("targetAddress")?.as_str()?).ok()?;
-    if proposal_id.is_empty() || caller_id.is_empty() || target_bytes == [0u8; 20] {
+    let idem_key = str_opt("idempotencyKey").unwrap_or(&proposal_id).to_owned();
+    let kind = str_opt("kind")?;
+    let chain_id = u64_or("chainId", 1);
+    let target_bytes = parse_eip55_or_hex_address(str_opt("targetAddress")?).ok()?;
+    if target_bytes == [0u8; 20] {
         return None;
     }
     let target_addr = eip55_checksum(&target_bytes);
-    let value_wei_str = row
-        .get("valueWei")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("0")
-        .trim();
-    let value_wei = U256::from_canonical_dec_str(value_wei_str).ok()?;
-    let calldata_hex = row
-        .get("calldataHex")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("0x")
-        .trim();
+    let value_wei = U256::from_canonical_dec_str(str_opt("valueWei").unwrap_or("0")).ok()?;
+    let calldata_hex = str_opt("calldataHex").unwrap_or("0x");
     let calldata = parse_hex_bytes_strict(calldata_hex).ok()?;
-    let token_symbol = row
-        .get("tokenSymbol")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let token_symbol = str_opt("tokenSymbol");
     let token_decimals = row
         .get("tokenDecimals")
         .and_then(serde_json::Value::as_u64)
         .and_then(|d| u8::try_from(d).ok());
-    let summary_note = row
-        .get("summary")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| {
-            UntrustedText::new(
-                UntrustedSource::CallerNote,
-                s.chars().take(240).collect::<String>(),
-            )
-        });
+    let summary_note = str_opt("summary").map(|s| {
+        UntrustedText::new(
+            UntrustedSource::CallerNote,
+            s.chars().take(240).collect::<String>(),
+        )
+    });
 
     let caip2 = format!("eip155:{chain_id}");
     let is_mainnet = matches!(
@@ -2058,20 +2037,13 @@ fn parse_agent_wallet_proposal_row(
             )
         }
         "safe_exec" => {
-            let safe_bytes = parse_eip55_or_hex_address(row.get("safeAddress")?.as_str()?).ok()?;
+            let safe_bytes = parse_eip55_or_hex_address(str_opt("safeAddress")?).ok()?;
             if safe_bytes == [0u8; 20] {
                 return None;
             }
             let safe_addr = eip55_checksum(&safe_bytes);
-            let safe_op = row
-                .get("safeOperation")
-                .and_then(serde_json::Value::as_u64)
-                .and_then(|v| u8::try_from(v).ok())
-                .unwrap_or(0);
-            let safe_nonce = row
-                .get("safeNonce")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
+            let safe_op = u8::try_from(u64_or("safeOperation", 0)).unwrap_or(0);
+            let safe_nonce = u64_or("safeNonce", 0);
             let zero = "0x0000000000000000000000000000000000000000".to_owned();
             let stx = SafeTxInputCore {
                 chain_id,
@@ -2277,11 +2249,11 @@ pub mod private_funds_policy {
     use chrono::Utc;
     use cloak_core::agent_home::PolicySnapshot;
     use cloak_core::approval_contract::ApprovalBindingV3;
+    pub use cloak_core::monerium::{format_eur_cents, format_iban_display};
     use cloak_core::seal::{SEAL_MAINNET_AUDITED, SEPOLIA_CHAIN_ID};
     use cloak_core::security_profile::SecurityProfile;
     use cloak_core::zama::ZAMA_MAINNET_AUDITED;
     use serde::{Deserialize, Serialize};
-    use std::collections::BTreeSet;
     use uuid::Uuid;
     use wallet_clear_sign_core::{
         DecodedEvmCall, SAFE_MULTISEND_CALL_ONLY_V141_HEX, SafeTxHashesCore, SafeTxInputCore, U256,
@@ -2299,11 +2271,6 @@ pub mod private_funds_policy {
     pub const ZAMA_MAINNET_LOCKED: bool = !ZAMA_MAINNET_AUDITED;
     pub const ZCASH_MAINNET_LOCKED: bool = true;
     pub const HEGOTA_DEVNET_CHAIN_ID: u64 = 705_632_405;
-    pub const MONERIUM_SANDBOX_HOST: &str = "api.monerium.dev";
-    pub const MONERIUM_PROD_HOST: &str = "api.monerium.app";
-    pub const MONERIUM_EURE_GNOSIS_V2_HEX: &str = "0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430";
-    pub const MONERIUM_MAX_EUR_CENTS: u64 = 1_000_000_000;
-    pub const MONERIUM_DEFAULT_DAILY_CAP_CENTS: u64 = 250_000;
     pub const HARDWARE_SIGNER_BOUNDARY_NOTICE: &str = concat!(
         "Native 3-OS USB HID transport and protocol framing (Ledger 0x04/0x0C, Trezor 452/464) ",
         "are wired in cloak-wallet and still awaiting independent physical device bench verification. ",
@@ -2822,141 +2789,6 @@ pub mod private_funds_policy {
         }
     }
 
-    fn expected_sepa_iban_len(country: &str) -> Option<usize> {
-        Some(match country {
-            "AT" | "EE" | "LT" | "LU" => 20,
-            "BE" => 16,
-            "CH" | "LI" | "LV" => 21,
-            "DE" | "GB" | "IE" => 22,
-            "DK" | "FI" | "NL" => 18,
-            "ES" | "SE" => 24,
-            "FR" | "IT" => 27,
-            "IS" => 26,
-            "NO" => 15,
-            "PL" => 28,
-            "PT" => 25,
-            _ => return None,
-        })
-    }
-
-    fn compact_iban(raw: &str) -> String {
-        raw.chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .map(|c| c.to_ascii_uppercase())
-            .collect()
-    }
-
-    fn has_iban_shape(b: &[u8], uppercase_only: bool) -> bool {
-        let is_letter = |c: u8| {
-            if uppercase_only {
-                c.is_ascii_uppercase()
-            } else {
-                c.is_ascii_alphabetic()
-            }
-        };
-        (15..=34).contains(&b.len())
-            && is_letter(b[0])
-            && is_letter(b[1])
-            && b[2].is_ascii_digit()
-            && b[3].is_ascii_digit()
-            && b[4..].iter().all(|&c| is_letter(c) || c.is_ascii_digit())
-    }
-
-    pub fn validate_iban_mod97(raw: &str) -> Result<String, String> {
-        let compact = compact_iban(raw);
-        let b = compact.as_bytes();
-        if !has_iban_shape(b, true) {
-            return Err(
-                "IBAN must be 15–34 alphanumeric chars starting with CC + 2 digits.".into(),
-            );
-        }
-        if let Some(exp) = expected_sepa_iban_len(&compact[..2])
-            && compact.len() != exp
-        {
-            return Err(format!(
-                "{} IBANs must be exactly {exp} characters (got {}).",
-                &compact[..2],
-                compact.len()
-            ));
-        }
-        let rem = b[4..].iter().chain(&b[..4]).fold(0u32, |r, &c| {
-            if c.is_ascii_digit() {
-                (r * 10 + u32::from(c - b'0')) % 97
-            } else {
-                let v = u32::from(c - b'A') + 10;
-                ((r * 10 + v / 10) % 97 * 10 + v % 10) % 97
-            }
-        });
-        (rem == 1)
-            .then_some(compact)
-            .ok_or_else(|| "IBAN failed ISO 13616 MOD-97 check digits.".into())
-    }
-
-    pub fn format_iban_display(raw: &str) -> String {
-        let compact =
-            compact_iban(&UntrustedText::new(UntrustedSource::CallerNote, raw).sanitized_display());
-        let mut out = String::with_capacity(compact.len() + compact.len() / 4);
-        for (i, ch) in compact.chars().enumerate() {
-            if i > 0 && i % 4 == 0 {
-                out.push(' ');
-            }
-            out.push(ch);
-        }
-        out
-    }
-
-    pub fn parse_fiat_minor_units(raw: &str, currency: &str) -> Result<u64, String> {
-        let trimmed = raw.trim();
-        let sym = match currency {
-            "EUR" => Some('€'),
-            "GBP" => Some('£'),
-            "USD" => Some('$'),
-            _ => None,
-        };
-        let s = sym
-            .and_then(|c| trimmed.strip_prefix(c))
-            .unwrap_or(trimmed)
-            .trim();
-        if s.is_empty() || s.starts_with(['+', '-']) || s.contains(',') {
-            return Err(format!(
-                "Enter a positive {currency} decimal using '.' (no commas)."
-            ));
-        }
-        let mut parts = s.split('.');
-        let (whole_raw, frac_raw) = (parts.next().unwrap_or(""), parts.next());
-        if parts.next().is_some()
-            || whole_raw.is_empty()
-            || !whole_raw.bytes().all(|b| b.is_ascii_digit())
-        {
-            return Err(format!("Invalid {currency} decimal format."));
-        }
-        let frac = match frac_raw {
-            None => 0,
-            Some("") => return Err("Finish entering minor units after '.'.".into()),
-            Some(f) if f.len() > 2 || !f.bytes().all(|b| b.is_ascii_digit()) => {
-                return Err(format!("{currency} supports at most 2 decimal places."));
-            }
-            Some(f) if f.len() == 1 => f.parse::<u64>().map_err(|_| "Bad digit.")? * 10,
-            Some(f) => f.parse::<u64>().map_err(|_| "Bad cents.")?,
-        };
-        let total = whole_raw
-            .parse::<u64>()
-            .map_err(|_| "Amount range overflow.")?
-            .checked_mul(100)
-            .and_then(|v| v.checked_add(frac))
-            .ok_or("Amount overflow.")?;
-        if total == 0 || total > MONERIUM_MAX_EUR_CENTS {
-            return Err(format!(
-                "{currency} must be between 0.01 and 10,000,000.00."
-            ));
-        }
-        Ok(total)
-    }
-
-    pub fn parse_eur_cents(raw: &str) -> Result<u64, String> {
-        parse_fiat_minor_units(raw, "EUR")
-    }
-
     pub fn format_grouped_u64(n: u64) -> String {
         let s = n.to_string();
         let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -2969,191 +2801,12 @@ pub mod private_funds_policy {
         out
     }
 
-    pub fn format_eur_cents(cents: u64) -> String {
-        format!("€{}.{:02}", format_grouped_u64(cents / 100), cents % 100)
-    }
-
-    pub fn format_fiat_minor(currency: &str, minor: u64) -> String {
-        format!(
-            "{currency} {}.{:02}",
-            format_grouped_u64(minor / 100),
-            minor % 100
-        )
-    }
-
     pub fn format_zatoshis_exact(zatoshis: u64) -> String {
         format!(
             "{}.{:08} ZEC",
             format_grouped_u64(zatoshis / 100_000_000),
             zatoshis % 100_000_000
         )
-    }
-
-    /// Durable Monerium daily EUR spend ledger & anti-double-send journal (independent of UI rows).
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct MoneriumDailyCapLedger {
-        pub day_key_utc: String,
-        pub daily_cap_cents: u64,
-        pub spent_cents: u64,
-        pub seen_idempotency_keys: BTreeSet<String>,
-    }
-
-    impl Default for MoneriumDailyCapLedger {
-        fn default() -> Self {
-            Self {
-                day_key_utc: Self::today_utc(),
-                daily_cap_cents: MONERIUM_DEFAULT_DAILY_CAP_CENTS,
-                spent_cents: 0,
-                seen_idempotency_keys: BTreeSet::new(),
-            }
-        }
-    }
-
-    impl MoneriumDailyCapLedger {
-        pub fn today_utc() -> String {
-            Utc::now().format("%Y-%m-%d").to_string()
-        }
-
-        pub fn live_spent_cents(&self) -> u64 {
-            if self.day_key_utc == Self::today_utc() {
-                self.spent_cents
-            } else {
-                0
-            }
-        }
-
-        pub fn check_would_fit(&self, idem: &str, amount_cents: u64) -> Result<(), String> {
-            let spent = self.live_spent_cents();
-            if self.seen_idempotency_keys.contains(idem) {
-                return Err(
-                    "Duplicate Monerium order key blocked by anti-double-send journal.".into(),
-                );
-            }
-            let next = spent
-                .checked_add(amount_cents)
-                .ok_or("Daily EUR cap overflow.")?;
-            if next > self.daily_cap_cents {
-                let rem = self.daily_cap_cents.saturating_sub(spent);
-                return Err(format!(
-                    "Order {} exceeds remaining daily EUR cap ({} left).",
-                    format_eur_cents(amount_cents),
-                    format_eur_cents(rem)
-                ));
-            }
-            Ok(())
-        }
-    }
-
-    fn looks_like_iban_candidate(raw: &str) -> bool {
-        let ok = |s: &[u8]| {
-            has_iban_shape(s, false) && s[2..].iter().filter(|b| b.is_ascii_digit()).count() >= 8
-        };
-        if raw
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|t| ok(t.as_bytes()))
-        {
-            return true;
-        }
-        let mut run = Vec::new();
-        for ch in raw.chars().chain(std::iter::once('\n')) {
-            if ch.is_ascii_alphanumeric() {
-                run.push(ch as u8);
-            } else if !matches!(ch, ' ' | '-') {
-                if ok(&run)
-                    || (0..run.len().saturating_sub(14))
-                        .any(|i| ok(&run[i..(i + 34).min(run.len())]))
-                {
-                    return true;
-                }
-                run.clear();
-            }
-        }
-        false
-    }
-
-    pub fn contains_banking_pii_or_secret(raw: &str) -> bool {
-        let lower = raw.to_ascii_lowercase().replace('\\', "/");
-        const BLOCKED: &[&str] = &[
-            "cookie:",
-            "set-cookie:",
-            "authorization:",
-            "bearer ",
-            "<!doctype",
-            "<html",
-            "<script",
-            "revolut_session",
-            "x-device-id",
-            "iban",
-            "cvv",
-            "sort_code",
-            "file://",
-            "/users/",
-            "c:/users/",
-            "private_key",
-            "seed_phrase",
-            "mnemonic",
-            "simulated=",
-            "simulate=",
-            "trust_mock",
-            "mock_proof",
-            "bypass_zktls",
-            "skip_verify",
-            "fake_receipt",
-        ];
-        if BLOCKED.iter().any(|t| lower.contains(t)) {
-            return true;
-        }
-        let mut cursor = lower.as_str();
-        while let Some(i) = cursor.find("0x") {
-            let after = &cursor[i + 2..];
-            if after.len() >= 64 && after.as_bytes()[..64].iter().all(|b| b.is_ascii_hexdigit()) {
-                return true;
-            }
-            cursor = after;
-        }
-        looks_like_iban_candidate(raw) || raw.chars().filter(|c| c.is_ascii_digit()).count() >= 16
-    }
-
-    pub fn validate_aztec_revolut_handoff(
-        network: &str,
-        currency: &str,
-        amount_decimal: &str,
-        revtag: &str,
-        memo: &str,
-    ) -> Result<(u64, Option<String>), String> {
-        if !matches!(network, "aztec-sandbox" | "aztec-testnet") {
-            return Err("Aztec mainnet is compile-locked off; use sandbox or testnet.".into());
-        }
-        if !matches!(currency, "EUR" | "GBP" | "USD") {
-            return Err("Supported fiat currencies are EUR, GBP, and USD.".into());
-        }
-        let minor = parse_fiat_minor_units(amount_decimal, currency)?;
-        if !(100..=500_000).contains(&minor) {
-            return Err("Revolut zkTLS amount must be between 1.00 and 5,000.00.".into());
-        }
-        if contains_banking_pii_or_secret(memo) || contains_banking_pii_or_secret(revtag) {
-            return Err("Blocked banking PII, secret material, or wire simulation flag.".into());
-        }
-        let clean = revtag.trim().trim_start_matches('@').to_ascii_lowercase();
-        let rev = (!clean.is_empty())
-            .then(|| {
-                let valid = (3..=32).contains(&clean.len())
-                    && !clean.starts_with('.')
-                    && !clean.ends_with('.')
-                    && !clean.contains("..")
-                    && clean.bytes().all(|b| {
-                        b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || matches!(b, b'.' | b'_' | b'-')
-                    });
-                valid.then_some(clean).ok_or_else(|| {
-                    "Revtag must be 3–32 characters (a-z, 0-9, ., _, -) with no leading, trailing or repeated dots."
-                        .to_owned()
-                })
-            })
-            .transpose()?;
-        Ok((minor, rev))
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3379,11 +3032,7 @@ pub mod private_funds_policy {
             && req.target_address.trim().starts_with("0zk");
         let decoded_call = if is_railgun_private_send {
             let trimmed = req.target_address.trim();
-            if trimmed.len() < 60
-                || !trimmed
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric())
-            {
+            if trimmed.len() < 60 || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return Err(blocked("Invalid RAILGUN 0zk recipient address."));
             }
             None

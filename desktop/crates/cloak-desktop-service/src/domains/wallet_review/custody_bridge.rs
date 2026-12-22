@@ -166,6 +166,24 @@ fn j_str_vec(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn require_nonzero_evm_addr(raw: &str, label: &str) -> Result<String, ServiceError> {
+    let bytes = parse_eip55_or_hex_address(raw).map_err(|e| blocked(format!("{label}: {e}")))?;
+    if bytes == [0u8; 20] {
+        return Err(blocked(format!("Zero {label} is blocked.")));
+    }
+    Ok(eip55_checksum(&bytes))
+}
+
+fn require_tor_routed(val: &Value, chain_id: u64, what: &str) -> Result<bool, ServiceError> {
+    let routed = j_bool(val, "routedViaTor").unwrap_or(false);
+    if chain_id != 31_337 && !routed {
+        return Err(worker_err(format!(
+            "Refused {what} response not routed over Private Funds Tor."
+        )));
+    }
+    Ok(routed)
+}
+
 pub(crate) fn wipe_bytes(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         // SAFETY: `b` is a valid aligned mutable reference inside `buf`.
@@ -2375,33 +2393,13 @@ fn validate_seed_words(raw: &str, expected_words: usize) -> Result<String, Servi
 }
 
 fn load_or_create_zcash_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
-    let key_path = data_dir.join("zcash/db.key.sealed");
-    reject_symlink_path(&key_path).map_err(|e| blocked(format!("Unsafe Zcash key path: {e}")))?;
-    let store = SecretStore::new(data_dir);
-    if key_path.is_file() {
-        let raw = fs::read(&key_path)
-            .map_err(|e| worker_err(format!("Could not read sealed Zcash key: {e}")))?;
-        let mut plain = store
-            .unprotect(&raw, ZCASH_DB_KEY_AAD)
-            .map_err(|e| worker_err(format!("Could not unseal Zcash key: {e}")))?;
-        if plain.len() != 32 {
-            wipe_bytes(&mut plain);
-            return Err(worker_err("Sealed Zcash DB key has invalid length."));
-        }
-        let hex_key = hex::encode(&plain);
-        wipe_bytes(&mut plain);
-        return Ok(hex_key);
-    }
-    let mut raw_key = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw_key);
-    let sealed = store
-        .protect(&raw_key, ZCASH_DB_KEY_AAD)
-        .map_err(|e| worker_err(format!("Could not seal Zcash DB key: {e}")))?;
-    let hex_key = hex::encode(raw_key);
-    wipe_bytes(&mut raw_key);
-    write_owner_only_atomically(&key_path, &sealed)
-        .map_err(|e| worker_err(format!("Could not save sealed Zcash DB key: {e}")))?;
-    Ok(hex_key)
+    super::confined_worker::load_or_create_sealed_32b_hex(
+        data_dir,
+        "zcash",
+        "zcash/db.key.sealed",
+        ZCASH_DB_KEY_AAD,
+        "Zcash DB key",
+    )
 }
 
 // ============================================================================
@@ -3005,6 +3003,80 @@ impl DesktopService {
         Ok((reply, wallet))
     }
 
+    fn bind_prepared_plan<T: Serialize>(
+        &self,
+        req: &PrivateClearSignRequest,
+        prepared: &T,
+        wallet: OpenedWalletSession,
+        session: Uuid,
+        extra_ack: Option<(&str, &str)>,
+    ) -> Result<(PrivateClearSignPlan, (OpenedWalletSession, String)), ServiceError> {
+        let mut plan = self.build_private_clear_sign_review(req)?;
+        if let Some((id, label)) = extra_ack {
+            plan.required_acks.push((id.into(), label.into()));
+        }
+        plan.plan_jcs_sha256 = sha256_prefixed_jcs(&(
+            &plan.plan_jcs_sha256,
+            prepared,
+            wallet.instance_id,
+            &wallet.wallet_id,
+            &wallet.public_address,
+            session,
+        ))?;
+        plan.approval_binding
+            .artifact_or_args_sha256
+            .clone_from(&plan.plan_jcs_sha256);
+        let digest = sha256_prefixed_jcs(&(&plan, prepared))?;
+        Ok((plan, (wallet, digest)))
+    }
+
+    fn verify_bound_prepared_plan<T: Serialize>(
+        plan: &PrivateClearSignPlan,
+        prepared: Option<&T>,
+        binding: Option<&(OpenedWalletSession, String)>,
+        expires_at_unix: Option<i64>,
+        acknowledgments: &BTreeSet<String>,
+        extra_ack: Option<&str>,
+        expired_msg: &str,
+    ) -> Result<(), ServiceError> {
+        let stale = || blocked("Wallet or plan changed. Prepare a fresh review.");
+        let item = prepared.ok_or_else(stale)?;
+        let (_, digest) = binding.ok_or_else(stale)?;
+        if expires_at_unix.is_some_and(|exp| exp <= Utc::now().timestamp()) {
+            return Err(blocked(expired_msg));
+        }
+        let all_acks = plan
+            .required_acks
+            .iter()
+            .all(|(id, _)| acknowledgments.contains(id));
+        if &sha256_prefixed_jcs(&(plan, item))? != digest
+            || !all_acks
+            || extra_ack.is_some_and(|id| !acknowledgments.contains(id))
+        {
+            return Err(stale());
+        }
+        Ok(())
+    }
+
+    fn acquire_bound_wallet_sidecar(
+        &self,
+        binding: Option<&(OpenedWalletSession, String)>,
+    ) -> Result<Arc<SupervisedSidecar>, ServiceError> {
+        let stale = || blocked("Wallet or plan changed. Prepare a fresh review.");
+        let sidecar = self
+            .acquire_sidecar(CustodySidecarKind::CloakWallet, true)
+            .map_err(|_| stale())?;
+        let slot = custody_slot_for_service(self);
+        let (wallet, _) = binding.ok_or_else(stale)?;
+        if !sidecar.is_running()
+            || sidecar.instance_id != wallet.instance_id
+            || slot.wallet_opened.lock().expect("wallet session").as_ref() != Some(wallet)
+        {
+            return Err(stale());
+        }
+        Ok(sidecar)
+    }
+
     pub fn prepare_privacy_pool(
         &self,
         mut req: PrivateClearSignRequest,
@@ -3040,8 +3112,7 @@ impl DesktopService {
             6
         };
         let amount_ok = if is_ragequit {
-            parse_checked_decimal(&pool.amount_decimal, asset_decimals)
-                .is_ok_and(|u| !u.is_zero())
+            parse_checked_decimal(&pool.amount_decimal, asset_decimals).is_ok_and(|u| !u.is_zero())
         } else {
             pool.amount_decimal == amount
         };
@@ -3068,25 +3139,11 @@ impl DesktopService {
         if let Some(summary) = &pool.privacy_impact_summary {
             req.disclosure_note.clone_from(summary);
         }
-        let mut plan = self.build_private_clear_sign_review(&req)?;
-        if pool.requires_ragequit_ack {
-            plan.required_acks.push((
-                "ragequit_public_exit".into(),
-                "I understand this exit is public.".into(),
-            ));
-        }
-        plan.plan_jcs_sha256 = sha256_prefixed_jcs(&(
-            &plan.plan_jcs_sha256,
-            &pool,
-            wallet.instance_id,
-            &wallet.wallet_id,
-            &wallet.public_address,
-            session,
-        ))?;
-        plan.approval_binding
-            .artifact_or_args_sha256
-            .clone_from(&plan.plan_jcs_sha256);
-        pool.binding = Some((wallet, sha256_prefixed_jcs(&(&plan, &pool))?));
+        let extra = pool
+            .requires_ragequit_ack
+            .then_some(("ragequit_public_exit", "I understand this exit is public."));
+        let (mut plan, binding) = self.bind_prepared_plan(&req, &pool, wallet, session, extra)?;
+        pool.binding = Some(binding);
         plan.prepared_pool = Some(Box::new(pool));
         Ok(plan)
     }
@@ -3174,20 +3231,18 @@ impl DesktopService {
                     note,
                 })
             }
-            Err(CustodyBridgeError::SidecarRejected { message, .. }) => {
-                Ok(LeanPcsStatusSummary {
-                    experimental_enabled: false,
-                    profile_id: "hegota-devnet-0".into(),
-                    dialect: "compiled-out".into(),
-                    hiding_mode: "disabled".into(),
-                    is_zero_knowledge: false,
-                    interoperating_execution_clients: 0,
-                    unsatisfied_production_gates: vec![
-                        "lean-pcs-experimental feature disabled in production build".into(),
-                    ],
-                    note: message,
-                })
-            }
+            Err(CustodyBridgeError::SidecarRejected { message, .. }) => Ok(LeanPcsStatusSummary {
+                experimental_enabled: false,
+                profile_id: "hegota-devnet-0".into(),
+                dialect: "compiled-out".into(),
+                hiding_mode: "disabled".into(),
+                is_zero_knowledge: false,
+                interoperating_execution_clients: 0,
+                unsatisfied_production_gates: vec![
+                    "lean-pcs-experimental feature disabled in production build".into(),
+                ],
+                note: message,
+            }),
             Err(err) => Err(err.into()),
         }
     }
@@ -3231,12 +3286,13 @@ impl DesktopService {
         mut req: PrivateClearSignRequest,
         session: Uuid,
     ) -> Result<PrivateClearSignPlan, ServiceError> {
-        let invalid = || blocked("Wallet or RAILGUN quote details changed. Prepare a fresh review.");
+        let invalid =
+            || blocked("Wallet or RAILGUN quote details changed. Prepare a fresh review.");
         let (amount_dec, asset) = req.amount_display.split_once(' ').ok_or_else(invalid)?;
         let (token_addr, decimals) = railgun_token_meta(req.chain_id, asset)
             .ok_or_else(|| blocked("Choose USDC or ETH on a supported RAILGUN network."))?;
-        let atomic = parse_checked_decimal(amount_dec, decimals)
-            .map_err(|e| blocked(e.to_string()))?;
+        let atomic =
+            parse_checked_decimal(amount_dec, decimals).map_err(|e| blocked(e.to_string()))?;
         if atomic.is_zero() {
             return Err(blocked("Amount must be greater than zero."));
         }
@@ -3271,12 +3327,7 @@ impl DesktopService {
                 )
             }
             "railgun.withdraw" => {
-                let bytes = parse_eip55_or_hex_address(&req.target_address)
-                    .map_err(|e| blocked(e.to_string()))?;
-                if bytes == [0u8; 20] {
-                    return Err(blocked("Zero target EVM address is blocked."));
-                }
-                let to = eip55_checksum(&bytes);
+                let to = require_nonzero_evm_addr(&req.target_address, "target EVM address")?;
                 (
                     "withdraw",
                     json!({
@@ -3310,13 +3361,11 @@ impl DesktopService {
             .to_owned();
         let broadcast_mode = j_str_or(&reply, "broadcastMode", "self_eoa");
         if action_kind == "deposit" {
-            let self_addr = wallet
+            req.target_address = wallet
                 .public_address
                 .clone()
                 .ok_or_else(|| blocked("Open an EVM wallet with a public address first."))?;
-            req.target_address = self_addr;
         }
-        let expires_at_unix = Utc::now().timestamp() + 180;
         let mut rg = PreparedRailgunQuote {
             chain_id: req.chain_id,
             action_kind: action_kind.into(),
@@ -3327,23 +3376,12 @@ impl DesktopService {
             arrives_atomic: arrives,
             network_fee_wei: network_fee,
             broadcast_mode,
-            expires_at_unix,
+            expires_at_unix: Utc::now().timestamp() + 180,
             quote_json: reply,
             binding: None,
         };
-        let mut plan = self.build_private_clear_sign_review(&req)?;
-        plan.plan_jcs_sha256 = sha256_prefixed_jcs(&(
-            &plan.plan_jcs_sha256,
-            &rg,
-            wallet.instance_id,
-            &wallet.wallet_id,
-            &wallet.public_address,
-            session,
-        ))?;
-        plan.approval_binding
-            .artifact_or_args_sha256
-            .clone_from(&plan.plan_jcs_sha256);
-        rg.binding = Some((wallet, sha256_prefixed_jcs(&(&plan, &rg))?));
+        let (mut plan, binding) = self.bind_prepared_plan(&req, &rg, wallet, session, None)?;
+        rg.binding = Some(binding);
         plan.prepared_railgun = Some(Box::new(rg));
         Ok(plan)
     }
@@ -3679,51 +3717,20 @@ impl DesktopService {
     /// Queries live Gnosis Safe v1.4.1 on-chain state (`nonce`, `threshold`, `owners`) via
     /// `cloak-wallet`'s `safeState` RPC strictly over Private Funds Tor.
     pub fn fetch_safe_state(&self, safe_address: &str) -> Result<LiveSafeState, ServiceError> {
-        let checked = parse_eip55_or_hex_address(safe_address)
-            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        if checked == [0u8; 20] {
-            return Err(ServiceError::ExecutionBlocked(
-                "Zero Safe address is blocked.".into(),
-            ));
-        }
-        let profile = {
-            let g = self.inner.lock().expect("service lock");
-            g.meta.security_profile.clone()
-        };
-        let mut fields = Map::new();
-        fields.insert("safeAddress".into(), json!(eip55_checksum(&checked)));
-        fields.insert("securityProfile".into(), json!(profile));
-        let val = self.wallet_rpc("safeState", Value::Object(fields), true)?;
+        let safe = require_nonzero_evm_addr(safe_address, "Safe address")?;
+        let val = self.wallet_rpc(
+            "safeState",
+            json!({ "safeAddress": safe, "securityProfile": self.custody_posture().profile_wire }),
+            true,
+        )?;
         let chain_id = val.get("chainId").and_then(Value::as_u64).unwrap_or(0);
-        let routed_via_tor = val
-            .get("routedViaTor")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if chain_id != 31_337 && !routed_via_tor {
-            return Err(ServiceError::Worker(
-                "Refused Safe state response not routed over Private Funds Tor.".into(),
-            ));
-        }
-        let owners = val
-            .get("owners")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let routed_via_tor = require_tor_routed(&val, chain_id, "Safe state")?;
         Ok(LiveSafeState {
             chain_id,
-            safe_address: val
-                .get("safeAddress")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| eip55_checksum(&checked)),
+            safe_address: j_str_or(&val, "safeAddress", &safe),
             nonce: val.get("nonce").and_then(Value::as_u64).unwrap_or(0),
             threshold: val.get("threshold").and_then(Value::as_u64).unwrap_or(1),
-            owners,
+            owners: j_str_vec(&val, "owners"),
             routed_via_tor,
         })
     }
@@ -3742,7 +3749,7 @@ impl DesktopService {
         cloak_platform::passkey::ensure_safe_passkey_key(
             cloak_platform::passkey::DEFAULT_SAFE_PASSKEY_TAG,
         )
-        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
+        .map_err(|e| blocked(e.to_string()))
     }
 
     /// Reads live protocol state (`morpho`, `stake_eth`, `cow_orders`, `ens`) via `cloak-wallet`'s
@@ -3755,43 +3762,31 @@ impl DesktopService {
         morpho_market_id_hex: Option<&str>,
         ens_name: Option<&str>,
     ) -> Result<LiveDefiState, ServiceError> {
-        let profile = {
-            let g = self.inner.lock().expect("service lock");
-            g.meta.security_profile.clone()
-        };
-        let mut fields = Map::new();
-        fields.insert("module".into(), json!(module));
-        fields.insert("securityProfile".into(), json!(profile));
-        if let Some(o) = owner.map(str::trim).filter(|s| !s.is_empty()) {
-            let checked = parse_eip55_or_hex_address(o)
-                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-            fields.insert("owner".into(), json!(eip55_checksum(&checked)));
+        let mut fields = Map::from_iter([
+            ("module".into(), json!(module)),
+            (
+                "securityProfile".into(),
+                json!(self.custody_posture().profile_wire),
+            ),
+        ]);
+        for (k, raw) in [("owner", owner), ("vaultAddress", vault_address)] {
+            if let Some(addr) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+                let checked =
+                    parse_eip55_or_hex_address(addr).map_err(|e| blocked(e.to_string()))?;
+                fields.insert(k.into(), json!(eip55_checksum(&checked)));
+            }
         }
-        if let Some(v) = vault_address.map(str::trim).filter(|s| !s.is_empty()) {
-            let checked = parse_eip55_or_hex_address(v)
-                .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-            fields.insert("vaultAddress".into(), json!(eip55_checksum(&checked)));
-        }
-        if let Some(m) = morpho_market_id_hex
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            fields.insert("morphoMarketIdHex".into(), json!(m));
-        }
-        if let Some(n) = ens_name.map(str::trim).filter(|s| !s.is_empty()) {
-            fields.insert("ensName".into(), json!(n));
+        for (k, raw) in [
+            ("morphoMarketIdHex", morpho_market_id_hex),
+            ("ensName", ens_name),
+        ] {
+            if let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+                fields.insert(k.into(), json!(s));
+            }
         }
         let val = self.wallet_rpc("defiReadState", Value::Object(fields), true)?;
         let chain_id = val.get("chainId").and_then(Value::as_u64).unwrap_or(0);
-        let routed_via_tor = val
-            .get("routedViaTor")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if chain_id != 31_337 && !routed_via_tor {
-            return Err(ServiceError::Worker(
-                "Refused DeFi state response not routed over Private Funds Tor.".into(),
-            ));
-        }
+        let routed_via_tor = require_tor_routed(&val, chain_id, "DeFi state")?;
         let pairs = val
             .get("fields")
             .and_then(Value::as_array)
@@ -3799,31 +3794,19 @@ impl DesktopService {
                 arr.iter()
                     .filter_map(|item| {
                         Some((
-                            item.get("label")?.as_str()?.to_owned(),
-                            item.get("value")?.as_str()?.to_owned(),
+                            j_str(item, "label")?.to_owned(),
+                            j_str(item, "value")?.to_owned(),
                         ))
                     })
                     .collect()
             })
             .unwrap_or_default();
         Ok(LiveDefiState {
-            module: val
-                .get("module")
-                .and_then(Value::as_str)
-                .unwrap_or(module)
-                .to_owned(),
+            module: j_str_or(&val, "module", module),
             chain_id,
-            owner: val
-                .get("owner")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
+            owner: j_str_or(&val, "owner", ""),
             routed_via_tor,
-            summary: val
-                .get("summary")
-                .and_then(Value::as_str)
-                .unwrap_or("DeFi state loaded.")
-                .to_owned(),
+            summary: j_str_or(&val, "summary", "DeFi state loaded."),
             fields: pairs,
         })
     }
@@ -3834,115 +3817,66 @@ impl DesktopService {
         &self,
         req: &LiveDefiPlanRequest,
     ) -> Result<LiveDefiPlanResult, ServiceError> {
-        let profile = {
-            let g = self.inner.lock().expect("service lock");
-            g.meta.security_profile.clone()
+        let mut fields = match serde_json::to_value(req)
+            .map_err(|e| worker_err(format!("Encode defiBuildPlan: {e}")))?
+        {
+            Value::Object(map) => map,
+            _ => Map::new(),
         };
-        let mut fields = Map::new();
-        fields.insert("module".into(), json!(req.module));
-        fields.insert("action".into(), json!(req.action));
-        fields.insert("chainId".into(), json!(req.chain_id));
-        fields.insert("safeNonce".into(), json!(req.safe_nonce));
-        fields.insert("resetApprovalAfter".into(), json!(req.reset_approval_after));
+        fields.retain(|_, v| match v {
+            Value::Null => false,
+            Value::String(s) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    false
+                } else {
+                    if t.len() != s.len() {
+                        *s = t.to_owned();
+                    }
+                    true
+                }
+            }
+            _ => true,
+        });
         fields.insert("populateLiveParams".into(), json!(true));
         fields.insert("simulate".into(), json!(true));
-        fields.insert("securityProfile".into(), json!(profile));
-        let mut insert_opt = |k: &str, v: &Option<String>| {
-            if let Some(s) = v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                fields.insert(k.into(), json!(s));
-            }
-        };
-        insert_opt("from", &req.from);
-        insert_opt("receiver", &req.receiver);
-        insert_opt("safeAddress", &req.safe_address);
-        insert_opt("vaultAddress", &req.vault_address);
-        insert_opt("assetToken", &req.asset_token);
-        insert_opt("amountRaw", &req.amount_raw);
-        insert_opt("sellToken", &req.sell_token);
-        insert_opt("buyToken", &req.buy_token);
-        insert_opt("partSellAmountRaw", &req.part_sell_amount_raw);
-        insert_opt("minPartLimitRaw", &req.min_part_limit_raw);
-        insert_opt("orderHashHex", &req.order_hash_hex);
-        insert_opt("ensName", &req.ens_name);
-        insert_opt("ensResolver", &req.ens_resolver);
-        insert_opt("ensTargetAddress", &req.ens_target_address);
-        insert_opt("ensTextKey", &req.ens_text_key);
-        insert_opt("ensTextValue", &req.ens_text_value);
-        if let Some(n) = req.num_parts {
-            fields.insert("numParts".into(), json!(n));
-        }
-        if let Some(f) = req.frequency_seconds {
-            fields.insert("frequencySeconds".into(), json!(f));
-        }
-        if let Some(s) = req.span_seconds {
-            fields.insert("spanSeconds".into(), json!(s));
-        }
+        fields.insert(
+            "securityProfile".into(),
+            json!(self.custody_posture().profile_wire),
+        );
         let val = self.wallet_rpc("defiBuildPlan", Value::Object(fields), true)?;
-        let execution_mode = val
-            .get("executionMode")
-            .and_then(Value::as_str)
-            .unwrap_or("eoa")
-            .to_owned();
-        let atomic_batch = val
-            .get("atomicBatch")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let order_hash_hex = val
-            .get("orderHashHex")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let notes = val
-            .get("notes")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let execution_mode = j_str_or(&val, "executionMode", "eoa");
+        let atomic_batch = j_bool(&val, "atomicBatch").unwrap_or(false);
+        let order_hash_hex = j_str(&val, "orderHashHex").map(str::to_owned);
+        let notes = j_str_vec(&val, "notes");
 
-        if let Some(stx_val) = val.get("safeTx").filter(|v| v.is_object()) {
-            let safe_tx: wallet_clear_sign_core::SafeTxInputCore =
-                serde_json::from_value(stx_val.clone()).map_err(|e| {
-                    ServiceError::Worker(format!("Decode defiBuildPlan safeTx: {e}"))
-                })?;
-            return Ok(LiveDefiPlanResult {
-                module: req.module.clone(),
-                action: req.action.clone(),
-                execution_mode,
-                atomic_batch,
-                chain_id: safe_tx.chain_id,
-                target_address: safe_tx.to.clone(),
-                value_wei_dec: safe_tx.value_wei.clone(),
-                calldata_hex: safe_tx.data_hex.clone(),
-                safe_tx: Some(safe_tx),
-                order_hash_hex,
-                notes,
-            });
-        }
-        let tx = val.get("tx").filter(|v| v.is_object()).ok_or_else(|| {
-            ServiceError::Worker("defiBuildPlan returned neither safeTx nor tx.".into())
-        })?;
-        let target_address = tx
-            .get("to")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let value_wei_dec = tx
-            .get("valueWei")
-            .and_then(Value::as_str)
-            .unwrap_or("0")
-            .to_owned();
-        let calldata_hex = tx
-            .get("dataHex")
-            .and_then(Value::as_str)
-            .unwrap_or("0x")
-            .to_owned();
-        let chain_id = tx
-            .get("chainId")
-            .and_then(Value::as_u64)
-            .unwrap_or(req.chain_id);
+        let (chain_id, target_address, value_wei_dec, calldata_hex, safe_tx) =
+            if let Some(stx_val) = val.get("safeTx").filter(|v| v.is_object()) {
+                let stx: wallet_clear_sign_core::SafeTxInputCore =
+                    serde_json::from_value(stx_val.clone())
+                        .map_err(|e| worker_err(format!("Decode defiBuildPlan safeTx: {e}")))?;
+                (
+                    stx.chain_id,
+                    stx.to.clone(),
+                    stx.value_wei.clone(),
+                    stx.data_hex.clone(),
+                    Some(stx),
+                )
+            } else {
+                let tx = val
+                    .get("tx")
+                    .filter(|v| v.is_object())
+                    .ok_or_else(|| worker_err("defiBuildPlan returned neither safeTx nor tx."))?;
+                (
+                    tx.get("chainId")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(req.chain_id),
+                    j_str_or(tx, "to", ""),
+                    j_str_or(tx, "valueWei", "0"),
+                    j_str_or(tx, "dataHex", "0x"),
+                    None,
+                )
+            };
         Ok(LiveDefiPlanResult {
             module: req.module.clone(),
             action: req.action.clone(),
@@ -3952,7 +3886,7 @@ impl DesktopService {
             target_address,
             value_wei_dec,
             calldata_hex,
-            safe_tx: None,
+            safe_tx,
             order_hash_hex,
             notes,
         })
@@ -4569,13 +4503,9 @@ impl DesktopService {
             .ok()
             .is_some_and(|s| s.is_running());
         let zama_det = if zama_valid && zama_live {
-            format!(
-                "Verified Sepolia wrapper · worker active ({zama_interrupted} pending)."
-            )
+            format!("Verified Sepolia wrapper · worker active ({zama_interrupted} pending).")
         } else if zama_valid {
-            format!(
-                "Verified Sepolia wrapper in local journal ({zama_interrupted} pending)."
-            )
+            format!("Verified Sepolia wrapper in local journal ({zama_interrupted} pending).")
         } else if zama_worker_staged {
             "anon_funds_zama pack staged; verify Sepolia wrapper onchain.".into()
         } else {
@@ -4911,39 +4841,30 @@ impl DesktopService {
         let op = plan.operation_kind.as_str();
         let pool = plan.prepared_pool.as_deref();
         let railgun = plan.prepared_railgun.as_deref();
-        let stale = || blocked("Wallet or plan changed. Prepare a fresh review.");
         if op.starts_with("ppv2.")
             || pool.is_some()
             || plan.rail == PrivateFundsRailId::PrivacyPoolsV2
         {
-            let pool = pool.ok_or_else(stale)?;
-            let (_, digest) = pool.binding.as_ref().ok_or_else(stale)?;
-            if pool.expires_at_unix <= Utc::now().timestamp() {
-                return Err(blocked("Quote expired. Prepare a fresh review."));
-            }
-            let all_acks = plan
-                .required_acks
-                .iter()
-                .all(|(id, _)| acknowledgments.contains(id));
-            if &sha256_prefixed_jcs(&(plan, pool))? != digest
-                || !all_acks
-                || (pool.requires_ragequit_ack && !acknowledgments.contains("ragequit_public_exit"))
-            {
-                return Err(stale());
-            }
+            Self::verify_bound_prepared_plan(
+                plan,
+                pool,
+                pool.and_then(|p| p.binding.as_ref()),
+                pool.map(|p| p.expires_at_unix),
+                acknowledgments,
+                pool.filter(|p| p.requires_ragequit_ack)
+                    .map(|_| "ragequit_public_exit"),
+                "Quote expired. Prepare a fresh review.",
+            )?;
         } else if op.starts_with("railgun.") || railgun.is_some() {
-            let rg = railgun.ok_or_else(stale)?;
-            let (_, digest) = rg.binding.as_ref().ok_or_else(stale)?;
-            if rg.expires_at_unix <= Utc::now().timestamp() {
-                return Err(blocked("RAILGUN quote expired. Prepare a fresh review."));
-            }
-            let all_acks = plan
-                .required_acks
-                .iter()
-                .all(|(id, _)| acknowledgments.contains(id));
-            if &sha256_prefixed_jcs(&(plan, rg))? != digest || !all_acks {
-                return Err(stale());
-            }
+            Self::verify_bound_prepared_plan(
+                plan,
+                railgun,
+                railgun.and_then(|r| r.binding.as_ref()),
+                railgun.map(|r| r.expires_at_unix),
+                acknowledgments,
+                None,
+                "RAILGUN quote expired. Prepare a fresh review.",
+            )?;
         }
         let (sec_profile, live_policy) = {
             let g = self.wallet_lock();
@@ -5117,17 +5038,7 @@ impl DesktopService {
                 hw_packets,
             )
         } else if let Some(pool) = pool {
-            let sidecar = self
-                .acquire_sidecar(CustodySidecarKind::CloakWallet, true)
-                .map_err(|_| stale())?;
-            let slot = custody_slot_for_service(self);
-            let (wallet, _) = pool.binding.as_ref().ok_or_else(stale)?;
-            if !sidecar.is_running()
-                || sidecar.instance_id != wallet.instance_id
-                || slot.wallet_opened.lock().expect("wallet session").as_ref() != Some(wallet)
-            {
-                return Err(stale());
-            }
+            let sidecar = self.acquire_bound_wallet_sidecar(pool.binding.as_ref())?;
             let mut req = json!({
                 "opId": pool.op_id,
                 "planSha256": pool.plan_sha256,
@@ -5149,17 +5060,7 @@ impl DesktopService {
                 "SEAL operations run only through the confined SEAL worker, never as raw EVM transactions.",
             ))
         } else if let Some(rg) = railgun {
-            let sidecar = self
-                .acquire_sidecar(CustodySidecarKind::CloakWallet, true)
-                .map_err(|_| stale())?;
-            let slot = custody_slot_for_service(self);
-            let (wallet, _) = rg.binding.as_ref().ok_or_else(stale)?;
-            if !sidecar.is_running()
-                || sidecar.instance_id != wallet.instance_id
-                || slot.wallet_opened.lock().expect("wallet session").as_ref() != Some(wallet)
-            {
-                return Err(stale());
-            }
+            let sidecar = self.acquire_bound_wallet_sidecar(rg.binding.as_ref())?;
             self.broadcast_wallet_op_durable(
                 plan,
                 ids,
@@ -5169,11 +5070,7 @@ impl DesktopService {
                 Vec::new(),
             )
         } else {
-            let target_bytes = parse_eip55_or_hex_address(&plan.target_display)
-                .map_err(|e| blocked(e.to_string()))?;
-            if target_bytes == [0u8; 20] {
-                return Err(blocked("Zero target EVM address is blocked."));
-            }
+            let target = require_nonzero_evm_addr(&plan.target_display, "target EVM address")?;
             let value_wei = Some(plan.value_wei_dec.trim())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("0");
@@ -5182,7 +5079,7 @@ impl DesktopService {
                 .unwrap_or("0x");
             let payload = self.preview_eip1559_tx(
                 plan.chain_id,
-                &eip55_checksum(&target_bytes),
+                &target,
                 value_wei,
                 data_hex,
                 self.opened_wallet_address().as_deref(),
@@ -5875,9 +5772,7 @@ fn railgun_token_meta(chain_id: u64, symbol: &str) -> Option<(&'static str, u8)>
         (42_161, "USDC") => Some(("0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6)),
         (42_161, "ETH" | "WETH") => Some(("0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", 18)),
         (137, "USDC") => Some(("0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6)),
-        (137, "POL" | "WPOL" | "ETH") => {
-            Some(("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270", 18))
-        }
+        (137, "POL" | "WPOL" | "ETH") => Some(("0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270", 18)),
         (11_155_111, "USDC") => Some(("0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", 6)),
         (11_155_111, "ETH" | "WETH") => Some(("0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14", 18)),
         _ => None,
@@ -5928,10 +5823,7 @@ fn decode_railgun_snapshot(
     snap_val: &Value,
     notes_val: &Value,
 ) -> RailgunWalletSnapshot {
-    let synced_block = snap_val
-        .get("block")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let synced_block = snap_val.get("block").and_then(Value::as_u64).unwrap_or(0);
     let private_balances =
         decode_railgun_balances(snap_val.get("private").and_then(Value::as_array), true);
     let public_balances =

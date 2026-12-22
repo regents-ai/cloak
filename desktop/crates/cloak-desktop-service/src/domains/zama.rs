@@ -13,9 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -23,11 +21,6 @@ use cloak_core::TorSocksResolver;
 use cloak_core::app_platform::OwnerOnlyJournal;
 use cloak_core::credentials::keccak256;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::sidecar_integrity::verify_sidecar_before_spawn;
-use cloak_core::storage::{
-    ProcessJobObject, SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
-    reject_symlink_path, spawn_managed_child, write_owner_only_atomically,
-};
 use cloak_core::taskmarket::{EvmSecp256k1Signer, PaymentSigner};
 use cloak_core::zama::{
     ZamaAccessGrantRequest, ZamaApprovalIntent, ZamaBrokerHttpRequest, ZamaDeploymentSnapshot,
@@ -50,6 +43,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::domains::types::{PresenceEvidence, ServiceError};
+use crate::domains::wallet_review::confined_worker::{
+    ConfinedStdioChild, ConfinedWorkerSpec, is_regular_non_symlink, load_sealed_secret_string,
+    parse_broker_headers, seal_secret_string, spawn_confined_zero_net_worker,
+};
 use crate::domains::wallet_review::custody_bridge::{ZeroizingText, probe_private_funds_tor_socks};
 use crate::service::{DesktopService, wire_to_profile};
 
@@ -105,83 +102,9 @@ pub struct ZamaActionRequest {
     pub existing_op_id: Option<String>,
 }
 
-enum ConfinedZamaChild {
-    #[cfg(unix)]
-    Unix {
-        child: Child,
-        stdin: ChildStdin,
-        stdout: BufReader<ChildStdout>,
-        _job: Option<ProcessJobObject>,
-    },
-    #[cfg(windows)]
-    Windows {
-        child: cloak_win_sandbox::ConfinedWinChild,
-        stdin: std::fs::File,
-        stdout: BufReader<std::fs::File>,
-    },
-}
-
-impl ConfinedZamaChild {
-    fn write_line(&mut self, line: &[u8]) -> Result<(), String> {
-        match self {
-            #[cfg(unix)]
-            Self::Unix { stdin, .. } => stdin
-                .write_all(line)
-                .and_then(|_| stdin.write_all(b"\n"))
-                .and_then(|_| stdin.flush())
-                .map_err(|e| format!("Zama worker stdin failed: {e}")),
-            #[cfg(windows)]
-            Self::Windows { stdin, .. } => stdin
-                .write_all(line)
-                .and_then(|_| stdin.write_all(b"\n"))
-                .and_then(|_| stdin.flush())
-                .map_err(|e| format!("Zama worker stdin failed: {e}")),
-        }
-    }
-
-    fn read_line_bounded(&mut self) -> Result<Vec<u8>, String> {
-        let mut buf = Vec::new();
-        let res = match self {
-            #[cfg(unix)]
-            Self::Unix { stdout, .. } => stdout
-                .take(MAX_WORKER_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut buf),
-            #[cfg(windows)]
-            Self::Windows { stdout, .. } => stdout
-                .take(MAX_WORKER_LINE_BYTES as u64 + 1)
-                .read_until(b'\n', &mut buf),
-        };
-        res.map_err(|e| format!("Zama worker stdout failed: {e}"))?;
-        if buf.is_empty() || buf.len() > MAX_WORKER_LINE_BYTES {
-            return Err("Zama worker exited or exceeded 4 MiB frame limit.".into());
-        }
-        Ok(buf)
-    }
-
-    fn terminate(&mut self) {
-        match self {
-            #[cfg(unix)]
-            Self::Unix { child, .. } => {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            #[cfg(windows)]
-            Self::Windows { child, .. } => {
-                let _ = child.terminate();
-            }
-        }
-    }
-}
-
-impl Drop for ConfinedZamaChild {
-    fn drop(&mut self) {
-        self.terminate();
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct ZamaRuntimeSlot {
-    child: Option<ConfinedZamaChild>,
+    child: Option<ConfinedStdioChild>,
     next_id: u64,
     volatile_balances: BTreeMap<(String, String), String>,
 }
@@ -197,11 +120,13 @@ impl ZamaRuntimeSlot {
 
     fn teardown(&mut self) {
         if let Some(mut c) = self.child.take() {
-            let _ = c.write_line(br#"{"id":999999,"op":"lock_session","params":{}}"#);
+            let _ = c.write_line(
+                br#"{"id":999999,"op":"lock_session","params":{}}"#,
+                "Zama worker",
+            );
             c.terminate();
         }
         for (_, mut v) in std::mem::take(&mut self.volatile_balances) {
-            // Best-effort volatile wipe of revealed balances.
             let mut b = std::mem::take(&mut v).into_bytes();
             b.fill(0);
         }
@@ -221,8 +146,7 @@ fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
         data_dir.join("packs").join("anon_funds_zama"),
     ];
     for base in bases {
-        let node = base.join(node_name);
-        let worker = base.join("worker/src/worker.mjs");
+        let (node, worker) = (base.join(node_name), base.join("worker/src/worker.mjs"));
         if is_regular_non_symlink(&node) && is_regular_non_symlink(&worker) {
             return Some((node, worker));
         }
@@ -240,144 +164,26 @@ fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn is_regular_non_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0)
-}
-
 fn spawn_confined_zama_worker(
     node_bin: &Path,
     worker_script: &Path,
-) -> Result<ConfinedZamaChild, String> {
-    reject_symlink_path(node_bin).map_err(|e| format!("Unsafe Zama node path: {e}"))?;
-    reject_symlink_path(worker_script).map_err(|e| format!("Unsafe Zama worker path: {e}"))?;
-    #[cfg(not(debug_assertions))]
-    {
-        let manifest = locate_bundled_manifest(std::env::current_exe().ok().as_deref())
-            .ok_or_else(|| {
-                "Bundled manifest.json is required to verify anon_funds_zama.".to_owned()
-            })?;
-        verify_sidecar_against_manifest(node_bin, &manifest)
-            .map_err(|e| format!("Zama node SHA-256 verification failed: {e}"))?;
-        verify_sidecar_against_manifest(worker_script, &manifest)
-            .map_err(|e| format!("Zama worker SHA-256 verification failed: {e}"))?;
-    }
-    verify_sidecar_before_spawn(node_bin)
-        .map_err(|e| format!("Zama node binary integrity check failed: {e}"))?;
-    let canonical_node =
-        fs::canonicalize(node_bin).map_err(|e| format!("canonicalize node: {e}"))?;
+) -> Result<ConfinedStdioChild, String> {
     let canonical_worker =
         fs::canonicalize(worker_script).map_err(|e| format!("canonicalize worker: {e}"))?;
-
-    #[cfg(target_os = "macos")]
-    {
-        let profile = "(version 1)\n\
-             (deny default)\n\
-             (deny network*)\n\
-             (allow process-exec)\n\
-             (allow signal (target self))\n\
-             (allow sysctl-read)\n\
-             (allow file-read*)\n\
-             (allow file-write* (literal \"/dev/null\"))\n";
-        let mut cmd = Command::new("/usr/bin/sandbox-exec");
-        cmd.arg("-p")
-            .arg(profile)
-            .arg(&canonical_node)
-            .arg(&canonical_worker)
-            .env("NODE_OPTIONS", "--no-warnings")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = spawn_managed_child(cmd)
-            .map_err(|e| format!("Could not spawn sandboxed Zama worker: {e}"))?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            return Err("Zama worker stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedZamaChild::Unix {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            _job: job,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use cloak_core::linux_sandbox::{LinuxSandboxPolicy, wrap_command_with_bwrap};
-        let pack_dir = canonical_node
-            .parent()
-            .ok_or_else(|| "Zama node missing parent dir.".to_owned())?;
-        let scratch = std::env::temp_dir().join("cloak-zama-empty");
-        let _ = make_owner_only_dir(&scratch);
-        let policy = LinuxSandboxPolicy::zero_egress_worker(
-            &canonical_node,
-            vec![pack_dir.to_path_buf()],
-            &scratch,
-        );
-        let args = vec![canonical_worker.to_string_lossy().to_string()];
-        let mut cmd = wrap_command_with_bwrap(&policy, &canonical_node, &args)
-            .map_err(|e| format!("Linux bwrap confinement for Zama worker failed: {e}"))?;
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = spawn_managed_child(cmd)
-            .map_err(|e| format!("Could not spawn bwrap Zama worker: {e}"))?;
-        let job = ProcessJobObject::attach_pid(child.id()).ok();
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            return Err("Zama worker stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedZamaChild::Unix {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-            _job: job,
-        })
-    }
-
-    #[cfg(windows)]
-    {
-        use cloak_win_sandbox::{
-            AppContainerProfileId, AppContainerSpawnSpec, NetworkCapabilityPolicy, StdioPolicy,
-            spawn_in_appcontainer,
-        };
-        let pack_dir = canonical_node
-            .parent()
-            .ok_or_else(|| "Zama node missing parent dir.".to_owned())?;
-        let spec = AppContainerSpawnSpec {
-            profile: AppContainerProfileId::CloakAgentWorker,
-            network: NetworkCapabilityPolicy::ZeroNetwork,
-            stdio: StdioPolicy::PipedStdioNullStderr,
-            executable: canonical_node.clone(),
-            args: vec![canonical_worker.to_string_lossy().to_string()],
-            working_dir: pack_dir.to_path_buf(),
-            env: Vec::new(),
-            readonly_dirs: vec![pack_dir.to_path_buf()],
-            readwrite_dirs: Vec::new(),
-            max_active_processes: Some(1),
-            max_job_memory_bytes: Some(512 * 1024 * 1024),
-            allow_dynamic_code: true,
-        };
-        let mut child = spawn_in_appcontainer(&spec)
-            .map_err(|e| format!("Windows AppContainer Zama worker failed: {e}"))?;
-        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-            let _ = child.terminate();
-            return Err("Zama worker stdio pipes unavailable.".into());
-        };
-        Ok(ConfinedZamaChild::Windows {
-            child,
-            stdin,
-            stdout: BufReader::new(stdout),
-        })
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        let _ = (canonical_node, canonical_worker);
-        Err("Zero-network confinement for Zama worker is unsupported on this OS.".into())
-    }
+    spawn_confined_zero_net_worker(&ConfinedWorkerSpec {
+        label: "Zama worker",
+        pack_name: "anon_funds_zama",
+        executable: node_bin,
+        extra_verified_files: &[worker_script],
+        args: vec![canonical_worker.to_string_lossy().to_string()],
+        env: &[("NODE_OPTIONS", "--no-warnings")],
+        writable_dir: None,
+        allow_macos_fork: false,
+        linux_empty_scratch_name: Some("cloak-zama-empty"),
+        win_max_processes: 1,
+        win_max_memory_bytes: 512 * 1024 * 1024,
+        win_allow_dynamic_code: true,
+    })
 }
 
 fn load_zama_wallet_meta(data_dir: &Path) -> ZamaWalletMeta {
@@ -434,8 +240,8 @@ fn load_zama_signer(
         .map(|addr| zama_key_file(&addr))
         .filter(|path| data_dir.join(path).is_file())
         .unwrap_or_else(|| ZAMA_WALLET_KEY_FILE.to_owned());
-    let key =
-        load_sealed_secret_string(data_dir, &path, ZAMA_WALLET_KEY_AAD)?.ok_or_else(|| {
+    let key = load_sealed_secret_string(data_dir, &path, ZAMA_WALLET_KEY_AAD, "Zama secret")?
+        .ok_or_else(|| {
             ServiceError::ExecutionBlocked("The Zama signing key is unavailable.".into())
         })?;
     let key = ZeroizingText::new(key);
@@ -451,47 +257,45 @@ fn load_zama_signer(
     Ok((address, key))
 }
 
-fn load_sealed_secret_string(
-    data_dir: &Path,
-    rel_path: &str,
-    aad: &[u8],
-) -> Result<Option<String>, ServiceError> {
-    let path = data_dir.join(rel_path);
-    reject_symlink_path(&path)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe Zama secret path: {e}")))?;
-    let Some(sealed) = read_bounded_regular_file_if_present(&path, 4096, "Zama secret")
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not read Zama secret: {e}")))?
-    else {
-        return Ok(None);
-    };
-    let mut plain = SecretStore::new(data_dir)
-        .unprotect(&sealed, aad)
-        .map_err(|e| {
-            ServiceError::ExecutionBlocked(format!("Could not unseal Zama secret: {e}"))
-        })?;
-    let text = String::from_utf8(plain.clone())
-        .map_err(|_| ServiceError::ExecutionBlocked("Corrupt UTF-8 in Zama secret.".into()))?;
-    plain.fill(0);
-    Ok(Some(text))
+fn decode_hex_val(val: &Value) -> Vec<u8> {
+    hex::decode(
+        val.as_str()
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches("0x"),
+    )
+    .unwrap_or_default()
 }
 
-fn seal_secret_string(
-    data_dir: &Path,
-    rel_path: &str,
-    aad: &[u8],
-    secret: &str,
-) -> Result<(), ServiceError> {
-    let dir = data_dir.join("zama");
-    make_owner_only_dir(&dir)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not prepare zama dir: {e}")))?;
-    let path = data_dir.join(rel_path);
-    reject_symlink_path(&path)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe Zama secret path: {e}")))?;
-    let sealed = SecretStore::new(data_dir)
-        .protect(secret.as_bytes(), aad)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal Zama secret: {e}")))?;
-    write_owner_only_atomically(&path, &sealed)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not save Zama secret: {e}")))
+fn extract_prepared_zama_tx(
+    prep: &Value,
+    default_to: &str,
+    missing_err: &str,
+) -> Result<(String, String, String), ServiceError> {
+    let tx = prep.get("transaction").unwrap_or(&Value::Null);
+    let to = tx
+        .get("to")
+        .and_then(Value::as_str)
+        .unwrap_or(default_to)
+        .to_owned();
+    let data = tx
+        .get("data")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ServiceError::Worker(missing_err.to_owned()))?
+        .to_owned();
+    let digest = prep
+        .get("preparedTxDigest")
+        .and_then(Value::as_str)
+        .unwrap_or("sha256:0000000000000000000000000000000000000000000000000000000000000000")
+        .to_owned();
+    Ok((to, data, digest))
+}
+
+fn zama_data_digest(data: &str) -> String {
+    format!(
+        "sha256:{}",
+        cloak_core::trust_bundle::sha256_hex(data.as_bytes())
+    )
 }
 
 fn selector_hex(sig: &str) -> String {
@@ -618,7 +422,14 @@ impl DesktopService {
                     if dir.join(&path).try_exists().map_err(save_error)? {
                         load_zama_signer(&dir, Some(&address))?;
                     } else {
-                        seal_secret_string(&dir, &path, ZAMA_WALLET_KEY_AAD, key)?;
+                        seal_secret_string(
+                            &dir,
+                            "zama",
+                            &path,
+                            ZAMA_WALLET_KEY_AAD,
+                            key,
+                            "Zama secret",
+                        )?;
                     }
                 }
                 meta.wallet_address = Some(address);
@@ -679,9 +490,11 @@ impl DesktopService {
         }
         seal_secret_string(
             &data_dir,
+            "zama",
             ZAMA_RELAYER_KEY_FILE,
             ZAMA_RELAYER_KEY_AAD,
             trimmed,
+            "Zama secret",
         )
     }
 
@@ -750,8 +563,12 @@ impl DesktopService {
         })?;
         let dep = reviewed_zama_deployment(network);
         let tor = TorSocksResolver::new(tor_proxy.clone());
-        let relayer_key =
-            load_sealed_secret_string(&data_dir, ZAMA_RELAYER_KEY_FILE, ZAMA_RELAYER_KEY_AAD)?;
+        let relayer_key = load_sealed_secret_string(
+            &data_dir,
+            ZAMA_RELAYER_KEY_FILE,
+            ZAMA_RELAYER_KEY_AAD,
+            "Zama secret",
+        )?;
 
         let mut slot = self.zama_runtime.lock().unwrap_or_else(|e| e.into_inner());
         if slot.child.is_none() {
@@ -773,14 +590,14 @@ impl DesktopService {
         let Some(child) = slot.child.as_mut() else {
             return Err(ServiceError::Worker("Zama worker is not running.".into()));
         };
-        if let Err(err) = child.write_line(&req_bytes) {
+        if let Err(err) = child.write_line(&req_bytes, "Zama worker") {
             slot.teardown();
             return Err(ServiceError::Worker(err));
         }
 
         let mut subcalls = 0usize;
         loop {
-            let raw = match child.read_line_bounded() {
+            let raw = match child.read_line_bounded(MAX_WORKER_LINE_BYTES, "Zama worker") {
                 Ok(b) => b,
                 Err(err) => {
                     slot.teardown();
@@ -819,7 +636,10 @@ impl DesktopService {
                                 "id": bid,
                                 "error": { "code": "invalid_role", "message": format!("Unknown role '{other}'") }
                             });
-                            let _ = child.write_line(&serde_json::to_vec(&err).unwrap_or_default());
+                            let _ = child.write_line(
+                                &serde_json::to_vec(&err).unwrap_or_default(),
+                                "Zama worker",
+                            );
                             continue;
                         }
                     };
@@ -829,15 +649,7 @@ impl DesktopService {
                         .and_then(Value::as_str)
                         .unwrap_or("POST");
                     let body_b64 = frame.get("bodyBase64").and_then(Value::as_str);
-                    let headers: BTreeMap<String, String> = frame
-                        .get("headers")
-                        .and_then(Value::as_object)
-                        .map(|m| {
-                            m.iter()
-                                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let headers = parse_broker_headers(&frame);
                     let res = self.runtime_bridge().block_on(execute_zama_broker_http(
                         &tor,
                         &ZamaBrokerHttpRequest {
@@ -859,9 +671,10 @@ impl DesktopService {
                             "error": { "code": "broker_blocked", "message": msg }
                         }),
                     };
-                    if let Err(err) =
-                        child.write_line(&serde_json::to_vec(&reply).unwrap_or_default())
-                    {
+                    if let Err(err) = child.write_line(
+                        &serde_json::to_vec(&reply).unwrap_or_default(),
+                        "Zama worker",
+                    ) {
                         slot.teardown();
                         return Err(ServiceError::Worker(err));
                     }
@@ -943,9 +756,10 @@ impl DesktopService {
                             "error": { "code": "unsupported_signer_action", "message": format!("Unsupported signer action '{action}'") }
                         })
                     };
-                    if let Err(err) =
-                        child.write_line(&serde_json::to_vec(&reply).unwrap_or_default())
-                    {
+                    if let Err(err) = child.write_line(
+                        &serde_json::to_vec(&reply).unwrap_or_default(),
+                        "Zama worker",
+                    ) {
                         slot.teardown();
                         return Err(ServiceError::Worker(err));
                     }
@@ -966,6 +780,19 @@ impl DesktopService {
         }
     }
 
+    fn zama_rpc(
+        &self,
+        tor: &TorSocksResolver,
+        rpc_url: &str,
+        use_tor: bool,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ServiceError> {
+        self.runtime_bridge()
+            .block_on(zama_eth_rpc_call(tor, rpc_url, use_tor, method, params))
+            .map_err(ServiceError::Worker)
+    }
+
     /// Queries Zama's pinned onchain `ConfidentialTokenWrappersRegistry` (`isValid` + `wrapper`)
     /// and token observer policy strictly over Tor, then persists to the Zama journal.
     pub fn zama_verify_wrapper_onchain(
@@ -983,37 +810,28 @@ impl DesktopService {
             ServiceError::ExecutionBlocked("No curated Zama asset for this network.".into())
         })?;
         let tor = TorSocksResolver::new(tor_proxy);
+        let rpc = dep.default_chain_rpc_url.as_str();
         let data_dir = self.data_dir();
         let wallet_meta = load_zama_wallet_meta(&data_dir);
 
-        // getConfidentialToken(address) -> (address wrapper, bool isValid) or getWrapper(address)
         let call_data = format!(
             "0x{}{}",
             selector_hex("getConfidentialToken(address)"),
             abi_pad_address(&asset.underlying_address)?
         );
-        let raw_res = self
-            .runtime_bridge()
-            .block_on(zama_eth_rpc_call(
-                &tor,
-                &dep.default_chain_rpc_url,
-                egress.use_tor,
-                "eth_call",
-                json!([{ "to": registry, "data": call_data }, "latest"]),
-            ))
-            .map_err(ServiceError::Worker)?;
-        let bytes = hex::decode(
-            raw_res
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .trim_start_matches("0x"),
-        )
-        .unwrap_or_default();
+        let raw_res = self.zama_rpc(
+            &tor,
+            rpc,
+            egress.use_tor,
+            "eth_call",
+            json!([{ "to": registry, "data": call_data }, "latest"]),
+        )?;
+        let bytes = decode_hex_val(&raw_res);
         let (wrapper_opt, is_valid) = if bytes.len() >= 64 {
-            let w_addr = format!("0x{}", hex::encode(&bytes[12..32]));
-            let valid_flag = bytes[63] != 0;
-            (Some(w_addr), valid_flag)
+            (
+                Some(format!("0x{}", hex::encode(&bytes[12..32]))),
+                bytes[63] != 0,
+            )
         } else if bytes.len() >= 32 {
             let w_addr = format!("0x{}", hex::encode(&bytes[12..32]));
             let is_valid_call = format!(
@@ -1021,35 +839,23 @@ impl DesktopService {
                 selector_hex("isValid(address)"),
                 abi_pad_address(&w_addr).unwrap_or_default()
             );
-            let flag_raw = self
-                .runtime_bridge()
-                .block_on(zama_eth_rpc_call(
+            let flag = self
+                .zama_rpc(
                     &tor,
-                    &dep.default_chain_rpc_url,
+                    rpc,
                     egress.use_tor,
                     "eth_call",
                     json!([{ "to": registry, "data": is_valid_call }, "latest"]),
-                ))
+                )
                 .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            let flag = hex::decode(flag_raw.trim_start_matches("0x"))
-                .ok()
-                .is_some_and(|b| b.last().copied().unwrap_or(0) != 0);
+                .is_some_and(|v| decode_hex_val(&v).last().copied().unwrap_or(0) != 0);
             (Some(w_addr), flag)
         } else {
             (None, false)
         };
 
         let block_num = self
-            .runtime_bridge()
-            .block_on(zama_eth_rpc_call(
-                &tor,
-                &dep.default_chain_rpc_url,
-                egress.use_tor,
-                "eth_blockNumber",
-                json!([]),
-            ))
+            .zama_rpc(&tor, rpc, egress.use_tor, "eth_blockNumber", json!([]))
             .ok()
             .and_then(|v| parse_rpc_hex_u128(&v))
             .unwrap_or(0) as u64;
@@ -1061,21 +867,15 @@ impl DesktopService {
                     selector_hex("observer(address)"),
                     abi_pad_address(holder)?
                 );
-                match self.runtime_bridge().block_on(zama_eth_rpc_call(
+                match self.zama_rpc(
                     &tor,
-                    &dep.default_chain_rpc_url,
+                    rpc,
                     egress.use_tor,
                     "eth_call",
                     json!([{ "to": wrapper, "data": obs_call }, "latest"]),
-                )) {
+                ) {
                     Ok(v) => {
-                        let b = hex::decode(
-                            v.as_str()
-                                .unwrap_or_default()
-                                .trim()
-                                .trim_start_matches("0x"),
-                        )
-                        .unwrap_or_default();
+                        let b = decode_hex_val(&v);
                         if b.len() >= 32 && b[12..32].iter().any(|&x| x != 0) {
                             Some(ZamaTokenObserverPolicy::Appointed {
                                 observer_address: format!("0x{}", hex::encode(&b[12..32])),
@@ -1187,62 +987,39 @@ impl DesktopService {
         let (_, mut pk_hex) = load_zama_signer(&data_dir, Some(&sender))?;
 
         // Build transaction calldata via host ABI encoder (for ACL/Operator/Approve) or sandboxed worker (FHE ops).
+        let default_exp = || (Utc::now().timestamp() + 7 * 86_400) as u64;
+        let acl_addr = || {
+            dep.acl_contract_address.clone().ok_or_else(|| {
+                ServiceError::ExecutionBlocked("No reviewed Zama ACL contract configured.".into())
+            })
+        };
         let (target_to, calldata_hex, prepared_digest, approve_step) = match req.kind {
             ZamaOperationKind::GrantDecryption => {
-                let acl = dep.acl_contract_address.clone().ok_or_else(|| {
-                    ServiceError::ExecutionBlocked(
-                        "No reviewed Zama ACL contract configured.".into(),
-                    )
-                })?;
-                let exp = req
-                    .expiry_unix
-                    .unwrap_or_else(|| (Utc::now().timestamp() + 7 * 86_400) as u64);
                 let data = encode_zama_acl_delegate_calldata(
                     &req.recipient_or_target,
                     &req.wrapper_address,
-                    exp,
+                    req.expiry_unix.unwrap_or_else(default_exp),
                 )
                 .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-                let dig = format!(
-                    "sha256:{}",
-                    cloak_core::trust_bundle::sha256_hex(data.as_bytes())
-                );
-                (acl, data, dig, None)
+                let dig = zama_data_digest(&data);
+                (acl_addr()?, data, dig, None)
             }
             ZamaOperationKind::RevokeDecryption => {
-                let acl = dep.acl_contract_address.clone().ok_or_else(|| {
-                    ServiceError::ExecutionBlocked(
-                        "No reviewed Zama ACL contract configured.".into(),
-                    )
-                })?;
                 let data =
                     encode_zama_acl_revoke_calldata(&req.recipient_or_target, &req.wrapper_address)
                         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-                let dig = format!(
-                    "sha256:{}",
-                    cloak_core::trust_bundle::sha256_hex(data.as_bytes())
-                );
-                (acl, data, dig, None)
+                let dig = zama_data_digest(&data);
+                (acl_addr()?, data, dig, None)
             }
-            ZamaOperationKind::SetOperator => {
-                let until = req
-                    .expiry_unix
-                    .unwrap_or_else(|| (Utc::now().timestamp() + 7 * 86_400) as u64);
+            ZamaOperationKind::SetOperator | ZamaOperationKind::RevokeOperator => {
+                let until = if req.kind == ZamaOperationKind::SetOperator {
+                    req.expiry_unix.unwrap_or_else(default_exp)
+                } else {
+                    0
+                };
                 let data = encode_zama_set_operator_calldata(&req.recipient_or_target, until)
                     .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-                let dig = format!(
-                    "sha256:{}",
-                    cloak_core::trust_bundle::sha256_hex(data.as_bytes())
-                );
-                (req.wrapper_address.clone(), data, dig, None)
-            }
-            ZamaOperationKind::RevokeOperator => {
-                let data = encode_zama_set_operator_calldata(&req.recipient_or_target, 0)
-                    .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-                let dig = format!(
-                    "sha256:{}",
-                    cloak_core::trust_bundle::sha256_hex(data.as_bytes())
-                );
+                let dig = zama_data_digest(&data);
                 (req.wrapper_address.clone(), data, dig, None)
             }
             ZamaOperationKind::MakeConfidential => {
@@ -1260,43 +1037,24 @@ impl DesktopService {
                         "wrapperVerificationStatus": "verifiedValid",
                     }),
                 )?;
-                let tx = prep.get("transaction").cloned().unwrap_or(Value::Null);
-                let to = tx
-                    .get("to")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&req.wrapper_address)
-                    .to_owned();
-                let data = tx
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        ServiceError::Worker("Zama worker prepare_wrap missing data.".into())
-                    })?
-                    .to_owned();
-                let dig = prep
-                    .get("preparedTxDigest")
-                    .and_then(Value::as_str)
-                    .unwrap_or(
-                        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                    )
-                    .to_owned();
-                let step1 = req.underlying_token_address.as_deref().map(|tok| {
-                    encode_exact_erc20_approve_calldata(&req.wrapper_address, amt)
-                        .map(|approve_data| (tok.to_owned(), approve_data))
-                });
-                let approve_pair = match step1 {
-                    Some(Ok(pair)) => Some(pair),
-                    Some(Err(e)) => return Err(ServiceError::ExecutionBlocked(e.to_string())),
-                    None => None,
-                };
+                let (to, data, dig) = extract_prepared_zama_tx(
+                    &prep,
+                    &req.wrapper_address,
+                    "Zama worker prepare_wrap missing data.",
+                )?;
+                let approve_pair = req
+                    .underlying_token_address
+                    .as_deref()
+                    .map(|tok| {
+                        encode_exact_erc20_approve_calldata(&req.wrapper_address, amt)
+                            .map(|approve_data| (tok.to_owned(), approve_data))
+                            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))
+                    })
+                    .transpose()?;
                 (to, data, dig, approve_pair)
             }
             ZamaOperationKind::ConvertToPublic if req.existing_op_id.is_some() => {
-                let op_id = req.existing_op_id.as_deref().ok_or_else(|| {
-                    ServiceError::ExecutionBlocked(
-                        "Unwrap finalization requires an existing operation ID.".into(),
-                    )
-                })?;
+                let op_id = req.existing_op_id.as_deref().unwrap_or_default();
                 let journal = load_zama_journal_read_only(&data_dir)
                     .map_err(|e| ServiceError::Worker(e.to_string()))?;
                 let op = journal
@@ -1322,26 +1080,11 @@ impl DesktopService {
                         "wrapperVerificationStatus": "verifiedValid",
                     }),
                 )?;
-                let tx = prep.get("transaction").cloned().unwrap_or(Value::Null);
-                let to = tx
-                    .get("to")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&req.wrapper_address)
-                    .to_owned();
-                let data = tx
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        ServiceError::Worker("FinalizeUnwrap proof not ready yet.".into())
-                    })?
-                    .to_owned();
-                let dig = prep
-                    .get("preparedTxDigest")
-                    .and_then(Value::as_str)
-                    .unwrap_or(
-                        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                    )
-                    .to_owned();
+                let (to, data, dig) = extract_prepared_zama_tx(
+                    &prep,
+                    &req.wrapper_address,
+                    "FinalizeUnwrap proof not ready yet.",
+                )?;
                 (to, data, dig, None)
             }
             ZamaOperationKind::ConfidentialTransfer | ZamaOperationKind::ConvertToPublic => {
@@ -1364,26 +1107,11 @@ impl DesktopService {
                         "wrapperVerificationStatus": "verifiedValid",
                     }),
                 )?;
-                let tx = prep.get("transaction").cloned().unwrap_or(Value::Null);
-                let to = tx
-                    .get("to")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&req.wrapper_address)
-                    .to_owned();
-                let data = tx
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        ServiceError::Worker(format!("Zama worker {worker_op} missing data."))
-                    })?
-                    .to_owned();
-                let dig = prep
-                    .get("preparedTxDigest")
-                    .and_then(Value::as_str)
-                    .unwrap_or(
-                        "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-                    )
-                    .to_owned();
+                let (to, data, dig) = extract_prepared_zama_tx(
+                    &prep,
+                    &req.wrapper_address,
+                    &format!("Zama worker {worker_op} missing data."),
+                )?;
                 (to, data, dig, None)
             }
         };
@@ -1418,27 +1146,16 @@ impl DesktopService {
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
 
         let tor = TorSocksResolver::new(tor_proxy.clone());
-        let nonce_val = self
-            .runtime_bridge()
-            .block_on(zama_eth_rpc_call(
-                &tor,
-                &dep.default_chain_rpc_url,
-                egress.use_tor,
-                "eth_getTransactionCount",
-                json!([sender, "pending"]),
-            ))
-            .map_err(ServiceError::Worker)?;
+        let rpc = dep.default_chain_rpc_url.as_str();
+        let nonce_val = self.zama_rpc(
+            &tor,
+            rpc,
+            egress.use_tor,
+            "eth_getTransactionCount",
+            json!([sender, "pending"]),
+        )?;
         let mut nonce = parse_rpc_hex_u128(&nonce_val).unwrap_or(0) as u64;
-        let gas_price_val = self
-            .runtime_bridge()
-            .block_on(zama_eth_rpc_call(
-                &tor,
-                &dep.default_chain_rpc_url,
-                egress.use_tor,
-                "eth_gasPrice",
-                json!([]),
-            ))
-            .map_err(ServiceError::Worker)?;
+        let gas_price_val = self.zama_rpc(&tor, rpc, egress.use_tor, "eth_gasPrice", json!([]))?;
         let base_fee = parse_rpc_hex_u128(&gas_price_val)
             .unwrap_or(1_500_000_000)
             .max(1_000_000);
@@ -1478,16 +1195,13 @@ impl DesktopService {
                 now,
             )
             .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-            let _ = self
-                .runtime_bridge()
-                .block_on(zama_eth_rpc_call(
-                    &tor,
-                    &dep.default_chain_rpc_url,
-                    egress.use_tor,
-                    "eth_sendRawTransaction",
-                    json!([signed_approve.signed_raw_tx_hex]),
-                ))
-                .map_err(ServiceError::Worker)?;
+            let _ = self.zama_rpc(
+                &tor,
+                rpc,
+                egress.use_tor,
+                "eth_sendRawTransaction",
+                json!([signed_approve.signed_raw_tx_hex]),
+            )?;
             nonce = nonce.saturating_add(1);
             prior_fee_wei = signed_approve.max_possible_fee_wei;
         }
@@ -1517,15 +1231,13 @@ impl DesktopService {
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
 
         let broadcast_hash = self
-            .runtime_bridge()
-            .block_on(zama_eth_rpc_call(
+            .zama_rpc(
                 &tor,
-                &dep.default_chain_rpc_url,
+                rpc,
                 egress.use_tor,
                 "eth_sendRawTransaction",
                 json!([signed.signed_raw_tx_hex]),
-            ))
-            .map_err(ServiceError::Worker)?
+            )?
             .as_str()
             .unwrap_or(&signed.tx_hash)
             .to_owned();
@@ -1589,13 +1301,13 @@ impl DesktopService {
                 ZamaOperationPhase::Submitted | ZamaOperationPhase::Confirming
             ) && let Some(ref tx_hash) = op.tx_hash
             {
-                if let Ok(rcpt) = self.runtime_bridge().block_on(zama_eth_rpc_call(
+                if let Ok(rcpt) = self.zama_rpc(
                     &tor,
                     &dep.default_chain_rpc_url,
                     egress.use_tor,
                     "eth_getTransactionReceipt",
                     json!([tx_hash]),
-                )) {
+                ) {
                     let (succeeded, block_num) = if rcpt.is_null() {
                         (None, None)
                     } else {
