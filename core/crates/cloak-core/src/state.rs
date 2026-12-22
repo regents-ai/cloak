@@ -51,27 +51,17 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub struct ConnectedAppPolicy {
     pub route: Option<DoorRoute>,
     pub model_override: Option<String>,
-    #[serde(default)]
-    pub allowed_alternatives: Vec<DoorRoute>,
-    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
-    pub daily_limit_micro_usd: Option<u64>,
-    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
-    pub monthly_limit_micro_usd: Option<u64>,
-    #[serde(rename = "perRequestLimitMicroUSD", alias = "perRequestLimitMicroUsd")]
-    pub per_request_limit_micro_usd: Option<u64>,
+    #[serde(default)] pub allowed_alternatives: Vec<DoorRoute>,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")] pub daily_limit_micro_usd: Option<u64>,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")] pub monthly_limit_micro_usd: Option<u64>,
+    #[serde(rename = "perRequestLimitMicroUSD", alias = "perRequestLimitMicroUsd")] pub per_request_limit_micro_usd: Option<u64>,
     pub is_paused: bool,
-    #[serde(default)]
-    pub pinned_to_menu_bar: bool,
-    #[serde(default)]
-    pub local_only: bool,
-    #[serde(default)]
-    pub lean_local_mode: bool,
-    #[serde(default)]
-    pub thinking_budget_tokens: Option<u32>,
-    #[serde(default)]
-    pub repetition_guard_enabled: bool,
-    #[serde(default)]
-    pub project_id: Option<Uuid>,
+    #[serde(default)] pub pinned_to_menu_bar: bool,
+    #[serde(default)] pub local_only: bool,
+    #[serde(default)] pub lean_local_mode: bool,
+    #[serde(default)] pub thinking_budget_tokens: Option<u32>,
+    #[serde(default)] pub repetition_guard_enabled: bool,
+    #[serde(default)] pub project_id: Option<Uuid>,
 }
 
 /// Persisted record for one Connected App. Stores ONLY the SHA-256 hex digest of its key.
@@ -82,23 +72,17 @@ pub struct ConnectedAppRecord {
     pub name: String,
     pub added_at: DateTime<Utc>,
     pub key_sha256_hex: String,
-    #[serde(default)]
-    pub requests: u64,
+    #[serde(default)] pub requests: u64,
     pub last_used: Option<DateTime<Utc>>,
-    #[serde(default)]
-    pub policy: ConnectedAppPolicy,
+    #[serde(default)] pub policy: ConnectedAppPolicy,
 }
 
 impl ConnectedAppRecord {
     pub fn new(name: impl Into<String>, raw_key: &str) -> Self {
         Self {
-            id: Uuid::new_v4(),
-            name: name.into(),
-            added_at: Utc::now(),
+            id: Uuid::new_v4(), name: name.into(), added_at: Utc::now(),
             key_sha256_hex: hex::encode(hash_api_key(raw_key)),
-            requests: 0,
-            last_used: None,
-            policy: ConnectedAppPolicy::default(),
+            requests: 0, last_used: None, policy: ConnectedAppPolicy::default(),
         }
     }
 
@@ -108,12 +92,8 @@ impl ConnectedAppRecord {
 
     pub fn to_dto(&self) -> ConnectedAppDto {
         ConnectedAppDto {
-            id: self.id,
-            name: self.name.clone(),
-            added_at: self.added_at,
-            requests: self.requests,
-            last_used: self.last_used,
-            policy: self.policy.clone(),
+            id: self.id, name: self.name.clone(), added_at: self.added_at,
+            requests: self.requests, last_used: self.last_used, policy: self.policy.clone(),
         }
     }
 }
@@ -154,14 +134,10 @@ pub struct ActivityEntryDto {
     pub error_code: Option<String>,
     pub summary: String,
     pub duration_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completion_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cached_prompt_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub completion_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub cached_prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub cache_write_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,8 +146,7 @@ pub struct DoorConnectionCheck {
     pub ok: bool,
     pub status_code: u16,
     pub latency_ms: u64,
-    #[serde(default)]
-    pub model_count: usize,
+    #[serde(default)] pub model_count: usize,
     pub summary: String,
 }
 
@@ -190,11 +165,9 @@ pub struct ChatTurnRequest {
     pub route: DoorRoute,
     pub model: Option<String>,
     pub prompt: String,
-    #[serde(default)]
-    pub system_prompt: Option<String>,
+    #[serde(default)] pub system_prompt: Option<String>,
     pub use_rag: bool,
-    #[serde(default)]
-    pub allow_degraded_neural: bool,
+    #[serde(default)] pub allow_degraded_neural: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,25 +179,19 @@ pub struct ChatTurnResponse {
     pub shielded_count: usize,
     pub restored_count: usize,
     pub blocked_secret_kinds: Vec<String>,
-    #[serde(default)]
-    pub citations: Vec<crate::rag::RagCitation>,
-    #[serde(default)]
-    pub attestation_summary: Option<String>,
-    #[serde(default)]
-    pub neural_pii_blocked: bool,
-    #[serde(default)]
-    pub degraded_privacy_reason: Option<String>,
+    #[serde(default)] pub citations: Vec<crate::rag::RagCitation>,
+    #[serde(default)] pub attestation_summary: Option<String>,
+    #[serde(default)] pub neural_pii_blocked: bool,
+    #[serde(default)] pub degraded_privacy_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FirewallRulePatch {
     pub block_secrets: Option<bool>,
-    #[serde(rename = "tripwireHUD", alias = "tripwireHud")]
-    pub tripwire_hud: Option<bool>,
+    #[serde(rename = "tripwireHUD", alias = "tripwireHud")] pub tripwire_hud: Option<bool>,
     pub mask_entities: Option<bool>,
-    #[serde(rename = "neuralPII", alias = "neuralPii")]
-    pub neural_pii: Option<bool>,
+    #[serde(rename = "neuralPII", alias = "neuralPii")] pub neural_pii: Option<bool>,
     #[serde(rename = "neuralPIIFailurePolicyIsBlock", alias = "neuralPiiFailurePolicyIsBlock")]
     pub neural_pii_failure_policy_is_block: Option<bool>,
     pub spend_guard_enabled: Option<bool>,
@@ -243,12 +210,9 @@ pub struct FirewallRulePatch {
 #[serde(rename_all = "camelCase")]
 pub struct SpendPolicyDto {
     pub enabled: bool,
-    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
-    pub daily_limit_micro_usd: u64,
-    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
-    pub monthly_limit_micro_usd: Option<u64>,
-    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")]
-    pub per_call_limit_micro_usd: u64,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")] pub daily_limit_micro_usd: u64,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")] pub monthly_limit_micro_usd: Option<u64>,
+    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")] pub per_call_limit_micro_usd: u64,
     pub allowed_networks: Vec<PaymentNetworkId>,
     pub allowed_providers: Vec<String>,
     pub allowed_recipients: Vec<String>,
@@ -257,10 +221,8 @@ pub struct SpendPolicyDto {
 impl From<&SpendPolicy> for SpendPolicyDto {
     fn from(p: &SpendPolicy) -> Self {
         Self {
-            enabled: p.enabled,
-            daily_limit_micro_usd: p.daily_limit_micro_usd,
-            monthly_limit_micro_usd: p.monthly_limit_micro_usd,
-            per_call_limit_micro_usd: p.per_call_limit_micro_usd,
+            enabled: p.enabled, daily_limit_micro_usd: p.daily_limit_micro_usd,
+            monthly_limit_micro_usd: p.monthly_limit_micro_usd, per_call_limit_micro_usd: p.per_call_limit_micro_usd,
             allowed_networks: p.allowed_networks.iter().copied().collect(),
             allowed_providers: p.allowed_providers.iter().cloned().collect(),
             allowed_recipients: p.allowed_recipients.iter().cloned().collect(),
@@ -272,12 +234,9 @@ impl From<&SpendPolicy> for SpendPolicyDto {
 #[serde(rename_all = "camelCase")]
 pub struct SpendPolicyPatch {
     pub enabled: Option<bool>,
-    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")]
-    pub daily_limit_micro_usd: Option<u64>,
-    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")]
-    pub monthly_limit_micro_usd: Option<Option<u64>>,
-    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")]
-    pub per_call_limit_micro_usd: Option<u64>,
+    #[serde(rename = "dailyLimitMicroUSD", alias = "dailyLimitMicroUsd")] pub daily_limit_micro_usd: Option<u64>,
+    #[serde(rename = "monthlyLimitMicroUSD", alias = "monthlyLimitMicroUsd")] pub monthly_limit_micro_usd: Option<Option<u64>>,
+    #[serde(rename = "perCallLimitMicroUSD", alias = "perCallLimitMicroUsd")] pub per_call_limit_micro_usd: Option<u64>,
     pub allowed_networks: Option<Vec<PaymentNetworkId>>,
     pub allowed_providers: Option<Vec<String>>,
     pub allowed_recipients: Option<Vec<String>>,
@@ -290,10 +249,8 @@ pub struct VeniceTopUpGuard {
     pub amount_micro_usd: u64,
     pub started_at_unix: u64,
     pub expires_at_unix: u64,
-    #[serde(default)]
-    pub before_usdc_micro_usd: Option<u64>,
-    #[serde(default)]
-    pub before_credit_micro_usd: Option<u64>,
+    #[serde(default)] pub before_usdc_micro_usd: Option<u64>,
+    #[serde(default)] pub before_credit_micro_usd: Option<u64>,
 }
 
 /// Persisted core Cloak configuration stored in an owner-only JSON file.
@@ -306,146 +263,77 @@ pub struct CloakConfig {
     pub default_route: DoorRoute,
     pub default_model: String,
     pub smart_auto_failover: bool,
-    #[serde(default)]
-    pub smart_private_preset: SmartPrivatePreset,
+    #[serde(default)] pub smart_private_preset: SmartPrivatePreset,
     pub private_words: String,
     pub spend_policy: SpendPolicy,
-    #[serde(default)]
-    pub local_server_url: Option<String>,
-    #[serde(default)]
-    pub local_voice_auto_speak: bool,
-    #[serde(default)]
-    pub local_use_downloaded_voice: bool,
-    #[serde(default)]
-    pub neural_pii: bool,
-    #[serde(default)]
-    pub welcomed: bool,
-    #[serde(default)]
-    pub completed_coding_agent_quickstart: bool,
-    #[serde(default)]
-    pub chat_models: BTreeMap<DoorRoute, String>,
-    #[serde(default)]
-    pub response_effort: ResponseEffort,
-    #[serde(default)]
-    pub door_model: String,
-    #[serde(default)]
-    pub venice_all_tiers: bool,
-    #[serde(default)]
-    pub venice_pays: VenicePays,
-    #[serde(default)]
-    pub proof_freshness: ProofFreshness,
-    #[serde(default)]
-    pub free_memory: FreeMemory,
-    #[serde(default = "default_quick_bar_shortcut")]
-    pub quick_bar_shortcut: Option<String>,
-    #[serde(default)]
-    pub check_updates_automatically: bool,
-    #[serde(default)]
-    pub unfiltered_local: bool,
-    #[serde(default)]
-    pub project_profiles: Vec<ProjectProfile>,
-    #[serde(default)]
-    pub active_project_id: Option<Uuid>,
-    #[serde(default)]
-    pub near_share_traces: bool,
-    #[serde(default)]
-    pub local_use_memory: bool,
-    #[serde(default)]
-    pub local_sync_hermes_memory: bool,
-    #[serde(default)]
-    pub local_share_machine_info: bool,
-    #[serde(default)]
-    pub wallet_terms_version: u32,
-    #[serde(default)]
-    pub wallet_terms_accepted_at: Option<String>,
-    #[serde(default)]
-    pub anon_funds_terms_version: u32,
-    #[serde(default)]
-    pub anon_funds_terms_accepted_at: Option<String>,
-    #[serde(default)]
-    pub offline_data_levels: BTreeMap<String, u8>,
-    #[serde(default)]
-    pub auto_withdraw_before_expiry: bool,
-    #[serde(default)]
-    pub deposit_expires: Option<u64>,
-    #[serde(default = "default_surplus_privacy_level")]
-    pub surplus_privacy_level: SurplusPrivacyLevel,
-    #[serde(default = "default_true_flag")]
-    pub surplus_require_zdr: bool,
-    #[serde(default = "default_true_flag")]
-    pub surplus_trusted_only: bool,
-    #[serde(default)]
-    pub surplus_route_objective: SurplusRouteObjective,
-    #[serde(default)]
-    pub surplus_min_discount_pct: Option<u8>,
-    #[serde(default)]
-    pub surplus_provider_pin: Option<String>,
-    #[serde(default = "default_surplus_max_turn_micro_usd")]
-    pub surplus_max_turn_micro_usd: u64,
-    #[serde(default)]
-    pub surplus_prefer_permit2_upto: bool,
-    #[serde(default)]
-    pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
-    #[serde(default)]
-    pub venice_uncertain_top_up: Option<VeniceTopUpGuard>,
-    #[serde(default)]
-    pub local_use_ai_profile: bool,
-    #[serde(default)]
-    pub prime_tor: bool,
-    #[serde(default)]
-    pub prime_team_id: Option<String>,
-    #[serde(default = "default_true_flag")]
-    pub prime_show_gateway_models: bool,
-    #[serde(default)]
-    pub openrouter_require_zdr: bool,
-    #[serde(default)]
-    pub openrouter_allowed_hosts: Vec<String>,
-    #[serde(default)]
-    pub openrouter_attribution: bool,
-    #[serde(default)]
-    pub malibu_attribution: bool,
-    #[serde(default = "default_true_flag")]
-    pub engy_require_zdr: bool,
-    #[serde(default)]
-    pub engy_allowed_regions: Vec<String>,
-    #[serde(default)]
-    pub engy_request_toploc: bool,
-    #[serde(default)]
-    pub chutes_e2ee_enabled: bool,
-    #[serde(default)]
-    pub orbio_tor: bool,
-    #[serde(default)]
-    pub pearl_residency: crate::pearl::PearlResidency,
-    #[serde(default)]
-    pub pearl_custom_base_url: Option<String>,
-    #[serde(default)]
-    pub pearl_tor: bool,
-    #[serde(default = "default_blackthorn_port")]
-    pub blackthorn_port: u16,
-    #[serde(default)]
-    pub blackthorn_tor: bool,
-    #[serde(default = "default_true_flag")]
-    pub blackthorn_require_attestation: bool,
-    #[serde(default)]
-    pub gray_routing_mode: crate::gray::GrayRoutingMode,
-    #[serde(default = "default_true_flag")]
-    pub gray_trusted_hosts: bool,
-    #[serde(default)]
-    pub gray_exclude_relay_changes: bool,
-    #[serde(default)]
-    pub gray_via_tor: bool,
-    #[serde(default)]
-    pub gray_pin_ref: Option<String>,
-    #[serde(default)]
-    pub offline_session_enforced: bool,
-    #[serde(default)]
-    pub paranoid_mode_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paranoid_saved_posture: Option<ParanoidSavedPosture>,
-    #[serde(skip)]
-    pub config_load_error: Option<String>,
-    #[serde(skip)]
-    pub quarantined_config_path: Option<PathBuf>,
+    #[serde(default)] pub local_server_url: Option<String>,
+    #[serde(default)] pub local_voice_auto_speak: bool,
+    #[serde(default)] pub local_use_downloaded_voice: bool,
+    #[serde(default)] pub neural_pii: bool,
+    #[serde(default)] pub welcomed: bool,
+    #[serde(default)] pub completed_coding_agent_quickstart: bool,
+    #[serde(default)] pub chat_models: BTreeMap<DoorRoute, String>,
+    #[serde(default)] pub response_effort: ResponseEffort,
+    #[serde(default)] pub door_model: String,
+    #[serde(default)] pub venice_all_tiers: bool,
+    #[serde(default)] pub venice_pays: VenicePays,
+    #[serde(default)] pub proof_freshness: ProofFreshness,
+    #[serde(default)] pub free_memory: FreeMemory,
+    #[serde(default = "default_quick_bar_shortcut")] pub quick_bar_shortcut: Option<String>,
+    #[serde(default)] pub check_updates_automatically: bool,
+    #[serde(default)] pub unfiltered_local: bool,
+    #[serde(default)] pub project_profiles: Vec<ProjectProfile>,
+    #[serde(default)] pub active_project_id: Option<Uuid>,
+    #[serde(default)] pub near_share_traces: bool,
+    #[serde(default)] pub local_use_memory: bool,
+    #[serde(default)] pub local_sync_hermes_memory: bool,
+    #[serde(default)] pub local_share_machine_info: bool,
+    #[serde(default)] pub wallet_terms_version: u32,
+    #[serde(default)] pub wallet_terms_accepted_at: Option<String>,
+    #[serde(default)] pub anon_funds_terms_version: u32,
+    #[serde(default)] pub anon_funds_terms_accepted_at: Option<String>,
+    #[serde(default)] pub offline_data_levels: BTreeMap<String, u8>,
+    #[serde(default)] pub auto_withdraw_before_expiry: bool,
+    #[serde(default)] pub deposit_expires: Option<u64>,
+    #[serde(default = "default_surplus_privacy_level")] pub surplus_privacy_level: SurplusPrivacyLevel,
+    #[serde(default = "default_true_flag")] pub surplus_require_zdr: bool,
+    #[serde(default = "default_true_flag")] pub surplus_trusted_only: bool,
+    #[serde(default)] pub surplus_route_objective: SurplusRouteObjective,
+    #[serde(default)] pub surplus_min_discount_pct: Option<u8>,
+    #[serde(default)] pub surplus_provider_pin: Option<String>,
+    #[serde(default = "default_surplus_max_turn_micro_usd")] pub surplus_max_turn_micro_usd: u64,
+    #[serde(default)] pub surplus_prefer_permit2_upto: bool,
+    #[serde(default)] pub surplus_uncertain_payment: Option<SurplusPaymentGuard>,
+    #[serde(default)] pub venice_uncertain_top_up: Option<VeniceTopUpGuard>,
+    #[serde(default)] pub local_use_ai_profile: bool,
+    #[serde(default)] pub prime_tor: bool,
+    #[serde(default)] pub prime_team_id: Option<String>,
+    #[serde(default = "default_true_flag")] pub prime_show_gateway_models: bool,
+    #[serde(default)] pub openrouter_require_zdr: bool,
+    #[serde(default)] pub openrouter_allowed_hosts: Vec<String>,
+    #[serde(default)] pub openrouter_attribution: bool,
+    #[serde(default)] pub malibu_attribution: bool,
+    #[serde(default = "default_true_flag")] pub engy_require_zdr: bool,
+    #[serde(default)] pub engy_allowed_regions: Vec<String>,
+    #[serde(default)] pub engy_request_toploc: bool,
+    #[serde(default)] pub chutes_e2ee_enabled: bool,
+    #[serde(default)] pub orbio_tor: bool,
+    #[serde(default)] pub pearl_residency: crate::pearl::PearlResidency,
+    #[serde(default)] pub pearl_custom_base_url: Option<String>,
+    #[serde(default)] pub pearl_tor: bool,
+    #[serde(default = "default_blackthorn_port")] pub blackthorn_port: u16,
+    #[serde(default)] pub blackthorn_tor: bool,
+    #[serde(default = "default_true_flag")] pub blackthorn_require_attestation: bool,
+    #[serde(default)] pub gray_routing_mode: crate::gray::GrayRoutingMode,
+    #[serde(default = "default_true_flag")] pub gray_trusted_hosts: bool,
+    #[serde(default)] pub gray_exclude_relay_changes: bool,
+    #[serde(default)] pub gray_via_tor: bool,
+    #[serde(default)] pub gray_pin_ref: Option<String>,
+    #[serde(default)] pub offline_session_enforced: bool,
+    #[serde(default)] pub paranoid_mode_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub paranoid_saved_posture: Option<ParanoidSavedPosture>,
+    #[serde(skip)] pub config_load_error: Option<String>,
+    #[serde(skip)] pub quarantined_config_path: Option<PathBuf>,
 }
 
 /// Snapshot of user posture saved before enabling Paranoid Mode so turning it off restores cleanly.
@@ -461,39 +349,21 @@ pub struct ParanoidSavedPosture {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ProofFreshness {
-    EveryMessage,
-    #[default]
-    TenMinutes,
-    OneHour,
-}
+pub enum ProofFreshness { EveryMessage, #[default] TenMinutes, OneHour }
 
 impl ProofFreshness {
     pub fn seconds(self) -> u64 {
-        match self {
-            Self::EveryMessage => 0,
-            Self::TenMinutes => 600,
-            Self::OneHour => 3600,
-        }
+        match self { Self::EveryMessage => 0, Self::TenMinutes => 600, Self::OneHour => 3600 }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum VenicePays {
-    #[default]
-    Wallet,
-    Key,
-}
+pub enum VenicePays { #[default] Wallet, Key }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SmartPrivatePreset {
-    Fast,
-    #[default]
-    Coding,
-    Reasoning,
-}
+pub enum SmartPrivatePreset { Fast, #[default] Coding, Reasoning }
 
 fn default_quick_bar_shortcut() -> Option<String> { Some("Alt+Space".to_string()) }
 fn default_true_flag() -> bool { true }
@@ -503,23 +373,12 @@ fn default_surplus_max_turn_micro_usd() -> u64 { SURPLUS_DEFAULT_MAX_TURN_MICRO_
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum FreeMemory {
-    #[default]
-    TwoMinutes,
-    FiveMinutes,
-    FifteenMinutes,
-    OneHour,
-    Never,
-}
+pub enum FreeMemory { #[default] TwoMinutes, FiveMinutes, FifteenMinutes, OneHour, Never }
 
 impl FreeMemory {
     pub fn after(self) -> Option<std::time::Duration> {
         let mins = match self {
-            Self::TwoMinutes => 2,
-            Self::FiveMinutes => 5,
-            Self::FifteenMinutes => 15,
-            Self::OneHour => 60,
-            Self::Never => return None,
+            Self::TwoMinutes => 2, Self::FiveMinutes => 5, Self::FifteenMinutes => 15, Self::OneHour => 60, Self::Never => return None,
         };
         Some(std::time::Duration::from_secs(mins * 60))
     }
@@ -527,93 +386,42 @@ impl FreeMemory {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ResponseEffort {
-    Low,
-    #[default]
-    Medium,
-    High,
-}
+pub enum ResponseEffort { Low, #[default] Medium, High }
 
 impl Default for CloakConfig {
     fn default() -> Self {
         Self {
             firewall_snapshot: FirewallSettingsSnapshot::fresh_defaults(),
-            door_port: DEFAULT_DOOR_PORT,
-            door_paused: false,
-            default_route: DoorRoute::Local,
-            default_model: "cloak-local".into(),
-            smart_auto_failover: false,
-            smart_private_preset: SmartPrivatePreset::Coding,
-            private_words: String::new(),
-            spend_policy: SpendPolicy::enabled_defaults(),
-            local_server_url: None,
-            local_voice_auto_speak: false,
-            local_use_downloaded_voice: false,
-            neural_pii: false,
-            welcomed: false,
-            completed_coding_agent_quickstart: false,
-            chat_models: BTreeMap::new(),
-            response_effort: ResponseEffort::Medium,
-            door_model: String::new(),
-            venice_all_tiers: false,
-            venice_pays: VenicePays::Wallet,
-            proof_freshness: ProofFreshness::TenMinutes,
-            free_memory: FreeMemory::TwoMinutes,
-            quick_bar_shortcut: default_quick_bar_shortcut(),
-            check_updates_automatically: false,
-            unfiltered_local: false,
-            project_profiles: Vec::new(),
-            active_project_id: None,
-            near_share_traces: false,
-            local_use_memory: false,
-            local_sync_hermes_memory: false,
-            local_share_machine_info: false,
-            wallet_terms_version: 0,
-            wallet_terms_accepted_at: None,
-            anon_funds_terms_version: 0,
-            anon_funds_terms_accepted_at: None,
-            offline_data_levels: BTreeMap::new(),
-            auto_withdraw_before_expiry: false,
-            deposit_expires: None,
-            surplus_privacy_level: default_surplus_privacy_level(),
-            surplus_require_zdr: true,
-            surplus_trusted_only: true,
-            surplus_route_objective: SurplusRouteObjective::Price,
-            surplus_min_discount_pct: None,
-            surplus_provider_pin: None,
-            surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD,
-            surplus_prefer_permit2_upto: false,
-            surplus_uncertain_payment: None,
-            venice_uncertain_top_up: None,
-            local_use_ai_profile: false,
-            prime_tor: false,
-            prime_team_id: None,
-            prime_show_gateway_models: true,
-            openrouter_require_zdr: false,
-            openrouter_allowed_hosts: Vec::new(),
-            openrouter_attribution: false,
-            malibu_attribution: false,
-            engy_require_zdr: true,
-            engy_allowed_regions: Vec::new(),
-            engy_request_toploc: false,
-            chutes_e2ee_enabled: false,
-            orbio_tor: false,
-            pearl_residency: crate::pearl::PearlResidency::Global,
-            pearl_custom_base_url: None,
-            pearl_tor: false,
-            blackthorn_port: default_blackthorn_port(),
-            blackthorn_tor: false,
-            blackthorn_require_attestation: true,
-            gray_routing_mode: crate::gray::GrayRoutingMode::Standard,
-            gray_trusted_hosts: true,
-            gray_exclude_relay_changes: false,
-            gray_via_tor: false,
-            gray_pin_ref: None,
-            offline_session_enforced: false,
-            paranoid_mode_enabled: false,
-            paranoid_saved_posture: None,
-            config_load_error: None,
-            quarantined_config_path: None,
+            door_port: DEFAULT_DOOR_PORT, door_paused: false,
+            default_route: DoorRoute::Local, default_model: "cloak-local".into(),
+            smart_auto_failover: false, smart_private_preset: SmartPrivatePreset::Coding,
+            private_words: String::new(), spend_policy: SpendPolicy::enabled_defaults(),
+            local_server_url: None, local_voice_auto_speak: false, local_use_downloaded_voice: false,
+            neural_pii: false, welcomed: false, completed_coding_agent_quickstart: false,
+            chat_models: BTreeMap::new(), response_effort: ResponseEffort::Medium, door_model: String::new(),
+            venice_all_tiers: false, venice_pays: VenicePays::Wallet, proof_freshness: ProofFreshness::TenMinutes,
+            free_memory: FreeMemory::TwoMinutes, quick_bar_shortcut: default_quick_bar_shortcut(),
+            check_updates_automatically: false, unfiltered_local: false,
+            project_profiles: Vec::new(), active_project_id: None,
+            near_share_traces: false, local_use_memory: false, local_sync_hermes_memory: false,
+            local_share_machine_info: false, wallet_terms_version: 0, wallet_terms_accepted_at: None,
+            anon_funds_terms_version: 0, anon_funds_terms_accepted_at: None,
+            offline_data_levels: BTreeMap::new(), auto_withdraw_before_expiry: false, deposit_expires: None,
+            surplus_privacy_level: default_surplus_privacy_level(), surplus_require_zdr: true,
+            surplus_trusted_only: true, surplus_route_objective: SurplusRouteObjective::Price,
+            surplus_min_discount_pct: None, surplus_provider_pin: None,
+            surplus_max_turn_micro_usd: SURPLUS_DEFAULT_MAX_TURN_MICRO_USD, surplus_prefer_permit2_upto: false,
+            surplus_uncertain_payment: None, venice_uncertain_top_up: None, local_use_ai_profile: false,
+            prime_tor: false, prime_team_id: None, prime_show_gateway_models: true,
+            openrouter_require_zdr: false, openrouter_allowed_hosts: Vec::new(), openrouter_attribution: false,
+            malibu_attribution: false, engy_require_zdr: true, engy_allowed_regions: Vec::new(),
+            engy_request_toploc: false, chutes_e2ee_enabled: false, orbio_tor: false,
+            pearl_residency: crate::pearl::PearlResidency::Global, pearl_custom_base_url: None, pearl_tor: false,
+            blackthorn_port: default_blackthorn_port(), blackthorn_tor: false, blackthorn_require_attestation: true,
+            gray_routing_mode: crate::gray::GrayRoutingMode::Standard, gray_trusted_hosts: true,
+            gray_exclude_relay_changes: false, gray_via_tor: false, gray_pin_ref: None,
+            offline_session_enforced: false, paranoid_mode_enabled: false, paranoid_saved_posture: None,
+            config_load_error: None, quarantined_config_path: None,
         }
     }
 }

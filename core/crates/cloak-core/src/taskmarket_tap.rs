@@ -364,38 +364,17 @@ fn fresh_random_bytes<const N: usize>() -> [u8; N] {
 
 /// Computes RFC 9421 HTTP Message Signature headers (`Content-Digest`, optional `Signature-Agent`,
 /// `Signature-Input`, `Signature`) using the sealed ECDSA P-256 TAP key.
-pub fn sign_tap_http_request(
-    material: &TapSigningMaterial,
-    input: &TapHttpSignInput<'_>,
-) -> Result<TapSignedHeaders, TaskmarketError> {
-    let parsed = reqwest::Url::parse(input.url)
-        .map_err(|e| TaskmarketError::InvalidState(format!("invalid TAP sign URL: {e}")))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| TaskmarketError::InvalidState("TAP sign URL missing host".into()))?
-        .to_ascii_lowercase();
-    let authority = parsed
-        .port()
-        .map_or(host.clone(), |p| format!("{host}:{p}"));
-    let query = match parsed.query() {
-        Some(q) if !q.is_empty() => format!("?{q}"),
-        _ => "?".to_string(),
-    };
+pub fn sign_tap_http_request(material: &TapSigningMaterial, input: &TapHttpSignInput<'_>) -> Result<TapSignedHeaders, TaskmarketError> {
+    let parsed = reqwest::Url::parse(input.url).map_err(|e| TaskmarketError::InvalidState(format!("invalid TAP sign URL: {e}")))?;
+    let host = parsed.host_str().ok_or_else(|| TaskmarketError::InvalidState("TAP sign URL missing host".into()))?.to_ascii_lowercase();
+    let authority = parsed.port().map_or(host.clone(), |p| format!("{host}:{p}"));
+    let query = match parsed.query() { Some(q) if !q.is_empty() => format!("?{q}"), _ => "?".to_string() };
     let content_digest = format!("sha-256=:{}:", B64_STD.encode(Sha256::digest(input.body)));
     let valid_key_id = validate_taskmarket_path_id("keyId", &material.key_id)?;
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let sig_agent_header = match material
-        .signature_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(s) => Some(format!(
-            "\"{}\"",
-            quote(&validate_tap_header_token("signatureAgent", s)?)
-        )),
-        None => None,
-    };
+    let sig_agent_header = material.signature_agent.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        .map(|s| Ok::<_, TaskmarketError>(format!("\"{}\"", quote(&validate_tap_header_token("signatureAgent", s)?))))
+        .transpose()?;
 
     let mut components: Vec<(&str, String)> = vec![
         ("@method", input.method.trim().to_ascii_uppercase()),
@@ -406,54 +385,34 @@ pub fn sign_tap_http_request(
         ("content-digest", content_digest.clone()),
         ("content-type", input.content_type.trim().to_string()),
     ];
-    if let Some(ref sa) = sig_agent_header {
-        components.push(("signature-agent", sa.clone()));
-    }
-    if let Some(idem) = input
-        .idempotency_key
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(ref sa) = sig_agent_header { components.push(("signature-agent", sa.clone())); }
+    if let Some(idem) = input.idempotency_key.map(str::trim).filter(|s| !s.is_empty()) {
         components.push(("x-taskmarket-idempotency-key", idem.to_string()));
     }
     if let Some(auth) = input.authorization.map(str::trim).filter(|s| !s.is_empty()) {
         components.push(("authorization", auth.to_string()));
     }
-
-    let covered = components
-        .iter()
-        .map(|(n, _)| format!("\"{n}\""))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let covered = components.iter().map(|(n, _)| format!("\"{n}\"")).collect::<Vec<_>>().join(" ");
     let nonce = match input.nonce_b64url.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => validate_tap_header_token("nonce", s)?,
         None => B64_URL.encode(fresh_random_bytes::<16>()),
     };
     let sig_params = format!(
         "({covered});created={};expires={};keyid=\"{}\";alg=\"{TAP_ALGORITHM}\";nonce=\"{}\";tag=\"{TAP_SIGNATURE_TAG}\"",
-        input.created,
-        input.expires,
-        quote(valid_key_id),
-        quote(&nonce),
+        input.created, input.expires, quote(valid_key_id), quote(&nonce),
     );
     let mut sig_base = String::with_capacity(512);
-    for (name, val) in &components {
-        sig_base.push_str(&format!("\"{name}\": {val}\n"));
-    }
+    for (name, val) in &components { sig_base.push_str(&format!("\"{name}\": {val}\n")); }
     sig_base.push_str("\"@signature-params\": ");
     sig_base.push_str(&sig_params);
 
     let rng = SystemRandom::new();
     let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &material.pkcs8_der, &rng)
-        .map_err(|_| {
-            TaskmarketError::InvalidState("failed to decode sealed TAP signing key".into())
-        })?;
-    let sig = kp
-        .sign(&rng, sig_base.as_bytes())
+        .map_err(|_| TaskmarketError::InvalidState("failed to decode sealed TAP signing key".into()))?;
+    let sig = kp.sign(&rng, sig_base.as_bytes())
         .map_err(|_| TaskmarketError::InvalidState("ECDSA P-256 TAP signing failed".into()))?;
     Ok(TapSignedHeaders {
-        content_digest,
-        signature_agent: sig_agent_header,
+        content_digest, signature_agent: sig_agent_header,
         signature_input: format!("sig1={sig_params}"),
         signature: format!("sig1=:{}:", B64_STD.encode(sig.as_ref())),
     })

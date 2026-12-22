@@ -236,32 +236,35 @@ impl AdmissionDenied {
 }
 
 impl AcquireHeavyPlan {
-    fn blocked(
-        blocked_by_in_flight: Option<HeavyModelKind>,
-        awaiting_work_preemption: bool,
+    fn from_reclaim(
+        lease_id: u64,
         em_res: Vec<EvictedModelReservation>,
         ea_res: Vec<EvictedAuxiliaryReservation>,
         preempt_tokens: Vec<WorkPreemptionTarget>,
+        awaiting_work_preemption: bool,
+        blocked_by_in_flight: Option<HeavyModelKind>,
     ) -> Self {
-        let evict_models = em_res
-            .iter()
-            .map(|r| (r.kind, r.model_id.clone()))
-            .collect();
-        let evict_auxiliaries = ea_res.iter().map(|r| r.kind).collect();
-        let preempt_work_leases = preempt_tokens.iter().map(|t| t.kind).collect();
+        let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
+            GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
+        let (evict_previous, evict_previous_model_id) = if lease_id > 0 {
+            evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())))
+        } else {
+            (None, None)
+        };
         Self {
-            lease_id: 0,
-            evict_previous: None,
-            evict_previous_model_id: None,
-            evict_models,
-            evict_auxiliaries,
-            evict_model_reservations: em_res,
-            evict_auxiliary_reservations: ea_res,
-            preempt_work_leases,
-            preempt_work_lease_tokens: preempt_tokens,
-            awaiting_work_preemption,
-            blocked_by_in_flight,
+            lease_id, evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
+            evict_model_reservations: em_res, evict_auxiliary_reservations: ea_res,
+            preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
+            awaiting_work_preemption, blocked_by_in_flight,
         }
+    }
+
+    fn blocked(
+        blocked_by_in_flight: Option<HeavyModelKind>, awaiting_work_preemption: bool,
+        em_res: Vec<EvictedModelReservation>, ea_res: Vec<EvictedAuxiliaryReservation>,
+        preempt_tokens: Vec<WorkPreemptionTarget>,
+    ) -> Self {
+        Self::from_reclaim(0, em_res, ea_res, preempt_tokens, awaiting_work_preemption, blocked_by_in_flight)
     }
 }
 
@@ -283,37 +286,24 @@ pub struct EvictedAuxiliaryReservation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcquireAuxiliaryPlan {
-    #[serde(default)]
-    pub evict_models: Vec<(HeavyModelKind, String)>,
-    #[serde(default)]
-    pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
-    #[serde(default)]
-    pub evict_model_reservations: Vec<EvictedModelReservation>,
-    #[serde(default)]
-    pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
-    #[serde(default)]
-    pub preempt_work_leases: Vec<WorkLeaseKind>,
-    #[serde(default)]
-    pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
+    #[serde(default)] pub evict_models: Vec<(HeavyModelKind, String)>,
+    #[serde(default)] pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
+    #[serde(default)] pub evict_model_reservations: Vec<EvictedModelReservation>,
+    #[serde(default)] pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
+    #[serde(default)] pub preempt_work_leases: Vec<WorkLeaseKind>,
+    #[serde(default)] pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcquireWorkLeasePlan {
-    #[serde(default)]
-    pub lease_id: u64,
-    #[serde(default)]
-    pub evict_models: Vec<(HeavyModelKind, String)>,
-    #[serde(default)]
-    pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
-    #[serde(default)]
-    pub evict_model_reservations: Vec<EvictedModelReservation>,
-    #[serde(default)]
-    pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
-    #[serde(default)]
-    pub preempt_work_leases: Vec<WorkLeaseKind>,
-    #[serde(default)]
-    pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
+    #[serde(default)] pub lease_id: u64,
+    #[serde(default)] pub evict_models: Vec<(HeavyModelKind, String)>,
+    #[serde(default)] pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
+    #[serde(default)] pub evict_model_reservations: Vec<EvictedModelReservation>,
+    #[serde(default)] pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
+    #[serde(default)] pub preempt_work_leases: Vec<WorkLeaseKind>,
+    #[serde(default)] pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,32 +313,23 @@ pub struct LoadedHeavySlotInfo {
     pub model_id: String,
     pub estimated_bytes: u64,
     pub in_flight: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_phase: Option<CancellationPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub cancel_phase: Option<CancellationPhase>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcquireHeavyPlan {
-    #[serde(default)]
-    pub lease_id: u64,
+    #[serde(default)] pub lease_id: u64,
     pub evict_previous: Option<HeavyModelKind>,
     pub evict_previous_model_id: Option<String>,
-    #[serde(default)]
-    pub evict_models: Vec<(HeavyModelKind, String)>,
+    #[serde(default)] pub evict_models: Vec<(HeavyModelKind, String)>,
     pub evict_auxiliaries: Vec<AuxiliaryRuntimeKind>,
-    #[serde(default)]
-    pub evict_model_reservations: Vec<EvictedModelReservation>,
-    #[serde(default)]
-    pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
-    #[serde(default)]
-    pub preempt_work_leases: Vec<WorkLeaseKind>,
-    #[serde(default)]
-    pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
-    #[serde(default)]
-    pub awaiting_work_preemption: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_by_in_flight: Option<HeavyModelKind>,
+    #[serde(default)] pub evict_model_reservations: Vec<EvictedModelReservation>,
+    #[serde(default)] pub evict_auxiliary_reservations: Vec<EvictedAuxiliaryReservation>,
+    #[serde(default)] pub preempt_work_leases: Vec<WorkLeaseKind>,
+    #[serde(default)] pub preempt_work_lease_tokens: Vec<WorkPreemptionTarget>,
+    #[serde(default)] pub awaiting_work_preemption: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub blocked_by_in_flight: Option<HeavyModelKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -626,31 +607,19 @@ impl MemoryGovernor {
                     }
                     return AcquireHeavyPlan::blocked(Some(kind), true, em_res, ea_res, preempt_tokens);
                 }
-                let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
-                    GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
                 let lease_id = g.heavy_slots.iter_mut().find(|s| s.kind == kind && s.model_id == model_id).map_or(0, |s| {
                     s.in_flight = s.in_flight.saturating_add(1);
                     s.last_used = now;
                     s.estimated_bytes = estimated_bytes;
                     s.lease_id
                 });
-                let (evict_previous, evict_previous_model_id) =
-                    evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
-                return AcquireHeavyPlan {
-                    lease_id, evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
-                    evict_model_reservations: em_res, evict_auxiliary_reservations: ea_res,
-                    preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
-                    awaiting_work_preemption: false, blocked_by_in_flight: None,
-                };
+                return AcquireHeavyPlan::from_reclaim(lease_id, em_res, ea_res, preempt_tokens, false, None);
             }
             let s = &mut g.heavy_slots[existing_idx];
             s.in_flight = s.in_flight.saturating_add(1);
             s.last_used = now;
             s.estimated_bytes = estimated_bytes;
-            return AcquireHeavyPlan {
-                lease_id: s.lease_id,
-                ..AcquireHeavyPlan::blocked(None, false, Vec::new(), Vec::new(), Vec::new())
-            };
+            return AcquireHeavyPlan::from_reclaim(s.lease_id, Vec::new(), Vec::new(), Vec::new(), false, None);
         }
         let (mut em_res, mut ea_res, mut preempt_tokens, mut awaiting_work_preemption, mut blocked_by_in_flight, mut lease_id) =
             (Vec::new(), Vec::new(), Vec::new(), false, None, 0u64);
@@ -697,16 +666,9 @@ impl MemoryGovernor {
                 });
             }
         }
-        let (evict_models, evict_auxiliaries, preempt_work_leases, em_res, ea_res, preempt_tokens) =
-            GovernorState::reclaim_plan(em_res, ea_res, preempt_tokens);
-        let (evict_previous, evict_previous_model_id) =
-            evict_models.first().map_or((None, None), |(k, id)| (Some(*k), Some(id.clone())));
-        AcquireHeavyPlan {
-            lease_id, evict_previous, evict_previous_model_id, evict_models, evict_auxiliaries,
-            evict_model_reservations: em_res, evict_auxiliary_reservations: ea_res,
-            preempt_work_leases, preempt_work_lease_tokens: preempt_tokens,
-            awaiting_work_preemption, blocked_by_in_flight,
-        }
+        AcquireHeavyPlan::from_reclaim(
+            lease_id, em_res, ea_res, preempt_tokens, awaiting_work_preemption, blocked_by_in_flight,
+        )
     }
 
     /// Begins a 4-state cancellation for an in-flight heavy lease, holding `in_flight`
