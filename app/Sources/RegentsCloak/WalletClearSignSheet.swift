@@ -10,6 +10,7 @@ struct WalletClearSignSheet: View {
     let isOffline: Bool
     var isPreviewOnly: Bool = false
     var initialSigner: WalletSignerMethod = .eoaTouchID
+    var onScanUSBDevices: (() async -> [HardwareDeviceInfo])? = nil
     var onConfirm: (WalletSignerMethod, HardwareDeviceInfo?, Bool, Bool) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -19,6 +20,8 @@ struct WalletClearSignSheet: View {
     @State private var showDetails = false
     @State private var showAllRisks = false
     @State private var usbDevices: [HardwareDeviceInfo] = []
+    @State private var scanningUSB = false
+    @State private var usbScanSeq = 0
     @State private var working = false
     @State private var errorMessage: String?
 
@@ -28,6 +31,7 @@ struct WalletClearSignSheet: View {
         isOffline: Bool,
         isPreviewOnly: Bool = false,
         initialSigner: WalletSignerMethod = .eoaTouchID,
+        onScanUSBDevices: (() async -> [HardwareDeviceInfo])? = nil,
         onConfirm: @escaping (WalletSignerMethod, HardwareDeviceInfo?, Bool, Bool) async throws -> Void
     ) {
         self.tx = tx
@@ -35,6 +39,7 @@ struct WalletClearSignSheet: View {
         self.isOffline = isOffline
         self.isPreviewOnly = isPreviewOnly
         self.initialSigner = initialSigner
+        self.onScanUSBDevices = onScanUSBDevices
         self.onConfirm = onConfirm
         _signer = State(initialValue: initialSigner)
     }
@@ -69,15 +74,20 @@ struct WalletClearSignSheet: View {
         ) {
             return baseReason
         }
-        if signer == .usbHardware && allowedUSBDevice == nil {
-            return "Connect an allowed USB Ledger or Trezor device first."
+        if signer == .usbHardware {
+            guard let dev = allowedUSBDevice else {
+                return "Connect an allowed USB Ledger or Trezor device first."
+            }
+            if dev.deviceAddress?.isEmpty ?? true {
+                return "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address."
+            }
         }
         return nil
     }
 
     private var primaryButtonTitle: String {
         if signer == .usbHardware {
-            return "Prepare USB Packets"
+            return "Sign on USB Device"
         }
         if isPreviewOnly {
             return "Verify Preview"
@@ -252,18 +262,34 @@ struct WalletClearSignSheet: View {
 
                         if signer == .usbHardware {
                             HStack {
-                                Text(
-                                    usbDevices.isEmpty
-                                        ? "No USB Ledger or Trezor connected."
-                                        : (usbDevices.count == 1 ? "1 USB device detected." : "\(usbDevices.count.formatted()) USB devices detected.")
-                                )
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                Text(usbStatusSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 Spacer()
-                                Button("Rescan USB") {
-                                    usbDevices = ShieldedMacUSBHardwareScanner.scanUSBDevices()
+                                Button(scanningUSB ? "Scanning…" : "Rescan USB") {
+                                    Task { await rescanUSBDevices() }
                                 }
                                 .controlSize(.small)
+                                .disabled(scanningUSB || working)
+                            }
+                            if let hwAddr = allowedUSBDevice?.deviceAddress, !hwAddr.isEmpty {
+                                LabeledContent("Hardware signer") {
+                                    HStack(spacing: 6) {
+                                        Text(hwAddr)
+                                            .font(.caption2.monospaced())
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .help(hwAddr)
+                                        ShieldedCopyButton(text: hwAddr, sensitive: false, label: "Copy")
+                                            .fixedSize()
+                                    }
+                                }
+                            }
+                            if let dev = usbDevices.first, let reason = dev.blockReason, !dev.versionAllowed {
+                                Text(reason)
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             Text(ShieldedHardwareDisclosure.txSigningNotice)
                                 .font(.caption)
@@ -333,9 +359,44 @@ struct WalletClearSignSheet: View {
         .textSelection(.enabled)
         .onChange(of: signer) { _, next in
             if next == .usbHardware && usbDevices.isEmpty {
-                usbDevices = ShieldedMacUSBHardwareScanner.scanUSBDevices()
+                Task { await rescanUSBDevices() }
             }
         }
+    }
+
+    private var usbStatusSummary: String {
+        if scanningUSB {
+            return "Scanning connected USB Ledger / Trezor devices…"
+        }
+        if let allowed = allowedUSBDevice {
+            let appSuffix = allowed.appVersion.map { " · Eth \($0)" } ?? ""
+            return "\(allowed.displayName) (fw \(allowed.firmwareVersion)\(appSuffix))"
+        }
+        if usbDevices.isEmpty {
+            return "No USB Ledger or Trezor connected."
+        }
+        return usbDevices.count == 1
+            ? "1 USB device detected (not yet ready)."
+            : "\(usbDevices.count.formatted()) USB devices detected."
+    }
+
+    private func rescanUSBDevices() async {
+        guard let onScanUSBDevices else {
+            return
+        }
+        usbScanSeq += 1
+        let seq = usbScanSeq
+        scanningUSB = true
+        defer {
+            if usbScanSeq == seq {
+                scanningUSB = false
+            }
+        }
+        let found = await onScanUSBDevices()
+        guard usbScanSeq == seq else {
+            return
+        }
+        usbDevices = found
     }
 
     private func confirm() {

@@ -7,6 +7,7 @@ import { useKeyedAsync } from "../lib/hooks";
 import { isMainnetChainId, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import type {
+  AgentWalletProposalDto,
   ClearSignPreviewResponseDto,
   ClearSignUnsignedTxDto,
   DefiReadStateResponseDto,
@@ -30,8 +31,18 @@ interface OutcomeState {
 }
 
 type ReviewPayload =
-  | { kind: "revoke" | "eoa"; tx: ClearSignUnsignedTxDto; preview: ClearSignPreviewResponseDto }
-  | { kind: "safe"; safeTx: SafeTxInputDto; safePreview: SafeTxPreviewResponseDto };
+  | {
+      kind: "revoke" | "eoa";
+      tx: ClearSignUnsignedTxDto;
+      preview: ClearSignPreviewResponseDto;
+      proposalId?: string;
+    }
+  | {
+      kind: "safe";
+      safeTx: SafeTxInputDto;
+      safePreview: SafeTxPreviewResponseDto;
+      proposalId?: string;
+    };
 
 interface DefiFieldSpec {
   key: DefiFieldKey;
@@ -136,7 +147,10 @@ export function WalletSignerToolsPanel({
 }) {
   const [section, setSection] = useState<SubSection>("allowances");
   const [allowances, setAllowances] = useState<WalletAllowanceEntryDto[]>([]);
+  const [proposals, setProposals] = useState<AgentWalletProposalDto[]>([]);
   const [scanned, setScanned] = useState(false);
+  const [customToken, setCustomToken] = useState("");
+  const [customSpender, setCustomSpender] = useState("");
   const [outcome, setOutcome] = useState<OutcomeState | null>(null);
   const [review, setReview] = useState<ReviewPayload | null>(null);
   const act = useKeyedAsync();
@@ -151,12 +165,24 @@ export function WalletSignerToolsPanel({
   const [defiState, setDefiState] = useState<DefiReadStateResponseDto | null>(null);
 
   useEffect(() => {
+    let active = true;
     setAllowances([]);
     setScanned(false);
     setSafeState(null);
     setDefiState(null);
     setReview(null);
     setOutcome(null);
+    void shieldedWalletIpc
+      .agentWalletProposals()
+      .then((res) => {
+        if (active) setProposals(res.proposals ?? []);
+      })
+      .catch(() => {
+        if (active) setProposals([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [activeChainId, publicAddress]);
 
   const canRunTor = onlineAllowed && (activeChainId === 31337 || transportMode === "tor");
@@ -168,12 +194,92 @@ export function WalletSignerToolsPanel({
         ? "CoW standing orders require Gnosis Safe Vault mode (ERC-1271). Enable Safe Vault mode and enter your Safe address first."
         : null;
 
-  const scanAllowances = () =>
+  const scanAllowances = (
+    targets?: Array<{
+      token: string;
+      spender: string;
+      spenderLabel?: string;
+    }>,
+  ) =>
     act.run("scan", async () => {
-      const res = await shieldedWalletIpc.allowanceScan({ owner: publicAddress ?? undefined });
+      const res = await shieldedWalletIpc.allowanceScan({
+        owner: publicAddress ?? undefined,
+        ...(targets && targets.length > 0 ? { targets } : {}),
+      });
       setAllowances(res.allowances);
       setScanned(true);
     });
+
+  const refreshProposals = async () => {
+    try {
+      const res = await shieldedWalletIpc.agentWalletProposals();
+      setProposals(res.proposals ?? []);
+    } catch {
+      setProposals([]);
+    }
+  };
+
+  const dismissProposal = (proposalId: string) =>
+    act.run(`dismiss:${proposalId}`, async () => {
+      await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId, status: "dismissed" });
+      await refreshProposals();
+    });
+
+  const reviewProposal = (prop: AgentWalletProposalDto) =>
+    act.run(`proposal:${prop.proposalId}`, async () => {
+      if (prop.chainId !== activeChainId) {
+        throw new Error(`Switch your wallet network to Chain ${prop.chainId} before reviewing this proposal.`);
+      }
+      if (prop.kind === "erc20_revoke" && prop.spenderAddress) {
+        const built = await shieldedWalletIpc.allowanceRevokeBuild({
+          chainId: prop.chainId,
+          token: prop.targetAddress,
+          spender: prop.spenderAddress,
+          from: publicAddress ?? undefined,
+          simulate: canRunTor,
+          populateLiveParams: canRunTor,
+        });
+        setReview({ kind: "revoke", tx: built.tx, preview: built.preview, proposalId: prop.proposalId });
+      } else if (prop.kind === "safe_exec" && prop.safeAddress) {
+        const safeTx: SafeTxInputDto = {
+          chainId: prop.chainId,
+          safeAddress: prop.safeAddress,
+          to: prop.targetAddress,
+          valueWei: prop.valueWei ?? "0",
+          dataHex: prop.calldataHex ?? "0x",
+          operation: prop.safeOperation ?? 0,
+          safeTxGas: "0",
+          baseGas: "0",
+          gasPrice: "0",
+          gasToken: "0x0000000000000000000000000000000000000000",
+          refundReceiver: "0x0000000000000000000000000000000000000000",
+          nonce: prop.safeNonce ?? 0,
+        };
+        const safePreview = await shieldedWalletIpc.safeTxPreview({ safeTx });
+        setReview({ kind: "safe", safeTx, safePreview, proposalId: prop.proposalId });
+      } else {
+        const tx: ClearSignUnsignedTxDto = {
+          chainId: prop.chainId,
+          nonce: 0,
+          maxPriorityFeePerGasWei: "100000000",
+          maxFeePerGasWei: "2000000000",
+          gasLimit: 65000,
+          to: prop.targetAddress,
+          valueWei: prop.valueWei ?? "0",
+          dataHex: prop.calldataHex ?? "0x",
+          from: publicAddress ?? undefined,
+        };
+        const preview = await shieldedWalletIpc.clearSignPreview({ tx, simulate: canRunTor });
+        setReview({ kind: "eoa", tx, preview, proposalId: prop.proposalId });
+      }
+    });
+
+  const scanCustomAllowancePair = () => {
+    const token = customToken.trim();
+    const spender = customSpender.trim();
+    if (!token || !spender) return;
+    void scanAllowances([{ token, spender, spenderLabel: "Custom Spender" }]);
+  };
 
   const prepareRevoke = (entry: WalletAllowanceEntryDto) =>
     act.run(`revoke:${entry.token}:${entry.spender}`, async () => {
@@ -295,7 +401,47 @@ export function WalletSignerToolsPanel({
       {act.error && <AlertBanner tone="err" role="alert">{act.error}</AlertBanner>}
 
       {section === "allowances" && (
-        <SectionCard
+        <div className="space-y-4">
+          {proposals.length > 0 && (
+            <SectionCard
+              title="Pending Agent Proposals"
+              subtitle="Review queued agent transactions in Clear-Signing or dismiss them."
+            >
+              <ul className="divide-y divide-hairline">
+                {proposals.map((p) => (
+                  <li key={p.proposalId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium truncate">
+                        {p.summary || `${p.kind} on Chain ${p.chainId}`}
+                      </p>
+                      <p className="text-[11.5px] text-sec font-mono-cloak truncate">
+                        {p.callerLabel || "Connected Agent"} · {shortShieldedAddress(p.targetAddress)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="cloak-btn-secondary text-[12px]"
+                        disabled={act.busy}
+                        onClick={() => void dismissProposal(p.proposalId)}
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        className="cloak-btn-primary text-[12px]"
+                        disabled={act.busy}
+                        onClick={() => void reviewProposal(p)}
+                      >
+                        Review…
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </SectionCard>
+          )}
+          <SectionCard
           title="Token Allowances & Clear-Signed Revoke"
           subtitle="Scan active ERC-20 spending approvals over Tor and broadcast exact zero-allowance revokes."
           icon={<ShieldCheck aria-hidden="true" className="h-4 w-4" />}
@@ -309,6 +455,30 @@ export function WalletSignerToolsPanel({
             />
           }
         >
+          <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+            <input
+              type="text"
+              className="cloak-input font-mono-cloak text-[12px]"
+              placeholder="Custom ERC-20 token (0x…)"
+              value={customToken}
+              onChange={(e) => setCustomToken(e.target.value)}
+            />
+            <input
+              type="text"
+              className="cloak-input font-mono-cloak text-[12px]"
+              placeholder="Custom spender (0x…)"
+              value={customSpender}
+              onChange={(e) => setCustomSpender(e.target.value)}
+            />
+            <button
+              type="button"
+              className="cloak-btn-secondary text-[12px]"
+              disabled={!canRunTor || act.busy || !customToken.trim() || !customSpender.trim()}
+              onClick={scanCustomAllowancePair}
+            >
+              Scan Custom Pair
+            </button>
+          </div>
           {!allowances.length ? (
             <p className="text-[12.5px] text-sec">
               {scanned
@@ -339,6 +509,7 @@ export function WalletSignerToolsPanel({
             </ul>
           )}
         </SectionCard>
+        </div>
       )}
 
       {section === "safe" && (
@@ -467,7 +638,62 @@ export function WalletSignerToolsPanel({
           policyNotice={review.kind === "safe" ? (review.safePreview.policyDecision?.reason ?? null) : null}
           onCopy={(t, l) => onCopyText(t, l, false)}
           onClose={() => setReview(null)}
-          onConfirm={async ({ allowMainnet, riskAcknowledged }) => {
+          onConfirm={async ({ allowMainnet, riskAcknowledged, signerMode, usbDevice }) => {
+            if (signerMode === "usb_hardware") {
+              if (!usbDevice || !usbDevice.versionAllowed) {
+                throw new Error("Connect an allowed USB Ledger or Trezor device first.");
+              }
+              if (!usbDevice.deviceAddress) {
+                throw new Error(
+                  "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address.",
+                );
+              }
+              const hw = await shieldedWalletIpc.hardwareSignTx({
+                vendor: usbDevice.vendor,
+                model: usbDevice.model,
+                transport: usbDevice.transport,
+                firmwareVersion: usbDevice.firmwareVersion ?? "",
+                appVersion: usbDevice.appVersion,
+                accountIndex: 0,
+                deviceAddress: usbDevice.deviceAddress,
+                binding: review.kind === "safe" ? review.safePreview.binding : review.preview.binding,
+                ...(review.kind === "safe" ? { safeTx: review.safeTx } : { tx: review.tx }),
+                deviceId: usbDevice.deviceId,
+                executeOverUsb: true,
+              });
+              if (!hw.signatureVerified || !hw.signatureHex || !hw.verifiedSigner) {
+                throw new Error("USB device did not return a verified signature.");
+              }
+              const res =
+                review.kind === "safe"
+                  ? await shieldedWalletIpc.safeTxExecute({
+                      safeTx: review.safeTx,
+                      binding: review.safePreview.binding,
+                      signatures: [{ kind: "eoa", signer: hw.verifiedSigner, signatureHex: hw.signatureHex }],
+                      allowMainnet,
+                      riskAcknowledged,
+                    })
+                  : await (review.kind === "revoke"
+                      ? shieldedWalletIpc.allowanceRevokeBroadcast
+                      : shieldedWalletIpc.eip1559SignAndBroadcast)({
+                      tx: review.tx,
+                      binding: review.preview.binding,
+                      allowMainnet,
+                      riskAcknowledged,
+                      hardwareSignatureHex: hw.signatureHex,
+                      hardwareSignerAddress: hw.verifiedSigner,
+                    });
+              setOutcome({ status: res.status, summary: res.actionSummary, txHash: res.txHash, viaTor: res.routedViaTor });
+              onAnnounce(`${review.kind === "safe" ? "Safe transaction" : "Transaction"} ${res.status}`);
+              if (review.proposalId) {
+                await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId: review.proposalId, status: "executed" });
+                await refreshProposals();
+              }
+              if (review.kind === "revoke" && res.status === "confirmed") {
+                void scanAllowances();
+              }
+              return;
+            }
             const res =
               review.kind === "safe"
                 ? await shieldedWalletIpc.safeTxExecute({
@@ -487,6 +713,10 @@ export function WalletSignerToolsPanel({
                   });
             setOutcome({ status: res.status, summary: res.actionSummary, txHash: res.txHash, viaTor: res.routedViaTor });
             onAnnounce(`${review.kind === "safe" ? "Safe transaction" : "Transaction"} ${res.status}`);
+            if (review.proposalId) {
+              await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId: review.proposalId, status: "executed" });
+              await refreshProposals();
+            }
             if (review.kind === "revoke" && res.status === "confirmed") {
               void scanAllowances();
             }

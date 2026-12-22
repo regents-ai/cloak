@@ -849,6 +849,20 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
         remote_propose_safe: false,
         remote_private_cloud_only: true,
     },
+    DomainMcpDescriptor {
+        domain_id: "wallet_signer",
+        display_name: "Private Funds · Clear-Sign Wallet",
+        sphere: "privateFunds",
+        tab_id: "allowances",
+        posture_support: "localAndCloud",
+        prefixes: &["cloak_wallet_"],
+        read_tools: &[],
+        propose_tools: &["cloak_wallet_propose_tx"],
+        corpus_tools: &[],
+        remote_safe: false,
+        remote_propose_safe: false,
+        remote_private_cloud_only: false,
+    },
 ];
 
 pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] {
@@ -901,7 +915,36 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
     out.extend(crate::agent_home::agent_home_mcp_tool_definitions());
     out.extend(crate::siwa_identity::siwa_mcp_tool_definitions());
     out.extend(swarm_mcp_tool_definitions());
+    out.extend(wallet_signer_mcp_tool_definitions());
     out
+}
+
+pub fn wallet_signer_mcp_tool_definitions() -> Vec<Value> {
+    vec![mcp_tool_def(
+        "cloak_wallet_propose_tx",
+        concat!(
+            "Queue an ERC-7730 Clear-Sign wallet proposal (ERC-20 revoke, Gnosis Safe v1.4.1 execTransaction, ",
+            "or EVM call) into Cloak Agent Home -> Wallet Review for owner biometric approval. ",
+            "Never accesses private keys or broadcasts autonomously."
+        ),
+        json!({
+            "kind": {"type": "string", "enum": ["erc20_revoke", "safe_exec", "evm_call"]},
+            "chainId": {"type": "integer", "minimum": 1},
+            "targetAddress": {"type": "string"},
+            "spenderAddress": {"type": "string"},
+            "safeAddress": {"type": "string"},
+            "safeNonce": {"type": "integer", "minimum": 0},
+            "safeOperation": {"type": "integer", "enum": [0, 1]},
+            "valueWei": {"type": "string"},
+            "calldataHex": {"type": "string"},
+            "tokenSymbol": {"type": "string"},
+            "tokenDecimals": {"type": "integer", "minimum": 0, "maximum": 18},
+            "summary": {"type": "string"},
+            "idempotencyKey": {"type": "string"}
+        }),
+        &["kind", "targetAddress"],
+        false,
+    )]
 }
 
 pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
@@ -1735,12 +1778,203 @@ pub fn dispatch_domain_mcp_tool_sync(
                 .map_err(|e| (e.http_status(), e.code(), e.to_string()))
         }
         "siwa" => crate::siwa_identity::dispatch_siwa_mcp_tool(data_dir, name, args),
+        "wallet_signer" => dispatch_wallet_signer_mcp_tool(data_dir, name, args, ctx),
         other => Err((
             400,
             "async_domain_required",
             format!("Domain '{other}' must be dispatched through the async MCP path."),
         )),
     }
+}
+
+fn is_valid_nonzero_evm_hex(raw: &str) -> bool {
+    let Some(hex) = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X")) else {
+        return false;
+    };
+    hex.len() == 40
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && !hex.bytes().all(|b| b == b'0')
+}
+
+fn dispatch_wallet_signer_mcp_tool(
+    data_dir: &Path,
+    name: &str,
+    args: &Value,
+    ctx: &DomainMcpCallContext,
+) -> Result<Value, (u16, &'static str, String)> {
+    const PINNED_MULTISEND_CALL_ONLY_V141: &str = "0x9641d764fc13c8B624c04430C7356C1C7C8102e2";
+    if name != "cloak_wallet_propose_tx" {
+        return Err((404, "unknown_tool", format!("Unknown wallet MCP tool '{name}'.")));
+    }
+    let bad = |code: &'static str, msg: &str| (400u16, code, msg.to_owned());
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim);
+    let kind = str_arg("kind").unwrap_or("");
+    if !matches!(kind, "erc20_revoke" | "safe_exec" | "evm_call") {
+        return Err(bad("invalid_kind", "kind must be erc20_revoke, safe_exec, or evm_call."));
+    }
+    let chain_id = args.get("chainId").and_then(Value::as_u64).unwrap_or(1);
+    if chain_id == 0 {
+        return Err(bad("invalid_chain_id", "chainId must be >= 1."));
+    }
+    let target = str_arg("targetAddress").unwrap_or("");
+    if !is_valid_nonzero_evm_hex(target) {
+        return Err(bad("invalid_target", "targetAddress must be a valid non-zero 0x EVM address."));
+    }
+    let spender = str_arg("spenderAddress");
+    if kind == "erc20_revoke" && !spender.is_some_and(is_valid_nonzero_evm_hex) {
+        return Err(bad("invalid_spender", "erc20_revoke requires a non-zero spenderAddress."));
+    }
+    let safe_addr = str_arg("safeAddress");
+    let safe_op = args.get("safeOperation").and_then(Value::as_u64).unwrap_or(0);
+    if kind == "safe_exec" {
+        if !safe_addr.is_some_and(is_valid_nonzero_evm_hex) {
+            return Err(bad("invalid_safe", "safe_exec requires a non-zero safeAddress."));
+        }
+        if safe_op > 1 {
+            return Err(bad("invalid_safe_op", "safeOperation must be 0 (CALL) or 1 (MultiSendCallOnly)."));
+        }
+        if safe_op == 1 && !target.eq_ignore_ascii_case(PINNED_MULTISEND_CALL_ONLY_V141) {
+            return Err(bad(
+                "delegatecall_blocked",
+                "Safe DELEGATECALL is blocked except to pinned MultiSendCallOnly v1.4.1.",
+            ));
+        }
+    }
+    let value_wei = str_arg("valueWei").unwrap_or("0");
+    if value_wei.is_empty() || value_wei.len() > 78 || !value_wei.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad("invalid_value", "valueWei must be a canonical non-negative base-10 integer string."));
+    }
+    let calldata = str_arg("calldataHex").unwrap_or("0x");
+    let cd_hex = calldata
+        .strip_prefix("0x")
+        .or_else(|| calldata.strip_prefix("0X"))
+        .ok_or_else(|| bad("invalid_calldata", "calldataHex must start with 0x."))?;
+    if cd_hex.len() > 32_768 || cd_hex.len() % 2 != 0 || !cd_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("invalid_calldata", "calldataHex must be valid even-length hex <= 16 KiB."));
+    }
+
+    let wallet_dir = data_dir.join("wallet");
+    storage::reject_symlink_path(&wallet_dir).map_err(|e| bad("symlink_blocked", &e.to_string()))?;
+    let path = wallet_dir.join("agent-proposals.json");
+    storage::reject_symlink_path(&path).map_err(|e| bad("symlink_blocked", &e.to_string()))?;
+
+    let mut rows: Vec<Value> = read_bounded_json(&path, DEFAULT_JOURNAL_MAX_BYTES)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+
+    let proposal_id = format!("mcp-wallet-{}", uuid::Uuid::new_v4().simple());
+    let caller_label = ctx
+        .caller_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Connected Agent");
+    let caller_id = format!("mcp.app.{}", caller_label.to_ascii_lowercase());
+    let idem = str_arg("idempotencyKey")
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .map(str::to_owned)
+        .unwrap_or_else(|| proposal_id.clone());
+    if let Some(existing) = rows.iter().find(|r| {
+        r.get("callerId").and_then(Value::as_str) == Some(caller_id.as_str())
+            && r.get("idempotencyKey").and_then(Value::as_str) == Some(idem.as_str())
+    }) {
+        let existing_id = existing.get("proposalId").and_then(Value::as_str).unwrap_or(&proposal_id);
+        return Ok(json!({
+            "queued": true,
+            "deduplicated": true,
+            "proposalId": existing_id,
+            "requiresOwnerReview": true,
+        }));
+    }
+
+    let record = json!({
+        "proposalId": proposal_id,
+        "status": "pending",
+        "callerId": caller_id,
+        "callerLabel": caller_label,
+        "idempotencyKey": idem,
+        "kind": kind,
+        "chainId": chain_id,
+        "targetAddress": target,
+        "spenderAddress": spender,
+        "safeAddress": safe_addr,
+        "safeNonce": args.get("safeNonce").and_then(Value::as_u64).unwrap_or(0),
+        "safeOperation": safe_op,
+        "valueWei": value_wei,
+        "calldataHex": calldata,
+        "tokenSymbol": str_arg("tokenSymbol").map(|s| s.chars().take(24).collect::<String>()),
+        "tokenDecimals": args.get("tokenDecimals").and_then(Value::as_u64).map(|d| d.min(18)),
+        "summary": str_arg("summary").map(|s| s.chars().take(240).collect::<String>()),
+        "createdAt": Utc::now().to_rfc3339(),
+    });
+    rows.push(record);
+    if rows.len() > 64 {
+        let drop_n = rows.len() - 64;
+        rows.drain(0..drop_n);
+    }
+    let bytes = serde_json::to_vec_pretty(&rows)
+        .map_err(|e| (500u16, "encode_failed", e.to_string()))?;
+    storage::write_owner_only_atomically(&path, &bytes)
+        .map_err(|e| (500u16, "write_failed", e.to_string()))?;
+    Ok(json!({
+        "queued": true,
+        "proposalId": proposal_id,
+        "requiresOwnerReview": true,
+        "note": concat!(
+            "Queued in Cloak Agent Home -> Wallet Review. Private keys are never accessible ",
+            "to agents; the owner must review ERC-7730 effects and verify with OS biometrics before signing."
+        )
+    }))
+}
+
+/// Read-only list of pending agent wallet proposals queued via `cloak_wallet_propose_tx`.
+pub fn list_wallet_agent_proposals(data_dir: &Path) -> Vec<Value> {
+    let path = data_dir.join("wallet").join("agent-proposals.json");
+    let Some(rows) = load_proposal_json::<Vec<Value>>(&path) else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|r| r.get("status").and_then(Value::as_str).unwrap_or("pending") == "pending")
+        .collect()
+}
+
+/// Updates a queued agent wallet proposal's status (`dismissed` or `executed`) atomically (`0600`).
+pub fn update_wallet_agent_proposal_status(
+    data_dir: &Path,
+    proposal_id: &str,
+    new_status: &str,
+) -> Result<bool, String> {
+    let pid = proposal_id.trim();
+    if pid.is_empty() {
+        return Err("proposalId is required.".into());
+    }
+    if !matches!(new_status, "dismissed" | "executed") {
+        return Err("status must be 'dismissed' or 'executed'.".into());
+    }
+    let wallet_dir = data_dir.join("wallet");
+    storage::reject_symlink_path(&wallet_dir).map_err(|e| e.to_string())?;
+    let path = wallet_dir.join("agent-proposals.json");
+    storage::reject_symlink_path(&path).map_err(|e| e.to_string())?;
+    let mut rows: Vec<Value> = read_bounded_json(&path, DEFAULT_JOURNAL_MAX_BYTES)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let mut changed = false;
+    for row in &mut rows {
+        if row.get("proposalId").and_then(Value::as_str) == Some(pid)
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("status".into(), Value::String(new_status.to_owned()));
+            obj.insert("updatedAt".into(), Value::String(Utc::now().to_rfc3339()));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(false);
+    }
+    let bytes = serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?;
+    storage::write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -2333,6 +2567,43 @@ pub fn collect_pending_proposals(
             status: if pp_blocked { PendingProposalStatus::Stale } else { PendingProposalStatus::Pending },
             created_at: prop.created_at.to_rfc3339(), cost_micro_usd: None, stale_reason: pp_stale.clone(),
         });
+    }
+
+    if let Some(rows) = load_proposal_json::<Vec<Value>>(&data_dir.join("wallet").join("agent-proposals.json")) {
+        for row in rows {
+            let st = row.get("status").and_then(Value::as_str).unwrap_or("pending");
+            if st != "pending" {
+                continue;
+            }
+            let pid = row.get("proposalId").and_then(Value::as_str).unwrap_or("mcp-wallet").to_string();
+            let kind = row.get("kind").and_then(Value::as_str).unwrap_or("evm_call");
+            let chain_id = row.get("chainId").and_then(Value::as_u64).unwrap_or(1);
+            let target = row.get("targetAddress").and_then(Value::as_str).unwrap_or("0x");
+            let title = match kind {
+                "erc20_revoke" => format!("Revoke token approval (Chain {chain_id})"),
+                "safe_exec" => format!("Safe v1.4.1 transaction proposal (Chain {chain_id})"),
+                _ => format!("Clear-Sign wallet call proposal (Chain {chain_id})"),
+            };
+            let effect = row
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Review {kind} targeting {target} in Private Funds before signing."));
+            items.push(proposal_item(
+                pid,
+                ("private_funds", "Private Funds · Clear-Sign Wallet", "privateFunds", "allowances"),
+                Some(target.to_owned()),
+                title,
+                effect,
+                row.get("callerLabel").and_then(Value::as_str).unwrap_or("Connected Agent"),
+                if pp_blocked { PendingProposalStatus::Stale } else { PendingProposalStatus::Pending },
+                row.get("createdAt").and_then(Value::as_str).unwrap_or(""),
+                None,
+                pp_stale.clone(),
+            ));
+        }
     }
 
     let mut counts_by_domain: BTreeMap<String, usize> = BTreeMap::new();

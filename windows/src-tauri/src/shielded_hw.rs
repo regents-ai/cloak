@@ -41,6 +41,7 @@ camel_struct!(pub struct HardwareDeviceDto {
     pub device_id: String, pub vendor: String, pub model: String, pub transport: String,
     #[serde(default)] pub firmware_version: Option<String>, #[serde(default)] pub app_version: Option<String>,
     pub version_allowed: bool, #[serde(default)] pub version_verified: bool, #[serde(default)] pub block_reason: Option<String>,
+    #[serde(default)] pub device_address: Option<String>,
 });
 camel_struct!(pub struct HardwareDevicesResponseDto {
     #[serde(default)] pub status: String, #[serde(default)] pub reason: Option<String>, #[serde(default)] pub engine_supported: bool,
@@ -216,6 +217,7 @@ pub fn evaluate_hid_descriptor(desc: &RawHidDescriptor) -> Option<HardwareDevice
         version_allowed: version_verified && block_reason.is_none(),
         version_verified,
         block_reason,
+        device_address: None,
     })
 }
 

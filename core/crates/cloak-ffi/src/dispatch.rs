@@ -2676,6 +2676,21 @@ fn dispatch_app_platform(op: &str, params: Value) -> FfiResult {
             let epoch = p.policy_epoch.unwrap_or_else(|| policy_state.policy_epoch.max(persisted_policy_epoch(&dir)));
             val(cloak_core::collect_pending_proposals(&dir, profile, offline, epoch))
         }
+        "app_platform.wallet_proposals_list" => {
+            let dir = JsonParams(&params).data_dir();
+            Ok(json!({ "proposals": cloak_core::list_wallet_agent_proposals(&dir) }))
+        }
+        "app_platform.wallet_proposal_update" => {
+            let jp = JsonParams(&params);
+            let dir = jp.data_dir();
+            let updated = cloak_core::update_wallet_agent_proposal_status(
+                &dir,
+                jp.req("proposalId")?,
+                jp.req("status")?,
+            )
+            .map_err(|m| FfiError::new("wallet_proposal_error", m))?;
+            Ok(json!({ "updated": updated }))
+        }
         _ => Err(FfiError::new("unknown_op", format!("unsupported app_platform op: {op}"))),
     }
 }

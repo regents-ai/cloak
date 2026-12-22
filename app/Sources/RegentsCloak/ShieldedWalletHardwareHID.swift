@@ -1,44 +1,6 @@
 import CloakChat
 import Foundation
-import IOKit.hid
 import SwiftUI
-
-/// Discovers directly connected USB Ledger & Trezor HID devices on macOS (Bluetooth/BLE explicitly blocked).
-@MainActor
-enum ShieldedMacUSBHardwareScanner {
-    static func scanUSBDevices() -> [HardwareDeviceInfo] {
-        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        let matching = ([ShieldedHardwarePolicy.ledgerUSBVendorID] + Array(ShieldedHardwarePolicy.trezorUSBVendorIDs)).map { [kIOHIDVendorIDKey as String: $0 as Any] }
-        IOHIDManagerSetDeviceMatchingMultiple(manager, matching as CFArray)
-        let opened = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        defer { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
-        guard opened == kIOReturnSuccess, let deviceSet = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return [] }
-
-        var results: [HardwareDeviceInfo] = [], seen: Set<String> = []
-        for device in deviceSet {
-            let vid = (IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? NSNumber)?.intValue ?? 0
-            let pid = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue ?? 0
-            let transportRaw = IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String ?? "unknown"
-            let productName = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? ""
-            let serial = IOHIDDeviceGetProperty(device, kIOHIDSerialNumberKey as CFString) as? String ?? "\(vid)-\(pid)"
-            let deviceId = "hid-\(String(vid, radix: 16))-\(String(pid, radix: 16))-\(serial)"
-            guard seen.insert(deviceId).inserted else { continue }
-            let isUSB = transportRaw.caseInsensitiveCompare("USB") == .orderedSame
-            let transport = isUSB ? "usb_hid" : transportRaw.lowercased()
-            guard let (vendor, model) = ShieldedHardwarePolicy.identifyUSBDevice(vendorID: vid, productID: pid, productName: productName) else { continue }
-            let decision = ShieldedHardwarePolicy.evaluate(vendor: vendor, model: model, transport: transport, firmwareVersion: "0.0.0", appVersion: nil)
-            let usbGuidance = vendor == "trezor"
-                ? "Unlock your Trezor over USB to verify firmware version."
-                : "Unlock your Ledger and open the Ethereum app over USB to verify firmware & app version."
-            let reason = (isUSB && !(vendor == "ledger" && model == "nano_s")) ? usbGuidance : (decision.blockReason ?? "Non-USB transport blocked.")
-            results.append(HardwareDeviceInfo(
-                deviceId: deviceId, vendor: vendor, model: model, transport: transport, firmwareVersion: "unverified",
-                appVersion: nil, versionAllowed: false, blockReason: reason
-            ))
-        }
-        return results
-    }
-}
 
 /// Native macOS setup sheet for USB-only Ledger & Trezor hardware-derived custody.
 struct ShieldedWalletHardwareSheet: View {
@@ -283,17 +245,15 @@ struct ShieldedWalletHardwareSheet: View {
                 lastScannedAt = .now
             }
         }
-        let hostDevices = ShieldedMacUSBHardwareScanner.scanUSBDevices()
         do {
             let engineResp = try await wallet.queryHardwareDevices(accountIndex: accountIndex)
             guard scanSeq == seq else { return }
             policyResponse = engineResp
-            var seen: Set<String> = []
-            usbDevices = (engineResp.devices + hostDevices).filter { seen.insert($0.deviceId).inserted }
+            usbDevices = engineResp.devices
             if let verified = usbDevices.first(where: { isVerifiedUSBDevice($0) }) { applyDevice(verified) }
         } catch {
             guard scanSeq == seq else { return }
-            usbDevices = hostDevices
+            usbDevices = []
             errorMessage = "Couldn’t check connected USB hardware: \(displayError(error))"
         }
     }

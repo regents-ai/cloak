@@ -1250,8 +1250,9 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
             match w.run_offline_engine(rt, "Hardware device scan", move |c| c.hardware_devices(idx)).await {
                 Ok(Some(mut resp)) => {
                     let mut merged: Vec<_> = resp.devices.into_iter().map(enforce_device_policy).collect();
-                    let seen: HashSet<_> = merged.iter().map(|d| d.device_id.clone()).collect();
-                    merged.extend(local_scan.devices.into_iter().filter(|d| !seen.contains(&d.device_id)));
+                    if merged.is_empty() {
+                        merged = local_scan.devices;
+                    }
                     (resp.status, resp.devices, resp.usb_only, resp.bluetooth_blocked, resp.engine_supported, resp.active_custody) = (list_status(merged.is_empty()).into(), merged, true, true, true, active);
                     to_val(resp)
                 }
@@ -1349,6 +1350,22 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
             } else {
                 w.run_offline_engine(rt, "Wallet signer preview", move |c| Ok(c.call_op(&op_name, &body, None)?)).await
             }
+        }
+        "agentWalletProposals" => {
+            let dir = w.data_dir.clone();
+            let list = run_blocking("List wallet proposals", move || cloak_core::list_wallet_agent_proposals(&dir)).await?;
+            Ok(json!({ "proposals": list }))
+        }
+        "agentWalletProposalUpdate" => {
+            let dir = w.data_dir.clone();
+            let pid = p.get("proposalId").and_then(Value::as_str).unwrap_or("").to_owned();
+            let status = p.get("status").and_then(Value::as_str).unwrap_or("").to_owned();
+            let updated = run_blocking("Update wallet proposal", move || {
+                cloak_core::update_wallet_agent_proposal_status(&dir, &pid, &status)
+            })
+            .await?
+            .map_err(AppError::InvalidInput)?;
+            Ok(json!({ "updated": updated }))
         }
         other => Err(AppError::InvalidInput(format!("Unknown Cloak Private Funds op '{other}'."))),
     }

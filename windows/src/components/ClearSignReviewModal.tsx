@@ -1,15 +1,18 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Copy, ShieldCheck, XCircle } from "lucide-react";
 import { Disclosure, Modal } from "./Controls";
 import { AlertBanner, ConfirmActionBar, SubtlePanel } from "./primitives";
 import { useAsyncAction } from "../lib/hooks";
+import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import {
   HARDWARE_TX_SIGNING_DISCLOSURE,
   evaluateClearSignApprovalGate,
   isMainnetChainId,
   shortShieldedAddress,
 } from "../lib/shieldedWallet";
-import type { ClearSignPreviewResponseDto } from "../types/shieldedWallet";
+import type { ClearSignPreviewResponseDto, HardwareDeviceDto } from "../types/shieldedWallet";
+
+export type ClearSignSignerMode = "local" | "usb_hardware";
 
 export interface ClearSignReviewModalProps {
   open: boolean;
@@ -22,7 +25,12 @@ export interface ClearSignReviewModalProps {
   mutated?: boolean;
   onCopy: (text: string, label: string) => void;
   onClose: () => void;
-  onConfirm: (opts: { allowMainnet: boolean; riskAcknowledged: boolean }) => Promise<void>;
+  onConfirm: (opts: {
+    allowMainnet: boolean;
+    riskAcknowledged: boolean;
+    signerMode: ClearSignSignerMode;
+    usbDevice: HardwareDeviceDto | null;
+  }) => Promise<void>;
 }
 
 function AckCheckbox({
@@ -66,12 +74,43 @@ export function ClearSignReviewModal({
   const [allowMainnet, setAllowMainnet] = useState(false);
   const [riskAck, setRiskAck] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [signerMode, setSignerMode] = useState<ClearSignSignerMode>("local");
+  const [usbDevices, setUsbDevices] = useState<HardwareDeviceDto[]>([]);
+  const [scanningUsb, setScanningUsb] = useState(false);
+  const usbScanGenRef = useRef(0);
+
+  const allowedUsbDevice = usbDevices.find((d) => d.versionAllowed) ?? null;
+
+  const scanUsbDevices = async () => {
+    const gen = ++usbScanGenRef.current;
+    setScanningUsb(true);
+    try {
+      const resp = await shieldedWalletIpc.hardwareDevices(0);
+      if (usbScanGenRef.current === gen) {
+        setUsbDevices(resp.devices ?? []);
+      }
+    } catch {
+      if (usbScanGenRef.current === gen) {
+        setUsbDevices([]);
+      }
+    } finally {
+      if (usbScanGenRef.current === gen) {
+        setScanningUsb(false);
+      }
+    }
+  };
+
   const submitAct = useAsyncAction(async () => {
-    await onConfirm({ allowMainnet, riskAcknowledged: riskAck });
+    await onConfirm({
+      allowMainnet,
+      riskAcknowledged: riskAck,
+      signerMode,
+      usbDevice: signerMode === "usb_hardware" ? allowedUsbDevice : null,
+    });
     onClose();
   });
 
-  const disabledReason = evaluateClearSignApprovalGate({
+  const baseDisabledReason = evaluateClearSignApprovalGate({
     chainId,
     preview,
     mutated,
@@ -79,6 +118,15 @@ export function ClearSignReviewModal({
     allowMainnet,
     riskAcknowledged: riskAck,
   });
+  const disabledReason =
+    baseDisabledReason ??
+    (signerMode === "usb_hardware"
+      ? !allowedUsbDevice
+        ? "Connect an allowed USB Ledger or Trezor device and click Rescan USB first."
+        : !allowedUsbDevice.deviceAddress
+          ? "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address."
+          : null
+      : null);
 
   const destination = preview.decoded.spenderOrRecipient ?? preview.decoded.target;
   const isMainnet = isMainnetChainId(chainId);
@@ -192,11 +240,68 @@ export function ClearSignReviewModal({
         )}
 
         <Disclosure
-          title="Technical details & review lock"
+          title="Signing method, technical details & review lock"
           open={showDetails}
           onToggle={() => setShowDetails((v) => !v)}
         >
-          <div className="space-y-1.5 text-[11.5px] text-sec">
+          <div className="space-y-2 text-[11.5px] text-sec">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-[12px] text-ink" htmlFor="clear-sign-signer-mode">
+                Signer
+              </label>
+              <select
+                id="clear-sign-signer-mode"
+                className="cloak-input text-[12px]"
+                disabled={submitAct.busy}
+                value={signerMode}
+                onChange={(e) => {
+                  const next = e.target.value as ClearSignSignerMode;
+                  setSignerMode(next);
+                  if (next === "usb_hardware" && usbDevices.length === 0) {
+                    void scanUsbDevices();
+                  }
+                }}
+              >
+                <option value="local">Local Cloak Wallet</option>
+                <option value="usb_hardware">USB Hardware (Ledger / Trezor)</option>
+              </select>
+              {signerMode === "usb_hardware" && (
+                <button
+                  type="button"
+                  className="cloak-btn-secondary text-[11.5px]"
+                  disabled={scanningUsb || submitAct.busy}
+                  onClick={() => void scanUsbDevices()}
+                >
+                  {scanningUsb ? "Scanning…" : "Rescan USB"}
+                </button>
+              )}
+            </div>
+            {signerMode === "usb_hardware" && (
+              <div className="space-y-1 text-[11.5px]">
+                <p>
+                  {allowedUsbDevice
+                    ? `${allowedUsbDevice.vendor} ${allowedUsbDevice.model} ready (fw ${allowedUsbDevice.firmwareVersion ?? "verified"})`
+                    : usbDevices[0]?.blockReason ?? "No allowed USB Ledger or Trezor detected yet."}
+                </p>
+                {allowedUsbDevice?.deviceAddress && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sec">Hardware signer</span>
+                    <span className="inline-flex items-center gap-1.5 font-mono-cloak">
+                      <span title={allowedUsbDevice.deviceAddress}>
+                        {shortShieldedAddress(allowedUsbDevice.deviceAddress)}
+                      </span>
+                      <button
+                        type="button"
+                        className="cloak-btn-secondary px-1.5 py-0.5 text-[11px]"
+                        onClick={() => onCopy(allowedUsbDevice.deviceAddress ?? "", "Hardware signer address")}
+                      >
+                        Copy
+                      </button>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
             <p className="font-mono-cloak">
               Chain {chainId} · Nonce {nonce} · Selector {preview.decoded.selectorHex}
             </p>
@@ -220,8 +325,14 @@ export function ClearSignReviewModal({
         {submitAct.error && <AlertBanner tone="err" role="alert">{submitAct.error}</AlertBanner>}
 
         <ConfirmActionBar
-          confirmLabel={isSafeMode ? "Execute Safe Tx" : "Sign & Broadcast"}
-          busyLabel="Broadcasting…"
+          confirmLabel={
+            signerMode === "usb_hardware"
+              ? "Sign on USB Device"
+              : isSafeMode
+                ? "Execute Safe Tx"
+                : "Sign & Broadcast"
+          }
+          busyLabel={signerMode === "usb_hardware" ? "Confirm on USB device…" : "Broadcasting…"}
           busy={submitAct.busy}
           disabled={disabledReason !== null}
           onCancel={onClose}

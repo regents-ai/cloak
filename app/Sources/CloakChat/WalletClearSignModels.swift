@@ -118,6 +118,18 @@ public struct ClearSignPreviewRequest: ShieldedRPCModel, Equatable, Sendable {
     public var simulate: Bool = false
     public var ownerBalanceRaw: String?
     public var securityProfile: String?
+
+    public init(
+        tx: ClearSignUnsignedTx,
+        simulate: Bool = false,
+        ownerBalanceRaw: String? = nil,
+        securityProfile: String? = nil
+    ) {
+        self.tx = tx
+        self.simulate = simulate
+        self.ownerBalanceRaw = ownerBalanceRaw
+        self.securityProfile = securityProfile
+    }
 }
 
 public struct ClearSignPreviewResponse: ShieldedRPCModel, Equatable, Sendable {
@@ -132,6 +144,12 @@ public struct WalletAllowanceTargetSpec: ShieldedRPCModel, Equatable, Sendable {
     public let token: String
     public let spender: String
     public let spenderLabel: String?
+
+    public init(token: String, spender: String, spenderLabel: String? = nil) {
+        self.token = token
+        self.spender = spender
+        self.spenderLabel = spenderLabel
+    }
 }
 
 public struct WalletAllowanceScanRequest: ShieldedRPCModel, Equatable, Sendable {
@@ -271,6 +289,34 @@ public struct SafeTxInputModel: ShieldedRPCModel, Equatable, Sendable {
     public var gasToken: String = "0x0000000000000000000000000000000000000000"
     public var refundReceiver: String = "0x0000000000000000000000000000000000000000"
     public var nonce: UInt64 = 0
+
+    public init(
+        chainId: UInt64,
+        safeAddress: String,
+        to: String,
+        valueWei: String = "0",
+        dataHex: String = "0x",
+        operation: UInt8 = 0,
+        safeTxGas: String = "0",
+        baseGas: String = "0",
+        gasPrice: String = "0",
+        gasToken: String = "0x0000000000000000000000000000000000000000",
+        refundReceiver: String = "0x0000000000000000000000000000000000000000",
+        nonce: UInt64 = 0
+    ) {
+        self.chainId = chainId
+        self.safeAddress = safeAddress
+        self.to = to
+        self.valueWei = valueWei
+        self.dataHex = dataHex
+        self.operation = operation
+        self.safeTxGas = safeTxGas
+        self.baseGas = baseGas
+        self.gasPrice = gasPrice
+        self.gasToken = gasToken
+        self.refundReceiver = refundReceiver
+        self.nonce = nonce
+    }
 }
 
 public struct SafeAllowedTargetSelector: ShieldedRPCModel, Equatable, Sendable {
@@ -305,6 +351,16 @@ public struct SafeTxPreviewRequest: ShieldedRPCModel, Equatable, Sendable {
     public let safeTx: SafeTxInputModel
     public var policy: ZodiacDailyCapPolicyModel?
     public var recovery: SafeSocialRecoveryModel?
+
+    public init(
+        safeTx: SafeTxInputModel,
+        policy: ZodiacDailyCapPolicyModel? = nil,
+        recovery: SafeSocialRecoveryModel? = nil
+    ) {
+        self.safeTx = safeTx
+        self.policy = policy
+        self.recovery = recovery
+    }
 }
 
 public struct SafeTxPreviewResponse: ShieldedRPCModel, Equatable, Sendable {
@@ -379,6 +435,14 @@ public struct SafeSignatureInputModel: ShieldedRPCModel, Equatable, Sendable {
 
     public static var localWallet: Self {
         Self(kind: "local_wallet", signer: nil, signatureHex: nil, signatureDataHex: nil)
+    }
+
+    public static func eoa(signer: String, signatureHex: String) -> Self {
+        Self(kind: "eoa", signer: signer, signatureHex: signatureHex, signatureDataHex: nil)
+    }
+
+    public static func contractEip1271(signer: String, signatureDataHex: String) -> Self {
+        Self(kind: "contract_eip1271", signer: signer, signatureHex: nil, signatureDataHex: signatureDataHex)
     }
 }
 
@@ -572,6 +636,8 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
     public let tx: ClearSignUnsignedTx?
     public let safeTx: SafeTxInputModel?
     public let signatureHex: String?
+    public let deviceId: String?
+    public let executeOverUsb: Bool
 
     public init(
         vendor: String,
@@ -584,7 +650,9 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
         binding: ClearSignReviewBinding,
         tx: ClearSignUnsignedTx? = nil,
         safeTx: SafeTxInputModel? = nil,
-        signatureHex: String? = nil
+        signatureHex: String? = nil,
+        deviceId: String? = nil,
+        executeOverUsb: Bool = false
     ) {
         self.vendor = vendor
         self.model = model
@@ -597,6 +665,8 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
         self.tx = tx
         self.safeTx = safeTx
         self.signatureHex = signatureHex
+        self.deviceId = deviceId
+        self.executeOverUsb = executeOverUsb
     }
 }
 
@@ -611,6 +681,7 @@ public struct HardwareSignTxResponse: ShieldedRPCModel, Equatable, Sendable {
     public let hidPacketsHex: [String]
     public let signatureVerified: Bool
     public let verifiedSigner: String?
+    public let signatureHex: String?
     public let disclosureSummary: String
 }
 

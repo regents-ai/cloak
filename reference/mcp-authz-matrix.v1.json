@@ -223,6 +223,14 @@
       "explicitRemoteAllowlist": [],
       "requiresProposalForMutations": true,
       "reviewedBy": "megaeth-gray-gpui"
+    },
+    {
+      "domainId": "wallet_signer",
+      "prefixes": ["cloak_wallet_"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": true,
+      "reviewedBy": "wallet-signer-01111"
     }
   ]
 }

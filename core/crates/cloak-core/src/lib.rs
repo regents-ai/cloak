@@ -201,9 +201,9 @@ pub use app_platform::{
     dispatch_domain_mcp_tool_sync, domain_catalog_json, domain_mcp_registry,
     domain_needs_private_corpus, evaluate_egress_policy, evaluate_egress_policy_with_proxy,
     find_domain_for_tool, guard_untrusted_text, is_registered_remote_safe_tool,
-    malibu_mcp_tool_definitions, mint_two_step_jcs_digests, read_bounded_json,
-    reconcile_saved_record_digest, reject_symlink_path, sanitize_shell_comment,
-    validate_remote_domain_mcp_call,
+    list_wallet_agent_proposals, malibu_mcp_tool_definitions, mint_two_step_jcs_digests,
+    read_bounded_json, reconcile_saved_record_digest, reject_symlink_path, sanitize_shell_comment,
+    update_wallet_agent_proposal_status, validate_remote_domain_mcp_call,
 };
 pub use malibu::{
     MALIBU_API_BASE, MALIBU_API_ORIGIN, MALIBU_DEFAULT_MODEL, MALIBU_GITHUB_KEY_START_URL,

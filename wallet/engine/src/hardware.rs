@@ -53,6 +53,7 @@ pub const MIN_TREZOR_SAFE_5_FW: SemVer = SemVer::new(2, 7, 0);
 
 /// Ledger APDU constants (Ethereum app).
 pub const LEDGER_CLA_ETH: u8 = 0xE0;
+pub const LEDGER_INS_GET_PUBLIC_KEY: u8 = 0x02;
 pub const LEDGER_INS_SIGN_TRANSACTION: u8 = 0x04;
 pub const LEDGER_INS_GET_APP_CONFIG: u8 = 0x06;
 pub const LEDGER_INS_SIGN_PERSONAL_MESSAGE: u8 = 0x08;
@@ -63,6 +64,8 @@ pub const HID_PACKET_SIZE: usize = 64;
 
 /// Trezor USB wire framing constants.
 pub const TREZOR_MSG_INITIALIZE: u16 = 0;
+pub const TREZOR_MSG_ETHEREUM_GET_ADDRESS: u16 = 56;
+pub const TREZOR_MSG_ETHEREUM_ADDRESS: u16 = 57;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX: u16 = 58;
 pub const TREZOR_MSG_ETHEREUM_SIGN_MESSAGE: u16 = 64;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX_EIP1559: u16 = 452;
@@ -166,6 +169,8 @@ pub struct HardwareDeviceInfo {
     pub version_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_address: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -388,6 +393,7 @@ pub fn inspect_device_status(
             app_version: app.map(|a| a.to_string()),
             version_allowed: true,
             block_reason: None,
+            device_address: None,
         },
         Err(err) => HardwareDeviceInfo {
             device_id,
@@ -398,16 +404,19 @@ pub fn inspect_device_status(
             app_version,
             version_allowed: false,
             block_reason: Some(err.message),
+            device_address: None,
         },
     }
 }
 
-/// Returns USB-only hardware policy, canonical EIP-191 challenge, and any local
-/// mock-HID test devices configured via `CLOAK_WALLET_MOCK_HID_DEVICES` in
-/// debug/test builds only (release builds always return an empty device list).
+/// Returns USB-only hardware policy, canonical EIP-191 challenge, and physically attached
+/// Ledger/Trezor USB HID devices (or mock test devices when `CLOAK_WALLET_MOCK_HID_DEVICES`
+/// is explicitly set in debug/test builds).
 pub fn hardware_devices(req: &HardwareDevicesRequest) -> HardwareDevicesResponse {
     #[cfg(any(test, debug_assertions))]
-    let devices: Vec<HardwareDeviceInfo> = {
+    let devices: Vec<HardwareDeviceInfo> = if let Ok(raw) =
+        std::env::var("CLOAK_WALLET_MOCK_HID_DEVICES")
+    {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct MockDeviceSpec {
@@ -418,9 +427,7 @@ pub fn hardware_devices(req: &HardwareDevicesRequest) -> HardwareDevicesResponse
             firmware_version: String,
             app_version: Option<String>,
         }
-        std::env::var("CLOAK_WALLET_MOCK_HID_DEVICES")
-            .ok()
-            .and_then(|r| serde_json::from_str::<Vec<MockDeviceSpec>>(&r).ok())
+        serde_json::from_str::<Vec<MockDeviceSpec>>(&raw)
             .unwrap_or_default()
             .into_iter()
             .map(|d| {
@@ -434,10 +441,13 @@ pub fn hardware_devices(req: &HardwareDevicesRequest) -> HardwareDevicesResponse
                 )
             })
             .collect()
+    } else {
+        crate::usb_hid::enumerate_usb_hid_devices(req.account_index)
     };
 
     #[cfg(not(any(test, debug_assertions)))]
-    let devices: Vec<HardwareDeviceInfo> = Vec::new();
+    let devices: Vec<HardwareDeviceInfo> =
+        crate::usb_hid::enumerate_usb_hid_devices(req.account_index);
 
     HardwareDevicesResponse {
         usb_only: true,
@@ -648,6 +658,15 @@ fn ledger_chunk_apdus(ins: u8, payload: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Builds Ledger Ethereum `GET_PUBLIC_KEY` (`INS=0x02`, no display confirm) APDU for `account_index`.
+pub fn ledger_build_get_address_apdu(account_index: u32) -> Vec<u8> {
+    let path = ledger_encode_eth_bip32_path(account_index);
+    let mut apdu = Vec::with_capacity(5 + path.len());
+    apdu.extend_from_slice(&[LEDGER_CLA_ETH, LEDGER_INS_GET_PUBLIC_KEY, 0x00, 0x00, path.len() as u8]);
+    apdu.extend_from_slice(&path);
+    apdu
+}
+
 /// Builds Ledger Ethereum `SIGN_PERSONAL_MESSAGE` (`INS=0x08`) APDU chunk(s).
 pub fn ledger_build_sign_personal_message_apdus(account_index: u32, message: &str) -> Vec<Vec<u8>> {
     let mut payload = ledger_encode_eth_bip32_path(account_index);
@@ -772,6 +791,8 @@ pub struct HardwareSignTxResponse {
     pub signature_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_signer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_hex: Option<String>,
     pub disclosure_summary: String,
 }
 
@@ -895,6 +916,12 @@ pub fn trezor_build_sign_eip1559_packets(
     ))
 }
 
+pub fn trezor_build_get_address_packets(account_index: u32) -> Vec<[u8; HID_PACKET_SIZE]> {
+    let mut pb = Vec::new();
+    pb_eth_path(&mut pb, account_index);
+    trezor_frame_wire_message(TREZOR_MSG_ETHEREUM_GET_ADDRESS, &pb)
+}
+
 pub fn trezor_build_sign_typed_hash_packets(
     account_index: u32,
     domain_hash: B256,
@@ -908,6 +935,14 @@ pub fn trezor_build_sign_typed_hash_packets(
 }
 
 pub fn hardware_sign_tx(req: &HardwareSignTxRequest) -> Result<HardwareSignTxResponse, Failure> {
+    hardware_sign_tx_with_transport(req, None, false)
+}
+
+pub fn hardware_sign_tx_with_transport(
+    req: &HardwareSignTxRequest,
+    device_id: Option<&str>,
+    execute_over_usb: bool,
+) -> Result<HardwareSignTxResponse, Failure> {
     let (vendor, model, _, _) = validate_device_policy(
         &req.vendor,
         &req.model,
@@ -921,55 +956,90 @@ pub fn hardware_sign_tx(req: &HardwareSignTxRequest) -> Result<HardwareSignTxRes
         "Valid non-zero hardware device address required.",
         "hw tx addr",
     )?;
-    let (signing_kind, signing_hash, packets) = match (&req.tx, &req.safe_tx) {
-        (Some(tx), None) => {
-            let (_, _, h, _) = crate::clear_sign::verify_eip1559_review_binding(
-                tx,
-                &req.binding,
-                "Hardware signing review binding does not match decoded transaction intent.",
-            )?;
-            let pkts = if vendor == "ledger" {
-                ledger_build_sign_tx_apdus(
-                    req.account_index,
-                    &crate::clear_sign::encode_eip1559_for_signing(tx)?.0,
-                )?
-                .into_iter()
-                .flat_map(|a| ledger_frame_hid_packets(&a))
-                .collect()
-            } else {
-                trezor_build_sign_eip1559_packets(req.account_index, tx)?
-            };
-            ("eip1559_tx", h, pkts)
-        }
-        (None, Some(stx)) => {
-            let (_, h, _) = crate::safe_vault::verify_safe_review_binding(
-                stx,
-                None,
-                &req.binding,
-                "Hardware signing review binding does not match decoded Safe transaction intent.",
-                "clear_sign review_intent_mismatch",
-            )?;
-            let pkts = if vendor == "ledger" {
-                ledger_frame_hid_packets(&ledger_build_sign_eip712_apdu(
-                    req.account_index,
-                    h.domain,
-                    h.struct_hash,
-                ))
-            } else {
-                trezor_build_sign_typed_hash_packets(req.account_index, h.domain, h.struct_hash)
-            };
-            ("safe_eip712", h.safe_tx_hash, pkts)
-        }
-        _ => {
-            return Err(Failure::invalid_request(
-                "Provide exactly one of tx or safeTx for hardware signing.",
-                "hw tx payload",
-            ));
-        }
+    let (signing_kind, signing_hash, ledger_apdus, packets, is_typed_hash) =
+        match (&req.tx, &req.safe_tx) {
+            (Some(tx), None) => {
+                let (_, _, h, _) = crate::clear_sign::verify_eip1559_review_binding(
+                    tx,
+                    &req.binding,
+                    "Hardware signing review binding does not match decoded transaction intent.",
+                )?;
+                let (apdus, pkts) = if vendor == "ledger" {
+                    let apdus = ledger_build_sign_tx_apdus(
+                        req.account_index,
+                        &crate::clear_sign::encode_eip1559_for_signing(tx)?.0,
+                    )?;
+                    let pkts = apdus
+                        .iter()
+                        .flat_map(|a| ledger_frame_hid_packets(a))
+                        .collect();
+                    (Some(apdus), pkts)
+                } else {
+                    (None, trezor_build_sign_eip1559_packets(req.account_index, tx)?)
+                };
+                ("eip1559_tx", h, apdus, pkts, false)
+            }
+            (None, Some(stx)) => {
+                let (_, h, _) = crate::safe_vault::verify_safe_review_binding(
+                    stx,
+                    None,
+                    &req.binding,
+                    "Hardware signing review binding does not match decoded Safe transaction intent.",
+                    "clear_sign review_intent_mismatch",
+                )?;
+                let (apdus, pkts) = if vendor == "ledger" {
+                    let apdu = ledger_build_sign_eip712_apdu(
+                        req.account_index,
+                        h.domain,
+                        h.struct_hash,
+                    );
+                    let pkts = ledger_frame_hid_packets(&apdu);
+                    (Some(vec![apdu]), pkts)
+                } else {
+                    (
+                        None,
+                        trezor_build_sign_typed_hash_packets(
+                            req.account_index,
+                            h.domain,
+                            h.struct_hash,
+                        ),
+                    )
+                };
+                ("safe_eip712", h.safe_tx_hash, apdus, pkts, true)
+            }
+            _ => {
+                return Err(Failure::invalid_request(
+                    "Provide exactly one of tx or safeTx for hardware signing.",
+                    "hw tx payload",
+                ));
+            }
+        };
+    let live_sig_hex = if req.signature_hex.is_none() && execute_over_usb {
+        let sig_bytes = if vendor == "ledger" {
+            let apdus = ledger_apdus.as_deref().unwrap_or(&[]);
+            crate::usb_hid::execute_ledger_apdus_over_usb(
+                &model,
+                device_id,
+                req.account_index,
+                expected_addr,
+                apdus,
+            )?
+        } else {
+            crate::usb_hid::execute_trezor_packets_over_usb(
+                &model,
+                device_id,
+                req.account_index,
+                expected_addr,
+                &packets,
+                is_typed_hash,
+            )?
+        };
+        Some(format!("0x{}", hex::encode(sig_bytes)))
+    } else {
+        None
     };
-    let verified_signer = req
-        .signature_hex
-        .as_deref()
+    let effective_sig = req.signature_hex.as_deref().or(live_sig_hex.as_deref());
+    let verified_signer = effective_sig
         .map(|h| {
             verify_ecdsa_sig_for_hash(expected_addr, &signing_hash, h, "hw tx signer_mismatch")
                 .map(|_| expected_addr.to_checksum(None))
@@ -989,6 +1059,7 @@ pub fn hardware_sign_tx(req: &HardwareSignTxRequest) -> Result<HardwareSignTxRes
             .collect(),
         signature_verified: verified_signer.is_some(),
         verified_signer,
+        signature_hex: effective_sig.map(str::to_owned),
         disclosure_summary: HARDWARE_TX_SIGNING_DISCLOSURE.to_owned(),
     })
 }
