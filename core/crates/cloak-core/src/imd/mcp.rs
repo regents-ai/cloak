@@ -31,82 +31,60 @@ pub const REMOTE_MCP_IMD_PROPOSE_TOOLS: &[&str] =
     &["cloak_imd_draft_request", "cloak_imd_propose_request"];
 
 pub fn imd_mcp_tool_definitions() -> Vec<Value> {
-    use crate::app_platform::mcp_tool_def as td;
-    let lim = json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 50 } });
-    vec![
-        td(
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    const KINDS: &[&str] = &["report", "website", "research_goal"];
+    const LIM: &[P] = &[P::int_range("limit", 1, 50, None)];
+    build_mcp_tools(&[
+        S::strict(
             "cloak_imd_status",
-            concat!(
-                "Read IMD capability posture, watchlist counts, cached routes, and guided ",
-                "human/agent action graph (zero keys or financial secrets)."
-            ),
-            json!({}),
+            "Read IMD capability posture, watchlist counts, cached routes, and guided \
+             human/agent action graph (zero keys or financial secrets).",
             &[],
-            true,
-        ),
-        td(
-            "cloak_imd_list_workers",
-            "Read cached or public IMD swarm worker summary (respects Offline/LocalOnly).",
-            lim.clone(),
             &[],
-            true,
         ),
-        td(
+        S::strict("cloak_imd_list_workers", "Read cached or public IMD swarm worker summary (respects Offline/LocalOnly).", LIM, &[]),
+        S::strict(
             "cloak_imd_get_worker",
-            concat!(
-                "Inspect one IMD worker seat by numeric seat ID (e.g. 17) or a public 0x ",
-                "wallet address to see its owned Seat NFTs."
-            ),
-            json!({ "seatId": { "type": "string" } }),
+            "Inspect one IMD worker seat by numeric seat ID (e.g. 17) or a public 0x wallet address to see its owned Seat NFTs.",
+            &[P::str_plain("seatId")],
             &["seatId"],
-            true,
         ),
-        td(
-            "cloak_imd_list_activity",
-            "Read cached or public recent IMD jobs summary (respects Offline/LocalOnly).",
-            lim,
-            &[],
-            true,
-        ),
-        td(
+        S::strict("cloak_imd_list_activity", "Read cached or public recent IMD jobs summary (respects Offline/LocalOnly).", LIM, &[]),
+        S::strict(
             "cloak_imd_get_work_detail",
             "Inspect one public IMD job or goal by UUID or canonical explorer.imd.fun URL.",
-            json!({ "target": { "type": "string" } }),
+            &[P::str_plain("target")],
             &["target"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_imd_draft_request",
             "Run local Two-Way Disclosure Firewall on a candidate IMD brief. Cannot sign or spend.",
-            json!({
-                "outputKind": { "type": "string", "enum": ["report", "website", "research_goal"] },
-                "brief": { "type": "string", "minLength": 1, "maxLength": 8000 },
-                "publicSourceUrl": { "type": "string", "maxLength": 512 }
-            }),
+            &[
+                P::enum_str("outputKind", KINDS, None),
+                P::str_len("brief", Some(1), Some(8000)),
+                P::str_len("publicSourceUrl", None, Some(512)),
+            ],
             &["outputKind", "brief"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_imd_propose_request",
             "Stage a disclosure-checked IMD request proposal for human GUI review. Cannot sign or spend.",
-            json!({
-                "outputKind": { "type": "string", "enum": ["report", "website", "research_goal"] },
-                "brief": { "type": "string", "minLength": 1, "maxLength": 8000 },
-                "publicSourceUrl": { "type": "string", "maxLength": 512 },
-                "requestedGoalSteps": { "type": "integer", "minimum": 1, "maximum": 8 },
-                "allowPurchasedChildJobs": { "type": "boolean" }
-            }),
+            &[
+                P::enum_str("outputKind", KINDS, None),
+                P::str_len("brief", Some(1), Some(8000)),
+                P::str_len("publicSourceUrl", None, Some(512)),
+                P::int_range("requestedGoalSteps", 1, 8, None),
+                P::bool_plain("allowPurchasedChildJobs"),
+            ],
             &["outputKind", "brief"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_imd_reconcile_order",
             "Reconcile an existing IMD paid operation by operationId without creating or signing anything.",
-            json!({ "operationId": { "type": "string", "minLength": 1, "maxLength": 128 } }),
+            &[P::str_len("operationId", Some(1), Some(128))],
             &["operationId"],
-            true,
         ),
-    ]
+    ])
 }
 
 pub struct ImdMcpContext<'a> {

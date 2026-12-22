@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::Utc;
-use reqwest::{Client, Proxy, redirect};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -568,21 +568,28 @@ pub async fn fetch_malibu_pool_snapshot(
             .map_err(|e| format!("Origin check blocked Malibu telemetry URL: {e}"))?;
     }
 
-    let mut builder = Client::builder()
-        .referer(false)
-        .redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(20));
-    if via_tor {
+    let client = if via_tor {
         let proxy_url = validate_tor_socks_proxy(tor_socks_proxy)?;
-        builder = builder
-            .proxy(Proxy::all(proxy_url).map_err(|e| format!("Invalid Tor SOCKS proxy: {e}"))?);
+        crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
+            proxy_url,
+            Duration::from_secs(20),
+            Some(Duration::from_secs(15)),
+            None,
+            None,
+            false,
+        )
+        .map_err(|e| format!("Could not initialize Malibu HTTP client: {e}"))?
     } else {
-        builder = builder.no_proxy();
-    }
-    let client = builder
-        .build()
-        .map_err(|e| format!("Could not initialize Malibu HTTP client: {e}"))?;
+        crate::integration_kit::IntegrationHttp::build_direct(
+            crate::integration_kit::DirectHttpOptions {
+                timeout: Duration::from_secs(20),
+                connect_timeout: Some(Duration::from_secs(15)),
+                referer: false,
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("Could not initialize Malibu HTTP client: {e}"))?
+    };
 
     async fn get_one(client: &Client, url: &str) -> Result<(u16, Option<u64>, Vec<u8>), String> {
         let mut resp = client

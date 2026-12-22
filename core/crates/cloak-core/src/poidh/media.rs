@@ -13,7 +13,7 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
 
 use crate::poidh::{
     PoidhError, PoidhRpcPolicy, is_private_or_loopback_host, validate_proof_url,
@@ -129,43 +129,20 @@ pub fn validate_resolved_media_addrs(addrs: &[SocketAddr]) -> Result<(), PoidhEr
 }
 
 async fn build_pinned_direct_media_client(url: &Url) -> Result<reqwest::Client, PoidhError> {
-    let port = url.port_or_known_default().unwrap_or(443);
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
-        .user_agent("Regents-Cloak-POIDH-Media/1");
-    match url.host() {
-        Some(Host::Ipv4(v4)) => {
-            validate_resolved_media_addrs(&[SocketAddr::new(v4.into(), port)])?;
+    crate::integration_kit::IntegrationHttp::pinned_direct_for_url(
+        url,
+        false,
+        Duration::from_secs(15),
+        Some("Regents-Cloak-POIDH-Media/1"),
+    )
+    .await
+    .map_err(|msg| {
+        if msg.contains("private") || msg.contains("loopback") || msg.contains("non-public") || msg.contains("missing a host") {
+            PoidhError::UnsafeProofUrl(msg)
+        } else {
+            PoidhError::RpcUnavailable(msg)
         }
-        Some(Host::Ipv6(v6)) => {
-            validate_resolved_media_addrs(&[SocketAddr::new(v6.into(), port)])?;
-        }
-        Some(Host::Domain(domain)) => {
-            if is_private_or_loopback_host(domain) {
-                return Err(PoidhError::UnsafeProofUrl(
-                    "Claim media URL cannot target loopback or private network hosts.".into(),
-                ));
-            }
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
-                .await
-                .map_err(|e| {
-                    PoidhError::RpcUnavailable(format!("Could not resolve claim media host: {e}"))
-                })?
-                .collect();
-            validate_resolved_media_addrs(&resolved)?;
-            builder = builder.resolve_to_addrs(domain, &resolved);
-        }
-        None => {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Claim media URL is missing a host.".into(),
-            ));
-        }
-    }
-    builder
-        .build()
-        .map_err(|e| PoidhError::RpcUnavailable(format!("Could not create media client: {e}")))
+    })
 }
 
 async fn fetch_bounded_with_safe_redirects(

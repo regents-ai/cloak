@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 pub const MAX_ARTIFACT_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
@@ -38,21 +37,14 @@ const MAX_WAL_CACHE_ENTRIES: i64 = 512;
 /// Pooled direct-HTTPS HTTP client (used ONLY when `require_tor == false`).
 /// Tor requests ALWAYS build a fresh per-call `IsolateSOCKSAuth` client.
 pub fn pooled_direct_http_client() -> Result<reqwest::Client, TaskmarketError> {
-    static DIRECT_POOL: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
-    match DIRECT_POOL.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(8)
-            .pool_idle_timeout(Duration::from_secs(90))
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| format!("pooled direct http client init: {e}"))
-    }) {
-        Ok(c) => Ok(c.clone()),
-        Err(e) => Err(TaskmarketError::Http(e.clone())),
-    }
+    crate::integration_kit::IntegrationHttp::pooled_direct(
+        Duration::from_secs(30),
+        Some(Duration::from_secs(10)),
+        None,
+        Some(8),
+        Some(Duration::from_secs(90)),
+    )
+    .map_err(|e| TaskmarketError::Http(format!("pooled direct http client init: {e}")))
 }
 
 // ---- Exact Official `@lucid-agents/taskmarket@1.72.0` EIP-191 Signing Builders ----

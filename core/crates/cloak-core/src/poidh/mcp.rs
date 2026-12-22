@@ -51,118 +51,99 @@ pub struct PoidhMcpContext<'a> {
 }
 
 pub fn poidh_mcp_tool_definitions() -> Vec<Value> {
-    use crate::app_platform::mcp_tool_def as td;
-    vec![
-        td(
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    const NETS: &[&str] = &["ethereum", "base", "arbitrum"];
+    const SORTS: &[&str] = &["newest", "highestReward", "zeroClaimsFirst"];
+    build_mcp_tools(&[
+        S::strict(
             "cloak_poidh_status",
             concat!(
                 "Return POIDH v3 contract registry (Ethereum, Base, Arbitrum), wallet/pinning readiness, ",
                 "live egress posture, pending/stale proposal counts, and structured actionGraph guidance ",
                 "(read-only; set includeBalances=true to inspect live ETH balances and pending withdrawals)."
             ),
-            json!({
-                "includeBalances": {
-                    "type": "boolean",
-                    "description": concat!(
-                        "Optional: also query live ETH balances and pendingWithdrawals across ",
-                        "Ethereum, Base, and Arbitrum when egress is allowed and wallet exists."
-                    )
-                }
-            }),
+            &[P::bool(
+                "includeBalances",
+                "Optional: also query live ETH balances and pendingWithdrawals across \
+                 Ethereum, Base, and Arbitrum when egress is allowed and wallet exists.",
+            )],
             &[],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_list_bounties",
             "Discover and filter live POIDH v3 open bounties across Ethereum, Base, and Arbitrum (read-only; rejects retired Degen and legacy v2).",
-            json!({
-                "query": { "type": "string", "description": "Optional text filter across title, requirements, and album." },
-                "network": { "type": "string", "enum": ["ethereum", "base", "arbitrum"] },
-                "soloOnly": { "type": "boolean" },
-                "openOnly": { "type": "boolean" },
-                "zeroClaimsOnly": { "type": "boolean", "description": "Filter to bounties with zero competing claims." },
-                "sort": { "type": "string", "enum": ["newest", "highestReward", "zeroClaimsFirst"] },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
-                "cursor": { "type": "string" }
-            }),
+            &[
+                P::str("query", "Optional text filter across title, requirements, and album."),
+                P::enum_str("network", NETS, None),
+                P::bool_plain("soloOnly"),
+                P::bool_plain("openOnly"),
+                P::bool("zeroClaimsOnly", "Filter to bounties with zero competing claims."),
+                P::enum_str("sort", SORTS, None),
+                P::int_range("limit", 1, 100, None),
+                P::str_plain("cursor"),
+            ],
             &[],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_verify_bounty",
             "Verify a canonical POIDH v3 bounty URL (https://poidh.xyz/(mainnet|base|arbitrum)/bounty/<id>) against on-chain v3 contract state via eth_call.",
-            json!({
-                "url": { "type": "string", "description": "Canonical POIDH v3 bounty URL." },
-                "expectedIssuer": { "type": "string", "description": "Optional indexed issuer 0x address." },
-                "expectedAmountWei": { "type": "string", "description": "Optional indexed wei reward string." },
-                "expectedStage": { "type": "string", "description": "Optional indexed stage (open, voting, accepted, canceled, completed)." }
-            }),
+            &[
+                P::str("url", "Canonical POIDH v3 bounty URL."),
+                P::str("expectedIssuer", "Optional indexed issuer 0x address."),
+                P::str("expectedAmountWei", "Optional indexed wei reward string."),
+                P::str("expectedStage", "Optional indexed stage (open, voting, accepted, canceled, completed)."),
+            ],
             &["url"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_list_claims",
             "Inspect claims (both indexed proof URIs/identities and authoritative on-chain v3 claims) for a canonical POIDH v3 bounty URL (read-only).",
-            json!({
-                "url": { "type": "string", "description": "Canonical POIDH v3 bounty URL." },
-                "offset": { "type": "integer", "minimum": 0, "description": "Optional on-chain pagination offset (default 0)." }
-            }),
+            &[
+                P::str("url", "Canonical POIDH v3 bounty URL."),
+                P::int_min("offset", 0, Some("Optional on-chain pagination offset (default 0).")),
+            ],
             &["url"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_account_summary",
             "Inspect a public POIDH account profile (bounties created, claims submitted/won, NFTs, score) and optional pending withdrawals (read-only). Defaults to the local POIDH Work Wallet address if omitted.",
-            json!({
-                "address": { "type": "string", "description": "Optional 0x EVM address (defaults to configured POIDH Work Wallet)." }
-            }),
+            &[P::str("address", "Optional 0x EVM address (defaults to configured POIDH Work Wallet).")],
             &[],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_pending_withdrawals",
-            concat!(
-                "Read pull-payment pendingWithdrawals(address) on a POIDH v3 contract ",
-                "(strictly read-only; never signs or withdraws). Defaults to configured POIDH Work Wallet."
-            ),
-            json!({
-                "network": { "type": "string", "enum": ["ethereum", "base", "arbitrum"] },
-                "address": { "type": "string", "description": "Optional 0x EVM address (defaults to configured POIDH Work Wallet)." }
-            }),
+            "Read pull-payment pendingWithdrawals(address) on a POIDH v3 contract \
+             (strictly read-only; never signs or withdraws). Defaults to configured POIDH Work Wallet.",
+            &[
+                P::enum_str("network", NETS, None),
+                P::str("address", "Optional 0x EVM address (defaults to configured POIDH Work Wallet)."),
+            ],
             &["network"],
-            true,
         ),
-        td(
+        S::strict(
             "cloak_poidh_preflight_proof",
             "Run local EXIF/metadata scrubbing and secret/PII disclosure preflight on a local proof file or validate a proof URI (https:// or ipfs://). Never uploads.",
-            json!({
-                "proofUrl": { "type": "string", "description": "Optional proof URI to validate (https:// or ipfs://)." },
-                "filePath": { "type": "string", "description": "Optional local proof file path (local callers only; blocked remotely)." }
-            }),
+            &[
+                P::str("proofUrl", "Optional proof URI to validate (https:// or ipfs://)."),
+                P::str("filePath", "Optional local proof file path (local callers only; blocked remotely)."),
+            ],
             &[],
-            true,
         ),
-        td(
+        S::open(
             "cloak_poidh_propose_tx",
             "Prepare and simulate an unsigned POIDH v3 transaction proposal into Cloak's Personal Agent Home Proposals Inbox for human review and Touch ID approval. Never signs or broadcasts.",
-            json!({
-                "action": {
-                    "type": "object",
-                    "description": "Tagged POIDH v3 action object (e.g. { kind: 'createClaim', bountyUrl, name, description, proofUrl } or { kind: 'voteClaim', bountyUrl, voteYes })."
-                },
-                "rationale": {
-                    "type": "string",
-                    "description": "Concise human-readable reason shown in Cloak's approval inbox (1-500 chars)."
-                },
-                "proposedBy": {
-                    "type": "string",
-                    "description": "Optional agent label shown to the user."
-                }
-            }),
+            &[
+                P::obj(
+                    "action",
+                    "Tagged POIDH v3 action object (e.g. { kind: 'createClaim', bountyUrl, \
+                     name, description, proofUrl } or { kind: 'voteClaim', bountyUrl, voteYes }).",
+                ),
+                P::str("rationale", "Concise human-readable reason shown in Cloak's approval inbox (1-500 chars)."),
+                P::str("proposedBy", "Optional agent label shown to the user."),
+            ],
             &["action", "rationale"],
-            false,
         ),
-    ]
+    ])
 }
 
 fn map_poidh_err(err: PoidhError) -> (u16, &'static str, String) {

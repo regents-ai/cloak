@@ -5,7 +5,6 @@
 //! - Ethereum Mainnet (`1`): `contracts/deployments/deployment_ethereum.json`
 //! - Base Mainnet (`8453`): read-only USDC pin only until upstream publishes a Base Mainnet Alkahest deployment.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -26,7 +25,7 @@ use crate::arkhai::{
 };
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
-use crate::taskmarket_tempo::{TorSocksResolver, is_non_public_ip};
+use crate::taskmarket_tempo::TorSocksResolver;
 use crate::taskmarket::{EvmSecp256k1Signer, PaymentSigner, encode_signed_eip1559_tx};
 
 // Verified live deployments from arkhai-io/alkahest (checked on-chain via eth_getCode)
@@ -247,49 +246,30 @@ pub fn require_arkhai_transport_posture(t: ArkhaiTransport<'_>) -> Result<Option
 }
 
 pub(crate) async fn build_arkhai_http_client(
-    url: &Url, tor_proxy_url: Option<&str>, allow_loopback_http: bool, timeout_secs: u64,
+    url: &Url,
+    tor_proxy_url: Option<&str>,
+    allow_loopback_http: bool,
+    timeout_secs: u64,
 ) -> Result<reqwest::Client, ArkhaiError> {
     let Some(socks) = tor_proxy_url else {
         return build_pinned_https_client(url, allow_loopback_http, timeout_secs).await;
     };
     validate_https_endpoint(url.as_str(), allow_loopback_http)?;
-    let proxy = reqwest::Proxy::all(socks).map_err(|_| ArkhaiError::coded("transport_error", "Invalid Tor proxy."))?;
-    reqwest::Client::builder().proxy(proxy).redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout_secs)).user_agent("RegentsCloak-Arkhai/0.12").build()
-        .map_err(|_| ArkhaiError::coded("transport_error", "Could not start Tor client."))
+    crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
+        socks,
+        Duration::from_secs(timeout_secs),
+        None,
+        Some("RegentsCloak-Arkhai/0.12"),
+        None,
+        true,
+    )
+    .map_err(|_| ArkhaiError::coded("transport_error", "Could not start Tor client."))
 }
 
 /// Validates an external HTTPS URL and blocks loopback, link-local, and private network hosts.
 pub fn validate_https_endpoint(raw: &str, allow_loopback_http: bool) -> Result<Url, ArkhaiError> {
-    let url = Url::parse(raw.trim()).map_err(|_| ArkhaiError::coded("invalid_input", "Invalid HTTPS URL."))?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(ArkhaiError::coded("invalid_input", "URL credentials are not allowed"));
-    }
-    let host = url
-        .host_str()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| ArkhaiError::coded("invalid_input", "URL must include a host"))?;
-    let clean_host = host.trim_matches(['[', ']']);
-    let is_loopback_host = clean_host.eq_ignore_ascii_case("localhost")
-        || clean_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
-    if allow_loopback_http && url.scheme() == "http" && is_loopback_host {
-        return Ok(url);
-    }
-    if url.scheme() != "https" {
-        return Err(ArkhaiError::coded("invalid_input", "Only HTTPS URLs are permitted"));
-    }
-    let low = host.to_ascii_lowercase();
-    if low == "localhost"
-        || low.ends_with(".localhost")
-        || low.ends_with(".local")
-        || low.ends_with(".internal")
-    {
-        return Err(ArkhaiError::coded("invalid_input", "Private/local hosts are blocked"));
-    }
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() && is_non_public_ip(ip) {
-        return Err(ArkhaiError::coded("invalid_input", "Private/loopback IP endpoints are blocked"));
-    }
-    Ok(url)
+    crate::integration_kit::IntegrationHttp::validate_https_url(raw, allow_loopback_http)
+        .map_err(|msg| ArkhaiError::coded("invalid_input", msg))
 }
 
 pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] {
@@ -536,26 +516,21 @@ pub(crate) async fn build_pinned_https_client(
     timeout_secs: u64,
 ) -> Result<reqwest::Client, ArkhaiError> {
     let checked = validate_https_endpoint(url.as_str(), allow_loopback_http)?;
-    let host = checked
-        .host_str()
-        .ok_or_else(|| ArkhaiError::coded("invalid_input", "URL must include a host"))?;
-    let clean_host = host.trim_matches(['[', ']']);
-    let port = checked.port_or_known_default().unwrap_or(443);
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((clean_host, port))
-        .await
-        .map_err(|e| ArkhaiError::coded("transport_error", format!("DNS lookup failed for {clean_host}: {e}")))?
-        .collect();
-    super::ensure(!addrs.is_empty(), "transport_error", format!("DNS returned no addresses for {clean_host}"))?;
-    super::ensure(allow_loopback_http || addrs.iter().all(|sa| !is_non_public_ip(sa.ip())),
-        "invalid_input", "Endpoint resolved to a private or loopback IP address and was blocked")?;
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("RegentsCloak-Arkhai/0.11")
-        .resolve_to_addrs(clean_host, &addrs)
-        .build()
-        .map_err(|e| ArkhaiError::coded("transport_error", format!("HTTP client init failed: {e}")))
+    crate::integration_kit::IntegrationHttp::pinned_direct_for_url(
+        &checked,
+        allow_loopback_http,
+        Duration::from_secs(timeout_secs),
+        Some("RegentsCloak-Arkhai/0.11"),
+    )
+    .await
+    .map_err(|msg| {
+        let code = if msg.contains("non-public") || msg.contains("private") || msg.contains("loopback") {
+            "invalid_input"
+        } else {
+            "transport_error"
+        };
+        ArkhaiError::coded(code, msg)
+    })
 }
 
 async fn post_rpc_json(client: &reqwest::Client, url: &str, payload: &Value, label: &str) -> Result<Value, ArkhaiError> {

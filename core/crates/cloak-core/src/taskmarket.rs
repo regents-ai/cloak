@@ -286,19 +286,16 @@ pub fn build_isolated_http_client(
     if !require_tor {
         return protocol::pooled_direct_http_client();
     }
-    let proxy = reqwest::Proxy::all(build_isolated_tor_proxy_url(
-        tor_socks_port.expect("validated"),
-    ))
-    .map_err(|e| TaskmarketError::TorRequired(format!("invalid Tor SOCKS5 proxy: {e}")))?;
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .connect_timeout(Duration::from_secs(10))
-        .pool_max_idle_per_host(2)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .proxy(proxy)
-        .build()
-        .map_err(|e| TaskmarketError::Http(format!("http client init: {e}")))
+    let proxy_url = build_isolated_tor_proxy_url(tor_socks_port.expect("validated"));
+    crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
+        &proxy_url,
+        Duration::from_secs(30),
+        Some(Duration::from_secs(10)),
+        None,
+        Some(2),
+        true,
+    )
+    .map_err(TaskmarketError::Http)
 }
 /// Sanitizes `PUT <presignedUrl>` headers, stripping ALL Taskmarket auth, legal, and payment headers.
 pub fn build_presigned_put_headers(

@@ -12,7 +12,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -48,7 +47,6 @@ use crate::science::{
 };
 use crate::scrub_engine::ScrubEngine;
 use crate::security_profile::SecurityProfile;
-use crate::storage;
 use crate::taskmarket::{
     ArtifactLeakScan, BriefSafetyReport, OpPhase, TaskmarketOperation,
     scan_brief_for_prompt_injection, scan_for_disclosure, taskmarket_mcp_tool_definitions,
@@ -67,22 +65,13 @@ pub use crate::storage::reject_symlink_path;
 /// Reads and parses a bounded, non-symlink JSON file without ever mutating disk.
 /// Uses `O_NOFOLLOW` on Unix and validates open-fd metadata to prevent symlink-swap TOCTOU.
 pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> io::Result<Option<T>> {
-    let Some(bytes) = storage::read_bounded_regular_file_if_present(path, max_bytes, "journal")?
-    else {
-        return Ok(None);
-    };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    crate::integration_kit::TypedStore::<T>::with_options(path, max_bytes, "journal")
+        .load_opt_read_only()
 }
 
 /// Reusable owner-only (`0600`) atomic JSON journal with symlink rejection and bounded reads.
 #[derive(Debug, Clone)]
-pub struct OwnerOnlyJournal<T> {
-    path: PathBuf,
-    max_bytes: u64,
-    _marker: PhantomData<fn() -> T>,
-}
+pub struct OwnerOnlyJournal<T>(crate::integration_kit::TypedStore<T>);
 
 impl<T: Serialize + DeserializeOwned + Default> OwnerOnlyJournal<T> {
     pub fn new(path: PathBuf) -> Self {
@@ -90,56 +79,27 @@ impl<T: Serialize + DeserializeOwned + Default> OwnerOnlyJournal<T> {
     }
 
     pub fn with_max_bytes(path: PathBuf, max_bytes: u64) -> Self {
-        Self { path, max_bytes, _marker: PhantomData }
+        Self(crate::integration_kit::TypedStore::with_options(path, max_bytes, "journal"))
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.0.path()
     }
 
     /// Pure read-only load: never creates directories or writes disk.
     pub fn load_read_only(&self) -> io::Result<T> {
-        Ok(read_bounded_json(&self.path, self.max_bytes)?.unwrap_or_default())
-    }
-
-    fn write_locked(&self, value: &T) -> io::Result<()> {
-        let encoded = serde_json::to_vec_pretty(value)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if encoded.len() as u64 > self.max_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("journal write exceeds {}-byte cap ({} bytes)", self.max_bytes, encoded.len()),
-            ));
-        }
-        reject_symlink_path(&self.path)?;
-        storage::write_owner_only_atomically(&self.path, &encoded)
+        self.0.load_read_only()
     }
 
     /// Reads without creating directories or lock files when clean; acquires lock and persists
     /// atomically (`0600`) ONLY when `reconcile` reports `dirty == true`.
-    pub fn read_or_reconcile(&self, mut reconcile: impl FnMut(&mut T) -> bool) -> io::Result<(T, bool)> {
-        let mut preview: T = read_bounded_json(&self.path, self.max_bytes)?.unwrap_or_default();
-        if !reconcile(&mut preview) {
-            return Ok((preview, false));
-        }
-        reject_symlink_path(&self.path)?;
-        if let Some(parent) = self.path.parent() {
-            storage::make_owner_only_dir(parent)?;
-        }
-        storage::with_file_lock(&self.path, || {
-            let mut value: T = read_bounded_json(&self.path, self.max_bytes)?.unwrap_or_default();
-            let dirty = reconcile(&mut value);
-            if dirty {
-                self.write_locked(&value)?;
-            }
-            Ok((value, dirty))
-        })
+    pub fn read_or_reconcile(&self, reconcile: impl FnMut(&mut T) -> bool) -> io::Result<(T, bool)> {
+        self.0.read_or_reconcile(reconcile)
     }
 
     /// Atomically mutates and persists the journal under file lock with `0600` permissions.
     pub fn mutate<R>(&self, f: impl FnOnce(&mut T) -> io::Result<R>) -> io::Result<R> {
-        let (_, out) = self.mutate_typed(|v| f(v).map(|r| (true, r)), |e| e, |e| e)?;
-        Ok(out)
+        self.0.mutate(f)
     }
 
     /// Atomically mutates the journal with a custom error type `E`, persisting only when
@@ -150,31 +110,7 @@ impl<T: Serialize + DeserializeOwned + Default> OwnerOnlyJournal<T> {
         map_symlink: impl Fn(io::Error) -> E,
         map_io: impl Fn(io::Error) -> E,
     ) -> Result<(T, R), E> {
-        reject_symlink_path(&self.path).map_err(&map_symlink)?;
-        if let Some(parent) = self.path.parent() {
-            storage::make_owner_only_dir(parent).map_err(&map_io)?;
-        }
-        let mut inner_err: Option<E> = None;
-        let res = storage::with_file_lock::<Option<(T, R)>, io::Error>(&self.path, || {
-            let mut value: T = read_bounded_json(&self.path, self.max_bytes)?.unwrap_or_default();
-            match f(&mut value) {
-                Ok((dirty, out)) => {
-                    if dirty {
-                        self.write_locked(&value)?;
-                    }
-                    Ok(Some((value, out)))
-                }
-                Err(e) => {
-                    inner_err = Some(e);
-                    Ok(None)
-                }
-            }
-        })
-        .map_err(&map_io)?;
-        if let Some(e) = inner_err {
-            return Err(e);
-        }
-        res.ok_or_else(|| map_io(io::Error::other("journal mutation aborted")))
+        self.0.mutate_typed(f, map_symlink, map_io)
     }
 }
 
@@ -926,90 +862,70 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
 }
 
 pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    const CATS: &[&str] = &["all", "chat", "coding", "vision", "audio", "embeddings", "image", "dataset"];
+    const SORTS: &[&str] = &["recommended", "most_seeded", "endangered", "smallest", "newest"];
+    build_mcp_tools(&[
+        S::strict(
             "cloak_swarm_search",
             "Search the locally cached, Ed25519-witness-verified OpenFace model catalog using SQLite FTS5 (zero network egress).",
-            json!({
-                "query": { "type": "string", "description": "Search keywords (model family, org, quant, task)." },
-                "category": { "type": "string", "enum": ["all", "chat", "coding", "vision", "audio", "embeddings", "image", "dataset"] },
-                "sortBy": { "type": "string", "enum": ["recommended", "most_seeded", "endangered", "smallest", "newest"] },
-                "maxSizeBytes": { "type": "integer", "minimum": 1 },
-                "safeOnly": { "type": "boolean" },
-                "officialOnly": { "type": "boolean" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
-            }),
+            &[
+                P::str("query", "Search keywords (model family, org, quant, task)."),
+                P::enum_str("category", CATS, None),
+                P::enum_str("sortBy", SORTS, None),
+                P::int_min("maxSizeBytes", 1, None),
+                P::bool_plain("safeOnly"),
+                P::bool_plain("officialOnly"),
+                P::int_range("limit", 1, 50, None),
+            ],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_swarm_status",
-            concat!(
-                "Read-only status of Cloak OpenFace & ModelTorrent Swarm: ",
-                "verified local bundles, active transfers, seeding policy preset, and sandbox posture."
-            ),
-            json!({}),
+            "Read-only status of Cloak OpenFace & ModelTorrent Swarm: \
+             verified local bundles, active transfers, seeding policy preset, and sandbox posture.",
             &[],
-            true,
+            &[],
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_swarm_inspect_sha256",
             "Offline reverse SHA-256 provenance lookup against the verified OpenFace catalog snapshot (zero network egress).",
-            json!({
-                "sha256": { "type": "string", "description": "64-character lowercase hex SHA-256 digest of a local weight file." }
-            }),
+            &[P::str("sha256", "64-character lowercase hex SHA-256 digest of a local weight file.")],
             &["sha256"],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_swarm_propose_download",
-            concat!(
-                "Create a pending owner-review proposal in Cloak's Proposals inbox to download ",
-                "a verified OpenFace model or quant (never downloads without owner approval)."
-            ),
-            json!({
-                "repoId": { "type": "string", "description": "OpenFace repository org/name (e.g. Qwen/Qwen3-8B-GGUF)." },
-                "infohashV2": { "type": "string", "description": "Optional 64-hex BEP-52 infohash_v2 pin." },
-                "includePatterns": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional selective quant patterns (e.g. [\"*Q4_K_M*.gguf\"])."
-                },
-                "rationale": { "type": "string", "description": "Short reason shown to the owner in Cloak's Proposals inbox." }
-            }),
+            "Create a pending owner-review proposal in Cloak's Proposals inbox to download \
+             a verified OpenFace model or quant (never downloads without owner approval).",
+            &[
+                P::str("repoId", "OpenFace repository org/name (e.g. Qwen/Qwen3-8B-GGUF)."),
+                P::str("infohashV2", "Optional 64-hex BEP-52 infohash_v2 pin."),
+                P::str_array(
+                    "includePatterns",
+                    Some("Optional selective quant patterns (e.g. [\"*Q4_K_M*.gguf\"])."),
+                ),
+                P::str("rationale", "Short reason shown to the owner in Cloak's Proposals inbox."),
+            ],
             &["repoId"],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_swarm_export_hf_cache",
-            concat!(
-                "Export an already-committed, SHA-256-verified Cloak Swarm bundle ",
-                "into the standard Hugging Face Hub cache using Copy-on-Write clones."
-            ),
-            json!({
-                "installId": { "type": "string", "description": "Committed installId from cloak_swarm_status." },
-                "preserveExistingRef": { "type": "boolean" }
-            }),
+            "Export an already-committed, SHA-256-verified Cloak Swarm bundle \
+             into the standard Hugging Face Hub cache using Copy-on-Write clones.",
+            &[
+                P::str("installId", "Committed installId from cloak_swarm_status."),
+                P::bool_plain("preserveExistingRef"),
+            ],
             &["installId"],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_swarm_dedupe_scan",
-            concat!(
-                "Dry-run scan of opt-in local AI model caches (Hugging Face, Ollama, LM Studio, ",
-                "llama.cpp, ComfyUI) to report byte-identical duplicate weights and reclaimable GB (never mutates files)."
-            ),
-            json!({
-                "dirs": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "Optional directory overrides; omits to scan standard AI cache roots."
-                }
-            }),
+            "Dry-run scan of opt-in local AI model caches (Hugging Face, Ollama, LM Studio, \
+             llama.cpp, ComfyUI) to report byte-identical duplicate weights and reclaimable GB (never mutates files).",
+            &[P::str_array("dirs", Some("Optional directory overrides; omits to scan standard AI cache roots."))],
             &[],
-            true,
         ),
-    ]
+    ])
 }
 
 /// Shared JSON-Schema builder for domain MCP tool definitions.
@@ -1040,46 +956,41 @@ pub fn mcp_typed_tool_def(
 }
 
 pub fn malibu_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    build_mcp_tools(&[
+        S::strict(
             "cloak_malibu_describe",
-            "Describe Malibu Apple Silicon host/client posture, honest weight-hash vs compute-integrity disclosures, and live egress allowance (read-only; cannot alter Security Profile).",
-            json!({ "note": { "type": "string", "description": "Optional caller note checked through Cloak's untrusted-text & secret guard." } }),
+            "Describe Malibu Apple Silicon host/client posture, honest weight-hash vs compute-integrity \
+             disclosures, and live egress allowance (read-only; cannot alter Security Profile).",
+            &[P::str("note", "Optional caller note checked through Cloak's untrusted-text & secret guard.")],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_malibu_host_status",
-            "Read-only local Malibu host inspection (CLI/LaunchAgent presence and owner-only journal summary; never returns secrets or executes shell commands).",
-            json!({}),
+            "Read-only local Malibu host inspection (CLI/LaunchAgent presence and owner-only journal \
+             summary; never returns secrets or executes shell commands).",
             &[],
-            true,
+            &[],
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_malibu_pool_status",
-            concat!(
-                "Read-only Malibu pool capacity, model catalog, and honest disclosures ",
-                "from Cloak's local cache plus cross-OS platform boundaries."
-            ),
-            json!({ "model": { "type": "string", "description": "Optional model ID filter." } }),
+            "Read-only Malibu pool capacity, model catalog, and honest disclosures \
+             from Cloak's local cache plus cross-OS platform boundaries.",
+            &[P::str("model", "Optional model ID filter.")],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_malibu_agent_route_plan",
-            concat!(
-                "Build a secret-free Cloak Incognito (127.0.0.1:8742) coding-agent routing ",
-                "plan targeting Malibu with Privacy Shield active."
-            ),
-            json!({
-                "model": { "type": "string", "description": "Optional Malibu model ID." },
-                "harness": { "type": "string", "description": "Optional harness filter (codex, cline, cursor, openai)." },
-                "doorPort": { "type": "integer", "description": "Optional local Cloak Incognito port (default 8742)." }
-            }),
+            "Build a secret-free Cloak Incognito (127.0.0.1:8742) coding-agent routing \
+             plan targeting Malibu with Privacy Shield active.",
+            &[
+                P::str("model", "Optional Malibu model ID."),
+                P::str("harness", "Optional harness filter (codex, cline, cursor, openai)."),
+                P::int("doorPort", "Optional local Cloak Incognito port (default 8742)."),
+            ],
             &[],
-            true,
         ),
-    ]
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1318,107 +1229,56 @@ fn dispatch_malibu_mcp_tool(
 }
 
 pub fn gray_mcp_tool_definitions() -> Vec<Value> {
-    vec![
-        mcp_tool_def(
+    use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
+    build_mcp_tools(&[
+        S::strict(
             "cloak_gray_describe",
-            concat!(
-                "Describe MegaETH Gray.ai Cloud & Work posture, Intel TDX gateway vs serving-host ",
-                "trust boundary, MegaETH chain 4326 USDm/gCREDIT settlement, and Direct API vs BYOC economics (read-only)."
-            ),
-            json!({
-                "note": {
-                    "type": "string",
-                    "description": "Optional note checked by Cloak's secret & untrusted-text guard."
-                }
-            }),
+            "Describe MegaETH Gray.ai Cloud & Work posture, Intel TDX gateway vs serving-host \
+             trust boundary, MegaETH chain 4326 USDm/gCREDIT settlement, and Direct API vs BYOC economics (read-only).",
+            &[P::str("note", "Optional note checked by Cloak's secret & untrusted-text guard.")],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_gray_catalog_status",
-            concat!(
-                "Read-only snapshot of cached MegaETH Gray.ai live catalog models, protocols, ",
-                "provider counts, buyer/supplier pricing, and active incidents (never writes disk or triggers network)."
-            ),
-            json!({
-                "query": {
-                    "type": "string",
-                    "description": "Optional substring filter over model IDs or protocols."
-                },
-                "refHex": {
-                    "type": "string",
-                    "description": "Optional 64-hex provider_ref or supplier_ref to inspect your own live routes."
-                }
-            }),
+            "Read-only snapshot of cached MegaETH Gray.ai live catalog models, protocols, \
+             provider counts, buyer/supplier pricing, and active incidents (never writes disk or triggers network).",
+            &[
+                P::str("query", "Optional substring filter over model IDs or protocols."),
+                P::str("refHex", "Optional 64-hex provider_ref or supplier_ref to inspect your own live routes."),
+            ],
             &[],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_gray_validate_provider_endpoint",
-            concat!(
-                "Validate a Direct API endpoint offline against Gray Inference API Standard v2.9 ",
-                "(Clauses 1.1–1.8, 3.1–3.2, 7.1, 8.x, 9.1–9.4, AWS Bedrock ARN/region rules). Never pass raw API keys."
-            ),
-            json!({
-                "baseUrl": {
-                    "type": "string",
-                    "description": "Public HTTPS base URL (port 443) or AWS Bedrock application inference profile ARN."
-                },
-                "protocol": {
-                    "type": "string",
-                    "description": concat!(
-                        "Protocol: open_ai_chat, open_ai_responses, anthropic_messages, gemini, ",
-                        "aws_bedrock, open_ai_videos, embeddings, images, speech, transcriptions, translations, rerank."
-                    )
-                },
-                "authHeader": {
-                    "type": "string",
-                    "description": "Header: authorization, x-api-key, or x-goog-api-key."
-                },
-                "customModelPath": {
-                    "type": "string",
-                    "description": "Optional fixed request path under the base URL path."
-                },
-                "bedrockProfileArn": {
-                    "type": "string",
-                    "description": "Optional AWS Bedrock inference profile ARN for region check."
-                }
-            }),
+            "Validate a Direct API endpoint offline against Gray Inference API Standard v2.9 \
+             (Clauses 1.1–1.8, 3.1–3.2, 7.1, 8.x, 9.1–9.4, AWS Bedrock ARN/region rules). Never pass raw API keys.",
+            &[
+                P::str("baseUrl", "Public HTTPS base URL (port 443) or AWS Bedrock application inference profile ARN."),
+                P::str(
+                    "protocol",
+                    "Protocol: open_ai_chat, open_ai_responses, anthropic_messages, gemini, \
+                     aws_bedrock, open_ai_videos, embeddings, images, speech, transcriptions, translations, rerank.",
+                ),
+                P::str("authHeader", "Header: authorization, x-api-key, or x-goog-api-key."),
+                P::str("customModelPath", "Optional fixed request path under the base URL path."),
+                P::str("bedrockProfileArn", "Optional AWS Bedrock inference profile ARN for region check."),
+            ],
             &["baseUrl"],
-            true,
         ),
-        mcp_tool_def(
+        S::strict(
             "cloak_gray_agent_route_plan",
-            concat!(
-                "Generate secret-free Cloak Incognito (127.0.0.1:8742) + x-gray-routing coding-agent ",
-                "recipes and gray-lane-verify commands for MegaETH Gray.ai (never exposes gray_key_... secrets)."
-            ),
-            json!({
-                "model": {
-                    "type": "string",
-                    "description": "Optional <vendor>/<model> ID (defaults to deepseek/deepseek-v4.1-flash)."
-                },
-                "mode": {
-                    "type": "string",
-                    "description": "Optional routing mode: standard, interactive, autonomous, flex."
-                },
-                "trustedHosts": {
-                    "type": "boolean",
-                    "description": "Pin TLS-verified official vendors & AWS Bedrock (default true)."
-                },
-                "pinRef": {
-                    "type": "string",
-                    "description": "Optional 64-hex provider_ref or supplier_ref."
-                },
-                "harness": {
-                    "type": "string",
-                    "description": "Optional filter: cloak-incognito, claude-code, codex, verify-receipt."
-                }
-            }),
+            "Generate secret-free Cloak Incognito (127.0.0.1:8742) + x-gray-routing coding-agent \
+             recipes and gray-lane-verify commands for MegaETH Gray.ai (never exposes gray_key_... secrets).",
+            &[
+                P::str("model", "Optional <vendor>/<model> ID (defaults to deepseek/deepseek-v4.1-flash)."),
+                P::str("mode", "Optional routing mode: standard, interactive, autonomous, flex."),
+                P::bool("trustedHosts", "Pin TLS-verified official vendors & AWS Bedrock (default true)."),
+                P::str("pinRef", "Optional 64-hex provider_ref or supplier_ref."),
+                P::str("harness", "Optional filter: cloak-incognito, claude-code, codex, verify-receipt."),
+            ],
             &[],
-            true,
         ),
-    ]
+    ])
 }
 
 fn dispatch_gray_mcp_tool(

@@ -835,14 +835,15 @@ async fn download_and_extract_verified_node(
         "https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-{}.tar.gz",
         dist.target
     );
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|_| invalid("Could not start the verified Node.js download."))?;
+    let client = crate::integration_kit::IntegrationHttp::build_direct(
+        crate::integration_kit::DirectHttpOptions {
+            timeout: Duration::from_secs(180),
+            connect_timeout: Some(Duration::from_secs(20)),
+            https_only: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|_| invalid("Could not start the verified Node.js download."))?;
     let mut resp = tokio::select! {
         _ = cancel.changed() => return Err(invalid("Visa CLI installation was stopped.")),
         res = client.get(&url).send() => res

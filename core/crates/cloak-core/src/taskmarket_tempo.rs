@@ -580,38 +580,21 @@ impl TorSocksResolver {
         map_tor_err: impl Fn(String) -> E,
         map_build_err: impl Fn(String) -> E,
     ) -> Result<reqwest::Client, E> {
-        let make_builder = || {
-            let b = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(timeout);
-            match user_agent {
-                Some(ua) => b.user_agent(ua),
-                None => b,
-            }
-        };
         if !via_tor {
-            type DirectClientPool = Mutex<HashMap<(u64, Option<String>), reqwest::Client>>;
-            static DIRECT_POOL: std::sync::OnceLock<DirectClientPool> = std::sync::OnceLock::new();
-            let key = (timeout.as_secs(), user_agent.map(str::to_string));
-            let pool = DIRECT_POOL.get_or_init(|| Mutex::new(HashMap::new()));
-            if let Ok(guard) = pool.lock() && let Some(cached) = guard.get(&key) {
-                return Ok(cached.clone());
-            }
-            let client = make_builder().build().map_err(|e| map_build_err(e.to_string()))?;
-            if let Ok(mut guard) = pool.lock() {
-                if guard.len() >= 16 {
-                    guard.clear();
-                }
-                guard.insert(key, client.clone());
-            }
-            return Ok(client);
+            return crate::integration_kit::IntegrationHttp::pooled_direct(
+                timeout,
+                None,
+                user_agent,
+                None,
+                None,
+            )
+            .map_err(|e| map_build_err(e.to_string()));
         }
         let proxy_url = self.resolve_proxy_url(missing_tor_msg).map_err(&map_tor_err)?;
-        let isolated = isolate_socks5_url(&proxy_url).map_err(&map_tor_err)?;
-        let proxy = reqwest::Proxy::all(&isolated)
-            .map_err(|e| map_tor_err(format!("invalid Tor proxy URL: {e}")))?;
-        make_builder().proxy(proxy).build().map_err(|e| map_build_err(e.to_string()))
+        crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
+            &proxy_url, timeout, None, user_agent, None, true,
+        )
+        .map_err(map_tor_err)
     }
 
     /// Builds a Tor-aware HTTP client with post-DNS IP pinning for direct connections:
@@ -627,40 +610,14 @@ impl TorSocksResolver {
         map_tor_err: impl Fn(String) -> E,
         map_build_err: impl Fn(String) -> E,
     ) -> Result<reqwest::Client, E> {
-        if opts.via_tor {
-            return self.build_http_client(
-                true,
-                opts.timeout,
-                opts.user_agent,
-                opts.missing_tor_msg,
-                map_tor_err,
-                map_build_err,
-            );
-        }
-        let host = url
-            .host_str()
-            .ok_or_else(|| map_build_err("target URL is missing a host".into()))?;
-        let port = url
-            .port_or_known_default()
-            .unwrap_or(if url.scheme() == "http" { 80 } else { 443 });
-        let pinned = resolve_and_pin_host_addrs(host, port, opts.allow_explicit_loopback)
-            .await
-            .map_err(&map_build_err)?;
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(opts.timeout)
-            .dns_resolver(Arc::new(SafePinnedDnsResolver::new(
-                opts.allow_explicit_loopback,
-            )));
-        if let Some(ua) = opts.user_agent {
-            builder = builder.user_agent(ua);
-        }
-        if matches!(url.host(), Some(url::Host::Domain(_))) {
-            builder = builder.resolve_to_addrs(&pinned.host, &pinned.addrs);
-        }
-        builder.build().map_err(|e| map_build_err(e.to_string()))
+        crate::integration_kit::IntegrationHttp::pinned_or_tor_for_url(
+            self,
+            url,
+            opts,
+            map_tor_err,
+            map_build_err,
+        )
+        .await
     }
 }
 
