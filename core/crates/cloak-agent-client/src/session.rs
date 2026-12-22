@@ -21,7 +21,7 @@ use cloak_core::skycloak::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex as AsyncMutex, MutexGuard, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, watch};
 use uuid::Uuid;
 
 use crate::confinement::{
@@ -189,11 +189,11 @@ struct LiveWorker {
 #[derive(Default)]
 struct WorkerSlot {
     live: Option<LiveWorker>,
-    closing: bool,
+    closing: Option<watch::Receiver<()>>,
 }
 
-enum Shutdown<'a> {
-    Cancel(&'a str),
+enum Shutdown {
+    Cancel(String),
     Close,
     Kill,
 }
@@ -495,8 +495,7 @@ pub struct AgentService {
     pacing_gate: Mutex<Option<PredictionPacingGate>>,
     peer_handler: Mutex<Option<Arc<dyn PeerToolHandler>>>,
     state: Mutex<SessionState>,
-    worker: AsyncMutex<WorkerSlot>,
-    worker_released: Notify,
+    worker: Arc<AsyncMutex<WorkerSlot>>,
     ledger: OperationLedger,
     cancel_requested: AtomicBool,
     cancel_notify: Notify,
@@ -512,8 +511,7 @@ impl AgentService {
             pacing_gate: Mutex::new(None),
             peer_handler: Mutex::new(None),
             state: Mutex::new(SessionState::empty(1)),
-            worker: AsyncMutex::new(WorkerSlot::default()),
-            worker_released: Notify::new(),
+            worker: Arc::new(AsyncMutex::new(WorkerSlot::default())),
             ledger: OperationLedger::default(),
             cancel_requested: AtomicBool::new(false),
             cancel_notify: Notify::new(),
@@ -887,52 +885,65 @@ impl AgentService {
         result
     }
 
-    async fn worker_slot(&self) -> Result<MutexGuard<'_, WorkerSlot>, AgentClientError> {
+    async fn worker_slot(&self) -> Result<OwnedMutexGuard<WorkerSlot>, AgentClientError> {
         tokio::time::timeout(WORKER_RELEASE_TIMEOUT, async {
             loop {
-                let released = self.worker_released.notified();
-                let slot = self.worker.lock().await;
-                if !slot.closing {
-                    return slot;
+                let slot = self.worker.clone().lock_owned().await;
+                let Some(mut closed) = slot.closing.clone() else {
+                    return Ok(slot);
+                };
+                // A closed sender with the marker still present means cleanup aborted.
+                if closed.has_changed().is_err() {
+                    return Err(AgentClientError::StopUnconfirmed);
                 }
                 drop(slot);
-                released.await;
+                let _ = closed.changed().await;
             }
         })
         .await
-        .map_err(|_| AgentClientError::StopUnconfirmed)
+        .map_err(|_| AgentClientError::StopUnconfirmed)?
     }
 
-    // Release the slot lock during cleanup. If shutdown is interrupted, the
-    // closing marker keeps another caller from mistaking a missing handle for exit.
-    async fn shutdown_worker<'a>(
-        &'a self,
-        mut slot: MutexGuard<'a, WorkerSlot>,
-        action: Shutdown<'_>,
-    ) -> (MutexGuard<'a, WorkerSlot>, Result<bool, AgentClientError>) {
+    // A dropped Stop or turn must not cancel process cleanup. The cleanup task
+    // hands back the slot so the caller can publish its result before another run.
+    async fn shutdown_worker(
+        &self,
+        mut slot: OwnedMutexGuard<WorkerSlot>,
+        action: Shutdown,
+    ) -> (OwnedMutexGuard<WorkerSlot>, Result<bool, AgentClientError>) {
         let Some(mut worker) = slot.live.take() else {
             return (slot, Ok(false));
         };
-        slot.closing = true;
+        let (done, closing) = watch::channel(());
+        slot.closing = Some(closing);
         drop(slot);
-        let idle = match action {
-            Shutdown::Cancel(run_id) => worker.cancel(run_id).await,
-            _ => false,
-        };
-        let closed = matches!(action, Shutdown::Close) && worker.close().await;
-        let result = if idle || closed {
-            Ok(false)
-        } else {
-            worker.process.force_kill().await.map(|()| true)
-        };
-
-        let mut slot = self.worker.lock().await;
-        if idle || result.is_err() {
-            slot.live = Some(worker);
+        let workers = self.worker.clone();
+        let cleanup = tokio::spawn(async move {
+            let idle = match &action {
+                Shutdown::Cancel(id) => worker.cancel(id).await,
+                _ => false,
+            };
+            let closed = matches!(action, Shutdown::Close) && worker.close().await;
+            let result = if idle || closed {
+                Ok(false)
+            } else {
+                worker.process.force_kill().await.map(|()| true)
+            };
+            let mut slot = workers.lock_owned().await;
+            if idle || result.is_err() {
+                slot.live = Some(worker);
+            }
+            slot.closing = None;
+            drop(done);
+            (slot, result)
+        });
+        match cleanup.await {
+            Ok(finished) => finished,
+            Err(_) => (
+                self.worker.clone().lock_owned().await,
+                Err(AgentClientError::StopUnconfirmed),
+            ),
         }
-        slot.closing = false;
-        self.worker_released.notify_waiters();
-        (slot, result)
     }
 
     /// Stop only the run that was active when this request was accepted.
@@ -944,12 +955,8 @@ impl AgentService {
                 st.bump();
                 return Ok(st.snapshot());
             }
-            if matches!(
-                st.phase,
-                SessionPhase::Stopping | SessionPhase::StopUnconfirmed
-            ) {
-                return Ok(st.snapshot());
-            }
+            // Repeated Stop calls join the same shutdown. The generation and
+            // run check after acquiring the slot keeps a later turn untouched.
             st.staged_proposal = None;
             st.bump();
             let Some(run_id) = st.active_run_id.clone() else {
@@ -980,7 +987,9 @@ impl AgentService {
             self.finish_failed(session_gen, &run_id, &AgentClientError::StopUnconfirmed);
             return Ok(self.observe());
         };
-        let (_slot, result) = self.shutdown_worker(slot, Shutdown::Cancel(&run_id)).await;
+        let (_slot, result) = self
+            .shutdown_worker(slot, Shutdown::Cancel(run_id.clone()))
+            .await;
         match result {
             Ok(true) => self.reset_after_forced_kill(session_gen),
             Ok(false) => self.finish_failed(session_gen, &run_id, &AgentClientError::Cancelled),
@@ -1181,7 +1190,6 @@ impl AgentService {
         let mut used_call_ids: HashSet<String> = HashSet::new();
         let mut run_closed_for_review = false;
         let mut turn_evidence = EvidenceLedger::default();
-        let mut active_mutating_call: Option<(String, String, String)> = None;
         let pacing_gate = self
             .pacing_gate
             .lock()
@@ -1578,13 +1586,6 @@ impl AgentService {
                             };
                             let file_ref = field("file_ref");
                             let base_sha = field("base_sha256");
-                            if mutation_class == ToolMutationClass::PossiblyMutating {
-                                active_mutating_call = Some((
-                                    call_id.clone(),
-                                    "propose_patch".to_owned(),
-                                    format!("{file_ref}:{base_sha}"),
-                                ));
-                            }
                             let res = self.stage_proposal_from_tool(
                                 session_gen,
                                 &session_id,
@@ -1596,7 +1597,6 @@ impl AgentService {
                             turn_evidence.finish_in_flight_call(&call_id);
                             let step_ms =
                                 u64::try_from(tool_started.elapsed().as_millis()).unwrap_or(0);
-                            active_mutating_call = None;
                             match res {
                                 Ok(prop) => {
                                     run_closed_for_review = true;
@@ -1805,7 +1805,7 @@ impl AgentService {
         let mut killed_on_stop = false;
         if reset_worker || cancel_worker {
             let action = if cancel_worker {
-                Shutdown::Cancel(&run_id)
+                Shutdown::Cancel(run_id.clone())
             } else {
                 Shutdown::Kill
             };
@@ -1829,19 +1829,6 @@ impl AgentService {
         };
 
         if let Some(err) = fatal_err {
-            if let Some((cid, tname, fp)) = active_mutating_call {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.generation == session_gen {
-                    st.uncertain_calls.push(UncertainCallRecord::new(
-                        session_id.clone(),
-                        session_gen,
-                        cid,
-                        tname,
-                        fp,
-                        err.to_string(),
-                    ));
-                }
-            }
             if killed_on_stop {
                 self.reset_after_forced_kill(session_gen);
             } else if matches!(err, AgentClientError::GrantRevoked) {
@@ -1906,7 +1893,7 @@ impl AgentService {
         &self,
         session_gen: u64,
         run_id: &str,
-    ) -> Result<MutexGuard<'_, WorkerSlot>, AgentClientError> {
+    ) -> Result<OwnedMutexGuard<WorkerSlot>, AgentClientError> {
         let slot = self.worker_slot().await.inspect_err(|err| {
             self.finish_failed(session_gen, run_id, err);
         })?;
