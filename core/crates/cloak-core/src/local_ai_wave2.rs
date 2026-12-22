@@ -608,7 +608,8 @@ pub async fn qualify_speculative_loopback(base_url: &str, target_model: &str, dr
     Ok(evaluate_speculative_benchmark(measure(None).await?, measure(Some(draft_model)).await?))
 }
 // Agent-Drivable Local AI MCP Tool Definitions & Dispatcher (#6–#11 + 2-Matrix)
-pub fn local_ai_mcp_tool_definitions() -> Vec<Value> { let mut tools = vec![
+pub fn local_ai_mcp_tool_definitions() -> Vec<Value> {
+    vec![
         json!({"name": "cloak_models_matrix", "description": "Query Cloak's Recommended (subset) and Allowed model matrices right-sized for a machine's OS, RAM, VRAM, GPU backend, chip tier, and free disk space.", "inputSchema": {"type": "object", "properties": {"platform": {"type": "string"}, "ramGib": {"type": "integer"}, "vramGib": {"type": "integer"}, "backend": {"type": "string"}, "chipTier": {"type": "integer"}, "freeDiskGib": {"type": "integer"}}}}),
         json!({"name": "cloak_models_adopt_scan", "description": "Scan Ollama, LM Studio, Hugging Face cache, and Jan for zero-copy adoptable local weights (no duplicate bytes).", "inputSchema": {"type": "object", "properties": {"adoptPath": {"type": "string"}}}}),
         json!({"name": "cloak_sessions_import_scrub", "description": "Import and Privacy-Shield-scrub local coding sessions from Claude Code, Codex, Hermes, OpenCode, and Pi.", "inputSchema": {"type": "object", "properties": {"sources": {"type": "array", "items": {"type": "string"}}, "maxSessions": {"type": "integer"}}}}),
@@ -616,9 +617,7 @@ pub fn local_ai_mcp_tool_definitions() -> Vec<Value> { let mut tools = vec![
         json!({"name": "cloak_lora_plan_or_propose", "description": "Compute Apple Silicon MLX QLoRA memory fit, list supervised LoRA jobs, or propose a new LoRA training job awaiting user approval.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "plan", "propose"]}, "modelWeightBytes": {"type": "integer"}, "contextLength": {"type": "integer"}, "spec": {"type": "object"}}}}),
         json!({"name": "cloak_speculative_check", "description": "Validate tokenizer/RAM compatibility of a target+draft GGUF pair or evaluate an A/B tok/s benchmark.", "inputSchema": {"type": "object", "properties": {"targetPath": {"type": "string"}, "draftPath": {"type": "string"}, "baselineTps": {"type": "number"}, "draftTps": {"type": "number"}}}}),
         json!({"name": "cloak_routines_manage", "description": "List, upsert, delete, or dry-run-plan scheduled local routines under Cloak's SecurityProfile and Privacy Shield.", "inputSchema": {"type": "object", "properties": {"action": {"type": "string", "enum": ["list", "upsert", "remove", "plan"]}, "routine": {"type": "object"}, "id": {"type": "string"}}}}),
-    ];
-    tools.extend(crate::regents_work::tools());
-    tools
+    ]
 }
 fn confine_local_model_path(raw: &str, data_dir: &Path, home_dir: &Path, require_file: bool) -> Result<PathBuf, String> {
     let clean = raw.trim();

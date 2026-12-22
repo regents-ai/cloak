@@ -343,7 +343,6 @@ const LOCAL_AI_READ_TOOLS: &[&str] = &[
     "cloak_models_matrix", "cloak_sessions_import_scrub", "cloak_kv_cache_inspect", "cloak_speculative_check",
 ];
 const LOCAL_AI_PROPOSE_TOOLS: &[&str] = &["cloak_models_adopt_scan", "cloak_lora_plan_or_propose", "cloak_routines_manage"];
-const REGENTS_READ_TOOLS: &[&str] = &["cloak_regents_describe", "cloak_regents_prepare"];
 const MALIBU_READ_TOOLS: &[&str] = &[
     "cloak_malibu_describe", "cloak_malibu_host_status", "cloak_malibu_pool_status", "cloak_malibu_agent_route_plan",
 ];
@@ -386,7 +385,9 @@ const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
     dom(("pearl", "Pearl Inference", "localWork", "pearl", "privateCloudOnly"),
         (&["cloak_pearl_"], PEARL_MCP_READ_TOOLS, &["cloak_pearl_propose_run"], &[]), (true, false, true)),
     dom(("regents", "Regents", "regents", "gallery", "privateCloudOnly"),
-        (&["cloak_regents_"], REGENTS_READ_TOOLS, &[], &[]), (false, false, true)),
+        (&["cloak_regents_"], crate::regents_mcp::REGENTS_MCP_READ_TOOLS,
+         crate::regents_mcp::REGENTS_MCP_PROPOSE_TOOLS, &["cloak_regents_propose_action"]),
+        (false, false, true)),
     dom(("malibu", "Malibu", "localWork", "malibu", "privateCloudOnly"),
         (&["cloak_malibu_"], MALIBU_READ_TOOLS, &[], &[]), (false, false, true)),
     dom(("gray", "MegaETH Gray.ai", "localWork", "gray", "privateCloudOnly"),
@@ -467,7 +468,7 @@ pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
         crate::antseed_mcp::antseed_mcp_tool_definitions, crate::visa::visa_mcp_tool_definitions,
         crate::blackthorn::blackthorn_mcp_tool_definitions, crate::agent_home::agent_home_mcp_tool_definitions,
         crate::siwa_identity::siwa_mcp_tool_definitions, crate::wallet_mcp::wallet_mcp_tool_definitions,
-        swarm_mcp_tool_definitions, peer_mcp_tool_definitions,
+        crate::regents_mcp::regents_mcp_tool_definitions, swarm_mcp_tool_definitions, peer_mcp_tool_definitions,
     ];
     groups.iter().flat_map(|f| f()).collect()
 }
@@ -978,8 +979,8 @@ pub fn dispatch_domain_mcp_tool_sync(
             };
             dispatch_arkhai_mcp_tool_with_tor(data_dir, name, args, &actx, tor_proxy.as_deref())
         }
-        "local_ai" | "regents" => {
-            let eff_profile = if ctx.offline_session_enforced || desc.domain_id == "regents" {
+        "local_ai" => {
+            let eff_profile = if ctx.offline_session_enforced {
                 SecurityProfile::LocalOnly
             } else {
                 ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly)
@@ -987,6 +988,16 @@ pub fn dispatch_domain_mcp_tool_sync(
             dispatch_local_ai_mcp_tool(data_dir, home_dir, name, args, eff_profile)
                 .map_err(|msg| (400, "local_ai_mcp_error", msg))
         }
+        "regents" => match name {
+            "cloak_regents_describe" | "cloak_regents_prepare" => {
+                crate::regents_work::preview(name, args).map_err(|msg| (400, "regents_mcp_error", msg))
+            }
+            _ => Err((
+                400,
+                "async_domain_required",
+                format!("Regents MCP tool '{name}' must be dispatched through the async MCP path."),
+            )),
+        },
         "malibu" => dispatch_malibu_mcp_tool(data_dir, home_dir, name, args, ctx),
         "gray" => dispatch_gray_mcp_tool(data_dir, name, args, ctx),
         "blackthorn" => {
@@ -1566,6 +1577,7 @@ pub fn collect_pending_proposals(
     items.extend(crate::antseed_mcp::collect_antseed_pending_proposals(data_dir, private_cloud_blocked, policy_epoch, now));
     items.extend(crate::visa::collect_visa_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch, now));
     items.extend(crate::monerium::collect_monerium_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch, now));
+    items.extend(crate::regents_mcp::collect_regents_pending_proposals(data_dir, private_cloud_blocked, effective_ah_epoch));
 
     let pp_blocked = offline_enforced || profile == SecurityProfile::LocalOnly;
     let pp_stale = pp_blocked.then(|| "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off.".into());

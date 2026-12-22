@@ -8,13 +8,17 @@
 //!    `GuardrailInput` and `ReceiptVisibilityPolicy::PrivateLocalEncryptedOnly`.
 //! 3. Strictly local-only (`remote_safe: false` in `DOMAIN_REGISTRY` and `mcp-authz-matrix.v1.json`).
 
+use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::app_platform::{DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, read_bounded_json};
+use crate::app_platform::{
+    DEFAULT_GUARD_MAX_BYTES, DomainMcpCallContext, read_bounded_json, reject_symlink_path,
+};
 use crate::integration_kit::{
     McpArgs, McpErr, McpProp, McpToolSpec, build_mcp_tools, guard_mcp_text, mcp_caller_label,
     mcp_has_tor, mcp_reject_remote,
@@ -22,12 +26,17 @@ use crate::integration_kit::{
 use crate::privacy_guardrails::{GuardrailAction, GuardrailInput, PersonaAddress};
 use crate::security_profile::SecurityProfile;
 use crate::task_grant::{
-    GrantDecision, ReceiptVisibilityPolicy, ShieldedGrantLedger, ShieldedReservation,
-    ShieldedReservationStatus, ShieldedSpendRequest,
+    GrantDecision, ReceiptVisibilityPolicy, ShieldedAuthorityScope, ShieldedGrantLedger,
+    ShieldedReservation, ShieldedReservationStatus, ShieldedSpendRequest,
 };
 
-pub const WALLET_MCP_READ_TOOLS: &[&str] =
-    &["cloak_wallet_capabilities", "cloak_wallet_list_proposals"];
+pub const WALLET_MCP_READ_TOOLS: &[&str] = &[
+    "cloak_wallet_capabilities",
+    "cloak_wallet_list_proposals",
+    "cloak_wallet_privacy_pools_status",
+    "cloak_wallet_railgun_status",
+    "cloak_wallet_zcash_status",
+];
 pub const WALLET_MCP_PROPOSE_TOOLS: &[&str] = &["cloak_wallet_propose_private_pay"];
 
 const VISIBILITY_ENUM: &[&str] = &["privateLocalEncryptedOnly", "merchantScopedRedacted"];
@@ -78,7 +87,143 @@ pub fn wallet_mcp_tool_definitions() -> Vec<Value> {
             ],
             &["grantId", "merchantId", "assetSymbol", "amountAtomic", "planSha256"],
         ),
+        McpToolSpec::strict(
+            "cloak_wallet_privacy_pools_status",
+            concat!(
+                "Read-only local status of Privacy Pools v2 (0xbow): local store/journal ",
+                "presence, supported networks (Base, Ethereum), pending proposal count, ",
+                "Tor-mandatory posture, and owner-confirmation requirement (zero keys, ",
+                "viewing keys, note secrets, or balances)."
+            ),
+            &[],
+            &[],
+        ),
+        McpToolSpec::strict(
+            "cloak_wallet_railgun_status",
+            concat!(
+                "Read-only local status of RAILGUN (Kohaku): local vault/state file ",
+                "presence, supported networks (Ethereum, Arbitrum, Polygon), pending ",
+                "proposal count, Tor-mandatory posture, and owner-confirmation requirement ",
+                "(never reads or decrypts keys, viewing keys, or balances)."
+            ),
+            &[],
+            &[],
+        ),
+        McpToolSpec::strict(
+            "cloak_wallet_zcash_status",
+            concat!(
+                "Read-only local status of Zcash (Orchard): isolated ZIP-32 SQLCipher ",
+                "vault file presence, pending proposal count, Tor sync posture ",
+                "(lightwalletd / Zaino), and owner-confirmation requirement (never opens ",
+                "or reads seed, keys, or balances)."
+            ),
+            &[],
+            &[],
+        ),
     ])
+}
+
+fn has_regular_file(path: &Path) -> bool {
+    reject_symlink_path(path).is_ok()
+        && fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_type().is_file() && !m.file_type().is_symlink())
+}
+
+fn has_non_symlink_dir(path: &Path) -> bool {
+    reject_symlink_path(path).is_ok()
+        && fs::symlink_metadata(path)
+            .is_ok_and(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+}
+
+fn dir_has_matching_file(dir: &Path, pred: impl Fn(&str) -> bool) -> bool {
+    if !has_non_symlink_dir(dir) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.take(256).flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_file()
+            && !ft.is_symlink()
+            && entry.file_name().to_str().is_some_and(&pred)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strictly side-effect-free per-rail scope & pending-proposal counts from `shielded-grants.json`.
+fn read_only_rail_grant_counts(path: &Path, rail_prefixes: &[&str]) -> (usize, usize, bool) {
+    let raw = match read_bounded_json::<Value>(path, DEFAULT_GUARD_MAX_BYTES as u64 * 64) {
+        Ok(Some(v)) => v,
+        Ok(None) => return (0, 0, false),
+        Err(_) => return (0, 0, true),
+    };
+    let scopes: Vec<ShieldedAuthorityScope> = raw
+        .get("scopes")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let reservations: Vec<ShieldedReservation> = raw
+        .get("reservations")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let matches_rail = |rail_id: &str| {
+        let low = rail_id.to_ascii_lowercase();
+        rail_prefixes.iter().any(|p| low.starts_with(p))
+    };
+    let now = Utc::now();
+    let mut matching_grants: HashMap<Uuid, bool> = HashMap::new();
+    let mut active_scopes = 0usize;
+    for scope in &scopes {
+        if matches_rail(&scope.rail_id) {
+            matching_grants.insert(scope.grant_id, true);
+            if scope.revoked_at.is_none()
+                && scope.expires_at.is_none_or(|e| now < e)
+                && scope.remaining_budget_atomic > 0
+            {
+                active_scopes += 1;
+            }
+        }
+    }
+    let pending = reservations
+        .iter()
+        .filter(|r| {
+            r.status == ShieldedReservationStatus::PendingOwnerApproval
+                && matching_grants.contains_key(&r.grant_id)
+        })
+        .count();
+    (active_scopes, pending, false)
+}
+
+fn tor_policy_posture(
+    eff_profile: SecurityProfile,
+    offline_enforced: bool,
+    tor_ready: bool,
+) -> Value {
+    let allowed = !offline_enforced && eff_profile != SecurityProfile::LocalOnly && tor_ready;
+    let blockers: Vec<&'static str> = [
+        offline_enforced.then_some("strict_offline_session"),
+        (eff_profile == SecurityProfile::LocalOnly).then_some("local_only_profile"),
+        (!tor_ready).then_some("tor_not_running"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    json!({
+        "torMandatory": true,
+        "clearnetFallbackAllowed": false,
+        "torReachable": tor_ready,
+        "securityProfile": eff_profile.as_str(),
+        "offlineSessionEnforced": offline_enforced,
+        "networkReadyNow": allowed,
+        "blockers": blockers,
+    })
 }
 
 fn guard_text(raw: &str, ctx: &DomainMcpCallContext) -> Result<(), McpErr> {
@@ -293,6 +438,139 @@ pub fn dispatch_wallet_mcp_tool(
                 }
                 Err(e) => Err((500, "ledger_lock_failed", e)),
             }
+        }
+        "cloak_wallet_privacy_pools_status" => {
+            let vault_store_exists = dir_has_matching_file(&data_dir.join("shielded-wallet"), |n| {
+                n.starts_with("pp-") && n.ends_with(".state2")
+            }) || dir_has_matching_file(&data_dir.join("wallet"), |n| {
+                n.starts_with("pp-") && n.ends_with(".state2")
+            });
+            let grant_journal_exists = has_regular_file(&path);
+            let artifacts_cache_exists =
+                has_non_symlink_dir(&data_dir.join("shielded-wallet").join("pp-artifacts"));
+            let runtime_pack_exists =
+                has_non_symlink_dir(&data_dir.join("runtime-packs").join("anon_funds_ppv2"));
+            let (active_scopes, pending_proposals, ledger_corrupt) =
+                read_only_rail_grant_counts(&path, &["privacy-pools", "ppv2"]);
+            Ok(json!({
+                "domain": "private_funds",
+                "rail": "privacy_pools_v2",
+                "provider": "0xbow",
+                "railPosture": "live_tor_required",
+                "supportedNetworks": ["Base", "Ethereum"],
+                "testnetNetworks": ["Sepolia"],
+                "localState": {
+                    "storeOrJournalExists": vault_store_exists || grant_journal_exists,
+                    "vaultStoreExists": vault_store_exists,
+                    "grantJournalExists": grant_journal_exists,
+                    "artifactsCacheExists": artifacts_cache_exists,
+                    "runtimePackExists": runtime_pack_exists,
+                    "ledgerCorrupt": ledger_corrupt,
+                },
+                "activeGrantScopes": active_scopes,
+                "pendingProposalCount": pending_proposals,
+                "torPolicy": tor_policy_posture(eff_profile, ctx.offline_session_enforced, tor_ready),
+                "ownerConfirmationRequired": true,
+                "ownerConfirmationNote": concat!(
+                    "Shielding, withdrawals, and signing on Privacy Pools v2 require explicit ",
+                    "human Owner Presence and Clear-Sign confirmation inside Cloak Private Funds. ",
+                    "MCP callers cannot read keys, viewing keys, note secrets, or balances."
+                ),
+                "zeroSecretBoundary": true,
+                "zeroNetworkEgress": true,
+            }))
+        }
+        "cloak_wallet_railgun_status" => {
+            let vault_state_exists = dir_has_matching_file(&data_dir.join("shielded-wallet"), |n| {
+                n.ends_with(".state2") && !n.starts_with("pp-") && !n.starts_with("tc-")
+            }) || dir_has_matching_file(&data_dir.join("railgun"), |n| n.ends_with(".state2"));
+            let (active_scopes, pending_proposals, ledger_corrupt) =
+                read_only_rail_grant_counts(&path, &["railgun"]);
+            Ok(json!({
+                "domain": "private_funds",
+                "rail": "railgun",
+                "engine": "Kohaku",
+                "railPosture": {
+                    "mainnet": "audit_locked_preview_only",
+                    "sepolia": "testnet_live",
+                },
+                "supportedNetworks": ["Ethereum", "Arbitrum", "Polygon"],
+                "testnetNetworks": ["Sepolia"],
+                "localState": {
+                    "vaultStateFilesExist": vault_state_exists,
+                    "ledgerCorrupt": ledger_corrupt,
+                },
+                "activeGrantScopes": active_scopes,
+                "pendingProposalCount": pending_proposals,
+                "torPolicy": tor_policy_posture(eff_profile, ctx.offline_session_enforced, tor_ready),
+                "ownerConfirmationRequired": true,
+                "ownerConfirmationNote": concat!(
+                    "Shielding, transfers, and signing on RAILGUN require explicit human Owner ",
+                    "Presence and Clear-Sign confirmation inside Cloak Private Funds. Vault keys, ",
+                    "viewing keys, and decrypted balances are never readable over MCP."
+                ),
+                "zeroSecretBoundary": true,
+                "zeroNetworkEgress": true,
+            }))
+        }
+        "cloak_wallet_zcash_status" => {
+            let is_zcash_vault_file = |n: &str| {
+                n == "db.key.sealed"
+                    || n == "seed.cloakzcash"
+                    || n == "dbkey.cloakzcash"
+                    || n.ends_with(".sqlcipher")
+                    || n.ends_with(".sqlite")
+                    || n.ends_with(".sqlite3")
+                    || n.ends_with(".db")
+            };
+            let zcash_vault_exists = dir_has_matching_file(&data_dir.join("zcash"), is_zcash_vault_file)
+                || dir_has_matching_file(
+                    &data_dir.join("Zcash Wallet").join("testnet"),
+                    is_zcash_vault_file,
+                )
+                || dir_has_matching_file(
+                    &data_dir.join("Zcash Wallet").join("mainnet"),
+                    is_zcash_vault_file,
+                );
+            let runtime_pack_exists =
+                has_non_symlink_dir(&data_dir.join("runtime-packs").join("anon_funds_zcash"))
+                    || has_non_symlink_dir(&data_dir.join("packs").join("anon_funds_zcash"));
+            let (active_scopes, pending_proposals, ledger_corrupt) =
+                read_only_rail_grant_counts(&path, &["zcash", "orchard"]);
+            let tor_policy = tor_policy_posture(eff_profile, ctx.offline_session_enforced, tor_ready);
+            Ok(json!({
+                "domain": "private_funds",
+                "rail": "zcash_orchard",
+                "protocol": "Orchard",
+                "vaultFormat": "isolated_zip32_sqlcipher",
+                "railPosture": {
+                    "mainnet": "audit_locked_testnet_beta_only",
+                    "testnet": "testnet_beta_live",
+                },
+                "supportedNetworks": ["Testnet Beta"],
+                "transparentSpendsBlocked": true,
+                "saplingSpendsSupported": false,
+                "localState": {
+                    "sqlcipherVaultExists": zcash_vault_exists,
+                    "runtimePackExists": runtime_pack_exists,
+                    "ledgerCorrupt": ledger_corrupt,
+                },
+                "activeGrantScopes": active_scopes,
+                "pendingProposalCount": pending_proposals,
+                "torSyncPosture": {
+                    "syncBackends": ["lightwalletd", "Zaino"],
+                    "policy": tor_policy,
+                },
+                "ownerConfirmationRequired": true,
+                "ownerConfirmationNote": concat!(
+                    "Shielding, spending, and signing on Zcash Orchard require explicit human ",
+                    "Owner Presence and Clear-Sign confirmation inside Cloak Private Funds. ",
+                    "Isolated ZIP-32 seeds, viewing keys, SQLCipher keys, and balances are never ",
+                    "opened or readable over MCP."
+                ),
+                "zeroSecretBoundary": true,
+                "zeroNetworkEgress": true,
+            }))
         }
         _ => Err((404, "unknown_tool", format!("Unknown Private Funds MCP tool '{name}'."))),
     }
