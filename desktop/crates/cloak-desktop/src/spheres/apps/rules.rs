@@ -1,5 +1,8 @@
 //! Connected Apps -> Apps & Rules sub-tab: Cloak Incognito hero, Quick Connect, 14 live
-//! coding-agent wirers, Hermes migration & Remote MCP leases, Secret Firewall, and Neural PII.
+//! coding-agent wirers, Per-App Spending Caps, Hermes migration & Remote MCP leases,
+//! Secret Firewall, and Neural PII.
+
+mod spending;
 
 use super::break_ui::preview_remote_leases;
 use super::state::{
@@ -23,6 +26,7 @@ use cloak_core::remote_mcp::{
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::storage;
+use cloak_desktop_service::domains::boundless_sessions::cloud_route_compatibility_for_app;
 use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::{
     ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
@@ -597,14 +601,31 @@ impl WorkspaceWindow {
             .standalone(share_card, cx)
             .section_sub("apps-hermes-10x-card", "Hermes Agent · Migration & Remote MCP",
                 "Comment-preserving config.yaml wiring, $0 local auxiliary split, and bounded persistent remote leases.", cx);
-        page = self.add_hermes(page, ui, (stamp, paused, port, mode == BreakUiMode::WorstCase, can_mut), leases, cx)
+        page = self
+            .add_hermes(
+                page,
+                ui,
+                (stamp, paused, port, mode == BreakUiMode::WorstCase, can_mut),
+                leases,
+                cx,
+            )
             .standalone(wirer_hdr, cx)
-            .when(!boundless.is_empty(), |b| b.bare_section("apps-boundless-task-sessions", cx).rows(boundless))
-            .when_some(store_notice(&ui.scan_snap.apps_error, normal, cx), |b, n| b.standalone(n, cx))
+            .when(!boundless.is_empty(), |b| {
+                b.bare_section("apps-boundless-task-sessions", cx)
+                    .rows(boundless)
+            })
+            .when_some(
+                store_notice(&ui.scan_snap.apps_error, normal, cx),
+                |b, n| b.standalone(n, cx),
+            )
             .bare_section("apps-14-wirers-group", cx)
             .empty_fallback("No coding tools detected on PATH yet.")
-            .rows(self.wirer_rows(ui, tools, can_mut, paused, cx))
-            .when_some(store_notice(&ui.firewall_policy_error, normal, cx), |b, n| b.standalone(n, cx))
+            .rows(self.wirer_rows(ui, tools, can_mut, paused, cx));
+        page = self
+            .add_per_app_spending(page, ui, tools, (stamp, can_mut), window, cx)
+            .when_some(store_notice(&ui.firewall_policy_error, normal, cx), |b, n| {
+                b.standalone(n, cx)
+            })
             .section_sub("apps-firewall-neural-group", "Secret Firewall & Neural PII",
                 "Automatic secret blocking and reversible local PII masking before requests leave this device.", cx);
         self.add_firewall(page, ui, stamp, can_mut, cx)
@@ -1034,7 +1055,9 @@ impl WorkspaceWindow {
                 kind_if(cloud.token_tor),
                 !can_mut || !cloud.can_toggle_tor,
                 move |t, cx| {
-                    let _ = t.service.cloud_routing_set_tor(next_tor);
+                    if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
+                        t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                    }
                     t.refresh_all_stores(cx);
                     t.sync_native_tray_state(cx);
                 },
@@ -1085,6 +1108,9 @@ impl WorkspaceWindow {
         );
         b = b
             .sub(format!("Cloud Routing · {r_lbl}"), status, hdr_ctrl, cx)
+            .when_some(spending::quick_connect_policy_banner(&cloud, cx), |b, n| {
+                b.row(n)
+            })
             .row(prov_row)
             .sub("Transport & Allowance", allow_sub, allow_ctrl, cx);
         if ui.quick_connect_custom_cap_open {
@@ -1120,63 +1146,88 @@ impl WorkspaceWindow {
                 row.is_some_and(|r| r.wired),
                 row.and_then(|r| r.registration),
             );
-            let (target, t_lbl) = (
-                cloud_route_effective_for_tool(tid, route),
-                cloud_route_short_label(cloud_route_effective_for_tool(tid, route)),
-            );
+            let compat = cloud_route_compatibility_for_app(tid, route);
+            let alt = compat.suggested_alternatives.first().copied();
+            let target = if compat.compatible {
+                cloud_route_effective_for_tool(tid, route)
+            } else {
+                alt.unwrap_or(route)
+            };
+            let t_lbl = cloud_route_short_label(target);
             let matched = wired
+                && compat.compatible
                 && row.is_some_and(|r| {
                     !r.per_app_local_only && !r.per_app_paused && r.configured_route == Some(target)
                 });
-            if det && !wired {
+            if det && !wired && compat.compatible {
                 unconn.push(tid);
             }
             let mut detail = row
                 .filter(|r| r.detected)
                 .map(|r| Format::middle_truncate(&r.path, 42))
                 .unwrap_or_else(|| hint.to_owned());
+            if let Some(reason) = compat.reason.as_deref() {
+                detail.push_str(&format!(" · {reason}"));
+            }
             if let Some(cap) = row.and_then(|r| r.daily_limit_micro_usd) {
                 detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
             }
-            let (pl, pt) = match (matched, wired, det) {
-                (true, ..) => (t_lbl, NoticeTone::LiveGreen),
-                (_, true, _) => ("Wired", NoticeTone::InfoBlue),
-                (_, _, true) => ("Detected", NoticeTone::Neutral),
+            let (pl, pt) = match (compat.compatible, matched, wired, det) {
+                (false, ..) => ("Incompatible", NoticeTone::SecurityOrange),
+                (true, true, ..) => (t_lbl, NoticeTone::LiveGreen),
+                (true, _, true, _) => ("Wired", NoticeTone::InfoBlue),
+                (true, _, _, true) => ("Detected", NoticeTone::Neutral),
                 _ => ("Not installed", NoticeTone::Neutral),
             };
             let act: AnyElement = if matched {
                 StatusPill::label("Connected", NoticeTone::LiveGreen, cx).into_any_element()
             } else {
-                let (id, lbl, k, ch) = if wired {
+                let (id, lbl, k, ch, chosen_route) = if wired {
                     (
                         format!("qc-switch-{tid}"),
                         format!("Use {t_lbl}"),
-                        Btn::Primary,
+                        if compat.compatible {
+                            Btn::Primary
+                        } else {
+                            Btn::Ghost
+                        },
                         ToolChange::SwitchRoute { route: target },
+                        target,
                     )
                 } else {
-                    let l = Format::pick(
-                        ui.wire_tool == Some(tid),
-                        "Connecting…",
-                        Format::pick(det, "Connect", "Wire Config"),
-                    );
+                    let l = if !compat.compatible {
+                        format!("Connect via {t_lbl}")
+                    } else {
+                        Format::pick(
+                            ui.wire_tool == Some(tid),
+                            "Connecting…",
+                            Format::pick(det, "Connect", "Wire Config"),
+                        )
+                        .into()
+                    };
                     (
                         format!("qc-connect-{tid}"),
-                        l.into(),
-                        kind_if(det),
+                        l,
+                        kind_if(det && compat.compatible),
                         ToolChange::WireCloud {
                             route: target,
                             daily_cap: None,
                         },
+                        target,
                     )
                 };
                 Btn::view(
                     id,
                     lbl,
                     k,
-                    !can_mut || w_busy || cloud.blocked,
+                    !can_mut || w_busy || cloud.blocked || (!compat.compatible && alt.is_none()),
                     move |t, cx| {
-                        let _ = t.service.cloud_routing_set_enabled(true, Some(route));
+                        if let Err(e) = t
+                            .service
+                            .cloud_routing_set_enabled(true, Some(chosen_route))
+                        {
+                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                        }
                         t.dispatch_tool_change(tid, ch.clone(), reg, cx);
                     },
                     cx,

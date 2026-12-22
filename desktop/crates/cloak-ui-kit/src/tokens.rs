@@ -141,7 +141,7 @@ impl NoticeTone {
         if dark { d } else { l }
     }
 
-    pub(crate) fn border_color(self, cx: &App) -> Rgba {
+    pub fn border_color(self, cx: &App) -> Rgba {
         rgb(self.border_hex(cx.theme().is_dark()))
     }
 }

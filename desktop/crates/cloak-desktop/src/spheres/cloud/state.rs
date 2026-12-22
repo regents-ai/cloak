@@ -268,7 +268,7 @@ default_struct! {
     pub bridge_pending_burns_count: usize,
     pub bridge_journal_note: Option<String>,
 
-    pub csv_export_preview_open: bool,
+    pub csv_export_op: AsyncSlot,
     pub hydrated_from_config: bool,
     pub token_tor: bool = true,
     pub orbio_tor: bool,
@@ -559,6 +559,7 @@ impl CloudUiState {
         self.provider_key.cancel();
         self.vault_op.cancel();
         self.vault_scan.cancel();
+        self.csv_export_op.cancel();
         if let Some(slot) = self.pending_vault_passphrase.take()
             && let Ok(mut g) = slot.lock()
         {

@@ -1,9 +1,12 @@
 //! Connected Apps -> Live Activity (recent Door requests + SQLite ledger) and Permissions
 //! (`permissions/grants.json` + Independently Authoritative MCP Authz Matrix).
 
+mod inspector;
+mod routing_map;
+
 use super::break_ui::{LiveActivityRow, build_extra_activity_rows, preview_perm_grants};
 use super::state::{
-    AppsPostureStamp, AppsUiState, Slot, load_permission_grants_readonly,
+    AppsPostureStamp, AppsUiState, LiveActivityViewMode, Slot, load_permission_grants_readonly,
     reject_store_and_lock_symlink, store_notice,
 };
 use crate::integration_shell::PostureRequirement;
@@ -27,7 +30,6 @@ use std::sync::OnceLock;
 use uuid::Uuid;
 
 const MATRIX_JSON: &str = include_str!("../../../../../../reference/mcp-authz-matrix.v1.json");
-const NOT_FOUND: &str = "Request not found in recent activity";
 const CATS: &[(&str, &str)] = &[
     ("All", "All"),
     ("Firewall", "Firewall"),
@@ -272,55 +274,6 @@ impl WorkspaceWindow {
         }
     }
 
-    fn render_inspected(
-        &self,
-        id: Uuid,
-        recent: &[ActivityEntryDto],
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let req = recent.iter().find(|r| r.id == id);
-        self.apps_ui_mut(cx).selected_item_id = req.map(|_| id.to_string());
-        let detail = match req.map(door_row) {
-            Some(r) => {
-                let desc = format!(
-                    "{} · {} · {} · {}",
-                    r.source, r.title, r.detail, r.timestamp_label
-                );
-                let rows = [
-                    Row::kv_sub(r.source, r.title, r.detail, cx),
-                    Row::kv_sub("Request", id.to_string(), r.timestamp_label, cx),
-                ];
-                UiSurface::group_rows("apps-inspected-request", rows, cx)
-                    .role(Role::Group)
-                    .aria_label(format!("Request {id}"))
-                    .aria_description(desc)
-                    .test_support()
-                    .into_any_element()
-            }
-            None => PostureBanner::new(NoticeTone::Neutral, NOT_FOUND)
-                .body("Return to Live Activity to see the latest requests.")
-                .render(cx)
-                .id("apps-missing-request")
-                .role(Role::Status)
-                .aria_label(NOT_FOUND)
-                .test_support()
-                .into_any_element(),
-        };
-        let back = Btn::v_ghost(
-            "apps-show-all-activity",
-            "Back to Live Activity",
-            |t, cx| {
-                t.update_apps_ui(cx, AppsUiState::clear_request_inspection);
-            },
-            cx,
-        );
-        v_flex()
-            .gap_3()
-            .child(detail)
-            .child(back)
-            .into_any_element()
-    }
-
     fn load_activity_rows(
         &self,
         ui: &AppsUiState,
@@ -393,7 +346,38 @@ impl WorkspaceWindow {
         if let Some(id) = ui.pending_inspect_request_id
             && mode == BreakUiMode::Normal
         {
-            return self.render_inspected(id, &recent, cx);
+            let routing = self
+                .service
+                .door_routing_map_snapshot(stamp.service_generation)
+                .ok();
+            return self.render_privacy_inspector(id, &recent, routing.as_ref(), cx);
+        }
+        let view_tabs = SectionTabs::view_choices(
+            "act-view",
+            &[
+                (LiveActivityViewMode::Events, "Events"),
+                (LiveActivityViewMode::Routing, "Routing"),
+            ],
+            ui.activity_view_mode,
+            |t, v, cx| t.update_apps_ui(cx, |st| st.activity_view_mode = v),
+            cx,
+        );
+        if ui.activity_view_mode == LiveActivityViewMode::Routing {
+            let sub =
+                format!("Live paths, fallbacks & Privacy Shield · Cloak Door port {door_port}");
+            let header = PageHeader::new("Live Routing Map")
+                .compact()
+                .subtitle(sub)
+                .right(view_tabs)
+                .render(cx);
+            return v_flex()
+                .id("apps-live-activity-surface")
+                .size_full()
+                .min_w_0()
+                .gap_3()
+                .child(header)
+                .child(self.render_routing_map_view(stamp, mode, cx))
+                .into_any_element();
         }
         let live_rows = if mode != BreakUiMode::Normal {
             Vec::new()
@@ -443,7 +427,13 @@ impl WorkspaceWindow {
         let header = PageHeader::new(title)
             .compact()
             .subtitle(sub)
-            .right(Btn::pair(choices, search_field))
+            .right(
+                UiSurface::row_wrap()
+                    .gap_1p5()
+                    .child(view_tabs)
+                    .child(choices)
+                    .child(search_field),
+            )
             .render(cx);
         let empty = EmptyState::new(
             "apps-activity-empty",

@@ -58,7 +58,7 @@ use cloak_core::{
 use cloak_desktop_service::{DesktopService, TurnNearProof};
 use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone,
+    ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
     PostureBanner, Row, SectionTabs, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
@@ -2333,14 +2333,44 @@ impl WorkspaceWindow {
                 schema.subtitle
             ),
         };
+        let cooldowns = self.service.door_provider_cooldowns();
+        let (cooldown_pill, busy_models) = super::overview::resolve_detail_cooldown(
+            schema,
+            ui,
+            stamp,
+            &cooldowns,
+            self.break_ui_mode(cx),
+        );
         let content = UiSurface::col()
             .flex_shrink_0()
             .gap_4()
             .when_else(
                 schema.key == CloudProviderKey::Boundless,
-                |el| el.child(self.boundless_header(ui.boundless_method, cx)),
-                |el| el.child(UiSurface::section_header(schema.display_name.clone(), Some(header_sub.into()), cx)),
+                |el| {
+                    el.child(self.boundless_header(ui.boundless_method, cx))
+                        .child(
+                            UiSurface::row_wrap()
+                                .gap_2()
+                                .child(UiSurface::quiet("Live Door status:", cx))
+                                .child(cooldown_pill.pill(cx)),
+                        )
+                },
+                |el| {
+                    el.child(
+                        PageHeader::new(schema.display_name.clone())
+                            .compact()
+                            .subtitle(header_sub)
+                            .right(cooldown_pill.pill(cx))
+                            .render(cx),
+                    )
+                },
             )
+            .when(!busy_models.is_empty(), |el| {
+                el.child(UiSurface::quiet(
+                    format!("Model cooldowns active: {}", busy_models.join(" · ")),
+                    cx,
+                ))
+            })
             .when(self.break_ui_mode(cx) == BreakUiMode::WorstCase, |el| {
                 el.child(
                     provider_error_card(10., cx)

@@ -9,7 +9,7 @@ use cloak_core::provider_registry::{
     EvaluatedProviderMode, ExecutionLocation, PlaintextAccess, PrivacyTagMeta, ProviderDefinition,
     ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
-use cloak_core::security_profile::{PlatformKind, SecurityProfile};
+use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CloudTab {
@@ -184,6 +184,56 @@ impl CloudProviderKey {
                 OpenGradientTab::VerifiedX402 => "opengradient_verified",
             },
             _ => self.catalog_ids()[0],
+        }
+    }
+
+    pub const fn door_routes(self) -> &'static [DoorRoute] {
+        match self {
+            Self::Zkapi => &[DoorRoute::Zkapi],
+            Self::Near => &[DoorRoute::Near],
+            Self::Phala => &[DoorRoute::Phala],
+            Self::Orbio => &[DoorRoute::OrbioIncognito, DoorRoute::OrbioGateway],
+            Self::OpenGradient => &[
+                DoorRoute::OpenGradientPrivate,
+                DoorRoute::OpenGradientVerified,
+            ],
+            Self::Venice => &[DoorRoute::Venice],
+            Self::Surplus => &[DoorRoute::Surplus],
+            Self::Pearl => &[DoorRoute::Pearl],
+            Self::Boundless => &[
+                DoorRoute::BoundlessX402,
+                DoorRoute::Tempo,
+                DoorRoute::BoundlessKey,
+            ],
+            Self::PrimeInference => &[DoorRoute::PrimeInference],
+            Self::OpenRouter => &[DoorRoute::OpenRouter],
+            Self::Engy => &[DoorRoute::Engy],
+            Self::DeepInfra => &[DoorRoute::DeepInfra],
+            Self::AkashMl => &[DoorRoute::AkashMl],
+            Self::Malibu => &[DoorRoute::Malibu],
+            Self::Antseed => &[DoorRoute::Antseed],
+            Self::Chutes => &[DoorRoute::Chutes],
+            Self::Blackthorn => &[DoorRoute::Blackthorn],
+            Self::Gray => &[DoorRoute::Gray],
+        }
+    }
+
+    pub const fn active_door_route(self, ui: &CloudUiState) -> DoorRoute {
+        match self {
+            Self::Boundless => match ui.boundless_method {
+                BoundlessMethod::Base => DoorRoute::BoundlessX402,
+                BoundlessMethod::Tempo => DoorRoute::Tempo,
+                BoundlessMethod::ApiKey => DoorRoute::BoundlessKey,
+            },
+            Self::Orbio => match ui.orbio_mode {
+                OrbioModeTab::Incognito => DoorRoute::OrbioIncognito,
+                OrbioModeTab::Gateway => DoorRoute::OrbioGateway,
+            },
+            Self::OpenGradient => match ui.og_mode {
+                OpenGradientTab::PrivateOhttp => DoorRoute::OpenGradientPrivate,
+                OpenGradientTab::VerifiedX402 => DoorRoute::OpenGradientVerified,
+            },
+            _ => self.door_routes()[0],
         }
     }
 }

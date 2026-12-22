@@ -369,7 +369,7 @@ impl UiSurface {
         Self::quiet(text, cx).wrap_safe()
     }
 
-    pub(crate) fn quiet_trunc(text: impl Into<SharedString>, cx: &App) -> Div {
+    pub fn quiet_trunc(text: impl Into<SharedString>, cx: &App) -> Div {
         Self::quiet(text, cx).min_w_0().truncate()
     }
 
@@ -1030,18 +1030,35 @@ impl MeterCard {
     }
 
     pub fn bar(pct: u64, tone: NoticeTone, cx: &App) -> Div {
-        let fill = div()
-            .h_full()
-            .w(relative(pct.min(100) as f32 / 100.0))
-            .rounded_full()
-            .bg(tone.border_color(cx));
-        div()
+        Self::spend_bar(pct, 0, tone, cx)
+    }
+
+    pub fn spend_bar(spent_pct: u64, held_pct: u64, tone: NoticeTone, cx: &App) -> Div {
+        let spent = spent_pct.min(100);
+        let held = held_pct.min(100u64.saturating_sub(spent));
+        let hold_col: Hsla = NoticeTone::SecurityOrange.border_color(cx).into();
+        h_flex()
             .w_full()
             .h(px(4.))
             .rounded_full()
             .bg(cx.theme().border)
             .overflow_hidden()
-            .child(fill)
+            .when(spent > 0, |row| {
+                row.child(
+                    div()
+                        .h_full()
+                        .w(relative(spent as f32 / 100.0))
+                        .bg(tone.border_color(cx)),
+                )
+            })
+            .when(held > 0, |row| {
+                row.child(
+                    div()
+                        .h_full()
+                        .w(relative(held as f32 / 100.0))
+                        .bg(hold_col.opacity(0.65)),
+                )
+            })
     }
 
     pub fn linear(
@@ -1898,11 +1915,23 @@ impl TierStrategy {
     }
 }
 
-/// Live provider health / cooldown status for an entry in [`WaterfallTierList`].
+/// Live provider health / cooldown status for provider cards, headers, and [`WaterfallTierList`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum TierCooldown {
     #[default]
     Ready,
+    Healthy,
+    Idle,
+    Busy {
+        remaining: SharedString,
+        detail: Option<SharedString>,
+    },
+    FundingRequired {
+        remaining: Option<SharedString>,
+    },
+    Unavailable {
+        remaining: Option<SharedString>,
+    },
     Cooldown {
         remaining: SharedString,
         reason: Option<SharedString>,
@@ -1912,9 +1941,32 @@ pub enum TierCooldown {
 }
 
 impl TierCooldown {
-    fn pill(&self, cx: &App) -> Div {
+    pub fn pill(&self, cx: &App) -> Div {
         match self {
             Self::Ready => StatusPill::label("Ready", NoticeTone::LiveGreen, cx),
+            Self::Healthy => StatusPill::label("Healthy", NoticeTone::LiveGreen, cx),
+            Self::Idle => StatusPill::label("Idle", NoticeTone::Neutral, cx),
+            Self::Busy { remaining, detail } => {
+                let text = match detail {
+                    Some(d) if !d.is_empty() => format!("Busy · {remaining} ({d})"),
+                    _ => format!("Busy · {remaining}"),
+                };
+                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
+            }
+            Self::FundingRequired { remaining } => {
+                let text = match remaining {
+                    Some(r) if !r.is_empty() => format!("Funding required · {r}"),
+                    _ => "Funding required".into(),
+                };
+                StatusPill::label(text, NoticeTone::SecurityOrange, cx)
+            }
+            Self::Unavailable { remaining } => {
+                let text = match remaining {
+                    Some(r) if !r.is_empty() => format!("Temporarily unavailable · {r}"),
+                    _ => "Temporarily unavailable".into(),
+                };
+                StatusPill::label(text, NoticeTone::ErrorRed, cx)
+            }
             Self::Cooldown { remaining, reason } => {
                 let text = match reason {
                     Some(r) if !r.is_empty() => format!("Cooldown {remaining} · {r}"),

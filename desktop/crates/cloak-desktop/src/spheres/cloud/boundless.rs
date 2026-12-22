@@ -196,17 +196,8 @@ fn usdc(amount: u64) -> String {
 }
 
 fn parse_usd_to_micros(raw: &str) -> Option<u64> {
-    let trimmed = raw.trim().trim_start_matches('$').trim();
-    let val: f64 = (!trimmed.is_empty())
-        .then(|| trimmed.parse().ok())
-        .flatten()?;
-    if !val.is_finite() || val <= 0.0 || val > 1000.0 {
-        return None;
-    }
-    let micros = (val * 1_000_000.0).round() as u64;
-    (1_000..=cloak_core::boundless::PROTOCOL_MAX_MICRO_USD)
-        .contains(&micros)
-        .then_some(micros)
+    cloak_core::spend_guard::parse_usd_to_micro(raw)
+        .filter(|m| (1_000..=cloak_core::boundless::PROTOCOL_MAX_MICRO_USD).contains(m))
 }
 
 fn format_quote_countdown(expires: u64) -> String {

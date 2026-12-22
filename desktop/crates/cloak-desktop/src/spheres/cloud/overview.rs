@@ -1,6 +1,9 @@
 //! Cloud & Credits Overview (`wallets`) + Virtualized Activity (`activity`) views.
 
-use super::break_ui::{build_cloud_activity_events, build_rail_balances, build_spend_series};
+mod analytics;
+pub(super) use self::analytics::resolve_detail_cooldown;
+
+use super::break_ui::build_spend_series;
 use super::schema::{
     CloudProviderKey, CloudProviderSchema, CloudTab, is_cloud_tab_allowed, tag_accent_hex,
     tag_marker,
@@ -21,10 +24,7 @@ use cloak_core::bridge::{
     ArcBridgeSnapshot, BridgeAsset, BridgeExecutionKind, CrossRailBridgePolicy,
     RelayBasePermitPayload, RelayBridgeQuote, is_valid_relay_request_id,
 };
-use cloak_core::cloud_usage::{
-    ActivityRangeFilter, CloudActivityEvent, CloudUsageStatus, build_cloud_spend_analytics,
-    format_cloud_activity_csv,
-};
+use cloak_core::cloud_usage::ActivityRangeFilter;
 use cloak_core::credentials::{
     CredentialError, EncryptedCredentialStore, WalletSigningKey as SecretBuf,
 };
@@ -41,10 +41,11 @@ use cloak_core::storage::{
 use cloak_core::trust_bundle::decode_standard_base64;
 use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid_evm_address};
 use cloak_desktop_service::ServiceSnapshot;
+use cloak_desktop_service::domains::types::ProviderCooldownSnapshot;
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, MetricItem, MetricStrip,
-    NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, ThemeTokens, TierCooldown,
-    TierStrategy, UiSurface, VirtualList, WaterfallEntry, WaterfallTier, WaterfallTierList,
+    BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, NoticeTone, PageHeader,
+    PostureBanner, Row, SectionTabs, TierStrategy, UiSurface, VirtualList, WaterfallEntry,
+    WaterfallTier, WaterfallTierList,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
@@ -588,10 +589,9 @@ fn inspect_vault_and_backups_readonly(data_dir: &Path) -> VaultDiskReport {
 
 fn inspect_keystore(data_dir: &Path, report: &mut VaultDiskReport) -> Result<(), String> {
     let path = data_dir.join("credentials.enc");
-    match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Keystore unreadable: {}", redacted_error(e))),
-        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+    let Some(bytes) = (match EncryptedCredentialStore::read_sealed_if_present(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
             report.symlink_refused += 1;
             report
                 .corrupt_details
@@ -601,11 +601,8 @@ fn inspect_keystore(data_dir: &Path, report: &mut VaultDiskReport) -> Result<(),
             report.keystore_corrupt = true;
             return Ok(());
         }
-        Ok(_) => {}
-    }
-    let Some(bytes) = EncryptedCredentialStore::read_sealed_if_present(&path)
-        .map_err(|e| format!("Keystore rejected: {}", redacted_error(e)))?
-    else {
+        Err(e) => return Err(format!("Keystore rejected: {}", redacted_error(e))),
+    }) else {
         return Ok(());
     };
     let backing = SecretStore::envelope_backing(&bytes).map_or("Unknown", |b| b.label());
@@ -729,60 +726,6 @@ impl CloudUiState {
         self.cancel_bridge_quote();
         self.bridge_live_quote = None;
     }
-}
-
-fn waterfall_entry_cooldown(
-    key: CloudProviderKey,
-    disabled: bool,
-    via_tor: bool,
-    ui: &CloudUiState,
-    stamp: CloudPostureStamp,
-    break_mode: BreakUiMode,
-) -> TierCooldown {
-    if disabled {
-        return TierCooldown::Disabled;
-    }
-    if via_tor && !stamp.tor_available {
-        return TierCooldown::Degraded("Tor off".into());
-    }
-    if let Some(rep) = ui
-        .provider_health
-        .get(&key)
-        .filter(|r| r.stamp == stamp && !r.ok)
-    {
-        let low = rep.summary.to_ascii_lowercase();
-        let cd = |secs, reason: &'static str| TierCooldown::Cooldown {
-            remaining: Format::countdown(secs).into(),
-            reason: Some(reason.into()),
-        };
-        return if low.contains("429") || low.contains("rate limit") {
-            cd(60, "Rate limited")
-        } else if low.contains("402") || low.contains("credit") {
-            cd(300, "Funding")
-        } else if ["502", "503", "504", "unreachable"]
-            .iter()
-            .any(|k| low.contains(k))
-        {
-            cd(120, "Unavailable")
-        } else {
-            TierCooldown::Degraded(Format::end_truncate(&rep.summary, 28).into())
-        };
-    }
-    if break_mode == BreakUiMode::WorstCase {
-        if key == CloudProviderKey::Venice {
-            return TierCooldown::Cooldown {
-                remaining: Format::countdown(45).into(),
-                reason: Some("Model busy".into()),
-            };
-        }
-        if key == CloudProviderKey::OpenRouter {
-            return TierCooldown::Cooldown {
-                remaining: Format::countdown(300).into(),
-                reason: Some("Funding".into()),
-            };
-        }
-    }
-    TierCooldown::Ready
 }
 
 impl WorkspaceWindow {
@@ -1203,14 +1146,19 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         self.ensure_cloud_session_observer(cx);
-        if !ui.bridge_journal_loaded && !self.is_any_break_ui_active(cx) {
-            self.trigger_bridge_journal_scan(cx);
+        if !self.session.read(cx).locked && !self.is_any_break_ui_active(cx) {
+            if !ui.bridge_journal_loaded {
+                self.trigger_bridge_journal_scan(cx);
+            }
+            if !ui.vault_snapshot.loaded && !ui.vault_scan.busy {
+                self.trigger_cloud_vault_scan(false, cx);
+            }
         }
         let (now, break_mode, dark) = (Utc::now(), self.break_ui_mode(cx), cx.theme().is_dark());
-        let rails = build_rail_balances(break_mode);
-        let events = self.cloud_activity_events(break_mode);
-        let analytics = build_cloud_spend_analytics(&events, ui.analytics_range, None, now);
-        let chart_points = build_spend_series(&events, ui.analytics_range, now);
+        let cooldowns = self.service.door_provider_cooldowns();
+        let rail_snap = self.cloud_rail_balances_for_mode(break_mode);
+        let act_snap = self.cloud_activity_snapshot_for_mode(ui.analytics_range, break_mode);
+        let chart_points = build_spend_series(&act_snap.events, ui.analytics_range, now);
 
         let selected_vec: Vec<_> = ui.selected_tags.iter().copied().collect();
         let mut filtered: Vec<_> = schemas
@@ -1226,8 +1174,10 @@ impl WorkspaceWindow {
         let allowed_count = filtered.len();
         filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
 
-        let range_controls = Btn::pair(
-            SectionTabs::view_choices(
+        let cur_range = ui.analytics_range;
+        let range_controls = UiSurface::row_wrap()
+            .gap_1()
+            .child(SectionTabs::view_choices(
                 "range",
                 &[
                     (ActivityRangeFilter::Today, "Today"),
@@ -1235,22 +1185,26 @@ impl WorkspaceWindow {
                     (ActivityRangeFilter::ThirtyDays, "30d"),
                     (ActivityRangeFilter::All, "All"),
                 ],
-                ui.analytics_range,
+                cur_range,
                 |this, rng, cx| this.update_cloud_ui(cx, |st| st.analytics_range = rng),
                 cx,
-            ),
-            Btn::v_ghost(
-                "cloud-export-csv-preview",
-                "Export CSV",
-                |this, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        st.csv_export_preview_open = !st.csv_export_preview_open
-                    });
-                },
+            ))
+            .child(Btn::view(
+                "cloud-export-csv-file",
+                Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
+                Btn::Ghost,
+                ui.csv_export_op.busy || act_snap.events.is_empty(),
+                move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
                 cx,
-            ),
-        )
-        .gap_1();
+            ))
+            .child(Btn::view(
+                "cloud-copy-csv-btn",
+                "Copy CSV",
+                Btn::Ghost,
+                act_snap.events.is_empty(),
+                move |this, cx| this.copy_cloud_csv_to_clipboard(cur_range, cx),
+                cx,
+            ));
 
         let tags = UiSurface::row_wrap()
             .id("cloud-privacy-taxonomy-bar")
@@ -1285,68 +1239,47 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ))
-            .child(VirtualList::or_empty(
-                rails.is_empty(),
-                Format::pick(break_mode == BreakUiMode::Normal, "Pending live wallet & credit sync", "No funded cloud rails"),
-                Format::pick(
-                    break_mode == BreakUiMode::Normal,
-                    "No live cloud wallet balances synced yet. Connect a self-custodial rail or API key to inspect balances.",
-                    "Configure an API key or fund a self-custodial rail below.",
-                ),
-                cx,
-                |cx| {
-                    MetricStrip::render(
-                        rails.iter().enumerate().map(|(ix, r)| {
-                            let scope = Format::pick(
-                                r.separate_from_wallet,
-                                "Account Credit",
-                                "Wallet Rail",
-                            );
-                            let item = MetricItem::new(
-                                format!("{} · {} ({scope})", r.rail_name, r.asset_label),
-                                r.amount_display.clone(),
-                            )
-                            .subtitle(Format::end_truncate(&r.note, 56));
-                            if ix == 0 { item.primary() } else { item }
-                        }),
-                        cx,
-                    )
-                },
+            .child(analytics::render_rail_balance_groups(
+                &rail_snap, break_mode, cx,
             ))
             .child(
                 PageHeader::new("Spend Analytics")
                     .compact()
-                    .subtitle(format!(
-                        "{} · Wallet {} · Account {} · DIEM {}",
-                        Format::plural(analytics.total_turns, "turn", "turns"),
-                        Format::usd_micros(analytics.wallet_stablecoins_micro_usd),
-                        Format::usd_micros(analytics.account_credits_micro_usd),
-                        Format::usd_micros(analytics.diem_credits_micro_usd)
-                    ))
+                    .subtitle(analytics::retention_scope_label(&act_snap))
                     .right(range_controls)
                     .render(cx),
             )
+            .child(analytics::render_spend_breakdown_strip(&act_snap, cx))
             .child(
                 UiSurface::group_box("cloud-spend-chart-group", cx)
                     .p_3()
                     .gap_2()
-                    .when(analytics.unresolved_turns > 0, |el| {
+                    .when(act_snap.analytics.unresolved_turns > 0, |el| {
                         el.child(
                             PostureBanner::new(
                                 NoticeTone::SecurityOrange,
                                 format!(
                                     "{} with unresolved cost",
-                                    Format::plural(analytics.unresolved_turns, "turn", "turns")
+                                    Format::plural(
+                                        act_snap.analytics.unresolved_turns,
+                                        "turn",
+                                        "turns"
+                                    )
                                 ),
                             )
-                            .body("Interrupted or unpriced turns stay unresolved and never fake $0.")
+                            .body(
+                                "Interrupted or unpriced turns stay unresolved and never fake $0.",
+                            )
                             .render(cx),
                         )
                     })
-                    .when(analytics.total_turns == 0, |el| {
-                        el.child(UiSurface::quiet("No cloud spend recorded in this range yet.", cx))
+                    .when(act_snap.events.is_empty(), |el| {
+                        el.child(UiSurface::quiet(
+                            "No cloud spend recorded in this range yet.",
+                            cx,
+                        ))
                     })
-                    .when(analytics.total_turns > 0, |el| {
+                    .when(!act_snap.events.is_empty(), |el| {
                         el.child(
                             div().w_full().min_w_0().h(px(150.)).child(
                                 BarChart::new(chart_points)
@@ -1355,24 +1288,16 @@ impl WorkspaceWindow {
                                     .band(|p| p.label.clone())
                                     .value(|p| p.usd_f64)
                                     .tooltip_value(|p, v| {
-                                        format!("${v:.2} ({})", Format::plural(p.turns, "turn", "turns")).into()
+                                        format!(
+                                            "${v:.2} ({})",
+                                            Format::plural(p.turns, "turn", "turns")
+                                        )
+                                        .into()
                                     })
                                     .tick_margin(2)
                                     .appear(false),
                             ),
                         )
-                    })
-                    .when(ui.csv_export_preview_open, |el| {
-                        let recent = &analytics.recent_events;
-                        let sample = format_cloud_activity_csv(&recent[..recent.len().min(4)]);
-                        el.child(UiSurface::inset_text(
-                            format!(
-                                "15-column formula-safe CSV preview (zero prompts/keys):\n{}",
-                                Format::end_truncate(&sample, 420)
-                            ),
-                            true,
-                            cx,
-                        ))
                     }),
             )
             .child(
@@ -1391,7 +1316,14 @@ impl WorkspaceWindow {
                     ],
                     stamp.service_generation,
                     (190., 260., 10.),
-                    self.provider_cards(filtered, taxonomy, dark, cx),
+                    self.provider_cards(
+                        filtered,
+                        taxonomy,
+                        ui,
+                        &cooldowns,
+                        (stamp, break_mode, dark),
+                        cx,
+                    ),
                 )
                 .heading("Cloud Providers", Some(allowed_count))
                 .filter_bar(tags, !ui.selected_tags.is_empty(), move |_, cx| {
@@ -1400,7 +1332,9 @@ impl WorkspaceWindow {
                     });
                 }),
             )
-            .child(self.render_cloud_waterfall_section(ui, schemas, stamp, break_mode, cx))
+            .child(
+                self.render_cloud_waterfall_section(ui, schemas, stamp, &cooldowns, break_mode, cx),
+            )
             .child(self.render_cross_rail_bridge_card(ui, stamp, cx))
             .child(self.render_terms_and_vault_card(ui, cx));
         UiSurface::scroll_pane("cloud-overview-scroll").child(content)
@@ -1411,6 +1345,7 @@ impl WorkspaceWindow {
         ui: &CloudUiState,
         schemas: &[CloudProviderSchema],
         stamp: CloudPostureStamp,
+        cooldowns: &[ProviderCooldownSnapshot],
         break_mode: BreakUiMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1453,8 +1388,9 @@ impl WorkspaceWindow {
                     let disabled = !schema.platform_supported
                         || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
                     let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
-                    let cooldown =
-                        waterfall_entry_cooldown(key, disabled, via_tor, ui, stamp, break_mode);
+                    let cooldown = analytics::resolve_provider_cooldown(
+                        key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
+                    );
                     let pinned = matches!(
                         key,
                         CloudProviderKey::Pearl
@@ -1979,7 +1915,9 @@ impl WorkspaceWindow {
         &self,
         mut providers: Vec<&CloudProviderSchema>,
         taxonomy: &EvaluatedPrivacyTaxonomy,
-        dark: bool,
+        ui: &CloudUiState,
+        cooldowns: &[ProviderCooldownSnapshot],
+        (stamp, break_mode, dark): (CloudPostureStamp, BreakUiMode, bool),
         cx: &mut Context<Self>,
     ) -> Vec<(String, Stateful<Div>)> {
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
@@ -1988,6 +1926,12 @@ impl WorkspaceWindow {
             .into_iter()
             .map(|schema| {
                 let key = schema.key;
+                let disabled = !schema.platform_supported
+                    || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
+                let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
+                let cooldown = analytics::resolve_provider_cooldown(
+                    key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
+                );
                 let (card, actions) = gallery::card(
                     UiSurface::card(format!("provider-card-{}", key.id()), cx),
                     cx.weak_entity(),
@@ -2019,13 +1963,15 @@ impl WorkspaceWindow {
                     .child(
                         h_flex()
                             .gap_2()
+                            .items_center()
                             .min_w_0()
                             .child(super::cloud_provider_mark(key, 20., cx))
                             .child(
                                 UiSurface::heading_sm(schema.display_name.clone())
                                     .flex_1()
                                     .min_w_0(),
-                            ),
+                            )
+                            .child(cooldown.pill(cx)),
                     )
                     .child(UiSurface::quiet(schema.subtitle, cx))
                     .child(UiSurface::row_wrap().mt_auto().children(chips))
@@ -2035,24 +1981,39 @@ impl WorkspaceWindow {
             .collect()
     }
 
-    fn cloud_activity_events(&self, mode: BreakUiMode) -> Vec<CloudActivityEvent> {
-        if mode != BreakUiMode::Normal {
-            return build_cloud_activity_events(mode);
-        }
-        self.service
-            .boundless_activity()
-            .iter()
-            .map(CloudActivityEvent::from_spend_receipt)
-            .collect()
-    }
-
     pub(super) fn render_cloud_activity_tab(
         &self,
-        _ui: &CloudUiState,
+        ui: &CloudUiState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let evs = self.cloud_activity_events(self.break_ui_mode(cx));
-        let count = evs.len();
+        let cur_range = ui.analytics_range;
+        let snap = self.cloud_activity_snapshot_for_mode(cur_range, self.break_ui_mode(cx));
+        let count = snap.rows.len();
+        let controls = UiSurface::row_wrap()
+            .gap_1()
+            .child(SectionTabs::view_choices(
+                "act-range",
+                &[
+                    (ActivityRangeFilter::Today, "Today"),
+                    (ActivityRangeFilter::SevenDays, "7d"),
+                    (ActivityRangeFilter::ThirtyDays, "30d"),
+                    (ActivityRangeFilter::All, "All"),
+                ],
+                cur_range,
+                |this, rng, cx| this.update_cloud_ui(cx, |st| st.analytics_range = rng),
+                cx,
+            ))
+            .child(Btn::view(
+                "cloud-act-export-csv",
+                Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
+                Btn::Ghost,
+                ui.csv_export_op.busy || snap.events.is_empty(),
+                move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
+                cx,
+            ));
+        let scope_label = analytics::retention_scope_label(&snap);
+        let breakdown_strip = analytics::render_spend_breakdown_strip(&snap, cx);
+        let rows_data = snap.rows;
         v_flex()
             .id("cloud-activity-surface")
             .size_full()
@@ -2062,22 +2023,25 @@ impl WorkspaceWindow {
             .child(
                 PageHeader::new(format!(
                     "Cloud Activity Ledger ({})",
-                    Format::plural(count, "event", "events")
+                    Format::plural(count, "receipt", "receipts")
                 ))
                 .compact()
-                .subtitle("Virtualized metadata-only ledger (zero prompt text or API keys stored).")
-                .right(UiSurface::quiet("Virtualized · 0 pagination footers", cx))
+                .subtitle(format!(
+                    "{scope_label} · Metadata only (zero prompts or API keys)."
+                ))
+                .right(controls)
                 .render(cx),
             )
+            .child(breakdown_strip)
             .child(VirtualList::or_empty(
                 count == 0,
                 "No cloud activity recorded",
-                "Live cloud inference turns and settlement receipts appear here automatically.",
+                "Live cloud inference turns and settlement receipts across all providers appear here automatically.",
                 cx,
                 |cx| {
                     let rows = cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                         range
-                            .map(|ix| activity_row(ix, &evs[ix], cx))
+                            .map(|ix| analytics::render_cloud_receipt_row(ix, &rows_data[ix], cx))
                             .collect::<Vec<_>>()
                     });
                     VirtualList::flex(
@@ -2089,44 +2053,4 @@ impl WorkspaceWindow {
                 },
             ))
     }
-}
-
-fn activity_row(ix: usize, event: &CloudActivityEvent, cx: &App) -> AnyElement {
-    let cost = event
-        .compute_value_micro_usd
-        .map(Format::usd_micros)
-        .unwrap_or_else(|| "Cost unknown".into());
-    let status = match event.status {
-        CloudUsageStatus::Settled => "Settled",
-        CloudUsageStatus::Estimated => "Estimated",
-        CloudUsageStatus::Unresolved => "Pending",
-        CloudUsageStatus::Released => "Released",
-        CloudUsageStatus::Failed => "Stopped",
-    };
-    let right = h_flex()
-        .gap_2()
-        .items_center()
-        .child(UiSurface::quiet(status, cx))
-        .child(UiSurface::heading_xs(cost).font_features(ThemeTokens::tabular_nums()));
-    VirtualList::row(
-        ("cloud-act-row", ix),
-        48.0,
-        cx.theme().border,
-        format!(
-            "{} · {}",
-            event.rail_label,
-            Format::middle_truncate(&event.model, 36)
-        ),
-        Some(
-            format!(
-                "{} · {}",
-                Format::end_truncate(&event.app_name, 34),
-                event.timestamp.format("%b %d · %H:%M UTC")
-            )
-            .into(),
-        ),
-        right,
-        cx,
-    )
-    .into_any_element()
 }

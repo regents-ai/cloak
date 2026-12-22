@@ -129,6 +129,13 @@ impl OpSlot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LiveActivityViewMode {
+    #[default]
+    Events,
+    Routing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppsSubTab {
     #[default]
     AppsAndRules,
@@ -304,6 +311,8 @@ pub struct CodingToolUiRow {
     pub per_app_paused: bool,
     pub configured_route: Option<DoorRoute>,
     pub daily_limit_micro_usd: Option<u64>,
+    pub monthly_limit_micro_usd: Option<u64>,
+    pub per_request_limit_micro_usd: Option<u64>,
     pub request_count: u64,
     pub registration: Option<(Uuid, Uuid)>,
     pub unsaved: bool,
@@ -462,6 +471,7 @@ pub struct AppsUiState {
     pub scan_snap: ToolScanSnapshot,
     pub hermes_context_mcp_on_disk: bool,
     pub expanded_tool_preflight: Option<&'static str>,
+    pub expanded_spend_app: Option<Uuid>,
     pub hermes_cloud_audit: Option<(AppsPostureStamp, HermesCloudAuditReport)>,
     pub lease_ttl_minutes: u32,
     pub lease_allow_memory: bool,
@@ -479,6 +489,7 @@ pub struct AppsUiState {
     pub selected_domain_filter: Option<String>,
     pub approval_binding_drawer_open: bool,
     pub activity_category_filter: &'static str,
+    pub activity_view_mode: LiveActivityViewMode,
     pub pending_inspect_request_id: Option<Uuid>,
     pub cached_audit_key: Option<ActivityKey>,
     pub cached_audit_rows: Vec<LiveActivityRow>,
@@ -561,6 +572,7 @@ impl AppsUiState {
         self.cached_audit_rows.clear();
         self.agent_home_presence_gen = None;
         self.wire_tool = None;
+        self.expanded_spend_app = None;
         self.mcp_config_server_id = None;
         self.mcp_setup_draft = None;
         self.mcp_import_open = false;
@@ -580,13 +592,19 @@ impl AppsUiState {
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
-        let target = match sub.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        let sub_norm = sub.map(|s| s.trim().to_ascii_lowercase());
+        let routing_sub = matches!(
+            sub_norm.as_deref(),
+            Some("routing" | "routing-map" | "routing_map")
+        );
+        let target = match sub_norm.as_deref() {
             Some(
                 "agent-home" | "agent_home" | "home" | "proposals" | "inbox" | "packs" | "jobs",
             ) => AppsSubTab::AgentHome,
-            Some("activity" | "live-activity" | "live_activity" | "audit") => {
-                AppsSubTab::LiveActivity
-            }
+            Some(
+                "activity" | "live-activity" | "live_activity" | "audit" | "routing"
+                | "routing-map" | "routing_map",
+            ) => AppsSubTab::LiveActivity,
             Some("mcp-hub" | "mcp_hub" | "external-mcp" | "external_mcp") => AppsSubTab::McpHub,
             Some("permissions" | "mcp" | "matrix" | "authz") => AppsSubTab::Permissions,
             Some("rules" | "apps" | "apps-rules" | "wirers" | "hermes" | "") => {
@@ -598,6 +616,9 @@ impl AppsUiState {
         self.clear_request_inspection();
         self.active_tab = target;
         if target == AppsSubTab::LiveActivity {
+            if routing_sub {
+                self.activity_view_mode = LiveActivityViewMode::Routing;
+            }
             self.pending_inspect_request_id = item_id.and_then(|id| Uuid::parse_str(id).ok());
             self.selected_item_id = None;
         } else if let Some(id) = item_id.filter(|s| !s.is_empty()) {
@@ -1533,6 +1554,8 @@ pub fn scan_installed_tools_blocking(
                 per_app_paused: pol.is_some_and(|p| p.is_paused),
                 configured_route: pol.and_then(|p| p.route),
                 daily_limit_micro_usd: pol.and_then(|p| p.daily_limit_micro_usd),
+                monthly_limit_micro_usd: pol.and_then(|p| p.monthly_limit_micro_usd),
+                per_request_limit_micro_usd: pol.and_then(|p| p.per_request_limit_micro_usd),
                 request_count: matched.map_or(0, |a| a.saved.requests),
                 registration: matched.map(|a| (a.saved.id, a.revision)),
                 unsaved: matched.is_some_and(|a| pol != Some(&a.saved.policy)),
