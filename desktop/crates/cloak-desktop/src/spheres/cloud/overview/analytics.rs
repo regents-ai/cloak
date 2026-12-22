@@ -24,7 +24,6 @@ use cloak_ui_kit::{
     StatusPill, ThemeTokens, TierCooldown, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub(crate) fn provider_has_live_config(key: CloudProviderKey, ui: &CloudUiState) -> bool {
@@ -328,47 +327,47 @@ pub(crate) fn render_rail_balance_groups(
             .into_any_element();
     }
     let mut col = UiSurface::col().gap_2p5();
-    if !snap.wallet_rails.is_empty() {
-        let total = snap
-            .wallet_total_micro_usd
-            .map(|t| format!("Total {}", Format::usd_micros(t)));
+    let groups = [
+        (
+            "Self-Custodial Wallet Rails",
+            &snap.wallet_rails,
+            snap.wallet_total_micro_usd
+                .map(|t| format!("Total {}", Format::usd_micros(t))),
+            true,
+        ),
+        (
+            "Provider Account Credits",
+            &snap.account_credit_rails,
+            Some(
+                snap.account_credits_total_micro_usd
+                    .map(|t| format!("Account credits {}", Format::usd_micros(t)))
+                    .unwrap_or_else(|| "Separate from wallet rails".into()),
+            ),
+            false,
+        ),
+    ];
+    for (heading, rails, right, tabular) in groups {
+        if rails.is_empty() {
+            continue;
+        }
         col = col
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(UiSurface::heading_xs("Self-Custodial Wallet Rails"))
-                    .when_some(total, |r, t| {
-                        r.child(UiSurface::quiet(t, cx).font_features(ThemeTokens::tabular_nums()))
-                    }),
+                    .child(UiSurface::heading_xs(heading))
+                    .children(right.map(|t| {
+                        let q = UiSurface::quiet(t, cx);
+                        if tabular {
+                            q.font_features(ThemeTokens::tabular_nums())
+                        } else {
+                            q
+                        }
+                    })),
             )
             .child(MetricStrip::render(
-                snap.wallet_rails
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, r)| rail_metric_item(ix, r)),
-                cx,
-            ));
-    }
-    if !snap.account_credit_rails.is_empty() {
-        let total = snap
-            .account_credits_total_micro_usd
-            .map(|t| format!("Account credits {}", Format::usd_micros(t)));
-        col = col
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_2()
-                    .child(UiSurface::heading_xs("Provider Account Credits"))
-                    .child(UiSurface::quiet(
-                        total.unwrap_or_else(|| "Separate from wallet rails".into()),
-                        cx,
-                    )),
-            )
-            .child(MetricStrip::render(
-                snap.account_credit_rails
+                rails
                     .iter()
                     .enumerate()
                     .map(|(ix, r)| rail_metric_item(ix, r)),
@@ -428,16 +427,15 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
     };
     let mut wrap = UiSurface::col().gap_2();
     if snap.ledger_corrupted {
-        wrap = wrap.child(
-            PostureBanner::new(
-                NoticeTone::ErrorRed,
-                "Spending ledger could not be verified",
-            )
-            .body(snap.ledger_corruption_reason.clone().unwrap_or_else(|| {
-                "Paid cloud sends are paused until the unreadable ledger file is recovered.".into()
-            }))
-            .render(cx),
-        );
+        let body = snap.ledger_corruption_reason.clone().unwrap_or_else(|| {
+            "Paid cloud sends are paused until the unreadable ledger file is recovered.".into()
+        });
+        wrap = wrap.child(PostureBanner::note(
+            NoticeTone::ErrorRed,
+            "Spending ledger could not be verified",
+            body,
+            cx,
+        ));
     }
     wrap.child(MetricStrip::render(
         [
@@ -519,7 +517,7 @@ pub(crate) fn render_cloud_receipt_row(
         .gap_1p5()
         .items_center()
         .child(StatusPill::label(funding_lbl, NoticeTone::Neutral, cx))
-        .when_some(refund_pill, |r, p| r.child(p))
+        .children(refund_pill)
         .child(StatusPill::label(status_lbl, status_tone, cx))
         .child(UiSurface::heading_xs(cost).font_features(ThemeTokens::tabular_nums()));
     let mut sub_parts = vec![

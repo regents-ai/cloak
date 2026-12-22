@@ -15,8 +15,10 @@ use cloak_core::credentials::WalletSigningKey as SecretBuf;
 use cloak_core::library_archive::{Collection, open_archive_bytes, save_archive};
 use cloak_core::rag::media::{MediaCollection, digest as media_sha256_digest};
 use cloak_core::rag::{LocalFolderRagIndex, RagError, RagFolderSummary, verify_passage};
-use cloak_core::storage::{
-    read_bounded_regular_file_if_present, reject_symlink_path, write_owner_only_atomically,
+use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_path};
+pub(crate) use cloak_desktop_service::domains::host_fs_ops::inspect_approved_folder_safe;
+use cloak_desktop_service::domains::host_fs_ops::{
+    canonicalize_existing_dir, write_temp_media_preview,
 };
 use cloak_desktop_service::domains::workspace_agent::{
     MAX_CHAT_ATTACHMENT_BYTES, project_commit::ProjectRoot,
@@ -30,7 +32,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -396,36 +397,6 @@ fn pick_path(
         prompt: Some(prompt.into()),
     });
     cx.background_spawn(async move { Ok(picked.await??.and_then(|mut paths| paths.pop())) })
-}
-
-fn check_regular_dir(path: &Path, label: &str) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|_| format!("{label} is unavailable ({}).", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "{label} is a symbolic link or not a regular directory."
-        ));
-    }
-    Ok(())
-}
-
-/// Validates that an approved folder exists, is a regular directory, and has no symlink/reparse components.
-pub(crate) fn inspect_approved_folder_safe(root: &Path) -> Result<PathBuf, String> {
-    if !root.is_absolute() {
-        return Err("Approved folder path must be an absolute directory path.".into());
-    }
-    reject_symlink_path(root).map_err(|_| {
-        "Approved folder contains a symbolic link or parent traversal and was skipped.".to_owned()
-    })?;
-    reject_windows_reparse_points(
-        root,
-        "Approved folder contains a reparse point and was skipped for safety.",
-    )?;
-    check_regular_dir(root, "Approved folder")?;
-    let canonical = fs::canonicalize(root)
-        .map_err(|_| format!("Could not resolve approved folder ({}).", root.display()))?;
-    check_regular_dir(&canonical, "Resolved approved folder")?;
-    Ok(canonical)
 }
 
 impl CitationTarget {
@@ -890,12 +861,12 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn grant_still_active_for_root(&self, root: &Path) -> bool {
-        let Ok(target) = fs::canonicalize(root) else {
+        let Some(target) = canonicalize_existing_dir(root) else {
             return false;
         };
         self.active_project_grants()
             .into_iter()
-            .any(|g| fs::canonicalize(&g.root_path).is_ok_and(|c| c == target))
+            .any(|g| canonicalize_existing_dir(&g.root_path).is_some_and(|c| c == target))
     }
 
     fn record_freshness_failure(
@@ -981,13 +952,7 @@ impl WorkspaceWindow {
                 let preview = if let CitationTarget::Media(file) = target
                     && action == CitationAction::Inspect
                 {
-                    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-                    let name = Path::new(&file.relative_path)
-                        .file_name()
-                        .ok_or("Missing filename.")?;
-                    let path = dir.path().join(name);
-                    write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string())?;
-                    Some((dir, path))
+                    Some(write_temp_media_preview(&file.relative_path, &bytes)?)
                 } else {
                     None
                 };

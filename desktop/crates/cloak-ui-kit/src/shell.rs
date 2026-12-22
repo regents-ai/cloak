@@ -207,17 +207,17 @@ impl SidebarShell {
         .p(px(10.))
         .when_some(self.top_padding, |d, t| d.pt(px(safe_nonneg_px(t, 10.0))))
         .gap(px(8.))
-        .when_some(self.back_link, |el, b| el.child(b))
+        .children(self.back_link)
         .when(has_header, |el| {
             el.child(
                 h_between(6.)
                     .px(px(4.))
-                    .when_some(self.header_left, |r, l| r.child(l))
-                    .when_some(self.header_action, |r, right| r.child(shrink0(right))),
+                    .children(self.header_left)
+                    .children(self.header_action.map(shrink0)),
             )
         })
-        .when_some(self.search, |el, s| el.child(s))
-        .when_some(self.sub_header, |el, sub| el.child(sub))
+        .children(self.search)
+        .children(self.sub_header)
         .child(nav_list)
         .when_some(self.footer, |el, foot| {
             el.child(
@@ -284,7 +284,7 @@ impl NavRow {
         let tokens = ThemeTokens::of(cx);
         let a11y = self.a11y.unwrap_or_else(|| self.label.clone());
         let inner = h_row(8.)
-            .when_some(self.icon, |r, ic| r.child(shrink0(ic)))
+            .children(self.icon.map(shrink0))
             .child(trunc(self.label).flex_1().text_size(px(12.5)).when_else(
                 self.selected,
                 |d| d.font_semibold(),
@@ -300,9 +300,10 @@ impl NavRow {
             .when(self.pinned, |r| {
                 r.child(BrandMark::icon(LucideIcon::Pin, 11.0).text_color(tokens.muted_fg))
             })
-            .when_some(self.meta, |r, meta| {
-                r.child(tab_trunc(meta, 88., cx).text_size(px(11.)))
-            });
+            .children(
+                self.meta
+                    .map(|meta| tab_trunc(meta, 88., cx).text_size(px(11.))),
+            );
 
         let dims = (30., 8., ThemeTokens::RADIUS_ROW);
         let btn = nav_btn(
@@ -316,9 +317,7 @@ impl NavRow {
         .flex_1()
         .min_w_0()
         .when_some(self.tooltip, |b, tip| b.tooltip(tip));
-        h_row(2.)
-            .child(btn)
-            .when_some(self.trailing, |r, t| r.child(t))
+        h_row(2.).child(btn).children(self.trailing)
     }
 }
 
@@ -374,9 +373,7 @@ impl NavTreeRow {
                     .text_xs()
                     .when(self.selected, |d| d.font_semibold()),
             )
-            .when_some(self.meta, |r, m| {
-                r.child(tab_trunc(m, 88., cx).text_size(px(10.5)))
-            });
+            .children(self.meta.map(|m| tab_trunc(m, 88., cx).text_size(px(10.5))));
 
         let Some(cb) = self.on_click else {
             return h_row(0.)
@@ -431,22 +428,18 @@ impl PageHeader {
         let title_row = h_row(8.)
             .flex_wrap()
             .child(heading)
-            .when_some(self.posture, |r, (l, t)| {
-                r.child(StatusPill::privacy(l, t, cx))
-            });
+            .children(self.posture.map(|(l, t)| StatusPill::privacy(l, t, cx)));
         let left = h_flex()
             .flex_grow_min(120.)
             .items_start()
             .gap_2p5()
-            .when_some(self.mark, |r, m| r.child(shrink0(m)))
+            .children(self.mark.map(shrink0))
             .child(UiSurface::labeled_stack(title_row, self.subtitle, cx).flex_grow_min(120.));
         h_between(12.)
             .items_start()
             .flex_wrap()
             .child(left)
-            .when_some(self.right, |el, r| {
-                el.child(UiSurface::row_wrap().gap_2().child(r))
-            })
+            .children(self.right.map(|r| UiSurface::row_wrap().gap_2().child(r)))
     }
 }
 
@@ -680,7 +673,7 @@ impl InspectorDrawer {
                     r.child(shrink0(btn))
                 }),
         )
-        .when_some(self.sub_bar, |el, bar| el.child(bar))
+        .children(self.sub_bar)
         .child(scroll_col(scroll_id, 8.0, self.children))
     }
 }

@@ -41,6 +41,7 @@ use cloak_core::storage::{
 use cloak_core::trust_bundle::decode_standard_base64;
 use cloak_core::vault::{VaultEnvelope, WalletKind, WalletRecoveryVault, is_valid_evm_address};
 use cloak_desktop_service::ServiceSnapshot;
+use cloak_desktop_service::domains::host_fs_ops;
 use cloak_desktop_service::domains::types::ProviderCooldownSnapshot;
 use cloak_ui_kit::{
     BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, NoticeTone, PageHeader,
@@ -528,10 +529,7 @@ fn inspect_vault_and_backups_readonly(data_dir: &Path) -> VaultDiskReport {
         data_dir.join("backups"),
         data_dir.join("wallet"),
     ] {
-        let Ok(dmeta) = std::fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if dmeta.file_type().is_symlink() {
+        if reject_symlink_path(&dir).is_err() {
             record(
                 &mut report,
                 true,
@@ -539,41 +537,26 @@ fn inspect_vault_and_backups_readonly(data_dir: &Path) -> VaultDiskReport {
             );
             continue;
         }
-        let Ok(entries) = dmeta
-            .file_type()
-            .is_dir()
-            .then(|| std::fs::read_dir(&dir))
-            .transpose()
-        else {
+        if host_fs_ops::canonicalize_existing_dir(&dir).is_none() {
             continue;
-        };
-        for path in entries
+        }
+        for entry in host_fs_ops::scan_project_files_bounded(&dir, &[], 256, 1)
+            .entries
             .into_iter()
-            .flatten()
-            .flatten()
-            .take(256)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cloakvault"))
+            .filter(|e| {
+                Path::new(&e.name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cloakvault"))
             })
         {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("archive.cloakvault");
-            match std::fs::symlink_metadata(&path) {
-                Ok(m) if m.file_type().is_symlink() => {
-                    record(&mut report, true, format!("{name}: symlink refused"))
-                }
-                Ok(m) if !m.is_file() => {
-                    record(&mut report, false, format!("{name}: non-regular file"))
-                }
-                Ok(_) => match inspect_cloakvault_file_structural(&path) {
+            let name = &entry.name;
+            if entry.is_dir {
+                record(&mut report, false, format!("{name}: non-regular file"));
+            } else {
+                match inspect_cloakvault_file_structural(&dir.join(&entry.rel_path)) {
                     Ok(()) => report.valid_envelopes += 1,
                     Err(r) => record(&mut report, false, format!("{name}: {r}")),
-                },
-                Err(e) => record(&mut report, false, format!("{name}: {}", redacted_error(e))),
+                }
             }
         }
     }
@@ -1137,6 +1120,50 @@ impl WorkspaceWindow {
         .detach();
     }
 
+    fn render_activity_range_controls(
+        &self,
+        range_id: &'static str,
+        export_id: &'static str,
+        show_copy: bool,
+        ui: &CloudUiState,
+        empty: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let cur_range = ui.analytics_range;
+        UiSurface::row_wrap()
+            .gap_1()
+            .child(SectionTabs::view_choices(
+                range_id,
+                &[
+                    (ActivityRangeFilter::Today, "Today"),
+                    (ActivityRangeFilter::SevenDays, "7d"),
+                    (ActivityRangeFilter::ThirtyDays, "30d"),
+                    (ActivityRangeFilter::All, "All"),
+                ],
+                cur_range,
+                |this, rng, cx| this.update_cloud_ui(cx, |st| st.analytics_range = rng),
+                cx,
+            ))
+            .child(Btn::view(
+                export_id,
+                Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
+                Btn::Ghost,
+                ui.csv_export_op.busy || empty,
+                move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
+                cx,
+            ))
+            .when(show_copy, |bar| {
+                bar.child(Btn::view(
+                    "cloud-copy-csv-btn",
+                    "Copy CSV",
+                    Btn::Ghost,
+                    empty,
+                    move |this, cx| this.copy_cloud_csv_to_clipboard(cur_range, cx),
+                    cx,
+                ))
+            })
+    }
+
     pub(super) fn render_cloud_overview(
         &self,
         ui: &CloudUiState,
@@ -1174,37 +1201,14 @@ impl WorkspaceWindow {
         let allowed_count = filtered.len();
         filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
 
-        let cur_range = ui.analytics_range;
-        let range_controls = UiSurface::row_wrap()
-            .gap_1()
-            .child(SectionTabs::view_choices(
-                "range",
-                &[
-                    (ActivityRangeFilter::Today, "Today"),
-                    (ActivityRangeFilter::SevenDays, "7d"),
-                    (ActivityRangeFilter::ThirtyDays, "30d"),
-                    (ActivityRangeFilter::All, "All"),
-                ],
-                cur_range,
-                |this, rng, cx| this.update_cloud_ui(cx, |st| st.analytics_range = rng),
-                cx,
-            ))
-            .child(Btn::view(
-                "cloud-export-csv-file",
-                Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
-                Btn::Ghost,
-                ui.csv_export_op.busy || act_snap.events.is_empty(),
-                move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
-                cx,
-            ))
-            .child(Btn::view(
-                "cloud-copy-csv-btn",
-                "Copy CSV",
-                Btn::Ghost,
-                act_snap.events.is_empty(),
-                move |this, cx| this.copy_cloud_csv_to_clipboard(cur_range, cx),
-                cx,
-            ));
+        let range_controls = self.render_activity_range_controls(
+            "range",
+            "cloud-export-csv-file",
+            true,
+            ui,
+            act_snap.events.is_empty(),
+            cx,
+        );
 
         let tags = UiSurface::row_wrap()
             .id("cloud-privacy-taxonomy-bar")
@@ -1255,23 +1259,19 @@ impl WorkspaceWindow {
                     .p_3()
                     .gap_2()
                     .when(act_snap.analytics.unresolved_turns > 0, |el| {
-                        el.child(
-                            PostureBanner::new(
-                                NoticeTone::SecurityOrange,
-                                format!(
-                                    "{} with unresolved cost",
-                                    Format::plural(
-                                        act_snap.analytics.unresolved_turns,
-                                        "turn",
-                                        "turns"
-                                    )
-                                ),
-                            )
-                            .body(
-                                "Interrupted or unpriced turns stay unresolved and never fake $0.",
-                            )
-                            .render(cx),
-                        )
+                        el.child(PostureBanner::note(
+                            NoticeTone::SecurityOrange,
+                            format!(
+                                "{} with unresolved cost",
+                                Format::plural(
+                                    act_snap.analytics.unresolved_turns,
+                                    "turn",
+                                    "turns"
+                                )
+                            ),
+                            "Interrupted or unpriced turns stay unresolved and never fake $0.",
+                            cx,
+                        ))
                     })
                     .when(act_snap.events.is_empty(), |el| {
                         el.child(UiSurface::quiet(
@@ -1442,14 +1442,9 @@ impl WorkspaceWindow {
                     Some(entry)
                 })
                 .collect();
-            let strat_id = match idx {
-                0 => "wf-strat-0",
-                1 => "wf-strat-1",
-                2 => "wf-strat-2",
-                _ => "wf-strat-3",
-            };
+            const STRAT_IDS: [&str; 4] = ["wf-strat-0", "wf-strat-1", "wf-strat-2", "wf-strat-3"];
             let strat_picker = SectionTabs::view_choices(
-                strat_id,
+                STRAT_IDS[idx.min(3)],
                 &[
                     (TierStrategy::Priority, "Priority"),
                     (TierStrategy::WeightedRoundRobin, "Weighted RR"),
@@ -1580,13 +1575,14 @@ impl WorkspaceWindow {
             PostureBanner::new(NoticeTone::SecurityOrange, title)
                 .body(detail)
                 .maybe_action(anonymous.then(|| {
-                    Btn::act(
+                    Btn::v_win_act(
                         "cloud-bridge-open-settings",
                         "Open Settings",
                         Btn::Ghost,
-                        cx.listener(|this, _, w, cx| {
+                        |this, w, cx| {
                             this.open_settings_at(SettingsAnchor::Connections, w, cx);
-                        }),
+                        },
+                        cx,
                     )
                     .into_any_element()
                 }))
@@ -1711,28 +1707,22 @@ impl WorkspaceWindow {
                         .px_3()
                         .py_2p5()
                         .gap_1()
-                        .when_some(lq.policy_violation.clone(), |el, viol| {
-                            el.child(
-                                PostureBanner::new(
-                                    NoticeTone::ErrorRed,
-                                    "Blocked by Cross-Rail Bridge Policy",
-                                )
-                                .body(viol)
-                                .render(cx),
+                        .children(lq.policy_violation.clone().map(|viol| {
+                            PostureBanner::note(
+                                NoticeTone::ErrorRed,
+                                "Blocked by Cross-Rail Bridge Policy",
+                                viol,
+                                cx,
                             )
-                        })
+                        }))
                         .when(!lq.wallet_ready, |el| {
-                            el.child(
-                                PostureBanner::new(
-                                    NoticeTone::SecurityOrange,
-                                    "Read-only fee estimate (local wallet not created yet)",
-                                )
-                                .body(
-                                    "Create self-custodial wallets for both chains before signing \
-                                     a bridge transfer.",
-                                )
-                                .render(cx),
-                            )
+                            el.child(PostureBanner::note(
+                                NoticeTone::SecurityOrange,
+                                "Read-only fee estimate (local wallet not created yet)",
+                                "Create self-custodial wallets for both chains before signing \
+                                 a bridge transfer.",
+                                cx,
+                            ))
                         })
                         .child(UiSurface::heading_xs(format!(
                             "{} (~${})",
@@ -1759,7 +1749,7 @@ impl WorkspaceWindow {
                         CrossRailBridgePolicy::privacy_notice(origin, dest),
                         cx,
                     ))
-                    .when_some(note, |el, n| el.child(div().text_xs().child(n))),
+                    .children(note.map(|n| div().text_xs().child(n))),
             )
             .finish(cx)
     }
@@ -1799,33 +1789,31 @@ impl WorkspaceWindow {
             .sub(
                 ".cloakvault Encrypted Backup & Recovery",
                 "Inspect disk archives, verify/decrypt backups, or export/import 0600 encrypted archives.",
-                Btn::act(
+                Btn::v_win_act(
                     "cloud-vault-toggle",
                     Format::pick(ui.vault_panel_open, "Hide Recovery", "Manage .cloakvault…"),
                     Btn::Ghost,
-                    cx.listener(|this, _, w, cx| {
+                    |this, w, cx| {
                         if this.overview_ui_mut(cx).vault_panel_open {
                             this.clear_vault_passphrase_inputs(w, cx);
                         }
                         this.update_cloud_ui(cx, |st| st.vault_panel_open = !st.vault_panel_open);
-                    }),
+                    },
+                    cx,
                 ),
                 cx,
             );
         if ui.vault_panel_open {
             let disabled = unavailable || ui.vault_op.busy;
             let picker = |id: &'static str, label: &'static str, action: VaultAction| {
-                let kind = if action == VaultAction::Export {
-                    Btn::Primary
-                } else {
-                    Btn::Ghost
-                };
-                Btn::of(
+                let kind = Btn::active_kind(action == VaultAction::Export);
+                Btn::v_win(
                     id,
                     label,
                     kind,
                     disabled || (action.needs_terms() && !ui.terms_accepted),
-                    cx.listener(move |this, _, w, cx| this.trigger_vault_picker(action, w, cx)),
+                    move |this, w, cx| this.trigger_vault_picker(action, w, cx),
+                    cx,
                 )
             };
             page = page.row(
@@ -1850,14 +1838,15 @@ impl WorkspaceWindow {
                     .child(
                         UiSurface::row_wrap()
                             .gap_1()
-                            .child(Btn::of(
+                            .child(Btn::v_win(
                                 "cloud-vault-inspect-btn",
                                 Format::pick(ui.vault_op.busy, "Scanning…", "Inspect Disk & Keystore"),
                                 Btn::Ghost,
                                 disabled,
-                                cx.listener(|this, _, _, cx| this.trigger_vault_disk_inspect(cx)),
+                                |this, _, cx| this.trigger_vault_disk_inspect(cx),
+                                cx,
                             ))
-                            .child(Btn::of(
+                            .child(Btn::v_win(
                                 "cloud-vault-passphrase-btn",
                                 Format::pick(
                                     ui.vault_passphrase_input.is_some(),
@@ -1866,7 +1855,8 @@ impl WorkspaceWindow {
                                 ),
                                 Btn::Ghost,
                                 disabled,
-                                cx.listener(|this, _, w, cx| this.focus_vault_passphrase(w, cx)),
+                                |this, w, cx| this.focus_vault_passphrase(w, cx),
+                                cx,
                             ))
                             .child(picker("cloud-vault-export-btn", "Export .cloakvault…", VaultAction::Export))
                             .child(picker("cloud-vault-verify-btn", "Verify .cloakvault…", VaultAction::Verify))
@@ -1891,21 +1881,17 @@ impl WorkspaceWindow {
                                 Format::end_truncate(&rep.corrupt_details.join("; "), 180)
                             )
                         };
-                        el.child(
-                            PostureBanner::new(
-                                if bad { NoticeTone::ErrorRed } else { NoticeTone::LiveGreen },
-                                format!(
-                                    "Disk Inspect: {} valid · {} corrupt · {} symlink refused",
-                                    rep.valid_envelopes, rep.corrupt_envelopes, rep.symlink_refused
-                                ),
-                            )
-                            .body(detail)
-                            .render(cx),
-                        )
+                        el.child(PostureBanner::note(
+                            if bad { NoticeTone::ErrorRed } else { NoticeTone::LiveGreen },
+                            format!(
+                                "Disk Inspect: {} valid · {} corrupt · {} symlink refused",
+                                rep.valid_envelopes, rep.corrupt_envelopes, rep.symlink_refused
+                            ),
+                            detail,
+                            cx,
+                        ))
                     })
-                    .when_some(ui.vault_status_note.clone(), |el, n| {
-                        el.child(div().text_xs().child(n))
-                    }),
+                    .children(ui.vault_status_note.clone().map(|n| div().text_xs().child(n))),
             );
         }
         page.finish(cx)
@@ -1989,28 +1975,14 @@ impl WorkspaceWindow {
         let cur_range = ui.analytics_range;
         let snap = self.cloud_activity_snapshot_for_mode(cur_range, self.break_ui_mode(cx));
         let count = snap.rows.len();
-        let controls = UiSurface::row_wrap()
-            .gap_1()
-            .child(SectionTabs::view_choices(
-                "act-range",
-                &[
-                    (ActivityRangeFilter::Today, "Today"),
-                    (ActivityRangeFilter::SevenDays, "7d"),
-                    (ActivityRangeFilter::ThirtyDays, "30d"),
-                    (ActivityRangeFilter::All, "All"),
-                ],
-                cur_range,
-                |this, rng, cx| this.update_cloud_ui(cx, |st| st.analytics_range = rng),
-                cx,
-            ))
-            .child(Btn::view(
-                "cloud-act-export-csv",
-                Format::pick(ui.csv_export_op.busy, "Exporting…", "Export CSV…"),
-                Btn::Ghost,
-                ui.csv_export_op.busy || snap.events.is_empty(),
-                move |this, cx| this.trigger_cloud_csv_export(cur_range, cx),
-                cx,
-            ));
+        let controls = self.render_activity_range_controls(
+            "act-range",
+            "cloud-act-export-csv",
+            false,
+            ui,
+            snap.events.is_empty(),
+            cx,
+        );
         let scope_label = analytics::retention_scope_label(&snap);
         let breakdown_strip = analytics::render_spend_breakdown_strip(&snap, cx);
         let rows_data = snap.rows;

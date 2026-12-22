@@ -10,12 +10,11 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
 use cloak_ui_kit::{
-    BrandMark, Btn, ConfirmSheet, Format, LucideIcon, NoticeTone, PostureBanner, StatusPill,
-    ThemeTokens, UiSurface,
+    Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, StatusPill, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -252,34 +251,19 @@ enum Finish {
     GetStarted,
 }
 
-fn guide_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    kind: Btn,
-    cx: &Context<WorkspaceWindow>,
-    action: impl Fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
-) -> Button {
-    Btn::act(
-        id,
-        label,
-        kind,
-        cx.listener(move |this, _, window, cx| action(this, window, cx)),
-    )
-}
-
 fn finish_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     finish: Finish,
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
-    let kind = match finish {
-        Finish::GetStarted => Btn::Primary,
-        _ => Btn::Ghost,
-    };
-    guide_button(id, label, kind, cx, move |this, window, cx| {
-        this.finish_onboarding(finish, window, cx);
-    })
+    Btn::v_win_act(
+        id,
+        label,
+        Btn::active_kind(matches!(finish, Finish::GetStarted)),
+        move |this, window, cx| this.finish_onboarding(finish, window, cx),
+        cx,
+    )
 }
 
 fn finish_actions(phone_id: Option<&'static str>, cx: &Context<WorkspaceWindow>) -> Div {
@@ -506,36 +490,36 @@ impl WorkspaceWindow {
         let actions = UiSurface::row_wrap()
             .gap_1()
             .when(self.active_sphere == CloakSphere::Settings, |row| {
-                let label = format!("Open {}", spec.name);
-                row.child(guide_button(
+                row.child(Btn::v_win_act(
                     "route-tour-resume",
-                    label,
+                    format!("Open {}", spec.name),
                     Btn::Ghost,
-                    cx,
                     move |this, window, cx| this.start_tour_at_index(idx, window, cx),
+                    cx,
                 ))
             })
             .children(directions.map(|(id, label, forward)| {
-                guide_button(id, label, Btn::Ghost, cx, move |this, window, cx| {
-                    this.step_route_tour(forward, window, cx);
-                })
+                Btn::v_win_act(
+                    id,
+                    label,
+                    Btn::Ghost,
+                    move |this, window, cx| this.step_route_tour(forward, window, cx),
+                    cx,
+                )
             }))
-            .child(guide_button(
+            .child(Btn::v_primary(
                 "route-tour-done",
                 "Done",
-                Btn::Primary,
+                false,
+                Self::dismiss_route_tour,
                 cx,
-                |this, _, cx| this.dismiss_route_tour(cx),
             ));
 
         Some(
-            UiSurface::bar()
-                .id("route-tour-strip")
+            UiSurface::banner_bar("route-tour-strip", cx)
                 .px_3()
                 .py_1p5()
-                .justify_between()
-                .bg(cx.theme().secondary)
-                .border_b_1()
+                .gap_2()
                 .border_color(accent)
                 .child(
                     h_flex()
@@ -555,34 +539,33 @@ impl WorkspaceWindow {
         let back = h_flex()
             .gap_1()
             .when(step > 0, |row| {
-                row.child(guide_button(
+                row.child(Btn::v_ghost(
                     "onboarding-back",
                     "Back",
-                    Btn::Ghost,
-                    cx,
-                    |this, _, cx| {
+                    |this, cx| {
                         this.onboarding.step = this.onboarding.step.saturating_sub(1);
                         cx.notify();
                     },
+                    cx,
                 ))
             })
-            .child(guide_button(
+            .child(Btn::v_win_act(
                 "onboarding-skip",
                 "Skip",
                 Btn::Ghost,
-                cx,
                 |this, window, cx| this.dismiss_onboarding_modal(true, window, cx),
+                cx,
             ));
         let next = if step + 1 < TOTAL_STEPS {
-            h_flex().child(guide_button(
+            h_flex().child(Btn::v_primary(
                 "onboarding-next",
                 "Next",
-                Btn::Primary,
-                cx,
-                |this, _, cx| {
+                false,
+                |this, cx| {
                     this.onboarding.step = (this.onboarding.step + 1).min(TOTAL_STEPS - 1);
                     cx.notify();
                 },
+                cx,
             ))
         } else {
             let show_phone = !self
@@ -704,16 +687,14 @@ impl WorkspaceWindow {
                                 cx,
                             )),
                     )
-                    .child(
-                        Button::new("onboarding-close")
-                            .xsmall()
-                            .ghost()
-                            .accessibility_label("Close welcome guide")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dismiss_onboarding_modal(true, window, cx);
-                            }))
-                            .child(BrandMark::icon(LucideIcon::X, 14.0)),
-                    ),
+                    .child(Btn::close_icon(
+                        "onboarding-close",
+                        "Close welcome guide",
+                        14.0,
+                        cx.listener(|this, _, window, cx| {
+                            this.dismiss_onboarding_modal(true, window, cx);
+                        }),
+                    )),
             )
             .child(
                 ConfirmSheet::clamped_scroll("onboarding-modal-scroll", window)
@@ -798,12 +779,12 @@ impl WorkspaceWindow {
                 let profile = choice.profile;
                 let selected = chosen == profile;
                 let label = Format::pick(selected, "Selected", "Use");
-                let button = guide_button(
+                let button = Btn::view(
                     choice.id,
                     label,
-                    if selected { Btn::Primary } else { Btn::Ghost },
-                    cx,
-                    move |this, _, cx| {
+                    Btn::active_kind(selected),
+                    disabled,
+                    move |this, cx| {
                         if disabled {
                             return;
                         }
@@ -811,21 +792,24 @@ impl WorkspaceWindow {
                         this.onboarding.mode_error = None;
                         cx.notify();
                     },
-                )
-                .disabled(disabled);
+                    cx,
+                );
                 choice_row(choice.title, choice.badge, choice.summary, button, cx)
                     .when(selected, |row| row.border_color(cx.theme().primary))
             }))
-            .when_some(disabled_note, |el, note| {
-                el.child(UiSurface::quiet(note, cx))
-            })
-            .when_some(tor_note, |el, note| el.child(UiSurface::quiet(note, cx)))
-            .when_some(pending_note, |el, note| {
-                el.child(UiSurface::quiet(note, cx))
-            })
-            .when_some(self.onboarding.mode_error.clone(), |el, err| {
-                el.child(PostureBanner::new(NoticeTone::ErrorRed, err).render(cx))
-            })
+            .children(
+                disabled_note
+                    .into_iter()
+                    .chain(tor_note)
+                    .map(|note| UiSurface::quiet(note, cx)),
+            )
+            .children(pending_note.map(|note| UiSurface::quiet(note, cx)))
+            .children(
+                self.onboarding
+                    .mode_error
+                    .clone()
+                    .map(|err| PostureBanner::new(NoticeTone::ErrorRed, err).render(cx)),
+            )
     }
 
     fn render_onboarding_step_routes(&self, door_port: u16, cx: &mut Context<Self>) -> Div {
@@ -927,8 +911,6 @@ impl WorkspaceWindow {
                     .py_2()
                     .gap_3()
             }))
-            .when_some(pending_note, |el, note| {
-                el.child(UiSurface::quiet(note, cx))
-            })
+            .children(pending_note.map(|note| UiSurface::quiet(note, cx)))
     }
 }

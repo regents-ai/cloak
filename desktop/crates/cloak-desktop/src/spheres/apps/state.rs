@@ -32,6 +32,7 @@ use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::state::{CloakConfig, DEFAULT_DOOR_PORT, generate_app_api_key};
 use cloak_core::storage;
 use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
+use cloak_desktop_service::domains::host_fs_ops;
 pub use cloak_desktop_service::domains::types::{DOOR_GATEWAY_POLICY_FILE, DoorGatewayPolicy};
 use cloak_desktop_service::domains::types::{DoorGatewayConfig, DoorGatewaySnapshot};
 pub use cloak_desktop_service::reject_store_and_lock_symlink;
@@ -45,11 +46,11 @@ use gpui_kit::{App, Context, Entity, Task, Window, WindowId};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::{fmt, fs};
 use uuid::Uuid;
 
 const MAX_DOOR_POLICY_BYTES: u64 = 64 * 1024;
@@ -1080,10 +1081,10 @@ pub fn inspect_neural_pii_readonly(data_dir: &Path) -> Result<NeuralPiiDiskSnaps
     let mgr = NeuralPiiManager::new(&dir);
     reject_neural_pii_symlinks(&dir, &mgr)?;
     let mdir = mgr.model_directory();
-    let ok = mgr.pinned_files().iter().all(|f| {
-        fs::symlink_metadata(mdir.join(f.path))
-            .is_ok_and(|m| m.file_type().is_file() && m.len() == f.bytes)
-    });
+    let ok = mgr
+        .pinned_files()
+        .iter()
+        .all(|f| host_fs_ops::safe_regular_file_size(&mdir.join(f.path)) == Some(f.bytes));
     let s = mgr.snapshot();
     Ok(NeuralPiiDiskSnapshot {
         is_installed_on_disk: s.is_installed_on_disk && ok,
@@ -1180,16 +1181,14 @@ pub fn check_remote_mcp_store_safe(data_dir: &Path) -> Result<(), String> {
             format!("Remote MCP lease store ({name})"),
         );
         reject_store_and_lock_symlink(&path, &lbl)?;
-        if let Ok(m) = fs::symlink_metadata(&path) {
-            if !m.file_type().is_file() {
-                return Err(format!("{lbl} is not a regular file."));
-            }
-            if m.len() > DEFAULT_JOURNAL_MAX_BYTES {
-                return Err(format!("{lbl} exceeds the 4 MiB safety limit."));
-            }
-            read_bounded_json::<Vec<Value>>(&path, DEFAULT_JOURNAL_MAX_BYTES)
-                .map_err(|e| format!("{lbl} is unreadable or corrupted (left intact): {e}"))?;
-        }
+        let Some(bytes) =
+            storage::read_bounded_regular_file_if_present(&path, DEFAULT_JOURNAL_MAX_BYTES, &lbl)
+                .map_err(|e| format!("{lbl} is unreadable or unsafe (left intact): {e}"))?
+        else {
+            continue;
+        };
+        serde_json::from_slice::<Vec<Value>>(&bytes)
+            .map_err(|e| format!("{lbl} is unreadable or corrupted (left intact): {e}"))?;
     }
     Ok(())
 }
@@ -1360,7 +1359,9 @@ fn effective_backup_dir(
         home.join(".cloak/agent-backups"),
         backup_file_name(id, profile, mcp),
     );
-    if fs::symlink_metadata(pref.join(&f)).is_err() && fs::symlink_metadata(leg.join(&f)).is_ok() {
+    if !host_fs_ops::is_regular_non_symlink(&pref.join(&f))
+        && host_fs_ops::is_regular_non_symlink(&leg.join(&f))
+    {
         leg
     } else {
         pref
@@ -1425,7 +1426,11 @@ fn inspect_target(path: &Path, home: &Path) -> (String, bool, &'static str) {
     (
         display_tilde(path, home),
         storage::reject_symlink_path(path).is_err(),
-        Format::pick(fs::symlink_metadata(path).is_ok(), "update", "create"),
+        Format::pick(
+            host_fs_ops::is_regular_non_symlink(path),
+            "update",
+            "create",
+        ),
     )
 }
 
