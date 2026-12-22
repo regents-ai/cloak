@@ -75,7 +75,7 @@ use cloak_core::taskmarket::{
 };
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_platform::chrome::CloakDestination;
-use cloak_ui_kit::{BreakUiMode, Format, InputCap};
+use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap};
 use gpui_kit::component::{
     VirtualListScrollHandle,
     input::{InputEvent, InputState},
@@ -926,7 +926,7 @@ impl WorkWorkbenchView {
         cx: &mut Cx,
     ) -> Self {
         let init_sess = session.read(cx).clone();
-        let init_mode = cloak_ui_kit::break_ui_mode_for(&window_id, cx);
+        let init_mode = BreakUiHarness::mode_for(&window_id, cx);
         let rows_by_tab = WorkTabId::ALL
             .iter()
             .map(|&t| (t, build_work_rows(t, init_mode)))
@@ -1212,7 +1212,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn break_ui_mode(&self, cx: &App) -> BreakUiMode {
-        cloak_ui_kit::break_ui_mode_for(&self.window_id, cx)
+        BreakUiHarness::mode_for(&self.window_id, cx)
     }
 
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>, cx: &mut App) {
