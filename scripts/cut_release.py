@@ -50,10 +50,18 @@ def validate_semver(version: str) -> str:
     return clean
 
 
+def default_max_deltas() -> int:
+    raw = os.environ.get("CLOAK_MAX_DELTAS", "1").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 1
+
+
 def select_recent_history_dmgs(
     history_dir: Path,
     exclude_tag: str | None = None,
-    limit: int = 3,
+    limit: int = 1,
 ) -> list[Path]:
     """Return up to `limit` newest-mtime release DMGs for Sparkle delta generation."""
     if not history_dir.is_dir() or limit <= 0:
@@ -416,7 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--warm-dir", default=str(DEFAULT_WARM_DIR))
     p_sync.add_argument("--main-repo", default=str(DEFAULT_MAIN_REPO))
     p_sync.add_argument("--ref", default="origin/main")
-    p_sync.add_argument("--max-deltas", type=int, default=3)
+    p_sync.add_argument("--max-deltas", type=int, default=default_max_deltas())
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.set_defaults(func=cmd_warm_sync)
 
@@ -427,7 +435,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument("--beta", action="store_true")
     p_build.add_argument("--jobs", type=int, default=default_build_jobs())
     p_build.add_argument("--delta-compression", choices=["lzfse", "lzma", "bzip2", "xz"], default="lzfse")
-    p_build.add_argument("--max-deltas", type=int, default=3)
+    p_build.add_argument("--max-deltas", type=int, default=default_max_deltas())
     p_build.add_argument("--node-bin", default=None)
     p_build.add_argument("--zcash-bin", default=None)
     p_build.add_argument("--allow-unsigned-pq", action="store_true")

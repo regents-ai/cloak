@@ -313,29 +313,41 @@ fi
 build_desktop_with_automation() {
   local sdk swiftc toolchain triple xcode_build
   local src="$ROOT/app/Sources/RegentsCloak" res="$STAGE_APP/Contents/Resources"
-  local obj="$STAGE_ROOT/RegentsCloak.o" values="$STAGE_ROOT/RegentsCloak.swiftconstvalues"
+  local auto_cache="${CARGO_TARGET_DIR}/macos-automation"
+  local obj="$auto_cache/RegentsCloak.o" values="$auto_cache/RegentsCloak.swiftconstvalues"
   local -a sources=("$src/CloakIntents.swift" "$src/Scripting.swift")
+  mkdir -p "$auto_cache"
   sdk="$(xcrun --sdk macosx --show-sdk-path)"
   swiftc="$(xcrun --sdk macosx --find swiftc)"
   toolchain="${swiftc%/usr/bin/swiftc}"
   triple="$(uname -m)-apple-macos${MACOSX_DEPLOYMENT_TARGET}"
   xcode_build="$(xcodebuild -version | awk '/Build version/ {print $3}')"
 
-  cat > "$STAGE_ROOT/Automation.h" <<'HEADER'
+  cat > "$auto_cache/Automation.h" <<'HEADER'
 #include <stdint.h>
 typedef void (*CloakReply)(void * _Nonnull, uint64_t, int32_t, const char * _Nonnull);
 void cloak_automation_dispatch(int32_t, const char * _Nonnull, const char * _Nullable, uint64_t,
                                CloakReply _Nonnull, void * _Nonnull);
 HEADER
-  printf '%s\n' "${sources[@]}" > "$STAGE_ROOT/sources.txt"
-  printf '%s\n' "$values" > "$STAGE_ROOT/values.txt"
-  printf '%s\n' '["AppIntent","AppEnum","AppShortcutsProvider"]' > "$STAGE_ROOT/protocols.json"
-  "$swiftc" -swift-version 6 -module-name RegentsCloak -sdk "$sdk" -target "$triple" \
-    -DCLOAK_GPUI_BRIDGE -parse-as-library -whole-module-optimization -emit-object \
-    -import-objc-header "$STAGE_ROOT/Automation.h" \
-    -Xfrontend -const-gather-protocols-file -Xfrontend "$STAGE_ROOT/protocols.json" \
-    -Xfrontend -emit-const-values-path -Xfrontend "$values" \
-    "${sources[@]}" -o "$obj"
+  printf '%s\n' "${sources[@]}" > "$auto_cache/sources.txt"
+  printf '%s\n' "$values" > "$auto_cache/values.txt"
+  printf '%s\n' '["AppIntent","AppEnum","AppShortcutsProvider"]' > "$auto_cache/protocols.json"
+  local swift_sig="${triple}|${xcode_build}|${MACOSX_DEPLOYMENT_TARGET}"
+  local rebuild_swift=0
+  if [ ! -f "$obj" ] || [ ! -f "$values" ] ||
+     [ "$(cat "$auto_cache/swift.sig" 2>/dev/null || true)" != "$swift_sig" ] ||
+     [ "$src/CloakIntents.swift" -nt "$obj" ] || [ "$src/Scripting.swift" -nt "$obj" ]; then
+    rebuild_swift=1
+  fi
+  if [ "$rebuild_swift" -eq 1 ]; then
+    "$swiftc" -swift-version 6 -module-name RegentsCloak -sdk "$sdk" -target "$triple" \
+      -DCLOAK_GPUI_BRIDGE -parse-as-library -whole-module-optimization -emit-object \
+      -import-objc-header "$auto_cache/Automation.h" \
+      -Xfrontend -const-gather-protocols-file -Xfrontend "$auto_cache/protocols.json" \
+      -Xfrontend -emit-const-values-path -Xfrontend "$values" \
+      "${sources[@]}" -o "$obj"
+    printf '%s\n' "$swift_sig" > "$auto_cache/swift.sig"
+  fi
 
   SDKROOT="$sdk" run_cargo "$ROOT/desktop" rustc --locked ${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"} \
     -p cloak-desktop --bin cloak-desktop -- \
@@ -349,7 +361,7 @@ HEADER
     --output "$res" --toolchain-dir "$toolchain" --module-name RegentsCloak \
     --bundle-identifier "$BUNDLE_ID" --sdk-root "$sdk" --xcode-version "$xcode_build" \
     --platform-family macOS --deployment-target "$MACOSX_DEPLOYMENT_TARGET" --target-triple "$triple" \
-    --source-file-list "$STAGE_ROOT/sources.txt" --swift-const-vals-list "$STAGE_ROOT/values.txt" \
+    --source-file-list "$auto_cache/sources.txt" --swift-const-vals-list "$auto_cache/values.txt" \
     --compile-time-extraction --no-app-shortcuts-localization --force
   if [ ! -d "$res/Metadata.appintents" ]; then
     echo "error: missing Shortcuts metadata in $res/Metadata.appintents" >&2
@@ -474,11 +486,18 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
     LLAMA_SERVER_STATUS="staged from CLOAK_LLAMA_SERVER_DIR -> Contents/Helpers/llama-server"
   elif [ "$(uname -m)" = "arm64" ]; then
     echo "==> Staging llama.cpp ${LLAMA_TAG} into Contents/Helpers/llama-server"
+    LLAMA_CACHE_DIR="${CARGO_TARGET_DIR}/cache"
+    LLAMA_ARCHIVE="${LLAMA_CACHE_DIR}/llama-${LLAMA_TAG}-bin-macos-arm64.tar.gz"
     LLAMA_SRC="$STAGE_ROOT/llama-${LLAMA_TAG}"
-    curl -q -fsSL --retry 2 -o "${LLAMA_SRC}.tar.gz" \
-      "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-macos-arm64.tar.gz"
-    printf '%s  %s\n' "$LLAMA_ARM64_SHA" "${LLAMA_SRC}.tar.gz" | shasum -a 256 -c -
-    tar -xzf "${LLAMA_SRC}.tar.gz" -C "$STAGE_ROOT"
+    mkdir -p "$LLAMA_CACHE_DIR"
+    if [ ! -f "$LLAMA_ARCHIVE" ] ||
+       ! printf '%s  %s\n' "$LLAMA_ARM64_SHA" "$LLAMA_ARCHIVE" | shasum -a 256 -c - >/dev/null 2>&1; then
+      curl -q -fsSL --retry 2 -o "${LLAMA_ARCHIVE}.tmp.$$" \
+        "https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-macos-arm64.tar.gz"
+      printf '%s  %s\n' "$LLAMA_ARM64_SHA" "${LLAMA_ARCHIVE}.tmp.$$" | shasum -a 256 -c -
+      mv -f "${LLAMA_ARCHIVE}.tmp.$$" "$LLAMA_ARCHIVE"
+    fi
+    tar -xzf "$LLAMA_ARCHIVE" -C "$STAGE_ROOT"
     install -m 0755 "$LLAMA_SRC/llama-server" "$STAGE_APP/Contents/Helpers/llama-server"
     for lib in "${LLAMA_RUNTIME_DYLIBS[@]}"; do
       install -m 0755 "$LLAMA_SRC/$lib" "$STAGE_APP/Contents/Helpers/$lib"
@@ -491,6 +510,11 @@ if [ "$BUNDLE_HELPERS" -eq 1 ]; then
   fi
 fi
 
+dir_newer_than() {
+  local dir="$1" ref_file="$2"
+  [ ! -f "$ref_file" ] || [ -n "$(find "$dir" -maxdepth 3 -type f -newer "$ref_file" 2>/dev/null | head -n 1)" ]
+}
+
 # Build or stage Phone Companion sidecar (`cloak-handoff`) into Contents/MacOS/cloak-handoff,
 # matching app/build.sh:172, HandoffBridge::locate_sidecar(), and cloak_door::locate_handoff_sidecar().
 if [ -n "${CLOAK_HANDOFF_BIN:-}" ]; then
@@ -499,12 +523,16 @@ if [ -n "${CLOAK_HANDOFF_BIN:-}" ]; then
   HANDOFF_STATUS="staged from CLOAK_HANDOFF_BIN -> Contents/MacOS/cloak-handoff"
 elif [ "$BUNDLE_HELPERS" -eq 1 ]; then
   if command -v go >/dev/null 2>&1 && [ -f "$ROOT/handoff/go.mod" ]; then
-    echo "==> Building cloak-handoff (Go static sidecar)"
-    (
-      cd "$ROOT/handoff"
-      CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$STAGE_APP/Contents/MacOS/cloak-handoff" .
-    )
-    chmod 0755 "$STAGE_APP/Contents/MacOS/cloak-handoff"
+    HANDOFF_CACHE="${BIN_DIR}/cloak-handoff"
+    mkdir -p "$BIN_DIR"
+    if dir_newer_than "$ROOT/handoff" "$HANDOFF_CACHE"; then
+      echo "==> Building cloak-handoff (Go static sidecar)"
+      (
+        cd "$ROOT/handoff"
+        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$HANDOFF_CACHE" .
+      )
+    fi
+    install -m 0755 "$HANDOFF_CACHE" "$STAGE_APP/Contents/MacOS/cloak-handoff"
     STAGED_HANDOFF=1
     HANDOFF_STATUS="built via go -> Contents/MacOS/cloak-handoff"
   elif [ -f "$ROOT/handoff/cloak-handoff" ]; then
@@ -523,9 +551,12 @@ if [ -n "${CLOAK_DICTATION_BIN:-}" ]; then
   DICTATE_CANDIDATE="$CLOAK_DICTATION_BIN"
   DICTATE_STATUS="staged from CLOAK_DICTATION_BIN -> Contents/Helpers/cloak-dictate"
 elif [ "$BUNDLE_HELPERS" -eq 1 ] && [ -x "$ROOT/desktop/helpers/macos-dictate/build.sh" ]; then
-  echo "==> Building macOS on-device dictation helper (cloak-dictate)"
-  DICTATE_BUILT="$STAGE_ROOT/cloak-dictate"
-  "$ROOT/desktop/helpers/macos-dictate/build.sh" "$DICTATE_BUILT"
+  DICTATE_BUILT="${BIN_DIR}/cloak-dictate"
+  mkdir -p "$BIN_DIR"
+  if dir_newer_than "$ROOT/desktop/helpers/macos-dictate" "$DICTATE_BUILT"; then
+    echo "==> Building macOS on-device dictation helper (cloak-dictate)"
+    "$ROOT/desktop/helpers/macos-dictate/build.sh" "$DICTATE_BUILT"
+  fi
   DICTATE_CANDIDATE="$DICTATE_BUILT"
   DICTATE_STATUS="built via macos-dictate/build.sh -> Contents/Helpers/cloak-dictate"
 elif [ "$BUNDLE_HELPERS" -eq 1 ]; then
@@ -551,8 +582,15 @@ fi
 
 # Optional non-fatal build/stage of macOS Virtualization check host + arm64 Linux guest init.
 if [ "$BUNDLE_HELPERS" -eq 1 ] && [ -x "$ROOT/desktop/helpers/macos-check-host/build.sh" ]; then
-  CHECK_HOST_STAGE="$STAGE_ROOT/check-host-out"
-  if "$ROOT/desktop/helpers/macos-check-host/build.sh" "$CHECK_HOST_STAGE"; then
+  CHECK_HOST_STAGE="${BIN_DIR}/check-host-out"
+  mkdir -p "$CHECK_HOST_STAGE"
+  CHECK_HOST_OK=1
+  if dir_newer_than "$ROOT/desktop/helpers/macos-check-host" "$CHECK_HOST_STAGE/cloak-check-host"; then
+    if ! "$ROOT/desktop/helpers/macos-check-host/build.sh" "$CHECK_HOST_STAGE"; then
+      CHECK_HOST_OK=0
+    fi
+  fi
+  if [ "$CHECK_HOST_OK" -eq 1 ]; then
     if [ -f "$CHECK_HOST_STAGE/cloak-check-host" ]; then
       install -m 0755 "$CHECK_HOST_STAGE/cloak-check-host" \
         "$STAGE_APP/Contents/Helpers/cloak-check-host"

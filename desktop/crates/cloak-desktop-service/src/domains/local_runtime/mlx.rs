@@ -31,6 +31,10 @@ pub fn spawn_managed_muse_process(
     }
     let spawned = spawn_managed_muse_inference(bin, opts, data_dir)?;
     let proc = SpawnedLocalProcess::new(spawned.child, Some(spawned.tmp_dir));
+    if cancel.load(Ordering::Acquire) {
+        drop(proc);
+        return Err("Cancelled before launch.".into());
+    }
     let meta = MuseSpawnMeta {
         pid: proc.pid(),
         port: spawned.port,
@@ -423,6 +427,9 @@ mod macos_mlx {
                 .and_then(|()| verify_pin(lib_path, lib_sha, "mlx.metallib"))
                 .map_err(|e| format!("Refusing to launch {lbl}: {e}"))?;
         }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled before launch.".into());
+        }
         let packs = data_dir.join("runtime-packs");
         let sub = match bin.kind {
             ManagedMlxKind::MlxServe => "mlx_serve",
@@ -509,6 +516,11 @@ mod macos_mlx {
             .stderr(Stdio::null());
         let child =
             spawn_managed_child(cmd).map_err(|e| cleanup(format!("Failed to spawn {lbl}: {e}")))?;
-        Ok((SpawnedLocalProcess::new(child, Some(tmp_dir)), port))
+        let proc = SpawnedLocalProcess::new(child, Some(tmp_dir));
+        if cancel.load(Ordering::Acquire) {
+            drop(proc);
+            return Err("Cancelled before launch.".into());
+        }
+        Ok((proc, port))
     }
 }

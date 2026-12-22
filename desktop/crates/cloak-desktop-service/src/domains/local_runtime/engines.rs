@@ -1424,9 +1424,18 @@ pub fn prepare_and_spawn_lora_run(
     check_cancel()?;
     let mut child = spawn_managed_child(cmd)
         .map_err(|e| format!("Could not launch {}: {e}", runner.label()))?;
+    let job_obj = ProcessJobObject::attach_pid(child.id()).ok();
+    if cancel.load(Ordering::Acquire) {
+        if let Some(j) = &job_obj {
+            j.terminate_all();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        update_lora_job_status(data_dir, &job.job_id, "cancelled", None, false);
+        return Err("Cancelled before launch.".into());
+    }
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let job_obj = ProcessJobObject::attach_pid(child.id()).ok();
     update_lora_job_status(data_dir, &job.job_id, "running", None, false);
     Ok(SpawnedLoraRun {
         job,
