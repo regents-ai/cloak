@@ -111,6 +111,7 @@ pub mod provider_catalog;
 pub mod provider_registry;
 pub mod rag;
 pub mod regents_account;
+pub mod regents_mcp;
 pub mod regents_work;
 pub mod remote_mcp;
 pub mod route_eligibility;
@@ -600,6 +601,11 @@ pub use regents_account::{
     RegentsAccountStatusDto, RegentsAccountSummary, assert_profile_allows_regents_account,
     canonical_link_poll_message, compute_pkce_s256_challenge, generate_pkce_pair,
     verify_link_poll_signature,
+};
+pub use regents_mcp::{
+    REGENTS_MCP_PROPOSE_TOOLS, REGENTS_MCP_READ_TOOLS, RegentsLeakScan, RegentsMcpContext,
+    RegentsMcpProposal, collect_regents_pending_proposals, dispatch_regents_mcp_tool,
+    regents_mcp_tool_definitions, regents_proposals_path,
 };
 pub use scrub_engine::{GitHookInstallResult, ScrubEngine, ScrubError, ScrubSecretHit, ScrubTextResult};
 pub use secrets_broker::{

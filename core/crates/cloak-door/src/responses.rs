@@ -3,6 +3,7 @@
 //! shared routing/rewriting/PrivacyShield pipeline, and translates completions
 //! back into OpenAI Responses JSON or SSE streams.
 
+use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 use crate::asked::{
@@ -11,8 +12,25 @@ use crate::asked::{
 };
 use crate::error::DoorFailure;
 
+const MAX_NAMESPACE_DEPTH: usize = 2;
+
 #[derive(Debug, Clone)]
-pub struct TranslatedResponses { pub openai_bytes: Vec<u8>, pub requested_model: String, pub streaming: bool }
+pub(crate) struct ResponseToolBinding {
+    pub original_name: String,
+    pub namespace: Option<String>,
+    pub is_custom: bool,
+    pub input_wrapper: bool,
+}
+
+pub(crate) type ResponseToolMap = HashMap<String, ResponseToolBinding>;
+
+#[derive(Debug, Clone)]
+pub struct TranslatedResponses {
+    pub openai_bytes: Vec<u8>,
+    pub requested_model: String,
+    pub streaming: bool,
+    pub(crate) tool_bindings: ResponseToolMap,
+}
 
 pub struct ResponsesBridge;
 
@@ -59,16 +77,25 @@ impl ResponsesBridge {
         {
             payload.insert("response_format".into(), fmt);
         }
+        let mut tool_bindings = ResponseToolMap::new();
         if let Some(Value::Array(raw_tools)) = root.get("tools") && !raw_tools.is_empty() {
-            let translated = translate_tools(raw_tools);
+            let translated = translate_tools(raw_tools, &mut tool_bindings);
             if !translated.is_empty() { payload.insert("tools".into(), Value::Array(translated)); }
         }
         if let Some(choice) = root.get("tool_choice").and_then(translate_tool_choice) { payload.insert("tool_choice".into(), choice); }
         let openai_bytes = serde_json::to_vec(&Value::Object(payload))
             .map_err(|_| DoorFailure::invalid("Could not encode translated responses request."))?;
-        Ok(TranslatedResponses { openai_bytes, requested_model: model, streaming })
+        Ok(TranslatedResponses { openai_bytes, requested_model: model, streaming, tool_bindings })
     }
     pub fn translate_response(completion: &[u8], requested_model: &str, streaming: bool) -> Result<(&'static str, Vec<u8>), DoorFailure> {
+        Self::translate_response_with_tools(completion, requested_model, streaming, None)
+    }
+    pub(crate) fn translate_response_with_tools(
+        completion: &[u8],
+        requested_model: &str,
+        streaming: bool,
+        tool_bindings: Option<&ResponseToolMap>,
+    ) -> Result<(&'static str, Vec<u8>), DoorFailure> {
         let c = ParsedOpenAiCompletion::parse(completion)?;
         let resp_id = if c.raw_id.starts_with("resp_") { c.raw_id } else { format!("resp_{}", c.raw_id.replace("chatcmpl-", "")) };
         let (created_at, text, refusal) = (c.created_at, c.text, c.refusal.as_deref());
@@ -76,8 +103,18 @@ impl ResponsesBridge {
         let mut tool_calls_out = Vec::with_capacity(c.tool_calls.len());
         for call in c.tool_calls {
             let call_id = call.id.ok_or_else(DoorFailure::invalid_upstream)?;
-            let item_id = format!("fc_{}_{}", call.index, &Uuid::new_v4().simple().to_string()[..12]);
-            tool_calls_out.push((item_id, call_id, call.name, call.arguments));
+            let binding = tool_bindings.and_then(|map| map.get(&call.name));
+            let is_custom = binding.is_some_and(|b| b.is_custom);
+            let prefix = if is_custom { "ctc" } else { "fc" };
+            let item_id = format!("{prefix}_{}_{}", call.index, &Uuid::new_v4().simple().to_string()[..12]);
+            let wire_name = binding.map_or_else(|| call.name.clone(), |b| b.original_name.clone());
+            let namespace = binding.and_then(|b| b.namespace.clone());
+            let wire_payload = if is_custom {
+                extract_custom_tool_input(&call.arguments, binding.is_some_and(|b| b.input_wrapper))
+            } else {
+                call.arguments
+            };
+            tool_calls_out.push((item_id, call_id, namespace, wire_name, wire_payload, is_custom));
         }
         let incomplete = match c.finish_reason.as_deref() {
             Some("length") => Some("max_output_tokens"),
@@ -94,10 +131,16 @@ impl ResponsesBridge {
         if include_msg {
             output_items.push(json!({"id": msg_id, "type": "message", "status": status, "role": "assistant", "content": [part]}));
         }
-        for (item_id, call_id, name, args) in &tool_calls_out {
-            output_items.push(json!({
-                "id": item_id, "type": "function_call", "status": status, "call_id": call_id, "name": name, "arguments": args
-            }));
+        for (item_id, call_id, namespace, name, payload, is_custom) in &tool_calls_out {
+            output_items.push(build_response_tool_call_item(
+                item_id,
+                call_id,
+                namespace.as_deref(),
+                name,
+                payload,
+                status,
+                *is_custom,
+            ));
         }
         let usage = json!({
             "input_tokens": c.input_tokens, "output_tokens": c.output_tokens,
@@ -142,20 +185,129 @@ impl ResponsesBridge {
             emit("response.output_item.done", json!({"output_index": out_idx, "item": output_items[out_idx]}))?;
             out_idx += 1;
         }
-        for (item_id, call_id, name, args) in &tool_calls_out {
-            emit("response.output_item.added", json!({
-                "output_index": out_idx,
-                "item": {"id": item_id, "type": "function_call", "status": "in_progress", "call_id": call_id, "name": name, "arguments": ""}
-            }))?;
-            if !args.is_empty() {
-                emit("response.function_call_arguments.delta", json!({"item_id": item_id, "output_index": out_idx, "delta": args}))?;
+        for (item_id, call_id, namespace, name, payload, is_custom) in &tool_calls_out {
+            let initial_item = build_response_tool_call_item(
+                item_id,
+                call_id,
+                namespace.as_deref(),
+                name,
+                "",
+                "in_progress",
+                *is_custom,
+            );
+            emit("response.output_item.added", json!({"output_index": out_idx, "item": initial_item}))?;
+            let (delta_ev, done_ev, done_field) = if *is_custom {
+                ("response.custom_tool_call_input.delta", "response.custom_tool_call_input.done", "input")
+            } else {
+                ("response.function_call_arguments.delta", "response.function_call_arguments.done", "arguments")
+            };
+            if !payload.is_empty() {
+                emit(delta_ev, json!({"item_id": item_id, "output_index": out_idx, "delta": payload}))?;
             }
-            emit("response.function_call_arguments.done", json!({"item_id": item_id, "output_index": out_idx, "arguments": args}))?;
+            emit(done_ev, json!({"item_id": item_id, "output_index": out_idx, (done_field): payload}))?;
             emit("response.output_item.done", json!({"output_index": out_idx, "item": output_items[out_idx]}))?;
             out_idx += 1;
         }
         emit(if incomplete.is_some() { "response.incomplete" } else { "response.completed" }, json!({"response": full_response}))?;
         Ok(("text/event-stream", sse))
+    }
+}
+
+fn build_response_tool_call_item(
+    item_id: &str,
+    call_id: &str,
+    namespace: Option<&str>,
+    name: &str,
+    payload: &str,
+    status: &str,
+    is_custom: bool,
+) -> Value {
+    let mut item = if is_custom {
+        json!({
+            "id": item_id,
+            "type": "custom_tool_call",
+            "status": status,
+            "call_id": call_id,
+            "name": name,
+            "input": payload,
+        })
+    } else {
+        json!({
+            "id": item_id,
+            "type": "function_call",
+            "status": status,
+            "call_id": call_id,
+            "name": name,
+            "arguments": payload,
+        })
+    };
+    if let Some(ns) = normalize_namespace(namespace)
+        && let Some(obj) = item.as_object_mut()
+    {
+        obj.insert("namespace".into(), Value::String(ns.to_string()));
+    }
+    item
+}
+
+fn extract_custom_tool_input(args: &str, wrapped: bool) -> String {
+    if !wrapped {
+        return args.to_string();
+    }
+    if let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(args)
+        && obj.len() == 1
+        && let Some(Value::String(input)) = obj.remove("input")
+    {
+        return input;
+    }
+    args.to_string()
+}
+
+fn push_assistant_tool_call(messages: &mut Vec<Value>, tc: Value) {
+    // CDR-6: Merge consecutive parallel tool calls into one assistant message's `tool_calls`.
+    if let Some(Value::Object(prev)) = messages.last_mut()
+        && prev.get("role").and_then(Value::as_str) == Some("assistant")
+    {
+        if let Some(Value::Array(arr)) = prev.get_mut("tool_calls") {
+            arr.push(tc);
+        } else {
+            prev.insert("tool_calls".into(), Value::Array(vec![tc]));
+        }
+    } else {
+        messages.push(json!({"role": "assistant", "content": null, "tool_calls": [tc]}));
+    }
+}
+
+fn flatten_tool_output(raw: Option<&Value>) -> String {
+    match raw {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) if !parts.is_empty() => {
+            let texts: Option<Vec<&str>> = parts
+                .iter()
+                .map(|part| {
+                    let obj = part.as_object()?;
+                    let kind = obj.get("type").and_then(Value::as_str);
+                    if matches!(kind, Some("input_text" | "output_text" | "text") | None) {
+                        obj.get("text").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            match texts {
+                Some(items) => items.join("\n"),
+                None => serde_json::to_string(parts).unwrap_or_default(),
+            }
+        }
+        Some(other) => serde_json::to_string(other).unwrap_or_default(),
+        None => String::new(),
+    }
+}
+
+fn stringify_call_arguments(raw: Option<&Value>) -> String {
+    match raw {
+        Some(Value::String(s)) => s.clone(),
+        Some(v) if !v.is_null() => serde_json::to_string(v).unwrap_or_else(|_| "{}".into()),
+        _ => "{}".into(),
     }
 }
 
@@ -165,33 +317,41 @@ fn translate_input_item(item: &Value, messages: &mut Vec<Value>) -> Result<(), D
     let req_str = |k: &str, msg: &str| {
         obj.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| DoorFailure::invalid(msg))
     };
-    match obj.get("type").and_then(Value::as_str).unwrap_or("") {
-        "function_call_output" => {
-            let call_id = req_str("call_id", "function_call_output requires call_id.")?;
-            let content = match obj.get("output") {
-                Some(Value::String(s)) => s.clone(),
-                Some(other) => serde_json::to_string(other).unwrap_or_default(),
-                None => String::new(),
-            };
+    let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    match item_type {
+        "function_call_output" | "custom_tool_call_output" => {
+            let call_id = req_str("call_id", &format!("{item_type} requires call_id."))?;
+            let content = flatten_tool_output(obj.get("output"));
             messages.push(json!({"role": "tool", "tool_call_id": call_id, "content": content}));
             return Ok(());
         }
         "function_call" => {
             let call_id = req_str("call_id", "function_call requires call_id.")?;
             let name = req_str("name", "function_call requires name.")?;
-            let arguments = obj.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-            let tc = json!({"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}});
-            // CDR-6: Merge consecutive parallel `function_call` items into one assistant message's `tool_calls`.
-            if let Some(Value::Object(prev)) = messages.last_mut() && prev.get("role").and_then(Value::as_str) == Some("assistant") {
-                if let Some(Value::Array(arr)) = prev.get_mut("tool_calls") { arr.push(tc); }
-                else { prev.insert("tool_calls".into(), Value::Array(vec![tc])); }
-            } else {
-                messages.push(json!({"role": "assistant", "content": null, "tool_calls": [tc]}));
-            }
+            let full_name = qualify_tool_name(obj.get("namespace").and_then(Value::as_str), name);
+            let arguments = stringify_call_arguments(obj.get("arguments"));
+            let tc = json!({"id": call_id, "type": "function", "function": {"name": full_name, "arguments": arguments}});
+            push_assistant_tool_call(messages, tc);
             return Ok(());
         }
-        // Multi-turn OpenAI Responses clients replay prior `reasoning` output items without a role.
-        "reasoning" => return Ok(()),
+        "custom_tool_call" => {
+            let call_id = req_str("call_id", "custom_tool_call requires call_id.")?;
+            let name = req_str("name", "custom_tool_call requires name.")?;
+            let full_name = qualify_tool_name(obj.get("namespace").and_then(Value::as_str), name);
+            let arguments = match obj.get("input") {
+                Some(Value::String(s)) => serde_json::to_string(&json!({"input": s})).unwrap_or_else(|_| "{}".into()),
+                Some(Value::Object(_)) => stringify_call_arguments(obj.get("input")),
+                Some(other) if !other.is_null() => {
+                    serde_json::to_string(&json!({"input": other})).unwrap_or_else(|_| "{}".into())
+                }
+                _ => stringify_call_arguments(obj.get("arguments")),
+            };
+            let tc = json!({"id": call_id, "type": "function", "function": {"name": full_name, "arguments": arguments}});
+            push_assistant_tool_call(messages, tc);
+            return Ok(());
+        }
+        // Multi-turn OpenAI Responses clients replay prior `reasoning` and `additional_tools` items without a role.
+        "reasoning" | "additional_tools" => return Ok(()),
         "item_reference" => return Err(DoorFailure::invalid(
             "item_reference requires provider-side storage, which Cloak disables. Pass full message items instead.",
         )),
@@ -237,13 +397,190 @@ fn translate_content(raw: Option<&Value>) -> Result<Value, DoorFailure> {
     Ok(flatten_single_text_part(out_parts))
 }
 
-fn translate_tools(raw_tools: &[Value]) -> Vec<Value> {
-    raw_tools.iter().filter_map(|tool| {
-        let obj = tool.as_object()?;
-        if obj.get("type").and_then(Value::as_str) != Some("function") { return None; }
-        if obj.get("function").is_some_and(Value::is_object) { return Some(tool.clone()); }
-        build_openai_function_tool(obj, "parameters")
-    }).collect()
+fn normalize_namespace(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("functions"))
+}
+
+fn join_namespace(parent: Option<&str>, child: Option<&str>) -> Option<String> {
+    match (normalize_namespace(parent), normalize_namespace(child)) {
+        (None, None) => None,
+        (Some(p), None) => Some(p.to_string()),
+        (None, Some(c)) => Some(c.to_string()),
+        (Some(p), Some(c)) => {
+            let prefix = format!("{p}__");
+            if c.starts_with(&prefix) {
+                Some(c.to_string())
+            } else {
+                Some(format!("{prefix}{c}"))
+            }
+        }
+    }
+}
+
+fn qualify_tool_name(namespace: Option<&str>, name: &str) -> String {
+    match normalize_namespace(namespace) {
+        Some(ns) => {
+            let prefix = format!("{ns}__");
+            if name.starts_with(&prefix) {
+                name.to_string()
+            } else {
+                format!("{prefix}{name}")
+            }
+        }
+        None => name.to_string(),
+    }
+}
+
+fn combine_tool_description(ns: Option<&str>, tool_desc: Option<&str>, ns_desc: Option<&str>) -> Option<String> {
+    let tool_d = tool_desc.map(str::trim).filter(|s| !s.is_empty());
+    let ns_d = ns_desc.map(str::trim).filter(|s| !s.is_empty());
+    let base = tool_d.or(ns_d);
+    match (normalize_namespace(ns), base) {
+        (Some(n), Some(d)) => {
+            let tag = format!("[{n}]");
+            if d.starts_with(&tag) {
+                Some(d.to_string())
+            } else {
+                Some(format!("{tag} {d}"))
+            }
+        }
+        (Some(n), None) => Some(format!("[{n}]")),
+        (None, Some(d)) => Some(d.to_string()),
+        (None, None) => None,
+    }
+}
+
+fn default_custom_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "input": {"type": "string"}
+        },
+        "required": ["input"]
+    })
+}
+
+fn build_custom_tool(
+    obj: &Map<String, Value>,
+    ns: Option<&str>,
+    ns_desc: Option<&str>,
+    bindings: &mut ResponseToolMap,
+) -> Option<Value> {
+    let raw_name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
+    let flat_name = qualify_tool_name(ns, raw_name);
+    let (parameters, input_wrapper) = if let Some(p) = obj.get("parameters").filter(|v| v.is_object()) {
+        (p.clone(), false)
+    } else if let Some(fmt) = obj.get("format").and_then(Value::as_object) {
+        if let Some(schema) = fmt.get("schema").filter(|v| v.is_object()) {
+            (schema.clone(), false)
+        } else if fmt.get("type").and_then(Value::as_str) == Some("object") {
+            (Value::Object(fmt.clone()), false)
+        } else {
+            (default_custom_input_schema(), true)
+        }
+    } else {
+        (default_custom_input_schema(), true)
+    };
+    let mut func = Map::from_iter([
+        ("name".into(), Value::String(flat_name.clone())),
+        ("parameters".into(), parameters),
+    ]);
+    let tool_desc = obj.get("description").and_then(Value::as_str);
+    if let Some(desc) = combine_tool_description(ns, tool_desc, ns_desc) {
+        func.insert("description".into(), Value::String(desc));
+    }
+    bindings.insert(
+        flat_name,
+        ResponseToolBinding {
+            original_name: raw_name.to_string(),
+            namespace: normalize_namespace(ns).map(str::to_string),
+            is_custom: true,
+            input_wrapper,
+        },
+    );
+    Some(json!({"type": "function", "function": Value::Object(func)}))
+}
+
+fn build_function_tool(
+    tool: &Value,
+    obj: &Map<String, Value>,
+    ns: Option<&str>,
+    ns_desc: Option<&str>,
+    bindings: &mut ResponseToolMap,
+) -> Option<Value> {
+    let mut built = if obj.get("function").is_some_and(Value::is_object) {
+        tool.clone()
+    } else {
+        build_openai_function_tool(obj, "parameters")?
+    };
+    let func = built.get_mut("function")?.as_object_mut()?;
+    let raw_name = func.get("name")?.as_str().filter(|s| !s.is_empty())?.to_string();
+    let flat_name = qualify_tool_name(ns, &raw_name);
+    func.insert("name".into(), Value::String(flat_name.clone()));
+    let existing_desc = func.get("description").and_then(Value::as_str).map(str::to_string);
+    if let Some(desc) = combine_tool_description(ns, existing_desc.as_deref(), ns_desc) {
+        func.insert("description".into(), Value::String(desc));
+    }
+    if let Some(norm_ns) = normalize_namespace(ns) {
+        bindings.insert(
+            flat_name,
+            ResponseToolBinding {
+                original_name: raw_name,
+                namespace: Some(norm_ns.to_string()),
+                is_custom: false,
+                input_wrapper: false,
+            },
+        );
+    }
+    Some(built)
+}
+
+fn flatten_tools(
+    raw_tools: &[Value],
+    ns: Option<&str>,
+    ns_desc: Option<&str>,
+    depth: usize,
+    out: &mut Vec<Value>,
+    bindings: &mut ResponseToolMap,
+) {
+    for tool in raw_tools {
+        let Some(obj) = tool.as_object() else { continue };
+        match obj.get("type").and_then(Value::as_str) {
+            Some("namespace") => {
+                if depth >= MAX_NAMESPACE_DEPTH {
+                    continue;
+                }
+                let child_ns = join_namespace(ns, obj.get("name").and_then(Value::as_str));
+                let child_desc = obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(ns_desc);
+                if let Some(nested) = obj.get("tools").and_then(Value::as_array) {
+                    flatten_tools(nested, child_ns.as_deref(), child_desc, depth + 1, out, bindings);
+                }
+            }
+            Some("function") => {
+                if let Some(item) = build_function_tool(tool, obj, ns, ns_desc, bindings) {
+                    out.push(item);
+                }
+            }
+            Some("custom") => {
+                if let Some(item) = build_custom_tool(obj, ns, ns_desc, bindings) {
+                    out.push(item);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn translate_tools(raw_tools: &[Value], bindings: &mut ResponseToolMap) -> Vec<Value> {
+    let mut out = Vec::new();
+    flatten_tools(raw_tools, None, None, 0, &mut out, bindings);
+    out
 }
 
 fn translate_text_format(raw: &Value) -> Option<Value> {
@@ -263,10 +600,12 @@ fn translate_text_format(raw: &Value) -> Option<Value> {
 fn translate_tool_choice(raw: &Value) -> Option<Value> {
     if let Some(s) = raw.as_str() { return matches!(s, "auto" | "none" | "required").then(|| Value::String(s.into())); }
     let obj = raw.as_object()?;
-    if obj.get("type").and_then(Value::as_str) != Some("function") { return None; }
+    let kind = obj.get("type").and_then(Value::as_str)?;
+    if !matches!(kind, "function" | "custom") { return None; }
     if obj.get("function").is_some_and(Value::is_object) { return Some(raw.clone()); }
     let name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
-    Some(json!({"type": "function", "function": {"name": name}}))
+    let full_name = qualify_tool_name(obj.get("namespace").and_then(Value::as_str), name);
+    Some(json!({"type": "function", "function": {"name": full_name}}))
 }
 
 #[cfg(test)]

@@ -30,16 +30,26 @@ impl Request {
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
-enum Operation {
+pub(crate) enum Operation {
     Catalog, Cancel, Identities, Defend, Fixes, Fix, Threads, Thread, Experiments,
     Publications, Publication, Fleets, Pulse, Auctions, Stocks, Chains, Staking,
 }
 
 #[derive(Serialize)]
-pub struct Reply { items: Vec<Item>, updated: String }
+pub struct Reply {
+    pub(crate) items: Vec<Item>,
+    pub(crate) updated: String,
+}
 
 #[derive(Default, Serialize)]
-struct Item { kind: &'static str, title: String, detail: String, url: String, op: &'static str, input: String }
+pub(crate) struct Item {
+    pub(crate) kind: &'static str,
+    pub(crate) title: String,
+    pub(crate) detail: String,
+    pub(crate) url: String,
+    pub(crate) op: &'static str,
+    pub(crate) input: String,
+}
 
 fn reply(items: Vec<Item>) -> Reply {
     Reply { items, updated: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true) }
@@ -90,6 +100,14 @@ pub(crate) fn preview(name: &str, args: &Value) -> Result<Value, String> {
         return Err("Choose a supported product and check the title and body lengths.".into());
     }
     Ok(json!({"product": product, "title": title, "body": body, "state": "preview", "saved": false, "submitted": false}))
+}
+
+pub(crate) fn is_valid_slug(s: &str) -> bool {
+    slug(s)
+}
+
+pub(crate) fn is_valid_digest(s: &str) -> bool {
+    digest(s)
 }
 
 fn slug(s: &str) -> bool { (1..=160).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) }
@@ -143,6 +161,30 @@ pub(crate) fn validate_tor_socks_proxy(via_tor: bool, tor_socks_proxy: Option<&s
 }
 
 pub fn cancel_request(id: &str) { IN_FLIGHT.cancel(id); }
+
+pub(crate) async fn run_op(
+    profile: SecurityProfile,
+    offline: bool,
+    via_tor: bool,
+    tor_socks_proxy: Option<&str>,
+    op: Operation,
+    input: String,
+    data_dir: &Path,
+) -> Result<Reply, String> {
+    run(
+        profile,
+        offline,
+        via_tor,
+        tor_socks_proxy,
+        Request {
+            op,
+            input,
+            request_id: None,
+        },
+        data_dir,
+    )
+    .await
+}
 
 pub async fn run(profile: SecurityProfile, offline: bool, via_tor: bool, tor_socks_proxy: Option<&str>, request: Request, data_dir: &Path) -> Result<Reply, String> {
     if let Some(done) = request.cancel_if_cancel() { return Ok(done); }

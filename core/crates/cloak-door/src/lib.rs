@@ -9,6 +9,7 @@ pub mod colony_ws;
 pub mod context_api;
 pub mod cover;
 pub mod decisions;
+pub mod delegate_mcp;
 pub mod error;
 pub mod failover;
 mod hold;
@@ -76,6 +77,9 @@ pub use cover::{
 pub use decisions::{
     DecisionEngine, DecisionRequest, DecisionResponse, McpSemanticAssessment,
     PrivacyShieldV2Assessment, SmartRouteDecision, SystemOneResponse,
+};
+pub use delegate_mcp::{
+    DelegateTarget, PreparedDelegation, parse_delegation_response, prepare_delegation,
 };
 pub use error::DoorFailure;
 pub use failover::{
