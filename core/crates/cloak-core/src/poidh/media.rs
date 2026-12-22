@@ -45,98 +45,59 @@ struct BoundedMediaCache {
 static MEDIA_CACHE: OnceLock<Mutex<BoundedMediaCache>> = OnceLock::new();
 
 fn media_cache() -> &'static Mutex<BoundedMediaCache> {
-    MEDIA_CACHE.get_or_init(|| {
-        Mutex::new(BoundedMediaCache {
-            order: VecDeque::new(),
-            map: HashMap::new(),
-        })
-    })
+    MEDIA_CACHE.get_or_init(|| Mutex::new(BoundedMediaCache { order: VecDeque::new(), map: HashMap::new() }))
 }
 
 /// Sniffs raster image magic bytes. Hard-rejects SVG, HTML, XML, PDF, and arbitrary binaries.
 pub fn sniff_safe_raster_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
-        return Some("image/png");
-    }
-    if bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF] {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
-        return Some("image/gif");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("image/jpeg"); }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") { return Some("image/gif"); }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { return Some("image/webp"); }
     None
 }
 
 fn ipfs_gateway_candidates(uri: &str) -> Result<Vec<String>, PoidhError> {
     if let Some(rest) = uri.strip_prefix("ipfs://") {
-        let clean = rest
-            .trim()
-            .trim_start_matches("ipfs/")
-            .trim_start_matches('/');
-        if clean.is_empty()
-            || clean.contains("..")
-            || clean.contains('?')
-            || clean.contains('#')
+        let clean = rest.trim().trim_start_matches("ipfs/").trim_start_matches('/');
+        if clean.is_empty() || clean.contains("..") || clean.contains(['?', '#'])
             || clean.chars().any(|c| c.is_control() || c.is_whitespace())
         {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Invalid IPFS path in claim media URI.".into(),
-            ));
+            return Err(PoidhError::UnsafeProofUrl("Invalid IPFS path in claim media URI.".into()));
         }
-        return Ok(vec![
-            format!("https://ipfs.io/ipfs/{clean}"),
-            format!("https://dweb.link/ipfs/{clean}"),
-        ]);
+        return Ok(vec![format!("https://ipfs.io/ipfs/{clean}"), format!("https://dweb.link/ipfs/{clean}")]);
     }
     Ok(vec![uri.to_string()])
 }
 
 fn validate_fetch_target(url: &str, allow_loopback_for_test: bool) -> Result<Url, PoidhError> {
     if allow_loopback_for_test {
-        let parsed = Url::parse(url)
-            .map_err(|_| PoidhError::UnsafeProofUrl("Invalid test media URL.".into()))?;
+        let parsed = Url::parse(url).map_err(|_| PoidhError::UnsafeProofUrl("Invalid test media URL.".into()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Unsupported media URL scheme.".into(),
-            ));
+            return Err(PoidhError::UnsafeProofUrl("Unsupported media URL scheme.".into()));
         }
         return Ok(parsed);
     }
     let checked = validate_proof_url(url)?;
-    Url::parse(&checked.normalized_url)
-        .map_err(|_| PoidhError::UnsafeProofUrl("Invalid claim media URL.".into()))
+    Url::parse(&checked.normalized_url).map_err(|_| PoidhError::UnsafeProofUrl("Invalid claim media URL.".into()))
 }
 
 /// Verifies that every resolved DNS address for a direct-HTTPS claim media host is publicly routable.
 pub fn validate_resolved_media_addrs(addrs: &[SocketAddr]) -> Result<(), PoidhError> {
     if addrs.is_empty() {
-        return Err(PoidhError::RpcUnavailable(
-            "Claim media host returned no DNS addresses.".into(),
-        ));
+        return Err(PoidhError::RpcUnavailable("Claim media host returned no DNS addresses.".into()));
     }
-    for addr in addrs {
-        if is_private_or_loopback_host(&addr.ip().to_string()) {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Claim media host resolved to a private or loopback IP address.".into(),
-            ));
-        }
+    if addrs.iter().any(|a| is_private_or_loopback_host(&a.ip().to_string())) {
+        return Err(PoidhError::UnsafeProofUrl("Claim media host resolved to a private or loopback IP address.".into()));
     }
     Ok(())
 }
 
 async fn build_pinned_direct_media_client(url: &Url) -> Result<reqwest::Client, PoidhError> {
     crate::integration_kit::IntegrationHttp::pinned_direct_for_url(
-        url,
-        false,
-        Duration::from_secs(15),
-        Some("Regents-Cloak-POIDH-Media/1"),
-    )
-    .await
-    .map_err(|msg| {
-        if msg.contains("private") || msg.contains("loopback") || msg.contains("non-public") || msg.contains("missing a host") {
+        url, false, Duration::from_secs(15), Some("Regents-Cloak-POIDH-Media/1"),
+    ).await.map_err(|msg| {
+        if ["private", "loopback", "non-public", "missing a host"].iter().any(|k| msg.contains(k)) {
             PoidhError::UnsafeProofUrl(msg)
         } else {
             PoidhError::RpcUnavailable(msg)
@@ -145,90 +106,46 @@ async fn build_pinned_direct_media_client(url: &Url) -> Result<reqwest::Client, 
 }
 
 async fn fetch_bounded_with_safe_redirects(
-    tor_or_test_client: &reqwest::Client,
-    initial_url: &str,
-    max_bytes: usize,
-    use_tor: bool,
-    allow_loopback_for_test: bool,
+    tor_or_test_client: &reqwest::Client, initial_url: &str, max_bytes: usize, use_tor: bool, allow_loopback_for_test: bool,
 ) -> Result<(String, Vec<u8>), PoidhError> {
     let mut current = validate_fetch_target(initial_url, allow_loopback_for_test)?;
     for hop in 0..=MAX_REDIRECT_HOPS {
-        let pinned_direct = if !use_tor && !allow_loopback_for_test {
-            Some(build_pinned_direct_media_client(&current).await?)
-        } else {
-            None
-        };
-        let active_client = pinned_direct.as_ref().unwrap_or(tor_or_test_client);
-        let mut resp = active_client
-            .get(current.as_str())
-            .header(
-                "Accept",
-                "image/png, image/jpeg, image/webp, image/gif, application/json;q=0.8",
-            )
-            .send()
-            .await
-            .map_err(|e| PoidhError::RpcUnavailable(format!("Could not fetch claim media: {e}")))?;
-
+        let pinned = if !use_tor && !allow_loopback_for_test { Some(build_pinned_direct_media_client(&current).await?) } else { None };
+        let active = pinned.as_ref().unwrap_or(tor_or_test_client);
+        let mut resp = active.get(current.as_str())
+            .header("Accept", "image/png, image/jpeg, image/webp, image/gif, application/json;q=0.8")
+            .send().await.map_err(|e| PoidhError::RpcUnavailable(format!("Could not fetch claim media: {e}")))?;
         let status = resp.status();
         if status.is_redirection() {
             if hop == MAX_REDIRECT_HOPS {
-                return Err(PoidhError::UnsafeProofUrl(
-                    "Claim media URL exceeded redirect safety limit.".into(),
-                ));
+                return Err(PoidhError::UnsafeProofUrl("Claim media URL exceeded redirect safety limit.".into()));
             }
-            let location = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| {
-                    PoidhError::UnsafeProofUrl(
-                        "Claim media redirect missing Location header.".into(),
-                    )
-                })?;
-            let resolved = current.join(location).map_err(|_| {
-                PoidhError::UnsafeProofUrl("Claim media redirect target is invalid.".into())
-            })?;
+            let loc = resp.headers().get("location").and_then(|v| v.to_str().ok())
+                .ok_or_else(|| PoidhError::UnsafeProofUrl("Claim media redirect missing Location header.".into()))?;
+            let resolved = current.join(loc)
+                .map_err(|_| PoidhError::UnsafeProofUrl("Claim media redirect target is invalid.".into()))?;
             current = validate_fetch_target(resolved.as_str(), allow_loopback_for_test)?;
             continue;
         }
         if !status.is_success() {
-            return Err(PoidhError::RpcUnavailable(format!(
-                "Claim media host returned HTTP {}.",
-                status.as_u16()
-            )));
+            return Err(PoidhError::RpcUnavailable(format!("Claim media host returned HTTP {}.", status.as_u16())));
         }
         let bytes = read_poidh_bounded(
             &mut resp, max_bytes,
             || PoidhError::UnsafeProofUrl(format!("Claim media exceeded the {max_bytes}-byte safety limit.")),
             "Claim media download was interrupted.",
-        )
-        .await?;
+        ).await?;
         return Ok((current.as_str().to_string(), bytes));
     }
-    Err(PoidhError::UnsafeProofUrl(
-        "Claim media URL exceeded redirect safety limit.".into(),
-    ))
+    Err(PoidhError::UnsafeProofUrl("Claim media URL exceeded redirect safety limit.".into()))
 }
 
 async fn fetch_any_candidate(
-    tor_or_test_client: &reqwest::Client,
-    candidates: &[String],
-    max_bytes: usize,
-    use_tor: bool,
-    allow_loopback_for_test: bool,
+    client: &reqwest::Client, candidates: &[String], max_bytes: usize, use_tor: bool, allow_loopback: bool,
 ) -> Result<(String, Vec<u8>), PoidhError> {
-    let mut last_err =
-        PoidhError::RpcUnavailable("No claim media URL candidates available.".into());
+    let mut last_err = PoidhError::RpcUnavailable("No claim media URL candidates available.".into());
     for candidate in candidates {
-        match fetch_bounded_with_safe_redirects(
-            tor_or_test_client,
-            candidate,
-            max_bytes,
-            use_tor,
-            allow_loopback_for_test,
-        )
-        .await
-        {
+        match fetch_bounded_with_safe_redirects(client, candidate, max_bytes, use_tor, allow_loopback).await {
             Ok(ok) => return Ok(ok),
             Err(err @ PoidhError::UnsafeProofUrl(_)) => return Err(err),
             Err(err) => last_err = err,
@@ -238,43 +155,22 @@ async fn fetch_any_candidate(
 }
 
 fn normalize_media_uri(raw: &str, allow_loopback: bool) -> Result<String, PoidhError> {
-    if allow_loopback {
-        Ok(validate_fetch_target(raw, true)?.as_str().to_string())
-    } else {
-        Ok(validate_proof_url(raw)?.normalized_url)
-    }
+    if allow_loopback { Ok(validate_fetch_target(raw, true)?.as_str().to_string()) } else { Ok(validate_proof_url(raw)?.normalized_url) }
 }
 
 /// Safely fetches and validates a POIDH claim thumbnail or ERC-721 metadata image.
-pub async fn fetch_poidh_claim_media(
-    raw_uri: &str,
-    policy: &PoidhRpcPolicy,
-) -> Result<PoidhClaimMedia, PoidhError> {
+pub async fn fetch_poidh_claim_media(raw_uri: &str, policy: &PoidhRpcPolicy) -> Result<PoidhClaimMedia, PoidhError> {
     let use_tor = policy.enforce_egress("Claim media loading is blocked by security policy.")?;
     let normalized_source = normalize_media_uri(raw_uri.trim(), policy.allow_loopback_rpc_for_test)?;
-
     let cache_key = (normalized_source.clone(), use_tor);
-    if let Some(hit) = media_cache().lock().ok().and_then(|g| g.map.get(&cache_key).cloned()) {
-        return Ok(hit);
-    }
-
+    if let Some(hit) = media_cache().lock().ok().and_then(|g| g.map.get(&cache_key).cloned()) { return Ok(hit); }
     let (client, _tor) = policy.build_http_client(
-        use_tor,
-        15,
-        "Regents-Cloak-POIDH-Media/1",
-        "Start Tor before loading claim images.",
+        use_tor, 15, "Regents-Cloak-POIDH-Media/1", "Start Tor before loading claim images.",
     )?;
-
     let first_candidates = ipfs_gateway_candidates(&normalized_source)?;
-    let (resolved_url, first_bytes) = fetch_any_candidate(
-        &client,
-        &first_candidates,
-        MAX_CLAIM_IMAGE_BYTES,
-        use_tor,
-        policy.allow_loopback_rpc_for_test,
-    )
-    .await?;
-
+    let (resolved_url, first_bytes) =
+        fetch_any_candidate(&client, &first_candidates, MAX_CLAIM_IMAGE_BYTES, use_tor, policy.allow_loopback_rpc_for_test).await?;
+    let bad_img = || PoidhError::UnsafeProofUrl("Claim media is not a supported raster image (PNG, JPEG, GIF, or WebP).".into());
     let (final_url, image_bytes, mime, metadata_name, metadata_description) =
         if let Some(mime) = sniff_safe_raster_mime(&first_bytes) {
             (resolved_url, first_bytes, mime, None, None)
@@ -282,64 +178,37 @@ pub async fn fetch_poidh_claim_media(
             && first_bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
         {
             let meta: Value = serde_json::from_slice(&first_bytes).map_err(|_| {
-                PoidhError::UnsafeProofUrl(
-                    "Claim link did not return a supported image or NFT metadata JSON.".into(),
-                )
+                PoidhError::UnsafeProofUrl("Claim link did not return a supported image or NFT metadata JSON.".into())
             })?;
             let p = crate::integration_kit::JsonParams(&meta);
-            let raw_img = p.opt_str("image").or_else(|| p.opt_str("image_url")).ok_or_else(|| {
-                PoidhError::UnsafeProofUrl(
-                    "Claim metadata JSON does not contain an image link.".into(),
-                )
-            })?;
-            let normalized_img = normalize_media_uri(raw_img, policy.allow_loopback_rpc_for_test)?;
-            let img_candidates = ipfs_gateway_candidates(&normalized_img)?;
-            let (img_url, img_bytes) = fetch_any_candidate(
-                &client,
-                &img_candidates,
-                MAX_CLAIM_IMAGE_BYTES,
-                use_tor,
-                policy.allow_loopback_rpc_for_test,
+            let raw_img = p.opt_str("image").or_else(|| p.opt_str("image_url"))
+                .ok_or_else(|| PoidhError::UnsafeProofUrl("Claim metadata JSON does not contain an image link.".into()))?;
+            let img_candidates = ipfs_gateway_candidates(&normalize_media_uri(raw_img, policy.allow_loopback_rpc_for_test)?)?;
+            let (img_url, img_bytes) =
+                fetch_any_candidate(&client, &img_candidates, MAX_CLAIM_IMAGE_BYTES, use_tor, policy.allow_loopback_rpc_for_test).await?;
+            let img_mime = sniff_safe_raster_mime(&img_bytes).ok_or_else(bad_img)?;
+            (
+                img_url, img_bytes, img_mime,
+                p.opt_str("name").map(|s| s.chars().take(200).collect()),
+                p.opt_str("description").map(|s| s.chars().take(1_000).collect()),
             )
-            .await?;
-            let img_mime = sniff_safe_raster_mime(&img_bytes).ok_or_else(|| {
-                PoidhError::UnsafeProofUrl(
-                    "Claim media is not a supported raster image (PNG, JPEG, GIF, or WebP).".into(),
-                )
-            })?;
-            let m_name = p.opt_str("name").map(|s| s.chars().take(200).collect());
-            let m_desc = p.opt_str("description").map(|s| s.chars().take(1_000).collect());
-            (img_url, img_bytes, img_mime, m_name, m_desc)
         } else {
-            return Err(PoidhError::UnsafeProofUrl(
-                "Claim media is not a supported raster image (PNG, JPEG, GIF, or WebP).".into(),
-            ));
+            return Err(bad_img());
         };
-
     let result = PoidhClaimMedia {
-        source_uri: normalized_source,
-        resolved_image_url: final_url,
-        mime_type: mime.to_string(),
-        byte_count: image_bytes.len(),
-        image_base64: BASE64.encode(&image_bytes),
-        metadata_name,
-        metadata_description,
-        verified_via_tor: use_tor,
+        source_uri: normalized_source, resolved_image_url: final_url, mime_type: mime.to_string(),
+        byte_count: image_bytes.len(), image_base64: BASE64.encode(&image_bytes),
+        metadata_name, metadata_description, verified_via_tor: use_tor,
     };
-
     if let Ok(mut guard) = media_cache().lock() {
         if !guard.map.contains_key(&cache_key) {
             while guard.map.len() >= MAX_MEDIA_CACHE_ENTRIES {
-                if let Some(evict) = guard.order.pop_front() {
-                    guard.map.remove(&evict);
-                } else {
-                    break;
-                }
+                let Some(evict) = guard.order.pop_front() else { break };
+                guard.map.remove(&evict);
             }
             guard.order.push_back(cache_key.clone());
         }
         guard.map.insert(cache_key, result.clone());
     }
-
     Ok(result)
 }

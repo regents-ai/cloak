@@ -123,11 +123,6 @@ pub fn parse_csv_row(line: &str) -> Vec<String> {
     fields
 }
 // ---- Shared Hex & URL/IP SSRF Helpers (Bug 5.6) ----
-pub(crate) fn strip_hex_prefix(s: &str) -> &str {
-    let t = s.trim();
-    t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t)
-}
-
 pub(crate) fn is_loopback_host(host: &str) -> bool {
     let clean = host
         .trim_matches(|c| c == '[' || c == ']')

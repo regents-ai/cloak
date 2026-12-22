@@ -84,15 +84,7 @@ pub enum PoidhNetwork {
     Arbitrum,
 }
 
-type NetworkMeta = (
-    u64,
-    &'static str,
-    &'static str,
-    u64,
-    &'static str,
-    &'static str,
-    &'static str,
-);
+type NetworkMeta = (u64, &'static str, &'static str, u64, &'static str, &'static str, &'static str);
 
 impl PoidhNetwork {
     pub const ALL: [Self; 3] = [Self::Ethereum, Self::Base, Self::Arbitrum];
@@ -100,28 +92,19 @@ impl PoidhNetwork {
     const fn meta(self) -> NetworkMeta {
         match self {
             Self::Ethereum => (
-                1,
-                "mainnet",
-                "Ethereum",
-                0,
+                1, "mainnet", "Ethereum", 0,
                 "0xE731dFadBFf20542E10D09D26Fc71445C70d4232",
                 "0x9c5f45d5e1382e4058d334d93c6c01442012a4d9",
                 "https://ethereum-rpc.publicnode.com",
             ),
             Self::Base => (
-                8453,
-                "base",
-                "Base",
-                986,
+                8453, "base", "Base", 986,
                 "0x5555Fa783936C260f77385b4E153B9725feF1719",
                 "0x27e117cc9a8da363442e7bd0618939e3eeeacf6a",
                 "https://base-rpc.publicnode.com",
             ),
             Self::Arbitrum => (
-                42161,
-                "arbitrum",
-                "Arbitrum",
-                180,
+                42161, "arbitrum", "Arbitrum", 180,
                 "0x5555Fa783936C260f77385b4E153B9725feF1719",
                 "0x27e117cc9a8da363442e7bd0618939e3eeeacf6a",
                 "https://arbitrum-one-rpc.publicnode.com",
@@ -139,27 +122,13 @@ impl PoidhNetwork {
         }
     }
 
-    pub const fn chain_id(self) -> u64 {
-        self.meta().0
-    }
-    pub const fn slug(self) -> &'static str {
-        self.meta().1
-    }
-    pub const fn display_name(self) -> &'static str {
-        self.meta().2
-    }
-    pub const fn legacy_v2_offset(self) -> u64 {
-        self.meta().3
-    }
-    pub const fn v3_core_contract(self) -> &'static str {
-        self.meta().4
-    }
-    pub const fn v3_nft_contract(self) -> &'static str {
-        self.meta().5
-    }
-    pub const fn default_rpc_url(self) -> &'static str {
-        self.meta().6
-    }
+    pub const fn chain_id(self) -> u64 { self.meta().0 }
+    pub const fn slug(self) -> &'static str { self.meta().1 }
+    pub const fn display_name(self) -> &'static str { self.meta().2 }
+    pub const fn legacy_v2_offset(self) -> u64 { self.meta().3 }
+    pub const fn v3_core_contract(self) -> &'static str { self.meta().4 }
+    pub const fn v3_nft_contract(self) -> &'static str { self.meta().5 }
+    pub const fn default_rpc_url(self) -> &'static str { self.meta().6 }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -175,27 +144,16 @@ pub struct PoidhCanonicalId {
 
 impl PoidhCanonicalId {
     pub fn parse_link(raw: &str) -> Result<Self, PoidhError> {
-        let rest = raw
-            .trim()
-            .trim_end_matches('/')
-            .strip_prefix("https://poidh.xyz/")
-            .ok_or(PoidhError::InvalidLink)?;
+        let rest = raw.trim().trim_end_matches('/').strip_prefix("https://poidh.xyz/").ok_or(PoidhError::InvalidLink)?;
         let parts: Vec<&str> = rest.split('/').collect();
-        if parts.len() != 3 || parts[1] != "bounty" {
-            return Err(PoidhError::InvalidLink);
-        }
+        if parts.len() != 3 || parts[1] != "bounty" { return Err(PoidhError::InvalidLink); }
         let (slug, num_str) = (parts[0], parts[2]);
-        if slug.is_empty()
-            || !slug.bytes().all(|b| b.is_ascii_lowercase())
-            || num_str.is_empty()
-            || num_str.starts_with('0')
-            || !num_str.bytes().all(|b| b.is_ascii_digit())
+        if slug.is_empty() || !slug.bytes().all(|b| b.is_ascii_lowercase())
+            || num_str.is_empty() || num_str.starts_with('0') || !num_str.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(PoidhError::InvalidLink);
         }
-        let number = num_str
-            .parse::<u64>()
-            .map_err(|_| PoidhError::InvalidLink)?;
+        let number = num_str.parse::<u64>().map_err(|_| PoidhError::InvalidLink)?;
         let network = match slug {
             "mainnet" => PoidhNetwork::Ethereum,
             "base" => PoidhNetwork::Base,
@@ -203,14 +161,9 @@ impl PoidhCanonicalId {
             "degen" => return Err(PoidhError::RetiredNetwork),
             _ => return Err(PoidhError::UnsupportedNetwork),
         };
-        if number <= network.legacy_v2_offset() {
-            return Err(PoidhError::LegacyV2);
-        }
+        if number <= network.legacy_v2_offset() { return Err(PoidhError::LegacyV2); }
         Ok(Self {
-            network,
-            chain_id: network.chain_id(),
-            number,
-            contract_id: number - network.legacy_v2_offset(),
+            network, chain_id: network.chain_id(), number, contract_id: number - network.legacy_v2_offset(),
             canonical_url: format!("https://poidh.xyz/{}/bounty/{number}", network.slug()),
             contract_address: network.v3_core_contract().to_string(),
         })
@@ -219,36 +172,21 @@ impl PoidhCanonicalId {
 
 #[derive(Debug, Error)]
 pub enum PoidhError {
-    #[error("{0}")]
-    Blocked(String),
-    #[error("Use a canonical POIDH bounty link like https://poidh.xyz/base/bounty/1271.")]
-    InvalidLink,
-    #[error("Degen is retired. Choose an Ethereum, Base, or Arbitrum v3 bounty.")]
-    RetiredNetwork,
-    #[error("This is a legacy v2 bounty. Choose a POIDH v3 bounty.")]
-    LegacyV2,
-    #[error("Unsupported network. Choose Ethereum, Base, or Arbitrum.")]
-    UnsupportedNetwork,
-    #[error("Invalid EVM address. Expected 0x followed by 40 hex characters.")]
-    InvalidAddress,
-    #[error("{0}")]
-    UnsafeProofUrl(String),
-    #[error("{0}")]
-    UnsafePath(String),
-    #[error("Proof file exceeds the 25 MiB local preflight limit.")]
-    OversizedFile,
-    #[error("{0}")]
-    RpcUnavailable(String),
-    #[error("{0}")]
-    RpcDecode(String),
-    #[error("{0}")]
-    Wallet(String),
-    #[error("{0}")]
-    TxRejected(String),
-    #[error("{0}")]
-    IntentMismatch(String),
-    #[error("{0}")]
-    Journal(String),
+    #[error("{0}")] Blocked(String),
+    #[error("Use a canonical POIDH bounty link like https://poidh.xyz/base/bounty/1271.")] InvalidLink,
+    #[error("Degen is retired. Choose an Ethereum, Base, or Arbitrum v3 bounty.")] RetiredNetwork,
+    #[error("This is a legacy v2 bounty. Choose a POIDH v3 bounty.")] LegacyV2,
+    #[error("Unsupported network. Choose Ethereum, Base, or Arbitrum.")] UnsupportedNetwork,
+    #[error("Invalid EVM address. Expected 0x followed by 40 hex characters.")] InvalidAddress,
+    #[error("{0}")] UnsafeProofUrl(String),
+    #[error("{0}")] UnsafePath(String),
+    #[error("Proof file exceeds the 25 MiB local preflight limit.")] OversizedFile,
+    #[error("{0}")] RpcUnavailable(String),
+    #[error("{0}")] RpcDecode(String),
+    #[error("{0}")] Wallet(String),
+    #[error("{0}")] TxRejected(String),
+    #[error("{0}")] IntentMismatch(String),
+    #[error("{0}")] Journal(String),
 }
 
 impl PoidhError {
@@ -403,58 +341,29 @@ pub fn preflight_proof_bytes(
     let checks = [
         (leak_scan.secret_count, "secret finding", "secret findings", "detected"),
         (leak_scan.pii_count, "PII finding", "PII findings", "detected"),
-        (
-            leak_scan.private_term_hits.len(),
-            "private project term",
-            "private project terms",
-            "matched",
-        ),
-        (
-            leak_scan.corpus_overlap_hits.len(),
-            "verbatim overlap",
-            "verbatim overlaps",
-            "with local private context",
-        ),
+        (leak_scan.private_term_hits.len(), "private project term", "private project terms", "matched"),
+        (leak_scan.corpus_overlap_hits.len(), "verbatim overlap", "verbatim overlaps", "with local private context"),
     ];
     for (n, one, many, verb) in checks {
         if n > 0 {
             let num = rpc::group_thousands(&n.to_string());
-            blockers.push(format!(
-                "Blocked: {num} {} {verb}.",
-                if n == 1 { one } else { many }
-            ));
+            blockers.push(format!("Blocked: {num} {} {verb}.", if n == 1 { one } else { many }));
         }
     }
     if let Some(ref warn) = metadata_report.warning {
         blockers.push(format!("Metadata scrub warning: {warn}"));
     }
     let scrubbed_size_bytes = scrubbed.len();
-    Ok((
-        scrubbed,
-        PoidhProofPreflightReport {
-            ready: blockers.is_empty(),
-            file_name: file_name.to_string(),
-            format: metadata_report.format.clone(),
-            original_size_bytes: bytes.len(),
-            scrubbed_size_bytes,
-            original_sha256,
-            scrubbed_sha256,
-            metadata_report,
-            leak_scan,
-            exported_path: None,
-            blockers,
-        },
-    ))
+    Ok((scrubbed, PoidhProofPreflightReport {
+        ready: blockers.is_empty(), file_name: file_name.to_string(), format: metadata_report.format.clone(),
+        original_size_bytes: bytes.len(), scrubbed_size_bytes, original_sha256, scrubbed_sha256,
+        metadata_report, leak_scan, exported_path: None, blockers,
+    }))
 }
 
 fn infer_mime(file_name: &str) -> &'static str {
-    match Path::new(file_name)
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    let ext = Path::new(file_name).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -467,26 +376,18 @@ fn infer_mime(file_name: &str) -> &'static str {
 
 fn validate_export_destination(data_dir: &Path, dest: &Path) -> Result<PathBuf, PoidhError> {
     reject_symlink_path(dest).map_err(|e| PoidhError::UnsafePath(e.to_string()))?;
-    let file_name = dest
-        .file_name()
-        .filter(|n| !n.is_empty())
+    let file_name = dest.file_name().filter(|n| !n.is_empty())
         .ok_or_else(|| PoidhError::UnsafePath("Export path must include a file name.".into()))?;
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let canon_parent = std::fs::canonicalize(parent).map_err(|e| {
-        PoidhError::UnsafePath(format!("Export destination parent unavailable: {e}"))
-    })?;
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let canon_parent = std::fs::canonicalize(parent)
+        .map_err(|e| PoidhError::UnsafePath(format!("Export destination parent unavailable: {e}")))?;
     let resolved = canon_parent.join(file_name);
     if is_blocked_sensitive_path(data_dir, &resolved) {
         return Err(PoidhError::UnsafePath(
             "Refused export destination targeting sensitive credential, key, or vault path.".into(),
         ));
     }
-    if let Ok(canon_data) = std::fs::canonicalize(data_dir)
-        && resolved.starts_with(&canon_data)
-    {
+    if let Ok(canon_data) = std::fs::canonicalize(data_dir) && resolved.starts_with(&canon_data) {
         return Err(PoidhError::UnsafePath(
             "Refused export destination inside Cloak internal data directory.".into(),
         ));
@@ -510,42 +411,22 @@ fn save_proof_copy(destination: &Path, bytes: &[u8]) -> io::Result<()> {
 /// refusing `~/.ssh`, `~/.aws`, `~/.gnupg`, `*.seal`, `data_dir/taskmarket/`, and >25 MiB),
 /// runs EXIF/metadata scrubbing + disclosure scanning, and optionally saves a `0600` scrubbed copy.
 pub fn preflight_proof_file(
-    data_dir: &Path,
-    source_path: &Path,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
-    export_path: Option<&Path>,
+    data_dir: &Path, source_path: &Path, private_terms: &[String],
+    private_corpus: &[(String, String)], export_path: Option<&Path>,
 ) -> Result<PoidhProofPreflightReport, PoidhError> {
-    preflight_proof_file_with_review(
-        data_dir,
-        source_path,
-        private_terms,
-        private_corpus,
-        export_path,
-        None,
-    )
+    preflight_proof_file_with_review(data_dir, source_path, private_terms, private_corpus, export_path, None)
 }
 
 fn preflight_proof_file_canonical(
-    data_dir: &Path,
-    source_path: &Path,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
+    data_dir: &Path, source_path: &Path, private_terms: &[String], private_corpus: &[(String, String)],
 ) -> Result<(PathBuf, Vec<u8>, &'static str, PoidhProofPreflightReport), PoidhError> {
     reject_symlink_path(source_path).map_err(|e| PoidhError::UnsafePath(e.to_string()))?;
-    let (canon, buf) =
-        read_safe_mcp_staging_bytes(data_dir, source_path, MAX_PROOF_PREFLIGHT_BYTES, false)
-            .map_err(|e| match e {
-                TaskmarketError::InvalidState(m) if m.contains("exceeds maximum") => {
-                    PoidhError::OversizedFile
-                }
-                other => PoidhError::UnsafePath(other.to_string()),
-            })?;
-    let file_name = canon
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("proof")
-        .to_string();
+    let (canon, buf) = read_safe_mcp_staging_bytes(data_dir, source_path, MAX_PROOF_PREFLIGHT_BYTES, false)
+        .map_err(|e| match e {
+            TaskmarketError::InvalidState(m) if m.contains("exceeds maximum") => PoidhError::OversizedFile,
+            other => PoidhError::UnsafePath(other.to_string()),
+        })?;
+    let file_name = canon.file_name().and_then(|s| s.to_str()).unwrap_or("proof").to_string();
     let mime = infer_mime(&file_name);
     let enriched_corpus = if let Ok(text) = std::str::from_utf8(&buf) {
         let probe: String = text.chars().take(8_000).collect();
@@ -553,16 +434,12 @@ fn preflight_proof_file_canonical(
     } else {
         private_corpus.to_vec()
     };
-    let (scrubbed, report) =
-        preflight_proof_bytes(&buf, mime, &file_name, private_terms, &enriched_corpus)?;
+    let (scrubbed, report) = preflight_proof_bytes(&buf, mime, &file_name, private_terms, &enriched_corpus)?;
     Ok((canon, scrubbed, mime, report))
 }
 
 pub(crate) fn preflight_proof_file_bytes(
-    data_dir: &Path,
-    source_path: &Path,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
+    data_dir: &Path, source_path: &Path, private_terms: &[String], private_corpus: &[(String, String)],
 ) -> Result<(Vec<u8>, &'static str, PoidhProofPreflightReport), PoidhError> {
     let (_, scrubbed, mime, report) =
         preflight_proof_file_canonical(data_dir, source_path, private_terms, private_corpus)?;
@@ -571,33 +448,30 @@ pub(crate) fn preflight_proof_file_bytes(
 
 /// A reviewed export compares the digest of the same buffer used to create the copy.
 pub fn preflight_proof_file_with_review(
-    data_dir: &Path,
-    source_path: &Path,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
-    export_path: Option<&Path>,
-    reviewed_sha256: Option<&str>,
+    data_dir: &Path, source_path: &Path, private_terms: &[String],
+    private_corpus: &[(String, String)], export_path: Option<&Path>, reviewed_sha256: Option<&str>,
 ) -> Result<PoidhProofPreflightReport, PoidhError> {
     let (canon, scrubbed, _, mut report) =
         preflight_proof_file_canonical(data_dir, source_path, private_terms, private_corpus)?;
     if let Some(dest) = export_path {
         if reviewed_sha256.is_some_and(|digest| digest != report.original_sha256) {
-            return Err(PoidhError::Blocked(
-                "The original changed. Check the file again before saving.".into(),
-            ));
+            return Err(PoidhError::Blocked("The original changed. Check the file again before saving.".into()));
         }
         if !report.ready {
-            return Err(PoidhError::Blocked(
-                "Refused to export proof copy while disclosure blockers remain.".into(),
-            ));
+            return Err(PoidhError::Blocked("Refused to export proof copy while disclosure blockers remain.".into()));
         }
         let resolved_dest = validate_export_destination(data_dir, dest)?;
         if resolved_dest == canon {
-            return Err(PoidhError::UnsafePath("That is the original. Use Check Proof File again, then choose a new name in Save Copy.".into()));
+            return Err(PoidhError::UnsafePath(
+                "That is the original. Use Check Proof File again, then choose a new name in Save Copy.".into(),
+            ));
         }
         save_proof_copy(&resolved_dest, &scrubbed).map_err(|e| {
             if e.kind() == io::ErrorKind::AlreadyExists {
-                PoidhError::UnsafePath("A file already exists there. Use Check Proof File again, then choose a new name in Save Copy.".into())
+                PoidhError::UnsafePath(
+                    "A file already exists there. Use Check Proof File again, then choose a new name in Save Copy."
+                        .into(),
+                )
             } else {
                 PoidhError::UnsafePath(format!("Could not save the copy: {e}"))
             }
