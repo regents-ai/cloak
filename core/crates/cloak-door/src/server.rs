@@ -200,8 +200,57 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteHeader {
+    None,
+    Economy,
+    Route(DoorRoute),
+}
+
+fn parse_route_header(headers: &HeaderMap) -> Result<RouteHeader, DoorFailure> {
+    let mut values = headers.get_all("x-cloak-route").iter();
+    let Some(first) = values.next() else {
+        return Ok(RouteHeader::None);
+    };
+    if values.next().is_some() {
+        return Err(DoorFailure::bad_request(
+            "invalid_route",
+            "Multiple X-Cloak-Route headers are not allowed. Specify at most one route.",
+        ));
+    }
+    let raw = first.to_str().map_err(|_| {
+        DoorFailure::bad_request("invalid_route", "Header X-Cloak-Route must be valid UTF-8.")
+    })?;
+    if raw.contains(',') {
+        return Err(DoorFailure::bad_request(
+            "invalid_route",
+            "Multiple X-Cloak-Route values are not allowed. Specify a single route.",
+        ));
+    }
+    let slug = raw.trim();
+    if slug.is_empty() {
+        return Err(DoorFailure::bad_request(
+            "invalid_route",
+            "Header X-Cloak-Route must not be empty.",
+        ));
+    }
+    if slug.eq_ignore_ascii_case("economy") || slug.eq_ignore_ascii_case("auto-economy") {
+        return Ok(RouteHeader::Economy);
+    }
+    DoorRoute::from_cli_slug(slug)
+        .map(RouteHeader::Route)
+        .ok_or_else(|| {
+            DoorFailure::bad_request(
+                "invalid_route",
+                format!(
+                    "Unknown X-Cloak-Route '{slug}'. Use a valid Cloak provider slug, 'local', or 'economy'."
+                ),
+            )
+        })
+}
+
 fn is_economy_route_header(headers: &HeaderMap) -> bool {
-    header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("economy") || v.eq_ignore_ascii_case("auto-economy"))
+    matches!(parse_route_header(headers), Ok(RouteHeader::Economy))
 }
 
 fn requests_boundless_base(headers: &HeaderMap) -> bool {
@@ -216,11 +265,17 @@ fn extract_session_id(headers: &HeaderMap) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
+fn is_local_model_alias(requested_model: &str) -> bool {
     let model = requested_model.trim();
-    header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"))
+    model.eq_ignore_ascii_case("cloak-local")
+        || model.eq_ignore_ascii_case("cloak/cloak-local")
         || model.eq_ignore_ascii_case("cloak-local-only")
         || model.eq_ignore_ascii_case("cloak/cloak-local-only")
+}
+
+fn requests_local_only(headers: &HeaderMap, requested_model: &str) -> bool {
+    header_str(headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"))
+        || is_local_model_alias(requested_model)
 }
 
 struct SessionLruMap<V> { map: HashMap<SessionKey, V>, order: VecDeque<SessionKey> }
@@ -332,6 +387,12 @@ fn blocked_action_hint_for(code: &str) -> Option<String> {
         "connected_apps_paused" => "Resume Connected Apps to allow new requests.",
         "security_profile_blocked" | "private_cloud_off" => {
             "Change the security posture or switch this app to an allowed route."
+        }
+        "local_only_blocked" => {
+            "Switch this app from Local Only to Private Cloud in Connected Apps to allow cloud routing."
+        }
+        "route_override_forbidden" => {
+            "Switch this app to Waterfall/default in Connected Apps to select providers per request."
         }
         "budget_limit_exceeded" | "permission_budget_exhausted" | "task_margin_budget_exhausted" => {
             "Raise the spend cap or wait for the current budget window to reset."
@@ -1205,16 +1266,17 @@ fn check_json_content_type(headers: &HeaderMap) -> Result<(), DoorFailure> {
 
 struct AdmittedApp {
     id: Uuid, revision: Option<Uuid>, name: String, agent: bool, primary: DoorRoute, candidates: Vec<DoorRoute>,
-    model_override: Option<String>, project_id: Option<Uuid>, app_daily_limit: Option<u64>,
-    app_monthly_limit: Option<u64>, app_per_call_limit: Option<u64>, lean_local_mode: bool,
-    thinking_budget_tokens: Option<u32>, repetition_guard_enabled: bool,
+    model_override: Option<String>, local_only: bool, pinned_route: Option<DoorRoute>, project_id: Option<Uuid>,
+    app_daily_limit: Option<u64>, app_monthly_limit: Option<u64>, app_per_call_limit: Option<u64>,
+    lean_local_mode: bool, thinking_budget_tokens: Option<u32>, repetition_guard_enabled: bool,
 }
 
 impl AdmittedApp {
     fn agent(id: Uuid, name: &str, route: DoorRoute) -> Self {
         Self {
             id, revision: None, name: name.into(), agent: true, primary: route, candidates: vec![route],
-            model_override: None, project_id: None, app_daily_limit: None, app_monthly_limit: None,
+            model_override: None, local_only: route == DoorRoute::Local, pinned_route: Some(route),
+            project_id: None, app_daily_limit: None, app_monthly_limit: None,
             app_per_call_limit: None, lean_local_mode: false, thinking_budget_tokens: None,
             repetition_guard_enabled: true,
         }
@@ -1283,6 +1345,39 @@ fn admit_request_scoped(
     let _ = g.refresh_apps();
     let idx = g.apps.iter().enumerate().fold(None, |acc, (i, a)| if a.matches_key(&presented) { Some(i) } else { acc })
         .ok_or_else(DoorFailure::unauthorized)?;
+    admit_app_by_index(state, g, idx, headers, count_usage, completion)
+}
+
+fn admit_app_by_id(
+    state: &DoorState,
+    app_id: Uuid,
+    headers: &HeaderMap,
+    count_usage: bool,
+    completion: Option<WireFormat>,
+) -> Result<AdmittedApp, DoorFailure> {
+    let context_rev = CONTEXT_CALL
+        .try_with(|(s, cid, rev)| (Arc::ptr_eq(&state.inner, &s.inner) && *cid == app_id).then_some(*rev))
+        .ok()
+        .flatten()
+        .flatten();
+    let mut g = state.try_lock_inner()?;
+    if g.config.door_paused { return Err(DoorFailure::connected_apps_paused()); }
+    let _ = g.refresh_apps();
+    if let Some(rev) = context_rev {
+        g.current_app(app_id, Some(rev))?;
+    }
+    let idx = g.apps.iter().position(|a| a.id == app_id).ok_or_else(DoorFailure::unauthorized)?;
+    admit_app_by_index(state, g, idx, headers, count_usage, completion)
+}
+
+fn admit_app_by_index(
+    state: &DoorState,
+    mut g: std::sync::MutexGuard<'_, DoorInner>,
+    idx: usize,
+    headers: &HeaderMap,
+    count_usage: bool,
+    completion: Option<WireFormat>,
+) -> Result<AdmittedApp, DoorFailure> {
     g.check_available(g.apps[idx].id)?;
     if g.apps[idx].policy.is_paused {
         let app = &g.apps[idx];
@@ -1313,11 +1408,63 @@ fn admit_request_scoped(
     let (primary, candidates) = g.provider_health.connected_app_candidates(&g.config, &policy, model_override.is_some(), slot, now);
     Ok(AdmittedApp {
         id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
+        local_only: policy.local_only, pinned_route: policy.route,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
         app_monthly_limit: policy.monthly_limit_micro_usd, app_per_call_limit: policy.per_request_limit_micro_usd,
         lean_local_mode: policy.lean_local_mode, thinking_budget_tokens: policy.thinking_budget_tokens,
         repetition_guard_enabled: policy.repetition_guard_enabled,
     })
+}
+
+fn apply_explicit_route_header(
+    cfg: &CloakConfig,
+    admitted: &mut AdmittedApp,
+    target_route: DoorRoute,
+    trace: Option<&mut ReqTrace>,
+) -> Result<(), DoorFailure> {
+    if target_route.is_cloud() {
+        if admitted.local_only {
+            return Err(DoorFailure::forbidden(
+                "local_only_blocked",
+                "This app is restricted to Local Only ($0) and cannot route to cloud providers via X-Cloak-Route.",
+            ));
+        }
+        if let Some(pinned) = admitted.pinned_route
+            && pinned != target_route
+        {
+            return Err(DoorFailure::forbidden(
+                "route_override_forbidden",
+                format!(
+                    "This app is pinned to {}. Switch it to Waterfall/default in Connected Apps to select providers per request.",
+                    pinned.provider_name(),
+                ),
+            ));
+        }
+        if cfg.offline_session_enforced {
+            return Err(DoorFailure::security_profile_blocked(
+                "Cloud routes are disabled while Offline Session is enabled.",
+            ));
+        }
+        if let Some(refusal) = cfg.effective_security_profile().route_refusal(target_route) {
+            return Err(DoorFailure::security_profile_blocked(refusal));
+        }
+        if target_route != admitted.primary {
+            admitted.model_override = None;
+        }
+        admitted.primary = target_route;
+        admitted.candidates = vec![target_route];
+    } else {
+        if admitted.primary.is_cloud() {
+            admitted.model_override = None;
+        }
+        admitted.primary = DoorRoute::Local;
+        admitted.candidates = vec![DoorRoute::Local];
+    }
+    if let Some(tr) = trace {
+        tr.requested_route = target_route;
+        tr.route = target_route;
+    }
+    Ok(())
 }
 
 fn apply_no_store_headers(h: &mut HeaderMap, content_type: &'static str) {
@@ -1350,13 +1497,27 @@ async fn handle_healthz(State(state): State<DoorState>, headers: HeaderMap) -> R
 async fn handle_models(state: DoorState, headers: HeaderMap, side: Side) -> Response {
     respond(async {
         let is_health_check = side == Side::Host && header_str(&headers, "x-cloak-health-check") == Some("1");
-        let admitted = admit_request_with_usage(&state, &headers, side, !is_health_check)?;
-        if requests_boundless_base(&headers) && (admitted.primary != DoorRoute::BoundlessX402
-            || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453"))
-        {
+        let mut admitted = admit_request_with_usage(&state, &headers, side, !is_health_check)?;
+        let route_header = parse_route_header(&headers)?;
+        let boundless_base = admitted.primary == DoorRoute::BoundlessX402;
+        if (boundless_base || requests_boundless_base(&headers)) && (
+            !boundless_base
+            || !matches!(route_header, RouteHeader::None | RouteHeader::Route(DoorRoute::BoundlessX402))
+            || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453")
+        ) {
+            if matches!(route_header, RouteHeader::Route(r) if r.is_cloud()) && admitted.local_only {
+                return Err(DoorFailure::forbidden(
+                    "local_only_blocked",
+                    "This app is restricted to Local Only ($0) and cannot route to cloud providers via X-Cloak-Route.",
+                ));
+            }
             return Err(DoorFailure::boundless_unavailable());
         }
-        if let Some(r) = every_route_refused(&state.config(), &admitted.candidates) {
+        let cfg = state.config();
+        if let RouteHeader::Route(target_route) = route_header {
+            apply_explicit_route_header(&cfg, &mut admitted, target_route, None)?;
+        }
+        if let Some(r) = every_route_refused(&cfg, &admitted.candidates) {
             return Err(DoorFailure::security_profile_blocked(r));
         }
         Ok(ok_response("application/json", state.resolve_route_and_models(&admitted).await?.list))
@@ -1925,22 +2086,45 @@ async fn process_completion_request(state: DoorState, headers: HeaderMap, body: 
     }
 }
 
-fn parse_completion_payload(wire: WireFormat, raw_bytes: &[u8]) -> Result<(Vec<u8>, String, bool, Asked), DoorFailure> {
-    let finish = |bytes: Vec<u8>, model: String, streaming: bool| {
-        Asked::read(&bytes).map(|a| (bytes, model, streaming, a))
+struct ParsedCompletionPayload {
+    openai_bytes: Vec<u8>,
+    requested_model: String,
+    streaming: bool,
+    asked: Asked,
+    response_tools: Option<crate::responses::ResponseToolMap>,
+}
+
+fn parse_completion_payload(wire: WireFormat, raw_bytes: &[u8]) -> Result<ParsedCompletionPayload, DoorFailure> {
+    let finish = |openai_bytes: Vec<u8>,
+                  requested_model: String,
+                  streaming: bool,
+                  response_tools: Option<crate::responses::ResponseToolMap>| {
+        Asked::read(&openai_bytes).map(|asked| ParsedCompletionPayload {
+            openai_bytes,
+            requested_model,
+            streaming,
+            asked,
+            response_tools,
+        })
     };
     match wire {
         WireFormat::Anthropic => {
             let t = AnthropicBridge::translate_request(raw_bytes)?;
-            finish(t.openai_bytes, t.requested_model, t.streaming)
+            finish(t.openai_bytes, t.requested_model, t.streaming, None)
         }
         WireFormat::Responses => {
             let t = ResponsesBridge::translate_request(raw_bytes)?;
-            finish(t.openai_bytes, t.requested_model, t.streaming)
+            finish(t.openai_bytes, t.requested_model, t.streaming, Some(t.tool_bindings))
         }
-        WireFormat::ChatCompletions => Asked::read(raw_bytes).map(|a| {
-            let (m, s) = (a.model.clone(), a.streaming);
-            (raw_bytes.to_vec(), m, s, a)
+        WireFormat::ChatCompletions => Asked::read(raw_bytes).map(|asked| {
+            let (requested_model, streaming) = (asked.model.clone(), asked.streaming);
+            ParsedCompletionPayload {
+                openai_bytes: raw_bytes.to_vec(),
+                requested_model,
+                streaming,
+                asked,
+                response_tools: None,
+            }
         }),
         WireFormat::Completions => {
             // Translate legacy /v1/completions prompt payload into chat-completions for unified firewall & spend enforcement.
@@ -1963,7 +2147,16 @@ fn parse_completion_payload(wire: WireFormat, raw_bytes: &[u8]) -> Result<(Vec<u
             let mut chat = json!({"model": m, "messages": [{"role": "user", "content": prompt_txt}], "stream": s});
             for k in ["max_tokens", "temperature"] { if let Some(val) = obj.get(k) { chat[k] = val.clone(); } }
             let synth = serde_json::to_vec(&chat).map_err(|e| DoorFailure::invalid(e.to_string()))?;
-            Asked::read(&synth).map(|a| { let (mm, ss) = (a.model.clone(), a.streaming); (synth, mm, ss, a) })
+            Asked::read(&synth).map(|asked| {
+                let (requested_model, streaming) = (asked.model.clone(), asked.streaming);
+                ParsedCompletionPayload {
+                    openai_bytes: synth,
+                    requested_model,
+                    streaming,
+                    asked,
+                    response_tools: None,
+                }
+            })
         }
     }
 }
@@ -2043,11 +2236,81 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
     }
 }
 
+impl DoorState {
+    /// Invokes the shared CloakDoor non-streaming Chat Completions pipeline on behalf of an
+    /// already-registered Connected App (`app_id`), preserving full admission, routing,
+    /// PrivacyShield, SpendLedger, SecurityProfile, and Tor enforcement.
+    pub async fn invoke_chat_completion_for_app(
+        &self,
+        app_id: Uuid,
+        route_header: Option<&str>,
+        session_id: Option<&str>,
+        body: Vec<u8>,
+    ) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
+        let started = Instant::now();
+        if body.len() > MAX_REQUEST_BODY_BYTES {
+            return Err(DoorFailure::request_too_large());
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        if let Some(route) = route_header {
+            let hv = HeaderValue::from_str(route).map_err(|_| {
+                DoorFailure::bad_request("invalid_route", "Header X-Cloak-Route contains invalid characters.")
+            })?;
+            headers.insert(axum::http::header::HeaderName::from_static("x-cloak-route"), hv);
+        }
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty())
+            && let Ok(hv) = HeaderValue::from_str(sid)
+        {
+            headers.insert(axum::http::header::HeaderName::from_static("x-cloak-session-id"), hv);
+        }
+        let admitted = admit_app_by_id(self, app_id, &headers, true, Some(WireFormat::ChatCompletions))?;
+        let normalized_body = match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(mut obj)) => {
+                obj.insert("stream".into(), Value::Bool(false));
+                obj.remove("stream_options");
+                serde_json::to_vec(&Value::Object(obj)).unwrap_or(body)
+            }
+            _ => body,
+        };
+        let resp = tokio::select! {
+            biased;
+            () = wait_for_shutdown(self.shutdown.clone()) => {
+                return Err(DoorFailure::unavailable(
+                    "door_shutting_down",
+                    "Cloak Incognito is shutting down.",
+                ));
+            }
+            res = run_completion_admitted(
+                self.clone(),
+                admitted,
+                headers,
+                Body::from(normalized_body),
+                WireFormat::ChatCompletions,
+                started,
+            ) => res?,
+        };
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), MAX_REQUEST_BODY_BYTES * 2)
+            .await
+            .map_err(|_| DoorFailure::invalid_upstream())?;
+        Ok((status, bytes.to_vec()))
+    }
+}
+
 async fn run_completion_inner(
     state: DoorState, headers: HeaderMap, body: Body, wire: WireFormat, side: Side,
 ) -> Result<Response, DoorFailure> {
-    let (started, anthropic, endpoint) = (Instant::now(), wire.is_anthropic(), wire.endpoint());
-    let mut admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
+    let started = Instant::now();
+    let admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
+    run_completion_admitted(state, admitted, headers, body, wire, started).await
+}
+
+async fn run_completion_admitted(
+    state: DoorState, mut admitted: AdmittedApp, headers: HeaderMap, body: Body, wire: WireFormat, started: Instant,
+) -> Result<Response, DoorFailure> {
+    let (anthropic, endpoint) = (wire.is_anthropic(), wire.endpoint());
+    let route_header = parse_route_header(&headers)?;
     let boundless_base = admitted.primary == DoorRoute::BoundlessX402;
     if (boundless_base || requests_boundless_base(&headers)) && (
         !boundless_base || !matches!(wire, WireFormat::ChatCompletions) || admitted.agent || state.boundless.is_none()
@@ -2055,7 +2318,15 @@ async fn run_completion_inner(
             v.to_str().ok().and_then(DoorRoute::from_cli_slug) != Some(DoorRoute::BoundlessX402)
         })
         || headers.get_all("x-cloak-boundless-network").iter().any(|v| v != "eip155:8453")
-    ) { return Err(DoorFailure::boundless_unavailable()); }
+    ) {
+        if matches!(route_header, RouteHeader::Route(r) if r.is_cloud()) && admitted.local_only {
+            return Err(DoorFailure::forbidden(
+                "local_only_blocked",
+                "This app is restricted to Local Only ($0) and cannot route to cloud providers via X-Cloak-Route.",
+            ));
+        }
+        return Err(DoorFailure::boundless_unavailable());
+    }
     check_json_content_type(&headers)?;
     let mut trace = ReqTrace::new(&state, &admitted, endpoint, started);
     let raw_bytes = to_bytes(body, MAX_REQUEST_BODY_BYTES).await.map_err(|_| {
@@ -2063,20 +2334,32 @@ async fn run_completion_inner(
     })?;
     admitted.check(&state)?;
     let cfg = state.config();
+    if let RouteHeader::Route(target_route) = route_header
+        && let Err(err) = apply_explicit_route_header(&cfg, &mut admitted, target_route, Some(&mut trace))
+    {
+        return Err(trace.block(err, None));
+    }
     let strict_project_agent = header_str(&headers, "x-cloak-agent-policy").is_some_and(|v| v.eq_ignore_ascii_case("project_agent"));
-    let may_reroute_local = {
-        let hdr = strict_project_agent || is_economy_route_header(&headers)
-            || header_str(&headers, "x-cloak-route").is_some_and(|v| v.eq_ignore_ascii_case("local"));
-        let mdl = serde_json::from_slice::<Value>(&raw_bytes).ok()
-            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
-            .is_some_and(|m| requests_local_only(&headers, &m) || cloak_core::is_economy_auto_model(&m));
+    let may_reroute_local = !boundless_base && {
+        let hdr = strict_project_agent || route_header == RouteHeader::Economy
+            || route_header == RouteHeader::Route(DoorRoute::Local);
+        let mdl = !matches!(route_header, RouteHeader::Route(r) if r.is_cloud())
+            && serde_json::from_slice::<Value>(&raw_bytes).ok()
+                .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
+                .is_some_and(|m| requests_local_only(&headers, &m) || cloak_core::is_economy_auto_model(&m));
         (hdr || mdl) && cfg.effective_security_profile().route_refusal(DoorRoute::Local).is_none()
     };
     if !may_reroute_local && let Some(refusal) = every_route_refused(&cfg, &admitted.candidates) {
         let msg = format!("Blocked by SecurityProfile ({}).", cfg.effective_security_profile().as_str());
         return Err(trace.block(DoorFailure::security_profile_blocked(refusal), Some(msg)));
     }
-    let (openai_bytes, requested_model, streaming, asked) = parse_completion_payload(wire, &raw_bytes)?;
+    let ParsedCompletionPayload {
+        openai_bytes,
+        requested_model,
+        streaming,
+        asked,
+        response_tools,
+    } = parse_completion_payload(wire, &raw_bytes)?;
     if boundless_base {
         if strict_project_agent || requests_local_only(&headers, &requested_model)
             || is_economy_route_header(&headers) || cloak_core::is_economy_auto_model(&requested_model)
@@ -2084,6 +2367,21 @@ async fn run_completion_inner(
         { return Err(DoorFailure::invalid("Choose the configured Boundless model.")); }
         std::str::from_utf8(&raw_bytes).map_err(|_| "Expected a text request.".to_string())
             .and_then(|b| cloak_core::boundless::validate_body(b, &requested_model)).map_err(DoorFailure::invalid)?;
+    }
+    if matches!(route_header, RouteHeader::Route(r) if r.is_cloud())
+        && (strict_project_agent || is_local_model_alias(&requested_model))
+    {
+        return Err(trace.block(
+            DoorFailure::bad_request(
+                "invalid_route",
+                format!(
+                    "Conflicting route: X-Cloak-Route selects {}, while model '{requested_model}' forces Local ($0). \
+                     Use 'cloak' or a provider model ID with X-Cloak-Route.",
+                    admitted.primary.provider_name(),
+                ),
+            ),
+            None,
+        ));
     }
     let shield_policy = cfg.privacy_shield_policy_for_project(admitted.project_id);
     if shield_policy.block_secrets
@@ -2094,9 +2392,12 @@ async fn run_completion_inner(
     if force_local_req {
         if strict_project_agent || admitted.primary.is_cloud() { admitted.model_override = None; }
         (admitted.primary, admitted.candidates) = (DoorRoute::Local, vec![DoorRoute::Local]);
+        trace.requested_route = DoorRoute::Local;
+        trace.route = DoorRoute::Local;
     }
     let requests_economy = !force_local_req
-        && (cloak_core::is_economy_auto_model(&requested_model) || is_economy_route_header(&headers));
+        && !matches!(route_header, RouteHeader::Route(_))
+        && (cloak_core::is_economy_auto_model(&requested_model) || route_header == RouteHeader::Economy);
     let economy_decision = if requests_economy {
         let dec = apply_economy_routing(&state, &headers, &cfg, &openai_bytes, &mut admitted)
             .await
@@ -2250,8 +2551,16 @@ async fn run_completion_inner(
             pricing, boundless_base, reworded, mask_entities: shield_policy.mask_entities,
         }, &mut holds, &mut outbound_bytes).await?
     } else { (50_000, None) };
-    // Re-check live effective SecurityProfile right before send for ALL callers (including guest agents).
-    if let Some(refusal) = state.config().effective_security_profile().route_refusal(route) {
+    // Re-check live effective SecurityProfile and offline state right before send for ALL callers.
+    let live_cfg = state.config();
+    if route.is_cloud() && live_cfg.offline_session_enforced {
+        return Err(holds.reject_before_send(
+            &trace,
+            DoorFailure::security_profile_blocked("Cloud routes are disabled while Offline Session is enabled."),
+            None,
+        ));
+    }
+    if let Some(refusal) = live_cfg.effective_security_profile().route_refusal(route) {
         return Err(holds.reject_before_send(&trace, DoorFailure::security_profile_blocked(refusal), None));
     }
     if route == DoorRoute::OrbioIncognito && streaming {
@@ -2325,7 +2634,12 @@ async fn run_completion_inner(
         };
         let shaped = match wire {
             WireFormat::Anthropic => AnthropicBridge::translate_response(&final_openai, &requested_model, streaming),
-            WireFormat::Responses => ResponsesBridge::translate_response(&final_openai, &requested_model, streaming),
+            WireFormat::Responses => ResponsesBridge::translate_response_with_tools(
+                &final_openai,
+                &requested_model,
+                streaming,
+                response_tools.as_ref(),
+            ),
             WireFormat::Completions => translate_legacy_completions_response(&final_openai, &requested_model, streaming),
             WireFormat::ChatCompletions => asked::answer(final_openai, streaming),
         };
