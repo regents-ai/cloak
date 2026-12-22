@@ -1,4 +1,5 @@
 import Compression
+import Darwin
 import Foundation
 
 /// One explicit service mapping for the built-in Antseed Colony worker.
@@ -58,8 +59,142 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
         return comps.string ?? trimmed
     }
 
+    public static let maxSSELineBytes = 1024 * 1024
+
     public static func isLoopbackHost(_ host: String) -> Bool {
-        ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host.lowercased())
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        if clean == "localhost" || clean == "::1" { return true }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, clean, &v4) == 1 {
+            let ip = UInt32(bigEndian: v4.s_addr)
+            return UInt8((ip >> 24) & 0xFF) == 127
+        }
+        return false
+    }
+
+    private static let alwaysBlockedMetadataHosts: Set<String> = [
+        "metadata", "metadata.goog", "metadata.google.internal",
+        "metadata.azure.internal", "metadata.tencentyun.com", "instance-data",
+        "169.254.169.254", "100.100.100.200", "fd00:ec2::254",
+    ]
+
+    public static func isNonPublicIPv4(_ o0: UInt8, _ o1: UInt8) -> Bool {
+        if o0 == 0 || o0 == 10 || o0 == 127 || o0 >= 224 { return true }
+        if o0 == 169 && o1 == 254 { return true }
+        if o0 == 172 && (16...31).contains(o1) { return true }
+        if o0 == 192 && (o1 == 168 || o1 == 0) { return true }
+        if o0 == 100 && (o1 & 0xC0) == 64 { return true }
+        if o0 == 198 && (o1 == 18 || o1 == 19) { return true }
+        return false
+    }
+
+    public static func isNonPublicIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return true }
+        if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            return isNonPublicIPv4(bytes[12], bytes[13])
+        }
+        let seg0 = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
+        let seg1 = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
+        if (seg0 & 0xE000) != 0x2000 { return true }
+        if seg0 == 0x2002 { return true }
+        if seg0 == 0x2001 && (seg1 == 0 || seg1 == 0x0DB8) { return true }
+        return false
+    }
+
+    /// Returns true for localhost, `.local`/`.internal`/`home.arpa`, cloud metadata, or non-public IP literals.
+    public static func isPrivateOrLocalHost(_ host: String) -> Bool {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            .lowercased()
+        if clean.isEmpty || alwaysBlockedMetadataHosts.contains(clean) { return true }
+        if clean == "localhost" || clean == "home.arpa"
+            || clean.hasSuffix(".localhost") || clean.hasSuffix(".local")
+            || clean.hasSuffix(".internal") || clean.hasSuffix(".home.arpa") {
+            return true
+        }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, clean, &v4) == 1 {
+            let ip = UInt32(bigEndian: v4.s_addr)
+            return isNonPublicIPv4(UInt8((ip >> 24) & 0xFF), UInt8((ip >> 16) & 0xFF))
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, clean, &v6) == 1 {
+            let bytes = withUnsafeBytes(of: v6) { Array($0) }
+            return isNonPublicIPv6(bytes)
+        }
+        return false
+    }
+
+    /// Resolves DNS for `url.host` and rejects any private, RFC 1918, link-local, CGNAT,
+    /// metadata, or rebinding loopback IP unless the URL explicitly names loopback.
+    public static func validateResolvedHostForConnection(url: URL) throws {
+        guard let rawHost = url.host, !rawHost.isEmpty else {
+            throw AntseedFailure("Invalid address", detail: "Target URL is missing a host.")
+        }
+        let clean = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        let low = clean.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        if alwaysBlockedMetadataHosts.contains(low) {
+            throw AntseedFailure("Blocked address", detail: "Blocked connection to metadata host '\(rawHost)'.")
+        }
+        if low == "onion" || low.hasSuffix(".onion") {
+            throw AntseedFailure("Blocked address", detail: "Blocked direct clearnet DNS lookup for .onion host '\(rawHost)'.")
+        }
+        let permitLoopback = isLoopbackHost(rawHost)
+        if !permitLoopback && isPrivateOrLocalHost(rawHost) {
+            throw AntseedFailure("Blocked address", detail: "Private, internal, or link-local addresses are blocked ('\(rawHost)').")
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var res: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(clean, nil, &hints, &res)
+        guard status == 0, let first = res else {
+            throw AntseedFailure("DNS lookup failed", detail: "Could not resolve host '\(rawHost)'.")
+        }
+        defer { freeaddrinfo(first) }
+        var seenAny = false
+        var cur: UnsafeMutablePointer<addrinfo>? = first
+        while let entry = cur {
+            if let sa = entry.pointee.ai_addr {
+                if entry.pointee.ai_family == AF_INET {
+                    seenAny = true
+                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                    let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+                    let o0 = UInt8((ip >> 24) & 0xFF)
+                    let o1 = UInt8((ip >> 16) & 0xFF)
+                    let allowed = (permitLoopback && o0 == 127) || !isNonPublicIPv4(o0, o1)
+                    if !allowed {
+                        throw AntseedFailure(
+                            "Blocked address",
+                            detail: "Blocked connection to non-public IP resolved for '\(rawHost)'."
+                        )
+                    }
+                } else if entry.pointee.ai_family == AF_INET6 {
+                    seenAny = true
+                    let sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                    let bytes = withUnsafeBytes(of: sin6.sin6_addr) { Array($0) }
+                    let isV6Loopback = bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1
+                    let isV4MappedLoopback = bytes[0..<10].allSatisfy({ $0 == 0 })
+                        && bytes[10] == 0xFF && bytes[11] == 0xFF && bytes[12] == 127
+                    let allowed = (permitLoopback && (isV6Loopback || isV4MappedLoopback))
+                        || !isNonPublicIPv6(bytes)
+                    if !allowed {
+                        throw AntseedFailure(
+                            "Blocked address",
+                            detail: "Blocked connection to non-public IPv6 address resolved for '\(rawHost)'."
+                        )
+                    }
+                }
+            }
+            cur = entry.pointee.ai_next
+        }
+        if !seenAny {
+            throw AntseedFailure("DNS lookup failed", detail: "No addresses resolved for '\(rawHost)'.")
+        }
     }
 
     public static func isValidEthereumAddress(_ raw: String) -> Bool {
@@ -78,6 +213,9 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
               !p.contains("%"), !p.contains("\\"),
               url.scheme?.lowercased() == "wss" || (url.scheme?.lowercased() == "ws" && Self.isLoopbackHost(host)) else {
             return "Use a public wss:// address without credentials, query or fragment. Only local pools can use ws://."
+        }
+        if !Self.isLoopbackHost(host) && Self.isPrivateOrLocalHost(host) {
+            return "Private, internal, or link-local pool addresses are blocked. Use a public wss:// pool or explicit localhost ws://."
         }
         return nil
     }
@@ -109,6 +247,9 @@ public struct ColonyPlan: Codable, Equatable, Sendable {
               url.fragment == nil,
               url.scheme?.lowercased() == "https" || (url.scheme?.lowercased() == "http" && Self.isLoopbackHost(host)) else {
             return "Custom RPC must be an https:// URL (or http:// on localhost)."
+        }
+        if !Self.isLoopbackHost(host) && Self.isPrivateOrLocalHost(host) {
+            return "Private, internal, or link-local RPC addresses are blocked. Use a public https:// RPC or explicit localhost http://."
         }
         return nil
     }

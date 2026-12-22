@@ -123,15 +123,20 @@ public struct ColonyChainClient: Sendable {
         cfg.httpCookieAcceptPolicy = .never
     }
 
+    private static let maxRPCResponseBytes = 2 * 1024 * 1024
+
     private static let livePost: RPCTransport = { url, body, timeout in
+        try await Task.detached(priority: .userInitiated) {
+            try ColonyPlan.validateResolvedHostForConnection(url: url)
+        }.value
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         req.httpBody = body
-        let (data, resp) = try await rpcSession.data(for: req)
-        if let status = (resp as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-            throw RPCError.failed("RPC answered HTTP \(status)")
+        let (data, http) = try await rpcSession.cloakBoundedData(for: req, maxBytes: maxRPCResponseBytes)
+        if !(200..<300).contains(http.statusCode) {
+            throw RPCError.failed("RPC answered HTTP \(http.statusCode)")
         }
         return data
     }

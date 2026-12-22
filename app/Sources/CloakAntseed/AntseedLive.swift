@@ -4,7 +4,10 @@ import Network
 import Synchronization
 
 public enum Antseed {
-    public static let installCommand = "npm install -g @antseed/cli", updateCommand = "npm install -g @antseed/cli@latest", oldest = [0, 1, 278], buyerPort = 8377
+    public static let installCommand = "npm install -g @antseed/cli"
+    public static let updateCommand = "npm install -g @antseed/cli@latest"
+    public static let oldest = [0, 1, 286]
+    public static let buyerPort = 8377
     public static let packagePage = URL(string: "https://www.npmjs.com/package/@antseed/cli")!, sourcePage = URL(string: "https://github.com/Antseed/antseed")!
     public static let site = URL(string: "https://antseed.com")!, marketEndpoint = URL(string: "https://antscan.co/api/marketplace?limit=5000")!
 
@@ -421,10 +424,21 @@ public enum Antseed {
     private static let loopback = URLSession.cloakEphemeralNoRedirect(bypassProxies: true)
 
     @concurrent public static func local(_ path: String, body: Data? = nil) async throws(AntseedFailure) -> (status: Int, data: Data) {
-        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(buyerPort)\(path)")!); req.timeoutInterval = body == nil ? 5 : 120
-        if let body { req.httpMethod = "POST"; req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        do { let (data, resp) = try await loopback.data(for: req); return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data) }
-        catch { throw AntseedFailure("Not answering", detail: error.localizedDescription) }
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(buyerPort)\(path)")!)
+        req.timeoutInterval = body == nil ? 5 : 120
+        if let body {
+            req.httpMethod = "POST"
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        do {
+            let (data, http) = try await loopback.cloakBoundedData(for: req, maxBytes: 16 * 1024 * 1024)
+            return (http.statusCode, data)
+        } catch let urlErr as URLError where urlErr.code == .dataLengthExceedsMaximum {
+            throw AntseedFailure("Answer too large", detail: "Antseed buyer response exceeded the 16 MiB safety buffer limit.")
+        } catch {
+            throw AntseedFailure("Not answering", detail: error.localizedDescription)
+        }
     }
 
     public static func start(_ tool: Tool, _ arguments: [String], extraEnvironment: [String: String] = [:], onLine: @escaping @Sendable (String) -> Void, onExit: @escaping @Sendable (Int32) -> Void) throws(AntseedFailure) -> AntseedProcess {

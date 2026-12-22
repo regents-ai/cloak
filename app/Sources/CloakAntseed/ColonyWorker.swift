@@ -18,13 +18,43 @@ public protocol ColonyPoolTransport: Sendable {
 }
 
 private final class URLSessionColonyConnection: ColonyPoolConnection, @unchecked Sendable {
-    private let task: URLSessionWebSocketTask
-    init(task: URLSessionWebSocketTask) {
-        self.task = task
-        task.maximumMessageSize = 16 * 1024 * 1024
-        task.resume()
+    private struct State {
+        var closed = false
+        var task: URLSessionWebSocketTask?
     }
+    private final class StateBox: @unchecked Sendable {
+        let lock = Mutex(State())
+    }
+    private let box = StateBox()
+    private let readyTask: Task<URLSessionWebSocketTask, Error>
+
+    init(session: URLSession, url: URL) {
+        let stateBox = box
+        readyTask = Task.detached(priority: .userInitiated) {
+            try ColonyPlan.validateResolvedHostForConnection(url: url)
+            try Task.checkCancellation()
+            let ws = session.webSocketTask(with: url)
+            ws.maximumMessageSize = 16 * 1024 * 1024
+            let shouldCancel = stateBox.lock.withLock { s -> Bool in
+                if s.closed { return true }
+                s.task = ws
+                return false
+            }
+            if shouldCancel {
+                ws.cancel(with: .goingAway, reason: nil)
+                throw CancellationError()
+            }
+            ws.resume()
+            return ws
+        }
+    }
+
+    private func activeTask() async throws -> URLSessionWebSocketTask {
+        try await readyTask.value
+    }
+
     func receive() async throws -> String {
+        let task = try await activeTask()
         while true {
             switch try await task.receive() {
             case .string(let text): return text
@@ -33,20 +63,36 @@ private final class URLSessionColonyConnection: ColonyPoolConnection, @unchecked
             }
         }
     }
-    func send(_ text: String) async throws { try await task.send(.string(text)) }
+
+    func send(_ text: String) async throws {
+        let task = try await activeTask()
+        try await task.send(.string(text))
+    }
+
     func sendPing() async -> Bool {
-        await withCheckedContinuation { cont in
+        guard let task = try? await activeTask() else { return false }
+        return await withCheckedContinuation { cont in
             task.sendPing { err in cont.resume(returning: err == nil) }
         }
     }
-    func close() { task.cancel(with: .goingAway, reason: nil) }
+
+    func close() {
+        readyTask.cancel()
+        let task = box.lock.withLock { s -> URLSessionWebSocketTask? in
+            s.closed = true
+            let t = s.task
+            s.task = nil
+            return t
+        }
+        task?.cancel(with: .goingAway, reason: nil)
+    }
 }
 
 public struct URLSessionColonyTransport: ColonyPoolTransport {
     private static let session = URLSession.cloakEphemeralNoRedirect(requestTimeout: 30, resourceTimeout: 0)
     public init() {}
     public func open(_ url: URL) -> any ColonyPoolConnection {
-        URLSessionColonyConnection(task: Self.session.webSocketTask(with: url))
+        URLSessionColonyConnection(session: Self.session, url: url)
     }
 }
 
@@ -87,10 +133,12 @@ public struct LoopbackColonyInferenceClient: ColonyLocalInferenceClient {
         req.httpBody = requestBody
 
         if !stream {
-            let (data, resp) = try await Self.session.data(for: req)
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 502
+            let (data, http) = try await Self.session.cloakBoundedData(
+                for: req,
+                maxBytes: ColonyE2E.maxBufferedAnswerBytes + 1024
+            )
             let (usageJSON, counts) = Self.extractUsage(from: data)
-            return .buffered(status: status, body: data, usageJSON: usageJSON, counts: counts)
+            return .buffered(status: http.statusCode, body: data, usageJSON: usageJSON, counts: counts)
         }
 
         let (bytes, resp) = try await Self.session.bytes(for: req)
@@ -99,29 +147,52 @@ public struct LoopbackColonyInferenceClient: ColonyLocalInferenceClient {
         if status != 200 || !contentType.contains("text/event-stream") {
             var buf = Data()
             for try await b in bytes {
-                if buf.count < ColonyE2E.maxBufferedAnswerBytes + 1 { buf.append(b) }
+                buf.append(b)
+                if buf.count > ColonyE2E.maxBufferedAnswerBytes { break }
             }
             let (usageJSON, counts) = Self.extractUsage(from: buf)
             return .buffered(status: status, body: buf, usageJSON: usageJSON, counts: counts)
         }
 
         var latestCounts = ColonyUsageParser.Counts(prompt: 0, cached: 0, completion: 0)
-        for try await line in bytes.lines {
+        var lineBytes = Data()
+        var totalStreamedBytes = 0
+        for try await byte in bytes {
             try Task.checkCancellation()
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("data:") else { continue }
-            let payload = trimmed.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" {
-                try await onSSEEvent("data: [DONE]", nil)
-                continue
+            if byte == 0x0A {
+                if lineBytes.last == 0x0D { lineBytes.removeLast() }
+                let line = String(decoding: lineBytes, as: UTF8.self)
+                lineBytes.removeAll(keepingCapacity: true)
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.hasPrefix("data:") else { continue }
+                let payload = trimmed.dropFirst("data:".count).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" {
+                    try await onSSEEvent("data: [DONE]", nil)
+                    continue
+                }
+                totalStreamedBytes += payload.utf8.count + 6
+                if totalStreamedBytes > ColonyE2E.maxBufferedAnswerBytes {
+                    throw AntseedFailure(
+                        "Answer too large",
+                        detail: "Local model streamed answer exceeded 15 MiB safety limit."
+                    )
+                }
+                var usageData: Data?
+                if let data = payload.data(using: .utf8) {
+                    let (uData, parsed) = Self.extractUsage(from: data)
+                    usageData = uData
+                    if parsed.prompt > 0 || parsed.completion > 0 { latestCounts = parsed }
+                }
+                try await onSSEEvent("data: " + payload, usageData)
+            } else {
+                lineBytes.append(byte)
+                if lineBytes.count > ColonyPlan.maxSSELineBytes {
+                    throw AntseedFailure(
+                        "SSE line too large",
+                        detail: "Local model SSE event line exceeded 1 MiB safety limit."
+                    )
+                }
             }
-            var usageData: Data?
-            if let data = payload.data(using: .utf8) {
-                let (uData, parsed) = Self.extractUsage(from: data)
-                usageData = uData
-                if parsed.prompt > 0 || parsed.completion > 0 { latestCounts = parsed }
-            }
-            try await onSSEEvent("data: " + payload, usageData)
         }
         return .streamed(status: status, counts: latestCounts)
     }

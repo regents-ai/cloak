@@ -810,7 +810,19 @@ public final class AntseedMode {
                     ? .answer(text)
                     : .failed(chat.error?.message ?? "Antseed returned an empty answer. Reasoning models may need more tokens.")
             } else {
-                reply = .failed(chat.error?.message ?? "Antseed answered \(status).")
+                let rawErr = chat.error?.message ?? ""
+                let low = rawErr.lowercased()
+                if status == 400
+                    && (low.contains("context_length") || low.contains("context length") || low.contains("maximum context")) {
+                    reply = .failed("Prompt exceeds the selected model’s context window. Shorten or compact the prompt.")
+                } else if status == 404 {
+                    reply = .failed("No connected Antseed peer currently serves that model.")
+                } else if low.contains("maxstreambufferbytes")
+                    || (low.contains("buffer") && (low.contains("limit") || low.contains("exceeded"))) {
+                    reply = .failed("Streamed answer hit Antseed’s safety buffer limit.")
+                } else {
+                    reply = .failed(rawErr.isEmpty ? "Antseed answered \(status)." : rawErr)
+                }
             }
         } catch {
             guard !Task.isCancelled, isCurrentLane(.question, token) else { return }
