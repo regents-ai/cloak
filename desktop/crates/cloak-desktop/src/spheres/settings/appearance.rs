@@ -1,24 +1,19 @@
 //! Interface and Themes use the same visual choices and sizing as macOS Settings.
 use super::SettingsAnchor;
-use super::engine::muted;
+use super::engine::{Page, col, hrow, muted};
 use super::schema::{
-    ColorSchemePref, InterfaceStylePref, PaneDensityPref, PersistedSettings, SettingsGlobal,
-    SurfaceTheme,
+    ColorSchemePref, InterfaceStylePref, PaneDensityPref, PersistedSettings, SurfaceTheme,
 };
 use crate::{state::CloakSphere, workspace::WorkspaceWindow};
-use cloak_ui_kit::{BrandMark, Btn, ConfirmSheet, LucideIcon, ThemeTokens, UiSurface};
-use gpui_kit::{
-    base::StyledExt as _,
-    component::{
-        ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariant, ButtonVariants as _},
-        h_flex,
-        switch::Switch,
-        v_flex,
-    },
-    prelude::FluentBuilder as _,
-    *,
+use cloak_ui_kit::{
+    ActionBar, BrandMark, Btn, ConfirmSheet, LucideIcon, Row, ThemeTokens, ToggleRow, UiSurface,
 };
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
+};
+use gpui_kit::{base::StyledExt as _, prelude::FluentBuilder as _, *};
 
 fn outline(sel: bool, cx: &App) -> (Pixels, Hsla) {
     if sel {
@@ -29,7 +24,7 @@ fn outline(sel: bool, cx: &App) -> (Pixels, Hsla) {
 }
 
 fn tile(label: &'static str, sel: bool, preview: Div, cx: &App) -> Div {
-    let col = if sel {
+    let fg = if sel {
         cx.theme().foreground
     } else {
         cx.theme().muted_foreground
@@ -43,7 +38,7 @@ fn tile(label: &'static str, sel: bool, preview: Div, cx: &App) -> Div {
             div()
                 .text_size(px(10.))
                 .line_height(px(13.))
-                .text_color(col)
+                .text_color(fg)
                 .when(sel, |el| el.font_semibold())
                 .child(label),
         )
@@ -90,16 +85,6 @@ fn mini_window(mode: ColorSchemePref, cx: &App) -> Div {
         .border_color(rgba(0x00000033))
 }
 
-fn material(style: InterfaceStylePref) -> Div {
-    let glass = style == InterfaceStylePref::Glass;
-    div()
-        .size(px(34.))
-        .rounded_full()
-        .bg(rgba(if glass { 0x2626268c } else { 0x141414ff }))
-        .border(px(if glass { 1.2 } else { 0.5 }))
-        .border_color(rgba(if glass { 0xffffff73 } else { 0xffffff1a }))
-}
-
 fn thumbnail(sel: bool, sample: Div, cx: &App) -> Div {
     let (stroke, color) = outline(sel, cx);
     let blue = if cx.theme().is_dark() {
@@ -125,8 +110,7 @@ fn thumbnail(sel: bool, sample: Div, cx: &App) -> Div {
 }
 
 impl SurfaceTheme {
-    fn dots(self, cx: &App) -> [Hsla; 8] {
-        // Palette: 0:red 1:orange 2:yellow 3:green 4:mint 5:teal 6:cyan 7:blue 8:indigo 9:purple 10:pink 11:gray 12:brown
+    fn preview(self, sel: bool, dark: bool, cx: &App) -> Div {
         let pal = if cx.theme().is_dark() {
             [
                 0xff4245, 0xff9230, 0xffd600, 0x30d158, 0x00dac3, 0x00d2e0, 0x3cd3fe, 0x0091ff,
@@ -149,17 +133,21 @@ impl SurfaceTheme {
             Self::WarmCharcoal => [1, 2, 0, 12, 4, 5, 9, 11],
             Self::OledMidnight => [7, 6, 9, 10, 3, 1, 2, 11],
         };
-        idx.map(|k| match k {
-            13 => fg.opacity(0.6),
-            14 => fg,
-            15 => mf,
-            n => pal[n as usize],
-        })
-    }
-
-    fn preview(self, sel: bool, dark: bool, cx: &App) -> Div {
-        let (canvas, accent) = self.swatch(dark);
-        let (width, edge) = outline(sel, cx);
+        let dots = h_flex().children(idx.into_iter().enumerate().map(|(i, k)| {
+            let c = match k {
+                13 => fg.opacity(0.6),
+                14 => fg,
+                15 => mf,
+                n => pal[n as usize],
+            };
+            div()
+                .size(px(11.))
+                .when(i > 0, |d| d.ml(px(-2.)))
+                .rounded_full()
+                .bg(c)
+        }));
+        let (canvas, acc) = self.swatch(dark);
+        let (w, edge) = outline(sel, cx);
         let (ink, rev) = if dark {
             (white(), black())
         } else {
@@ -188,14 +176,7 @@ impl SurfaceTheme {
                     .child("Aa"),
             )
             .child(mono)
-            .child(div().rounded(px(3.)).w(px(10.)).h(px(18.)).bg(accent));
-        let dots = h_flex().children(self.dots(cx).into_iter().enumerate().map(|(i, dot)| {
-            div()
-                .size(px(11.))
-                .when(i > 0, |d| d.ml(px(-2.)))
-                .rounded_full()
-                .bg(dot)
-        }));
+            .child(div().rounded(px(3.)).w(px(10.)).h(px(18.)).bg(acc));
         let sample = v_flex()
             .w_full()
             .h(px(64.))
@@ -204,7 +185,7 @@ impl SurfaceTheme {
             .justify_center()
             .gap(px(7.))
             .bg(canvas)
-            .border(width)
+            .border(w)
             .border_color(edge)
             .child(top)
             .child(dots);
@@ -218,8 +199,7 @@ fn choice(
     sel: bool,
     dis: bool,
     sample: Div,
-    w: f32,
-    h: f32,
+    (w, h): (f32, f32),
 ) -> Button {
     Button::new(id)
         .ghost()
@@ -236,8 +216,8 @@ fn choice(
 impl WorkspaceWindow {
     fn thumb_strip<T: Copy + PartialEq + 'static>(
         &self,
-        (heading, id_prefix): (&'static str, &'static str),
-        (all, active, disabled): (&[T], T, bool),
+        (heading, pfx): (&'static str, &'static str),
+        (all, active, dis): (&[T], T, bool),
         label_of: fn(T) -> &'static str,
         sample_of: impl Fn(T, &App) -> Div,
         assign: fn(&mut PersistedSettings, T),
@@ -246,15 +226,13 @@ impl WorkspaceWindow {
         let btns = all.iter().copied().map(|m| {
             let (on, lbl) = (active == m, label_of(m));
             let s = tile(lbl, on, thumbnail(on, sample_of(m, cx), cx), cx);
-            choice(format!("{id_prefix}{lbl}"), lbl, on, disabled, s, 68., 68.).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.update_settings_prefs(cx, |p| assign(p, m));
-                }),
-            )
+            choice(format!("{pfx}{lbl}"), lbl, on, dis, s, (68., 68.)).on_click(cx.listener(
+                move |t, _, _, cx| {
+                    t.update_settings_prefs(cx, |p| assign(p, m));
+                },
+            ))
         });
-        v_flex()
-            .gap(px(8.))
-            .min_w_0()
+        col(8.)
             .child(muted(10., heading, cx).line_height(px(13.)))
             .child(h_flex().gap(px(10.)).flex_wrap().children(btns))
     }
@@ -262,14 +240,15 @@ impl WorkspaceWindow {
     pub(super) fn render_tab_themes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (st, prefs) = self.settings_entry(cx);
         let (sections, light, dark, tint_on) = (
-            st.d.sections.clone(),
+            st.sections.clone(),
             prefs.palette(false),
             prefs.palette(true),
             prefs.tint_with_theme,
         );
         let in_break = self.is_any_break_ui_active(cx);
-        let disabled = self.session.read(cx).locked || in_break;
-        let specs = [
+        let dis = self.session.read(cx).locked || in_break;
+        let mut p = Page::plain(self, "settings-pane-themes", sections, false, false, cx);
+        for (night, title, id, opts, picked, tint_id, note) in [
             (
                 false,
                 "Light Mode",
@@ -288,35 +267,24 @@ impl WorkspaceWindow {
                 "themes-tint-dark",
                 "Matches buttons and highlights to your selected dark mode palette.",
             ),
-        ];
-        let mut p = self.page_builder(false, sections, cx);
-        for (night, title, id, opts, picked, tint_id, note) in specs {
+        ] {
             let active = p.cx.theme().is_dark() == night;
-            p.open(
-                id,
-                Some(title.into()),
-                None,
-                active,
-                active.then_some(SettingsAnchor::Themes),
-            );
             let tag = if night { "d" } else { "l" };
             let btns = opts.map(|theme| {
                 let sel = picked == theme;
-                let prev = theme.preview(sel, night, p.cx);
                 choice(
                     format!("theme-pick-{tag}-{}", theme.label()),
                     theme.label(),
                     sel,
-                    disabled,
-                    prev,
-                    108.,
-                    83.,
+                    dis,
+                    theme.preview(sel, night, p.cx),
+                    (108., 83.),
                 )
                 .flex_1()
                 .min_w(px(92.))
                 .max_w(px(108.))
-                .on_click(p.cx.listener(move |this, _, _, cx| {
-                    this.update_settings_prefs(cx, |p| {
+                .on_click(p.cx.listener(move |t, _, _, cx| {
+                    t.update_settings_prefs(cx, |p| {
                         if night {
                             p.dark_theme = theme
                         } else {
@@ -325,19 +293,20 @@ impl WorkspaceWindow {
                     });
                 }))
             });
-            p.push(
-                h_flex()
-                    .id(format!("{id}-strip"))
-                    .w_full()
-                    .min_w_0()
-                    .gap_x(px(12.))
-                    .gap_y(px(9.))
-                    .pl(px(10.))
-                    .pr(px(8.))
-                    .py(px(14.))
-                    .flex_wrap()
-                    .children(btns),
-            );
+            let strip = h_flex()
+                .id(format!("{id}-strip"))
+                .w_full()
+                .min_w_0()
+                .gap_x(px(12.))
+                .gap_y(px(9.))
+                .pl(px(10.))
+                .pr(px(8.))
+                .py(px(14.))
+                .flex_wrap()
+                .children(btns);
+            p.sec(id, title, active.then_some(SettingsAnchor::Themes));
+            p.mark_active(active);
+            p.el(strip);
             p.info_sw(
                 tint_id,
                 "Tint controls with active theme",
@@ -347,7 +316,7 @@ impl WorkspaceWindow {
                 |p, v| p.tint_with_theme = v,
             );
         }
-        p.finish("settings-pane-themes")
+        p.finish()
     }
 
     pub(super) fn render_tab_interface(
@@ -355,20 +324,29 @@ impl WorkspaceWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (st, p) = self.settings_entry(cx);
+        let (st, pr) = self.settings_entry(cx);
         let (sections, scheme, style, density, auto, tint_on) = (
-            st.d.sections.clone(),
-            p.color_scheme,
-            p.interface_style,
-            p.pane_density,
-            p.sidebar_auto_collapse,
-            p.tint_with_theme,
+            st.sections.clone(),
+            pr.color_scheme,
+            pr.interface_style,
+            pr.pane_density,
+            pr.sidebar_auto_collapse,
+            pr.tint_with_theme,
         );
         let shown = workspaces()
-            .filter(|s| *s == CloakSphere::Chat || !p.hidden_spheres.contains(s.id()))
+            .filter(|s| *s == CloakSphere::Chat || !pr.hidden_spheres.contains(s.id()))
             .count();
         let in_break = self.is_any_break_ui_active(cx);
-        let disabled = self.session.read(cx).locked || in_break;
+        let dis = self.session.read(cx).locked || in_break;
+        let mat = |s: InterfaceStylePref, _: &App| {
+            let g = s == InterfaceStylePref::Glass;
+            div()
+                .size(px(34.))
+                .rounded_full()
+                .bg(rgba(if g { 0x2626268c } else { 0x141414ff }))
+                .border(px(if g { 1.2 } else { 0.5 }))
+                .border_color(rgba(if g { 0xffffff73 } else { 0xffffff1a }))
+        };
         let thumbs = h_flex()
             .w_full()
             .min_w_0()
@@ -379,7 +357,7 @@ impl WorkspaceWindow {
             .when(narrow, |r| r.flex_col())
             .child(self.thumb_strip(
                 ("Color scheme", "iface-scheme-"),
-                (ColorSchemePref::ALL, scheme, disabled),
+                (ColorSchemePref::ALL, scheme, dis),
                 ColorSchemePref::label,
                 mini_window,
                 |p, v| p.color_scheme = v,
@@ -390,20 +368,20 @@ impl WorkspaceWindow {
             })
             .child(self.thumb_strip(
                 ("Interface style", "iface-style-"),
-                (InterfaceStylePref::ALL, style, disabled),
+                (InterfaceStylePref::ALL, style, dis),
                 InterfaceStylePref::label,
-                |m, _| material(m),
+                mat,
                 |p, v| p.interface_style = v,
                 cx,
             ));
         let behavior = self.dropdown(
             ("iface-sidebar-behavior", "Sidebar behavior"),
             vec![("Always show", false), ("Collapse when narrow", true)],
-            (auto, disabled, true),
-            |this, next, cx| {
-                this.set_sidebar_auto_collapse(next, cx);
+            (auto, dis, true),
+            |t, next, _, cx| {
+                t.set_sidebar_auto_collapse(next, cx);
                 if !next {
-                    this.rail_peek_open = false;
+                    t.rail_peek_open = false;
                 }
             },
             cx,
@@ -413,14 +391,10 @@ impl WorkspaceWindow {
             .w_full()
             .h(px(36.))
             .px(px(10.))
-            .disabled(disabled)
+            .disabled(dis)
             .accessibility_label("Customize sidebar")
             .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(5.))
+                hrow(5.)
                     .child(div().text_size(px(13.)).child("Customize sidebar"))
                     .child(div().flex_1())
                     .child(
@@ -444,90 +418,71 @@ impl WorkspaceWindow {
             .rounded_full()
             .bg(cx.theme().foreground.opacity(0.06))
             .children(PaneDensityPref::ALL.iter().copied().map(|v| {
-                let sel = density == v;
                 let ic = if v == PaneDensityPref::Compact {
                     LucideIcon::Columns2
                 } else {
                     LucideIcon::LayoutGrid
                 };
-                let inner = h_flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_size(px(12.))
-                    .child(BrandMark::icon(ic, 13.).text_color(cx.theme().muted_foreground))
-                    .child(v.label());
-                Button::new(format!("iface-density-{}", v.label()))
-                    .ghost()
-                    .small()
-                    .disabled(disabled)
-                    .rounded_full()
-                    .aria_selected(sel)
-                    .accessibility_label(v.label())
-                    .when(sel, |b| {
-                        b.bg(cx.theme().foreground.opacity(0.14)).font_semibold()
-                    })
-                    .px(px(10.))
-                    .h(px(25.))
-                    .child(inner)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_settings_prefs(cx, |p| p.pane_density = v);
-                    }))
+                Btn::icon_choice(
+                    format!("iface-density-{}", v.label()),
+                    ic,
+                    v.label(),
+                    density == v,
+                    cx.listener(move |t, _, _, cx| {
+                        t.update_settings_prefs(cx, |p| p.pane_density = v);
+                    }),
+                )
+                .disabled(dis)
             }));
-        let mut p = self.page_builder(narrow, sections, cx);
-        p.sec_at(
+        let mut p = Page::plain(self, "settings-pane-interface", sections, narrow, false, cx);
+        p.sec(
             "settings-group-appearance",
             "Appearance",
-            SettingsAnchor::Appearance,
+            Some(SettingsAnchor::Appearance),
         );
-        p.push(thumbs);
-        let tint_help =
-            "Applies your active Light or Dark theme accent to controls and subtle surfaces.";
+        p.el(thumbs);
         p.info_sw(
             "iface-tint-theme",
             "Tint with theme",
-            tint_help,
+            "Applies your active Light or Dark theme accent to controls and subtle surfaces.",
             tint_on,
             in_break,
             |p, v| p.tint_with_theme = v,
         );
-        p.sec("settings-group-navigation", "Navigation");
-        p.lbl("Sidebar behavior", behavior);
-        p.push(customize);
-        p.sec("settings-group-panes", "Panes");
-        p.lbl("Pane style", density_ctrl);
-        p.finish("settings-pane-interface")
+        p.sec("settings-group-navigation", "Navigation", None);
+        let r1 = Row::custom("Sidebar behavior", None, behavior, p.cx);
+        p.el(r1);
+        p.el(customize);
+        p.sec("settings-group-panes", "Panes", None);
+        let r2 = Row::custom("Pane style", None, density_ctrl, p.cx);
+        p.el(r2);
+        p.finish()
     }
 
     fn customize_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let Some(ws) = owner.upgrade() else {
-                return dialog;
-            };
-            let (key, db) = {
-                let v = ws.read(cx);
-                (v.window_id.clone(), v.service.db_path())
-            };
-            let hidden = SettingsGlobal::ensure(&key, &db, cx)
-                .1
-                .hidden_spheres
-                .clone();
-            let choices = ConfirmSheet::clamped_scroll("iface-sidebar-choices", window).children(
-                workspaces().map(|sphere| {
-                    let (pinned, owner) = (sphere == CloakSphere::Chat, owner.clone());
-                    let name = match sphere {
-                        CloakSphere::Cloud => "Cloud AI",
-                        CloakSphere::Apps => "Connected Apps",
-                        CloakSphere::PrivateFunds => "Private Funds Wallet",
-                        _ => sphere.full_title(),
-                    };
-                    let sw = Switch::new(format!("sidebar-vis-{}", sphere.id()))
-                        .checked(pinned || !hidden.contains(sphere.id()))
-                        .disabled(pinned)
-                        .accessibility_label(format!("Show {name}"))
-                        .on_click(move |show, w, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                let saved = this.update_settings_prefs(cx, |p| {
+        self.open_settings_dialog(
+            "Customize Sidebar",
+            420.,
+            true,
+            window,
+            cx,
+            |this, w, cx| {
+                let hidden = this.settings_entry(cx).1.hidden_spheres.clone();
+                let choices = ConfirmSheet::clamped_scroll("iface-sidebar-choices", w).children(
+                    workspaces().map(|sphere| {
+                        let pinned = sphere == CloakSphere::Chat;
+                        let name = match sphere {
+                            CloakSphere::Cloud => "Cloud AI",
+                            CloakSphere::Apps => "Connected Apps",
+                            CloakSphere::PrivateFunds => "Private Funds Wallet",
+                            _ => sphere.full_title(),
+                        };
+                        let mut row = ToggleRow::new(
+                            format!("sidebar-vis-{}", sphere.id()),
+                            name,
+                            pinned || !hidden.contains(sphere.id()),
+                            cx.listener(move |ws, show: &bool, w, cx| {
+                                let saved = ws.update_settings_prefs(cx, |p| {
                                     if *show {
                                         p.hidden_spheres.remove(sphere.id());
                                     } else {
@@ -535,69 +490,58 @@ impl WorkspaceWindow {
                                     }
                                 });
                                 if saved && !*show {
-                                    if this.active_sphere == sphere {
-                                        this.in_workspace(w, cx, |ws, w, cx| {
+                                    if ws.active_sphere == sphere {
+                                        ws.in_workspace(w, cx, |ws, w, cx| {
                                             ws.select_sphere(CloakSphere::Chat, w, cx)
                                         });
                                     } else {
-                                        this.on_sphere_hidden(sphere, cx);
+                                        ws.on_sphere_hidden(sphere, cx);
                                     }
                                 }
-                            });
-                        });
-                    h_flex()
-                        .w_full()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py_1p5()
-                        .items_center()
-                        .gap_2()
-                        .child(WorkspaceWindow::sphere_rail_icon(
+                            }),
+                        )
+                        .icon(WorkspaceWindow::sphere_rail_icon(
                             sphere,
                             cx.theme().muted_foreground,
                         ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .text_size(px(13.))
-                                .child(name)
-                                .when(pinned, |el| el.child(muted(11., "Always shown", cx))),
-                        )
-                        .child(sw)
-                }),
-            );
-            let reset = owner.clone();
-            let all_btn = Btn::of(
-                "iface-sidebar-all",
-                "Show All",
-                Btn::Ghost,
-                hidden.is_empty(),
-                move |_, _, cx| {
-                    let _ = reset.update(cx, |this, cx| {
-                        this.update_settings_prefs(cx, |p| p.hidden_spheres.clear());
-                    });
-                },
-            )
-            .with_variant(ButtonVariant::Default)
-            .small();
-            let done = Btn::act("iface-sidebar-done", "Done", Btn::Primary, |_, w, cx| {
-                w.close_dialog(cx)
-            })
-            .small();
-            ConfirmSheet::dialog(dialog, "Customize Sidebar", 420.)
-                .child(UiSurface::quiet(
-                    "Hide workspaces you don't use to keep Cloak's left rail uncluttered.",
-                    cx,
-                ))
-                .child(choices)
-                .footer(
-                    UiSurface::bar()
-                        .justify_between()
-                        .child(all_btn)
-                        .child(done),
-                )
-        });
+                        .disabled(pinned)
+                        .a11y(format!("Show {name}"));
+                        if pinned {
+                            row = row.sublabel("Always shown");
+                        }
+                        row.render(cx)
+                    }),
+                );
+                let body = col(8.)
+                    .child(UiSurface::quiet(
+                        "Hide workspaces you don't use to keep Cloak's left rail uncluttered.",
+                        cx,
+                    ))
+                    .child(choices)
+                    .into_any_element();
+                let all_btn = this
+                    .s_btn(
+                        "iface-sidebar-all",
+                        "Show All",
+                        hidden.is_empty(),
+                        |t, _, cx| {
+                            t.update_settings_prefs(cx, |p| p.hidden_spheres.clear());
+                        },
+                        cx,
+                    )
+                    .small();
+                let done = Btn::act("iface-sidebar-done", "Done", Btn::Primary, |_, w, cx| {
+                    w.close_dialog(cx)
+                })
+                .small();
+                let footer = ActionBar::new("iface-sidebar-footer")
+                    .leading(all_btn)
+                    .primary(done)
+                    .render(cx)
+                    .into_any_element();
+                (body, footer)
+            },
+        );
     }
 }
 

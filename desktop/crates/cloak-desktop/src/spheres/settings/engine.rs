@@ -1,20 +1,19 @@
-//! Flat declarative Settings engine (`PageBuilder`): single zero-nesting interpreter for
-//! sections, rows, toggles, inputs, dropdowns, dialogs, and guarded async operations.
+//! Shared Settings form facade collapsed onto Wave 1 `cloak-ui-kit`
+//! (`FormPageBuilder`, `Row`, `ConfirmSheet`, `PostureBanner`, `Btn`, `UiSurface`).
 
 use super::schema::{
     AsyncSlot, ExternalConfirmOrigin, PersistedSettings, SettingsGlobal, SettingsInputField,
     SettingsInputs, SettingsUiState,
 };
 use super::sections::{Sections, SettingsAnchor};
-use crate::state::{GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::ui_settings_spec::SettingSpec;
-use cloak_desktop_service::domains::door_gateway::DoorGatewayConfig;
+use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_platform::chrome::{CloakDestination, SettingsSubRoute};
 use cloak_ui_kit::{
-    AgentDetailsSpec, BrandMark, Btn, Format, LucideIcon, NoticeTone, PostureBanner, Row,
-    ThemeTokens, UiSurface, a11y_id_from_element_id,
+    AgentDetailsSpec, BrandMark, Btn, ConfirmSheet, FormPageBuilder, Format, LucideIcon,
+    NoticeTone, PostureBanner, Row, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -30,50 +29,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub(super) fn col0() -> Div {
-    v_flex().w_full().min_w_0()
-}
-pub(super) fn col_shrink() -> Div {
-    col0().flex_shrink_0()
-}
-pub(super) fn bar0() -> Div {
-    h_flex().w_full().min_w_0().items_center()
+#[derive(Clone, Copy)]
+pub(super) enum BStyle {
+    Def,
+    Pri,
+    Ghost,
+    Danger,
 }
 
-pub(super) struct ToggleSpec {
-    pub id: &'static str,
-    pub title: &'static str,
-    pub help: &'static str,
-    pub a11y: &'static str,
-    pub get: fn(&PersistedSettings) -> bool,
-    pub set: fn(&mut PersistedSettings, bool),
+pub(super) fn col(g: f32) -> Div {
+    v_flex().w_full().min_w_0().gap(px(g))
 }
-
-impl ToggleSpec {
-    pub(super) const fn new(
-        id: &'static str,
-        title: &'static str,
-        help: &'static str,
-        a11y: &'static str,
-        get: fn(&PersistedSettings) -> bool,
-        set: fn(&mut PersistedSettings, bool),
-    ) -> Self {
-        Self {
-            id,
-            title,
-            help,
-            a11y,
-            get,
-            set,
-        }
-    }
+pub(super) fn hrow(g: f32) -> Div {
+    h_flex().w_full().min_w_0().items_center().gap(px(g))
 }
-
-pub(super) fn muted(sz: f32, text: impl Into<SharedString>, cx: &App) -> Div {
+pub(super) fn muted(sz: f32, t: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(sz))
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(t.into())
 }
 
 pub(super) fn info_btn(
@@ -82,8 +56,8 @@ pub(super) fn info_btn(
     note: &'static str,
     cx: &App,
 ) -> impl IntoElement {
-    let help_id = format!("{id}-help");
-    let trig = Button::new(help_id.clone())
+    let hid = format!("{id}-help");
+    let trig = Button::new(hid.clone())
         .ghost()
         .xsmall()
         .p_0()
@@ -91,7 +65,7 @@ pub(super) fn info_btn(
         .h(px(24.))
         .mx(px(-6.))
         .my(px(-2.))
-        .accessibility_id(help_id)
+        .accessibility_id(hid)
         .accessibility_label(format!("About {title}"))
         .child(BrandMark::icon(LucideIcon::Info, 11.).text_color(cx.theme().muted_foreground));
     Popover::new(format!("{id}-info"))
@@ -104,18 +78,6 @@ pub(super) fn info_btn(
         })
 }
 
-pub(super) fn label_row(title: &'static str, trailing: impl IntoElement) -> AnyElement {
-    bar0()
-        .justify_between()
-        .flex_wrap()
-        .px(px(10.))
-        .py(px(9.))
-        .gap_2()
-        .child(div().text_size(px(13.)).line_height(px(17.)).child(title))
-        .child(trailing)
-        .into_any_element()
-}
-
 pub(super) fn md_row(id: &'static str, md: String) -> AnyElement {
     div()
         .w_full()
@@ -126,270 +88,358 @@ pub(super) fn md_row(id: &'static str, md: String) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn resp_row(
+pub(super) fn squircle_nav_row(
+    id: impl Into<ElementId>,
+    (title, sub, tag): (&'static str, &'static str, &'static str),
+    (ic, top, bot): (LucideIcon, u32, u32),
     narrow: bool,
-    stack: bool,
-    title: impl Into<SharedString>,
-    sub: Option<SharedString>,
-    trailing: impl IntoElement,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    Row::new(title)
-        .maybe_subtitle(sub)
-        .stacked(narrow || stack)
-        .trailing(trailing)
-        .render(cx)
+    let body = v_flex()
+        .flex_1()
+        .min_w_0()
+        .whitespace_normal()
+        .gap(px(2.))
+        .child(div().text_size(px(12.)).font_medium().child(title))
+        .child(muted(10., sub, cx));
+    let chev =
+        BrandMark::icon(LucideIcon::ChevronRight, 11.).text_color(cx.theme().muted_foreground);
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .h_auto()
+        .px(px(10.))
+        .py(px(9.))
+        .accessibility_label(format!("{title}, {tag}"))
+        .on_click(on_click)
+        .child(
+            hrow(10.)
+                .child(BrandMark::squircle(ic, top, bot, 24.))
+                .child(body)
+                .when(!narrow, |el| el.child(muted(10., tag, cx)))
+                .child(chev),
+        )
         .into_any_element()
 }
 
-pub(super) fn seg_btns<T: Copy + PartialEq + 'static>(
-    items: impl IntoIterator<Item = (T, String, &'static str)>,
-    active: T,
-    cx: &mut Context<WorkspaceWindow>,
-    on_pick: impl Fn(&mut WorkspaceWindow, T, &mut Window, &mut Context<WorkspaceWindow>)
-    + Copy
-    + 'static,
-) -> Div {
-    UiSurface::row_wrap()
-        .gap_1()
-        .children(items.into_iter().map(move |(val, id, lbl)| {
-            Btn::choice(
-                id,
-                lbl,
-                active == val,
-                cx.listener(move |t, _, w, cx| on_pick(t, val, w, cx)),
-            )
-        }))
-}
+type ActFn<A> = fn(&mut WorkspaceWindow, A, &mut Window, &mut Context<WorkspaceWindow>);
 
-struct OpenSec {
-    id: ElementId,
-    title: Option<SharedString>,
-    sub: Option<SharedString>,
-    active: bool,
-    anchor: Option<SettingsAnchor>,
-    rows: Vec<AnyElement>,
-}
-
-/// Flat zero-nesting Settings page/section interpreter.
-pub(super) struct PageBuilder<'a, 'c> {
+/// Thin generic action-dispatching facade over `cloak_ui_kit::FormPageBuilder` + `Row`.
+pub(super) struct Page<'a, 'b, A: Copy + 'static = ()> {
     pub ws: &'a WorkspaceWindow,
-    pub cx: &'a mut Context<'c, WorkspaceWindow>,
-    pub narrow: bool,
+    pub cx: &'a mut Context<'b, WorkspaceWindow>,
     pub sections: Sections,
-    items: Vec<AnyElement>,
-    cur: Option<OpenSec>,
+    pub narrow: bool,
+    pub tips: bool,
+    run: ActFn<A>,
+    cur: Option<(Option<SettingsAnchor>, FormPageBuilder)>,
+    page: FormPageBuilder,
 }
 
-impl PageBuilder<'_, '_> {
-    fn flush(&mut self) {
-        let Some(s) = self.cur.take() else { return };
-        let grp = UiSurface::group_rows(s.id, s.rows, self.cx);
-        let body: AnyElement = match s.title {
-            None => grp.into_any_element(),
-            Some(title) => {
-                let head = h_flex()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .text_size(px(13.))
-                    .line_height(px(16.))
-                    .font_semibold()
-                    .child(title)
-                    .when(s.active, |el| el.child(muted(13., "— Active", self.cx)));
-                col_shrink()
-                    .gap(px(10.))
-                    .child(head)
-                    .when_some(s.sub, |el, sub| {
-                        el.child(muted(11., sub, self.cx).px(px(10.)))
-                    })
-                    .child(grp)
-                    .into_any_element()
-            }
-        };
-        let el = match s.anchor {
-            Some(a) => self.sections.mark(a, body, self.cx),
-            None => body,
-        };
-        self.items.push(el);
+impl<'a, 'b> Page<'a, 'b, ()> {
+    pub fn plain(
+        ws: &'a WorkspaceWindow,
+        id: &'static str,
+        sections: Sections,
+        narrow: bool,
+        tips: bool,
+        cx: &'a mut Context<'b, WorkspaceWindow>,
+    ) -> Self {
+        Self::with_act(ws, id, sections, narrow, tips, |_, _, _, _| {}, cx)
     }
+}
 
-    pub(super) fn sec(&mut self, id: impl Into<ElementId>, title: impl Into<SharedString>) {
-        self.open(id, Some(title.into()), None, false, None);
-    }
-    pub(super) fn sec_at(
-        &mut self,
-        id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        a: SettingsAnchor,
-    ) {
-        self.open(id, Some(title.into()), None, false, Some(a));
-    }
-    pub(super) fn bare(&mut self, id: impl Into<ElementId>) {
-        self.open(id, None, None, false, None);
-    }
-    pub(super) fn bare_at(&mut self, id: impl Into<ElementId>, a: SettingsAnchor) {
-        self.open(id, None, None, false, Some(a));
-    }
-
-    pub(super) fn open(
-        &mut self,
-        id: impl Into<ElementId>,
-        title: Option<SharedString>,
-        sub: Option<SharedString>,
-        active: bool,
-        anchor: Option<SettingsAnchor>,
-    ) {
-        self.flush();
-        self.cur = Some(OpenSec {
-            id: id.into(),
-            title,
-            sub,
-            active,
-            anchor,
-            rows: Vec::new(),
-        });
-    }
-
-    pub(super) fn standalone(&mut self, el: impl IntoElement) {
-        self.flush();
-        self.items.push(el.into_any_element());
-    }
-
-    pub(super) fn standalone_at(&mut self, a: SettingsAnchor, el: impl IntoElement) {
-        self.flush();
-        let marked = self.sections.mark(a, el, self.cx);
-        self.items.push(marked);
-    }
-
-    pub(super) fn push(&mut self, el: impl IntoElement) {
-        self.cur
-            .as_mut()
-            .expect("open section")
-            .rows
-            .push(el.into_any_element());
-    }
-
-    pub(super) fn extend(&mut self, els: impl IntoIterator<Item = AnyElement>) {
-        self.cur.as_mut().expect("open section").rows.extend(els);
-    }
-
-    pub(super) fn mark_last(&mut self, a: SettingsAnchor) {
-        if let Some(last) = self.cur.as_mut().and_then(|s| s.rows.last_mut()) {
-            let inner = std::mem::replace(last, div().into_any_element());
-            *last = self.sections.mark(a, inner, self.cx);
+impl<'a, 'b, A: Copy + 'static> Page<'a, 'b, A> {
+    pub fn with_act(
+        ws: &'a WorkspaceWindow,
+        id: &'static str,
+        sections: Sections,
+        narrow: bool,
+        tips: bool,
+        run: ActFn<A>,
+        cx: &'a mut Context<'b, WorkspaceWindow>,
+    ) -> Self {
+        Self {
+            ws,
+            cx,
+            sections,
+            narrow,
+            tips,
+            run,
+            cur: None,
+            page: FormPageBuilder::new(id).gap(30.),
         }
     }
 
-    pub(super) fn btn(
-        &mut self,
-        id: impl Into<ElementId>,
-        lbl: impl Into<SharedString>,
-        dis: bool,
-        f: impl Fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
-    ) -> Button {
-        self.ws.s_btn(id, lbl, dis, f, self.cx)
+    fn flush(&mut self) {
+        if let Some((a, sec)) = self.cur.take() {
+            let el = sec.finish(self.cx);
+            let el = match a {
+                Some(x) => self.sections.mark(x, el, self.cx),
+                None => el.into_any_element(),
+            };
+            let page = std::mem::replace(&mut self.page, FormPageBuilder::new("settings-tmp"));
+            self.page = page.standalone(el, self.cx);
+        }
     }
 
-    pub(super) fn act(
-        &mut self,
-        id: impl Into<ElementId>,
-        lbl: impl Into<SharedString>,
-        f: impl Fn(&mut WorkspaceWindow, &mut Window, &mut Context<WorkspaceWindow>) + 'static,
-    ) -> Button {
-        self.ws.s_btn(id, lbl, false, f, self.cx)
-    }
-
-    pub(super) fn link(
+    pub fn sec(
         &mut self,
         id: &'static str,
-        lbl: &'static str,
-        url: &'static str,
-    ) -> Button {
-        self.ws.s_link(id, lbl, url, self.cx)
+        title: impl Into<SharedString>,
+        a: Option<SettingsAnchor>,
+    ) {
+        self.flush();
+        let t: SharedString = title.into();
+        let w: SharedString = format!("{id}-wrap").into();
+        let b = if t.is_empty() {
+            FormPageBuilder::new(w).bare_section(id, self.cx)
+        } else {
+            FormPageBuilder::new(w).section(id, t, self.cx)
+        };
+        self.cur = Some((a, b));
     }
 
-    pub(super) fn jump(
+    pub fn sec_sub(
+        &mut self,
+        id: &'static str,
+        title: &'static str,
+        sub: &'static str,
+        a: Option<SettingsAnchor>,
+    ) {
+        self.flush();
+        self.cur = Some((
+            a,
+            FormPageBuilder::new(format!("{id}-wrap")).section_sub(id, title, sub, self.cx),
+        ));
+    }
+
+    pub fn mark_active(&mut self, active: bool) {
+        if let Some((a, sec)) = self.cur.take() {
+            self.cur = Some((a, sec.mark_active(active)));
+        }
+    }
+
+    pub fn free(&mut self, el: impl IntoElement) {
+        self.flush();
+        let page = std::mem::replace(&mut self.page, FormPageBuilder::new("settings-tmp"));
+        self.page = page.standalone(el, self.cx);
+    }
+
+    pub fn free_at(&mut self, a: SettingsAnchor, el: impl IntoElement) {
+        let m = self.sections.mark(a, el, self.cx);
+        self.free(m);
+    }
+
+    pub fn el(&mut self, el: impl IntoElement) {
+        if let Some((a, sec)) = self.cur.take() {
+            self.cur = Some((a, sec.row(el)));
+        } else {
+            self.free(el);
+        }
+    }
+
+    pub fn at(&mut self, a: SettingsAnchor, el: impl IntoElement) {
+        let m = self.sections.mark(a, el, self.cx);
+        self.el(m);
+    }
+
+    pub fn b(
         &mut self,
         id: impl Into<ElementId>,
         lbl: impl Into<SharedString>,
-        from: SettingsSubRoute,
-        dest: CloakDestination,
+        st: BStyle,
         dis: bool,
+        act: A,
     ) -> Button {
-        self.ws.s_jump(id, lbl, from, dest, dis, self.cx)
+        let run = self.run;
+        let b = self
+            .ws
+            .s_btn(id, lbl, dis, move |t, w, cx| run(t, act, w, cx), self.cx);
+        match st {
+            BStyle::Def => b,
+            BStyle::Pri => b.primary(),
+            BStyle::Ghost => b.ghost(),
+            BStyle::Danger => b.danger(),
+        }
     }
 
-    pub(super) fn sw(
+    pub fn btn(
+        &mut self,
+        id: impl Into<ElementId>,
+        lbl: impl Into<SharedString>,
+        dis: bool,
+        act: A,
+    ) -> Button {
+        self.b(id, lbl, BStyle::Def, dis, act)
+    }
+
+    pub fn sw_act(
         &mut self,
         id: &'static str,
         on: bool,
         dis: bool,
         a11y: &'static str,
-        f: impl Fn(&mut WorkspaceWindow, bool, &mut Context<WorkspaceWindow>) + 'static,
+        f: fn(bool) -> A,
     ) -> Switch {
-        Switch::new(id)
-            .checked(on)
-            .disabled(dis)
-            .accessibility_id(id)
-            .accessibility_label(a11y)
-            .on_click(self.cx.listener(move |t, v: &bool, _, cx| f(t, *v, cx)))
+        let run = self.run;
+        self.ws.s_sw_w(
+            id,
+            on,
+            dis,
+            a11y,
+            move |t, v, w, cx| run(t, f(v), w, cx),
+            self.cx,
+        )
     }
 
-    pub(super) fn row(
+    pub fn drop_act<T: Copy + PartialEq + 'static>(
+        &mut self,
+        id: &'static str,
+        a11y: &'static str,
+        choices: &[(&'static str, T)],
+        (active, dis, small): (T, bool, bool),
+        f: fn(T) -> A,
+    ) -> AnyElement {
+        let run = self.run;
+        self.ws.dropdown(
+            (id, a11y),
+            choices.to_vec(),
+            (active, dis, small),
+            move |t, v, w, cx| run(t, f(v), w, cx),
+            self.cx,
+        )
+    }
+
+    pub fn choices_act<T: Copy + PartialEq + 'static>(
+        &mut self,
+        items: impl IntoIterator<Item = (T, String, &'static str)>,
+        active: T,
+        dis: bool,
+        f: fn(T) -> A,
+    ) -> Div {
+        let run = self.run;
+        self.ws.choice_bar(
+            items,
+            active,
+            dis,
+            move |t, v, w, cx| run(t, f(v), w, cx),
+            self.cx,
+        )
+    }
+
+    pub fn jump(
+        &mut self,
+        id: &'static str,
+        lbl: &'static str,
+        from: SettingsSubRoute,
+        target: CloakDestination,
+        dis: bool,
+    ) -> Button {
+        self.ws.s_jump(id, lbl, from, target, dis, self.cx)
+    }
+
+    pub fn link(&mut self, id: &'static str, lbl: &'static str, url: &'static str) -> Button {
+        self.ws.s_link(id, lbl, url, self.cx)
+    }
+
+    fn mk_row(
+        &self,
+        title: impl Into<SharedString>,
+        sub: impl Into<SharedString>,
+        stacked: bool,
+        right: impl IntoElement,
+    ) -> AnyElement {
+        let s: SharedString = sub.into();
+        Row::new(title)
+            .maybe_subtitle((!s.is_empty()).then_some(s))
+            .stacked(stacked)
+            .trailing(right)
+            .render(self.cx)
+            .into_any_element()
+    }
+
+    pub fn row(
         &mut self,
         title: impl Into<SharedString>,
-        sub: &str,
-        ctrl: impl IntoElement,
+        sub: impl Into<SharedString>,
+        right: impl IntoElement,
     ) {
-        let s = (!sub.is_empty()).then(|| sub.to_owned().into());
-        let el = resp_row(self.narrow, false, title, s, ctrl, self.cx);
-        self.push(el);
+        let el = self.mk_row(title, sub, self.narrow, right);
+        self.el(el);
     }
 
-    pub(super) fn wide(
+    pub fn srow(
         &mut self,
         title: impl Into<SharedString>,
-        sub: &str,
-        ctrl: impl IntoElement,
+        sub: impl Into<SharedString>,
+        right: impl IntoElement,
     ) {
-        let s = (!sub.is_empty()).then(|| sub.to_owned().into());
-        let el = resp_row(self.narrow, true, title, s, ctrl, self.cx);
-        self.push(el);
+        let el = self.mk_row(title, sub, true, right);
+        self.el(el);
     }
 
-    pub(super) fn row_opt(
+    pub fn act_row(
         &mut self,
-        stack: bool,
-        title: impl Into<SharedString>,
-        sub: Option<SharedString>,
-        ctrl: impl IntoElement,
+        a: Option<SettingsAnchor>,
+        (title, sub): (&'static str, impl Into<SharedString>),
+        (id, lbl, dis): (&'static str, impl Into<SharedString>, bool),
+        act: A,
     ) {
-        let el = resp_row(self.narrow, stack, title, sub, ctrl, self.cx);
-        self.push(el);
+        let b = self.btn(id, lbl, dis, act);
+        let el = self.mk_row(title, sub, self.narrow, b);
+        if let Some(an) = a {
+            self.at(an, el);
+        } else {
+            self.el(el);
+        }
     }
 
-    pub(super) fn row_qv(
-        &mut self,
-        title: impl Into<SharedString>,
-        sub: &str,
-        val: impl Into<SharedString>,
-    ) {
-        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
-        self.row(title, sub, qv);
+    pub fn kv(&mut self, k: impl Into<SharedString>, v: impl Into<SharedString>) {
+        let el = Row::kv(k, None, v, self.cx);
+        self.el(el);
     }
 
-    fn info_row(
+    pub fn kv_sub(
         &mut self,
+        k: impl Into<SharedString>,
+        s: impl Into<SharedString>,
+        v: impl Into<SharedString>,
+    ) {
+        let el = Row::kv_sub(k, s, v, self.cx);
+        self.el(el);
+    }
+
+    pub fn note(&mut self, id: &'static str, text: impl Into<SharedString>, is_muted: bool) {
+        let col = if is_muted {
+            self.cx.theme().muted_foreground
+        } else {
+            self.cx.theme().foreground
+        };
+        self.el(div()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .px_3()
+            .py_2()
+            .text_xs()
+            .text_color(col)
+            .child(text.into()));
+    }
+
+    fn mk_info(
+        &self,
         id: &'static str,
         title: &'static str,
         note: &'static str,
         badge: Option<AnyElement>,
         ctrl: impl IntoElement,
-    ) {
-        let el = bar0()
+    ) -> AnyElement {
+        hrow(4.)
             .px(px(10.))
             .py(px(8.))
-            .gap(px(4.))
             .child(
                 div()
                     .min_w_0()
@@ -400,150 +450,22 @@ impl PageBuilder<'_, '_> {
             .child(info_btn(id, title, note, self.cx))
             .children(badge)
             .child(div().flex_1())
-            .child(ctrl);
-        self.push(el);
+            .child(ctrl)
+            .into_any_element()
     }
 
-    pub(super) fn info(
+    pub fn info(
         &mut self,
         id: &'static str,
         title: &'static str,
         note: &'static str,
         ctrl: impl IntoElement,
     ) {
-        self.info_row(id, title, note, None, ctrl);
+        let el = self.mk_info(id, title, note, None, ctrl);
+        self.el(el);
     }
 
-    /// Renders a setting row backed by a dual-context `SettingSpec`:
-    /// state-aware plain human copy in the info popover, plus an opt-in Agent Context badge
-    /// mounted only when `show_agent_tooltips` is enabled.
-    pub(super) fn spec_info(
-        &mut self,
-        spec: &'static SettingSpec,
-        is_on: bool,
-        is_locked: bool,
-        show_agent_tooltips: bool,
-        ctrl: impl IntoElement,
-    ) {
-        let state_label = if is_locked {
-            "locked"
-        } else if is_on {
-            "on"
-        } else {
-            "off"
-        };
-        let badge = AgentDetailsSpec::context_badge(
-            format!("{}-agent-ctx", spec.id),
-            spec.element_id,
-            spec.agent_markdown(state_label),
-            show_agent_tooltips,
-            self.cx,
-        );
-        self.info_row(
-            spec.id,
-            spec.title,
-            spec.human_copy(is_on, is_locked),
-            badge.map(IntoElement::into_any_element),
-            ctrl,
-        );
-    }
-
-    pub(super) fn lbl(&mut self, title: &'static str, ctrl: impl IntoElement) {
-        self.push(label_row(title, ctrl));
-    }
-
-    pub(super) fn kv(&mut self, title: &'static str, val: impl Into<SharedString>) {
-        let qv = UiSurface::quiet(val, self.cx).font_features(ThemeTokens::tabular_nums());
-        self.push(label_row(title, qv));
-    }
-
-    pub(super) fn note(&mut self, id: &'static str, text: impl Into<SharedString>, is_muted: bool) {
-        let col = if is_muted {
-            self.cx.theme().muted_foreground
-        } else {
-            self.cx.theme().foreground
-        };
-        let el = div()
-            .id(id)
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .px_3()
-            .py_2()
-            .text_xs()
-            .text_color(col)
-            .child(text.into());
-        self.push(el);
-    }
-
-    pub(super) fn md(&mut self, id: &'static str, md: String) {
-        self.push(md_row(id, md));
-    }
-
-    pub(super) fn key(
-        &mut self,
-        title: &'static str,
-        mac_keys: &'static str,
-        other_keys: &'static str,
-    ) {
-        let pill = muted(
-            11.,
-            cloak_platform::PlatformCapabilities::current()
-                .pick_shortcut_label(mac_keys, other_keys),
-            self.cx,
-        )
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(ThemeTokens::RADIUS_INPUT))
-        .bg(self.cx.theme().foreground.opacity(0.08))
-        .line_height(px(13.))
-        .font_medium()
-        .flex_shrink_0();
-        let el = bar0()
-            .justify_between()
-            .gap_2()
-            .px(px(10.))
-            .py(px(10.))
-            .child(
-                div()
-                    .min_w_0()
-                    .text_size(px(13.))
-                    .line_height(px(16.))
-                    .child(title),
-            )
-            .child(pill);
-        self.push(el);
-    }
-
-    pub(super) fn footer(&mut self, note: Option<SharedString>, ctrl: impl IntoElement) {
-        let el = UiSurface::bar()
-            .px(px(10.))
-            .py(px(8.))
-            .justify_end()
-            .when_some(note, |r, s| {
-                r.child(muted(12., s, self.cx).flex_1().min_w_0())
-            })
-            .child(ctrl);
-        self.push(el);
-    }
-
-    pub(super) fn unsaved_pause(&mut self, disabled: bool) {
-        let retry = self.btn("settings-retry-pause", "Retry", disabled, |t, _, cx| {
-            if t.primary_settings_action_allowed(cx) {
-                if t.service.retry_door_pause_save().is_err() {
-                    t.sync_settings_door_banner("Could not save Pause. Try again.".into(), cx);
-                }
-                cx.notify();
-            }
-        });
-        self.row(
-            "Pause not saved",
-            "Apps are paused. They may resume when Cloak restarts.",
-            retry,
-        );
-    }
-
-    pub(super) fn info_sw(
+    pub fn info_sw(
         &mut self,
         id: &'static str,
         title: &'static str,
@@ -552,59 +474,171 @@ impl PageBuilder<'_, '_> {
         dis: bool,
         set: fn(&mut PersistedSettings, bool),
     ) {
-        let sw = self.sw(id, on, dis, title, move |t, v, cx| {
-            t.update_settings_prefs(cx, |p| set(p, v));
-        });
+        let sw = self.ws.s_sw(
+            id,
+            on,
+            dis,
+            title,
+            move |t, v, cx| {
+                t.update_settings_prefs(cx, |p| set(p, v));
+            },
+            self.cx,
+        );
         self.info(id, title, help, sw);
     }
 
-    pub(super) fn spec_sw(
+    pub fn mk_spec(
+        &self,
+        spec: &'static SettingSpec,
+        on: bool,
+        locked: bool,
+        ctrl: impl IntoElement,
+    ) -> AnyElement {
+        let st = if locked {
+            "locked"
+        } else if on {
+            "on"
+        } else {
+            "off"
+        };
+        let b = AgentDetailsSpec::context_badge(
+            format!("{}-agent-ctx", spec.id),
+            spec.element_id,
+            spec.agent_markdown(st),
+            self.tips,
+            self.cx,
+        );
+        self.mk_info(
+            spec.id,
+            spec.title,
+            spec.human_copy(on, locked),
+            b.map(IntoElement::into_any_element),
+            ctrl,
+        )
+    }
+
+    pub fn spec(
+        &mut self,
+        spec: &'static SettingSpec,
+        on: bool,
+        locked: bool,
+        ctrl: impl IntoElement,
+    ) {
+        let el = self.mk_spec(spec, on, locked, ctrl);
+        self.el(el);
+    }
+
+    pub fn spec_sw(
         &mut self,
         spec: &'static SettingSpec,
         on: bool,
         locked: bool,
         dis: bool,
-        show_agent_tooltips: bool,
         set: fn(&mut PersistedSettings, bool),
     ) {
-        let sw = self.sw(spec.element_id, on, dis, spec.title, move |t, v, cx| {
-            t.update_settings_prefs(cx, |p| set(p, v));
-        });
-        self.spec_info(spec, on, locked, show_agent_tooltips, sw);
-    }
-
-    pub(super) fn toggles(&mut self, specs: &[ToggleSpec], prefs: &PersistedSettings, dis: bool) {
-        for r in specs {
-            let set = r.set;
-            let sw = self.sw(r.id, (r.get)(prefs), dis, r.a11y, move |t, v, cx| {
+        let sw = self.ws.s_sw(
+            spec.element_id,
+            on,
+            dis,
+            spec.title,
+            move |t, v, cx| {
                 t.update_settings_prefs(cx, |p| set(p, v));
-            });
-            self.info(r.id, r.title, r.help, sw);
-        }
+            },
+            self.cx,
+        );
+        self.spec(spec, on, locked, sw);
     }
 
-    pub(super) fn input_save(
+    pub fn input_save(
         &mut self,
-        (title, sub): (&'static str, Option<SharedString>),
-        field: SettingsInputField,
-        inputs: Option<&SettingsInputs>,
-        (btn_id, btn_lbl, dis): (&'static str, &'static str, bool),
+        title: &'static str,
+        sub: Option<SharedString>,
+        f: SettingsInputField,
+        inps: Option<&SettingsInputs>,
+        (bid, blbl, dis): (&'static str, &'static str, bool),
     ) {
-        let inp = self.ws.native_input(field, inputs, self.narrow, self.cx);
-        let save = self.btn(btn_id, btn_lbl, dis, move |t, w, cx| {
-            t.commit_settings_field(field, w, cx)
-        });
-        self.row_opt(
-            self.narrow,
+        let inp = self.ws.native_input(f, inps, self.narrow, self.cx);
+        let save = self.ws.s_btn(
+            bid,
+            blbl,
+            dis,
+            move |t, w, cx| t.commit_settings_field(f, w, cx),
+            self.cx,
+        );
+        self.row(
             title,
-            sub,
+            sub.unwrap_or_default(),
             UiSurface::bar().child(inp).child(save),
         );
     }
 
-    pub(super) fn finish(mut self, id: &'static str) -> Stateful<Div> {
+    pub fn keys(&mut self, rows: &[(&'static str, &'static str, &'static str)]) {
+        let caps = cloak_platform::PlatformCapabilities::current();
+        for &(title, mac, other) in rows {
+            let pill = muted(11., caps.pick_shortcut_label(mac, other), self.cx)
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(ThemeTokens::RADIUS_INPUT))
+                .bg(self.cx.theme().foreground.opacity(0.08))
+                .line_height(px(13.))
+                .font_medium()
+                .flex_shrink_0();
+            let el = Row::custom(title, None, pill, self.cx);
+            self.el(el);
+        }
+    }
+
+    pub fn door_extras(&mut self, door: &DoorGatewaySnapshot, dis: bool, err_banner: bool) {
+        if door.pause_save_pending {
+            let retry = self.ws.s_btn(
+                "settings-retry-pause",
+                "Retry",
+                dis,
+                |t, _, cx| {
+                    if t.primary_settings_action_allowed(cx) {
+                        if t.service.retry_door_pause_save().is_err() {
+                            t.sync_settings_door_banner(
+                                "Could not save Pause. Try again.".into(),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }
+                },
+                self.cx,
+            );
+            self.row(
+                "Pause not saved",
+                "Apps are paused. They may resume when Cloak restarts.",
+                retry,
+            );
+        }
+        if let Some(err) = door.last_error.as_ref().or(door.policy_error.as_ref()) {
+            if err_banner {
+                let b = PostureBanner::new(NoticeTone::ErrorRed, "CloakDoor Error")
+                    .body(err.clone())
+                    .padded(self.cx);
+                self.el(b);
+            } else {
+                self.note(
+                    "settings-general-door-error",
+                    format!("CloakDoor error: {err}"),
+                    false,
+                );
+            }
+        } else if let Some(r) = door.suspend_reason.as_ref() {
+            let id = Format::pick(
+                err_banner,
+                "settings-door-suspended-note",
+                "settings-general-door-suspended",
+            );
+            self.note(id, r.clone(), true);
+        }
+    }
+
+    pub fn finish(mut self) -> Stateful<Div> {
         self.flush();
-        col_shrink().id(id).gap(px(30.)).children(self.items)
+        self.page.finish(self.cx)
     }
 }
 
@@ -616,22 +650,6 @@ impl WorkspaceWindow {
         SettingsGlobal::ensure(&self.window_id, &self.service.db_path(), cx)
     }
 
-    pub(super) fn page_builder<'a, 'c>(
-        &'a self,
-        narrow: bool,
-        sections: Sections,
-        cx: &'a mut Context<'c, Self>,
-    ) -> PageBuilder<'a, 'c> {
-        PageBuilder {
-            ws: self,
-            cx,
-            narrow,
-            sections,
-            items: Vec::new(),
-            cur: None,
-        }
-    }
-
     pub(super) fn tog_ui(
         &self,
         cx: &mut Context<Self>,
@@ -640,6 +658,30 @@ impl WorkspaceWindow {
         self.update_settings_ui(cx, |s| {
             let b = slot(s);
             *b = !*b;
+        });
+    }
+
+    pub(super) fn open_settings_dialog(
+        &self,
+        title: &'static str,
+        width: f32,
+        close_btn: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl Fn(&mut Self, &mut Window, &mut Context<Self>) -> (AnyElement, AnyElement) + 'static,
+    ) {
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, w, cx| {
+            let Some(ws) = owner.upgrade() else {
+                return dialog;
+            };
+            ws.update(cx, |this, cx| {
+                let (body, footer) = build(this, w, cx);
+                ConfirmSheet::dialog(dialog, title, width)
+                    .close_button(close_btn)
+                    .child(body)
+                    .footer(footer)
+            })
         });
     }
 
@@ -659,6 +701,35 @@ impl WorkspaceWindow {
             cx.listener(move |t, _, w, cx| f(t, w, cx)),
         )
         .with_variant(ButtonVariant::Default)
+    }
+
+    pub(super) fn s_sw_w(
+        &self,
+        id: &'static str,
+        on: bool,
+        dis: bool,
+        a11y: &'static str,
+        f: impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Switch {
+        Switch::new(id)
+            .checked(on)
+            .disabled(dis)
+            .accessibility_id(id)
+            .accessibility_label(a11y)
+            .on_click(cx.listener(move |t, v: &bool, w, cx| f(t, *v, w, cx)))
+    }
+
+    pub(super) fn s_sw(
+        &self,
+        id: &'static str,
+        on: bool,
+        dis: bool,
+        a11y: &'static str,
+        f: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Switch {
+        self.s_sw_w(id, on, dis, a11y, move |t, v, _, cx| f(t, v, cx), cx)
     }
 
     pub(super) fn s_link(
@@ -713,12 +784,33 @@ impl WorkspaceWindow {
         )
     }
 
+    pub(super) fn choice_bar<T: Copy + PartialEq + 'static>(
+        &self,
+        items: impl IntoIterator<Item = (T, String, &'static str)>,
+        active: T,
+        dis: bool,
+        on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Copy + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        UiSurface::row_wrap()
+            .gap_1()
+            .children(items.into_iter().map(move |(v, id, l)| {
+                Btn::choice(
+                    id,
+                    l,
+                    active == v,
+                    cx.listener(move |t, _, w, cx| on_pick(t, v, w, cx)),
+                )
+                .disabled(dis)
+            }))
+    }
+
     pub(super) fn dropdown<T: Copy + PartialEq + 'static>(
         &self,
         (id, a11y): (&'static str, &'static str),
         choices: Vec<(&'static str, T)>,
         (active, dis, small): (T, bool, bool),
-        on_pick: impl Fn(&mut Self, T, &mut Context<Self>) + Clone + 'static,
+        on_pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let label = choices
@@ -735,89 +827,67 @@ impl WorkspaceWindow {
             .label(label)
             .child(BrandMark::icon(LucideIcon::ChevronsUpDown, 12.))
             .dropdown_menu(move |menu, _, _| {
-                choices.iter().fold(menu, |menu, &(title, next)| {
-                    let (owner, on_pick) = (owner.clone(), on_pick.clone());
-                    menu.item(PopupMenuItem::new(title).checked(next == active).on_click(
-                        move |_, _, cx| {
-                            let _ = owner.update(cx, |t, cx| on_pick(t, next, cx));
-                        },
-                    ))
+                choices.iter().fold(menu, |m, &(t, n)| {
+                    let (ow, op) = (owner.clone(), on_pick.clone());
+                    m.item(
+                        PopupMenuItem::new(t)
+                            .checked(n == active)
+                            .on_click(move |_, w, cx| {
+                                let _ = ow.update(cx, |ws, cx| op(ws, n, w, cx));
+                            }),
+                    )
                 })
             })
             .into_any_element()
     }
 
-    pub(super) fn dismissible_banner(
-        &self,
-        ids: (&'static str, &'static str),
-        content: (NoticeTone, &'static str, String),
-        on_dismiss: impl Fn(&mut Self, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let btn = Btn::v_ghost(ids.1, "Dismiss", on_dismiss, cx);
-        PostureBanner::new(content.0, content.1)
-            .body(content.2)
-            .action(btn)
-            .render(cx)
-            .id(ids.0)
-            .flex_shrink_0()
-            .into_any_element()
-    }
-
     pub(super) fn native_input(
         &self,
-        field: SettingsInputField,
-        inputs: Option<&SettingsInputs>,
+        f: SettingsInputField,
+        inps: Option<&SettingsInputs>,
         expand: bool,
         cx: &App,
     ) -> AnyElement {
-        let spec = field.spec();
-        let inner: AnyElement = if let Some(arr) = inputs {
-            Input::new(&arr[field.idx()])
-                .id(spec.id)
-                .accessibility_id(spec.id)
-                .when(field == SettingsInputField::Search, |i| {
+        let (id, ph, _) = f.spec();
+        let inner: AnyElement = match inps {
+            Some(arr) => Input::new(&arr[f.idx()])
+                .id(id)
+                .accessibility_id(id)
+                .when(f == SettingsInputField::Search, |i| {
                     i.appearance(false).bordered(false)
                 })
-                .when(field == SettingsInputField::RemoteHostFilter, |i| {
+                .when(f == SettingsInputField::RemoteHostFilter, |i| {
                     i.cleanable(true)
                 })
                 .xsmall()
                 .w_full()
-                .into_any_element()
-        } else {
-            UiSurface::quiet(spec.placeholder, cx).into_any_element()
+                .into_any_element(),
+            None => UiSurface::quiet(ph, cx).into_any_element(),
         };
-        if field == SettingsInputField::DoorPort {
+        if f == SettingsInputField::DoorPort {
             return div().w(px(80.)).child(inner).into_any_element();
         }
-        let wrap = div().min_w(px(120.)).child(inner);
+        let w = div().min_w(px(120.)).child(inner);
         if expand {
-            wrap.flex_1().max_w_full()
+            w.flex_1().max_w_full()
         } else {
-            wrap.w(px(220.)).max_w_full()
+            w.w(px(220.)).max_w_full()
         }
         .into_any_element()
     }
 
     pub(super) fn door_btns(
         &self,
-        (tog_id, tog_lbl, tog_primary): (&'static str, &'static str, bool),
-        rst_id: &'static str,
+        (tid, tlbl, prim): (&'static str, &'static str, bool),
+        rid: &'static str,
         dis: bool,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
-        let tog = self.s_btn(
-            tog_id,
-            tog_lbl,
-            dis,
-            |t, _, cx| t.toggle_connected_apps(cx),
-            cx,
-        );
-        let tog = if tog_primary { tog.primary() } else { tog };
+        let tog = self.s_btn(tid, tlbl, dis, |t, _, cx| t.toggle_connected_apps(cx), cx);
+        let tog = if prim { tog.primary() } else { tog };
         let rst = self
             .s_btn(
-                rst_id,
+                rid,
                 "Restart",
                 dis,
                 |t, _, cx| {
@@ -845,53 +915,47 @@ impl WorkspaceWindow {
 
     pub(super) fn commit_settings_field(
         &mut self,
-        field: SettingsInputField,
+        f: SettingsInputField,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(
-            field,
-            SettingsInputField::DoorPort | SettingsInputField::DailySpendUsd
-        ) && self.is_any_break_ui_active(cx)
-        {
-            let msg = Format::pick(
-                field == SettingsInputField::DoorPort,
+        use SettingsInputField as F;
+        if matches!(f, F::DoorPort | F::DailySpendUsd) && self.is_any_break_ui_active(cx) {
+            let m = Format::pick(
+                f == F::DoorPort,
                 "BreakUI preview active — real CloakDoor port unchanged.",
                 "BreakUI preview active — real Spend Guard cap unchanged.",
             );
-            self.sync_settings_door_banner(msg.into(), cx);
+            self.sync_settings_door_banner(m.into(), cx);
             return;
         }
-        if field == SettingsInputField::DailySpendUsd
+        if f == F::DailySpendUsd
             && (!self.primary_settings_action_allowed(cx)
                 || self.service.has_external_readonly_host())
         {
             return;
         }
         let (applied, saved) = self.update_settings_both_checked(cx, |ui, p| {
-            let ok = ui.save_input_field(field, p);
+            let ok = ui.save_input_field(f, p);
             (ok.then_some((p.door_port, p.daily_cap_micro_usd)), ok)
         });
         if let Some((port, cap)) = applied {
-            match field {
-                SettingsInputField::DoorPort if saved => {
-                    self.apply_door_port_from_settings(port, cx)
-                }
-                SettingsInputField::DailySpendUsd => {
+            match f {
+                F::DoorPort if saved => self.apply_door_port_from_settings(port, cx),
+                F::DailySpendUsd
                     if saved
                         || cap
                             < self
                                 .service
                                 .door_gateway_spend_policy()
-                                .daily_limit_micro_usd
-                    {
-                        self.service.door_gateway_apply_config(DoorGatewayConfig {
-                            daily_cap_micro_usd: Some(cap),
-                            ..Default::default()
-                        });
-                    }
+                                .daily_limit_micro_usd =>
+                {
+                    self.service.door_gateway_apply_config(DoorGatewayConfig {
+                        daily_cap_micro_usd: Some(cap),
+                        ..Default::default()
+                    });
                 }
-                SettingsInputField::RemoteHostAddr if saved => w.close_dialog(cx),
+                F::RemoteHostAddr if saved => w.close_dialog(cx),
                 _ => {}
             }
         }
@@ -904,71 +968,40 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         if !self.is_any_break_ui_active(cx) {
-            let cfg = DoorGatewayConfig {
-                cover_traffic: cover,
-                rewrite_mode: rewrite,
-                ..Default::default()
-            };
-            self.apply_door_config_from_ui(cfg, None, cx);
+            self.apply_door_config_from_ui(
+                DoorGatewayConfig {
+                    cover_traffic: cover,
+                    rewrite_mode: rewrite,
+                    ..Default::default()
+                },
+                None,
+                cx,
+            );
         }
     }
 
-    /// Runs a Tokio-backed async Settings op via `spawn_guarded` with per-slot monotonic gen & abort.
-    pub(super) fn spawn_settings_guarded<T: Send + 'static>(
-        &self,
-        slot: AsyncSlot,
-        work: impl Future<Output = T> + Send + 'static,
-        apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let db = self.service.db_path();
-        let (my_gen, abort) = SettingsGlobal::bump_slot(&self.window_id, &db, slot, true, cx);
-        let wid = self.window_id.clone();
-        let ok = spawn_guarded(
-            self,
-            cx,
-            &self.service,
-            (&abort, None),
-            move |ws, cx| {
-                (SettingsGlobal::slot_gen(&ws.window_id, slot, cx) == Some(my_gen))
-                    .then(|| GuardToken::from_session(ws.session.read(cx), my_gen, None, false))?
-            },
-            work,
-            move |ws, out, cx| {
-                if SettingsGlobal::finish_slot_if_current(&wid, slot, my_gen, cx) {
-                    apply(ws, out, cx);
-                }
-            },
-        );
-        if !ok {
-            SettingsGlobal::finish_slot_if_current(&self.window_id, slot, my_gen, cx);
-        }
-        ok
-    }
-
-    /// Runs a GPUI `background_executor` async task guarded by per-slot monotonic gen + lock check.
     pub(super) fn spawn_settings_bg_guarded<T: Send + 'static>(
         &self,
-        slot: AsyncSlot,
-        require_unlocked: bool,
+        sl: AsyncSlot,
+        req_unlock: bool,
         work: impl Future<Output = T> + Send + 'static,
         apply: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let db = self.service.db_path();
-        let (my_gen, _) = SettingsGlobal::bump_slot(&self.window_id, &db, slot, true, cx);
+        let (g, _) =
+            SettingsGlobal::bump_slot(&self.window_id, &self.service.db_path(), sl, true, cx);
         let bg = cx.background_executor().spawn(work);
-        cx.spawn(async move |owner, cx| {
+        cx.spawn(async move |ow, cx| {
             let out = bg.await;
-            let _ = owner.update(cx, |ws, cx| {
-                if SettingsGlobal::finish_slot_if_current(&ws.window_id, slot, my_gen, cx)
-                    && (!require_unlocked || ws.service.snapshot().is_ok_and(|s| !s.locked))
+            let _ = ow.update(cx, |ws, cx| {
+                if SettingsGlobal::finish_slot_if_current(&ws.window_id, sl, g, cx)
+                    && (!req_unlock || ws.service.snapshot().is_ok_and(|s| !s.locked))
                 {
                     apply(ws, out, cx);
                 }
             });
         })
         .detach();
-        my_gen
+        g
     }
 }

@@ -13,24 +13,27 @@ mod tabs_system;
 mod theme;
 mod verification;
 
-use self::engine::{muted, resp_row};
-pub(crate) use self::schema::AppIconVisibility;
-use self::schema::{
-    AsyncSlot, PaneDensityPref, PersistedSettings, SettingsInputField, SettingsInputs, SettingsTab,
-    SettingsUiState, profile_wire_str, search_settings,
+use self::engine::{Page, col, hrow, muted, squircle_nav_row};
+pub(crate) use self::schema::{
+    AppIconVisibility, ExternalConfirmOrigin, SettingsGlobal, apply_appearance,
+    evict_kv_toggle_state, handle_native_hotkey_while_recording, init_native_hotkeys,
+    is_recording_shortcut, match_shortcut_action, mirror_matches_any_shortcut,
+    reload_persisted_settings_if_healthy, shortcut_display_for, sync_system_appearance,
 };
-pub(crate) use self::schema::{ExternalConfirmOrigin, SettingsGlobal, mirror_matches_any_shortcut};
+use self::schema::{
+    PaneDensityPref, PersistedSettings, SIDEBAR_GROUPS, SettingsInputField, SettingsTab,
+    SettingsUiState, profile_wire_str, search_settings, tab_meta,
+};
 use self::tabs_primary::cross_sphere_targets;
 use crate::state::{AppSession, CloakSphere};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::FirewallRewriteMode;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
-use cloak_platform::GlobalHotkeyEvent;
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    BrandMark, BreakUiMode, Btn, EmptyState, LucideIcon, NavRow, NoticeTone, PostureBanner,
-    SearchInput, SidebarShell, ThemeTokens, UiSurface,
+    ActionBar, BrandMark, BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, LucideIcon, NavRow,
+    NoticeTone, PostureBanner, Row, SearchInput, SectionTabs, SidebarShell, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -43,69 +46,21 @@ use gpui_kit::*;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-pub(crate) fn apply_appearance(wid: &str, db: &Path, cx: &mut App) {
-    SettingsGlobal::ensure(wid, db, cx).1.appearance().apply(cx);
-}
-
-pub(crate) fn sync_system_appearance(wid: &str, db: &Path, w: &Window, cx: &mut App) {
-    let p = SettingsGlobal::ensure(wid, db, cx).1;
-    if p.color_scheme == schema::ColorSchemePref::Auto {
-        p.appearance().paint(w.appearance(), cx);
-    }
-}
-
-pub(crate) fn is_recording_shortcut(wid: &str, cx: &App) -> bool {
-    SettingsGlobal::is_recording_shortcut(wid, cx)
-}
-
-pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
-    SettingsGlobal::reload_if_healthy(db, cx);
-}
-
-pub(crate) fn shortcut_display_for(wid: &str, db: &Path, id: &str, cx: &mut App) -> String {
-    SettingsGlobal::shortcut_display_for(wid, db, id, cx)
-}
-
-pub(crate) fn match_shortcut_action(
-    wid: &str,
-    db: &Path,
-    k: &Keystroke,
-    cx: &mut App,
-) -> Option<String> {
-    SettingsGlobal::match_shortcut_action(wid, db, k, cx)
-}
-
-pub(crate) fn init_native_hotkeys(
-    wid: &str,
-    db: &Path,
-    cx: &mut App,
-) -> Option<smol::channel::Receiver<GlobalHotkeyEvent>> {
-    SettingsGlobal::init_native_hotkeys(wid, db, cx)
-}
-
-pub(crate) fn handle_native_hotkey_while_recording(id: &str, cx: &mut App) -> bool {
-    SettingsGlobal::handle_native_hotkey_while_recording(id, cx)
-}
-
-pub(crate) fn evict_kv_toggle_state(wid: &str, cx: &mut App) {
-    SettingsGlobal::invalidate_slot(wid, AsyncSlot::KvToggle, cx);
-}
-
 #[derive(IntoElement)]
 struct SettingsSphereSurface {
     parent: Entity<WorkspaceWindow>,
 }
 
 impl RenderOnce for SettingsSphereSurface {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let (wid, db) = {
             let ws = self.parent.read(cx);
             (ws.window_id.clone(), ws.service.db_path())
         };
         SettingsGlobal::consume_latest_destination(&wid, &db, cx);
-        SettingsGlobal::ensure_mounted(&wid, &db, self.parent.downgrade(), window, cx);
+        SettingsGlobal::ensure_mounted(&wid, &db, self.parent.downgrade(), w, cx);
         self.parent
-            .update(cx, |this, cx| this.render_settings_body(window, cx))
+            .update(cx, |this, cx| this.render_settings_body(w, cx))
     }
 }
 
@@ -119,11 +74,11 @@ fn engine_subtitle(sess: &AppSession, door: &DoorGatewaySnapshot) -> String {
     } else if sess.security_profile == SecurityProfile::LocalOnly {
         "Local only".into()
     } else if door.cover_traffic.tor_available {
-        if door.paused || sess.apps_paused {
-            "Tor On · Apps paused"
-        } else {
-            "Running · Tor On"
-        }
+        Format::pick(
+            door.paused || sess.apps_paused,
+            "Tor On · Apps paused",
+            "Running · Tor On",
+        )
         .into()
     } else if door.paused || sess.apps_paused {
         "Apps paused".into()
@@ -134,7 +89,22 @@ fn engine_subtitle(sess: &AppSession, door: &DoorGatewaySnapshot) -> String {
     }
 }
 
+macro_rules! pref_getters {
+    ($( $name:ident -> $ret:ty : |$p:ident| $body:expr; )*) => {
+        $( pub(crate) fn $name(&self, cx: &mut App) -> $ret { let $p = self.settings_entry(cx).1; $body } )*
+    };
+}
+
 impl WorkspaceWindow {
+    pref_getters! {
+        settings_hidden_spheres -> BTreeSet<String> : |p| p.hidden_spheres.clone();
+        settings_pane_density_compact -> bool : |p| p.pane_density == PaneDensityPref::Compact;
+        settings_door_port -> u16 : |p| p.door_port;
+        settings_sidebar_auto_collapse -> bool : |p| p.sidebar_auto_collapse;
+        settings_show_agent_tooltips -> bool : |p| p.show_agent_tooltips;
+        settings_play_notification_sound -> bool : |p| p.play_notification_sound;
+    }
+
     pub(crate) fn bind_settings_window_eviction(
         wid: &str,
         db: &Path,
@@ -142,13 +112,12 @@ impl WorkspaceWindow {
         w: &mut Window,
         cx: &mut App,
     ) {
-        SettingsGlobal::bind_window_close_eviction(wid, db, w, cx);
-        SettingsGlobal::attach_parent_if_missing(wid, parent, cx);
+        SettingsGlobal::bind_window_close_eviction(wid, db, Some(parent), w, cx);
     }
 
     pub(crate) fn sync_settings_from_router(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, w, cx);
+        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
         if SettingsGlobal::consume_latest_destination(&self.window_id, &db, cx) {
             cx.notify();
         }
@@ -168,23 +137,7 @@ impl WorkspaceWindow {
             return false;
         }
         let st = self.settings_entry(cx).0;
-        st.active_tab == SettingsTab::Shortcuts && st.d.recording_shortcut_id.is_some()
-    }
-
-    pub(crate) fn settings_hidden_spheres(&self, cx: &mut App) -> BTreeSet<String> {
-        self.settings_entry(cx).1.hidden_spheres.clone()
-    }
-
-    pub(crate) fn settings_pane_density_compact(&self, cx: &mut App) -> bool {
-        self.settings_entry(cx).1.pane_density == PaneDensityPref::Compact
-    }
-
-    pub(crate) fn settings_door_port(&self, cx: &mut App) -> u16 {
-        self.settings_entry(cx).1.door_port
-    }
-
-    pub(crate) fn settings_sidebar_auto_collapse(&self, cx: &mut App) -> bool {
-        self.settings_entry(cx).1.sidebar_auto_collapse
+        st.active_tab == SettingsTab::Shortcuts && st.recording_shortcut_id.is_some()
     }
 
     pub(crate) fn set_sidebar_auto_collapse(&self, auto: bool, cx: &mut Context<Self>) {
@@ -193,10 +146,6 @@ impl WorkspaceWindow {
 
     pub(crate) fn settings_show_agent_tooltips_for(wid: &str, db: &Path, cx: &mut App) -> bool {
         SettingsGlobal::ensure(wid, db, cx).1.show_agent_tooltips
-    }
-
-    pub(crate) fn settings_show_agent_tooltips(&self, cx: &mut App) -> bool {
-        self.settings_entry(cx).1.show_agent_tooltips
     }
 
     pub(crate) fn settings_onboarding_state_for(
@@ -208,8 +157,12 @@ impl WorkspaceWindow {
             let p = SettingsGlobal::ensure(wid, db, cx).1;
             (p.onboarding_completed, p.tour_dismissed)
         };
-        let in_break = cloak_ui_kit::BreakUiHarness::mode_for(wid, cx) != BreakUiMode::Normal;
-        (done, tour, in_break, SettingsGlobal::has_load_error(db, cx))
+        (
+            done,
+            tour,
+            BreakUiHarness::mode_for(wid, cx) != BreakUiMode::Normal,
+            SettingsGlobal::has_load_error(db, cx),
+        )
     }
 
     pub(crate) fn persist_onboarding_flags(
@@ -257,16 +210,16 @@ impl WorkspaceWindow {
     pub(crate) fn on_settings_break_ui_mode_changed(&self, cx: &mut App) {
         let preview = self.is_any_break_ui_active(cx);
         SettingsGlobal::mutate_ui(&self.window_id, &self.service.db_path(), cx, |ui| {
-            let l = &mut ui.d.l;
+            let l = &mut ui.l;
             l.recording_shortcut_id = None;
-            let field = SettingsInputField::RemoteHostFilter;
-            let query = &mut l.drafts[field.idx()];
+            let f = SettingsInputField::RemoteHostFilter;
+            let q = &mut l.drafts[f.idx()];
             if preview {
-                l.live_host_filter.get_or_insert(std::mem::take(query));
+                l.live_host_filter.get_or_insert(std::mem::take(q));
             } else {
-                *query = l.live_host_filter.take().unwrap_or_default();
+                *q = l.live_host_filter.take().unwrap_or_default();
             }
-            l.sync_inputs_mask |= field.bit();
+            l.sync_inputs_mask |= f.bit();
             if ui.active_tab == SettingsTab::RemoteHosts {
                 l.sections.scroll.set_offset(Default::default());
             }
@@ -295,10 +248,6 @@ impl WorkspaceWindow {
                     "work" => p.notify_work,
                     _ => true,
                 })
-    }
-
-    pub(crate) fn settings_play_notification_sound(&self, cx: &mut App) -> bool {
-        self.settings_entry(cx).1.play_notification_sound
     }
 
     pub(crate) fn settings_door_bootstrap_prefs(
@@ -342,7 +291,7 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn sync_settings_door_banner(&self, msg: String, cx: &mut Context<Self>) {
-        self.update_settings_ui(cx, |ui| ui.d.status_banner = Some(msg));
+        self.update_settings_ui(cx, |ui| ui.status_banner = Some(msg));
     }
 
     pub(crate) fn apply_door_port_from_settings(&mut self, port: u16, cx: &mut Context<Self>) {
@@ -353,18 +302,17 @@ impl WorkspaceWindow {
             );
             return;
         }
-        let cfg = DoorGatewayConfig {
-            port: Some(port),
-            ..Default::default()
-        };
         self.apply_door_config_from_ui(
-            cfg,
+            DoorGatewayConfig {
+                port: Some(port),
+                ..Default::default()
+            },
             Some(format!("CloakDoor port updated to localhost:{port}.")),
             cx,
         );
     }
 
-    fn set_spend_guard(&self, enabled: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_spend_guard(&self, enabled: bool, cx: &mut Context<Self>) {
         if !self.primary_settings_action_allowed(cx) || self.service.has_external_readonly_host() {
             return;
         }
@@ -393,7 +341,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Result<ExternalBrowserConfirmState, String> {
         let db = self.service.db_path();
-        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, w, cx);
+        SettingsGlobal::bind_window_close_eviction(&self.window_id, &db, None, w, cx);
         let res = SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |s| {
             s.open_external_link(origin, url, offline)
         });
@@ -406,10 +354,19 @@ impl WorkspaceWindow {
         origin: ExternalConfirmOrigin,
         cx: &mut Context<Self>,
     ) {
-        if SettingsGlobal::clear_external_for(&self.window_id, &self.service.db_path(), origin, cx)
-        {
-            cx.notify();
+        if self.pending_shared_external_browser(origin, cx).is_none() {
+            return;
         }
+        SettingsGlobal::mutate_ui(&self.window_id, &self.service.db_path(), cx, |s| {
+            if s.l
+                .pending_external_browser
+                .as_ref()
+                .is_some_and(|(x, _)| *x == origin)
+            {
+                s.l.pending_external_browser = None;
+            }
+        });
+        cx.notify();
     }
 
     pub(crate) fn pending_shared_external_browser(
@@ -417,14 +374,17 @@ impl WorkspaceWindow {
         origin: ExternalConfirmOrigin,
         cx: &App,
     ) -> Option<ExternalBrowserConfirmState> {
-        SettingsGlobal::pending_external_for(&self.window_id, origin, cx)
+        SettingsGlobal::win(cx, &self.window_id)
+            .and_then(|u| u.l.pending_external_browser.as_ref())
+            .filter(|(x, _)| *x == origin)
+            .map(|(_, s)| s.clone())
     }
 
     /// Shared `ExternalBrowserConfirmState` dialog rendered identically across Settings and Help.
     pub(crate) fn render_external_browser_confirm_card(
         &self,
         origin: ExternalConfirmOrigin,
-        narrow: bool,
+        _narrow: bool,
         sess: &AppSession,
         ext: &ExternalBrowserConfirmState,
         on_fb: impl Fn(&mut Self, Option<String>, &mut Context<Self>) + Clone + 'static,
@@ -439,19 +399,23 @@ impl WorkspaceWindow {
         } else {
             ext.url.clone()
         };
-        let (u_copy, u_open) = (ext.url.clone(), ext.url.clone());
-        let (fb_c, fb_o, fb_x) = (on_fb.clone(), on_fb.clone(), on_fb);
+        let (u_c, u_o, fb_c, fb_o, fb_x) = (
+            ext.url.clone(),
+            ext.url.clone(),
+            on_fb.clone(),
+            on_fb.clone(),
+            on_fb,
+        );
         let dis = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
-
         let copy = self.s_btn(
             format!("{pfx}-ext-copy"),
             "Copy Link",
             dis,
             move |t, _, cx| {
                 if !t.is_any_break_ui_active(cx) && t.service.snapshot().is_ok_and(|s| !s.locked) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(u_copy.clone()));
+                    cx.write_to_clipboard(ClipboardItem::new_string(u_c.clone()));
                     t.clear_shared_external_browser_confirm(origin, cx);
-                    fb_c(t, Some(format!("Copied link to clipboard: {u_copy}")), cx);
+                    fb_c(t, Some(format!("Copied link to clipboard: {u_c}")), cx);
                 }
             },
             cx,
@@ -476,17 +440,18 @@ impl WorkspaceWindow {
                         return;
                     }
                     if !cfg!(test) && !t.service.is_fixture_mode() {
-                        cx.open_url(&u_open);
+                        cx.open_url(&u_o);
                     }
                     fb_o(
                         t,
-                        Some(format!("External browser open confirmed by user: {u_open}")),
+                        Some(format!("External browser open confirmed by user: {u_o}")),
                         cx,
                     );
                 },
                 cx,
             )
             .primary()
+            .into_any_element()
         });
         let cancel = self
             .s_btn(
@@ -500,21 +465,17 @@ impl WorkspaceWindow {
                 cx,
             )
             .ghost();
-        let row = resp_row(
-            narrow,
-            true,
-            format!("External Link: {}", ext.host),
-            Some(detail.into()),
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .child(copy)
-                .children(open)
-                .child(cancel),
-            cx,
-        );
+        let actions = ActionBar::new(format!("{pfx}-ext-actions"))
+            .secondary(copy)
+            .maybe_primary(open)
+            .secondary(cancel)
+            .render(cx);
+        let row = Row::new(format!("External Link: {}", ext.host))
+            .subtitle(detail)
+            .stacked(true)
+            .trailing(actions)
+            .render(cx);
         UiSurface::group_box(format!("{pfx}-external-browser-confirm"), cx)
-            .flex_shrink_0()
             .child(row)
             .into_any_element()
     }
@@ -530,25 +491,30 @@ impl WorkspaceWindow {
         let db = self.service.db_path();
         let break_mode = self.break_ui_mode(cx);
         let (st, prefs) = SettingsGlobal::ensure(&self.window_id, &db, cx);
-        let (active_tab, sections) = (st.active_tab, st.d.sections.clone());
-        let (can_back, can_fwd) = (!st.d.back_stack.is_empty(), !st.d.forward_stack.is_empty());
+        let (active_tab, sections) = (st.active_tab, st.sections.clone());
+        let (can_back, can_fwd) = (!st.back_stack.is_empty(), !st.forward_stack.is_empty());
         let query = st.draft(SettingsInputField::Search).to_owned();
-        let (focus, narrow_preview) = (st.focus_handle.clone(), st.d.narrow_preview_320);
+        let (focus, narrow_preview) = (st.focus_handle.clone(), st.narrow_preview_320);
         let narrow = narrow_preview || window.viewport_size().width < px(640.);
-        let pending_ext =
-            st.d.pending_external_browser
-                .as_ref()
-                .filter(|(o, _)| *o == ExternalConfirmOrigin::Settings)
-                .map(|(_, e)| e.clone());
+        let pending_ext = st
+            .pending_external_browser
+            .as_ref()
+            .filter(|(o, _)| *o == ExternalConfirmOrigin::Settings)
+            .map(|(_, e)| e.clone());
         let (status_banner, save_error, inputs) = (
-            st.d.status_banner.clone(),
-            st.d.save_error.clone(),
+            st.status_banner.clone(),
+            st.save_error.clone(),
             st.inputs.clone(),
         );
         let show_tooltips = !sess.locked && prefs.show_agent_tooltips;
         let door = self.service.door_gateway_snapshot();
 
-        let search_box = self.render_search_box(inputs.as_ref(), cx);
+        let (sid, sph, _) = SettingsInputField::Search.spec();
+        let search_box = match inputs.as_ref() {
+            Some(arr) => SearchInput::field(sid, &arr[SettingsInputField::Search.idx()], None, cx)
+                .flex_shrink_0(),
+            None => UiSurface::quiet(sph, cx).px(px(9.)).py(px(4.)),
+        };
         let detail_body = if !query.trim().is_empty() {
             self.render_settings_search_results(&query, narrow, cx)
         } else {
@@ -565,23 +531,19 @@ impl WorkspaceWindow {
                 SettingsTab::Feedback => self.render_tab_feedback(narrow, cx),
             }
         };
-
         if let Some(target) = sections.pending {
-            SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |ui| ui.d.sections.pending = None);
+            SettingsGlobal::mutate_ui(&self.window_id, &db, cx, |ui| ui.sections.pending = None);
             target.scroll_to(window, cx);
             window.on_next_frame(|w, _| w.refresh());
         }
 
-        let tab_meta = active_tab.meta();
-        let detail_inner = v_flex()
-            .w_full()
+        let meta = tab_meta(active_tab);
+        let detail_inner = col(12.)
             .max_w(px(704.))
             .mx_auto()
-            .min_w_0()
             .flex_shrink_0()
-            .gap_3()
             .when(break_mode != BreakUiMode::Normal, |el| {
-                let reset = Btn::v_ghost(
+                let rst = Btn::v_ghost(
                     "break-ui-reset-live",
                     "Return to Live",
                     |t, cx| t.set_break_ui_mode(BreakUiMode::Normal, cx),
@@ -592,20 +554,19 @@ impl WorkspaceWindow {
                         NoticeTone::InfoBlue,
                         format!("BreakUI Active: {}", break_mode.label()),
                     )
-                    .action(reset)
+                    .action(rst)
                     .render(cx)
                     .flex_shrink_0(),
                 )
             })
             .when(show_tooltips, |el| {
-                let spec = &tab_meta.agent;
-                let summary = spec.markdown_summary();
-                el.child((spec).strip(
+                let s = meta.agent.markdown_summary();
+                el.child(meta.agent.strip(
                     cx.listener(move |t, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(summary.clone()));
-                        let copied = summary.clone();
-                        t.update_settings_ui(cx, |s| {
-                            s.d.status_banner = Some(format!("Copied Agent Details:\n{copied}"))
+                        cx.write_to_clipboard(ClipboardItem::new_string(s.clone()));
+                        let c = s.clone();
+                        t.update_settings_ui(cx, |u| {
+                            u.status_banner = Some(format!("Copied Agent Details:\n{c}"))
                         });
                     }),
                     cx,
@@ -616,7 +577,7 @@ impl WorkspaceWindow {
         let detached = !matches!(self.settings_presentation, Presentation::Inline);
         let arrow =
             |fwd: bool, dis: bool| {
-                let (id, name, ic) = if fwd {
+                let (id, nm, ic) = if fwd {
                     ("settings-nav-forward", "Forward", LucideIcon::ChevronRight)
                 } else {
                     ("settings-nav-back", "Back", LucideIcon::ChevronLeft)
@@ -628,7 +589,7 @@ impl WorkspaceWindow {
                     .h(px(24.))
                     .p_0()
                     .disabled(dis)
-                    .accessibility_label(name)
+                    .accessibility_label(nm)
                     .child(BrandMark::icon(ic, 14.))
                     .on_click(cx.listener(move |t, _, _, cx| {
                         t.update_settings_ui(cx, |s| s.step_history(fwd))
@@ -646,21 +607,17 @@ impl WorkspaceWindow {
             .child(div().h(px(14.)).w(px(1.)).bg(cx.theme().border))
             .child(arrow(true, !can_fwd));
         let heading = if query.trim().is_empty() {
-            tab_meta.title
+            meta.title
         } else {
             "Search Settings"
         };
-        let toolbar = h_flex()
-            .w_full()
+        let toolbar = hrow(6.)
             .flex_shrink_0()
-            .min_w_0()
             .h(px(if detached { 52. } else { 44. }))
             .border_b(px(0.5))
             .border_color(cx.theme().border)
-            .items_center()
             .pl(px(if narrow { 10. } else { 5. }))
             .pr(px(10.))
-            .gap(px(6.))
             .child(nav_pill)
             .child(
                 div()
@@ -680,6 +637,20 @@ impl WorkspaceWindow {
                 ))
             });
 
+        let banner =
+            |id, bid, tone, title, body, clr: fn(&mut SettingsUiState), cx: &mut Context<Self>| {
+                PostureBanner::new(tone, title)
+                    .body(body)
+                    .action(Btn::v_ghost(
+                        bid,
+                        "Dismiss",
+                        move |t, cx| t.update_settings_ui(cx, clr),
+                        cx,
+                    ))
+                    .render(cx)
+                    .id(id)
+                    .flex_shrink_0()
+            };
         let has_notice = pending_ext.is_some() || save_error.is_some() || status_banner.is_some();
         let detail_pane = v_flex()
             .flex_1()
@@ -687,44 +658,44 @@ impl WorkspaceWindow {
             .min_h_0()
             .when(!narrow, |c| c.h_full())
             .child(toolbar)
-            .when(has_notice, |col| {
-                col.child(
-                    v_flex()
+            .when(has_notice, |c| {
+                c.child(
+                    col(8.)
                         .id("settings-notices")
-                        .w_full()
-                        .min_w_0()
                         .flex_shrink_0()
                         .max_h(window.viewport_size().height * 0.38)
                         .overflow_y_scroll()
-                        .gap_2()
                         .px(px(if narrow { 12. } else { 20. }))
                         .py(px(10.))
                         .when_some(pending_ext, |el, ext| {
-                            let fb = |t: &mut Self, msg, cx: &mut Context<Self>| {
-                                t.update_settings_ui(cx, |s| s.d.status_banner = msg);
-                            };
                             el.child(self.render_external_browser_confirm_card(
                                 ExternalConfirmOrigin::Settings,
                                 narrow,
                                 &sess,
                                 &ext,
-                                fb,
+                                |t, m, cx| t.update_settings_ui(cx, |s| s.status_banner = m),
                                 cx,
                             ))
                         })
-                        .when_some(save_error, |el, err| {
-                            el.child(self.dismissible_banner(
-                                ("settings-save-error", "settings-save-error-dismiss"),
-                                (NoticeTone::ErrorRed, "Settings Not Saved", err),
-                                |t, cx| t.update_settings_ui(cx, |s| s.d.save_error = None),
+                        .when_some(save_error, |el, e| {
+                            el.child(banner(
+                                "settings-save-error",
+                                "settings-save-error-dismiss",
+                                NoticeTone::ErrorRed,
+                                "Settings Not Saved",
+                                e,
+                                |s| s.save_error = None,
                                 cx,
                             ))
                         })
-                        .when_some(status_banner, |el, msg| {
-                            el.child(self.dismissible_banner(
-                                ("settings-status-banner", "settings-status-dismiss"),
-                                (NoticeTone::InfoBlue, "Settings Notice", msg),
-                                |t, cx| t.update_settings_ui(cx, |s| s.d.status_banner = None),
+                        .when_some(status_banner, |el, m| {
+                            el.child(banner(
+                                "settings-status-banner",
+                                "settings-status-dismiss",
+                                NoticeTone::InfoBlue,
+                                "Settings Notice",
+                                m,
+                                |s| s.status_banner = None,
                                 cx,
                             ))
                         }),
@@ -754,8 +725,7 @@ impl WorkspaceWindow {
             );
 
         let top = if detached { 60. } else { 12. };
-        let gap = ((f32::from(window.viewport_size().height) - top - 84. - 320. - 10.) / 3.)
-            .clamp(12., 32.);
+        let gap = ((f32::from(window.viewport_size().height) - top - 414.) / 3.).clamp(12., 32.);
         let (nav_items, index) = self.render_tab_nav(active_tab, &query, narrow, gap, cx);
         let nav = window.use_keyed_state("settings-tab-position", cx, |_, _| {
             (ScrollHandle::new(), std::cell::Cell::new(None))
@@ -786,9 +756,8 @@ impl WorkspaceWindow {
                 match k.key.as_str() {
                     "[" | "]" => this.update_settings_ui(cx, |s| s.step_history(k.key == "]")),
                     "f" => {
-                        if let Some(arr) = this.settings_entry(cx).0.inputs.clone() {
-                            window
-                                .focus(&arr[SettingsInputField::Search.idx()].focus_handle(cx), cx);
+                        if let Some(a) = this.settings_entry(cx).0.inputs.clone() {
+                            window.focus(&a[SettingsInputField::Search.idx()].focus_handle(cx), cx);
                         }
                     }
                     _ => return,
@@ -797,30 +766,24 @@ impl WorkspaceWindow {
             }));
 
         if narrow {
-            let hdr = v_flex()
-                .w_full()
-                .min_w_0()
+            let hdr = col(8.)
                 .flex_shrink_0()
                 .p_2()
-                .gap_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(search_box)
-                .child(
+                .child(SectionTabs::horizontal_scroll(
                     h_flex()
                         .id("settings-tabs-scroll")
                         .w_full()
                         .min_w_0()
                         .gap_1()
-                        .overflow_x_scroll()
                         .track_scroll(&tabs)
                         .children(nav_items),
-                );
+                ));
             return root.child(
-                v_flex()
+                col(0.)
                     .h_full()
-                    .min_w_0()
-                    .w_full()
                     .when(narrow_preview, |el| el.max_w(px(320.)))
                     .child(hdr)
                     .child(detail_pane),
@@ -860,15 +823,7 @@ impl WorkspaceWindow {
             .rounded(px(ThemeTokens::RADIUS_ROW))
             .bg(cx.theme().foreground.opacity(0.04))
             .accessibility_label("Open Cloak main window")
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .px(px(8.))
-                    .gap(px(9.))
-                    .child(crown)
-                    .child(eng_meta),
-            )
+            .child(hrow(9.).px(px(8.)).child(crown).child(eng_meta))
             .on_click(cx.listener(|this, _, w, cx| {
                 if let Presentation::Open { main, .. } = this.settings_presentation {
                     let _ = cx.update_window(main, |_, win, _| win.activate_window());
@@ -887,74 +842,37 @@ impl WorkspaceWindow {
         root.child(h_flex().size_full().child(sidebar).child(detail_pane))
     }
 
-    fn render_search_box(&self, inputs: Option<&SettingsInputs>, cx: &App) -> Div {
-        if let Some(arr) = inputs {
-            SearchInput::field(
-                SettingsInputField::Search.spec().id,
-                &arr[SettingsInputField::Search.idx()],
-                None,
-                cx,
-            )
-            .flex_shrink_0()
-        } else {
-            UiSurface::quiet(SettingsInputField::Search.spec().placeholder, cx)
-                .px(px(9.))
-                .py(px(4.))
-        }
-    }
-
     fn render_tab_nav(
         &self,
-        active_tab: SettingsTab,
+        active: SettingsTab,
         query: &str,
         compact: bool,
         gap: f32,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let (mut items, mut index) = (Vec::new(), 0);
-        for (g_idx, group) in SettingsTab::SIDEBAR_GROUPS.iter().enumerate() {
-            if !compact && g_idx > 0 {
+        for (g, group) in SIDEBAR_GROUPS.iter().enumerate() {
+            if !compact && g > 0 {
                 items.push(div().h(px(gap)).flex_shrink_0().into_any_element());
             }
             for &tab in *group {
-                if active_tab == tab {
+                if active == tab {
                     index = items.len();
                 }
-                let meta = tab.meta();
-                let sel = query.trim().is_empty() && active_tab == tab;
-                let (icon, top, bot) = BrandMark::settings_squircle_spec(meta.id);
-                let squircle = BrandMark::squircle(icon, top, bot, if compact { 18. } else { 22. });
-                if !compact {
-                    items.push(
-                        NavRow::new(
-                            meta.id,
-                            meta.title,
-                            cx.listener(move |t, _, _, cx| {
-                                t.update_settings_ui(cx, |s| s.select_tab(tab))
-                            }),
-                        )
-                        .icon(squircle)
+                let meta = tab_meta(tab);
+                let sel = query.trim().is_empty() && active == tab;
+                let (ic, top, bot) = BrandMark::settings_squircle_spec(meta.id);
+                let sq = BrandMark::squircle(ic, top, bot, if compact { 18. } else { 22. });
+                let click =
+                    cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.select_tab(tab)));
+                let el = if !compact {
+                    NavRow::new(meta.id, meta.title, click)
+                        .icon(sq)
                         .selected(sel)
                         .tooltip(meta.subtitle)
                         .render(cx)
-                        .into_any_element(),
-                    );
-                    continue;
-                }
-                let inner = h_flex()
-                    .min_w_0()
-                    .px(px(6.))
-                    .items_center()
-                    .gap(px(9.))
-                    .child(squircle)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(cx.theme().foreground)
-                            .child(meta.title),
-                    );
-                items.push(
+                        .into_any_element()
+                } else {
                     Button::new(meta.id)
                         .ghost()
                         .p_0()
@@ -966,12 +884,25 @@ impl WorkspaceWindow {
                         .accessibility_label(meta.title)
                         .tooltip(meta.subtitle)
                         .when(sel, |el| el.bg(cx.theme().list_active))
-                        .on_click(cx.listener(move |t, _, _, cx| {
-                            t.update_settings_ui(cx, |s| s.select_tab(tab))
-                        }))
-                        .child(inner)
-                        .into_any_element(),
-                );
+                        .on_click(click)
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .px(px(6.))
+                                .items_center()
+                                .gap(px(9.))
+                                .child(sq)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(12.))
+                                        .text_color(cx.theme().foreground)
+                                        .child(meta.title),
+                                ),
+                        )
+                        .into_any_element()
+                };
+                items.push(el);
             }
         }
         (items, index)
@@ -1015,86 +946,58 @@ impl WorkspaceWindow {
                 .action(clear)
                 .render(cx);
         }
-        let mk_row =
-            |id: String, title: &'static str, sub: &'static str, sec: &'static str, (ic, t, b)| {
-                let body = v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .gap(px(2.))
-                    .child(div().text_size(px(12.)).font_medium().child(title))
-                    .child(muted(10., sub, cx));
-                Button::new(id)
-                    .ghost()
-                    .w_full()
-                    .h_auto()
-                    .px(px(10.))
-                    .py(px(9.))
-                    .accessibility_label(format!("{title}, {sec}"))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(BrandMark::squircle(ic, t, b, 24.))
-                            .child(body)
-                            .when(!narrow, |el| el.child(muted(10., sec, cx)))
-                            .child(
-                                BrandMark::icon(LucideIcon::ChevronRight, 11.)
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                    )
-            };
-        let mut rows = Vec::with_capacity(total);
-        for &(id, title, sub, anchor, _) in hits {
-            let meta = anchor.tab().meta();
-            rows.push(
-                mk_row(
-                    id.into(),
-                    title,
-                    sub,
-                    meta.title,
-                    BrandMark::settings_squircle_spec(meta.id),
-                )
-                .on_click(
-                    cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.reveal(anchor))),
-                )
-                .into_any_element(),
-            );
-        }
-        for e in cross {
-            let dest = e.destination;
-            rows.push(
-                mk_row(
-                    format!("settings-search-{}", e.id),
-                    e.title,
-                    e.subtitle,
-                    e.sphere_label,
-                    e.squircle,
-                )
-                .on_click(cx.listener(move |t, _, w, cx| {
-                    t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search));
-                    t.navigate_with_return(
-                        "Settings",
-                        CloakDestination::Settings {
-                            sub: SettingsSubRoute::General,
-                        },
-                        dest(),
-                        w,
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-            );
-        }
-        let mut p = self.page_builder(narrow, Default::default(), cx);
+        let mut p = Page::plain(
+            self,
+            "settings-search-results",
+            Default::default(),
+            narrow,
+            false,
+            cx,
+        );
         p.sec(
             "settings-search-results-group",
             format!("Matches ({total})"),
+            None,
         );
-        p.extend(rows);
-        p.finish("settings-search-results")
+        for &(id, title, sub, anchor, _) in hits {
+            let meta = tab_meta(anchor.pane());
+            let click =
+                p.cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.reveal(anchor)));
+            let r = squircle_nav_row(
+                id,
+                (title, sub, meta.title),
+                BrandMark::settings_squircle_spec(meta.id),
+                narrow,
+                click,
+                p.cx,
+            );
+            p.el(r);
+        }
+        for e in cross {
+            let dest = e.destination;
+            let click = p.cx.listener(move |t, _, w, cx| {
+                t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search));
+                t.navigate_with_return(
+                    "Settings",
+                    CloakDestination::Settings {
+                        sub: SettingsSubRoute::General,
+                    },
+                    dest(),
+                    w,
+                    cx,
+                );
+            });
+            let r = squircle_nav_row(
+                format!("settings-search-{}", e.id),
+                (e.title, e.subtitle, e.sphere_label),
+                e.squircle,
+                narrow,
+                click,
+                p.cx,
+            );
+            p.el(r);
+        }
+        p.finish()
     }
 
     pub(super) fn update_settings_ui(
@@ -1160,12 +1063,15 @@ impl WorkspaceWindow {
             return;
         }
         let running = self.service.door_gateway_snapshot().running;
-        let cfg = DoorGatewayConfig {
-            paused: Some(running),
-            enabled: (!running).then_some(true),
-            port: (!running).then(|| self.settings_door_port(cx)),
-            ..Default::default()
-        };
-        self.apply_door_config_from_ui(cfg, None, cx);
+        self.apply_door_config_from_ui(
+            DoorGatewayConfig {
+                paused: Some(running),
+                enabled: (!running).then_some(true),
+                port: (!running).then(|| self.settings_door_port(cx)),
+                ..Default::default()
+            },
+            None,
+            cx,
+        );
     }
 }
