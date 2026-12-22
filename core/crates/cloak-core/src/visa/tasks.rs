@@ -2,15 +2,16 @@
 //! Every free submission is revalidated against live `PolicyEpochStore` and `ApprovalBindingV3`.
 use super::mcp;
 use super::runtime::{Account, Client, Response, owner_link, protocol_error};
-use super::{Brief, Command, Request, change_in, invalid, key, live_policy_snapshot};
+use super::{Brief, Command, Request, change_in, invalid, key, live_policy_snapshot, text_scan_clean};
+use crate::agent_home::PolicySnapshot;
 use crate::app_platform::guard_untrusted_text;
 use crate::approval_contract::{
-    APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3, ApprovalStage, ExecutionRevalidationInput,
-    verify_approval_binding_for_execution,
+    ApprovalBindingV3, ApprovalStage, ExecutionRevalidationInput, verify_approval_binding_for_execution,
 };
+use crate::integration_kit::{ApprovalBindingDraft, mint_pending_approval_binding};
 use crate::taskmarket::{OpKind, OpPhase, TaskmarketConfig, TaskmarketError, TaskmarketOperation};
 use crate::taskmarket_tempo::with_taskmarket_lock;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io, path::Path};
@@ -35,72 +36,33 @@ pub(crate) struct Search {
 }
 
 pub(crate) fn amount(value: &Value) -> Option<u64> {
-    let text = value
-        .as_str()?
-        .trim_start_matches('$')
-        .trim_end_matches(" OUSD");
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    if fraction.len() > 6 || !fraction.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    whole
-        .parse::<u64>()
-        .ok()?
-        .checked_mul(1_000_000)?
-        .checked_add(format!("{fraction:0<6}").parse().ok()?)
+    let text = value.as_str()?.trim_start_matches('$').trim_end_matches(" OUSD");
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    if frac.len() > 6 || !frac.bytes().all(|c| c.is_ascii_digit()) { return None; }
+    whole.parse::<u64>().ok()?.checked_mul(1_000_000)?.checked_add(format!("{frac:0<6}").parse().ok()?)
 }
 
 fn listing(item: &Value, tap: bool) -> io::Result<Listing> {
-    let id = item["task_id"]
-        .as_str()
-        .or(item["id"].as_str())
-        .ok_or_else(protocol_error)?;
+    let id = item["task_id"].as_str().or(item["id"].as_str()).ok_or_else(protocol_error)?;
     let description = item["description"].as_str().unwrap_or_default();
-    let title = item["title"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or(id);
-    let reward = amount(&item["net_reward"]).or_else(|| amount(&item["reward"]));
-    let due = item["expires_at"]
-        .as_str()
-        .and_then(|date| date.parse::<chrono::DateTime<Utc>>().ok())
-        .map(|d| d.timestamp());
-    if id.is_empty() || id.len() > 256 || description.len() > super::MAX_DRAFT || title.len() > 4096
-    {
+    let title = item["title"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(id);
+    if id.is_empty() || id.len() > 256 || description.len() > super::MAX_DRAFT || title.len() > 4096 {
         return Err(protocol_error());
     }
-    let stake = amount(&item["stake"]);
-    let micros = item["stake_micros"]
-        .as_str()
-        .and_then(|s| s.parse::<u64>().ok());
+    let reward = amount(&item["net_reward"]).or_else(|| amount(&item["reward"]));
+    let due = item["expires_at"].as_str().and_then(|d| d.parse::<DateTime<Utc>>().ok()).map(|d| d.timestamp());
+    let (stake, micros) = (amount(&item["stake"]), item["stake_micros"].as_str().and_then(|s| s.parse::<u64>().ok()));
     let free = item["stake_required"] == false
         && (item["stake"].is_null() || stake == Some(0))
         && (item["stake_micros"].is_null() || micros == Some(0))
         && (item["stake_bps"].is_null() || item["stake_bps"] == 0);
-    let deposit = if free {
-        Some(0)
-    } else {
-        micros.or(stake).filter(|v| *v > 0)
-    };
-    let flagged = !guard_untrusted_text(
-        &format!("{title}\n{description}"),
-        super::MAX_DRAFT,
-        &[],
-        &[],
-    )
-    .allowed;
-    let eligible = tap
-        && free
-        && item["mode"] == "bounty"
-        && item["status"] == "open"
+    let deposit = if free { Some(0) } else { micros.or(stake).filter(|&v| v > 0) };
+    let flagged = !guard_untrusted_text(&format!("{title}\n{description}"), super::MAX_DRAFT, &[], &[]).allowed;
+    let eligible = tap && free && item["mode"] == "bounty" && item["status"] == "open"
         && item.get("next_step").is_none_or(|s| s == "submit")
-        && item["submission_window_open"] != false
-        && item["legal_acceptance_required"] != true
-        && item["screened"] != false
-        && !flagged
-        && !description.trim().is_empty()
-        && reward.is_some_and(|r| r > 0)
-        && due.is_some_and(|t| t > Utc::now().timestamp());
+        && item["submission_window_open"] != false && item["legal_acceptance_required"] != true
+        && item["screened"] != false && !flagged && !description.trim().is_empty()
+        && reward.is_some_and(|r| r > 0) && due.is_some_and(|t| t > Utc::now().timestamp());
     let mut stable = item.clone();
     if let Some(row) = stable.as_object_mut() {
         row.remove("expires_in_seconds");
@@ -109,99 +71,53 @@ fn listing(item: &Value, tap: bool) -> io::Result<Listing> {
     let terms = crate::jcs::sha256_prefixed_jcs(&stable).map_err(|_| protocol_error())?;
     Ok(Listing {
         task: Brief {
-            id: id.into(),
-            title: title.into(),
-            description: description.into(),
-            flagged,
-            reward,
-            due,
-            review_seconds: item["review_window_secs"].as_u64(),
-            source: Some(terms.clone()),
+            id: id.into(), title: title.into(), description: description.into(), flagged, reward, due,
+            review_seconds: item["review_window_secs"].as_u64(), source: Some(terms.clone()),
         },
         deposit,
         fee_cap: eligible.then_some(0),
         visibility: item["visibility"].as_str().map(str::to_owned),
-        verified_worker: tap
-            || item["require_verified"] == "tap:identity:verified"
-            || item["verified_by"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty()),
+        verified_worker: tap || item["require_verified"] == "tap:identity:verified"
+            || item["verified_by"].as_array().is_some_and(|a| !a.is_empty()),
         terms,
         eligible,
     })
 }
 
-fn incomplete(page: &Value, field: &str) -> bool {
-    page.get(field).is_some_and(|v| v != "complete")
-}
+fn incomplete(page: &Value, field: &str) -> bool { page.get(field).is_some_and(|v| v != "complete") }
 
 fn append_tasks(listings: &mut Vec<Listing>, rows: &[Value], tap: bool) -> io::Result<()> {
     for row in rows {
         let next = listing(row, tap)?;
-        if !listings.iter().any(|l| l.task.id == next.task.id) {
-            listings.push(next);
-        }
+        if !listings.iter().any(|l| l.task.id == next.task.id) { listings.push(next); }
     }
     Ok(())
 }
 
-pub(crate) async fn find(
-    client: &mut Client<'_>,
-    agent: &str,
-    query: &str,
-    all: bool,
-) -> io::Result<Search> {
+pub(crate) async fn find(client: &mut Client<'_>, agent: &str, query: &str, all: bool) -> io::Result<Search> {
     let verification = if all { "all" } else { "tap" };
-    let mut args = json!({"verification": verification});
-    let mut listings = Vec::new();
-    let mut partial = false;
+    let (mut args, mut listings, mut partial) = (json!({"verification": verification}), Vec::new(), false);
     if !query.is_empty() {
         args["query"] = query.into();
-        let search = client
-            .tool(
-                "discover",
-                json!({"agent": agent, "query": query, "verification": verification}),
-            )
-            .await?;
+        let search = client.tool("discover", json!({"agent": agent, "query": query, "verification": verification})).await?;
         partial = incomplete(&search, "task_screening");
-        if let Some(rows) = search["tasks"].as_array() {
-            append_tasks(&mut listings, rows, !all && !partial)?;
-        }
+        if let Some(rows) = search["tasks"].as_array() { append_tasks(&mut listings, rows, !all && !partial)?; }
         if let Some(next) = search.get("tasks_next").filter(|s| !s.is_null()) {
-            let call = &next["arguments"];
-            let advertised = &call["args"];
-            if next["tool"] != "read"
-                || call["service"] != "taskmarket"
-                || call["action"] != "list"
-                || advertised["verification"] != verification
-                || advertised["query"] != query
+            let (call, adv) = (&next["arguments"], &next["arguments"]["args"]);
+            if next["tool"] != "read" || call["service"] != "taskmarket" || call["action"] != "list"
+                || adv["verification"] != verification || adv["query"] != query
                 || call.get("agent").is_some_and(|a| a != agent)
             {
-                return Err(invalid(
-                    "Visa returned a different task search. Review your filters.",
-                ));
+                return Err(invalid("Visa returned a different task search. Review your filters."));
             }
-            if let Some(limit) = advertised["limit"].as_u64() {
-                args["limit"] = limit.into();
-            }
-            args["cursor"] = advertised["cursor"]
-                .as_str()
-                .ok_or_else(protocol_error)?
-                .into();
+            if let Some(limit) = adv["limit"].as_u64() { args["limit"] = limit.into(); }
+            args["cursor"] = adv["cursor"].as_str().ok_or_else(protocol_error)?.into();
         }
     }
     for page_index in 0..5 {
-        let page = client
-            .tool(
-                "read",
-                json!({"agent": agent, "service": "taskmarket", "action": "list", "args": args}),
-            )
-            .await?;
+        let page = client.tool("read", json!({"agent": agent, "service": "taskmarket", "action": "list", "args": args})).await?;
         let body = page.get("result").or(page.get("data")).unwrap_or(&page);
-        let rows = body["tasks"]
-            .as_array()
-            .or_else(|| body.as_array())
-            .ok_or_else(protocol_error)?;
+        let rows = body["tasks"].as_array().or_else(|| body.as_array()).ok_or_else(protocol_error)?;
         let screened = !incomplete(body, "screening");
         partial |= !screened || body["partial"] == true;
         append_tasks(&mut listings, rows, !all && screened)?;
@@ -215,11 +131,7 @@ pub(crate) async fn find(
         }
         args["cursor"] = cursor.into();
     }
-    Ok(Search {
-        alternative: !partial && !all && listings.is_empty(),
-        listings,
-        partial,
-    })
+    Ok(Search { alternative: !partial && !all && listings.is_empty(), listings, partial })
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -239,12 +151,7 @@ pub(crate) struct Submission {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Outcome {
-    Unknown,
-    Waiting,
-    Submitted,
-    Declined,
-}
+pub(crate) enum Outcome { Unknown, Waiting, Submitted, Declined }
 
 #[derive(Serialize)]
 pub(crate) struct SubmissionSummary {
@@ -256,473 +163,229 @@ pub(crate) struct SubmissionSummary {
 
 impl Submission {
     pub fn redact(mut self, account: Option<&Account>) -> SubmissionSummary {
-        let matches_account =
-            account.is_some_and(|a| self.agent == a.agent && self.wallet == a.wallet);
+        let matches_account = account.is_some_and(|a| self.agent == a.agent && self.wallet == a.wallet);
         self.digest.clear();
         self.wallet.clear();
         self.agent.clear();
-        SubmissionSummary {
-            record: self,
-            matches_account,
-        }
+        SubmissionSummary { record: self, matches_account }
     }
 }
 
 /// Cross-route collision guard shared with `taskmarket.rs`: blocks native Taskmarket
 /// Tempo (chain 4217) claims/submissions when Visa already owns an active submission.
-pub(crate) fn native_route(
-    dir: &Path,
-    kind: OpKind,
-    chain: u64,
-    id: Option<&str>,
-) -> Result<(), TaskmarketError> {
-    if chain != 4217 || !matches!(kind, OpKind::ClaimTask | OpKind::SubmitWork) {
-        return Ok(());
-    }
-    let Some(data_dir) = dir.parent() else {
-        return Ok(());
-    };
-    let seal_path = data_dir.join("visa/work.seal");
-    if !seal_path
-        .try_exists()
-        .map_err(|e| TaskmarketError::JournalPersistenceFailed(e.to_string()))?
-    {
+pub(crate) fn native_route(dir: &Path, kind: OpKind, chain: u64, id: Option<&str>) -> Result<(), TaskmarketError> {
+    if chain != 4217 || !matches!(kind, OpKind::ClaimTask | OpKind::SubmitWork) { return Ok(()); }
+    let Some(data_dir) = dir.parent() else { return Ok(()); };
+    if !data_dir.join("visa/work.seal").try_exists().map_err(|e| TaskmarketError::JournalPersistenceFailed(e.to_string()))? {
         return Ok(());
     }
     let blocked = change_in(data_dir, false, |j| {
-        Ok(j.submissions
-            .iter()
-            .any(|s| Some(s.task.as_str()) == id && s.outcome != Outcome::Declined))
-    })
-    .map_err(|_| {
-        TaskmarketError::JournalPersistenceFailed(
-            "Could not check the original Visa submission.".into(),
-        )
-    })?;
+        Ok(j.submissions.iter().any(|s| Some(s.task.as_str()) == id && s.outcome != Outcome::Declined))
+    }).map_err(|_| TaskmarketError::JournalPersistenceFailed("Could not check the original Visa submission.".into()))?;
     if blocked {
-        return Err(TaskmarketError::InvalidState(
-            "Check this task in Work → Visa before continuing.".into(),
-        ));
+        return Err(TaskmarketError::InvalidState("Check this task in Work → Visa before continuing.".into()));
     }
     Ok(())
 }
 
-/// Revalidates an exact `ApprovalBindingV3` for a free (`0 OUSD`) Visa submission
-/// immediately prior to executing the external stdio `act` call.
+fn verify_free_binding(
+    binding: &ApprovalBindingV3, live_policy: &PolicySnapshot, op_kind: &str,
+    destination: &str, digest: &str, now: DateTime<Utc>, err_msg: &'static str,
+) -> io::Result<()> {
+    verify_approval_binding_for_execution(binding, &ExecutionRevalidationInput {
+        live_policy, expected_operation_kind: op_kind, expected_stage: ApprovalStage::FinalPublish,
+        expected_destination: destination, live_artifact_or_args_sha256: digest,
+        actual_cost_micro_usd: 0, expected_currency: "OUSD", now,
+    }).map_err(|_| invalid(err_msg))
+}
+
+/// Revalidates an exact `ApprovalBindingV3` for a free (`0 OUSD`) Visa submission before `act`.
 pub(crate) fn revalidate_free_submission_v3(
-    data_dir: &Path,
-    request: &Request,
-    task_id: &str,
-    draft_revision: u64,
-    draft_sha256: &str,
-    terms_sha256: &str,
-    payload_digest: &str,
+    data_dir: &Path, request: &Request, task_id: &str, draft_revision: u64,
+    draft_sha256: &str, terms_sha256: &str, payload_digest: &str,
 ) -> io::Result<()> {
     let live_policy = live_policy_snapshot(data_dir, request.profile, request.offline);
-    if let Some(expected) = request.expected_policy_epoch
-        && live_policy.policy_epoch > 0
-        && expected != live_policy.policy_epoch
-    {
-        return Err(invalid(
-            "Security posture changed after review. Reload local records and confirm again.",
-        ));
+    if request.expected_policy_epoch.is_some_and(|exp| live_policy.policy_epoch > 0 && exp != live_policy.policy_epoch) {
+        return Err(invalid("Security posture changed after review. Reload local records and confirm again."));
     }
-    let now = Utc::now();
-    let destination = format!("visa:taskmarket:submit:{task_id}");
-
-    // When fulfilling a staged agent proposal, verify its exact ApprovalBindingV3 first.
-    if let Some(pid) = request
-        .proposal_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    let (now, destination) = (Utc::now(), format!("visa:taskmarket:submit:{task_id}"));
+    if let Some(pid) = request.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let proposal = mcp::find_pending_proposal(data_dir, pid)
             .ok_or_else(|| invalid("That Visa agent proposal is no longer pending."))?;
-        let expected_proposal_digest =
-            mcp::proposal_artifact_sha256(task_id, draft_revision, draft_sha256, terms_sha256)?;
-        verify_approval_binding_for_execution(
-            &proposal.approval_binding_v3,
-            &ExecutionRevalidationInput {
-                live_policy: &live_policy,
-                expected_operation_kind: "cloak_visa_propose_submission",
-                expected_stage: ApprovalStage::FinalPublish,
-                expected_destination: &destination,
-                live_artifact_or_args_sha256: &expected_proposal_digest,
-                actual_cost_micro_usd: 0,
-                expected_currency: "OUSD",
-                now,
-            },
-        )
-        .map_err(|_| {
-            invalid("The proposal expired or changed after security posture updated. Re-review.")
-        })?;
+        let expected_digest = mcp::proposal_artifact_sha256(task_id, draft_revision, draft_sha256, terms_sha256)?;
+        verify_free_binding(
+            &proposal.approval_binding_v3, &live_policy, "cloak_visa_propose_submission", &destination,
+            &expected_digest, now, "The proposal expired or changed after security posture updated. Re-review.",
+        )?;
     }
-
-    let exec_binding = ApprovalBindingV3 {
-        schema_version: APPROVAL_BINDING_SCHEMA_VERSION,
-        approval_id: Uuid::new_v4(),
-        operation_kind: "visa.submit_free".into(),
-        stage: ApprovalStage::FinalPublish,
-        destination: destination.clone(),
-        artifact_or_args_sha256: payload_digest.to_string(),
-        max_cost_micro_usd: 0,
-        currency: "OUSD".into(),
-        expires_at_rfc3339: (now + Duration::minutes(5)).to_rfc3339(),
-        policy_epoch: live_policy.policy_epoch,
-        posture_hash: live_policy.posture_hash.clone(),
-        challenge_nonce: Uuid::new_v4().simple().to_string(),
-        approving_principal_id: Uuid::nil(),
-        approving_device_id: "local-owner-session".into(),
-    };
-    verify_approval_binding_for_execution(
-        &exec_binding,
-        &ExecutionRevalidationInput {
-            live_policy: &live_policy,
-            expected_operation_kind: "visa.submit_free",
-            expected_stage: ApprovalStage::FinalPublish,
-            expected_destination: &destination,
-            live_artifact_or_args_sha256: payload_digest,
-            actual_cost_micro_usd: 0,
-            expected_currency: "OUSD",
-            now,
-        },
+    let mut exec_binding = mint_pending_approval_binding(ApprovalBindingDraft {
+        approval_id: Uuid::new_v4(), operation_kind: "visa.submit_free", stage: ApprovalStage::FinalPublish,
+        destination: &destination, artifact_or_args_sha256: payload_digest, max_cost_micro_usd: 0, currency: "OUSD",
+        expires_at: now + Duration::minutes(5), policy_epoch: live_policy.policy_epoch, posture_hash: &live_policy.posture_hash,
+    });
+    exec_binding.approving_device_id = "local-owner-session".into();
+    verify_free_binding(
+        &exec_binding, &live_policy, "visa.submit_free", &destination, payload_digest, now,
+        "Could not verify live submission approval binding.",
     )
-    .map_err(|_| invalid("Could not verify live submission approval binding."))
 }
 
 fn reserve(
-    data_dir: &Path,
-    request: &Request,
-    account: &Account,
-    listing: &Listing,
-    props: &serde_json::Map<String, Value>,
-    allowed: &(dyn Fn() -> bool + Send + Sync),
+    data_dir: &Path, request: &Request, account: &Account, listing: &Listing,
+    props: &serde_json::Map<String, Value>, allowed: &(dyn Fn() -> bool + Send + Sync),
 ) -> io::Result<(Submission, Value)> {
-    let dir = data_dir.join("taskmarket");
-    let task = &listing.task;
-    let project = key(request.project);
+    let (dir, task, project) = (data_dir.join("taskmarket"), &listing.task, key(request.project));
     with_taskmarket_lock(&dir, || {
-        let config: TaskmarketConfig =
-            crate::taskmarket::load_json_or_default(&dir.join("config.json"))?;
-        let native: Vec<TaskmarketOperation> =
-            crate::taskmarket::load_json_or_default(&dir.join("journal.json"))?;
+        let config: TaskmarketConfig = crate::taskmarket::load_json_or_default(&dir.join("config.json"))?;
+        let native: Vec<TaskmarketOperation> = crate::taskmarket::load_json_or_default(&dir.join("journal.json"))?;
         config.project_authority.allows_new_work(Utc::now())?;
-        if config
-            .project_authority
-            .project_id
-            .as_ref()
-            .is_some_and(|id| !id.eq_ignore_ascii_case(&project))
-            || config.paused
-            || config.worker_paused
-            || config.project_authority.active_task_ids.contains(&task.id)
-            || native.iter().any(|o| {
-                o.chain_id == 4217
-                    && o.task_id.as_ref() == Some(&task.id)
-                    && matches!(o.kind, OpKind::ClaimTask | OpKind::SubmitWork)
-                    && o.phase != OpPhase::Cancelled
-            })
+        if config.project_authority.project_id.as_ref().is_some_and(|id| !id.eq_ignore_ascii_case(&project))
+            || config.paused || config.worker_paused || config.project_authority.active_task_ids.contains(&task.id)
+            || native.iter().any(|o| o.chain_id == 4217 && o.task_id.as_ref() == Some(&task.id)
+                && matches!(o.kind, OpKind::ClaimTask | OpKind::SubmitWork) && o.phase != OpPhase::Cancelled)
         {
-            return Err(TaskmarketError::InvalidState(
-                "Work paused or already committed.".into(),
-            ));
+            return Err(TaskmarketError::InvalidState("Work paused or already committed.".into()));
         }
         Ok(change_in(data_dir, true, |j| {
-            if !allowed()
-                || !j.enabled
-                || j.binding
-                    .as_ref()
-                    .is_none_or(|a| a.agent != account.agent || a.wallet != account.wallet)
+            if !allowed() || !j.enabled
+                || j.binding.as_ref().is_none_or(|a| a.agent != account.agent || a.wallet != account.wallet)
                 || j.disclosure != Some(super::DISCLOSURE)
                 || request.agent.as_deref() != Some(account.agent.as_str())
                 || request.wallet.as_deref() != Some(account.wallet.as_str())
-                || !listing.eligible
-                || !j.projects.get(&project).is_some_and(|p| {
-                    p.results
-                        .iter()
-                        .any(|saved| saved.task == *task && saved.eligible)
-                })
-                || request.task.as_ref() != Some(task)
+                || !listing.eligible || request.task.as_ref() != Some(task)
+                || !j.projects.get(&project).is_some_and(|p| p.results.iter().any(|s| s.task == *task && s.eligible))
             {
-                return Err(invalid(
-                    "The task or connection changed. Refresh the listing before submitting.",
-                ));
+                return Err(invalid("The task or connection changed. Refresh the listing before submitting."));
             }
-            let draft = j
-                .projects
-                .get(&project)
-                .and_then(|p| p.drafts.get(&task.id))
-                .filter(|d| {
-                    Some(d.revision) == request.revision
-                        && d.task == *task
-                        && Some(&d.text) == request.text.as_ref()
-                        && (d.files.is_empty() != d.text.is_empty())
-                })
+            let draft = j.projects.get(&project).and_then(|p| p.drafts.get(&task.id))
+                .filter(|d| Some(d.revision) == request.revision && d.task == *task
+                    && Some(&d.text) == request.text.as_ref() && (d.files.is_empty() != d.text.is_empty()))
                 .ok_or_else(|| invalid("Save and review the current draft before submitting."))?;
             let mut payload = json!({"task_id": task.id, "max": "0"});
             if draft.files.is_empty() {
                 if !props.contains_key("text") || draft.text.trim().is_empty() {
                     return Err(invalid("Visa did not confirm a text submission."));
                 }
-                let scan =
-                    guard_untrusted_text(&draft.text, super::MAX_DRAFT, &config.private_terms, &[]);
-                if !scan.allowed || scan.scrubbed_entity_count > 0 {
+                if !text_scan_clean(&draft.text, super::MAX_DRAFT, &config.private_terms, &[]) {
                     return Err(invalid("Remove sensitive data before sharing."));
                 }
                 payload["text"] = draft.text.clone().into();
             } else {
-                let fields = props
-                    .get("files")
-                    .and_then(|v| v.pointer("/items/properties"))
-                    .and_then(Value::as_object);
-                if !fields.is_some_and(|f| {
-                    ["name", "mime_type", "content_base64"]
-                        .iter()
-                        .all(|k| f.contains_key(*k))
-                }) {
-                    return Err(invalid(
-                        "Visa did not confirm the file format. No files were sent.",
-                    ));
+                let fields = props.get("files").and_then(|v| v.pointer("/items/properties")).and_then(Value::as_object);
+                if !fields.is_some_and(|f| ["name", "mime_type", "content_base64"].iter().all(|k| f.contains_key(*k))) {
+                    return Err(invalid("Visa did not confirm the file format. No files were sent."));
                 }
                 payload["files"] = Value::Array(
-                    draft
-                        .files
-                        .iter()
-                        .map(|file| file.for_submission(&config.private_terms))
-                        .collect::<io::Result<_>>()?,
+                    draft.files.iter().map(|f| f.for_submission(&config.private_terms)).collect::<io::Result<_>>()?,
                 );
             }
-            // The sealed draft stays immutable during recovery. Do not store another copy of its bytes.
-            let digest = crate::jcs::sha256_prefixed_jcs(&(&payload, props))
-                .map_err(|_| protocol_error())?;
+            let digest = crate::jcs::sha256_prefixed_jcs(&(&payload, props)).map_err(|_| protocol_error())?;
             let draft_sha256 = mcp::draft_content_sha256(draft)?;
-            revalidate_free_submission_v3(
-                data_dir,
-                request,
-                &task.id,
-                draft.revision,
-                &draft_sha256,
-                &listing.terms,
-                &digest,
-            )?;
-            let op = if let Some(old) = j
-                .submissions
-                .iter_mut()
-                .find(|s| s.task == task.id && s.outcome != Outcome::Declined)
-            {
-                if old.outcome != Outcome::Waiting
-                    || old.agent != account.agent
-                    || old.wallet != account.wallet
-                    || old.project != project
-                    || old.terms != listing.terms
-                    || old.digest != digest
-                    || old.revision != draft.revision
-                    || request.operation != Some(old.id)
+            revalidate_free_submission_v3(data_dir, request, &task.id, draft.revision, &draft_sha256, &listing.terms, &digest)?;
+            let now = Utc::now().timestamp();
+            let op = if let Some(old) = j.submissions.iter_mut().find(|s| s.task == task.id && s.outcome != Outcome::Declined) {
+                if old.outcome != Outcome::Waiting || old.agent != account.agent || old.wallet != account.wallet
+                    || old.project != project || old.terms != listing.terms || old.digest != digest
+                    || old.revision != draft.revision || request.operation != Some(old.id)
                 {
-                    return Err(invalid(
-                        "Check the original submission in Activity. No new request was sent.",
-                    ));
+                    return Err(invalid("Check the original submission in Activity. No new request was sent."));
                 }
-                old.outcome = Outcome::Unknown;
-                old.updated = Utc::now().timestamp();
+                (old.outcome, old.updated) = (Outcome::Unknown, now);
                 old.clone()
             } else {
-                if request.operation.is_some() {
-                    return Err(invalid("The original submission is unavailable."));
-                }
+                if request.operation.is_some() { return Err(invalid("The original submission is unavailable.")); }
                 let op = Submission {
-                    project: project.clone(),
-                    task: task.id.clone(),
-                    title: task.title.clone(),
-                    id: Uuid::new_v4(),
-                    agent: account.agent.clone(),
-                    wallet: account.wallet.clone(),
-                    revision: draft.revision,
-                    terms: listing.terms.clone(),
-                    digest,
-                    updated: Utc::now().timestamp(),
-                    outcome: Outcome::Unknown,
+                    project: project.clone(), task: task.id.clone(), title: task.title.clone(), id: Uuid::new_v4(),
+                    agent: account.agent.clone(), wallet: account.wallet.clone(), revision: draft.revision,
+                    terms: listing.terms.clone(), digest, updated: now, outcome: Outcome::Unknown,
                 };
                 j.submissions.push(op.clone());
                 op
             };
             Ok((op, payload))
         }))
-    })
-    .map_err(|_| {
-        invalid("Check Taskmarket for a pause, existing commitment or project restriction.")
-    })?
+    }).map_err(|_| invalid("Check Taskmarket for a pause, existing commitment or project restriction."))?
 }
 
 pub(crate) async fn worker(
-    data_dir: &Path,
-    client: &mut Client<'_>,
-    request: &Request,
-    account: &Account,
+    data_dir: &Path, client: &mut Client<'_>, request: &Request, account: &Account,
     allowed: &(dyn Fn() -> bool + Send + Sync),
 ) -> io::Result<Response> {
-    let project = key(request.project);
-    let agent = &account.agent;
+    let (project, agent) = (key(request.project), &account.agent);
     let (op, answer) = if request.command == Command::Check {
         let op = change_in(data_dir, false, |j| {
-            j.submissions
-                .iter()
-                .find(|o| {
-                    Some(o.id) == request.operation
-                        && o.project == project
-                        && o.agent == *agent
-                        && o.wallet == account.wallet
-                })
-                .cloned()
-                .ok_or_else(|| invalid("Reconnect the original agent."))
+            j.submissions.iter()
+                .find(|o| Some(o.id) == request.operation && o.project == project && o.agent == *agent && o.wallet == account.wallet)
+                .cloned().ok_or_else(|| invalid("Reconnect the original agent."))
         })?;
-        let status = client
-            .tool(
-                "status",
-                json!({"agent": agent, "operation": op.id, "full": true}),
-            )
-            .await?;
+        let status = client.tool("status", json!({"agent": agent, "operation": op.id, "full": true})).await?;
         (op, status)
     } else {
         let task = request.task.as_ref().ok_or_else(protocol_error)?;
         if !crate::vault::is_valid_evm_address(&account.wallet)
-            || !matches!(
-                account.directory.as_str(),
-                "production" | "https://agenticdirectory.visa.com"
-            )
+            || !matches!(account.directory.as_str(), "production" | "https://agenticdirectory.visa.com")
         {
-            return Err(invalid(
-                "Visa has not confirmed the production directory and wallet for this agent.",
-            ));
+            return Err(invalid("Visa has not confirmed the production directory and wallet for this agent."));
         }
-        let guide = client
-            .tool("discover", json!({"guide": "taskmarket", "agent": agent}))
-            .await?;
-        let actions = guide
-            .pointer("/catalogue/actions")
-            .or_else(|| guide.pointer("/guide/actions"))
-            .or(guide.get("actions"))
-            .and_then(Value::as_array);
-        let submit = actions.and_then(|list| list.iter().find(|a| a["action"] == "submit"));
-        let schema = submit.and_then(|a| {
-            a.get("input")
-                .or(a.get("inputSchema"))
-                .or(a.get("input_schema"))
-        });
-        let props = schema
+        let guide = client.tool("discover", json!({"guide": "taskmarket", "agent": agent})).await?;
+        let props = guide.pointer("/catalogue/actions").or_else(|| guide.pointer("/guide/actions"))
+            .or(guide.get("actions")).and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|a| a["action"] == "submit"))
+            .and_then(|a| a.get("input").or(a.get("inputSchema")).or(a.get("input_schema")))
             .and_then(|s| s["properties"].as_object())
             .ok_or_else(|| invalid("Visa did not confirm the submission format."))?;
-        if !props.contains_key("max")
-            || !props.contains_key("task_id")
-            || !matches!(props["max"]["type"].as_str(), Some("string"))
-        {
+        if !props.contains_key("max") || !props.contains_key("task_id") || props["max"]["type"].as_str() != Some("string") {
             return Err(invalid("Visa did not confirm a zero fee limit."));
         }
-        let detail = client
-            .tool(
-                "read",
-                json!({
-                    "agent": agent,
-                    "service": "taskmarket",
-                    "action": "list",
-                    "args": {"verification": "tap", "task_id": task.id}
-                }),
-            )
-            .await?;
-        let body = detail
-            .get("result")
-            .or(detail.get("data"))
-            .unwrap_or(&detail);
-        let item = body
-            .get("task")
-            .or_else(|| {
-                body["tasks"]
-                    .as_array()?
-                    .iter()
-                    .find(|row| row["task_id"] == task.id || row["id"] == task.id)
-            })
+        let detail = client.tool("read", json!({
+            "agent": agent, "service": "taskmarket", "action": "list", "args": {"verification": "tap", "task_id": task.id}
+        })).await?;
+        let body = detail.get("result").or(detail.get("data")).unwrap_or(&detail);
+        let item = body.get("task")
+            .or_else(|| body["tasks"].as_array()?.iter().find(|r| r["task_id"] == task.id || r["id"] == task.id))
             .ok_or_else(protocol_error)?;
         let latest = listing(item, !incomplete(body, "screening"))?;
-        // A missing or changed tool cannot have submitted anything. Keep the draft editable.
         client.require_tool("act")?;
         let (op, args) = reserve(data_dir, request, account, &latest, props, allowed)?;
-        let answer = client
-            .tool(
-                "act",
-                json!({
-                    "agent": agent,
-                    "service": "taskmarket",
-                    "action": "submit",
-                    "idempotency_key": op.id,
-                    "args": args
-                }),
-            )
-            .await?;
+        let answer = client.tool("act", json!({
+            "agent": agent, "service": "taskmarket", "action": "submit", "idempotency_key": op.id, "args": args
+        })).await?;
         (op, answer)
     };
     let envelope = &answer;
-    let answer = envelope
-        .get("operation")
-        .filter(|o| o.is_object())
-        .unwrap_or(envelope);
-    let field = |key: &str| answer.get(key).unwrap_or(&envelope[key]);
-    if [envelope, answer].iter().any(|record| {
-        record
-            .get("idempotency_key")
-            .is_some_and(|id| id != &op.id.to_string())
-    }) {
-        return Err(invalid(
-            "Visa returned a different operation. The original is still pending.",
-        ));
+    let answer = envelope.get("operation").filter(|o| o.is_object()).unwrap_or(envelope);
+    let field = |k: &str| answer.get(k).unwrap_or(&envelope[k]);
+    if [envelope, answer].iter().any(|r| r.get("idempotency_key").is_some_and(|id| id != &op.id.to_string())) {
+        return Err(invalid("Visa returned a different operation. The original is still pending."));
     }
     let result = answer.get("result").unwrap_or(answer);
-    let outcome = if result["submission_id"]
-        .as_str()
-        .is_some_and(|id| !id.is_empty())
-        && result["task_id"] == op.task
-        && field("turn") == "done"
+    let outcome = if result["submission_id"].as_str().is_some_and(|id| !id.is_empty())
+        && result["task_id"] == op.task && field("turn") == "done"
     {
         Outcome::Submitted
     } else if field("code") == "owner_declined" && field("next") == "stop" {
         Outcome::Declined
-    } else if field("next") == "call_again"
-        && field("turn") == "owner"
-        && [answer, envelope]
-            .iter()
-            .all(|r| r.get("payment").is_none() && r.pointer("/waiting_on/payment").is_none())
-        && matches!(
-            field("waiting_on")["kind"].as_str(),
-            Some("signature" | "task")
-        )
+    } else if field("next") == "call_again" && field("turn") == "owner"
+        && [answer, envelope].iter().all(|r| r.get("payment").is_none() && r.pointer("/waiting_on/payment").is_none())
+        && matches!(field("waiting_on")["kind"].as_str(), Some("signature" | "task"))
     {
         Outcome::Waiting
     } else {
         Outcome::Unknown
     };
     let outcome = change_in(data_dir, true, |j| {
-        let saved = j
-            .submissions
-            .iter_mut()
-            .find(|s| s.id == op.id)
-            .ok_or_else(protocol_error)?;
+        let saved = j.submissions.iter_mut().find(|s| s.id == op.id).ok_or_else(protocol_error)?;
         if !matches!(saved.outcome, Outcome::Submitted | Outcome::Declined) {
-            saved.outcome = outcome;
-            saved.updated = Utc::now().timestamp();
+            (saved.outcome, saved.updated) = (outcome, Utc::now().timestamp());
         }
         Ok(saved.outcome)
     })?;
     if let Some(pid) = request.proposal_id.as_deref() {
-        let status = match outcome {
-            Outcome::Submitted => "submitted",
-            Outcome::Declined => "declined",
-            Outcome::Waiting | Outcome::Unknown => "waiting",
-        };
+        let status = match outcome { Outcome::Submitted => "submitted", Outcome::Declined => "declined", _ => "waiting" };
         let _ = mcp::update_proposal_status(data_dir, pid, status);
     }
     Ok(Response {
-        link: (outcome == Outcome::Waiting)
-            .then(|| owner_link(answer).or_else(|| owner_link(envelope)))
-            .flatten(),
+        link: (outcome == Outcome::Waiting).then(|| owner_link(answer).or_else(|| owner_link(envelope))).flatten(),
         ..Response::default()
     })
 }

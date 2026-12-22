@@ -27,6 +27,7 @@ use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
+    integration_kit::{BoundedHttpError, IntegrationHttp},
     security_profile::SecurityProfile,
     storage::{SecretStore, StorageError, remove_file_if_exists, set_owner_only_file_permissions},
 };
@@ -332,61 +333,28 @@ pub struct RegentsTechtreeDownloadResult {
 
 fn validate_techtree_order_id(order_id: &str) -> Result<String, RegentsAccountError> {
     let trimmed = order_id.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 64
-        || !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
-    {
+    if trimmed.is_empty() || trimmed.len() > 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Err(RegentsAccountError::InvalidEndpoint("Invalid Techtree order id.".into()));
     }
     Ok(trimmed.to_owned())
 }
 
 fn parse_sha256_hex(raw: &str) -> Option<String> {
-    let normalized = raw.trim().to_ascii_lowercase();
-    (normalized.len() == 64 && normalized.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some(normalized)
+    let n = raw.trim().to_ascii_lowercase();
+    (n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit())).then_some(n)
 }
 
 fn is_windows_reserved_device_name(filename: &str) -> bool {
-    let stem = filename.split('.').next().unwrap_or(filename);
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    let upper = filename.split('.').next().unwrap_or(filename).to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
 
 fn sanitize_package_filename(raw: Option<&str>, order_id: &str) -> String {
-    let base = raw
-        .and_then(|s| s.rsplit(['/', '\\']).next())
-        .map(str::trim)
-        .unwrap_or("");
-    let cleaned: String = base
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .take(88)
-        .collect();
+    let base = raw.and_then(|s| s.rsplit(['/', '\\']).next()).map(str::trim).unwrap_or("");
+    let cleaned: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(88).collect();
     let trimmed = cleaned.trim_start_matches('.');
     let mut name = if trimmed.is_empty() {
         format!("techtree-order-{}.tar.gz", &order_id[..order_id.len().min(8)])
@@ -395,25 +363,17 @@ fn sanitize_package_filename(raw: Option<&str>, order_id: &str) -> String {
     } else {
         trimmed.to_owned()
     };
-    if !name.ends_with(".tar.gz") {
-        name.push_str(".tar.gz");
-    }
+    if !name.ends_with(".tar.gz") { name.push_str(".tar.gz"); }
     name
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    hex::encode(bytes)
 }
 
 fn random_hex_16() -> Result<String, RegentsAccountError> {
     let mut raw = [0u8; 16];
-    SystemRandom::new()
-        .fill(&mut raw)
+    SystemRandom::new().fill(&mut raw)
         .map_err(|_| RegentsAccountError::Crypto("CSPRNG failed generating package temp suffix".into()))?;
     Ok(hex_lower(&raw))
 }
@@ -427,53 +387,28 @@ fn path_is_occupied(path: &Path) -> std::io::Result<bool> {
 }
 
 fn is_hard_link_unsupported(err: &std::io::Error) -> bool {
-    if err.kind() == std::io::ErrorKind::Unsupported {
-        return true;
-    }
+    if err.kind() == std::io::ErrorKind::Unsupported { return true; }
     #[cfg(unix)]
-    if matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV)) {
-        return true;
-    }
+    if matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV)) { return true; }
     #[cfg(windows)]
-    if matches!(err.raw_os_error(), Some(1 | 50)) {
-        return true;
-    }
+    if matches!(err.raw_os_error(), Some(1 | 50)) { return true; }
     false
 }
 
 struct TempFileGuard(Option<PathBuf>);
-
 impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self(Some(path))
-    }
-
-    fn path(&self) -> &Path {
-        self.0.as_deref().expect("temp file guard active")
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
+    fn path(&self) -> &Path { self.0.as_deref().expect("temp file guard active") }
+    fn disarm(&mut self) { self.0 = None; }
 }
-
 impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+    fn drop(&mut self) { if let Some(path) = self.0.take() { let _ = std::fs::remove_file(path); } }
 }
 
-fn create_unique_owner_only_temp(
-    dest_dir: &Path,
-    filename: &str,
-) -> Result<(TempFileGuard, std::fs::File), RegentsAccountError> {
+fn create_unique_owner_only_temp(dest_dir: &Path, filename: &str) -> Result<(TempFileGuard, std::fs::File), RegentsAccountError> {
     for _ in 0..16 {
-        let suffix = random_hex_16()?;
-        let tmp_path = dest_dir.join(format!(".{filename}.{suffix}.tmp"));
+        let tmp_path = dest_dir.join(format!(".{filename}.{}.tmp", random_hex_16()?));
         match crate::storage::create_new_owner_only_file(&tmp_path) {
-            Ok(file) => return Ok((TempFileGuard::new(tmp_path), file)),
+            Ok(file) => return Ok((TempFileGuard(Some(tmp_path)), file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
         }
@@ -481,15 +416,10 @@ fn create_unique_owner_only_temp(
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
         "Could not create a unique temporary file for downloaded package.",
-    )
-    .into())
+    ).into())
 }
 
-fn save_verified_package_atomically(
-    dest_dir: &Path,
-    filename: &str,
-    bytes: &[u8],
-) -> Result<PathBuf, RegentsAccountError> {
+fn save_verified_package_atomically(dest_dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, RegentsAccountError> {
     std::fs::create_dir_all(dest_dir)?;
     let (mut tmp_guard, mut tmp_file) = create_unique_owner_only_temp(dest_dir, filename)?;
     tmp_file.write_all(bytes)?;
@@ -500,18 +430,13 @@ fn save_verified_package_atomically(
     let stem = filename.strip_suffix(".tar.gz").unwrap_or(filename);
     let mut candidates = Vec::with_capacity(1015);
     candidates.push(dest_dir.join(filename));
-    for idx in 2..=999u32 {
-        candidates.push(dest_dir.join(format!("{stem}-{idx}.tar.gz")));
-    }
+    candidates.extend((2..=999u32).map(|i| dest_dir.join(format!("{stem}-{i}.tar.gz"))));
     for _ in 0..16 {
-        let suffix = random_hex_16()?;
-        candidates.push(dest_dir.join(format!("{stem}-{}.tar.gz", &suffix[..8])));
+        candidates.push(dest_dir.join(format!("{stem}-{}.tar.gz", &random_hex_16()?[..8])));
     }
 
     for candidate in candidates {
-        if path_is_occupied(&candidate)? {
-            continue;
-        }
+        if path_is_occupied(&candidate)? { continue; }
         match std::fs::hard_link(tmp_guard.path(), &candidate) {
             Ok(()) => {
                 let _ = std::fs::remove_file(tmp_guard.path());
@@ -520,14 +445,9 @@ fn save_verified_package_atomically(
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) if is_hard_link_unsupported(&e) => {
-                if path_is_occupied(&candidate)? {
-                    continue;
-                }
+                if path_is_occupied(&candidate)? { continue; }
                 match std::fs::rename(tmp_guard.path(), &candidate) {
-                    Ok(()) => {
-                        tmp_guard.disarm();
-                        return Ok(candidate);
-                    }
+                    Ok(()) => { tmp_guard.disarm(); return Ok(candidate); }
                     Err(re) if re.kind() == std::io::ErrorKind::AlreadyExists => continue,
                     Err(re) => return Err(re.into()),
                 }
@@ -535,12 +455,10 @@ fn save_verified_package_atomically(
             Err(e) => return Err(e.into()),
         }
     }
-
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
         "Could not allocate a unique filename for downloaded Techtree package.",
-    )
-    .into())
+    ).into())
 }
 
 #[derive(Debug, Serialize)]
@@ -687,16 +605,10 @@ fn validate_same_origin(candidate: &Url, base: &Url) -> Result<(), RegentsAccoun
 }
 
 async fn read_bounded_json<T: DeserializeOwned>(mut resp: reqwest::Response) -> Result<T, RegentsAccountError> {
-    let bytes = crate::work_http::read_bounded_bytes(&mut resp, MAX_REGENTS_HTTP_BODY_BYTES)
-        .await
-        .map_err(|e| match e {
-            crate::work_http::BoundedReadError::Oversized => {
-                RegentsAccountError::Protocol("Regents response exceeded 2 MiB size limit.".into())
-            }
-            crate::work_http::BoundedReadError::Transport => {
-                RegentsAccountError::Protocol("Regents response stream interrupted.".into())
-            }
-        })?;
+    let bytes = IntegrationHttp::read_bounded(&mut resp, MAX_REGENTS_HTTP_BODY_BYTES).await.map_err(|e| match e {
+        BoundedHttpError::Oversized => RegentsAccountError::Protocol("Regents response exceeded 2 MiB size limit.".into()),
+        BoundedHttpError::Transport => RegentsAccountError::Protocol("Regents response stream interrupted.".into()),
+    })?;
     serde_json::from_slice(&bytes).map_err(|e| RegentsAccountError::Protocol(e.to_string()))
 }
 
@@ -916,13 +828,9 @@ impl RegentsAccountManager {
     pub fn status(&self, profile: SecurityProfile) -> Result<RegentsAccountStatusDto, RegentsAccountError> {
         let allowed = profile.allows_cloud_integrations();
         let mut dto = RegentsAccountStatusDto {
-            connected: false,
-            suspended_by_profile: false,
-            allowed_in_current_profile: allowed,
+            connected: false, suspended_by_profile: false, allowed_in_current_profile: allowed,
             profile_notice: (!allowed).then(|| profile.refusal_message("Regents Account (Privy)")),
-            device_id: None,
-            account: None,
-            session_expires_at_unix: None,
+            device_id: None, account: None, session_expires_at_unix: None,
         };
         if let Some(s) = self.load_sealed_session()? {
             dto.session_expires_at_unix = Some(s.session_expires_at_unix);
@@ -943,95 +851,65 @@ impl RegentsAccountManager {
 
     /// Starts a new 5-minute QR / browser PKCE device-link challenge (`All modes` only).
     pub async fn start_device_link(
-        &self,
-        profile: SecurityProfile,
-        device_label: &str,
-        platform: &str,
-        cloak_version: &str,
+        &self, profile: SecurityProfile, device_label: &str, platform: &str, cloak_version: &str,
     ) -> Result<PendingDeviceLink, RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
-
         let rng = SystemRandom::new();
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
             .map_err(|_| RegentsAccountError::Crypto("Ed25519 keygen failed".into()))?;
         let signing_pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
             .map_err(|_| RegentsAccountError::Crypto("Ed25519 parse failed".into()))?;
         let device_signing_pub_key_b64_url = URL_SAFE_NO_PAD.encode(signing_pair.public_key().as_ref());
-
         let mut box_secret = Zeroizing::new([0u8; 32]);
         rng.fill(box_secret.as_mut())
             .map_err(|_| RegentsAccountError::Crypto("X25519 keygen failed".into()))?;
-        let box_pub = x25519_public_key(&box_secret);
-        let device_box_pub_key_b64_url = URL_SAFE_NO_PAD.encode(box_pub);
-
+        let device_box_pub_key_b64_url = URL_SAFE_NO_PAD.encode(x25519_public_key(&box_secret));
         let (pkce_verifier, pkce_challenge_s256) = generate_pkce_pair()?;
         let requested_scopes: Vec<String> = DEFAULT_V1_SCOPES.iter().map(|s| (*s).to_owned()).collect();
-
         let payload = StartDeviceLinkPayload {
-            device_label: device_label.trim().to_owned(),
-            platform: platform.trim().to_owned(),
+            device_label: device_label.trim().to_owned(), platform: platform.trim().to_owned(),
             cloak_version: cloak_version.trim().to_owned(),
             device_signing_pub_key_b64_url: device_signing_pub_key_b64_url.clone(),
             device_box_pub_key_b64_url: device_box_pub_key_b64_url.clone(),
-            pkce_challenge_s256,
-            requested_scopes: requested_scopes.clone(),
+            pkce_challenge_s256, requested_scopes: requested_scopes.clone(),
         };
-
         let url = self.endpoint_url("/api/v1/cloak/device-link/start")?;
         let (status, resp) = self.send_checked(self.client.post(url).json(&payload)).await?;
         if status >= 400 {
             return Err(RegentsAccountError::Network(format!("device-link/start returned HTTP {status}")));
         }
-
         let wire: StartDeviceLinkWireReply = read_bounded_json(resp).await?;
         let qr_parsed = validate_api_base(&wire.qr_url, self.allow_loopback_http_for_tests)?;
         validate_same_origin(&qr_parsed, &self.api_base)?;
-
         Ok(PendingDeviceLink {
-            link_id: wire.link_id,
-            short_code: wire.short_code,
-            qr_url: wire.qr_url,
+            link_id: wire.link_id, short_code: wire.short_code, qr_url: wire.qr_url,
             poll_interval_seconds: wire.poll_interval_seconds.clamp(1, 30),
-            expires_at_unix: wire.expires_at_unix,
-            requested_scopes,
-            pkce_verifier,
-            ed25519_pkcs8: Zeroizing::new(pkcs8.as_ref().to_vec()),
-            x25519_secret_key: box_secret,
-            device_signing_pub_key_b64_url,
-            device_box_pub_key_b64_url,
+            expires_at_unix: wire.expires_at_unix, requested_scopes, pkce_verifier,
+            ed25519_pkcs8: Zeroizing::new(pkcs8.as_ref().to_vec()), x25519_secret_key: box_secret,
+            device_signing_pub_key_b64_url, device_box_pub_key_b64_url,
         })
     }
 
     /// Polls a pending QR / browser challenge with PKCE verifier + Ed25519 device signature.
     pub async fn poll_device_link(
-        &self,
-        profile: SecurityProfile,
-        pending: &PendingDeviceLink,
+        &self, profile: SecurityProfile, pending: &PendingDeviceLink,
     ) -> Result<DeviceLinkPollStatus, RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
-        if self.now_unix() >= pending.expires_at_unix {
-            return Err(RegentsAccountError::ChallengeExpired);
-        }
-
+        if self.now_unix() >= pending.expires_at_unix { return Err(RegentsAccountError::ChallengeExpired); }
         let signing_pair = Ed25519KeyPair::from_pkcs8(&pending.ed25519_pkcs8)
             .map_err(|_| RegentsAccountError::Crypto("Ed25519 reload failed".into()))?;
         let msg = canonical_link_poll_message(&pending.link_id, &pending.pkce_verifier);
         let payload = PollDeviceLinkPayload {
-            link_id: pending.link_id.clone(),
-            pkce_verifier: pending.pkce_verifier.as_str().to_owned(),
+            link_id: pending.link_id.clone(), pkce_verifier: pending.pkce_verifier.as_str().to_owned(),
             device_signature_b64_url: URL_SAFE_NO_PAD.encode(signing_pair.sign(msg.as_bytes()).as_ref()),
         };
-
         let epoch_before = self.session_epoch.load(Ordering::SeqCst);
         let url = self.endpoint_url("/api/v1/cloak/device-link/poll")?;
         let (status, resp) = self.send_checked(self.client.post(url).json(&payload)).await?;
-        if status == 410 {
-            return Ok(DeviceLinkPollStatus::Expired);
-        }
+        if status == 410 { return Ok(DeviceLinkPollStatus::Expired); }
         if status >= 400 && status != 403 {
             return Err(RegentsAccountError::Network(format!("device-link/poll returned HTTP {status}")));
         }
-
         let wire: PollDeviceLinkWireReply = read_bounded_json(resp).await?;
         match wire.status.as_str() {
             "pending" if (200..300).contains(&status) => Ok(DeviceLinkPollStatus::Pending {
@@ -1041,14 +919,13 @@ impl RegentsAccountManager {
             "expired" => Ok(DeviceLinkPollStatus::Expired),
             "consumed" => Ok(DeviceLinkPollStatus::Consumed),
             "approved" if (200..300).contains(&status) => {
-                let device_id = wire.device_id.ok_or_else(|| RegentsAccountError::Protocol("missing deviceId in approved poll".into()))?;
-                let device_session_token = wire.device_session_token.ok_or_else(|| RegentsAccountError::Protocol("missing deviceSessionToken in approved poll".into()))?;
-                let mut account = wire.account.ok_or_else(|| RegentsAccountError::Protocol("missing account in approved poll".into()))?;
+                let missing = |f: &str| RegentsAccountError::Protocol(format!("missing {f} in approved poll"));
+                let device_id = wire.device_id.ok_or_else(|| missing("deviceId"))?;
+                let device_session_token = wire.device_session_token.ok_or_else(|| missing("deviceSessionToken"))?;
+                let mut account = wire.account.ok_or_else(|| missing("account"))?;
                 force_read_only_wallets(&mut account);
                 let sealed = SealedRegentsSession {
-                    version: 1,
-                    device_id: device_id.clone(),
-                    device_session_token,
+                    version: 1, device_id: device_id.clone(), device_session_token,
                     session_expires_at_unix: wire.session_expires_at_unix.unwrap_or_else(|| self.now_unix() + 30 * 86_400),
                     device_signing_pub_key_b64_url: pending.device_signing_pub_key_b64_url.clone(),
                     device_box_pub_key_b64_url: pending.device_box_pub_key_b64_url.clone(),
@@ -1058,7 +935,9 @@ impl RegentsAccountManager {
                 };
                 let _lock = self.lock_session();
                 if self.session_epoch.load(Ordering::SeqCst) != epoch_before {
-                    return Err(RegentsAccountError::ChallengeRejected("Regents account was disconnected while linking.".into()));
+                    return Err(RegentsAccountError::ChallengeRejected(
+                        "Regents account was disconnected while linking.".into(),
+                    ));
                 }
                 self.save_sealed_session(&sealed)?;
                 Ok(DeviceLinkPollStatus::Approved { device_id, account })
@@ -1087,55 +966,64 @@ impl RegentsAccountManager {
         }
     }
 
-    /// Refreshes the linked Regents account summary & paired iOS/Web devices (`All modes` only).
-    pub async fn refresh_summary(
+    async fn send_authed(
         &self,
         profile: SecurityProfile,
-    ) -> Result<RegentsAccountSummary, RegentsAccountError> {
-        assert_profile_allows_regents_account(profile)?;
-        let (epoch_before, mut session) = self.load_active_session_locked()?;
-        let url = self.endpoint_url("/api/v1/cloak/account/summary")?;
-        let (status, resp) = self.send_checked(self.client.get(url).bearer_auth(&session.device_session_token)).await?;
-        if status == 401 || status == 403 {
-            self.wipe_if_epoch(epoch_before);
-            return Err(RegentsAccountError::ChallengeRejected("Regents session was revoked; local token cleared.".into()));
-        }
-        if status >= 400 {
-            return Err(RegentsAccountError::Network(format!("account/summary returned HTTP {status}")));
-        }
-
-        let mut account: RegentsAccountSummary = read_bounded_json(resp).await?;
-        force_read_only_wallets(&mut account);
-        {
-            let _lock = self.lock_session();
-            if self.session_epoch.load(Ordering::SeqCst) != epoch_before {
-                return Err(RegentsAccountError::ChallengeRejected("Regents session was disconnected during refresh.".into()));
-            }
-            match self.load_sealed_session()? {
-                Some(current) if current.device_session_token == session.device_session_token => {
-                    session.account = account.clone();
-                    self.save_sealed_session(&session)?;
-                }
-                _ => {
-                    return Err(RegentsAccountError::ChallengeRejected("Regents session changed or was removed during refresh.".into()));
-                }
-            }
-        }
-        Ok(account)
-    }
-    async fn authed_request(&self, profile: SecurityProfile, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> Result<reqwest::Response, RegentsAccountError> {
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+        timeout: Option<Duration>,
+        accept: Option<&str>,
+    ) -> Result<(u64, SealedRegentsSession, u16, reqwest::Response), RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
         let (epoch_before, session) = self.load_active_session_locked()?;
         let mut req = self.client.request(method, self.endpoint_url(path)?).bearer_auth(&session.device_session_token);
         if let Some(b) = body { req = req.json(&b); }
+        if let Some(t) = timeout { req = req.timeout(t); }
+        if let Some(a) = accept { req = req.header(reqwest::header::ACCEPT, a); }
         let (status, resp) = self.send_checked(req).await?;
         if status == 401 || status == 403 {
             self.wipe_if_epoch(epoch_before);
             return Err(RegentsAccountError::ChallengeRejected("Regents session was revoked; local token cleared.".into()));
         }
+        Ok((epoch_before, session, status, resp))
+    }
+
+    async fn authed_request(
+        &self,
+        profile: SecurityProfile,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<reqwest::Response, RegentsAccountError> {
+        let (_, _, status, resp) = self.send_authed(profile, method, path, body, None, None).await?;
         if status >= 400 { return Err(RegentsAccountError::Network(format!("{path} returned HTTP {status}"))); }
         Ok(resp)
     }
+
+    /// Refreshes the linked Regents account summary & paired iOS/Web devices (`All modes` only).
+    pub async fn refresh_summary(&self, profile: SecurityProfile) -> Result<RegentsAccountSummary, RegentsAccountError> {
+        let (epoch_before, mut session, status, resp) =
+            self.send_authed(profile, reqwest::Method::GET, "/api/v1/cloak/account/summary", None, None, None).await?;
+        if status >= 400 {
+            return Err(RegentsAccountError::Network(format!("account/summary returned HTTP {status}")));
+        }
+        let mut account: RegentsAccountSummary = read_bounded_json(resp).await?;
+        force_read_only_wallets(&mut account);
+        let _lock = self.lock_session();
+        if self.session_epoch.load(Ordering::SeqCst) != epoch_before {
+            return Err(RegentsAccountError::ChallengeRejected("Regents session was disconnected during refresh.".into()));
+        }
+        match self.load_sealed_session()? {
+            Some(cur) if cur.device_session_token == session.device_session_token => {
+                session.account = account.clone();
+                self.save_sealed_session(&session)?;
+            }
+            _ => return Err(RegentsAccountError::ChallengeRejected("Regents session changed or was removed during refresh.".into())),
+        }
+        Ok(account)
+    }
+
     pub async fn report_presence(
         &self, profile: SecurityProfile, active_at_keyboard: bool, idle_seconds: Option<u64>,
         tailscale_origin: Option<&str>, fingerprint: Option<&str>,
@@ -1146,7 +1034,8 @@ impl RegentsAccountManager {
             tailscale_origin: validate_optional_tailscale_origin(tailscale_origin)?,
             fingerprint: fingerprint.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
         };
-        let _ = self.authed_request(profile, reqwest::Method::POST, "/api/v1/cloak/presence", Some(serde_json::to_value(payload).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?)).await?;
+        let body = serde_json::to_value(payload).map_err(|e| RegentsAccountError::Protocol(e.to_string()))?;
+        let _ = self.authed_request(profile, reqwest::Method::POST, "/api/v1/cloak/presence", Some(body)).await?;
         Ok(())
     }
     pub async fn fetch_directory(&self, profile: SecurityProfile) -> Result<RegentsDirectoryResponse, RegentsAccountError> {
@@ -1161,14 +1050,10 @@ impl RegentsAccountManager {
     }
 
     /// Lists Techtree Skill & Environment Uplift orders owned by the connected Privy account.
-    pub async fn fetch_techtree_orders(
-        &self,
-        profile: SecurityProfile,
-    ) -> Result<Vec<RegentsTechtreeOrder>, RegentsAccountError> {
+    pub async fn fetch_techtree_orders(&self, profile: SecurityProfile) -> Result<Vec<RegentsTechtreeOrder>, RegentsAccountError> {
         let resp: RegentsTechtreeOrdersResponse = read_bounded_json(
             self.authed_request(profile, reqwest::Method::GET, "/api/v1/account/techtree/orders", None).await?,
-        )
-        .await?;
+        ).await?;
         Ok(resp.orders)
     }
 
@@ -1185,88 +1070,44 @@ impl RegentsAccountManager {
     ) -> Result<RegentsTechtreeDownloadResult, RegentsAccountError> {
         assert_profile_allows_regents_account(profile)?;
         let safe_id = validate_techtree_order_id(order_id)?;
-        let expected_sha = match expected_sha256 {
-            Some(raw) => Some(parse_sha256_hex(raw).ok_or_else(|| {
-                RegentsAccountError::Protocol(
-                    "Order SHA-256 checksum is missing or malformed; download blocked.".into(),
-                )
-            })?),
-            None => None,
-        };
-        let (epoch_before, session) = self.load_active_session_locked()?;
+        let expected_sha = expected_sha256.map(|raw| {
+            parse_sha256_hex(raw).ok_or_else(|| {
+                RegentsAccountError::Protocol("Order SHA-256 checksum is missing or malformed; download blocked.".into())
+            })
+        }).transpose()?;
         let path = format!("/api/v1/account/techtree/orders/{safe_id}/package");
-        let url = self.endpoint_url(&path)?;
-        let req = self
-            .client
-            .get(url)
-            .timeout(TECHTREE_PACKAGE_DOWNLOAD_TIMEOUT)
-            .bearer_auth(&session.device_session_token)
-            .header(reqwest::header::ACCEPT, "application/gzip, application/octet-stream, */*");
-        let (status, mut resp) = self.send_checked(req).await?;
-        if status == 401 || status == 403 {
-            self.wipe_if_epoch(epoch_before);
-            return Err(RegentsAccountError::ChallengeRejected(
-                "Regents session was revoked; local token cleared.".into(),
-            ));
-        }
+        let (_, _, status, mut resp) = self.send_authed(
+            profile, reqwest::Method::GET, &path, None, Some(TECHTREE_PACKAGE_DOWNLOAD_TIMEOUT),
+            Some("application/gzip, application/octet-stream, */*"),
+        ).await?;
         if status == 409 {
-            return Err(RegentsAccountError::Protocol(
-                "This Techtree order package is not delivered yet.".into(),
-            ));
+            return Err(RegentsAccountError::Protocol("This Techtree order package is not delivered yet.".into()));
         }
         if status >= 400 {
             return Err(RegentsAccountError::Network(format!("{path} returned HTTP {status}")));
         }
 
-        let header_sha = resp
-            .headers()
-            .get("x-package-sha256")
-            .and_then(|v| v.to_str().ok())
-            .and_then(parse_sha256_hex)
-            .ok_or_else(|| {
-                RegentsAccountError::Protocol(
-                    "Downloaded Techtree package is missing a valid X-Package-SHA256 checksum header."
-                        .into(),
-                )
-            })?;
-        if let Some(ref exp) = expected_sha
-            && exp != &header_sha
-        {
+        let header_sha = resp.headers().get("x-package-sha256")
+            .and_then(|v| v.to_str().ok()).and_then(parse_sha256_hex)
+            .ok_or_else(|| RegentsAccountError::Protocol(
+                "Downloaded Techtree package is missing a valid X-Package-SHA256 checksum header.".into(),
+            ))?;
+        if expected_sha.as_ref().is_some_and(|exp| exp != &header_sha) {
             return Err(RegentsAccountError::Protocol(
                 "Downloaded Techtree package SHA-256 header did not match order digest.".into(),
             ));
         }
-        if resp.content_length().is_some_and(|len| len > MAX_TECHTREE_PACKAGE_BYTES as u64) {
-            return Err(RegentsAccountError::Protocol(
-                "Techtree package exceeded 32 MiB size limit.".into(),
-            ));
-        }
-        let header_filename = resp
-            .headers()
-            .get(reqwest::header::CONTENT_DISPOSITION)
+        let header_filename = resp.headers().get(reqwest::header::CONTENT_DISPOSITION)
             .and_then(|v| v.to_str().ok())
-            .and_then(|cd| {
-                cd.split("filename=").nth(1).map(|rest| {
-                    rest.split(';').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_owned()
-                })
-            });
+            .and_then(|cd| cd.split("filename=").nth(1))
+            .map(|r| r.split(';').next().unwrap_or("").trim().trim_matches(['"', '\'']).to_owned());
+        let bytes = IntegrationHttp::read_bounded(&mut resp, MAX_TECHTREE_PACKAGE_BYTES).await.map_err(|e| match e {
+            BoundedHttpError::Oversized => RegentsAccountError::Protocol("Techtree package exceeded 32 MiB size limit.".into()),
+            BoundedHttpError::Transport => RegentsAccountError::Protocol("Techtree package download stream interrupted.".into()),
+        })?;
 
-        let mut bytes = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| RegentsAccountError::Protocol(e.to_string()))? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_TECHTREE_PACKAGE_BYTES {
-                return Err(RegentsAccountError::Protocol(
-                    "Techtree package exceeded 32 MiB size limit.".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-
-        let filename = sanitize_package_filename(
-            preferred_filename.or(header_filename.as_deref()),
-            &safe_id,
-        );
-        let dest_dir_owned = dest_dir.to_path_buf();
-        let order_id_owned = safe_id;
+        let filename = sanitize_package_filename(preferred_filename.or(header_filename.as_deref()), &safe_id);
+        let (dest_dir_owned, order_id_owned) = (dest_dir.to_path_buf(), safe_id);
         tokio::task::spawn_blocking(move || {
             let computed_sha = hex_lower(digest::digest(&digest::SHA256, &bytes).as_ref());
             if computed_sha != header_sha {
@@ -1274,33 +1115,20 @@ impl RegentsAccountManager {
                     "Downloaded Techtree package failed X-Package-SHA256 verification.".into(),
                 ));
             }
-            if let Some(ref exp) = expected_sha
-                && (exp != &computed_sha || exp != &header_sha)
-            {
+            if expected_sha.as_ref().is_some_and(|exp| exp != &computed_sha || exp != &header_sha) {
                 return Err(RegentsAccountError::Protocol(
                     "Downloaded Techtree package SHA-256 did not match order digest.".into(),
                 ));
             }
             let final_path = save_verified_package_atomically(&dest_dir_owned, &filename, &bytes)?;
-            let final_name = final_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&filename)
-                .to_owned();
+            let final_name = final_path.file_name().and_then(|n| n.to_str()).unwrap_or(&filename).to_owned();
             Ok(RegentsTechtreeDownloadResult {
-                order_id: order_id_owned,
-                saved_path: final_path.to_string_lossy().into_owned(),
-                filename: final_name,
-                sha256: computed_sha,
-                size_bytes: bytes.len(),
+                order_id: order_id_owned, saved_path: final_path.to_string_lossy().into_owned(),
+                filename: final_name, sha256: computed_sha, size_bytes: bytes.len(),
             })
         })
         .await
-        .map_err(|e| {
-            RegentsAccountError::Io(std::io::Error::other(format!(
-                "Techtree package verification worker failed: {e}"
-            )))
-        })?
+        .map_err(|e| RegentsAccountError::Io(std::io::Error::other(format!("Techtree package verification worker failed: {e}"))))?
     }
     /// Disconnects the Regents account. Always wipes the local sealed session token first,
     /// and best-effort revokes the server token when `SecurityProfile` allows cloud integrations.

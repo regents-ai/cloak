@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::integration_kit::JsonParams;
 use super::{BLACKTHORN_PINNED_MPC_PARTIES, BlackthornError, sigstore};
 
 const POLICY_HASH_DOMAIN_PREFIX: &[u8] = b"bllm gateway policy v1\0";
@@ -85,134 +86,80 @@ pub struct BlackthornAttestationBundle {
     pub summary: String,
 }
 
-/// Computes the exact SHA-256 digest Arcium MPC parties sign over `policy.txt`:
-/// `SHA-256("bllm gateway policy v1\0" || policy_txt)`.
+/// Computes `SHA-256("bllm gateway policy v1\0" || policy_txt)`.
 pub fn compute_policy_sha256(policy_txt: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(POLICY_HASH_DOMAIN_PREFIX);
-    hasher.update(policy_txt);
-    hex::encode(hasher.finalize())
+    hex::encode(Sha256::new().chain_update(POLICY_HASH_DOMAIN_PREFIX).chain_update(policy_txt).finalize())
 }
 
 fn is_hex_len(raw: &str, expected_len: usize) -> bool {
     raw.len() == expected_len && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn parse_pinned_write(val: &str, kind: &str) -> Result<(), BlackthornError> {
+    let (_, digest) = val.split_once(':').ok_or_else(|| {
+        BlackthornError::PolicyParseError(format!("Blackthorn policy `{kind}=` line must use `addr:sha256` format."))
+    })?;
+    if !is_hex_len(digest.trim(), 64) {
+        return Err(BlackthornError::PolicyParseError(format!("Blackthorn policy contains a malformed `{kind}=` SHA-256 digest.")));
+    }
+    Ok(())
+}
+
 /// Parses `GET /v1/attestation/policy` plain-text format into a structured summary.
 pub fn parse_gateway_policy(policy_txt: &str) -> Result<BlackthornPolicySummary, BlackthornError> {
-    if policy_txt.trim().is_empty() {
-        return Err(BlackthornError::PolicyParseError(
-            "Blackthorn gateway policy text is empty.".into(),
-        ));
-    }
-    let mut gpu_root: Option<String> = None;
-    let mut secret_label: Option<String> = None;
-    let mut requires_measurements = false;
-    let mut pinned_program_writes = 0usize;
-    let mut pinned_launch_writes = 0usize;
-    let mut model_weights_sha256: Option<String> = None;
-    let mut memory_region_count = 0usize;
+    let parse_err = |msg: &str| BlackthornError::PolicyParseError(msg.into());
+    if policy_txt.trim().is_empty() { return Err(parse_err("Blackthorn gateway policy text is empty.")); }
+    let (mut gpu_root, mut secret_label, mut model_weights_sha256) = (None, None, None);
+    let (mut requires_measurements, mut pinned_program_writes, mut pinned_launch_writes, mut memory_region_count) = (false, 0, 0, 0);
 
-    for raw_line in policy_txt.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    for line in policy_txt.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if line == "measurements" {
             requires_measurements = true;
-            continue;
-        }
-        if let Some(val) = line.strip_prefix("root=") {
-            if gpu_root.is_some() {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy contains a duplicate `root=` digest.".into(),
-                ));
-            }
+        } else if let Some(val) = line.strip_prefix("root=") {
+            if gpu_root.is_some() { return Err(parse_err("Blackthorn policy contains a duplicate `root=` digest.")); }
             let trimmed = val.trim().to_ascii_lowercase();
             if !is_hex_len(&trimmed, 96) {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy `root=` must be a 96-hex SHA-384 GPU identity digest."
-                        .into(),
-                ));
+                return Err(parse_err("Blackthorn policy `root=` must be a 96-hex SHA-384 GPU identity digest."));
             }
             gpu_root = Some(trimmed);
         } else if let Some(val) = line.strip_prefix("secret=") {
             secret_label = val.rsplit(':').next().map(|s| s.trim().to_string());
         } else if let Some(val) = line.strip_prefix("program=") {
-            let Some((_, digest)) = val.split_once(':') else {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy `program=` line must use `addr:sha256` format.".into(),
-                ));
-            };
-            if !is_hex_len(digest.trim(), 64) {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy contains a malformed `program=` SHA-256 digest.".into(),
-                ));
-            }
+            parse_pinned_write(val, "program")?;
             pinned_program_writes += 1;
         } else if let Some(val) = line.strip_prefix("launch=") {
-            let Some((_, digest)) = val.split_once(':') else {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy `launch=` line must use `addr:sha256` format.".into(),
-                ));
-            };
-            if !is_hex_len(digest.trim(), 64) {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy contains a malformed `launch=` SHA-256 digest.".into(),
-                ));
-            }
+            parse_pinned_write(val, "launch")?;
             pinned_launch_writes += 1;
         } else if let Some(val) = line.strip_prefix("model=") {
-            if model_weights_sha256.is_some() {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy contains a duplicate `model=` digest.".into(),
-                ));
-            }
+            if model_weights_sha256.is_some() { return Err(parse_err("Blackthorn policy contains a duplicate `model=` digest.")); }
             let trimmed = val.trim().to_ascii_lowercase();
             if !is_hex_len(&trimmed, 64) {
-                return Err(BlackthornError::PolicyParseError(
-                    "Blackthorn policy `model=` must be a 64-hex SHA-256 weights tree digest."
-                        .into(),
-                ));
+                return Err(parse_err("Blackthorn policy `model=` must be a 64-hex SHA-256 weights tree digest."));
             }
             model_weights_sha256 = Some(trimmed);
         } else if line.contains(':') && line.contains('=') {
             memory_region_count += 1;
         }
     }
-
-    let Some(gpu_root_sha384) = gpu_root else {
-        return Err(BlackthornError::PolicyParseError(
-            "Blackthorn gateway policy is missing its pinned GPU `root=` digest.".into(),
-        ));
-    };
-
+    let gpu_root_sha384 = gpu_root.ok_or_else(|| parse_err("Blackthorn gateway policy is missing its pinned GPU `root=` digest."))?;
     Ok(BlackthornPolicySummary {
-        policy_sha256: compute_policy_sha256(policy_txt.as_bytes()),
-        gpu_root_sha384,
-        secret_label,
-        requires_measurements,
-        pinned_program_writes,
-        pinned_launch_writes,
-        model_weights_sha256,
-        memory_region_count,
+        policy_sha256: compute_policy_sha256(policy_txt.as_bytes()), gpu_root_sha384, secret_label,
+        requires_measurements, pinned_program_writes, pinned_launch_writes, model_weights_sha256, memory_region_count,
     })
 }
 
 fn extract_rekor_metadata(raw: &str) -> Option<(Option<i64>, Option<i64>)> {
     let val = serde_json::from_str::<Value>(raw).ok()?;
     val.as_object()?;
-    let entry = val
-        .pointer("/verificationMaterial/tlogEntries/0")
-        .or_else(|| val.pointer("/tlogEntries/0"));
-    Some((
-        entry.and_then(|e| sigstore::as_i64(&e["logIndex"])),
-        entry.and_then(|e| sigstore::as_i64(&e["integratedTime"])),
-    ))
+    let entry = val.pointer("/verificationMaterial/tlogEntries/0").or_else(|| val.pointer("/tlogEntries/0"));
+    Some((entry.and_then(|e| sigstore::as_i64(&e["logIndex"])), entry.and_then(|e| sigstore::as_i64(&e["integratedTime"]))))
 }
 
-/// Cross-verifies a live Blackthorn policy against `arcium-hq/blackthorn-transparency`'s
-/// `statement.json`, optional Sigstore proof, expected host, and pinned MPC roster.
+fn check(name: &str, ok: bool, detail: impl Into<String>) -> BlackthornVerifyCheck {
+    BlackthornVerifyCheck { name: name.into(), ok, detail: detail.into() }
+}
+
+/// Cross-verifies a live Blackthorn policy against `arcium-hq/blackthorn-transparency`.
 pub fn verify_policy_against_transparency(
     policy_txt: &str,
     statement_json: &str,
@@ -223,336 +170,150 @@ pub fn verify_policy_against_transparency(
     verified_at: String,
 ) -> Result<BlackthornAttestationBundle, BlackthornError> {
     let policy = parse_gateway_policy(policy_txt)?;
-    let raw_stmt: Value = serde_json::from_str(statement_json).map_err(|e| {
-        BlackthornError::VerificationFailed(format!(
-            "Invalid Blackthorn transparency statement JSON: {e}"
-        ))
-    })?;
+    let raw_stmt: Value = serde_json::from_str(statement_json)
+        .map_err(|e| BlackthornError::VerificationFailed(format!("Invalid Blackthorn transparency statement JSON: {e}")))?;
+    let p = JsonParams(&raw_stmt);
+    let lower_vec = |k: &str| p.str_vec(k).into_iter().map(|s| s.to_ascii_lowercase()).collect::<Vec<_>>();
     let stmt = BlackthornTransparencyStatement {
-        format: raw_stmt
-            .get("format")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        policy_sha256: raw_stmt
-            .get("policy_sha256")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase(),
-        parties: raw_stmt
-            .get("parties")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.to_ascii_lowercase())
-                    .collect()
-            })
+        format: p.opt_str_raw("format").unwrap_or("").into(),
+        policy_sha256: p.opt_str_raw("policy_sha256").unwrap_or("").to_ascii_lowercase(),
+        parties: lower_vec("parties"), hosts: p.str_vec("hosts"), models: lower_vec("models"),
+        model_names: raw_stmt.get("model_names").and_then(Value::as_object)
+            .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.to_ascii_lowercase(), s.into()))).collect())
             .unwrap_or_default(),
-        hosts: raw_stmt
-            .get("hosts")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        models: raw_stmt
-            .get("models")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(|s| s.to_ascii_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        model_names: raw_stmt
-            .get("model_names")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| {
-                        v.as_str().map(|s| (k.to_ascii_lowercase(), s.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        source_revision: raw_stmt
-            .get("source_revision")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        released: raw_stmt
-            .get("released")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        source_revision: p.opt_str_raw("source_revision").map(str::to_string),
+        released: p.opt_str_raw("released").map(str::to_string),
     };
-
-    let expected_parties: Vec<String> = pinned_parties
-        .unwrap_or(&BLACKTHORN_PINNED_MPC_PARTIES)
-        .iter()
-        .map(|p| p.to_ascii_lowercase())
-        .collect();
-
-    let format_ok = stmt.format == "blackthorn-release/1";
-    let digest_ok = stmt.policy_sha256 == policy.policy_sha256;
-    let host_ok = stmt
-        .hosts
-        .iter()
-        .any(|h| h.eq_ignore_ascii_case(expected_host));
     let mut actual_sorted = stmt.parties.clone();
     actual_sorted.sort();
-    let mut expected_sorted = expected_parties.clone();
+    let mut expected_sorted: Vec<_> = pinned_parties
+        .unwrap_or(&BLACKTHORN_PINNED_MPC_PARTIES)
+        .iter()
+        .map(|x| x.to_ascii_lowercase())
+        .collect();
     expected_sorted.sort();
+
+    let (format_ok, digest_ok) = (stmt.format == "blackthorn-release/1", stmt.policy_sha256 == policy.policy_sha256);
+    let host_ok = stmt.hosts.iter().any(|h| h.eq_ignore_ascii_case(expected_host));
     let roster_ok = !actual_sorted.is_empty() && actual_sorted == expected_sorted;
-    let model_ok = match &policy.model_weights_sha256 {
-        Some(m) => stmt.models.iter().any(|s| s == m),
-        None => false,
-    };
+    let model_ok = policy.model_weights_sha256.as_ref().is_some_and(|m| stmt.models.iter().any(|s| s == m));
     let engine_writes_ok = policy.pinned_program_writes > 0 && policy.pinned_launch_writes > 0;
+
     let full_bundle = sigstore_json.is_some_and(sigstore::is_full_sigstore_bundle);
-    // Only parsed metadata can skip proof verification. A truncated bundle must still fail.
-    let metadata = sigstore_json
-        .filter(|_| !full_bundle)
-        .and_then(extract_rekor_metadata);
+    let metadata = sigstore_json.filter(|_| !full_bundle).and_then(extract_rekor_metadata);
     let proof = sigstore_json.filter(|_| metadata.is_none());
-    let mut sigstore_signer = None;
-    let (mut rekor_log_index, mut rekor_integrated_time) = metadata.unwrap_or_default();
+    let (mut sigstore_signer, (mut rekor_log_index, mut rekor_integrated_time)) = (None, metadata.unwrap_or_default());
     let released = stmt.released.as_deref().unwrap_or("unknown");
     let sigstore_detail = if !format_ok || !digest_ok {
         "Statement format or policy digest mismatch. Sigstore verification skipped.".into()
     } else if let Some(raw) = proof {
         match sigstore::verify_sigstore_bundle(statement_json.as_bytes(), raw) {
-            Ok(verified) => {
-                sigstore_signer = Some(verified.signer_uri);
-                rekor_log_index = Some(verified.log_index);
-                rekor_integrated_time = Some(verified.integrated_time);
-                format!(
-                    "Rekor #{} (released {released}) · Fulcio signature, Merkle proof and checkpoint verified.",
-                    verified.log_index
-                )
+            Ok(v) => {
+                sigstore_signer = Some(v.signer_uri);
+                rekor_log_index = Some(v.log_index);
+                rekor_integrated_time = Some(v.integrated_time);
+                format!("Rekor #{} (released {released}) · Fulcio signature, Merkle proof and checkpoint verified.", v.log_index)
             }
             Err(err) => format!("Sigstore verification failed: {err}"),
         }
-    } else if let Some(index) = rekor_log_index {
-        format!("Unverified entry #{index} (released {released}) — JSON metadata only.")
+    } else if let Some(idx) = rekor_log_index {
+        format!("Unverified entry #{idx} (released {released}) — JSON metadata only.")
     } else {
         "Statement digest matched. No Sigstore proof was supplied.".into()
     };
-    let sigstore_verified = sigstore_signer.is_some();
-    let full_bundle_failed = proof.is_some() && !sigstore_verified;
-
-    let transparency_model_name = policy
-        .model_weights_sha256
-        .as_ref()
-        .and_then(|d| stmt.model_names.get(d).cloned());
+    let (sigstore_verified, full_bundle_failed) = (sigstore_signer.is_some(), proof.is_some() && sigstore_signer.is_none());
+    let transparency_model_name = policy.model_weights_sha256.as_ref().and_then(|d| stmt.model_names.get(d).cloned());
 
     let checks = vec![
-        BlackthornVerifyCheck {
-            name: "Gateway policy digest".into(),
-            ok: digest_ok,
-            detail: format!(
-                "SHA-256 {} ({} program + {} launch pinned writes)",
-                &policy.policy_sha256[..12],
-                policy.pinned_program_writes,
-                policy.pinned_launch_writes
-            ),
-        },
-        BlackthornVerifyCheck {
-            name: "MPC party roster".into(),
-            ok: roster_ok,
-            detail: if roster_ok {
-                format!(
-                    "All {} Ed25519 MPC parties match pinned Arcium roster (no CPU TEE)",
-                    stmt.parties.len()
-                )
-            } else {
-                format!(
-                    "Statement listed {} MPC parties that differ from pinned roster",
-                    stmt.parties.len()
-                )
-            },
-        },
-        BlackthornVerifyCheck {
-            name: "Host pinning".into(),
-            ok: host_ok,
-            detail: if host_ok {
-                format!("Host {expected_host} authorized in transparency statement")
-            } else {
-                format!("Host {expected_host} not listed in statement hosts")
-            },
-        },
-        BlackthornVerifyCheck {
-            name: "GPU firmware measurements".into(),
-            ok: policy.requires_measurements && engine_writes_ok,
-            detail: format!(
-                "GPU root {}… · measurements required: {}",
-                &policy.gpu_root_sha384[..12],
-                policy.requires_measurements
-            ),
-        },
-        BlackthornVerifyCheck {
-            name: "Model weights binding".into(),
-            ok: model_ok,
-            detail: match (&policy.model_weights_sha256, &transparency_model_name) {
-                (Some(d), Some(name)) => format!("{name} (sha256 tree {}…)", &d[..12]),
-                (Some(d), None) => format!("Weights digest {}…", &d[..12]),
-                (None, _) => "Policy did not pin a model weights digest".into(),
-            },
-        },
-        BlackthornVerifyCheck {
-            name: "Statement format".into(),
-            ok: format_ok,
-            detail: if format_ok {
-                "Matches expected `blackthorn-release/1` schema".into()
-            } else {
-                format!(
-                    "Unexpected statement format `{}` (expected `blackthorn-release/1`)",
-                    stmt.format
-                )
-            },
-        },
-        BlackthornVerifyCheck {
-            name: "Sigstore Rekor bundle".into(),
-            ok: sigstore_verified,
-            detail: sigstore_detail,
-        },
+        check("Gateway policy digest", digest_ok, format!(
+            "SHA-256 {} ({} program + {} launch pinned writes)",
+            &policy.policy_sha256[..12], policy.pinned_program_writes, policy.pinned_launch_writes
+        )),
+        check("MPC party roster", roster_ok, if roster_ok {
+            format!("All {} Ed25519 MPC parties match pinned Arcium roster (no CPU TEE)", stmt.parties.len())
+        } else {
+            format!("Statement listed {} MPC parties that differ from pinned roster", stmt.parties.len())
+        }),
+        check("Host pinning", host_ok, if host_ok {
+            format!("Host {expected_host} authorized in transparency statement")
+        } else {
+            format!("Host {expected_host} not listed in statement hosts")
+        }),
+        check("GPU firmware measurements", policy.requires_measurements && engine_writes_ok,
+            format!("GPU root {}… · measurements required: {}", &policy.gpu_root_sha384[..12], policy.requires_measurements)),
+        check("Model weights binding", model_ok, match (&policy.model_weights_sha256, &transparency_model_name) {
+            (Some(d), Some(name)) => format!("{name} (sha256 tree {}…)", &d[..12]),
+            (Some(d), None) => format!("Weights digest {}…", &d[..12]),
+            (None, _) => "Policy did not pin a model weights digest".into(),
+        }),
+        check("Statement format", format_ok, if format_ok {
+            "Matches expected `blackthorn-release/1` schema".into()
+        } else {
+            format!("Unexpected statement format `{}` (expected `blackthorn-release/1`)", stmt.format)
+        }),
+        check("Sigstore Rekor bundle", sigstore_verified, sigstore_detail),
     ];
 
-    let all_core_ok = format_ok
-        && digest_ok
-        && !full_bundle_failed
-        && host_ok
-        && roster_ok
-        && model_ok
-        && policy.requires_measurements
-        && engine_writes_ok;
+    let all_core_ok = format_ok && digest_ok && !full_bundle_failed && host_ok && roster_ok && model_ok
+        && policy.requires_measurements && engine_writes_ok;
+    let model_label = transparency_model_name.as_deref().unwrap_or("pinned weights");
     let trust_model_summary = if sigstore_verified {
         "Sigstore verified the Fulcio signer and Rekor proof. Blackthorn uses NVIDIA GPU CC and 3-party MPC with no CPU TEE."
     } else {
         "No verified Sigstore proof. Blackthorn uses NVIDIA GPU CC and 3-party MPC with no CPU TEE."
     };
-    let summary = if sigstore_verified && all_core_ok {
-        format!(
-            "Policy and Sigstore proof verified (Fulcio and Rekor) · NVIDIA GPU CC + 3-party MPC, no CPU TEE · {}",
-            transparency_model_name
-                .as_deref()
-                .unwrap_or("pinned weights")
-        )
-    } else if sigstore_verified {
-        "Sigstore verified the Fulcio signer and Rekor proof, but the gateway policy checks failed."
-            .into()
-    } else if all_core_ok {
-        format!(
-            "Policy digest & statement.json matched ({}-party MPC, {}…) · {}",
-            stmt.parties.len(),
-            &policy.policy_sha256[..10],
-            transparency_model_name
-                .as_deref()
-                .unwrap_or("pinned weights")
-        )
-    } else {
-        "Blackthorn policy verification failed.".into()
+    let summary = match (sigstore_verified, all_core_ok) {
+        (true, true) => format!(
+            "Policy and Sigstore proof verified (Fulcio and Rekor) · NVIDIA GPU CC + 3-party MPC, no CPU TEE · {model_label}"
+        ),
+        (true, false) => "Sigstore verified the Fulcio signer and Rekor proof, but the gateway policy checks failed.".into(),
+        (false, true) => format!(
+            "Policy digest & statement.json matched ({}-party MPC, {}…) · {model_label}",
+            stmt.parties.len(), &policy.policy_sha256[..10]
+        ),
+        (false, false) => "Blackthorn policy verification failed.".into(),
     };
-
     Ok(BlackthornAttestationBundle {
-        verified: all_core_ok,
-        verified_at,
-        host: expected_host.to_string(),
-        via_tor,
-        cpu_tee_in_trust_chain: false,
-        trust_model_summary: trust_model_summary.into(),
-        policy,
-        transparency_logged: format_ok && digest_ok && !full_bundle_failed,
-        transparency_release_date: stmt.released,
-        transparency_source_revision: stmt.source_revision,
-        transparency_model_name,
-        sigstore_verified,
-        sigstore_signer,
-        rekor_log_index,
-        rekor_integrated_time,
-        mpc_party_count: stmt.parties.len(),
-        mpc_roster_matches_pinned: roster_ok,
-        checks,
-        cli_checks: Vec::new(),
-        summary,
+        verified: all_core_ok, verified_at, host: expected_host.into(), via_tor, cpu_tee_in_trust_chain: false,
+        trust_model_summary: trust_model_summary.into(), policy, transparency_logged: format_ok && digest_ok && !full_bundle_failed,
+        transparency_release_date: stmt.released, transparency_source_revision: stmt.source_revision, transparency_model_name,
+        sigstore_verified, sigstore_signer, rekor_log_index, rekor_integrated_time,
+        mpc_party_count: stmt.parties.len(), mpc_roster_matches_pinned: roster_ok, checks, cli_checks: Vec::new(), summary,
     })
 }
 
-/// Parses structured `blackthorn verify --json` CLI output into check items.
-pub fn parse_blackthorn_cli_verify_json(
-    raw: &str,
-) -> Result<Vec<BlackthornVerifyCheck>, BlackthornError> {
-    parse_blackthorn_cli_verify_report(raw).map(|report| report.checks)
+pub fn parse_blackthorn_cli_verify_json(raw: &str) -> Result<Vec<BlackthornVerifyCheck>, BlackthornError> {
+    parse_blackthorn_cli_verify_report(raw).map(|r| r.checks)
 }
 
-pub fn parse_blackthorn_cli_verify_report(
-    raw: &str,
-) -> Result<BlackthornCliVerifyReport, BlackthornError> {
-    let val: Value = serde_json::from_str(raw.trim()).map_err(|e| {
-        BlackthornError::VerificationFailed(format!("Could not parse blackthorn verify JSON: {e}"))
-    })?;
-    let mut checks = Vec::new();
-    if let Some(arr) = val
-        .get("checks")
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array())
-    {
-        for item in arr {
-            let name = item
-                .get("title")
-                .or_else(|| item.get("name"))
-                .or_else(|| item.get("check"))
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("Check")
-                .to_string();
-            let ok = item
-                .get("ok")
-                .and_then(Value::as_bool)
-                .or_else(|| {
-                    item.get("status")
-                        .and_then(Value::as_str)
-                        .map(|s| s.eq_ignore_ascii_case("ok") || s.eq_ignore_ascii_case("pass"))
-                })
-                .unwrap_or(false);
-            let detail = item
-                .get("detail")
-                .or_else(|| item.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            checks.push(BlackthornVerifyCheck { name, ok, detail });
-        }
-    }
+pub fn parse_blackthorn_cli_verify_report(raw: &str) -> Result<BlackthornCliVerifyReport, BlackthornError> {
+    let val: Value = serde_json::from_str(raw.trim())
+        .map_err(|e| BlackthornError::VerificationFailed(format!("Could not parse blackthorn verify JSON: {e}")))?;
+    let checks: Vec<_> = val.get("checks").and_then(Value::as_array).or_else(|| val.as_array()).into_iter().flatten().map(|item| {
+        let name = ["title", "name", "check", "id"].iter().find_map(|k| item.get(*k).and_then(Value::as_str)).unwrap_or("Check");
+        let ok = item.get("ok").and_then(Value::as_bool)
+            .or_else(|| {
+                item.get("status")
+                    .and_then(Value::as_str)
+                    .map(|s| s.eq_ignore_ascii_case("ok") || s.eq_ignore_ascii_case("pass"))
+            })
+            .unwrap_or(false);
+        let detail = item.get("detail").or_else(|| item.get("message")).and_then(Value::as_str).unwrap_or("");
+        check(name, ok, detail)
+    }).collect();
     if checks.is_empty() {
-        return Err(BlackthornError::VerificationFailed(
-            "blackthorn verify --json returned no check entries.".into(),
-        ));
+        return Err(BlackthornError::VerificationFailed("blackthorn verify --json returned no check entries.".into()));
     }
     let verified = match val.get("verified") {
-        Some(value) => value.as_bool().ok_or_else(|| {
-            BlackthornError::VerificationFailed("Invalid Blackthorn verification result.".into())
-        })?,
-        None => checks.iter().all(|check| check.ok),
+        Some(v) => v.as_bool().ok_or_else(|| BlackthornError::VerificationFailed("Invalid Blackthorn verification result.".into()))?,
+        None => checks.iter().all(|c| c.ok),
     };
-    let field = |path: &str| {
-        val.pointer(path)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    };
+    let field = |path: &str| val.pointer(path).and_then(Value::as_str).map(str::to_string);
     Ok(BlackthornCliVerifyReport {
-        verified,
-        checks,
-        gpu_device_name: field("/gpu/device_name")
-            .or_else(|| field("/gpu/chip"))
-            .or_else(|| field("/gpu/device")),
-        driver_version: field("/measurements/driver_version"),
-        vbios_version: field("/measurements/vbios_version"),
-        policy_sha256: field("/policy/sha256"),
-        rekor_index: val.pointer("/log/rekor_index").and_then(sigstore::as_i64),
+        verified, checks,
+        gpu_device_name: field("/gpu/device_name").or_else(|| field("/gpu/chip")).or_else(|| field("/gpu/device")),
+        driver_version: field("/measurements/driver_version"), vbios_version: field("/measurements/vbios_version"),
+        policy_sha256: field("/policy/sha256"), rekor_index: val.pointer("/log/rekor_index").and_then(sigstore::as_i64),
     })
 }
 

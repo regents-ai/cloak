@@ -1,14 +1,11 @@
 //! Use Taskmarket's staging checks without retaining the owner's source path.
-use super::{invalid, key};
+use super::{invalid, key, text_scan_clean};
 use crate::storage::reject_symlink_path;
 use crate::taskmarket::{stage_and_check_artifact_bytes_with_options, verify_approval_freshness};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::{Path, PathBuf}};
 use uuid::Uuid;
 
 const MAX_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
@@ -21,56 +18,30 @@ pub struct Selection {
 }
 
 fn guess_mime_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("txt") => "text/plain",
-        Some("md" | "markdown") => "text/markdown",
-        Some("json") => "application/json",
-        Some("csv") => "text/csv",
-        Some("yaml" | "yml") => "text/yaml",
-        Some("toml") => "application/toml",
-        Some("xml") => "application/xml",
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
+    match path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("txt") => "text/plain", Some("md" | "markdown") => "text/markdown",
+        Some("json") => "application/json", Some("csv") => "text/csv",
+        Some("yaml" | "yml") => "text/yaml", Some("toml") => "application/toml",
+        Some("xml") => "application/xml", Some("pdf") => "application/pdf",
+        Some("png") => "image/png", Some("jpg" | "jpeg") => "image/jpeg",
         _ => "application/octet-stream",
     }
 }
 
 /// Reads owner-selected local files without following symlinks and encodes them for `Command::Stage`.
 pub fn read_selections_from_paths(paths: &[PathBuf]) -> io::Result<Vec<Selection>> {
-    if paths.is_empty() {
-        return Err(invalid("Choose files to stage."));
-    }
-    let mut remaining = MAX_STAGE_TOTAL_BYTES;
-    let mut out = Vec::with_capacity(paths.len());
+    if paths.is_empty() { return Err(invalid("Choose files to stage.")); }
+    let (mut remaining, mut out) = (MAX_STAGE_TOTAL_BYTES, Vec::with_capacity(paths.len()));
     for path in paths {
-        reject_symlink_path(path)
-            .map_err(|_| invalid("Choose ordinary files without symbolic links."))?;
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|_| invalid("Could not read one of the selected files."))?;
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            return Err(invalid("Invalid file name."));
-        };
+        reject_symlink_path(path).map_err(|_| invalid("Choose ordinary files without symbolic links."))?;
+        let meta = std::fs::symlink_metadata(path).map_err(|_| invalid("Could not read one of the selected files."))?;
+        let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| invalid("Invalid file name."))?;
         if !meta.is_file() || name.starts_with('.') || meta.len() > remaining as u64 {
-            return Err(invalid(
-                "Choose ordinary non-hidden files totaling under 8 MB.",
-            ));
+            return Err(invalid("Choose ordinary non-hidden files totaling under 8 MB."));
         }
-        let raw = std::fs::read(path)
-            .map_err(|_| invalid("Could not read one of the selected files."))?;
-        remaining = remaining
-            .checked_sub(raw.len())
-            .ok_or_else(|| invalid("Keep files under 8 MB in total."))?;
-        out.push(Selection {
-            name: name.to_owned(),
-            mime: guess_mime_type(path).to_owned(),
-            bytes: STANDARD.encode(&raw),
-        });
+        let raw = std::fs::read(path).map_err(|_| invalid("Could not read one of the selected files."))?;
+        remaining = remaining.checked_sub(raw.len()).ok_or_else(|| invalid("Keep files under 8 MB in total."))?;
+        out.push(Selection { name: name.to_owned(), mime: guess_mime_type(path).to_owned(), bytes: STANDARD.encode(&raw) });
     }
     Ok(out)
 }
@@ -87,43 +58,21 @@ pub(crate) struct Artifact {
 }
 
 impl Artifact {
-    pub fn redact(&mut self) {
-        self.content.clear();
-    }
+    pub fn redact(&mut self) { self.content.clear(); }
+    fn decode(&self, msg: &'static str) -> io::Result<Vec<u8>> { STANDARD.decode(&self.content).map_err(|_| invalid(msg)) }
 
     pub fn for_submission(&self, private_terms: &[String]) -> io::Result<serde_json::Value> {
-        if !self.review()? {
-            return Err(invalid(
-                "Remove flagged or unscanned files before submitting.",
-            ));
+        if !self.review()? { return Err(invalid("Remove flagged or unscanned files before submitting.")); }
+        let bytes = self.decode("Restage the saved files.")?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid("Only files Cloak can check as text can be submitted."))?;
+        if [self.name.as_str(), text].into_iter().any(|v| !text_scan_clean(v, MAX_STAGE_TOTAL_BYTES, private_terms, &[])) {
+            return Err(invalid("Remove sensitive data from the file and its name."));
         }
-        let bytes = STANDARD
-            .decode(&self.content)
-            .map_err(|_| invalid("Restage the saved files."))?;
-        let text = std::str::from_utf8(&bytes)
-            .map_err(|_| invalid("Only files Cloak can check as text can be submitted."))?;
-        for value in [self.name.as_str(), text] {
-            let review = crate::app_platform::guard_untrusted_text(
-                value,
-                8 * 1024 * 1024,
-                private_terms,
-                &[],
-            );
-            if !review.allowed || review.scrubbed_entity_count > 0 {
-                return Err(invalid("Remove sensitive data from the file and its name."));
-            }
-        }
-        Ok(serde_json::json!({
-            "name": self.name,
-            "mime_type": self.mime,
-            "content_base64": self.content
-        }))
+        Ok(serde_json::json!({ "name": self.name, "mime_type": self.mime, "content_base64": self.content }))
     }
 
     pub fn review(&self) -> io::Result<bool> {
-        let bytes = STANDARD
-            .decode(&self.content)
-            .map_err(|_| invalid("Restage this file."))?;
+        let bytes = self.decode("Restage this file.")?;
         if bytes.len() != self.size || hex::encode(Sha256::digest(bytes)) != self.digest {
             return Err(invalid("The staged file changed. Select it again."));
         }
@@ -131,56 +80,28 @@ impl Artifact {
     }
 }
 
-pub(crate) fn stage(
-    data_dir: &Path,
-    project: Option<Uuid>,
-    task: &str,
-    items: Vec<Selection>,
-) -> io::Result<Vec<Artifact>> {
-    let mut remaining: usize = 8 * 1024 * 1024;
-    let mut files = Vec::new();
+pub(crate) fn stage(data_dir: &Path, project: Option<Uuid>, task: &str, items: Vec<Selection>) -> io::Result<Vec<Artifact>> {
+    let (mut remaining, mut files) = (MAX_STAGE_TOTAL_BYTES, Vec::new());
     let folder = data_dir.join("visa/staging").join(key(project));
     reject_symlink_path(&folder)?;
     for selection in items {
-        let raw = STANDARD
-            .decode(&selection.bytes)
-            .map_err(|_| invalid("Unreadable file."))?;
-        remaining = remaining
-            .checked_sub(raw.len())
-            .ok_or_else(|| invalid("Keep files under 8 MB in total."))?;
+        let raw = STANDARD.decode(&selection.bytes).map_err(|_| invalid("Unreadable file."))?;
+        remaining = remaining.checked_sub(raw.len()).ok_or_else(|| invalid("Keep files under 8 MB in total."))?;
         let name = &selection.name;
         if Path::new(name).file_name().and_then(|s| s.to_str()) != Some(name)
-            || name.starts_with('.')
-            || name.contains('\\')
-            || name.len() > 255
+            || name.starts_with('.') || name.contains('\\') || name.len() > 255
             || files.iter().any(|f: &Artifact| f.name == *name)
         {
-            return Err(invalid(
-                "Choose distinct file names without folders or hidden files.",
-            ));
+            return Err(invalid("Choose distinct file names without folders or hidden files."));
         }
         let staged = stage_and_check_artifact_bytes_with_options(
-            &folder,
-            task,
-            &raw,
-            name,
-            &selection.mime,
-            "final",
-            &[],
-            &[],
-            &[],
-            true,
-        )
-        .map_err(|_| invalid("Could not stage the file for this task."))?;
+            &folder, task, &raw, name, &selection.mime, "final", &[], &[], &[], true,
+        ).map_err(|_| invalid("Could not stage the file for this task."))?;
         let checked = verify_approval_freshness(&staged, &staged.frozen_sha256);
-        // Only the just-created working copy is removed. The sealed journal owns the result.
         std::fs::remove_file(&staged.staged_path)?;
         let bytes = checked.map_err(|_| invalid("File changed during review. Select it again."))?;
         files.push(Artifact {
-            name: selection.name,
-            mime: selection.mime,
-            digest: staged.frozen_sha256,
-            size: bytes.len(),
+            name: selection.name, mime: selection.mime, digest: staged.frozen_sha256, size: bytes.len(),
             scrubbed: staged.metadata_scrubbed.is_some_and(|m| m.scrubbed),
             flagged: !staged.leak_scan.passed || staged.leak_scan.binary_unscanned,
             content: STANDARD.encode(bytes),

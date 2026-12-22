@@ -156,28 +156,15 @@ fn map_poidh_err(err: PoidhError) -> (u16, &'static str, String) {
 }
 
 fn effective_policy_epoch(ctx: &PoidhMcpContext<'_>, live: Option<u64>) -> u64 {
-    if ctx.policy_epoch > 0 {
-        ctx.policy_epoch
-    } else {
-        live.unwrap_or(0)
-    }
+    if ctx.policy_epoch > 0 { ctx.policy_epoch } else { live.unwrap_or(0) }
 }
 
-fn resolve_target_address(
-    explicit: Option<&str>,
-    data_dir: &Path,
-) -> Result<String, (u16, &'static str, String)> {
-    if let Some(a) = explicit {
-        return Ok(a.to_string());
-    }
-    poidh_wallet_status(data_dir).wallet_address.ok_or_else(|| {
-        (
-            400,
-            "wallet_not_created",
-            "Provide an 0x address or create a POIDH Work Wallet in Cloak -> Work -> POIDH -> Wallet first."
-                .into(),
-        )
-    })
+fn resolve_target_address(explicit: Option<&str>, data_dir: &Path) -> Result<String, (u16, &'static str, String)> {
+    if let Some(a) = explicit { return Ok(a.to_string()); }
+    poidh_wallet_status(data_dir).wallet_address.ok_or_else(|| (
+        400, "wallet_not_created",
+        "Provide an 0x address or create a POIDH Work Wallet in Cloak -> Work -> POIDH -> Wallet first.".into(),
+    ))
 }
 
 fn status_blocker(code: &str, message: impl Into<String>, next_step: impl Into<String>) -> Value {
@@ -185,36 +172,20 @@ fn status_blocker(code: &str, message: impl Into<String>, next_step: impl Into<S
 }
 
 pub async fn dispatch_poidh_mcp_tool(
-    name: &str,
-    args: &Value,
-    ctx: &PoidhMcpContext<'_>,
+    name: &str, args: &Value, ctx: &PoidhMcpContext<'_>,
 ) -> Result<Value, (u16, &'static str, String)> {
     use crate::integration_kit::{McpArgs, mcp_to_json as to_json};
     let a = McpArgs(args);
-    let req = |k: &str| {
-        a.opt_str_raw(k)
-            .ok_or_else(|| (400u16, "invalid_argument", format!("{k} is required")))
-    };
+    let req = |k: &str| a.opt_str_raw(k).ok_or_else(|| (400u16, "invalid_argument", format!("{k} is required")));
     let policy = PoidhRpcPolicy {
-        profile: ctx.security_profile,
-        offline: ctx.offline,
-        prefer_tor: ctx.prefer_tor,
-        tor_socks_proxy: ctx.tor_socks_proxy.map(str::to_string),
-        rpc_url_override: None,
-        allow_loopback_rpc_for_test: false,
+        profile: ctx.security_profile, offline: ctx.offline, prefer_tor: ctx.prefer_tor,
+        tor_socks_proxy: ctx.tor_socks_proxy.map(str::to_string), rpc_url_override: None, allow_loopback_rpc_for_test: false,
     };
     match name {
         "cloak_poidh_status" => {
-            let wallet = poidh_wallet_status(ctx.data_dir);
-            let pinning = poidh_pinning_status(ctx.data_dir);
-            let egress = evaluate_poidh_egress(
-                ctx.security_profile,
-                ctx.offline,
-                ctx.prefer_tor,
-                ctx.tor_socks_proxy,
-            );
-            let now = Utc::now();
-            let effective_epoch = effective_policy_epoch(ctx, wallet.live_policy_epoch);
+            let (wallet, pinning) = (poidh_wallet_status(ctx.data_dir), poidh_pinning_status(ctx.data_dir));
+            let egress = evaluate_poidh_egress(ctx.security_profile, ctx.offline, ctx.prefer_tor, ctx.tor_socks_proxy);
+            let (now, effective_epoch) = (Utc::now(), effective_policy_epoch(ctx, wallet.live_policy_epoch));
             let ops = list_poidh_ops(ctx.data_dir).unwrap_or_default();
             let drafts_count = list_poidh_drafts(ctx.data_dir).map(|d| d.len()).unwrap_or(0);
             let (mut pending_proposals, mut stale_proposals, mut inflight_ops) = (0usize, 0usize, 0usize);
@@ -223,60 +194,43 @@ pub async fn dispatch_poidh_mcp_tool(
                     inflight_ops += 1;
                 } else if op.status == PoidhOpStatus::Prepared && op.proposed_by.is_some() {
                     let expired = DateTime::parse_from_rfc3339(&op.expires_at_utc)
-                        .ok()
-                        .is_some_and(|exp| exp.with_timezone(&Utc) <= now);
-                    let drifted = op
-                        .policy_epoch
-                        .is_none_or(|e| e == 0 || (effective_epoch > 0 && e != effective_epoch));
-                    if expired || drifted {
-                        stale_proposals += 1;
-                    } else {
-                        pending_proposals += 1;
-                    }
+                        .ok().is_some_and(|exp| exp.with_timezone(&Utc) <= now);
+                    let drifted = op.policy_epoch.is_none_or(|e| e == 0 || (effective_epoch > 0 && e != effective_epoch));
+                    if expired || drifted { stale_proposals += 1; } else { pending_proposals += 1; }
                 }
             }
             let pinning_allowed = match pinning.provider {
-                Some(PoidhPinningProvider::LocalKubo) => {
-                    !ctx.offline && ctx.security_profile == SecurityProfile::PrivateCloud
-                }
+                Some(PoidhPinningProvider::LocalKubo) => !ctx.offline && ctx.security_profile == SecurityProfile::PrivateCloud,
                 Some(PoidhPinningProvider::PinataJwt) => egress.allowed,
                 None => false,
             };
-            let can_propose =
-                !ctx.is_remote && egress.allowed && wallet.configured && effective_epoch > 0;
+            let can_propose = !ctx.is_remote && egress.allowed && wallet.configured && effective_epoch > 0;
             let mut blockers: Vec<Value> = Vec::new();
             if !egress.allowed {
                 let next_step = match egress.code.as_str() {
-                    "offline_session_active" => {
-                        "Ask the user to turn off Strict Offline Session in Cloak."
-                    }
+                    "offline_session_active" => "Ask the user to turn off Strict Offline Session in Cloak.",
                     "tor_not_running" => "Ask the user to start Tor in Cloak before retrying.",
                     _ => "Ask the user to switch Cloak Security Profile to All modes (Private Cloud).",
                 };
                 blockers.push(status_blocker(
-                    &egress.code,
-                    egress.reason.clone().unwrap_or_else(|| "POIDH network access is blocked.".into()),
-                    next_step,
+                    &egress.code, egress.reason.clone().unwrap_or_else(|| "POIDH network access is blocked.".into()), next_step,
                 ));
             }
             if ctx.is_remote {
                 blockers.push(status_blocker(
                     "remote_caller_read_only",
                     "Remote MCP callers are limited to read-only POIDH inspection and URL preflight.",
-                    "Run from a local connected agent in Cloak to propose unsigned transactions \
-                     or inspect local proof files.",
+                    "Run from a local connected agent in Cloak to propose unsigned transactions or inspect local proof files.",
                 ));
             }
             if !wallet.configured {
                 blockers.push(status_blocker(
-                    "wallet_not_created",
-                    "No POIDH Work Wallet has been created yet.",
+                    "wallet_not_created", "No POIDH Work Wallet has been created yet.",
                     "Ask the user to open Cloak -> Work -> POIDH -> Wallet and click 'Create POIDH Wallet'.",
                 ));
             } else if effective_epoch == 0 && !ctx.is_remote {
                 blockers.push(status_blocker(
-                    "policy_epoch_uninitialized",
-                    "Live security policy epoch is not initialized yet.",
+                    "policy_epoch_uninitialized", "Live security policy epoch is not initialized yet.",
                     "Open Cloak once to sync live security posture, then retry cloak_poidh_propose_tx.",
                 ));
             }
@@ -284,8 +238,7 @@ pub async fn dispatch_poidh_mcp_tool(
                 blockers.push(status_blocker(
                     "pinning_not_configured",
                     "No IPFS pinning provider is configured (Pinata JWT or Local Kubo).",
-                    "Supply an existing https:// or ipfs:// proofUrl, or configure Pinata/Kubo \
-                     in Cloak -> Work -> POIDH -> Wallet.",
+                    "Supply an existing https:// or ipfs:// proofUrl, or configure Pinata/Kubo in Cloak -> Work -> POIDH -> Wallet.",
                 ));
             } else if !pinning_allowed {
                 blockers.push(status_blocker(
@@ -297,34 +250,19 @@ pub async fn dispatch_poidh_mcp_tool(
             let mut available_actions = vec!["cloak_poidh_status", "cloak_poidh_preflight_proof"];
             if egress.allowed {
                 available_actions.extend_from_slice(&[
-                    "cloak_poidh_list_bounties",
-                    "cloak_poidh_verify_bounty",
-                    "cloak_poidh_list_claims",
-                    "cloak_poidh_account_summary",
-                    "cloak_poidh_pending_withdrawals",
+                    "cloak_poidh_list_bounties", "cloak_poidh_verify_bounty", "cloak_poidh_list_claims",
+                    "cloak_poidh_account_summary", "cloak_poidh_pending_withdrawals",
                 ]);
             }
-            if can_propose {
-                available_actions.push("cloak_poidh_propose_tx");
-            }
+            if can_propose { available_actions.push("cloak_poidh_propose_tx"); }
             let include_balances = a.bool_or("includeBalances", false);
-            let mut balances_map = serde_json::Map::new();
-            let (mut unfunded_chains, mut withdrawable_chains) = (Vec::new(), Vec::new());
-            if include_balances
-                && egress.allowed
-                && let Some(addr) = wallet.wallet_address.as_deref()
-            {
+            let (mut balances_map, mut unfunded_chains, mut withdrawable_chains) = (serde_json::Map::new(), Vec::new(), Vec::new());
+            if include_balances && egress.allowed && let Some(addr) = wallet.wallet_address.as_deref() {
                 for net in PoidhNetwork::ALL {
                     if let Ok(bal) = query_poidh_wallet_balance(net, addr, &policy).await {
-                        if bal.balance_wei == "0" {
-                            unfunded_chains.push(net.slug());
-                        }
-                        if bal.has_withdrawable {
-                            withdrawable_chains.push(net.slug());
-                        }
-                        if let Ok(v) = serde_json::to_value(bal) {
-                            balances_map.insert(net.slug().to_string(), v);
-                        }
+                        if bal.balance_wei == "0" { unfunded_chains.push(net.slug()); }
+                        if bal.has_withdrawable { withdrawable_chains.push(net.slug()); }
+                        if let Ok(v) = serde_json::to_value(bal) { balances_map.insert(net.slug().to_string(), v); }
                     }
                 }
                 if unfunded_chains.len() == PoidhNetwork::ALL.len() {
@@ -355,25 +293,18 @@ pub async fn dispatch_poidh_mcp_tool(
             }))
         }
         "cloak_poidh_list_bounties" => {
-            let network = a
-                .opt_str("network")
-                .map(|raw| PoidhNetwork::parse_slug(raw).map_err(map_poidh_err))
-                .transpose()?;
+            let network = a.opt_str("network").map(|r| PoidhNetwork::parse_slug(r).map_err(map_poidh_err)).transpose()?;
             let sort = match a.opt_str_raw("sort").unwrap_or("newest") {
                 "highestReward" => PoidhFeedSort::HighestReward,
                 "zeroClaimsFirst" => PoidhFeedSort::ZeroClaimsFirst,
                 _ => PoidhFeedSort::Newest,
             };
             let filter = PoidhFeedFilter {
-                query: a.opt_str_raw("query").map(str::to_string),
-                network,
-                solo_only: a.bool_or("soloOnly", false),
-                open_only: a.bool_or("openOnly", false),
-                zero_claims_only: a.bool_or("zeroClaimsOnly", false),
-                sort,
+                query: a.opt_str_raw("query").map(str::to_string), network,
+                solo_only: a.bool_or("soloOnly", false), open_only: a.bool_or("openOnly", false),
+                zero_claims_only: a.bool_or("zeroClaimsOnly", false), sort,
                 limit: a.opt_u64("limit").map(|n| (n as usize).clamp(1, 100)),
-                cursor: a.opt_str_raw("cursor").map(str::to_string),
-                base_url_override: None,
+                cursor: a.opt_str_raw("cursor").map(str::to_string), base_url_override: None,
             };
             to_json(fetch_poidh_bounties_feed(&filter, &policy).await.map_err(map_poidh_err)?)
         }
@@ -384,29 +315,18 @@ pub async fn dispatch_poidh_mcp_tool(
                 amount_wei: a.opt_str_raw("expectedAmountWei").map(str::to_string),
                 stage: a.opt_str_raw("expectedStage").map(str::to_string),
             };
-            let has_exp = expected.issuer.is_some()
-                || expected.amount_wei.is_some()
-                || expected.stage.is_some();
-            to_json(
-                verify_bounty_on_chain(&id, has_exp.then_some(&expected), &policy)
-                    .await
-                    .map_err(map_poidh_err)?,
-            )
+            let has_exp = expected.issuer.is_some() || expected.amount_wei.is_some() || expected.stage.is_some();
+            to_json(verify_bounty_on_chain(&id, has_exp.then_some(&expected), &policy).await.map_err(map_poidh_err)?)
         }
         "cloak_poidh_list_claims" => {
             let offset = a.opt_u64("offset").unwrap_or(0);
             let id = PoidhCanonicalId::parse_link(req("url")?).map_err(map_poidh_err)?;
-            let on_chain_claims =
-                query_bounty_claims_on_chain(&id, offset, &policy).await.map_err(map_poidh_err)?;
-            let indexed_claims = fetch_poidh_bounty_detail(&id, None, &policy)
-                .await
-                .ok()
-                .and_then(|(v, _)| v.get("claims").cloned())
-                .unwrap_or_else(|| json!([]));
+            let on_chain_claims = query_bounty_claims_on_chain(&id, offset, &policy).await.map_err(map_poidh_err)?;
+            let indexed_claims = fetch_poidh_bounty_detail(&id, None, &policy).await.ok()
+                .and_then(|(v, _)| v.get("claims").cloned()).unwrap_or_else(|| json!([]));
             Ok(json!({
                 "bountyUrl": id.canonical_url, "network": id.network, "contractId": id.contract_id,
-                "offset": offset, "onChainClaims": on_chain_claims, "indexedClaims": indexed_claims,
-                "readOnly": true,
+                "offset": offset, "onChainClaims": on_chain_claims, "indexedClaims": indexed_claims, "readOnly": true,
             }))
         }
         "cloak_poidh_account_summary" => {
@@ -426,84 +346,58 @@ pub async fn dispatch_poidh_mcp_tool(
             }
             if ctx.is_remote && file_path.is_some() {
                 return Err((
-                    403,
-                    "remote_host_path_forbidden",
-                    "Reading local host proof files by path is not permitted over Remote MCP Bridge."
-                        .into(),
+                    403, "remote_host_path_forbidden",
+                    "Reading local host proof files by path is not permitted over Remote MCP Bridge.".into(),
                 ));
             }
             let url_report = proof_url.map(|u| validate_proof_url(u).map_err(map_poidh_err)).transpose()?;
-            let file_report = file_path
-                .map(|p| {
-                    preflight_proof_file(
-                        ctx.data_dir,
-                        Path::new(p),
-                        ctx.private_terms,
-                        ctx.private_corpus,
-                        None,
-                    )
+            let file_report = file_path.map(|p| {
+                preflight_proof_file(ctx.data_dir, Path::new(p), ctx.private_terms, ctx.private_corpus, None)
                     .map_err(map_poidh_err)
-                })
-                .transpose()?;
+            }).transpose()?;
             Ok(json!({ "urlReport": url_report, "fileReport": file_report, "uploaded": false }))
         }
         "cloak_poidh_propose_tx" => {
             if ctx.is_remote {
                 return Err((
-                    403,
-                    "remote_propose_forbidden",
-                    "POIDH transaction proposals are only permitted for local connected agents."
-                        .into(),
+                    403, "remote_propose_forbidden",
+                    "POIDH transaction proposals are only permitted for local connected agents.".into(),
                 ));
             }
-            let action_val = args
-                .get("action")
-                .cloned()
+            let action_val = args.get("action").cloned()
                 .ok_or_else(|| (400, "invalid_argument", "action object is required".into()))?;
             let action: PoidhTxAction = serde_json::from_value(action_val)
                 .map_err(|e| (400, "invalid_argument", format!("Invalid POIDH action payload: {e}")))?;
-            let rationale = a.opt_str("rationale").ok_or_else(|| {
-                (400, "invalid_argument", "rationale is required for human approval review".into())
-            })?;
+            let rationale = a.opt_str("rationale")
+                .ok_or_else(|| (400, "invalid_argument", "rationale is required for human approval review".into()))?;
             let proposer = a.opt_str("proposedBy").or(ctx.app_name).unwrap_or("Connected Agent");
             let wallet = poidh_wallet_status(ctx.data_dir);
             if !wallet.configured {
                 return Err((
-                    400,
-                    "wallet_not_created",
+                    400, "wallet_not_created",
                     "No POIDH Work Wallet exists yet. Open Cloak -> Work -> POIDH -> Wallet \
-                     and click 'Create POIDH Wallet', then retry."
-                        .into(),
+                     and click 'Create POIDH Wallet', then retry.".into(),
                 ));
             }
             let effective_epoch = effective_policy_epoch(ctx, wallet.live_policy_epoch);
             if effective_epoch == 0 {
                 return Err((
-                    409,
-                    "policy_epoch_uninitialized",
+                    409, "policy_epoch_uninitialized",
                     "Cloak live security posture is not initialized yet. Open Cloak once so \
-                     PolicyEpoch is synced, then retry."
-                        .into(),
+                     PolicyEpoch is synced, then retry.".into(),
                 ));
             }
             let req = PoidhPrepareTxRequest {
-                data_dir: ctx.data_dir,
-                action,
-                policy: &policy,
-                private_terms: ctx.private_terms,
-                private_corpus: ctx.private_corpus,
+                data_dir: ctx.data_dir, action, policy: &policy,
+                private_terms: ctx.private_terms, private_corpus: ctx.private_corpus,
             };
-            let op = prepare_poidh_tx_proposal(&req, proposer, rationale, effective_epoch)
-                .await
-                .map_err(map_poidh_err)?;
+            let op = prepare_poidh_tx_proposal(&req, proposer, rationale, effective_epoch).await.map_err(map_poidh_err)?;
             Ok(json!({
                 "status": "awaiting_human_approval", "canSign": false, "submitted": false,
                 "opId": op.op_id, "actionKind": op.action_kind, "actionLabel": op.action_label,
                 "network": op.network, "reviewedIntentHash": op.reviewed_intent_hash,
-                "summaryLines": op.summary_lines, "expiresAtUtc": op.expires_at_utc,
-                "proposedBy": op.proposed_by,
-                "message": "Simulated and queued for human review & Touch ID approval in \
-                            Cloak -> Work -> POIDH.",
+                "summaryLines": op.summary_lines, "expiresAtUtc": op.expires_at_utc, "proposedBy": op.proposed_by,
+                "message": "Simulated and queued for human review & Touch ID approval in Cloak -> Work -> POIDH.",
             }))
         }
         _ => Err((404, "unknown_tool", format!("Unknown POIDH MCP tool '{name}'."))),

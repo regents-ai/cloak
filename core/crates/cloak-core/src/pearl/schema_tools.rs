@@ -40,20 +40,31 @@ fn push_err(errors: &mut Vec<SchemaValidationError>, path: impl Into<String>, me
 }
 
 fn count_matching_branches(value: &Value, branches: &[Value], path: &str, depth: usize) -> usize {
-    branches
-        .iter()
-        .filter(|sub| {
-            let mut tmp = Vec::new();
-            validate_node(value, sub, path, depth + 1, &mut tmp);
-            tmp.is_empty()
-        })
-        .count()
+    branches.iter().filter(|sub| {
+        let mut tmp = Vec::new();
+        validate_node(value, sub, path, depth + 1, &mut tmp);
+        tmp.is_empty()
+    }).count()
+}
+
+fn check_len_bounds(
+    obj: &Map<String, Value>,
+    len: u64,
+    (min_k, max_k, label): (&str, &str, &str),
+    path: &str,
+    errors: &mut Vec<SchemaValidationError>,
+) {
+    if let Some(min) = obj.get(min_k).and_then(Value::as_u64) && len < min {
+        push_err(errors, path, format!("{label} {len} < {min_k} {min}."));
+    }
+    if let Some(max) = obj.get(max_k).and_then(Value::as_u64) && len > max {
+        push_err(errors, path, format!("{label} {len} > {max_k} {max}."));
+    }
 }
 
 fn validate_node(value: &Value, schema: &Value, path: &str, depth: usize, errors: &mut Vec<SchemaValidationError>) {
     if depth > MAX_SCHEMA_DEPTH {
-        push_err(errors, path, format!("Schema nesting exceeded maximum depth ({MAX_SCHEMA_DEPTH})."));
-        return;
+        return push_err(errors, path, format!("Schema nesting exceeded maximum depth ({MAX_SCHEMA_DEPTH})."));
     }
     let Some(obj) = schema.as_object() else {
         if schema == &Value::Bool(false) {
@@ -68,8 +79,7 @@ fn validate_node(value: &Value, schema: &Value, path: &str, depth: usize, errors
             _ => true,
         };
         if !ok {
-            push_err(errors, path, format!("Expected JSON type {expected_type}."));
-            return;
+            return push_err(errors, path, format!("Expected JSON type {expected_type}."));
         }
     }
     if obj.get("const").is_some_and(|c| value != c) {
@@ -79,13 +89,7 @@ fn validate_node(value: &Value, schema: &Value, path: &str, depth: usize, errors
         push_err(errors, path, "Value is not in schema enum.");
     }
     if let Some(s) = value.as_str() {
-        let len = s.chars().count() as u64;
-        if let Some(min) = obj.get("minLength").and_then(Value::as_u64) && len < min {
-            push_err(errors, path, format!("String length {len} < minLength {min}."));
-        }
-        if let Some(max) = obj.get("maxLength").and_then(Value::as_u64) && len > max {
-            push_err(errors, path, format!("String length {len} > maxLength {max}."));
-        }
+        check_len_bounds(obj, s.chars().count() as u64, ("minLength", "maxLength", "String length"), path, errors);
         if let Some(pat) = obj.get("pattern").and_then(Value::as_str) {
             if pat.len() > MAX_SCHEMA_PATTERN_LEN {
                 push_err(errors, path, format!("Schema pattern exceeds {MAX_SCHEMA_PATTERN_LEN} bytes (rejected)."));
@@ -124,13 +128,7 @@ fn validate_node(value: &Value, schema: &Value, path: &str, depth: usize, errors
         }
     }
     if let Some(arr) = value.as_array() {
-        let len = arr.len() as u64;
-        if let Some(min) = obj.get("minItems").and_then(Value::as_u64) && len < min {
-            push_err(errors, path, format!("Array length {len} < minItems {min}."));
-        }
-        if let Some(max) = obj.get("maxItems").and_then(Value::as_u64) && len > max {
-            push_err(errors, path, format!("Array length {len} > maxItems {max}."));
-        }
+        check_len_bounds(obj, arr.len() as u64, ("minItems", "maxItems", "Array length"), path, errors);
         if let Some(item_schema) = obj.get("items") {
             for (idx, item) in arr.iter().enumerate() {
                 validate_node(item, item_schema, &format!("{path}[{idx}]"), depth + 1, errors);
@@ -225,11 +223,7 @@ fn canonicalize_value(v: &Value) -> Value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
             keys.sort();
-            let mut out = Map::new();
-            for k in keys {
-                out.insert(k.clone(), canonicalize_value(&map[k]));
-            }
-            Value::Object(out)
+            Value::Object(keys.into_iter().map(|k| (k.clone(), canonicalize_value(&map[k]))).collect())
         }
         Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_value).collect()),
         other => other.clone(),
@@ -237,8 +231,7 @@ fn canonicalize_value(v: &Value) -> Value {
 }
 
 fn classify_tool_risk(name: &str, canonical_args: &str) -> ToolRiskTier {
-    let low = name.to_ascii_lowercase();
-    let args_low = canonical_args.to_ascii_lowercase();
+    let (low, args_low) = (name.to_ascii_lowercase(), canonical_args.to_ascii_lowercase());
     const HIGH: &[&str] = &[
         "exec", "shell", "bash", "terminal", "delete", "rm", "drop", "transfer",
         "send_payment", "sign", "publish", "deploy", "sudo", "chmod", "chown", "curl", "wget",
@@ -250,10 +243,7 @@ fn classify_tool_risk(name: &str, canonical_args: &str) -> ToolRiskTier {
         "write", "edit", "create", "update", "patch", "save", "set_",
         "put_", "post_", "commit", "push", "install", "move", "rename", "run",
     ];
-    if MUTATING.iter().any(|k| low.contains(k)) {
-        return ToolRiskTier::Mutating;
-    }
-    ToolRiskTier::ReadOnly
+    if MUTATING.iter().any(|k| low.contains(k)) { ToolRiskTier::Mutating } else { ToolRiskTier::ReadOnly }
 }
 
 pub fn canonicalize_and_gate_tool_call(
@@ -280,13 +270,19 @@ pub fn canonicalize_and_gate_tool_call(
     if let Some(schema) = declared_schema {
         let res = validate_json_against_schema(&parsed, schema);
         if !res.valid {
-            return gate_blocked(clean_name, canonical, ToolRiskTier::HighRisk, "Tool call arguments failed local JSON Schema validation.", res.errors, Vec::new());
+            return gate_blocked(
+                clean_name, canonical, ToolRiskTier::HighRisk,
+                "Tool call arguments failed local JSON Schema validation.", res.errors, Vec::new(),
+            );
         }
     }
     let secret_kinds: Vec<String> = PrivacyShield::detect_secrets(&canonical).into_iter().map(|s| s.kind).collect();
     if !secret_kinds.is_empty() {
         let reason = format!("Blocked secret-bearing tool arguments ({}).", secret_kinds.join(", "));
-        return gate_blocked(clean_name, "[redacted — contains detected secret]", ToolRiskTier::SecretBearing, reason, Vec::new(), secret_kinds);
+        return gate_blocked(
+            clean_name, "[redacted — contains detected secret]", ToolRiskTier::SecretBearing,
+            reason, Vec::new(), secret_kinds,
+        );
     }
     let risk_tier = classify_tool_risk(&clean_name, &canonical);
     let decision = match risk_tier {
@@ -298,22 +294,16 @@ pub fn canonicalize_and_gate_tool_call(
         ToolRiskTier::SecretBearing => ToolApprovalDecision::Blocked { reason: "Secret-bearing tool call blocked.".into() },
     };
     ToolCallGateResult {
-        tool_name: clean_name,
-        canonical_args_json: canonical,
-        risk_tier,
-        decision,
-        schema_errors: Vec::new(),
-        detected_secret_kinds: Vec::new(),
+        tool_name: clean_name, canonical_args_json: canonical, risk_tier, decision,
+        schema_errors: Vec::new(), detected_secret_kinds: Vec::new(),
     }
 }
 
 /// Strictly allows inline base64 data URIs for local vision attachments; rejects arbitrary remote URLs.
 pub fn validate_vision_image_data_uri(uri: &str) -> Result<(), PearlError> {
     const ALLOWED: &[&str] = &[
-        "data:image/png;base64,",
-        "data:image/jpeg;base64,",
-        "data:image/webp;base64,",
-        "data:image/gif;base64,",
+        "data:image/png;base64,", "data:image/jpeg;base64,",
+        "data:image/webp;base64,", "data:image/gif;base64,",
     ];
     let trimmed = uri.trim();
     let Some(prefix) = ALLOWED.iter().find(|p| trimmed.starts_with(*p)) else {

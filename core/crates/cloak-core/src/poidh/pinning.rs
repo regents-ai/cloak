@@ -167,41 +167,23 @@ pub fn clear_poidh_pinning_config(data_dir: &Path) -> Result<PoidhPinningStatus,
     let path = pinning_seal_path(data_dir);
     crate::app_platform::reject_symlink_path(&path)
         .map_err(|e| PoidhError::Journal(format!("Refused symlinked POIDH pinning config: {e}")))?;
-    match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(PoidhError::Journal(format!("Could not remove pinning config: {e}"))),
-    }
+    crate::storage::remove_file_if_exists(&path)
+        .map_err(|e| PoidhError::Journal(format!("Could not remove pinning config: {e}")))?;
     Ok(poidh_pinning_status(data_dir))
 }
 
 fn sanitize_upload_filename(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
-    let filtered: String = base
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '-' | '_'))
-        .collect();
+    let filtered: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '.' | '-' | '_')).collect();
     let clean: String = filtered.trim_start_matches('.').chars().take(96).collect();
-    if clean.is_empty() {
-        "proof.bin".to_string()
-    } else {
-        clean
-    }
+    if clean.is_empty() { "proof.bin".into() } else { clean }
 }
 
-fn build_single_file_multipart(
-    boundary: &str,
-    field_name: &str,
-    file_name: &str,
-    content_type: &str,
-    payload: &[u8],
-) -> Vec<u8> {
+fn build_single_file_multipart(boundary: &str, field: &str, file: &str, ct: &str, payload: &[u8]) -> Vec<u8> {
     let mut body = Vec::with_capacity(payload.len() + 256);
     body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{file_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
-        )
-        .as_bytes(),
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{file}\"\r\nContent-Type: {ct}\r\n\r\n")
+            .as_bytes(),
     );
     body.extend_from_slice(payload);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -211,9 +193,7 @@ fn build_single_file_multipart(
 fn validate_cid(raw: &str) -> Result<String, PoidhError> {
     let cid = raw.trim();
     if cid.len() < 16 || cid.len() > 128 || !cid.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(PoidhError::RpcDecode(
-            "IPFS pinning provider returned an invalid CID.".into(),
-        ));
+        return Err(PoidhError::RpcDecode("IPFS pinning provider returned an invalid CID.".into()));
     }
     Ok(cid.to_string())
 }
@@ -222,136 +202,68 @@ async fn read_pin_cid(
     mut resp: reqwest::Response, cid_field: &str, label: &str, reject_hint: &str,
 ) -> Result<String, PoidhError> {
     if !resp.status().is_success() {
-        return Err(PoidhError::RpcUnavailable(format!(
-            "{label} rejected with HTTP {}. {reject_hint}", resp.status().as_u16()
-        )));
+        return Err(PoidhError::RpcUnavailable(format!("{label} rejected with HTTP {}. {reject_hint}", resp.status().as_u16())));
     }
     let raw = read_poidh_bounded(
         &mut resp, MAX_PINNING_RESPONSE_BYTES,
         || PoidhError::RpcDecode(format!("{label} response oversized.")),
         &format!("{label} stream interrupted."),
-    )
-    .await?;
+    ).await?;
     let val: Value = serde_json::from_slice(&raw)
         .map_err(|e| PoidhError::RpcDecode(format!("Invalid {label} response: {e}")))?;
-    validate_cid(
-        val.get(cid_field).and_then(Value::as_str)
-            .ok_or_else(|| PoidhError::RpcDecode(format!("{label} response missing {cid_field}.")))?,
-    )
+    validate_cid(val.get(cid_field).and_then(Value::as_str)
+        .ok_or_else(|| PoidhError::RpcDecode(format!("{label} response missing {cid_field}.")))?)
 }
 
-struct PinTarget<'a> {
-    url: &'a str,
-    bearer: Option<&'a str>,
-    cid_field: &'a str,
-    label: &'a str,
-    reject_hint: &'a str,
-}
+struct PinTarget<'a> { url: &'a str, bearer: Option<&'a str>, cid_field: &'a str, label: &'a str, reject_hint: &'a str }
 
 async fn post_multipart_pin(
-    client: &reqwest::Client,
-    target: &PinTarget<'_>,
-    file_name: &str,
-    mime_type: &str,
-    payload: &[u8],
+    client: &reqwest::Client, target: &PinTarget<'_>, file_name: &str, mime_type: &str, payload: &[u8],
 ) -> Result<String, PoidhError> {
     let boundary = format!("CloakIpfs{}", uuid::Uuid::new_v4().simple());
     let body = build_single_file_multipart(&boundary, "file", file_name, mime_type, payload);
-    let mut req = client
-        .post(target.url)
-        .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
-        .body(body);
-    if let Some(jwt) = target.bearer {
-        req = req.header("Authorization", format!("Bearer {jwt}"));
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| PoidhError::RpcUnavailable(format!("{} failed: {e}", target.label)))?;
+    let mut req = client.post(target.url).header("Content-Type", format!("multipart/form-data; boundary={boundary}")).body(body);
+    if let Some(jwt) = target.bearer { req = req.header("Authorization", format!("Bearer {jwt}")); }
+    let resp = req.send().await.map_err(|e| PoidhError::RpcUnavailable(format!("{} failed: {e}", target.label)))?;
     read_pin_cid(resp, target.cid_field, target.label, target.reject_hint).await
 }
 
-fn claim_metadata_object(claim_name: &str, claim_desc: &str, media_cid: &str) -> Value {
-    json!({
-        "name": claim_name,
-        "description": claim_desc,
-        "image": format!("ipfs://{media_cid}"),
-        "external_url": "https://poidh.xyz/"
-    })
+fn claim_metadata_object(name: &str, desc: &str, media_cid: &str) -> Value {
+    json!({ "name": name, "description": desc, "image": format!("ipfs://{media_cid}"), "external_url": "https://poidh.xyz/" })
 }
 
 async fn pin_via_pinata(
-    client: &reqwest::Client,
-    jwt: &str,
-    file_name: &str,
-    mime_type: &str,
-    scrubbed_bytes: &[u8],
-    claim_name: &str,
-    claim_desc: &str,
+    client: &reqwest::Client, jwt: &str, file_name: &str, mime_type: &str,
+    scrubbed_bytes: &[u8], claim_name: &str, claim_desc: &str,
 ) -> Result<(String, String), PoidhError> {
     let safe_name = sanitize_upload_filename(file_name);
     let target = PinTarget {
-        url: PINATA_PIN_FILE_URL,
-        bearer: Some(jwt),
-        cid_field: "IpfsHash",
-        label: "Pinata file upload",
-        reject_hint: "Check your JWT permissions.",
+        url: PINATA_PIN_FILE_URL, bearer: Some(jwt), cid_field: "IpfsHash",
+        label: "Pinata file upload", reject_hint: "Check your JWT permissions.",
     };
     let media_cid = post_multipart_pin(client, &target, &safe_name, mime_type, scrubbed_bytes).await?;
     let payload = json!({
         "pinataContent": claim_metadata_object(claim_name, claim_desc, &media_cid),
         "pinataMetadata": { "name": format!("poidh-claim-{safe_name}.json") }
     });
-    let meta_resp = client
-        .post(PINATA_PIN_JSON_URL)
-        .header("Authorization", format!("Bearer {jwt}"))
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| PoidhError::RpcUnavailable(format!("Pinata metadata upload failed: {e}")))?;
-    let metadata_cid = read_pin_cid(meta_resp, "IpfsHash", "Pinata metadata upload", "").await?;
-    Ok((media_cid, metadata_cid))
+    let meta_resp = client.post(PINATA_PIN_JSON_URL).header("Authorization", format!("Bearer {jwt}")).json(&payload)
+        .send().await.map_err(|e| PoidhError::RpcUnavailable(format!("Pinata metadata upload failed: {e}")))?;
+    Ok((media_cid, read_pin_cid(meta_resp, "IpfsHash", "Pinata metadata upload", "").await?))
 }
 
 async fn pin_via_kubo(
-    kubo_base: &str,
-    file_name: &str,
-    mime_type: &str,
-    scrubbed_bytes: &[u8],
-    claim_name: &str,
-    claim_desc: &str,
+    kubo_base: &str, file_name: &str, mime_type: &str, scrubbed_bytes: &[u8], claim_name: &str, claim_desc: &str,
 ) -> Result<(String, String), PoidhError> {
-    let client = crate::integration_kit::IntegrationHttp::loopback(
-        None,
-        Duration::from_secs(30),
-        Some("Regents-Cloak-POIDH/3"),
-    )
-    .map_err(|e| PoidhError::RpcUnavailable(format!("Could not create local IPFS client: {e}")))?;
+    let client = crate::integration_kit::IntegrationHttp::loopback(None, Duration::from_secs(30), Some("Regents-Cloak-POIDH/3"))
+        .map_err(|e| PoidhError::RpcUnavailable(format!("Could not create local IPFS client: {e}")))?;
     let add_url = format!("{kubo_base}/api/v0/add?pin=true&cid-version=1");
     let safe_name = sanitize_upload_filename(file_name);
-    let media_target = PinTarget {
-        url: &add_url,
-        bearer: None,
-        cid_field: "Hash",
-        label: "Local IPFS upload",
-        reject_hint: "",
-    };
-    let media_cid =
-        post_multipart_pin(&client, &media_target, &safe_name, mime_type, scrubbed_bytes).await?;
-    let metadata_bytes = serde_json::to_vec(&claim_metadata_object(claim_name, claim_desc, &media_cid))
+    let media_target = PinTarget { url: &add_url, bearer: None, cid_field: "Hash", label: "Local IPFS upload", reject_hint: "" };
+    let media_cid = post_multipart_pin(&client, &media_target, &safe_name, mime_type, scrubbed_bytes).await?;
+    let meta_bytes = serde_json::to_vec(&claim_metadata_object(claim_name, claim_desc, &media_cid))
         .map_err(|e| PoidhError::Journal(format!("Could not serialize claim metadata: {e}")))?;
-    let meta_target = PinTarget {
-        label: "Local IPFS metadata pin",
-        ..media_target
-    };
-    let metadata_cid = post_multipart_pin(
-        &client,
-        &meta_target,
-        "claim-metadata.json",
-        "application/json",
-        &metadata_bytes,
-    )
-    .await?;
+    let meta_target = PinTarget { label: "Local IPFS metadata pin", ..media_target };
+    let metadata_cid = post_multipart_pin(&client, &meta_target, "claim-metadata.json", "application/json", &meta_bytes).await?;
     Ok((media_cid, metadata_cid))
 }
 
@@ -370,119 +282,65 @@ pub struct PoidhPinProofRequest<'a> {
 
 /// Scrubs, verifies against mandatory `reviewed_sha256` & Privacy Shield, and pins BOTH the
 /// scrubbed proof file and its POIDH ERC-721 claim metadata JSON via the user's configured IPFS provider.
-pub async fn pin_scrubbed_proof_for_claim(
-    req: &PoidhPinProofRequest<'_>,
-) -> Result<PoidhPinnedClaimArtifact, PoidhError> {
+pub async fn pin_scrubbed_proof_for_claim(req: &PoidhPinProofRequest<'_>) -> Result<PoidhPinnedClaimArtifact, PoidhError> {
     let expected_sha = req.reviewed_sha256.trim();
     if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(PoidhError::Blocked(
-            "Inspect and pass local proof preflight review before pinning to IPFS.".into(),
-        ));
+        return Err(PoidhError::Blocked("Inspect and pass local proof preflight review before pinning to IPFS.".into()));
     }
-    let clean_name = req.claim_name.trim();
-    let clean_desc = req.claim_description.trim();
+    let (clean_name, clean_desc) = (req.claim_name.trim(), req.claim_description.trim());
     if clean_name.is_empty() || clean_name.chars().count() > 200 {
-        return Err(PoidhError::TxRejected(
-            "Claim title must be between 1 and 200 characters.".into(),
-        ));
+        return Err(PoidhError::TxRejected("Claim title must be between 1 and 200 characters.".into()));
     }
     if clean_desc.is_empty() || clean_desc.chars().count() > 4_000 {
-        return Err(PoidhError::TxRejected(
-            "Claim description must be between 1 and 4,000 characters.".into(),
-        ));
+        return Err(PoidhError::TxRejected("Claim description must be between 1 and 4,000 characters.".into()));
     }
     let cfg = unseal_pinning_config(req.data_dir)?.ok_or_else(|| {
-        PoidhError::Wallet(
-            "Configure Pinata JWT or a local IPFS (Kubo) node in Wallet settings before pinning."
-                .into(),
-        )
+        PoidhError::Wallet("Configure Pinata JWT or a local IPFS (Kubo) node in Wallet settings before pinning.".into())
     })?;
-
-    let (scrubbed, mime_type, report) = preflight_proof_file_bytes(
-        req.data_dir,
-        req.file_path,
-        req.private_terms,
-        req.private_corpus,
-    )?;
+    let (scrubbed, mime_type, report) =
+        preflight_proof_file_bytes(req.data_dir, req.file_path, req.private_terms, req.private_corpus)?;
     if !expected_sha.eq_ignore_ascii_case(&report.original_sha256) {
-        return Err(PoidhError::Blocked(
-            "The proof file changed after review. Inspect it again before pinning.".into(),
-        ));
+        return Err(PoidhError::Blocked("The proof file changed after review. Inspect it again before pinning.".into()));
     }
     if !report.ready {
-        return Err(PoidhError::Blocked(
-            "Cannot pin proof while privacy or metadata blockers remain.".into(),
-        ));
+        return Err(PoidhError::Blocked("Cannot pin proof while privacy or metadata blockers remain.".into()));
     }
-
     let combined_text = format!("{clean_name}\n{clean_desc}");
     let probe: String = combined_text.chars().take(8_000).collect();
     let enriched = collect_private_corpus_from_data_dir(req.data_dir, &probe, req.private_corpus);
     let leak = scan_for_disclosure(combined_text.as_bytes(), req.private_terms, &enriched);
-    if leak.secret_count > 0
-        || leak.pii_count > 0
-        || !leak.private_term_hits.is_empty()
-        || !leak.corpus_overlap_hits.is_empty()
-    {
-        return Err(PoidhError::Blocked(
-            "Claim title or description matched private terms, PII, or secrets.".into(),
-        ));
+    if leak.secret_count > 0 || leak.pii_count > 0 || !leak.private_term_hits.is_empty() || !leak.corpus_overlap_hits.is_empty() {
+        return Err(PoidhError::Blocked("Claim title or description matched private terms, PII, or secrets.".into()));
     }
-
     let (media_cid, metadata_cid, verified_via_tor) = match cfg.provider {
         PoidhPinningProvider::PinataJwt => {
             let use_tor = req.policy.enforce_egress("IPFS upload is blocked by security policy.")?;
-            let jwt = Zeroizing::new(cfg.jwt.clone().ok_or_else(|| {
-                PoidhError::Wallet("Saved Pinata config is missing a JWT.".into())
-            })?);
+            let jwt = Zeroizing::new(cfg.jwt.clone().ok_or_else(|| PoidhError::Wallet("Saved Pinata config is missing a JWT.".into()))?);
             let (client, _tor) = req.policy.build_http_client(
-                use_tor,
-                30,
-                "Regents-Cloak-POIDH/3",
-                "Start Tor before uploading to Pinata.",
+                use_tor, 30, "Regents-Cloak-POIDH/3", "Start Tor before uploading to Pinata.",
             )?;
-            let (m_cid, meta_cid) = pin_via_pinata(
-                &client,
-                &jwt,
-                &report.file_name,
-                mime_type,
-                &scrubbed,
-                clean_name,
-                clean_desc,
-            )
-            .await?;
+            let (m_cid, meta_cid) =
+                pin_via_pinata(&client, &jwt, &report.file_name, mime_type, &scrubbed, clean_name, clean_desc).await?;
             (m_cid, meta_cid, use_tor)
         }
         PoidhPinningProvider::LocalKubo => {
             if req.policy.offline || req.policy.profile != SecurityProfile::PrivateCloud {
-                return Err(PoidhError::Blocked(
-                    "Local IPFS (Kubo) pinning publishes CIDs to the clearnet IPFS network and requires All modes (Private Cloud) with Strict Offline Session off."
-                        .into(),
-                ));
+                return Err(PoidhError::Blocked(concat!(
+                    "Local IPFS (Kubo) pinning publishes CIDs to the clearnet IPFS network and requires ",
+                    "All modes (Private Cloud) with Strict Offline Session off.",
+                ).into()));
             }
             let base = validate_kubo_url(cfg.kubo_url.as_deref())?;
-            let (m_cid, meta_cid) = pin_via_kubo(
-                &base,
-                &report.file_name,
-                mime_type,
-                &scrubbed,
-                clean_name,
-                clean_desc,
-            )
-            .await?;
+            let (m_cid, meta_cid) =
+                pin_via_kubo(&base, &report.file_name, mime_type, &scrubbed, clean_name, clean_desc).await?;
             (m_cid, meta_cid, false)
         }
     };
-
     Ok(PoidhPinnedClaimArtifact {
-        provider: cfg.provider,
-        media_uri: format!("ipfs://{media_cid}"),
-        gateway_preview_url: format!("https://ipfs.io/ipfs/{media_cid}"),
-        media_cid,
-        metadata_uri: format!("ipfs://{metadata_cid}"),
-        metadata_cid,
-        scrubbed_sha256: report.scrubbed_sha256,
-        removed_metadata_fields: report.metadata_report.removed_fields,
+        provider: cfg.provider, media_uri: format!("ipfs://{media_cid}"),
+        gateway_preview_url: format!("https://ipfs.io/ipfs/{media_cid}"), media_cid,
+        metadata_uri: format!("ipfs://{metadata_cid}"), metadata_cid,
+        scrubbed_sha256: report.scrubbed_sha256, removed_metadata_fields: report.metadata_report.removed_fields,
         verified_via_tor,
     })
 }

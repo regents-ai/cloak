@@ -62,14 +62,10 @@ impl<'de> Deserialize<'de> for ReceiptId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildPosture {
-    #[serde(rename = "appleCDHash", skip_serializing_if = "Option::is_none")]
-    pub apple_cd_hash: Option<String>,
-    #[serde(rename = "appleTeamID", skip_serializing_if = "Option::is_none")]
-    pub apple_team_id: Option<String>,
-    #[serde(rename = "binarySHA256", skip_serializing_if = "Option::is_none")]
-    pub binary_sha256: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pq_key_fingerprint: Option<String>,
+    #[serde(rename = "appleCDHash", skip_serializing_if = "Option::is_none")] pub apple_cd_hash: Option<String>,
+    #[serde(rename = "appleTeamID", skip_serializing_if = "Option::is_none")] pub apple_team_id: Option<String>,
+    #[serde(rename = "binarySHA256", skip_serializing_if = "Option::is_none")] pub binary_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub pq_key_fingerprint: Option<String>,
     pub release: String,
     pub security_profile: String,
 }
@@ -79,31 +75,22 @@ pub struct BuildPosture {
 #[serde(rename_all = "camelCase")]
 pub struct AttestationSummary {
     pub checked_at: ReceiptTime,
-    #[serde(rename = "isHybridPostQuantumTLS")]
-    pub is_hybrid_post_quantum_tls: bool,
-    #[serde(rename = "modelID")]
-    pub model_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls_key_exchange: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tls_protocol: Option<String>,
+    #[serde(rename = "isHybridPostQuantumTLS")] pub is_hybrid_post_quantum_tls: bool,
+    #[serde(rename = "modelID")] pub model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub tls_key_exchange: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub tls_protocol: Option<String>,
 }
 
 /// `CloudReceiptBundle.SignatureSummary` in exact `.sortedKeys` field order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignatureSummary {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub chat_id: Option<String>,
     pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub request_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signing_address: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signing_algo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub request_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub response_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub signing_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub signing_algo: Option<String>,
     pub verified: bool,
 }
 
@@ -112,20 +99,15 @@ pub struct SignatureSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
-    #[serde(rename = "computeValueMicroUSD", skip_serializing_if = "Option::is_none")]
-    pub compute_value_micro_usd: Option<u64>,
+    #[serde(rename = "computeValueMicroUSD", skip_serializing_if = "Option::is_none")] pub compute_value_micro_usd: Option<u64>,
     pub cost_source: String,
-    #[serde(rename = "diemCreditsMicroUSD", skip_serializing_if = "Option::is_none")]
-    pub diem_credits_micro_usd: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub eth_spent_gwei: Option<u64>,
+    #[serde(rename = "diemCreditsMicroUSD", skip_serializing_if = "Option::is_none")] pub diem_credits_micro_usd: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub eth_spent_gwei: Option<u64>,
     pub funding_kind: String,
     pub note: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rail_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub rail_label: Option<String>,
     pub status: String,
-    #[serde(rename = "usdCreditsMicroUSD", skip_serializing_if = "Option::is_none")]
-    pub usd_credits_micro_usd: Option<u64>,
+    #[serde(rename = "usdCreditsMicroUSD", skip_serializing_if = "Option::is_none")] pub usd_credits_micro_usd: Option<u64>,
 }
 
 /// `CloudReceiptBundle.PhalaSummary` in exact ASCII `.sortedKeys` field order.
@@ -143,10 +125,8 @@ pub struct PhalaSummary {
     pub request_sha256: String,
     pub response_sha256: String,
     pub served_at: ReceiptTime,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls_key_exchange: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls_protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tls_key_exchange: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tls_protocol: Option<String>,
     pub upstream_hosts: Vec<String>,
 }
 
@@ -158,39 +138,30 @@ pub struct ObservationBoundsSummary {
     pub confined_execution: bool,
     pub coverage_caveat: String,
     pub observed_interfaces: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_reported_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub provider_reported_model: Option<String>,
     pub requested_model: String,
     pub retention_caveat: String,
     pub scrubbing_detector_version: String,
     pub scrubbing_limitations_note: String,
     pub usage_provenance: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verified_execution_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub verified_execution_scope: Option<String>,
 }
 
 /// `CloudReceiptBundle.Entry` in exact `.sortedKeys` field order (including optional `observationBounds`, `phala`, & `usage`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptEntry {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub degraded_notice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub degraded_notice: Option<String>,
     pub destination: String,
     pub model_name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub near_signature: Option<SignatureSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observation_bounds: Option<ObservationBoundsSummary>,
-    #[serde(rename = "outgoingTextSHA256")]
-    pub outgoing_text_sha256: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phala: Option<PhalaSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub near_signature: Option<SignatureSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub observation_bounds: Option<ObservationBoundsSummary>,
+    #[serde(rename = "outgoingTextSHA256")] pub outgoing_text_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub phala: Option<PhalaSummary>,
     pub prior_turn_count: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_evidence_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub provider_evidence_note: Option<String>,
     pub provider_name: String,
-    #[serde(rename = "receiptID")]
-    pub receipt_id: ReceiptId,
+    #[serde(rename = "receiptID")] pub receipt_id: ReceiptId,
     pub replaced_kinds: Vec<String>,
     pub replacement_count: i64,
     pub restored_placeholder_count: i64,
@@ -199,8 +170,7 @@ pub struct ReceiptEntry {
     pub spending_detail: String,
     pub spending_method: String,
     pub transport: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub usage: Option<UsageSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub usage: Option<UsageSummary>,
 }
 
 /// Complete `CloudReceiptBundle` file representation in exact `.sortedKeys` order.
@@ -208,14 +178,12 @@ pub struct ReceiptEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptBundle {
     pub build: BuildPosture,
-    #[serde(rename = "bundleSHA256")]
-    pub bundle_sha256: String,
+    #[serde(rename = "bundleSHA256")] pub bundle_sha256: String,
     pub entries: Vec<ReceiptEntry>,
     pub exported_at: ReceiptTime,
     pub redaction_policy: String,
     pub schema_version: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tee_attestation: Option<AttestationSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub tee_attestation: Option<AttestationSummary>,
 }
 
 #[derive(Serialize)]
@@ -553,24 +521,17 @@ pub fn verify_receipt_bundle_file(path: &Path) -> ReceiptBundleCheck {
 #[serde(rename_all = "camelCase")]
 pub struct FormalSpecItem {
     pub id: String,
-    #[serde(default)]
-    pub title: String,
+    #[serde(default)] pub title: String,
     pub name: String,
     pub engine: String,
     pub scope: String,
-    #[serde(default)]
-    pub platforms: Vec<String>,
-    #[serde(default)]
-    pub config_count: usize,
-    #[serde(default)]
-    pub evidence_status: String,
-    #[serde(default)]
-    pub trace_conformance_checked: bool,
-    #[serde(default)]
-    pub dev_only: bool,
+    #[serde(default)] pub platforms: Vec<String>,
+    #[serde(default)] pub config_count: usize,
+    #[serde(default)] pub evidence_status: String,
+    #[serde(default)] pub trace_conformance_checked: bool,
+    #[serde(default)] pub dev_only: bool,
     pub mapped_code: String,
-    #[serde(default)]
-    pub summary: String,
+    #[serde(default)] pub summary: String,
     pub invariants: Vec<String>,
 }
 
@@ -578,42 +539,31 @@ pub struct FormalSpecItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormalStatusLegend {
-    #[serde(default)]
-    pub modeled: String,
-    #[serde(default)]
-    pub checked: String,
-    #[serde(default)]
-    pub implemented: String,
+    #[serde(default)] pub modeled: String,
+    #[serde(default)] pub checked: String,
+    #[serde(default)] pub implemented: String,
 }
 
 /// Reviewed summary of Cloak's design-time Everystate TLA+, OpenShell Z3, and Lean 4 specs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormalVerificationCatalog {
-    #[serde(default)]
-    pub schema_version: u32,
-    #[serde(default)]
-    pub source_manifest: String,
-    #[serde(default)]
-    pub checker: String,
+    #[serde(default)] pub schema_version: u32,
+    #[serde(default)] pub source_manifest: String,
+    #[serde(default)] pub checker: String,
     pub tla_model_count: usize,
     pub tla_config_count: usize,
     pub z3_evaluated_count: usize,
     pub z3_unsupported_count: usize,
-    #[serde(default)]
-    pub lean4_theorem_count: usize,
-    #[serde(default)]
-    pub lean4_toolchain: String,
-    #[serde(default)]
-    pub trace_conformance_check_count: usize,
+    #[serde(default)] pub lean4_theorem_count: usize,
+    #[serde(default)] pub lean4_toolchain: String,
+    #[serde(default)] pub trace_conformance_check_count: usize,
     pub z3_summary_note: String,
     pub scope_disclaimer: String,
-    #[serde(default)]
-    pub status_legend: FormalStatusLegend,
+    #[serde(default)] pub status_legend: FormalStatusLegend,
     pub state_machines: Vec<FormalSpecItem>,
     pub containment_policies: Vec<FormalSpecItem>,
-    #[serde(default)]
-    pub lean4_models: Vec<FormalSpecItem>,
+    #[serde(default)] pub lean4_models: Vec<FormalSpecItem>,
 }
 
 const FORMAL_CATALOG_JSON: &str = include_str!("../../../../reference/formal-catalog.json");

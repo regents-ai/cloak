@@ -1,27 +1,25 @@
 //! Zama network capability gate, SSRF + pinned-origin endpoint checks, and input validation.
-//!
-//! Live Zama operations are permitted ONLY under `SecurityProfile::PrivateCloud` ("All modes",
-//! Strict Offline off) and hard-blocked under `LocalOnly` AND `AnonCloud` ("Anon only") because
-//! Zama encrypts balances/amounts while addresses and transaction activity stay public onchain.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
+use crate::integration_kit::{BoundedHttpError, EvmRpcClient, IntegrationHttp, strip_0x};
 use crate::regents_work::validate_tor_socks_proxy;
 use crate::security_profile::SecurityProfile;
-use crate::taskmarket_tempo::{TorSocksResolver, is_non_public_ip};
+use crate::taskmarket_tempo::TorSocksResolver;
 
 pub const ZAMA_MAINNET_AUDITED: bool = option_env!("CLOAK_ZAMA_MAINNET_AUDITED").is_some();
 pub const ZAMA_BLOCKED_TELEMETRY_HEADER_PREFIX: &str = "x-zama-sdk-";
 pub const ZAMA_MAX_ENDPOINT_URL_LEN: usize = 2_048;
+const MAX_ZAMA_BROKER_BODY_BYTES: usize = 2 * 1024 * 1024;
+const ZAMA_BROKER_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,21 +31,11 @@ pub enum ZamaNetwork {
 
 impl ZamaNetwork {
     pub const fn chain_id(self) -> u64 {
-        match self {
-            Self::Sepolia => 11_155_111,
-            Self::EthereumMainnet => 1,
-            Self::PolygonMainnet => 137,
-        }
+        match self { Self::Sepolia => 11_155_111, Self::EthereumMainnet => 1, Self::PolygonMainnet => 137 }
     }
-
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Sepolia => "sepolia",
-            Self::EthereumMainnet => "ethereumMainnet",
-            Self::PolygonMainnet => "polygonMainnet",
-        }
+        match self { Self::Sepolia => "sepolia", Self::EthereumMainnet => "ethereumMainnet", Self::PolygonMainnet => "polygonMainnet" }
     }
-
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Sepolia => "Sepolia Testnet",
@@ -55,23 +43,14 @@ impl ZamaNetwork {
             Self::PolygonMainnet => "Polygon Mainnet",
         }
     }
-
-    pub const fn is_mainnet(self) -> bool {
-        !matches!(self, Self::Sepolia)
-    }
-
-    pub const fn requires_relayer_api_key(self) -> bool {
-        self.is_mainnet()
-    }
-
+    pub const fn is_mainnet(self) -> bool { !matches!(self, Self::Sepolia) }
+    pub const fn requires_relayer_api_key(self) -> bool { self.is_mainnet() }
     pub fn parse(raw: &str) -> Result<Self, ZamaError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "sepolia" | "11155111" => Ok(Self::Sepolia),
-            "ethereum" | "ethereummainnet" | "ethereum_mainnet" | "mainnet" | "1" => {
-                Ok(Self::EthereumMainnet)
-            }
+            "ethereum" | "ethereummainnet" | "ethereum_mainnet" | "mainnet" | "1" => Ok(Self::EthereumMainnet),
             "polygon" | "polygonmainnet" | "polygon_mainnet" | "137" => Ok(Self::PolygonMainnet),
-            other => Err(ZamaError::UnsupportedNetwork(other.to_string())),
+            other => Err(ZamaError::UnsupportedNetwork(other.into())),
         }
     }
 }
@@ -116,10 +95,7 @@ pub enum ZamaError {
     #[error("invalid positive atomic integer for {field}")]
     InvalidAmount { field: &'static str },
     #[error("disallowed Zama endpoint URL for {role:?}: {reason}")]
-    DisallowedEndpointUrl {
-        role: ZamaEndpointRole,
-        reason: String,
-    },
+    DisallowedEndpointUrl { role: ZamaEndpointRole, reason: String },
     #[error("wrapper contract is unverified or revoked in Zama registry")]
     WrapperRevokedOrInvalid,
     #[error("wildcard decryption grant requires explicit opt-in")]
@@ -130,9 +106,7 @@ pub enum ZamaError {
     DuplicateInFlightOperation(String),
     #[error("balance disclosure to agents requires an explicit owner grant")]
     BalanceDisclosureGrantRequired,
-    #[error(
-        "onchain transaction hash is required before marking {action} active, submitted, or revoked"
-    )]
+    #[error("onchain transaction hash is required before marking {action} active, submitted, or revoked")]
     OnchainTxHashRequired { action: &'static str },
     #[error("approval revalidation failed ({code}): {message}")]
     ApprovalRevalidationFailed { code: String, message: String },
@@ -170,81 +144,55 @@ pub fn evaluate_zama_egress(
     network: ZamaNetwork,
     has_user_relayer_api_key: bool,
 ) -> ZamaEgressDecision {
-    let caveat = "Zama keeps balances and transfer amounts confidential, while addresses and transaction activity remain publicly visible onchain.".to_string();
-    let deny = |code: &str, msg: &str| ZamaEgressDecision {
-        allowed: false,
-        use_tor: false,
-        code: code.to_string(),
-        reason: Some(msg.to_string()),
-        identity_privacy_caveat: caveat.clone(),
-        telemetry_disabled: true,
+    let caveat = concat!(
+        "Zama keeps balances and transfer amounts confidential, while addresses and ",
+        "transaction activity remain publicly visible onchain."
+    );
+    let mk = |allowed: bool, use_tor: bool, code: &str, reason: Option<&str>| ZamaEgressDecision {
+        allowed, use_tor, code: code.into(), reason: reason.map(str::to_string),
+        identity_privacy_caveat: caveat.into(), telemetry_disabled: true,
     };
-
     if offline_enforced {
-        return deny(
-            "offline_session_active",
-            "Strict Offline Session blocks all Zama RPC, FHE, and relayer traffic.",
+        return mk(
+            false, false, "offline_session_active",
+            Some("Strict Offline Session blocks all Zama RPC, FHE, and relayer traffic."),
         );
     }
     match profile {
-        SecurityProfile::LocalOnly => deny(
-            "local_only_profile",
-            "Local only blocks Zama network access. Switch Connections to All modes.",
+        SecurityProfile::LocalOnly => mk(
+            false, false, "local_only_profile",
+            Some("Local only blocks Zama network access. Switch Connections to All modes."),
         ),
-        SecurityProfile::AnonCloud => deny(
-            "anon_profile_linkable_activity",
-            "Live Zama operations are blocked under Anon only because wallet addresses and transaction activity remain public onchain. Switch to All modes to use Zama.",
-        ),
+        SecurityProfile::AnonCloud => mk(false, false, "anon_profile_linkable_activity", Some(concat!(
+            "Live Zama operations are blocked under Anon only because wallet addresses and ",
+            "transaction activity remain public onchain. Switch to All modes to use Zama."
+        ))),
         SecurityProfile::PrivateCloud => {
             if network.is_mainnet() && !ZAMA_MAINNET_AUDITED {
-                return deny(
-                    "mainnet_not_audited",
+                return mk(false, false, "mainnet_not_audited", Some(
                     "Zama Mainnet is compile-locked off in this preview build; Sepolia testnet only until security sign-off.",
-                );
+                ));
             }
             if network.requires_relayer_api_key() && !has_user_relayer_api_key {
-                return deny(
-                    "mainnet_relayer_key_required",
+                return mk(false, false, "mainnet_relayer_key_required", Some(
                     "Mainnet Zama relayer access requires a user-provided relayer API key stored in Cloak Keychain (never embedded).",
+                ));
+            }
+            if !prefer_tor { return mk(true, false, "allowed_direct", None); }
+            let raw_proxy = tor_socks_proxy.map(str::trim).unwrap_or("");
+            if raw_proxy.is_empty() {
+                return mk(
+                    false, false, "tor_not_running",
+                    Some("Tor routing is enabled for Zama, but no verified Tor circuit is running."),
                 );
             }
-            if prefer_tor {
-                let raw_proxy = tor_socks_proxy.map(str::trim).unwrap_or("");
-                if raw_proxy.is_empty() {
-                    return deny(
-                        "tor_not_running",
-                        "Tor routing is enabled for Zama, but no verified Tor circuit is running.",
-                    );
-                }
-                let lower = raw_proxy.to_ascii_lowercase();
-                let is_remote_dns_tor =
-                    lower.starts_with("socks5h://") || raw_proxy.starts_with('/');
-                if !is_remote_dns_tor
-                    || validate_tor_socks_proxy(true, Some(raw_proxy), "invalid_tor_proxy").is_err()
-                {
-                    return deny(
-                        "invalid_tor_proxy",
-                        "Tor proxy must be a loopback socks5h:// URL (remote DNS) or safe Unix socket path; plain socks5:// is refused.",
-                    );
-                }
-                ZamaEgressDecision {
-                    allowed: true,
-                    use_tor: true,
-                    code: "allowed_tor".to_string(),
-                    reason: None,
-                    identity_privacy_caveat: caveat,
-                    telemetry_disabled: true,
-                }
-            } else {
-                ZamaEgressDecision {
-                    allowed: true,
-                    use_tor: false,
-                    code: "allowed_direct".to_string(),
-                    reason: None,
-                    identity_privacy_caveat: caveat,
-                    telemetry_disabled: true,
-                }
+            let is_remote_dns = raw_proxy.to_ascii_lowercase().starts_with("socks5h://") || raw_proxy.starts_with('/');
+            if !is_remote_dns || validate_tor_socks_proxy(true, Some(raw_proxy), "invalid_tor_proxy").is_err() {
+                return mk(false, false, "invalid_tor_proxy", Some(
+                    "Tor proxy must be a loopback socks5h:// URL (remote DNS) or safe Unix socket path; plain socks5:// is refused.",
+                ));
             }
+            mk(true, true, "allowed_tor", None)
         }
     }
 }
@@ -252,131 +200,67 @@ pub fn evaluate_zama_egress(
 pub fn is_blocked_zama_telemetry_header(header_name: &str) -> bool {
     let lower = header_name.trim().to_ascii_lowercase();
     lower.starts_with(ZAMA_BLOCKED_TELEMETRY_HEADER_PREFIX)
-        || matches!(
-            lower.as_str(),
-            "host" | "cookie" | "proxy-authorization" | "proxy-connection"
-        )
+        || matches!(lower.as_str(), "host" | "cookie" | "proxy-authorization" | "proxy-connection")
+}
+
+fn validate_nonzero_hex(raw: &str, hex_len: usize) -> Option<&str> {
+    let t = raw.trim();
+    let body = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))?;
+    (body.len() == hex_len && body.bytes().all(|b| b.is_ascii_hexdigit()) && !body.bytes().all(|b| b == b'0')).then_some(body)
 }
 
 pub fn validate_evm_address(raw: &str, field: &'static str) -> Result<String, ZamaError> {
-    let trimmed = raw.trim();
-    let Some(hex_part) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    else {
-        return Err(ZamaError::InvalidAddress { field });
-    };
-    if hex_part.len() != 40
-        || !hex_part.bytes().all(|b| b.is_ascii_hexdigit())
-        || hex_part.bytes().all(|b| b == b'0')
-    {
-        return Err(ZamaError::InvalidAddress { field });
-    }
-    Ok(format!("0x{hex_part}"))
+    Ok(format!("0x{}", validate_nonzero_hex(raw, 40).ok_or(ZamaError::InvalidAddress { field })?))
 }
 
 /// Validates a non-zero 32-byte EVM transaction hash (`0x` + 64 ASCII hex chars).
 pub fn validate_tx_hash(raw: &str, field: &'static str) -> Result<String, ZamaError> {
-    let trimmed = raw.trim();
-    let Some(hex_part) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    else {
-        return Err(ZamaError::InvalidTxHash { field });
-    };
-    if hex_part.len() != 64
-        || !hex_part.bytes().all(|b| b.is_ascii_hexdigit())
-        || hex_part.bytes().all(|b| b == b'0')
-    {
-        return Err(ZamaError::InvalidTxHash { field });
-    }
-    Ok(format!("0x{}", hex_part.to_ascii_lowercase()))
+    Ok(format!("0x{}", validate_nonzero_hex(raw, 64).ok_or(ZamaError::InvalidTxHash { field })?.to_ascii_lowercase()))
 }
 
 pub fn validate_positive_atomic_u128(raw: &str, field: &'static str) -> Result<u128, ZamaError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(ZamaError::InvalidAmount { field });
-    }
-    let parsed = trimmed
-        .parse::<u128>()
-        .map_err(|_| ZamaError::InvalidAmount { field })?;
-    if parsed == 0 {
-        return Err(ZamaError::InvalidAmount { field });
-    }
-    Ok(parsed)
+    let t = raw.trim();
+    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { return Err(ZamaError::InvalidAmount { field }); }
+    t.parse::<u128>().ok().filter(|&v| v > 0).ok_or(ZamaError::InvalidAmount { field })
 }
 
 fn is_non_canonical_numeric_host(host: &str) -> bool {
-    let labels: Vec<&str> = host.split('.').collect();
-    !labels.is_empty()
-        && labels.iter().all(|label| {
-            if label.is_empty() {
-                return false;
-            }
-            if let Some(hex_body) = label
-                .strip_prefix("0x")
-                .or_else(|| label.strip_prefix("0X"))
-            {
-                !hex_body.is_empty() && hex_body.bytes().all(|b| b.is_ascii_hexdigit())
-            } else {
-                label.bytes().all(|b| b.is_ascii_digit())
-            }
-        })
+    let mut labels = host.split('.').peekable();
+    labels.peek().is_some() && labels.all(|label| {
+        !label.is_empty() && if label.starts_with("0x") || label.starts_with("0X") {
+            let b = strip_0x(label);
+            !b.is_empty() && b.bytes().all(|c| c.is_ascii_hexdigit())
+        } else {
+            label.bytes().all(|c| c.is_ascii_digit())
+        }
+    })
 }
 
-/// Validates a Zama endpoint URL against SSRF, scheme downgrades, userinfo smuggling,
-/// and non-public IP literals (reusing `taskmarket_tempo::is_non_public_ip`).
+/// Validates a Zama endpoint URL against SSRF, scheme downgrades, userinfo smuggling, and private IPs.
 pub fn validate_zama_endpoint_url(
     raw_url: &str,
     role: ZamaEndpointRole,
     allow_loopback_http: bool,
 ) -> Result<String, ZamaError> {
     let trimmed = raw_url.trim();
-    let err = |reason: &str| ZamaError::DisallowedEndpointUrl {
-        role,
-        reason: reason.to_string(),
-    };
+    let err = |reason: &str| ZamaError::DisallowedEndpointUrl { role, reason: reason.into() };
     if trimmed.is_empty() || trimmed.len() > ZAMA_MAX_ENDPOINT_URL_LEN {
         return Err(err("URL is empty or exceeds 2048 bytes"));
     }
     let parsed = Url::parse(trimmed).map_err(|_| err("URL could not be parsed"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(err("URL userinfo is forbidden"));
-    }
-    let raw_host = parsed.host_str().ok_or_else(|| err("URL missing host"))?;
-    let lower_host = raw_host.to_ascii_lowercase();
-    let unbracketed = lower_host.trim_start_matches('[').trim_end_matches(']');
-    if unbracketed.contains('%') {
-        return Err(err("IPv6 zone identifiers are forbidden"));
-    }
-    if allow_loopback_http && parsed.scheme() == "http" && unbracketed == "127.0.0.1" {
-        return Ok(parsed.to_string());
-    }
-    if parsed.scheme() != "https" {
-        return Err(err("HTTPS is required"));
-    }
+    if !parsed.username().is_empty() || parsed.password().is_some() { return Err(err("URL userinfo is forbidden")); }
+    let lower = parsed.host_str().ok_or_else(|| err("URL missing host"))?.to_ascii_lowercase();
+    let unbracketed = lower.trim_matches(['[', ']']);
+    if unbracketed.contains('%') { return Err(err("IPv6 zone identifiers are forbidden")); }
+    if allow_loopback_http && parsed.scheme() == "http" && unbracketed == "127.0.0.1" { return Ok(parsed.to_string()); }
+    if parsed.scheme() != "https" { return Err(err("HTTPS is required")); }
     let host = unbracketed.trim_end_matches('.');
-    if host.is_empty()
-        || host == "localhost"
-        || [".localhost", ".local", ".internal", ".home.arpa"]
-            .iter()
-            .any(|suffix| host.ends_with(suffix))
-    {
-        return Err(err("local or internal hostnames are blocked"));
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_non_public_ip(ip) {
-            return Err(err("private, loopback, or reserved IP literal is blocked"));
-        }
-    } else if is_non_canonical_numeric_host(host) {
-        return Err(err("non-canonical numeric IP literal is blocked"));
-    }
+    if IntegrationHttp::is_private_or_local_host(host) { return Err(err("local, internal, or non-public host/IP is blocked")); }
+    if is_non_canonical_numeric_host(host) { return Err(err("non-canonical numeric IP literal is blocked")); }
     Ok(parsed.to_string())
 }
 
-/// Pins a worker broker URL strictly to the host-configured `(scheme, host, port)` for `role`,
-/// preventing a compromised worker from exfiltrating data to arbitrary public HTTPS origins.
+/// Pins a worker broker URL strictly to the host-configured `(scheme, host, port)` for `role`.
 pub fn validate_zama_broker_url_for_role(
     raw_url: &str,
     role: ZamaEndpointRole,
@@ -385,28 +269,17 @@ pub fn validate_zama_broker_url_for_role(
 ) -> Result<String, ZamaError> {
     let valid_req = validate_zama_endpoint_url(raw_url, role, allow_loopback_http)?;
     let valid_pin = validate_zama_endpoint_url(pinned_endpoint_url, role, allow_loopback_http)?;
-    let req_u = Url::parse(&valid_req).map_err(|_| ZamaError::DisallowedEndpointUrl {
-        role,
-        reason: "request URL parse failed".into(),
-    })?;
-    let pin_u = Url::parse(&valid_pin).map_err(|_| ZamaError::DisallowedEndpointUrl {
-        role,
-        reason: "pinned URL parse failed".into(),
-    })?;
-    if req_u.scheme() != pin_u.scheme()
-        || req_u.host_str() != pin_u.host_str()
+    let parse = |u: &str, msg: &str| Url::parse(u).map_err(|_| ZamaError::DisallowedEndpointUrl { role, reason: msg.into() });
+    let (req_u, pin_u) = (parse(&valid_req, "request URL parse failed")?, parse(&valid_pin, "pinned URL parse failed")?);
+    if req_u.scheme() != pin_u.scheme() || req_u.host_str() != pin_u.host_str()
         || req_u.port_or_known_default() != pin_u.port_or_known_default()
     {
         return Err(ZamaError::DisallowedEndpointUrl {
-            role,
-            reason: "destination origin does not match pinned endpoint for this role".into(),
+            role, reason: "destination origin does not match pinned endpoint for this role".into(),
         });
     }
     Ok(valid_req)
 }
-
-const MAX_ZAMA_BROKER_BODY_BYTES: usize = 2 * 1024 * 1024;
-const ZAMA_BROKER_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -429,43 +302,25 @@ pub struct ZamaBrokerHttpRequest<'a> {
 }
 
 /// Executes a host-proxied `broker_http` request for Zama RPC / FHE / Relayer traffic.
-/// - Enforces origin pinning via `validate_zama_broker_url_for_role` (`no_proxy()`, no redirects).
-/// - Strips `x-zama-sdk-*` telemetry headers and worker-supplied credentials.
-/// - Injects host-custodied `x-api-key` STRICTLY on pinned `ZamaEndpointRole::RelayerApi`.
 pub async fn execute_zama_broker_http(
     tor: &TorSocksResolver,
     req: &ZamaBrokerHttpRequest<'_>,
 ) -> Result<ZamaBrokerHttpOutcome, String> {
-    let valid_url = validate_zama_broker_url_for_role(
-        req.url,
-        req.role,
-        req.pinned_endpoint_url,
-        false,
-    )
-    .map_err(|e| e.to_string())?;
+    let valid_url = validate_zama_broker_url_for_role(req.url, req.role, req.pinned_endpoint_url, false).map_err(|e| e.to_string())?;
     let http_method = match req.method.trim().to_ascii_uppercase().as_str() {
         "GET" => reqwest::Method::GET,
         "POST" => reqwest::Method::POST,
         other => return Err(format!("Unsupported Zama broker method '{other}'.")),
     };
     let client = tor.build_http_client(
-        req.via_tor,
-        ZAMA_BROKER_TIMEOUT,
-        Some("RegentsCloak-Zama/0.12"),
+        req.via_tor, ZAMA_BROKER_TIMEOUT, Some("RegentsCloak-Zama/0.12"),
         "Private Funds Tor circuit is unavailable for Zama traffic.",
-        |e| e,
-        |e| format!("Failed creating Zama HTTP client: {e}"),
+        |e| e, |e| format!("Failed creating Zama HTTP client: {e}"),
     )?;
     let mut builder = client.request(http_method, &valid_url);
     for (k, v) in req.headers {
         let low = k.trim().to_ascii_lowercase();
-        if low.is_empty()
-            || is_blocked_zama_telemetry_header(&low)
-            || matches!(
-                low.as_str(),
-                "host" | "cookie" | "authorization" | "x-api-key" | "proxy-authorization"
-            )
-        {
+        if low.is_empty() || is_blocked_zama_telemetry_header(&low) || matches!(low.as_str(), "authorization" | "x-api-key") {
             continue;
         }
         if let (Ok(name), Ok(val)) = (
@@ -482,35 +337,18 @@ pub async fn execute_zama_broker_http(
         builder = builder.header("x-api-key", val);
     }
     if let Some(b64) = req.body_base64.filter(|s| !s.is_empty()) {
-        let body = B64
-            .decode(b64)
-            .map_err(|_| "Invalid base64 body in Zama broker_http.".to_owned())?;
-        if body.len() > MAX_ZAMA_BROKER_BODY_BYTES {
-            return Err("Zama broker request exceeded 2 MiB limit.".into());
-        }
+        let body = B64.decode(b64).map_err(|_| "Invalid base64 body in Zama broker_http.".to_owned())?;
+        if body.len() > MAX_ZAMA_BROKER_BODY_BYTES { return Err("Zama broker request exceeded 2 MiB limit.".into()); }
         builder = builder.body(body);
     }
-    let resp = builder
-        .send()
-        .await
-        .map_err(|e| format!("Zama broker request failed: {e}"))?;
+    let mut resp = builder.send().await.map_err(|e| format!("Zama broker request failed: {e}"))?;
     let status = resp.status().as_u16();
-    if (300..400).contains(&status) {
-        return Err(format!("Refused HTTP {status} redirect in Zama broker."));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading Zama broker response: {e}"))?;
-    if bytes.len() > MAX_ZAMA_BROKER_BODY_BYTES {
-        return Err("Zama broker response exceeded 2 MiB limit.".into());
-    }
-    let sha256_hex = hex::encode(Sha256::digest(&bytes));
-    Ok(ZamaBrokerHttpOutcome {
-        status,
-        body_base64: B64.encode(&bytes),
-        sha256_hex,
-    })
+    if (300..400).contains(&status) { return Err(format!("Refused HTTP {status} redirect in Zama broker.")); }
+    let bytes = IntegrationHttp::read_bounded(&mut resp, MAX_ZAMA_BROKER_BODY_BYTES).await.map_err(|e| match e {
+        BoundedHttpError::Oversized => "Zama broker response exceeded 2 MiB limit.".to_string(),
+        BoundedHttpError::Transport => "Failed reading Zama broker response.".to_string(),
+    })?;
+    Ok(ZamaBrokerHttpOutcome { status, body_base64: B64.encode(&bytes), sha256_hex: hex::encode(Sha256::digest(&bytes)) })
 }
 
 /// Executes a JSON-RPC call against a pinned Zama chain RPC strictly through `execute_zama_broker_http`.
@@ -521,47 +359,19 @@ pub async fn zama_eth_rpc_call(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    let payload = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    }))
-    .map_err(|e| format!("Failed encoding JSON-RPC: {e}"))?;
-    let mut headers = BTreeMap::new();
-    headers.insert("content-type".into(), "application/json".into());
+    let payload = serde_json::to_vec(&EvmRpcClient::json_rpc_request(1, method, params))
+        .map_err(|e| format!("Failed encoding JSON-RPC: {e}"))?;
+    let headers = BTreeMap::from([("content-type".into(), "application/json".into())]);
     let b64 = B64.encode(payload);
-    let outcome = execute_zama_broker_http(
-        tor,
-        &ZamaBrokerHttpRequest {
-            role: ZamaEndpointRole::ChainRpc,
-            pinned_endpoint_url: rpc_url,
-            url: rpc_url,
-            method: "POST",
-            headers: &headers,
-            body_base64: Some(&b64),
-            relayer_api_key: None,
-            via_tor,
-        },
-    )
-    .await?;
-    if !(200..300).contains(&outcome.status) {
-        return Err(format!("Zama RPC returned HTTP {}.", outcome.status));
-    }
-    let raw = B64
-        .decode(&outcome.body_base64)
-        .map_err(|_| "Invalid base64 RPC response.".to_owned())?;
-    let parsed: Value =
-        serde_json::from_slice(&raw).map_err(|_| "Zama RPC returned invalid JSON.".to_owned())?;
+    let outcome = execute_zama_broker_http(tor, &ZamaBrokerHttpRequest {
+        role: ZamaEndpointRole::ChainRpc, pinned_endpoint_url: rpc_url, url: rpc_url,
+        method: "POST", headers: &headers, body_base64: Some(&b64), relayer_api_key: None, via_tor,
+    }).await?;
+    if !(200..300).contains(&outcome.status) { return Err(format!("Zama RPC returned HTTP {}.", outcome.status)); }
+    let raw = B64.decode(&outcome.body_base64).map_err(|_| "Invalid base64 RPC response.".to_owned())?;
+    let parsed: Value = serde_json::from_slice(&raw).map_err(|_| "Zama RPC returned invalid JSON.".to_owned())?;
     if let Some(err) = parsed.get("error") {
-        let msg = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown RPC error");
-        return Err(format!("Zama RPC error: {msg}"));
+        return Err(format!("Zama RPC error: {}", err.get("message").and_then(Value::as_str).unwrap_or("unknown RPC error")));
     }
-    parsed
-        .get("result")
-        .cloned()
-        .ok_or_else(|| "Zama RPC response missing result.".to_owned())
+    parsed.get("result").cloned().ok_or_else(|| "Zama RPC response missing result.".to_owned())
 }

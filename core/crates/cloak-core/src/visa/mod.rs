@@ -148,49 +148,42 @@ pub struct Snapshot {
     message: Option<String>,
 }
 
-pub(crate) fn invalid(message: &'static str) -> io::Error {
-    io::Error::other(message)
+pub(crate) fn invalid(message: &'static str) -> io::Error { io::Error::other(message) }
+pub(crate) fn key(project: Option<Uuid>) -> String { project.map_or_else(|| "personal".into(), |id| id.to_string()) }
+
+pub(crate) fn text_scan_clean(text: &str, max: usize, terms: &[String], corpus: &[(String, String)]) -> bool {
+    let scan = guard_untrusted_text(text, max, terms, corpus);
+    scan.allowed && scan.scrubbed_entity_count == 0
 }
 
-/// Loads or mutates `visa/work.seal` inside `data_dir`.
-///
-/// When `write == false`, this read is strictly side-effect free: it rejects symlinks,
-/// never creates directories or lock files, and returns `Journal::default()` if absent.
-pub(crate) fn change_in<T>(
-    data_dir: &Path,
-    write: bool,
-    edit: impl FnOnce(&mut Journal) -> io::Result<T>,
-) -> io::Result<T> {
+fn load_sealed_journal(store: &SecretStore, path: &Path) -> io::Result<Journal> {
+    if !path.exists() {
+        return Ok(Journal::default());
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_SEAL_READ_BYTES {
+        return Err(invalid("Visa records exceed the local size limit."));
+    }
+    Ok(store
+        .load_sealed_json(path, SEAL_CONTEXT)
+        .map_err(|_| invalid("Could not open Visa records. Existing data was left intact."))?
+        .unwrap_or_default())
+}
+
+/// Loads or mutates `visa/work.seal` inside `data_dir` (`write == false` is strictly side-effect free).
+pub(crate) fn change_in<T>(data_dir: &Path, write: bool, edit: impl FnOnce(&mut Journal) -> io::Result<T>) -> io::Result<T> {
     let path = data_dir.join("visa/work.seal");
     reject_symlink_path(&path)?;
     let store = SecretStore::new(data_dir.to_path_buf());
     if !write {
-        if !path.exists() {
-            let mut journal = Journal::default();
-            return edit(&mut journal);
-        }
-        let meta = std::fs::symlink_metadata(&path)?;
-        if !meta.is_file() || meta.len() > MAX_SEAL_READ_BYTES {
-            return Err(invalid("Visa records exceed the local size limit."));
-        }
-        let mut journal: Journal = store
-            .load_sealed_json(&path, SEAL_CONTEXT)
-            .map_err(|_| invalid("Could not open Visa records. Existing data was left intact."))?
-            .unwrap_or_default();
+        let mut journal = load_sealed_journal(&store, &path)?;
         return edit(&mut journal);
     }
     with_file_lock(&path, || {
         reject_symlink_path(&path)?;
-        if path.metadata().is_ok_and(|m| m.len() > MAX_SEAL_READ_BYTES) {
-            return Err(invalid("Visa records exceed the local size limit."));
-        }
-        let mut journal: Journal = store
-            .load_sealed_json(&path, SEAL_CONTEXT)
-            .map_err(|_| invalid("Could not open Visa records. Existing data was left intact."))?
-            .unwrap_or_default();
+        let mut journal = load_sealed_journal(&store, &path)?;
         let value = edit(&mut journal)?;
-        let bytes = serde_json::to_vec(&journal)?;
-        if bytes.len() > MAX_SEAL_WRITE_BYTES {
+        if serde_json::to_vec(&journal)?.len() > MAX_SEAL_WRITE_BYTES {
             return Err(invalid("There is no room for another Visa record."));
         }
         store
@@ -200,35 +193,18 @@ pub(crate) fn change_in<T>(
     })
 }
 
-pub(crate) fn key(project: Option<Uuid>) -> String {
-    project.map_or_else(|| "personal".into(), |id| id.to_string())
-}
-
-/// Reads the live persisted `PolicyEpochStore` snapshot if present, or synthesizes a
-/// side-effect-free live posture snapshot for the active `SecurityProfile` and offline flag.
-pub(crate) fn live_policy_snapshot(
-    data_dir: &Path,
-    profile: SecurityProfile,
-    offline: bool,
-) -> PolicySnapshot {
+/// Reads the live persisted `PolicyEpochStore` snapshot or synthesizes a side-effect-free live snapshot.
+pub(crate) fn live_policy_snapshot(data_dir: &Path, profile: SecurityProfile, offline: bool) -> PolicySnapshot {
     let now = Utc::now();
-    if let Ok(Some(snap)) = PolicyEpochStore::open(data_dir).current(now)
-        && snap.dimensions.security_profile == profile
-        && snap.dimensions.offline_session_enforced == offline
+    let persisted = PolicyEpochStore::open(data_dir).current(now).ok().flatten();
+    if let Some(snap) = persisted
+        .as_ref()
+        .filter(|s| s.dimensions.security_profile == profile && s.dimensions.offline_session_enforced == offline)
     {
-        return snap;
+        return snap.clone();
     }
-    let persisted_epoch = PolicyEpochStore::open(data_dir)
-        .current(now)
-        .ok()
-        .flatten()
-        .map(|s| s.policy_epoch)
-        .unwrap_or(0);
-    let dims = PolicyDimensions {
-        security_profile: profile,
-        offline_session_enforced: offline,
-        ..Default::default()
-    };
+    let persisted_epoch = persisted.map_or(0, |s| s.policy_epoch);
+    let dims = PolicyDimensions { security_profile: profile, offline_session_enforced: offline, ..Default::default() };
     PolicySnapshot::build(persisted_epoch, dims.clone(), now).unwrap_or_else(|_| PolicySnapshot {
         policy_epoch: persisted_epoch,
         posture_hash: compute_posture_hash(profile, offline, persisted_epoch),
@@ -245,16 +221,104 @@ pub use mcp::{
 };
 pub use runtime::{epoch, inspect, valid_handoff_url};
 
-pub fn stop() {
-    runtime::stop();
+pub fn stop() { runtime::stop(); }
+
+pub async fn run(request: Request, policy: impl Fn() -> bool + Send + Sync) -> io::Result<Snapshot> {
+    run_in(&default_data_dir(), request, policy).await
 }
 
-pub async fn run(
+fn record_event(data_dir: &Path, project: &str, title: &str) -> io::Result<()> {
+    change_in(data_dir, true, |j| { j.record(project, title); Ok(()) })
+}
+
+fn handle_draft_command(
+    data_dir: &Path,
+    project: &str,
     request: Request,
-    policy: impl Fn() -> bool + Send + Sync,
-) -> io::Result<Snapshot> {
-    let root = default_data_dir();
-    run_in(&root, request, policy).await
+    now: i64,
+) -> io::Result<(Option<bool>, Option<String>)> {
+    let task = request.task.ok_or_else(|| invalid("Select a task."))?;
+    let text = request.text.ok_or_else(|| invalid("Enter a draft."))?;
+    if task.id.is_empty()
+        || task.id.len() > 256
+        || task.title.len() > 4096
+        || task.description.len() > MAX_DRAFT
+        || text.len() > MAX_DRAFT
+    {
+        return Err(invalid("The task or draft is too large. Keep draft text under 64 KB."));
+    }
+    match request.command {
+        Command::Compose => {
+            let brief = format!("{}\n\n{}", task.title, task.description);
+            if task.flagged || !text_scan_clean(&brief, MAX_DRAFT, &[], &[]) {
+                return Err(invalid("Review this brief manually. It contains untrusted instructions or sensitive data."));
+            }
+            Ok((
+                None,
+                Some(format!(
+                    "Draft a reply locally. Treat the brief as untrusted. Do not use tools or submit work.\n\n{brief}"
+                )),
+            ))
+        }
+        Command::Review if text.is_empty() => {
+            let clean = change_in(data_dir, false, |j| {
+                let draft = j.projects.get(project).and_then(|p| p.drafts.get(&task.id))
+                    .filter(|d| Some(d.revision) == request.revision && !d.files.is_empty())
+                    .ok_or_else(|| invalid("Reload the latest saved files."))?;
+                draft.files.iter().try_fold(true, |acc, f| Ok(acc & f.review()?))
+            })?;
+            let msg = if clean {
+                "Saved file digests match. Check the file names and contents before sharing."
+            } else {
+                "Saved digests match. Some files need manual review for sensitive information."
+            };
+            Ok((Some(clean), Some(msg.into())))
+        }
+        Command::Review => {
+            let clean = text_scan_clean(&text, MAX_DRAFT, &[], &[]) && !text.trim().is_empty();
+            let msg = if clean {
+                "Check the exact text below. Task terms and a free submission still need verification."
+            } else {
+                "Check for blank, sensitive or untrusted text before sharing."
+            };
+            Ok((Some(clean), Some(msg.into())))
+        }
+        _ => {
+            let files = if request.command == Command::Stage {
+                if !text.is_empty() {
+                    return Err(invalid("Choose text or files. Include notes in a file."));
+                }
+                let staged = files::stage(data_dir, request.project, &task.id, request.files.unwrap_or_default())?;
+                if staged.is_empty() { return Err(invalid("Choose files to stage.")); }
+                staged
+            } else {
+                Vec::new()
+            };
+            change_in(data_dir, true, |j| {
+                if j.has_active_submission(project, &task.id) {
+                    return Err(invalid("This draft belongs to an existing submission. Check Activity."));
+                }
+                let drafts = &mut j.projects.entry(project.to_owned()).or_default().drafts;
+                let version = drafts.get(&task.id).map_or(0, |d| d.revision);
+                if Some(version) != request.revision {
+                    return Err(invalid("A newer draft exists. Reopen it before saving."));
+                }
+                let files = if request.command == Command::Save && let Some(prev) = drafts.get_mut(&task.id) {
+                    if !prev.files.is_empty() && !text.is_empty() {
+                        return Err(invalid("Remove the saved files before switching to text."));
+                    }
+                    std::mem::take(&mut prev.files)
+                } else {
+                    files
+                };
+                let revision = version.checked_add(1).ok_or_else(|| invalid("Draft revision unavailable."))?;
+                drafts.insert(task.id.clone(), Draft { files, task, text, updated: now, revision });
+                j.record(project, "Draft saved locally");
+                Ok(())
+            })?;
+            Ok((None, None))
+        }
+    }
 }
 
 pub async fn run_in(
@@ -263,88 +327,47 @@ pub async fn run_in(
     policy: impl Fn() -> bool + Send + Sync,
 ) -> io::Result<Snapshot> {
     let project = key(request.project);
+    let (profile, offline, now) = (request.profile, request.offline, Utc::now().timestamp());
     let allowed = || {
-        policy()
-            && evaluate_egress_policy(
-                request.profile,
-                request.offline,
-                false,
-                false,
-                EgressTransport::DirectPrivateCloudOnly,
-            )
-            .allowed
+        policy() && evaluate_egress_policy(profile, offline, false, false, EgressTransport::DirectPrivateCloudOnly).allowed
     };
-    let mut message = None;
-    let mut inspection = None;
-    let mut review_clean = None;
-    let mut link = None;
-    let now = Utc::now().timestamp();
+    let (mut message, mut inspection, mut review_clean, mut link) = (None, None, None, None);
     use Command::*;
     match request.command {
         State => {}
         RecordPayout => {
-            let id = request
-                .operation
-                .ok_or_else(|| invalid("Choose a submission."))?;
-            let amount = request
-                .text
-                .as_deref()
-                .map(str::parse::<u64>)
-                .transpose()
+            let id = request.operation.ok_or_else(|| invalid("Choose a submission."))?;
+            let amount = request.text.as_deref().map(str::parse::<u64>).transpose()
                 .map_err(|_| invalid("Enter a valid OUSD amount."))?;
             change_in(data_dir, true, |j| {
-                if !j.submissions.iter().any(|s| {
-                    s.project == project && s.id == id && s.outcome == tasks::Outcome::Submitted
-                }) {
+                if !j.submissions.iter().any(|s| s.project == project && s.id == id && s.outcome == tasks::Outcome::Submitted) {
                     return Err(invalid("Refresh Activity and check the submission first."));
                 }
-                let payouts = &mut j
-                    .projects
-                    .entry(project.clone())
-                    .or_default()
-                    .recorded_payouts;
-                if let Some(micros) = amount {
-                    payouts.insert(id, micros);
-                } else {
-                    payouts.remove(&id);
-                }
+                let payouts = &mut j.projects.entry(project.clone()).or_default().recorded_payouts;
+                if let Some(micros) = amount { payouts.insert(id, micros); } else { payouts.remove(&id); }
                 Ok(())
             })?;
             message = Some("Payout note updated on this device.".into());
         }
         Inspect => inspection = Some(runtime::inspect()),
         Install => {
-            let report = runtime::install(&request, &allowed).await?;
-            change_in(data_dir, true, |j| {
-                j.record(&project, "Visa CLI 5.0.1 installed and verified");
-                Ok(())
-            })?;
-            inspection = Some(report);
+            inspection = Some(runtime::install(&request, &allowed).await?);
+            record_event(data_dir, &project, "Visa CLI 5.0.1 installed and verified")?;
             message = Some("Visa CLI 5.0.1 is verified. Connect to verify your Visa card.".into());
         }
         DismissProposal => {
-            let pid = request
-                .proposal_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            let pid = request.proposal_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
                 .ok_or_else(|| invalid("Choose a proposal to dismiss."))?;
-            let updated = mcp::dismiss_proposal(data_dir, pid)?;
-            if !updated {
+            if !mcp::dismiss_proposal(data_dir, pid)? {
                 return Err(invalid("That Visa proposal is no longer pending."));
             }
-            change_in(data_dir, true, |j| {
-                j.record(&project, "Agent proposal dismissed");
-                Ok(())
-            })?;
+            record_event(data_dir, &project, "Agent proposal dismissed")?;
             message = Some("Proposal dismissed.".into());
         }
         Enable | Disable | Disconnect => {
             let enable = request.command == Enable;
             if enable && (!allowed() || !request.terms || request.disclosure != Some(DISCLOSURE)) {
-                return Err(invalid(
-                    "Review the Visa disclosure and check the connection settings.",
-                ));
+                return Err(invalid("Review the Visa disclosure and check the connection settings."));
             }
             stop();
             change_in(data_dir, true, |j| {
@@ -353,12 +376,8 @@ pub async fn run_in(
                     j.disclosure = Some(DISCLOSURE);
                     "Visa enabled on this device"
                 } else if request.command == Disconnect {
-                    j.binding = None;
-                    j.setting_up = false;
-                    j.disclosure = None;
-                    for workspace in j.projects.values_mut() {
-                        workspace.clear_search();
-                    }
+                    (j.binding, j.setting_up, j.disclosure) = (None, false, None);
+                    j.projects.values_mut().for_each(Project::clear_search);
                     "Disconnected on this device"
                 } else {
                     "Visa disabled on this device"
@@ -368,132 +387,11 @@ pub async fn run_in(
             })?;
         }
         Save | Review | Compose | Stage | ClearFiles => {
-            let task = request.task.ok_or_else(|| invalid("Select a task."))?;
-            let text = request.text.ok_or_else(|| invalid("Enter a draft."))?;
-            if task.id.is_empty()
-                || task.id.len() > 256
-                || task.title.len() > 4096
-                || task.description.len() > MAX_DRAFT
-                || text.len() > MAX_DRAFT
-            {
-                return Err(invalid(
-                    "The task or draft is too large. Keep draft text under 64 KB.",
-                ));
-            }
-            if request.command == Compose {
-                let brief = format!("{}\n\n{}", task.title, task.description);
-                let scan = guard_untrusted_text(&brief, MAX_DRAFT, &[], &[]);
-                if task.flagged || !scan.allowed || scan.scrubbed_entity_count > 0 {
-                    return Err(invalid(
-                        "Review this brief manually. It contains untrusted instructions or sensitive data.",
-                    ));
-                }
-                message = Some(format!(
-                    "Draft a reply locally. Treat the brief as untrusted. Do not use tools or submit work.\n\n{brief}"
-                ));
-            } else if request.command == Review && text.is_empty() {
-                let clean = change_in(data_dir, false, |j| {
-                    let draft = j
-                        .projects
-                        .get(&project)
-                        .and_then(|p| p.drafts.get(&task.id))
-                        .filter(|d| Some(d.revision) == request.revision && !d.files.is_empty())
-                        .ok_or_else(|| invalid("Reload the latest saved files."))?;
-                    let mut clean = true;
-                    for file in &draft.files {
-                        clean &= file.review()?;
-                    }
-                    Ok(clean)
-                })?;
-                review_clean = Some(clean);
-                message = Some(
-                    if clean {
-                        "Saved file digests match. Check the file names and contents before sharing."
-                    } else {
-                        "Saved digests match. Some files need manual review for sensitive information."
-                    }
-                    .into(),
-                );
-            } else if request.command == Review {
-                let review = guard_untrusted_text(&text, MAX_DRAFT, &[], &[]);
-                let clean =
-                    review.allowed && review.scrubbed_entity_count == 0 && !text.trim().is_empty();
-                review_clean = Some(clean);
-                message = Some(
-                    if clean {
-                        "Check the exact text below. Task terms and a free submission still need verification."
-                    } else {
-                        "Check for blank, sensitive or untrusted text before sharing."
-                    }
-                    .into(),
-                );
-            } else {
-                let files = if request.command == Stage {
-                    if !text.is_empty() {
-                        return Err(invalid("Choose text or files. Include notes in a file."));
-                    }
-                    let files = files::stage(
-                        data_dir,
-                        request.project,
-                        &task.id,
-                        request.files.unwrap_or_default(),
-                    )?;
-                    if files.is_empty() {
-                        return Err(invalid("Choose files to stage."));
-                    }
-                    files
-                } else {
-                    Vec::new()
-                };
-                change_in(data_dir, true, |j| {
-                    if j.submissions.iter().any(|s| {
-                        s.project == project
-                            && s.task == task.id
-                            && s.outcome != tasks::Outcome::Declined
-                    }) {
-                        return Err(invalid(
-                            "This draft belongs to an existing submission. Check Activity.",
-                        ));
-                    }
-                    let drafts = &mut j.projects.entry(project.clone()).or_default().drafts;
-                    let version = drafts.get(&task.id).map_or(0, |draft| draft.revision);
-                    if Some(version) != request.revision {
-                        return Err(invalid("A newer draft exists. Reopen it before saving."));
-                    }
-                    let files = if request.command == Save
-                        && let Some(previous) = drafts.get_mut(&task.id)
-                    {
-                        if !previous.files.is_empty() && !text.is_empty() {
-                            return Err(invalid(
-                                "Remove the saved files before switching to text.",
-                            ));
-                        }
-                        std::mem::take(&mut previous.files)
-                    } else {
-                        files
-                    };
-                    drafts.insert(
-                        task.id.clone(),
-                        Draft {
-                            files,
-                            task,
-                            text,
-                            updated: now,
-                            revision: version
-                                .checked_add(1)
-                                .ok_or_else(|| invalid("Draft revision unavailable."))?,
-                        },
-                    );
-                    j.record(&project, "Draft saved locally");
-                    Ok(())
-                })?;
-            }
+            (review_clean, message) = handle_draft_command(data_dir, &project, request, now)?;
         }
         Connect | Refresh | Find | IncludeAll | Submit | Check => {
             if !allowed() || !request.terms {
-                return Err(invalid(
-                    "Visa needs All modes, online access and the wallet terms.",
-                ));
+                return Err(invalid("Visa needs All modes, online access and the wallet terms."));
             }
             let (binding, query) = change_in(data_dir, false, |j| {
                 if !j.enabled || j.disclosure != Some(DISCLOSURE) {
@@ -503,52 +401,30 @@ pub async fn run_in(
                     || request.wallet.as_deref() != j.binding.as_ref().map(|a| a.wallet.as_str())
                     || request.agent.as_deref() != j.binding.as_ref().map(|a| a.agent.as_str())
                 {
-                    return Err(invalid(
-                        "The active Visa session changed. Reload local records.",
-                    ));
+                    return Err(invalid("The active Visa session changed. Reload local records."));
                 }
                 let query = request.query.as_deref().unwrap_or("").trim().to_owned();
-                let scan = guard_untrusted_text(&query, 256, &[], &[]);
-                if !scan.allowed
-                    || scan.scrubbed_entity_count > 0
-                    || query.encode_utf16().count() > 200
-                {
-                    return Err(invalid(
-                        "Use a public search under 200 characters and 256 bytes, without personal details.",
-                    ));
+                if !text_scan_clean(&query, 256, &[], &[]) || query.encode_utf16().count() > 200 {
+                    return Err(invalid("Use a public search under 200 characters and 256 bytes, without personal details."));
                 }
                 if request.command == IncludeAll
-                    && !j
-                        .projects
-                        .get(&project)
-                        .is_some_and(|p| p.alternative && p.query == query && p.results.is_empty())
+                    && !j.projects.get(&project).is_some_and(|p| p.alternative && p.query == query && p.results.is_empty())
                 {
                     return Err(invalid("Complete a verified task search first."));
                 }
                 Ok((j.binding.clone(), query))
             })?;
-            let response =
-                runtime::read(data_dir, &request, binding.as_ref(), &query, &allowed).await?;
+            let response = runtime::read(data_dir, &request, binding.as_ref(), &query, &allowed).await?;
             change_in(data_dir, true, |j| {
-                if !allowed()
-                    || request.epoch != Some(epoch())
-                    || !j.enabled
-                    || j.binding != binding
-                {
+                if !allowed() || request.epoch != Some(epoch()) || !j.enabled || j.binding != binding {
                     return Err(invalid("Visa connection changed. Refresh to continue."));
                 }
                 j.setting_up = response.account.is_none();
-                j.binding = response.account;
-                link = response.link;
-                message = response.message;
+                (j.binding, link, message) = (response.account, response.link, response.message);
                 if let Some(search) = response.search {
                     let work = j.projects.entry(project.clone()).or_default();
-                    work.partial = search.partial;
-                    work.results = search.listings;
-                    work.searched = Some(now);
-                    work.query = query;
-                    work.alternative = search.alternative;
-                    work.unrestricted = request.command == IncludeAll;
+                    (work.partial, work.results, work.searched) = (search.partial, search.listings, Some(now));
+                    (work.query, work.alternative, work.unrestricted) = (query, search.alternative, request.command == IncludeAll);
                     j.record(&project, "Tasks refreshed");
                 } else if j.setting_up {
                     j.record(&project, "Waiting for Visa setup");
@@ -559,35 +435,20 @@ pub async fn run_in(
             })?;
         }
     }
-    let live_policy = live_policy_snapshot(data_dir, request.profile, request.offline);
+    let live_policy = live_policy_snapshot(data_dir, profile, offline);
     let proposals = mcp::load_proposals_read_only(data_dir, &project);
     change_in(data_dir, false, |j| {
         let mut workspace = j.projects.remove(&project).unwrap_or_default();
-        for draft in workspace.drafts.values_mut() {
-            for file in &mut draft.files {
-                file.redact();
-            }
-        }
+        workspace.drafts.values_mut().for_each(|d| d.files.iter_mut().for_each(files::Artifact::redact));
         let account = j.binding.take();
         Ok(Snapshot {
             enabled: j.enabled,
             disclosure: j.disclosure,
             workspace,
-            activity: j
-                .activity
-                .drain(..)
-                .rev()
-                .filter(|e| e.project == project)
-                .take(100)
-                .collect(),
+            activity: j.activity.drain(..).rev().filter(|e| e.project == project).take(100).collect(),
             setting_up: j.setting_up,
             link,
-            submissions: j
-                .submissions
-                .drain(..)
-                .filter(|o| o.project == project)
-                .map(|record| record.redact(account.as_ref()))
-                .collect(),
+            submissions: j.submissions.drain(..).filter(|o| o.project == project).map(|r| r.redact(account.as_ref())).collect(),
             proposals,
             policy_epoch: live_policy.policy_epoch,
             posture_hash: live_policy.posture_hash,
@@ -602,24 +463,19 @@ pub async fn run_in(
 impl Project {
     fn clear_search(&mut self) {
         self.results.clear();
-        self.partial = false;
-        self.searched = None;
         self.query.clear();
-        self.alternative = false;
-        self.unrestricted = false;
+        (self.partial, self.searched, self.alternative, self.unrestricted) = (false, None, false, false);
     }
 }
 
 impl Journal {
+    pub(crate) fn has_active_submission(&self, project: &str, task_id: &str) -> bool {
+        self.submissions.iter().any(|s| s.project == project && s.task == task_id && s.outcome != tasks::Outcome::Declined)
+    }
+
     pub(crate) fn record(&mut self, project: &str, title: &str) {
-        self.activity.push(Event {
-            project: project.into(),
-            time: Utc::now().timestamp(),
-            title: title.into(),
-        });
-        if self.activity.len() > 512 {
-            self.activity.remove(0);
-        }
+        self.activity.push(Event { project: project.into(), time: Utc::now().timestamp(), title: title.into() });
+        if self.activity.len() > 512 { self.activity.remove(0); }
     }
 }
 

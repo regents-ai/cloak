@@ -34,36 +34,20 @@ fn etag_cache() -> &'static Mutex<HashMap<(String, bool), CachedJsonEntry>> {
     FEED_ETAG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PoidhFeedSort {
-    #[default]
-    Newest,
-    HighestReward,
-    ZeroClaimsFirst,
-}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+pub enum PoidhFeedSort { #[default] Newest, HighestReward, ZeroClaimsFirst }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct PoidhFeedFilter {
-    #[serde(default)]
-    pub query: Option<String>,
-    #[serde(default)]
-    pub network: Option<PoidhNetwork>,
-    #[serde(default)]
-    pub solo_only: bool,
-    #[serde(default)]
-    pub open_only: bool,
-    #[serde(default)]
-    pub zero_claims_only: bool,
-    #[serde(default)]
-    pub sort: PoidhFeedSort,
-    #[serde(default)]
-    pub limit: Option<usize>,
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(skip)]
-    pub base_url_override: Option<String>,
+    #[serde(default)] pub query: Option<String>,
+    #[serde(default)] pub network: Option<PoidhNetwork>,
+    #[serde(default)] pub solo_only: bool,
+    #[serde(default)] pub open_only: bool,
+    #[serde(default)] pub zero_claims_only: bool,
+    #[serde(default)] pub sort: PoidhFeedSort,
+    #[serde(default)] pub limit: Option<usize>,
+    #[serde(default)] pub cursor: Option<String>,
+    #[serde(skip)] pub base_url_override: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,128 +88,60 @@ pub struct PoidhFeedResult {
     pub fetched_at_utc: String,
 }
 
-fn resolve_poidh_origin(
-    override_origin: Option<&str>,
-    policy: &PoidhRpcPolicy,
-) -> Result<String, PoidhError> {
+fn resolve_poidh_origin(override_origin: Option<&str>, policy: &PoidhRpcPolicy) -> Result<String, PoidhError> {
     if policy.allow_loopback_rpc_for_test
         && let Some(raw) = override_origin.map(str::trim).filter(|s| !s.is_empty())
     {
-        let parsed = Url::parse(raw)
-            .map_err(|_| PoidhError::Blocked("Invalid POIDH test origin URL.".into()))?;
+        let parsed = Url::parse(raw).map_err(|_| PoidhError::Blocked("Invalid POIDH test origin URL.".into()))?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(PoidhError::Blocked(
-                "Unsupported POIDH test origin scheme.".into(),
-            ));
+            return Err(PoidhError::Blocked("Unsupported POIDH test origin scheme.".into()));
         }
         return Ok(raw.trim_end_matches('/').to_string());
     }
     Ok(POIDH_BASE_ORIGIN.to_string())
 }
 
-async fn fetch_poidh_json_bytes(
-    url_str: &str,
-    policy: &PoidhRpcPolicy,
-) -> Result<(Vec<u8>, bool, bool), PoidhError> {
+async fn fetch_poidh_json_bytes(url_str: &str, policy: &PoidhRpcPolicy) -> Result<(Vec<u8>, bool, bool), PoidhError> {
     let use_tor = policy.enforce_egress("POIDH network reads are blocked by security policy.")?;
-    let parsed = Url::parse(url_str)
-        .map_err(|_| PoidhError::Blocked("Invalid POIDH endpoint URL.".into()))?;
-    if !policy.allow_loopback_rpc_for_test
-        && (parsed.scheme() != "https" || parsed.host_str() != Some("poidh.xyz"))
-    {
-        return Err(PoidhError::Blocked(
-            "POIDH feed reads are restricted to https://poidh.xyz.".into(),
-        ));
+    let parsed = Url::parse(url_str).map_err(|_| PoidhError::Blocked("Invalid POIDH endpoint URL.".into()))?;
+    if !policy.allow_loopback_rpc_for_test && (parsed.scheme() != "https" || parsed.host_str() != Some("poidh.xyz")) {
+        return Err(PoidhError::Blocked("POIDH feed reads are restricted to https://poidh.xyz.".into()));
     }
-
     let cache_key = (url_str.to_string(), use_tor);
-    let cached = etag_cache()
-        .lock()
-        .ok()
-        .and_then(|g| g.get(&cache_key).cloned());
-
+    let cached = etag_cache().lock().ok().and_then(|g| g.get(&cache_key).cloned());
     let (client, _tor) = policy.build_http_client(
-        use_tor,
-        15,
-        "Regents-Cloak-POIDH/3",
-        "Start Tor before reading public POIDH data.",
+        use_tor, 15, "Regents-Cloak-POIDH/3", "Start Tor before reading public POIDH data.",
     )?;
-
     let mut req = client.get(url_str).header("Accept", "application/json");
-    if let Some(ref entry) = cached {
-        req = req.header("If-None-Match", &entry.etag);
+    if let Some(ref entry) = cached { req = req.header("If-None-Match", &entry.etag); }
+    let mut resp = req.send().await.map_err(|e| PoidhError::RpcUnavailable(format!("Could not reach poidh.xyz: {e}")))?;
+    match resp.status().as_u16() {
+        304 if cached.is_some() => return Ok((cached.unwrap().body, use_tor, true)),
+        404 => return Err(PoidhError::RpcDecode("POIDH could not find that bounty or account.".into())),
+        200 => {}
+        s => return Err(PoidhError::RpcUnavailable(format!("poidh.xyz returned HTTP {s}."))),
     }
-
-    let mut resp = req
-        .send()
-        .await
-        .map_err(|e| PoidhError::RpcUnavailable(format!("Could not reach poidh.xyz: {e}")))?;
-
-    let status = resp.status().as_u16();
-    if status == 304
-        && let Some(entry) = cached
-    {
-        return Ok((entry.body, use_tor, true));
+    let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if !ct.contains("application/json") {
+        return Err(PoidhError::RpcDecode("poidh.xyz returned a non-JSON response.".into()));
     }
-    if status == 404 {
-        return Err(PoidhError::RpcDecode(
-            "POIDH could not find that bounty or account.".into(),
-        ));
-    }
-    if status != 200 {
-        return Err(PoidhError::RpcUnavailable(format!(
-            "poidh.xyz returned HTTP {status}."
-        )));
-    }
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !content_type.contains("application/json") {
-        return Err(PoidhError::RpcDecode(
-            "poidh.xyz returned a non-JSON response.".into(),
-        ));
-    }
-    let response_etag = resp
-        .headers()
-        .get("etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 256)
-        .map(str::to_string);
-
+    let response_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok())
+        .map(str::trim).filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_string);
     let body = read_poidh_bounded(
         &mut resp, MAX_FEED_RESPONSE_BYTES,
         || PoidhError::RpcDecode("poidh.xyz response exceeded the 2 MiB limit.".into()),
         "poidh.xyz response stream was interrupted.",
-    )
-    .await?;
-
-    if let Some(etag) = response_etag
-        && let Ok(mut guard) = etag_cache().lock()
-    {
-        if guard.len() >= MAX_ETAG_CACHE_ENTRIES && !guard.contains_key(&cache_key) {
-            guard.clear();
-        }
-        guard.insert(
-            cache_key,
-            CachedJsonEntry {
-                etag,
-                body: body.clone(),
-            },
-        );
+    ).await?;
+    if let Some(etag) = response_etag && let Ok(mut guard) = etag_cache().lock() {
+        if guard.len() >= MAX_ETAG_CACHE_ENTRIES && !guard.contains_key(&cache_key) { guard.clear(); }
+        guard.insert(cache_key, CachedJsonEntry { etag, body: body.clone() });
     }
-
     Ok((body, use_tor, false))
 }
 
 fn parse_optional_unix(val: Option<&Value>) -> Option<i64> {
     let raw = val?;
-    let n = raw
-        .as_i64()
-        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<i64>().ok()))?;
+    let n = raw.as_i64().or_else(|| raw.as_str().and_then(|s| s.trim().parse::<i64>().ok()))?;
     (1_577_836_800..=4_102_444_800).contains(&n).then_some(n)
 }
 
@@ -290,111 +206,47 @@ pub async fn fetch_poidh_bounties_feed(
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("limit", "100");
-        if let Some(cursor) = filter
-            .cursor
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-        {
+        if let Some(cursor) = filter.cursor.as_deref().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 256) {
             pairs.append_pair("cursor", cursor);
         }
     }
-
-    let (bytes, verified_via_tor, cached_not_modified) =
-        fetch_poidh_json_bytes(url.as_str(), policy).await?;
+    let (bytes, verified_via_tor, cached_not_modified) = fetch_poidh_json_bytes(url.as_str(), policy).await?;
     let root: Value = serde_json::from_slice(&bytes)
         .map_err(|e| PoidhError::RpcDecode(format!("Invalid POIDH feed JSON: {e}")))?;
-    let raw_items = root
-        .get("items")
-        .and_then(Value::as_array)
+    let raw_items = root.get("items").and_then(Value::as_array)
         .ok_or_else(|| PoidhError::RpcDecode("POIDH feed response missing items array.".into()))?;
-    let next_cursor = root
-        .get("nextCursor")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
+    let next_cursor = root.get("nextCursor").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
     let total_scanned = raw_items.len();
-    let mut skipped_legacy_or_invalid = 0usize;
-    let mut items = Vec::with_capacity(raw_items.len());
-    let query_lower = filter
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-
+    let (mut skipped_legacy_or_invalid, mut items) = (0usize, Vec::with_capacity(raw_items.len()));
+    let query_lower = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
     for raw in raw_items {
-        let Some(item) = parse_feed_item(raw) else {
-            skipped_legacy_or_invalid += 1;
-            continue;
-        };
-        if let Some(net) = filter.network
-            && item.network != net
+        let Some(item) = parse_feed_item(raw) else { skipped_legacy_or_invalid += 1; continue; };
+        if filter.network.is_some_and(|n| item.network != n)
+            || (filter.solo_only && item.is_multiplayer)
+            || (filter.open_only && !item.is_multiplayer)
+            || (filter.zero_claims_only && item.has_claims)
         {
-            continue;
-        }
-        if filter.solo_only && item.is_multiplayer {
-            continue;
-        }
-        if filter.open_only && !item.is_multiplayer {
-            continue;
-        }
-        if filter.zero_claims_only && item.has_claims {
             continue;
         }
         if let Some(ref q) = query_lower {
             let matches = item.title.to_ascii_lowercase().contains(q)
                 || item.description.to_ascii_lowercase().contains(q)
-                || item
-                    .album
-                    .as_deref()
-                    .is_some_and(|a| a.to_ascii_lowercase().contains(q));
-            if !matches {
-                continue;
-            }
+                || item.album.as_deref().is_some_and(|a| a.to_ascii_lowercase().contains(q));
+            if !matches { continue; }
         }
         items.push(item);
     }
-
+    let wei = |it: &PoidhFeedItem| it.amount_wei.parse::<u128>().unwrap_or(0);
     match filter.sort {
-        PoidhFeedSort::HighestReward => {
-            items.sort_by(|a, b| {
-                let aw = a.amount_wei.parse::<u128>().unwrap_or(0);
-                let bw = b.amount_wei.parse::<u128>().unwrap_or(0);
-                bw.cmp(&aw).then_with(|| b.id.cmp(&a.id))
-            });
-        }
-        PoidhFeedSort::ZeroClaimsFirst => {
-            items.sort_by(|a, b| {
-                a.has_claims.cmp(&b.has_claims).then_with(|| {
-                    let aw = a.amount_wei.parse::<u128>().unwrap_or(0);
-                    let bw = b.amount_wei.parse::<u128>().unwrap_or(0);
-                    bw.cmp(&aw)
-                })
-            });
-        }
-        PoidhFeedSort::Newest => {
-            items.sort_by(|a, b| {
-                b.created_at_unix
-                    .unwrap_or(0)
-                    .cmp(&a.created_at_unix.unwrap_or(0))
-                    .then_with(|| b.id.cmp(&a.id))
-            });
-        }
+        PoidhFeedSort::HighestReward => items.sort_by(|a, b| wei(b).cmp(&wei(a)).then_with(|| b.id.cmp(&a.id))),
+        PoidhFeedSort::ZeroClaimsFirst => items.sort_by(|a, b| a.has_claims.cmp(&b.has_claims).then_with(|| wei(b).cmp(&wei(a)))),
+        PoidhFeedSort::Newest => items.sort_by(|a, b| {
+            b.created_at_unix.unwrap_or(0).cmp(&a.created_at_unix.unwrap_or(0)).then_with(|| b.id.cmp(&a.id))
+        }),
     }
-
-    let limit = filter.limit.unwrap_or(50).clamp(1, 100);
-    items.truncate(limit);
-
+    items.truncate(filter.limit.unwrap_or(50).clamp(1, 100));
     Ok(PoidhFeedResult {
-        items,
-        next_cursor,
-        total_scanned,
-        skipped_legacy_or_invalid,
-        verified_via_tor,
-        cached_not_modified,
+        items, next_cursor, total_scanned, skipped_legacy_or_invalid, verified_via_tor, cached_not_modified,
         fetched_at_utc: Utc::now().to_rfc3339(),
     })
 }

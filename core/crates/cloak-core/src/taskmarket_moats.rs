@@ -691,189 +691,93 @@ fn eval_json_ptr(bytes: &[u8], pointer: &str, f: impl FnOnce(&str, Option<&Value
 }
 
 fn evaluate_single_holdout(spec: &HoldoutCheckSpec, bytes: &[u8]) -> (CheckStatus, String) {
+    let utf8_or = |kind: &str| {
+        std::str::from_utf8(bytes).map_err(|_| (CheckStatus::Failed, format!("Non-UTF-8 file cannot be {kind}-checked.")))
+    };
+    let bool_res = |ok: bool, pass_msg: String, fail_msg: String| {
+        if ok { (CheckStatus::Passed, pass_msg) } else { (CheckStatus::Failed, fail_msg) }
+    };
     match spec {
         HoldoutCheckSpec::SandboxedCommand { .. } => (
             CheckStatus::Unsupported,
             concat!(
-                "SandboxedCommand holdout checks are blocked until an isolated MicroVM ",
-                "execution sandbox is active (never falls back to host shell).",
-            )
-            .into(),
+                "SandboxedCommand holdout checks are blocked until an isolated MicroVM execution sandbox ",
+                "is active (never falls back to host shell).",
+            ).into(),
         ),
-        HoldoutCheckSpec::JsonPointerEquals { pointer, expected } => {
-            eval_json_ptr(bytes, pointer, |ptr, got| match got {
-                Some(a) if a == expected => (
-                    CheckStatus::Passed,
-                    format!("JSON pointer '{ptr}' matched expected value."),
-                ),
-                Some(a) => (
-                    CheckStatus::Failed,
-                    format!("JSON pointer '{ptr}' mismatch: got {a}, expected {expected}."),
-                ),
-                None => (
-                    CheckStatus::Failed,
-                    format!("JSON pointer '{ptr}' not found."),
-                ),
-            })
-        }
-        HoldoutCheckSpec::JsonNumericRange { pointer, min, max } => {
-            eval_json_ptr(bytes, pointer, |ptr, got| {
-                match got.and_then(Value::as_f64) {
-                    Some(val) => check_bounds(&format!("JSON pointer '{ptr}' ="), val, *min, *max),
-                    None => (
-                        CheckStatus::Failed,
-                        format!("JSON pointer '{ptr}' missing or not numeric."),
-                    ),
-                }
-            })
-        }
-        HoldoutCheckSpec::JsonArrayLength { pointer, min, max } => {
-            eval_json_ptr(bytes, pointer, |ptr, got| {
-                match got.and_then(Value::as_array) {
-                    Some(arr) => {
-                        check_bounds(&format!("JSON array '{ptr}' len"), arr.len(), *min, *max)
-                    }
-                    None => (
-                        CheckStatus::Failed,
-                        format!("JSON pointer '{ptr}' missing or not an array."),
-                    ),
-                }
-            })
-        }
-        HoldoutCheckSpec::CsvCellEquals {
-            row,
-            column,
-            expected,
-        } => match read_csv_cell(bytes, *row, column) {
-            Ok(val) if val == expected.trim() => (
-                CheckStatus::Passed,
+        HoldoutCheckSpec::JsonPointerEquals { pointer, expected } => eval_json_ptr(bytes, pointer, |ptr, got| match got {
+            Some(a) if a == expected => (CheckStatus::Passed, format!("JSON pointer '{ptr}' matched expected value.")),
+            Some(a) => (CheckStatus::Failed, format!("JSON pointer '{ptr}' mismatch: got {a}, expected {expected}.")),
+            None => (CheckStatus::Failed, format!("JSON pointer '{ptr}' not found.")),
+        }),
+        HoldoutCheckSpec::JsonNumericRange { pointer, min, max } => eval_json_ptr(bytes, pointer, |ptr, got| {
+            got.and_then(Value::as_f64).map_or_else(
+                || (CheckStatus::Failed, format!("JSON pointer '{ptr}' missing or not numeric.")),
+                |val| check_bounds(&format!("JSON pointer '{ptr}' ="), val, *min, *max),
+            )
+        }),
+        HoldoutCheckSpec::JsonArrayLength { pointer, min, max } => eval_json_ptr(bytes, pointer, |ptr, got| {
+            got.and_then(Value::as_array).map_or_else(
+                || (CheckStatus::Failed, format!("JSON pointer '{ptr}' missing or not an array.")),
+                |arr| check_bounds(&format!("JSON array '{ptr}' len"), arr.len(), *min, *max),
+            )
+        }),
+        HoldoutCheckSpec::CsvCellEquals { row, column, expected } => match read_csv_cell(bytes, *row, column) {
+            Ok(val) => bool_res(
+                val == expected.trim(),
                 format!("CSV row {row} col '{column}' matched."),
-            ),
-            Ok(val) => (
-                CheckStatus::Failed,
-                format!(
-                    "CSV row {row} col '{column}' = '{val}', expected '{}'.",
-                    expected.trim()
-                ),
+                format!("CSV row {row} col '{column}' = '{val}', expected '{}'.", expected.trim()),
             ),
             Err(e) => (CheckStatus::Failed, e),
         },
-        HoldoutCheckSpec::CsvNumericRange {
-            row,
-            column,
-            min,
-            max,
-        } => match read_csv_cell(bytes, *row, column) {
-            Ok(raw) => match raw.parse::<f64>() {
-                Ok(val) => {
-                    check_bounds(&format!("CSV row {row} col '{column}' ="), val, *min, *max)
-                }
-                Err(_) => (
-                    CheckStatus::Failed,
-                    format!("CSV row {row} col '{column}' = '{raw}' is not numeric."),
-                ),
-            },
+        HoldoutCheckSpec::CsvNumericRange { row, column, min, max } => match read_csv_cell(bytes, *row, column) {
+            Ok(raw) => raw.parse::<f64>().map_or_else(
+                |_| (CheckStatus::Failed, format!("CSV row {row} col '{column}' = '{raw}' is not numeric.")),
+                |val| check_bounds(&format!("CSV row {row} col '{column}' ="), val, *min, *max),
+            ),
             Err(e) => (CheckStatus::Failed, e),
         },
-        HoldoutCheckSpec::RegexMatch {
-            pattern,
-            must_match,
-        } => {
-            let Ok(text) = std::str::from_utf8(bytes) else {
-                return (
-                    CheckStatus::Failed,
-                    "Non-UTF-8 file cannot be regex-checked.".into(),
-                );
-            };
-            match RegexBuilder::new(pattern).size_limit(256 * 1024).build() {
-                Ok(re) => {
-                    let matched = re.is_match(text);
-                    if matched == *must_match {
-                        (
-                            CheckStatus::Passed,
-                            if *must_match {
-                                "Regex matched.".into()
-                            } else {
-                                "Disallowed regex absent.".into()
-                            },
-                        )
+        HoldoutCheckSpec::RegexMatch { pattern, must_match } => match utf8_or("regex") {
+            Err(e) => e,
+            Ok(text) => match RegexBuilder::new(pattern).size_limit(256 * 1024).build() {
+                Ok(re) => bool_res(
+                    re.is_match(text) == *must_match,
+                    if *must_match { "Regex matched.".into() } else { "Disallowed regex absent.".into() },
+                    if *must_match {
+                        format!("Required regex '{pattern}' did not match.")
                     } else {
-                        (
-                            CheckStatus::Failed,
-                            if *must_match {
-                                format!("Required regex '{pattern}' did not match.")
-                            } else {
-                                format!("Disallowed regex '{pattern}' matched.")
-                            },
-                        )
-                    }
-                }
+                        format!("Disallowed regex '{pattern}' matched.")
+                    },
+                ),
                 Err(e) => (CheckStatus::Failed, format!("Invalid holdout regex: {e}")),
+            },
+        },
+        HoldoutCheckSpec::ContainsText { needle, case_sensitive, must_contain } => match utf8_or("text") {
+            Err(e) => e,
+            Ok(text) => {
+                let found = if *case_sensitive {
+                    text.contains(needle.as_str())
+                } else {
+                    text.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
+                };
+                let (pass, fail) = if *must_contain {
+                    ("Required holdout substring present.", "Required holdout substring missing.")
+                } else {
+                    ("Disallowed holdout substring absent.", "Disallowed holdout substring found.")
+                };
+                bool_res(found == *must_contain, pass.into(), fail.into())
             }
-        }
-        HoldoutCheckSpec::ContainsText {
-            needle,
-            case_sensitive,
-            must_contain,
-        } => {
-            let Ok(text) = std::str::from_utf8(bytes) else {
-                return (
-                    CheckStatus::Failed,
-                    "Non-UTF-8 file cannot be text-checked.".into(),
-                );
-            };
-            let found = if *case_sensitive {
-                text.contains(needle.as_str())
-            } else {
-                text.to_ascii_lowercase()
-                    .contains(&needle.to_ascii_lowercase())
-            };
-            if found == *must_contain {
-                (
-                    CheckStatus::Passed,
-                    if *must_contain {
-                        "Required holdout substring present.".into()
-                    } else {
-                        "Disallowed holdout substring absent.".into()
-                    },
-                )
-            } else {
-                (
-                    CheckStatus::Failed,
-                    if *must_contain {
-                        "Required holdout substring missing.".into()
-                    } else {
-                        "Disallowed holdout substring found.".into()
-                    },
-                )
-            }
-        }
+        },
         HoldoutCheckSpec::ExactSha256 { expected_sha256 } => {
             let actual = sha256_hex_bytes(bytes);
-            let exp = expected_sha256
-                .trim()
-                .trim_start_matches("0x")
-                .trim_start_matches("0X");
-            if actual.eq_ignore_ascii_case(exp) {
-                (CheckStatus::Passed, "Exact SHA-256 matched.".into())
-            } else {
-                (
-                    CheckStatus::Failed,
-                    format!("SHA-256 mismatch: got {}…", &actual[..16]),
-                )
-            }
+            let exp = crate::integration_kit::strip_0x(expected_sha256);
+            bool_res(actual.eq_ignore_ascii_case(exp), "Exact SHA-256 matched.".into(), format!("SHA-256 mismatch: got {}…", &actual[..16]))
         }
-        HoldoutCheckSpec::NarrowCheck { check } => {
-            let rep = run_narrow_checks(bytes, std::slice::from_ref(check));
-            if let Some(r) = rep.results.into_iter().next() {
-                (r.status, r.detail)
-            } else {
-                (
-                    CheckStatus::Failed,
-                    "Narrow check produced no result.".into(),
-                )
-            }
-        }
+        HoldoutCheckSpec::NarrowCheck { check } => run_narrow_checks(bytes, std::slice::from_ref(check))
+            .results
+            .into_iter()
+            .next()
+            .map_or_else(|| (CheckStatus::Failed, "Narrow check produced no result.".into()), |r| (r.status, r.detail)),
     }
 }
 

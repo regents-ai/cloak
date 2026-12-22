@@ -14,10 +14,10 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::integration_kit::{BoundedHttpError, IntegrationHttp};
 use crate::security_profile::SecurityProfile;
 use crate::storage::{create_new_owner_only_file, make_owner_only_dir, reject_symlink_path};
 use crate::taskmarket_tempo::TorSocksResolver;
-use crate::work_http::{BoundedReadError, build_strict_loopback_client, read_bounded_bytes};
 
 use super::{
     BLACKTHORN_HOST, BLACKTHORN_POLICY_URL, BLACKTHORN_TRANSPARENCY_RAW_BASE,
@@ -52,21 +52,15 @@ pub struct BlackthornBridgeProbe {
     pub detail: String,
 }
 
-async fn read_blackthorn_body(
-    mut resp: Response,
-    label: &str,
-    limit: usize,
-) -> Result<Vec<u8>, BlackthornError> {
-    read_bounded_bytes(&mut resp, limit)
-        .await
-        .map_err(|err| match err {
-            BoundedReadError::Oversized => BlackthornError::VerificationFailed(format!(
-                "Response from {label} exceeded the {limit}-byte limit."
-            )),
-            BoundedReadError::Transport => {
-                BlackthornError::NetworkError(format!("Could not read the response from {label}."))
-            }
-        })
+async fn read_blackthorn_body(mut resp: Response, label: &str, limit: usize) -> Result<Vec<u8>, BlackthornError> {
+    IntegrationHttp::read_bounded(&mut resp, limit).await.map_err(|err| match err {
+        BoundedHttpError::Oversized => {
+            BlackthornError::VerificationFailed(format!("Response from {label} exceeded the {limit}-byte limit."))
+        }
+        BoundedHttpError::Transport => {
+            BlackthornError::NetworkError(format!("Could not read the response from {label}."))
+        }
+    })
 }
 
 async fn fetch_bytes(client: &Client, url: &str, limit: usize) -> Result<Vec<u8>, BlackthornError> {
@@ -75,29 +69,38 @@ async fn fetch_bytes(client: &Client, url: &str, limit: usize) -> Result<Vec<u8>
         .send()
         .await
         .map_err(|e| BlackthornError::NetworkError(format!("Request to {url} failed: {e}")))?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(BlackthornError::NetworkError(format!(
-            "Endpoint {url} returned HTTP {}",
-            status.as_u16()
-        )));
+    if !resp.status().is_success() {
+        return Err(BlackthornError::NetworkError(format!("Endpoint {url} returned HTTP {}", resp.status().as_u16())));
     }
     read_blackthorn_body(resp, url, limit).await
 }
 
 async fn fetch_bounded_text(client: &Client, url: &str) -> Result<String, BlackthornError> {
     let bytes = fetch_bytes(client, url, MAX_ATTESTATION_BODY_BYTES).await?;
-    String::from_utf8(bytes).map_err(|_| {
-        BlackthornError::VerificationFailed(format!("Response from {url} was not valid UTF-8."))
-    })
+    String::from_utf8(bytes)
+        .map_err(|_| BlackthornError::VerificationFailed(format!("Response from {url} was not valid UTF-8.")))
 }
 
-/// Fetches the live gateway policy from `https://bt-api.arcium.com/v1/attestation/policy`
-/// and cross-verifies it against `arcium-hq/blackthorn-transparency`'s `statement.json`
-/// and `statement.sigstore.json` through Cloak's Tor/offline-aware client.
-///
-/// Accepts either a loopback SOCKS5 URL (`socks5h://127.0.0.1:...`) or a macOS/Linux
-/// Tor Unix domain socket path via the shared [`TorSocksResolver`].
+fn build_blackthorn_client(
+    tor_socks_proxy: Option<&str>,
+    via_tor: bool,
+    timeout: Duration,
+    ua: &str,
+    tor_msg: &str,
+) -> Result<(TorSocksResolver, Client), BlackthornError> {
+    let resolver = TorSocksResolver::new(tor_socks_proxy.map(str::to_string));
+    let client = resolver.build_http_client(
+        via_tor,
+        timeout,
+        Some(ua),
+        tor_msg,
+        BlackthornError::NetworkError,
+        |e| BlackthornError::NetworkError(format!("Failed to build HTTP client: {e}")),
+    )?;
+    Ok((resolver, client))
+}
+
+/// Fetches live gateway policy and cross-verifies it against `arcium-hq/blackthorn-transparency`.
 pub async fn fetch_and_verify_blackthorn_attestation(
     profile: SecurityProfile,
     offline_session_enforced: bool,
@@ -105,46 +108,33 @@ pub async fn fetch_and_verify_blackthorn_attestation(
     tor_socks_proxy: Option<&str>,
 ) -> Result<BlackthornAttestationBundle, BlackthornError> {
     enforce_blackthorn_network_allowed(profile, offline_session_enforced)?;
-    let _tor_resolver = TorSocksResolver::new(tor_socks_proxy.map(str::to_string));
-    let client = _tor_resolver.build_http_client(
+    let (_tor, client) = build_blackthorn_client(
+        tor_socks_proxy,
         via_tor,
         ATTESTATION_TIMEOUT,
-        Some("Regents-Cloak/blackthorn-verifier"),
+        "Regents-Cloak/blackthorn-verifier",
         "Tor is enabled for Blackthorn attestation checks, but Tor is not running.",
-        BlackthornError::NetworkError,
-        |e| BlackthornError::NetworkError(format!("Failed to build HTTP client: {e}")),
     )?;
     let policy_txt = fetch_bounded_text(&client, BLACKTHORN_POLICY_URL).await?;
-    let policy_sha = compute_policy_sha256(policy_txt.as_bytes());
-    let stmt_url = format!("{BLACKTHORN_TRANSPARENCY_RAW_BASE}/{policy_sha}/statement.json");
-    let stmt_json = fetch_bounded_text(&client, &stmt_url).await?;
-    let sigstore_url =
-        format!("{BLACKTHORN_TRANSPARENCY_RAW_BASE}/{policy_sha}/statement.sigstore.json");
+    let sha = compute_policy_sha256(policy_txt.as_bytes());
+    let stmt_json = fetch_bounded_text(&client, &format!("{BLACKTHORN_TRANSPARENCY_RAW_BASE}/{sha}/statement.json")).await?;
+    let sigstore_url = format!("{BLACKTHORN_TRANSPARENCY_RAW_BASE}/{sha}/statement.sigstore.json");
     let sigstore_json = fetch_bounded_text(&client, &sigstore_url).await?;
     let bundle = verify_policy_against_transparency(
-        &policy_txt,
-        &stmt_json,
-        Some(&sigstore_json),
-        BLACKTHORN_HOST,
-        None,
-        via_tor,
-        Utc::now().to_rfc3339(),
+        &policy_txt, &stmt_json, Some(&sigstore_json), BLACKTHORN_HOST, None, via_tor, Utc::now().to_rfc3339(),
     )?;
     if !bundle.sigstore_verified {
         let detail = bundle
             .checks
             .iter()
-            .find(|check| check.name == "Sigstore Rekor bundle")
-            .map(|check| check.detail.as_str())
-            .unwrap_or("Blackthorn requires a verified Sigstore proof.");
+            .find(|c| c.name == "Sigstore Rekor bundle")
+            .map_or("Blackthorn requires a verified Sigstore proof.", |c| c.detail.as_str());
         return Err(BlackthornError::VerificationFailed(detail.into()));
     }
     Ok(bundle)
 }
 
 /// Probes the local `blackthorn serve` loopback bridge (`http://127.0.0.1:<port>/v1/models`).
-/// Never routes loopback traffic through Tor; hard-blocked under `LocalOnly`, `AnonCloud`,
-/// and `OfflineSession`.
 pub async fn probe_blackthorn_bridge(
     profile: SecurityProfile,
     offline_session_enforced: bool,
@@ -155,45 +145,30 @@ pub async fn probe_blackthorn_bridge(
     let base_url = blackthorn_bridge_base_url(safe_port);
     let models_url = format!("{base_url}/models");
     validate_blackthorn_bridge_url(&models_url, safe_port)?;
-    let client = build_strict_loopback_client(None, LOOPBACK_PROBE_TIMEOUT)
+    let client = IntegrationHttp::loopback(None, LOOPBACK_PROBE_TIMEOUT, None)
         .map_err(|e| BlackthornError::NetworkError(e.to_string()))?;
-    let now = Utc::now().to_rfc3339();
-    let resp = match client.get(&models_url).send().await {
-        Ok(r) => r,
-        Err(_) => {
-            return Ok(BlackthornBridgeProbe {
-                reachable: false,
-                base_url,
-                models: Vec::new(),
-                checked_at: now,
-                detail: format!(
-                    "blackthorn serve is not listening on 127.0.0.1:{safe_port}. Run `blackthorn serve` to start local GPU-CC encryption."
-                ),
-            });
-        }
+    let checked_at = Utc::now().to_rfc3339();
+    let unreachable = |detail: String| BlackthornBridgeProbe {
+        reachable: false, base_url: base_url.clone(), models: Vec::new(), checked_at: checked_at.clone(), detail,
+    };
+    let Ok(resp) = client.get(&models_url).send().await else {
+        return Ok(unreachable(format!(
+            "blackthorn serve is not listening on 127.0.0.1:{safe_port}. Run `blackthorn serve` to start local GPU-CC encryption."
+        )));
     };
     if !resp.status().is_success() {
-        return Ok(BlackthornBridgeProbe {
-            reachable: false,
-            base_url,
-            models: Vec::new(),
-            checked_at: now,
-            detail: format!(
-                "Local bridge on 127.0.0.1:{safe_port} returned HTTP {}.",
-                resp.status().as_u16()
-            ),
-        });
+        return Ok(unreachable(format!(
+            "Local bridge on 127.0.0.1:{safe_port} returned HTTP {}.", resp.status().as_u16()
+        )));
     }
     let bytes = read_blackthorn_body(resp, &models_url, MAX_ATTESTATION_BODY_BYTES).await?;
-    let models = serde_json::from_slice::<Value>(&bytes)
+    let models: Vec<String> = serde_json::from_slice::<Value>(&bytes)
         .ok()
         .and_then(|v| v.get("data").and_then(Value::as_array).cloned())
-        .map(|arr| {
-            arr.into_iter()
-                .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
     let detail = if models.is_empty() {
         format!("Connected to blackthorn serve on 127.0.0.1:{safe_port} (no models advertised).")
     } else {
@@ -203,41 +178,25 @@ pub async fn probe_blackthorn_bridge(
             if models.len() == 1 { "" } else { "s" }
         )
     };
-    Ok(BlackthornBridgeProbe {
-        reachable: true,
-        base_url,
-        models,
-        checked_at: now,
-        detail,
-    })
+    Ok(BlackthornBridgeProbe { reachable: true, base_url, models, checked_at, detail })
 }
 
 fn cli_filename() -> &'static str {
-    if cfg!(windows) {
-        "blackthorn.exe"
-    } else {
-        "blackthorn"
-    }
+    if cfg!(windows) { "blackthorn.exe" } else { "blackthorn" }
 }
 
 pub fn managed_blackthorn_cli_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("runtimes")
-        .join("blackthorn")
-        .join(cli_filename())
+    data_dir.join("runtimes").join("blackthorn").join(cli_filename())
 }
 
 fn candidate_cli_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            paths.push(dir.join(cli_filename()));
-        }
-    }
+    let mut paths: Vec<PathBuf> = std::env::var("PATH")
+        .ok()
+        .map(|p| std::env::split_paths(&p).map(|d| d.join(cli_filename())).collect())
+        .unwrap_or_default();
     #[cfg(not(windows))]
     {
-        paths.push(PathBuf::from("/usr/local/bin/blackthorn"));
-        paths.push(PathBuf::from("/opt/homebrew/bin/blackthorn"));
+        paths.extend(["/usr/local/bin/blackthorn", "/opt/homebrew/bin/blackthorn"].map(PathBuf::from));
         if let Ok(home) = std::env::var("HOME") {
             paths.push(PathBuf::from(home).join(".local/bin/blackthorn"));
         }
@@ -248,27 +207,19 @@ fn candidate_cli_paths() -> Vec<PathBuf> {
 fn version_at_least(raw: &str, min_major: u32, min_minor: u32, min_patch: u32) -> bool {
     let token = raw
         .split_whitespace()
-        .map(|word| word.strip_prefix('v').unwrap_or(word))
+        .map(|w| w.strip_prefix('v').unwrap_or(w))
         .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
         .unwrap_or("");
     let Some(nums) = token
         .split('.')
         .take(3)
-        .map(|p| {
-            let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
-            digits.parse::<u32>().ok()
-        })
+        .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().ok())
         .collect::<Option<Vec<_>>>()
+        .filter(|n| n.len() >= 2)
     else {
         return false;
     };
-    if nums.len() < 2 {
-        return false;
-    }
-    let maj = nums[0];
-    let min = nums[1];
-    let pat = nums.get(2).copied().unwrap_or(0);
-    (maj, min, pat) >= (min_major, min_minor, min_patch)
+    (nums[0], nums[1], nums.get(2).copied().unwrap_or(0)) >= (min_major, min_minor, min_patch)
 }
 
 struct CliOutput {
@@ -277,23 +228,14 @@ struct CliOutput {
     stderr: Vec<u8>,
 }
 
-fn run_cli_with_timeout(
-    program: &Path,
-    args: &[&str],
-    timeout: Duration,
-    max_bytes: usize,
-) -> Result<CliOutput, String> {
+fn run_cli_with_timeout(program: &Path, args: &[&str], timeout: Duration, max_bytes: usize) -> Result<CliOutput, String> {
     fn read_pipe(pipe: Option<impl Read>, max_bytes: usize) -> io::Result<Vec<u8>> {
         let mut pipe = pipe.ok_or_else(|| io::Error::other("missing output pipe"))?;
         let mut bytes = Vec::with_capacity(max_bytes);
-        pipe.by_ref()
-            .take(max_bytes as u64)
-            .read_to_end(&mut bytes)?;
-        // Drain excess output so the child can finish writing without blocking.
+        pipe.by_ref().take(max_bytes as u64).read_to_end(&mut bytes)?;
         io::copy(&mut pipe, &mut io::sink())?;
         Ok(bytes)
     }
-
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -302,13 +244,12 @@ fn run_cli_with_timeout(
         .spawn()
         .map_err(|e| format!("Failed to launch blackthorn: {e}"))?;
     let deadline = Instant::now() + timeout;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stdout = thread::spawn(move || read_pipe(stdout, max_bytes));
-    let stderr = thread::spawn(move || read_pipe(stderr, max_bytes));
+    let (out_p, err_p) = (child.stdout.take(), child.stderr.take());
+    let stdout = thread::spawn(move || read_pipe(out_p, max_bytes));
+    let stderr = thread::spawn(move || read_pipe(err_p, max_bytes));
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(s)) => break Ok(s),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
             Ok(None) => break Err(format!("blackthorn command timed out after {timeout:?}.")),
             Err(e) => break Err(format!("Failed to wait for blackthorn: {e}")),
@@ -318,19 +259,13 @@ fn run_cli_with_timeout(
         let _ = child.kill();
         let _ = child.wait();
     }
-    let join = |reader: thread::JoinHandle<io::Result<Vec<u8>>>| {
-        reader
-            .join()
+    let join = |h: thread::JoinHandle<io::Result<Vec<u8>>>| {
+        h.join()
             .map_err(|_| "blackthorn output reader panicked.")?
             .map_err(|e| format!("Failed to read blackthorn output: {e}"))
     };
-    let stdout = join(stdout);
-    let stderr = join(stderr);
-    Ok(CliOutput {
-        success: status?.success(),
-        stdout: stdout?,
-        stderr: stderr?,
-    })
+    let (stdout, stderr) = (join(stdout), join(stderr));
+    Ok(CliOutput { success: status?.success(), stdout: stdout?, stderr: stderr? })
 }
 
 pub fn blackthorn_cli_platform_asset() -> Option<(&'static str, &'static str)> {
@@ -341,47 +276,39 @@ pub fn blackthorn_cli_platform_asset() -> Option<(&'static str, &'static str)> {
 }
 
 fn install_cli_bytes(data_dir: &Path, bytes: &[u8]) -> Result<BlackthornCliInfo, BlackthornError> {
-    let io_error =
-        |e: io::Error| BlackthornError::IoError(format!("Could not install Blackthorn: {e}"));
+    let io_err = |e: io::Error| BlackthornError::IoError(format!("Could not install Blackthorn: {e}"));
     let runtimes = data_dir.join("runtimes");
     let dir = runtimes.join("blackthorn");
     let dest = managed_blackthorn_cli_path(data_dir);
     for path in [&runtimes, &dir] {
-        reject_symlink_path(path).map_err(io_error)?;
-        make_owner_only_dir(path).map_err(io_error)?;
+        reject_symlink_path(path).map_err(io_err)?;
+        make_owner_only_dir(path).map_err(io_err)?;
     }
-    reject_symlink_path(&dest).map_err(io_error)?;
+    reject_symlink_path(&dest).map_err(io_err)?;
     let mut nonce = [0u8; 16];
-    SystemRandom::new().fill(&mut nonce).map_err(|_| {
-        BlackthornError::IoError("Could not choose a temporary Blackthorn filename.".into())
-    })?;
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| BlackthornError::IoError("Could not choose a temporary Blackthorn filename.".into()))?;
     let tmp_path = dir.join(format!(".blackthorn-{}.tmp", hex::encode(nonce)));
-    let mut file = create_new_owner_only_file(&tmp_path).map_err(io_error)?;
-    // Only remove a file that this installation created. Keep the previous CLI until rename.
+    let mut file = create_new_owner_only_file(&tmp_path).map_err(io_err)?;
     let result = (|| {
-        file.write_all(bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
+        file.write_all(bytes).map_err(io_err)?;
+        file.sync_all().map_err(io_err)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o700))
-                .map_err(io_error)?;
+            file.set_permissions(fs::Permissions::from_mode(0o700)).map_err(io_err)?;
         }
         drop(file);
-        let output = run_cli_with_timeout(
-            &tmp_path,
-            &["--version"],
-            Duration::from_secs(10),
-            16 * 1024,
-        )
-        .map_err(BlackthornError::VerificationFailed)?;
+        let output = run_cli_with_timeout(&tmp_path, &["--version"], Duration::from_secs(10), 16 * 1024)
+            .map_err(BlackthornError::VerificationFailed)?;
         if !output.success || !version_at_least(&String::from_utf8_lossy(&output.stdout), 0, 9, 1) {
             return Err(BlackthornError::VerificationFailed(
                 "The downloaded Blackthorn CLI could not confirm version 0.9.1 or later.".into(),
             ));
         }
-        reject_symlink_path(&dest).map_err(io_error)?;
-        fs::rename(&tmp_path, &dest).map_err(io_error)
+        reject_symlink_path(&dest).map_err(io_err)?;
+        fs::rename(&tmp_path, &dest).map_err(io_err)
     })();
     if let Err(err) = result {
         let _ = fs::remove_file(&tmp_path);
@@ -408,40 +335,29 @@ pub async fn install_blackthorn_cli(
             .into(),
         ));
     };
-    let resolver = TorSocksResolver::new(tor_socks_proxy.map(str::to_string));
-    let client = resolver.build_http_client(
+    let (_tor, client) = build_blackthorn_client(
+        tor_socks_proxy,
         via_tor,
         Duration::from_secs(120),
-        Some("Regents-Cloak/blackthorn-installer"),
+        "Regents-Cloak/blackthorn-installer",
         "Tor is enabled for Blackthorn, but Tor is not running.",
-        BlackthornError::NetworkError,
-        |e| BlackthornError::NetworkError(format!("Failed to build HTTP client: {e}")),
     )?;
-    let latest = fetch_bytes(
-        &client,
-        &format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/latest"),
-        256,
-    )
-    .await?;
+    let latest = fetch_bytes(&client, &format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/latest"), 256).await?;
     let ver = std::str::from_utf8(&latest).unwrap_or_default().trim();
     if ver.len() > 32
         || ver.split('.').count() != 3
-        || !ver
-            .split('.')
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        || !ver.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         || !version_at_least(ver, 0, 9, 1)
     {
         return Err(BlackthornError::VerificationFailed(
             "Arcium did not return a valid Blackthorn release version of 0.9.1 or later.".into(),
         ));
     }
-
-    let url = format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/blackthorn_{arch}_{os}_{ver}");
-    let bytes = fetch_bytes(&client, &url, 64 * 1024 * 1024).await?;
+    let bytes = fetch_bytes(&client, &format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/blackthorn_{arch}_{os}_{ver}"), 64 * 1024 * 1024).await?;
     let valid_magic = match os {
         "macos" => [0xfeedfacfu32, 0xcffaedfe, 0xcafebabe, 0xbebafeca]
             .iter()
-            .any(|magic| bytes.starts_with(&magic.to_be_bytes())),
+            .any(|m| bytes.starts_with(&m.to_be_bytes())),
         "linux" => bytes.starts_with(b"\x7fELF"),
         _ => false,
     };
@@ -450,53 +366,37 @@ pub async fn install_blackthorn_cli(
             "The Blackthorn download is incomplete or has the wrong executable format.".into(),
         ));
     }
-    let data_dir = data_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || install_cli_bytes(&data_dir, &bytes))
+    let dir = data_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || install_cli_bytes(&dir, &bytes))
         .await
-        .map_err(|e| {
-            BlackthornError::IoError(format!("Blackthorn installation interrupted: {e}"))
-        })?
+        .map_err(|e| BlackthornError::IoError(format!("Blackthorn installation interrupted: {e}")))?
 }
 
-/// Detects whether Arcium's official `blackthorn` CLI is installed locally.
 pub fn detect_blackthorn_cli() -> BlackthornCliInfo {
     detect_blackthorn_cli_in(None)
 }
 
 pub fn detect_blackthorn_cli_in(data_dir: Option<&Path>) -> BlackthornCliInfo {
     let platform_note = if cfg!(windows) {
-        "Arcium publishes prebuilt blackthorn binaries for macOS and Linux; on Windows, run `blackthorn serve` in WSL2 on 127.0.0.1:8000."
-            .to_string()
+        "Arcium publishes prebuilt blackthorn binaries for macOS and Linux; \
+         on Windows, run `blackthorn serve` in WSL2 on 127.0.0.1:8000."
     } else {
         "Prebuilt Arcium blackthorn CLI is available for macOS and Linux (bin.arcium.com/download/blackthorn)."
-            .to_string()
-    };
+    }
+    .to_string();
     let managed = data_dir.and_then(|dir| {
         let runtimes = dir.join("runtimes");
         let bt_dir = runtimes.join("blackthorn");
         let path = managed_blackthorn_cli_path(dir);
-        let safe = [&runtimes, &bt_dir, &path]
-            .iter()
-            .all(|p| reject_symlink_path(p).is_ok());
-        safe.then_some(path)
+        [&runtimes, &bt_dir, &path].iter().all(|p| reject_symlink_path(p).is_ok()).then_some(path)
     });
-    for candidate in managed.into_iter().chain(candidate_cli_paths()) {
-        if !candidate.is_file() {
-            continue;
-        }
-        let version = run_cli_with_timeout(
-            &candidate,
-            &["--version"],
-            Duration::from_secs(5),
-            64 * 1024,
-        )
-        .ok()
-        .filter(|o| o.success)
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty());
-        let supports_full = version
-            .as_deref()
-            .is_some_and(|v| version_at_least(v, 0, 9, 1));
+    if let Some(candidate) = managed.into_iter().chain(candidate_cli_paths()).find(|c| c.is_file()) {
+        let version = run_cli_with_timeout(&candidate, &["--version"], Duration::from_secs(5), 64 * 1024)
+            .ok()
+            .filter(|o| o.success)
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+        let supports_full = version.as_deref().is_some_and(|v| version_at_least(v, 0, 9, 1));
         return BlackthornCliInfo {
             installed: true,
             path: Some(candidate.display().to_string()),
@@ -505,22 +405,14 @@ pub fn detect_blackthorn_cli_in(data_dir: Option<&Path>) -> BlackthornCliInfo {
             platform_note,
         };
     }
-    BlackthornCliInfo {
-        installed: false,
-        path: None,
-        version: None,
-        supports_full_attestation: false,
-        platform_note,
-    }
+    BlackthornCliInfo { installed: false, path: None, version: None, supports_full_attestation: false, platform_note }
 }
 
-/// Runs `blackthorn verify --json` (no API key needed) when the CLI is installed.
 pub fn run_blackthorn_cli_verify(
     profile: SecurityProfile,
     offline_session_enforced: bool,
 ) -> Result<Vec<BlackthornVerifyCheck>, BlackthornError> {
-    run_blackthorn_cli_verify_in(None, profile, offline_session_enforced)
-        .map(|report| report.checks)
+    run_blackthorn_cli_verify_in(None, profile, offline_session_enforced).map(|r| r.checks)
 }
 
 pub fn run_blackthorn_cli_verify_in(
@@ -529,29 +421,19 @@ pub fn run_blackthorn_cli_verify_in(
     offline_session_enforced: bool,
 ) -> Result<BlackthornCliVerifyReport, BlackthornError> {
     enforce_blackthorn_network_allowed(profile, offline_session_enforced)?;
-    let info = detect_blackthorn_cli_in(data_dir);
-    let Some(path) = info.path else {
-        return Err(BlackthornError::InvalidConfig(
-            "blackthorn CLI is not installed on this machine.".into(),
-        ));
-    };
-    let output = run_cli_with_timeout(
-        Path::new(&path),
-        &["verify", "--json"],
-        Duration::from_secs(30),
-        MAX_ATTESTATION_BODY_BYTES,
-    )
-    .map_err(BlackthornError::NetworkError)?;
+    let path = detect_blackthorn_cli_in(data_dir)
+        .path
+        .ok_or_else(|| BlackthornError::InvalidConfig("blackthorn CLI is not installed on this machine.".into()))?;
+    let output = run_cli_with_timeout(Path::new(&path), &["verify", "--json"], Duration::from_secs(30), MAX_ATTESTATION_BODY_BYTES)
+        .map_err(BlackthornError::NetworkError)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.success && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(BlackthornError::VerificationFailed(format!(
             "blackthorn verify failed: {}",
-            stderr.trim()
+            String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
     let mut report = parse_blackthorn_cli_verify_report(&stdout)?;
-    // Preserve failed checks for diagnostics even when the process exits unsuccessfully.
     report.verified &= output.success;
     Ok(report)
 }

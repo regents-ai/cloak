@@ -245,61 +245,34 @@ fn catalog() -> &'static CatalogData {
 }
 
 pub fn catalog_attribution() -> (&'static str, &'static str) {
-    (
-        &catalog().attribution.inspired_by,
-        &catalog().attribution.license,
-    )
+    (&catalog().attribution.inspired_by, &catalog().attribution.license)
 }
 
 pub fn lookup_cookbook(tech: &str) -> Option<PqcCookbookEntry> {
     let key = tech.trim().to_ascii_lowercase();
-    catalog()
-        .cookbooks
-        .iter()
-        .find(|c| c.technology == key)
-        .cloned()
+    catalog().cookbooks.iter().find(|c| c.technology == key).cloned()
 }
 
-pub fn list_cookbooks() -> Vec<PqcCookbookEntry> {
-    catalog().cookbooks.clone()
-}
+pub fn list_cookbooks() -> Vec<PqcCookbookEntry> { catalog().cookbooks.clone() }
 
 fn compiled_patterns() -> &'static [(PatternRule, Regex)] {
     static RULES: OnceLock<Vec<(PatternRule, Regex)>> = OnceLock::new();
     RULES.get_or_init(|| {
-        catalog()
-            .repo_pattern_rules
-            .iter()
-            .filter_map(|r| Regex::new(&r.regex).ok().map(|re| (r.clone(), re)))
-            .collect()
+        catalog().repo_pattern_rules.iter().filter_map(|r| Regex::new(&r.regex).ok().map(|re| (r.clone(), re))).collect()
     })
 }
 
 fn make_finding(tech: &str, id: &str, src: &str, ev: &str, status: PqcStatus) -> PqcFinding {
     let cb = lookup_cookbook(tech);
-    let clean_ev: String = ev
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(240)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let get = |f: fn(&PqcCookbookEntry) -> &str, fallback: &str| {
-        cb.as_ref().map_or(fallback, f).to_owned()
-    };
+    let clean_ev = ev.chars().map(|c| if c.is_control() { ' ' } else { c }).take(240).collect::<String>()
+        .split_whitespace().collect::<Vec<_>>().join(" ");
+    let get = |f: fn(&PqcCookbookEntry) -> &str, fallback: &str| cb.as_ref().map_or(fallback, f).to_owned();
     PqcFinding {
-        id: format!("{tech}:{id}"),
-        technology: tech.to_owned(),
-        title: get(|c| &c.title, tech),
-        source: src.to_owned(),
-        evidence: clean_ev,
-        status,
-        urgency: get(|c| &c.urgency, "prepare_soon"),
-        owner: get(|c| &c.owner, "you"),
+        id: format!("{tech}:{id}"), technology: tech.to_owned(), title: get(|c| &c.title, tech),
+        source: src.to_owned(), evidence: clean_ev, status,
+        urgency: get(|c| &c.urgency, "prepare_soon"), owner: get(|c| &c.owner, "you"),
         summary: get(|c| &c.summary, "Review cryptographic settings."),
-        verify_command: get(|c| &c.verify_command, ""),
-        cookbook_id: tech.to_owned(),
+        verify_command: get(|c| &c.verify_command, ""), cookbook_id: tech.to_owned(),
     }
 }
 
@@ -312,24 +285,15 @@ fn glob_match(pat: &str, name: &str) -> bool {
 
 fn parse_ver(text: &str) -> Option<(u32, u32, u32)> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(\d+)\.(\d+)(?:\.(\d+))?").expect("ver"));
-    let caps = re.captures(text)?;
-    let a = caps.get(1)?.as_str().parse().ok()?;
-    let b = caps.get(2)?.as_str().parse().ok()?;
-    let c = caps
-        .get(3)
-        .and_then(|m| m.as_str().parse().ok())
-        .unwrap_or(0);
+    let caps = RE.get_or_init(|| Regex::new(r"(\d+)\.(\d+)(?:\.(\d+))?").expect("ver")).captures(text)?;
+    let (a, b) = (caps.get(1)?.as_str().parse().ok()?, caps.get(2)?.as_str().parse().ok()?);
+    let c = caps.get(3).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
     Some((a, b, c))
 }
 
 fn first_ver_line(raw: &str) -> String {
-    raw.lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && l.chars().any(|c| c.is_ascii_digit()))
-        .or_else(|| raw.lines().map(str::trim).find(|l| !l.is_empty()))
-        .unwrap_or("")
-        .to_owned()
+    raw.lines().map(str::trim).find(|l| !l.is_empty() && l.chars().any(|c| c.is_ascii_digit()))
+        .or_else(|| raw.lines().map(str::trim).find(|l| !l.is_empty())).unwrap_or("").to_owned()
 }
 
 fn openssl_ge_35(lower: &str) -> Option<bool> {
@@ -801,96 +765,53 @@ pub fn scan_repo(root: &Path) -> Result<PqcAuditReport, PqcAuditError> {
 }
 
 /// Check network policy, Tor routing and the public domain before a live TLS probe.
-pub fn evaluate_tls_probe_gate(
-    req: &PqcTlsProbeRequest,
-) -> Result<ValidatedTlsProbeTarget, PqcAuditError> {
+pub fn evaluate_tls_probe_gate(req: &PqcTlsProbeRequest) -> Result<ValidatedTlsProbeTarget, PqcAuditError> {
     let dec = evaluate_egress_policy_with_proxy(
-        req.security_profile,
-        req.offline_session_enforced,
-        req.via_tor,
-        req.tor_socks_proxy.as_deref(),
-        EgressTransport::HttpsTorCapable,
+        req.security_profile, req.offline_session_enforced, req.via_tor,
+        req.tor_socks_proxy.as_deref(), EgressTransport::HttpsTorCapable,
     );
     if !dec.allowed {
         return Err(PqcAuditError::PolicyBlocked {
             code: dec.code,
-            message: dec
-                .reason
-                .unwrap_or_else(|| "Live TLS probes are disabled by Security Profile.".to_owned()),
+            message: dec.reason.unwrap_or_else(|| "Live TLS probes are disabled by Security Profile.".to_owned()),
         });
     }
-    let port = req.port.unwrap_or(443);
-    let host = req.host.trim().to_ascii_lowercase();
+    let (port, host) = (req.port.unwrap_or(443), req.host.trim().to_ascii_lowercase());
     let labels: Vec<&str> = host.split('.').collect();
-    let bad = port == 0
-        || host.is_empty()
-        || host.len() > 253
-        || host.starts_with(['-', '.'])
-        || host.ends_with('.')
-        || host.contains("..")
-        || !host.contains('.')
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        || host.parse::<IpAddr>().is_ok()
-        || IntegrationHttp::is_private_or_local_host(&host)
-        || labels
-            .iter()
-            .any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-'))
-        || labels
-            .last()
-            .is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()));
+    let bad = port == 0 || host.is_empty() || host.len() > 253 || host.starts_with(['-', '.']) || host.ends_with('.')
+        || host.contains("..") || !host.contains('.')
+        || !host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        || host.parse::<IpAddr>().is_ok() || IntegrationHttp::is_private_or_local_host(&host)
+        || labels.iter().any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-'))
+        || labels.last().is_some_and(|tld| tld.chars().all(|c| c.is_ascii_digit()));
     if bad {
         return Err(PqcAuditError::InvalidTarget(
-            "Enter a plain public domain (private, loopback, IP literal, and flag inputs are blocked)."
-                .to_owned(),
+            "Enter a plain public domain (private, loopback, IP literal, and flag inputs are blocked).".to_owned(),
         ));
     }
     Ok(ValidatedTlsProbeTarget {
-        host,
-        port,
-        use_tor: dec.use_tor,
+        host, port, use_tor: dec.use_tor,
         tor_socks_proxy: dec.use_tor.then(|| req.tor_socks_proxy.clone()).flatten(),
         route_label: if dec.use_tor { "Tor" } else { "Direct HTTPS" }.to_owned(),
     })
 }
 
 struct TlsProbeBuild {
-    host: String,
-    port: u16,
-    route_label: String,
-    status: PqcStatus,
-    tls_ver: Option<String>,
-    group: Option<String>,
-    hybrid_pq: Option<bool>,
-    evidence: String,
-    summary: String,
-    verify_command: String,
-    openssl_tool: String,
+    host: String, port: u16, route_label: String, status: PqcStatus,
+    tls_ver: Option<String>, group: Option<String>, hybrid_pq: Option<bool>,
+    evidence: String, summary: String, verify_command: String, openssl_tool: String,
 }
 
 fn build_tls_probe_result(b: TlsProbeBuild) -> PqcTlsProbeResult {
     let mut finding = make_finding(
-        "tls-endpoint",
-        &format!("tls-{}-{}", b.host, b.port),
-        &format!("tls:{}:{}", b.host, b.port),
-        &b.evidence,
-        b.status,
+        "tls-endpoint", &format!("tls-{}-{}", b.host, b.port), &format!("tls:{}:{}", b.host, b.port), &b.evidence, b.status,
     );
     finding.summary = b.summary.clone();
     finding.verify_command = b.verify_command.clone();
     PqcTlsProbeResult {
-        host: b.host,
-        port: b.port,
-        status: b.status,
-        negotiated_tls_version: b.tls_ver,
-        negotiated_group: b.group,
-        hybrid_pq_supported: b.hybrid_pq,
-        route_label: b.route_label,
-        summary: b.summary,
-        verify_command: b.verify_command,
-        openssl_tool: Some(b.openssl_tool),
-        finding,
+        host: b.host, port: b.port, status: b.status, negotiated_tls_version: b.tls_ver,
+        negotiated_group: b.group, hybrid_pq_supported: b.hybrid_pq, route_label: b.route_label,
+        summary: b.summary, verify_command: b.verify_command, openssl_tool: Some(b.openssl_tool), finding,
     }
 }
 

@@ -691,30 +691,19 @@ pub struct AlkahestDeal {
     pub hardware_report: Option<HardwareTruthReport>,
     pub receipt: Option<DealReceipt>,
     pub proposal_source: Option<String>,
-    #[serde(default)]
-    pub network: ArkhaiNetwork,
-    #[serde(default)]
-    pub live_broadcast: bool,
-    #[serde(default)]
-    pub escrow_contract: Option<String>,
-    #[serde(default)]
-    pub token_address: Option<String>,
-    #[serde(default)]
-    pub arbiter_address: Option<String>,
-    #[serde(default)]
-    pub escrow_uid: Option<String>,
-    #[serde(default)]
-    pub approve_tx_hash: Option<String>,
-    #[serde(default)]
-    pub escrow_tx_hash: Option<String>,
-    #[serde(default)]
-    pub reclaim_tx_hash: Option<String>,
+    #[serde(default)] pub network: ArkhaiNetwork,
+    #[serde(default)] pub live_broadcast: bool,
+    #[serde(default)] pub escrow_contract: Option<String>,
+    #[serde(default)] pub token_address: Option<String>,
+    #[serde(default)] pub arbiter_address: Option<String>,
+    #[serde(default)] pub escrow_uid: Option<String>,
+    #[serde(default)] pub approve_tx_hash: Option<String>,
+    #[serde(default)] pub escrow_tx_hash: Option<String>,
+    #[serde(default)] pub reclaim_tx_hash: Option<String>,
     #[serde(default)] pub arbiter_tx_hash: Option<String>,
     #[serde(default)] pub fulfillment_uid: Option<String>,
-    #[serde(default)]
-    pub broadcast_status: Option<String>,
-    #[serde(default)]
-    pub last_reconciled_at_utc: Option<String>,
+    #[serde(default)] pub broadcast_status: Option<String>,
+    #[serde(default)] pub last_reconciled_at_utc: Option<String>,
     #[serde(default)] pub settlement_outcome: Option<AlkahestSettlementOutcome>,
 }
 
@@ -1234,51 +1223,26 @@ impl ArkhaiJournal {
     }
 
     fn stage(
-        s: &mut JournalState,
-        terms: DealTerms,
-        arbiter: ArbiterKind,
-        src: Option<String>,
-        network: ArkhaiNetwork,
-        live_broadcast: bool,
+        s: &mut JournalState, terms: DealTerms, arbiter: ArbiterKind, src: Option<String>, network: ArkhaiNetwork, live: bool,
     ) -> AlkahestDeal {
         let deal = AlkahestDeal {
             deal_id: format!("ark-{}", &Uuid::new_v4().simple().to_string()[..12]),
-            terms,
-            max_exposure_after_reclaim_cents: 0,
-            arbiter_kind: arbiter,
-            stage: AlkahestStage::Demand,
-            evidence_state: if live_broadcast {
-                ArkhaiEvidenceState::SourceObserved
-            } else {
-                ArkhaiEvidenceState::UnpinnedLocalSimulation
-            },
-            step_a_approved_at_utc: None,
-            step_b_approved_at_utc: None,
-            hardware_report: None,
-            receipt: None,
-            proposal_source: src,
-            network,
-            live_broadcast,
-            escrow_contract: live_broadcast.then(|| network.escrow_contract().map(str::to_string)).flatten(),
-            token_address: live_broadcast.then(|| network.usdc_address().to_string()),
-            arbiter_address: live_broadcast.then(|| network.arbiter_address(arbiter).map(str::to_string)).flatten(),
-            escrow_uid: None,
-            approve_tx_hash: None,
-            escrow_tx_hash: None,
-            reclaim_tx_hash: None,
-            arbiter_tx_hash: None,
-            fulfillment_uid: None,
-            broadcast_status: Some(if live_broadcast { "stagedLive" } else { "simulated" }.into()),
-            last_reconciled_at_utc: None,
-            settlement_outcome: None,
+            terms, max_exposure_after_reclaim_cents: 0, arbiter_kind: arbiter, stage: AlkahestStage::Demand,
+            evidence_state: if live { ArkhaiEvidenceState::SourceObserved } else { ArkhaiEvidenceState::UnpinnedLocalSimulation },
+            step_a_approved_at_utc: None, step_b_approved_at_utc: None, hardware_report: None, receipt: None,
+            proposal_source: src, network, live_broadcast: live,
+            escrow_contract: live.then(|| network.escrow_contract().map(str::to_string)).flatten(),
+            token_address: live.then(|| network.usdc_address().to_string()),
+            arbiter_address: live.then(|| network.arbiter_address(arbiter).map(str::to_string)).flatten(),
+            escrow_uid: None, approve_tx_hash: None, escrow_tx_hash: None, reclaim_tx_hash: None,
+            arbiter_tx_hash: None, fulfillment_uid: None,
+            broadcast_status: Some(if live { "stagedLive" } else { "simulated" }.into()),
+            last_reconciled_at_utc: None, settlement_outcome: None,
         };
         s.deals.insert(0, deal.clone());
         if s.deals.len() > 128 {
-            let mut index = 0;
-            s.deals.retain(|deal| {
-                index += 1;
-                index <= 128 || deal.needs_receipt()
-            });
+            let mut idx = 0;
+            s.deals.retain(|d| { idx += 1; idx <= 128 || d.needs_receipt() });
         }
         deal
     }
@@ -1866,21 +1830,11 @@ pub fn arkhai_live_policy_snapshot(
 }
 
 fn verify_optional_clear_sign(
-    data_dir: &Path,
-    deal: &AlkahestDeal,
-    action_kind: &str,
-    wallet_address: Option<&str>,
-    params: &Value,
-    posture: &ArkhaiNetworkPosture,
-    now: DateTime<Utc>,
+    data_dir: &Path, deal: &AlkahestDeal, action_kind: &str, wallet_address: Option<&str>,
+    params: &Value, posture: &ArkhaiNetworkPosture, now: DateTime<Utc>,
 ) -> Result<(), ArkhaiError> {
-    let expected_digest = params
-        .get("expectedClearSigningDigest")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let binding_val = params.get("approvalBindingV3").filter(|v| !v.is_null());
-    let (exp, raw_binding) = match (expected_digest, binding_val) {
+    let p = crate::integration_kit::JsonParams(params);
+    let (exp, raw_binding) = match (p.opt_str("expectedClearSigningDigest"), params.get("approvalBindingV3").filter(|v| !v.is_null())) {
         (None, None) => return Ok(()),
         (Some(d), Some(b)) => (d, b),
         _ => {
@@ -1890,41 +1844,26 @@ fn verify_optional_clear_sign(
             ));
         }
     };
-    let live_policy = arkhai_live_policy_snapshot(
-        data_dir,
-        posture.security_profile,
-        posture.offline_session_enforced,
-        now,
-    )?;
-    let live_preview = evm::build_arkhai_clear_sign_preview(
-        deal,
-        action_kind,
-        wallet_address,
-        &live_policy,
-        now,
-    )?;
+    let live_policy = arkhai_live_policy_snapshot(data_dir, posture.security_profile, posture.offline_session_enforced, now)?;
+    let preview = evm::build_arkhai_clear_sign_preview(deal, action_kind, wallet_address, &live_policy, now)?;
     ensure(
-        exp == live_preview.clear_signing_digest_hex,
+        exp == preview.clear_signing_digest_hex,
         "artifact_digest_mismatch",
         "Escrow terms or calldata changed since preview. Review again before signing.",
     )?;
     let binding: ApprovalBindingV3 = serde_json::from_value(raw_binding.clone())
         .map_err(|e| ArkhaiError::coded("invalid_input", format!("invalid approvalBindingV3: {e}")))?;
-    verify_approval_binding_for_execution(
-        &binding,
-        &ExecutionRevalidationInput {
-            live_policy: &live_policy,
-            expected_operation_kind: &live_preview.approval_binding_v3.operation_kind,
-            expected_stage: live_preview.approval_binding_v3.stage,
-            expected_destination: &live_preview.approval_binding_v3.destination,
-            live_artifact_or_args_sha256: &live_preview.clear_signing_digest_hex,
-            actual_cost_micro_usd: live_preview.max_cost_micro_usd,
-            expected_currency: "USDC",
-            now,
-        },
-    )
-    .map_err(|e| ArkhaiError::coded(e.code(), e.to_string()))?;
-    Ok(())
+    verify_approval_binding_for_execution(&binding, &ExecutionRevalidationInput {
+        live_policy: &live_policy,
+        expected_operation_kind: &preview.approval_binding_v3.operation_kind,
+        expected_stage: preview.approval_binding_v3.stage,
+        expected_destination: &preview.approval_binding_v3.destination,
+        live_artifact_or_args_sha256: &preview.clear_signing_digest_hex,
+        actual_cost_micro_usd: preview.max_cost_micro_usd,
+        expected_currency: "USDC",
+        now,
+    })
+    .map_err(|e| ArkhaiError::coded(e.code(), e.to_string()))
 }
 
 fn to_val<T: Serialize>(v: T) -> Result<Value, ArkhaiError> {
