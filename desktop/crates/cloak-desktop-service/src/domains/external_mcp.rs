@@ -490,7 +490,7 @@ impl DesktopService {
         {
             let g = self.lock_inner();
             ensure_unlocked_for_edit(Self::mcp_posture(&g).0)?;
-            if g.fixture_mode || g.readonly_host_dir.is_some() {
+            if g.fixture_mode || g.has_external_readonly_host() {
                 return Err(ServiceError::ExecutionBlocked(
                     "MCP servers are read-only here.".into(),
                 ));

@@ -2238,6 +2238,14 @@ fn gateway_data_dir(g: &ServiceInner) -> &Path {
         .unwrap_or(&g.workspace_agent.workspace_root)
 }
 
+impl ServiceInner {
+    pub(crate) fn has_external_readonly_host(&self) -> bool {
+        self.readonly_host_dir
+            .as_deref()
+            .is_some_and(|host| host != gateway_data_dir(self))
+    }
+}
+
 pub enum ConnectedActivity {
     Request(ActivityEntryDto),
     Permission(cloak_core::PermissionAuditEntry),
@@ -2409,10 +2417,7 @@ impl DesktopService {
 
     /// Returns `true` when an external, strictly read-only host directory (`ro != data_dir`) is attached.
     pub fn has_external_readonly_host(&self) -> bool {
-        let g = self.lock_inner();
-        g.readonly_host_dir
-            .as_deref()
-            .is_some_and(|ro| ro != gateway_data_dir(&g))
+        self.lock_inner().has_external_readonly_host()
     }
 
     pub fn unload_local_models(&self) -> bool {

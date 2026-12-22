@@ -83,6 +83,7 @@ pub(super) fn open_modal(ws: &WorkspaceWindow, w: &mut Window, cx: &mut Context<
         }
     })
     .detach();
+    ta.update(cx, |state, cx| state.focus(w, cx));
     ws.update_apps_ui(cx, |st| {
         st.mcp_import_textarea = Some(ta);
         st.mcp_import_open = true;

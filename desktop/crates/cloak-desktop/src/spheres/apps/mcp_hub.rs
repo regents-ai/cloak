@@ -583,7 +583,13 @@ impl WorkspaceWindow {
                 cx,
             ),
         );
-        UiSurface::scroll_pane("apps-mcp-hub-scroll")
+        // Opening a form from a scrolled list must reveal it immediately.
+        let editing = cfg.is_some() || ui.mcp_import_open || ui.mcp_setup_draft.is_some();
+        UiSurface::scroll_pane(if editing {
+            "apps-mcp-editor-scroll"
+        } else {
+            "apps-mcp-hub-scroll"
+        })
             .child(hdr)
             .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
             .children(snap.store_error.clone().map(|e| {

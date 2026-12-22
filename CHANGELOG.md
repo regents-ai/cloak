@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- MCP Hub opens setup and import forms in view, focuses pasted JSON, and lets the desktop import selected servers into its own profile. Attached read-only profiles stay protected.
 - Nanocode finishes stopping its worker even when the window or task that requested Stop closes. A second Stop waits for the same run.
 - Linux packages now include runtime pack descriptions and use one copy of Tor.
 - MCP imports preview connection type and protected fields, skip existing server names, and keep previous tools, access and credentials separate.
