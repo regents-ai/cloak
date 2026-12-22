@@ -32,9 +32,13 @@ Checks enforced:
      - Diff mode (GPUI Rust `desktop/crates/` + `core/crates/`):
        * Rejects newly added raw `cx.open_url(` outside confirmed dialog handlers /
          loopback / `mailto:` / OS system-settings links.
-       * Rejects newly added raw `reqwest::Client::new()` outside tests.
+       * Rejects raw `reqwest::Client::new()` everywhere and raw
+         `reqwest::Client::builder()` / `Client::builder()` outside sanctioned
+         transport helpers (`cloak-core::integration_kit` and core transport layers).
        * Rejects newly added raw `Command::new("open"|"xdg-open")` / `webbrowser::open` /
          `open::that` with `http://`/`https://` URLs.
+       * Rejects newly added bespoke local card/table/modal/pill/banner UI helpers
+         under `desktop/crates/cloak-desktop/src/spheres/**` (use `cloak-ui-kit`).
        * Rejects newly added/modified `.swift` files under `desktop/` (and anywhere
          when `--no-swift` is enabled for the `0.12.0` GPUI Rust cross-platform track).
      - Diff mode (legacy Swift when present): newly added raw `NSWorkspace.shared.open(`
@@ -88,6 +92,9 @@ GOD_FILE_LINE_CEILINGS: dict[str, int] = {
 }
 MAX_GOD_FILE_NET_DIFF_LINES = 80
 MAX_NEW_TOP_LEVEL_FILE_LINES = 800
+SPHERES_DIR_PREFIX = "desktop/crates/cloak-desktop/src/spheres/"
+MAX_NEW_SPHERE_FILE_LINES = 800
+SPHERE_GROWTH_GUARD_THRESHOLD_LINES = 1_200
 APPROVED_GOD_FILE_GROWTH_MARKER = "# APPROVED_GOD_FILE_GROWTH:"
 TOP_LEVEL_MONOLITH_DIRS: tuple[tuple[str, str], ...] = (
     ("desktop/crates/cloak-desktop/src/", ".rs"),
@@ -96,6 +103,23 @@ TOP_LEVEL_MONOLITH_DIRS: tuple[tuple[str, str], ...] = (
     ("app/Sources/RegentsCloak/", ".swift"),
     ("core/crates/cloak-ffi/src/", ".rs"),
     ("windows/src-tauri/src/", ".rs"),
+)
+
+# Sanctioned Rust HTTP transport files permitted to call `reqwest::Client::builder()`.
+# All `cloak-core` and `desktop` code MUST route through `cloak_core::integration_kit::IntegrationHttp`.
+SANCTIONED_REQWEST_BUILDER_FILES: frozenset[str] = frozenset(
+    {
+        "core/crates/cloak-core/src/integration_kit.rs",
+        "core/crates/cloak-agent-client/src/transport.rs",
+        "core/crates/cloak-door/src/cover.rs",
+        "core/crates/cloak-door/src/local_server.rs",
+        "core/crates/cloak-door/src/openai_compat.rs",
+        "core/crates/cloak-door/src/providers/boundless.rs",
+        "core/crates/cloak-door/src/rewrite.rs",
+        "core/crates/cloak-door/src/server.rs",
+        "core/crates/cloak-model-share/src/fastfetch.rs",
+        "core/crates/cloak-model-share/src/openface.rs",
+    }
 )
 
 BANNED_PUBLIC_COPY_RE = re.compile(
@@ -128,7 +152,15 @@ GPUI_OPEN_URL_ALLOWLIST_RE = re.compile(
     r"spheres/regents/companion\.rs|spheres/private_funds/rail_panels\.rs|"
     r"spheres/work/darkbloom\.rs|spheres/work/visa\.rs|spheres/local/notebooks\.rs)$"
 )
-RAW_REQWEST_CLIENT_RE = re.compile(r"\breqwest::Client::new\s*\(\s*\)")
+RAW_REQWEST_CLIENT_RE = re.compile(r"\b(?:reqwest::)?Client::new\s*\(\s*\)")
+RAW_REQWEST_BUILDER_RE = re.compile(r"\b(?:reqwest::)?Client::builder\s*\(\s*\)")
+SPHERE_BESPOKE_UI_HELPER_RE = re.compile(
+    r"\bfn\s+(?:render_)?(?:"
+    r"info_card|metric_card|section_card|status_card|card_shell|"
+    r"modal_shell|confirm_modal|render_modal|render_table|table_row|"
+    r"kv_field_row|field_row|copy_secret_btn|copy_button|status_pill|posture_banner"
+    r")\s*(?:<[^>]*>)?\s*\("
+)
 RAW_BROWSER_SPAWN_RE = re.compile(
     r'(?:Command::new\s*\(\s*"(?:open|xdg-open|cmd)"\s*\)|webbrowser::open|open::that(?:_detached)?\s*\()'
 )
@@ -1415,8 +1447,16 @@ def check_rust_allow_ratchet(root: Path = ROOT, files: list[str] | None = None) 
     return violations
 
 
+def _has_reqwest_escape(raw_line: str, prev_raw: str) -> bool:
+    for line in (raw_line, prev_raw):
+        low = line.lower()
+        if "cloak-guard: allow-reqwest-new" in low or "cloak-guard: allow-raw-reqwest" in low:
+            return True
+    return False
+
+
 def check_gpui_full_tree_tripwires(root: Path = ROOT, files: list[str] | None = None) -> list[GuardViolation]:
-    """Full-tree GPUI Rust security tripwires: raw `reqwest::Client::new()` and unconfirmed `cx.open_url(`."""
+    """Full-tree GPUI/core Rust security tripwires: raw `reqwest::Client::{new,builder}()` and unconfirmed `cx.open_url(`."""
     violations: list[GuardViolation] = []
     repo_files = files if files is not None else list_repo_files(root)
 
@@ -1431,12 +1471,13 @@ def check_gpui_full_tree_tripwires(root: Path = ROOT, files: list[str] | None = 
         if not full.is_file():
             continue
         text = full.read_text("utf-8", errors="replace")
-        has_reqwest = "reqwest::Client::new" in text
+        has_reqwest_new = "Client::new" in text
+        has_reqwest_builder = rel not in SANCTIONED_REQWEST_BUILDER_FILES and "Client::builder" in text
         has_open_url = is_desktop and "open_url(" in text
         has_browser_spawn = is_desktop and (
             "Command::new(" in text or "webbrowser::open" in text or "open::that" in text
         )
-        if not (has_reqwest or has_open_url or has_browser_spawn):
+        if not (has_reqwest_new or has_reqwest_builder or has_open_url or has_browser_spawn):
             continue
         cfg_test_lines = rust_cfg_test_line_numbers(text)
         lines = text.splitlines()
@@ -1447,12 +1488,9 @@ def check_gpui_full_tree_tripwires(root: Path = ROOT, files: list[str] | None = 
             if trimmed.startswith(("//", "/*", "*")):
                 continue
             stripped = strip_rust_strings_and_comments_single_line(raw_line)
-            if has_reqwest and RAW_REQWEST_CLIENT_RE.search(stripped):
-                prev_raw = lines[idx - 2] if idx >= 2 else ""
-                if (
-                    "cloak-guard: allow-reqwest-new" not in raw_line.lower()
-                    and "cloak-guard: allow-reqwest-new" not in prev_raw.lower()
-                ):
+            prev_raw = lines[idx - 2] if idx >= 2 else ""
+            if has_reqwest_new and RAW_REQWEST_CLIENT_RE.search(stripped):
+                if not _has_reqwest_escape(raw_line, prev_raw):
                     violations.append(
                         GuardViolation(
                             check="security-tripwire",
@@ -1460,7 +1498,19 @@ def check_gpui_full_tree_tripwires(root: Path = ROOT, files: list[str] | None = 
                             file=rel,
                             line=idx,
                             issue="Raw `reqwest::Client::new()` bypasses Cloak's Tor/offline/no-redirect HTTP policy.",
-                            fix="Use the domain's Tor/offline-aware HTTP client builder with `redirect::Policy::none()`.",
+                            fix="Use `cloak_core::integration_kit::IntegrationHttp` (or a sanctioned transport helper with `redirect::Policy::none()`).",
+                        )
+                    )
+            if has_reqwest_builder and RAW_REQWEST_BUILDER_RE.search(stripped):
+                if not _has_reqwest_escape(raw_line, prev_raw):
+                    violations.append(
+                        GuardViolation(
+                            check="security-tripwire",
+                            severity="P1",
+                            file=rel,
+                            line=idx,
+                            issue="Raw `reqwest::Client::builder()` outside sanctioned transport helpers re-duplicates HTTP/Tor/SSRF policy.",
+                            fix="Route HTTP calls through `cloak_core::integration_kit::IntegrationHttp` instead of constructing bespoke `reqwest::Client` instances.",
                         )
                     )
             if (
@@ -2213,13 +2263,10 @@ def check_diff_text(
                     continue
                 stripped_rs = strip_rust_strings_and_comments_single_line(raw_line)
 
-                # GPUI / Rust Security Tripwire A: raw reqwest::Client::new()
+                # GPUI / Rust Security Tripwire A: raw reqwest::Client::{new,builder}()
+                prev_raw = hunk_line_map.get(ln - 1, "")
                 if is_core_or_desktop_rs and RAW_REQWEST_CLIENT_RE.search(stripped_rs):
-                    prev_raw = hunk_line_map.get(ln - 1, "")
-                    if (
-                        "cloak-guard: allow-reqwest-new" not in raw_line.lower()
-                        and "cloak-guard: allow-reqwest-new" not in prev_raw.lower()
-                    ):
+                    if not _has_reqwest_escape(raw_line, prev_raw):
                         violations.append(
                             GuardViolation(
                                 check="security-tripwire",
@@ -2227,7 +2274,43 @@ def check_diff_text(
                                 file=rel,
                                 line=ln,
                                 issue="Newly added raw `reqwest::Client::new()` bypasses Cloak's Tor/offline/no-redirect HTTP policy.",
-                                fix="Use the domain's Tor/offline-aware HTTP client builder (with `redirect::Policy::none()` and proxy/offline enforcement).",
+                                fix="Use `cloak_core::integration_kit::IntegrationHttp` (or a sanctioned transport helper with `redirect::Policy::none()`).",
+                            )
+                        )
+                if (
+                    is_core_or_desktop_rs
+                    and rel not in SANCTIONED_REQWEST_BUILDER_FILES
+                    and RAW_REQWEST_BUILDER_RE.search(stripped_rs)
+                ):
+                    if not _has_reqwest_escape(raw_line, prev_raw):
+                        violations.append(
+                            GuardViolation(
+                                check="security-tripwire",
+                                severity="P1",
+                                file=rel,
+                                line=ln,
+                                issue="Newly added raw `reqwest::Client::builder()` outside sanctioned transport helpers.",
+                                fix="Route HTTP calls through `cloak_core::integration_kit::IntegrationHttp` instead of rolling bespoke `reqwest::Client` setup.",
+                            )
+                        )
+
+                # GPUI Anti-Bloat Tripwire: bespoke card/table/modal/pill/banner helpers under spheres/**
+                if (
+                    rel.startswith(SPHERES_DIR_PREFIX)
+                    and SPHERE_BESPOKE_UI_HELPER_RE.search(stripped_rs)
+                ):
+                    if (
+                        "cloak-guard: allow-local-ui-helper" not in raw_line.lower()
+                        and "cloak-guard: allow-local-ui-helper" not in prev_raw.lower()
+                    ):
+                        violations.append(
+                            GuardViolation(
+                                check="god-file-guard",
+                                severity="P1",
+                                file=rel,
+                                line=ln,
+                                issue="Newly added bespoke local card/table/modal/pill helper inside `spheres/**` duplicates `cloak-ui-kit`.",
+                                fix="Use shared `cloak-ui-kit` primitives (`FormPageBuilder`, `Row`, `MetricStrip`, `ConfirmSheet`, `StatusPill`, `PostureBanner`, `VirtualList`) instead, or add `// cloak-guard: allow-local-ui-helper` if genuinely sphere-specific.",
                             )
                         )
 
@@ -2384,6 +2467,57 @@ def check_diff_text(
                         ),
                     )
                 )
+            elif (
+                rel in new_files_in_diff
+                and rel.startswith(SPHERES_DIR_PREFIX)
+                and rel.endswith(".rs")
+                and add_c > MAX_NEW_SPHERE_FILE_LINES
+            ):
+                violations.append(
+                    GuardViolation(
+                        check="god-file-guard",
+                        severity="P1",
+                        file=rel,
+                        line=first_ln,
+                        issue=(
+                            f"Created new sphere file `{rel}` with {add_c:,} lines "
+                            f"(> {MAX_NEW_SPHERE_FILE_LINES:,}-line anti-bloat ceiling)."
+                        ),
+                        fix=(
+                            "Compose views with `cloak-ui-kit` workbenches/primitives and split "
+                            "sub-views cleanly, or include `# APPROVED_GOD_FILE_GROWTH: <reason>`."
+                        ),
+                    )
+                )
+            elif (
+                rel not in new_files_in_diff
+                and rel.startswith(SPHERES_DIR_PREFIX)
+                and rel.endswith(".rs")
+                and net > MAX_GOD_FILE_NET_DIFF_LINES
+            ):
+                full = root / rel
+                cur_lines = 0
+                if full.is_file():
+                    data = full.read_bytes()
+                    cur_lines = 0 if not data else data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+                if cur_lines > SPHERE_GROWTH_GUARD_THRESHOLD_LINES:
+                    violations.append(
+                        GuardViolation(
+                            check="god-file-guard",
+                            severity="P1",
+                            file=rel,
+                            line=first_ln,
+                            issue=(
+                                f"Added +{net} net lines (+{add_c}/-{rem_c}) to large sphere file `{rel}` "
+                                f"({cur_lines:,} lines > {SPHERE_GROWTH_GUARD_THRESHOLD_LINES:,}; "
+                                f"diff limit: +{MAX_GOD_FILE_NET_DIFF_LINES} net lines)."
+                            ),
+                            fix=(
+                                "Reuse `cloak-ui-kit` primitives or extract focused submodules instead of "
+                                "growing large sphere files, or include `# APPROVED_GOD_FILE_GROWTH: <reason>`."
+                            ),
+                        )
+                    )
             elif (
                 rel in new_files_in_diff
                 and _is_top_level_monolith_target(rel)
