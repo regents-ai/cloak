@@ -36,16 +36,22 @@ export const REVIEWED_REGISTRIES = Object.freeze({
   sepolia: {
     chainId: 11155111,
     wrapperRegistry: "0x2f0750Bbb0A246059d80e94c454586a7F27a128e",
+    aclContract: "0xf0Ffdc93b7E186bC2f8CB3dAA75D86d1930A433D",
+    decryptionVerifyingContract: "0x5D8BD78e2ea6bbE41f26dFe9fdaEAa349e077478",
     defaultRelayerUrl: "https://relayer.testnet.zama.org",
   },
   ethereumMainnet: {
     chainId: 1,
     wrapperRegistry: "0xeb5015fF021DB115aCe010f23F55C2591059bBA0",
+    aclContract: "0xcA2E8f1F656CD25C01F05d0b243Ab1ecd4a8ffb6",
+    decryptionVerifyingContract: "0x0f6024a97684f7d90ddb0fAAD79cB15F2C888D24",
     defaultRelayerUrl: "https://relayer.mainnet.zama.org",
   },
   polygonMainnet: {
     chainId: 137,
     wrapperRegistry: null,
+    aclContract: null,
+    decryptionVerifyingContract: null,
     defaultRelayerUrl: "https://relayer.mainnet.zama.org",
   },
 });
@@ -72,6 +78,10 @@ export const SELECTORS = Object.freeze({
   unwrap: "0x5bf4ef06",
   // finalizeUnwrap(bytes32,uint64,bytes)
   finalizeUnwrap: "0x5bb67a05",
+  // ACL delegateForUserDecryption(address,address,uint64)
+  delegateForUserDecryption: "0x04f61a95",
+  // ACL revokeDelegationForUserDecryption(address,address)
+  revokeDelegationForUserDecryption: "0x669e6316",
 });
 
 export class VolatileMemoryStorage {
@@ -208,7 +218,72 @@ async function brokerRelayerPost({ brokerHttp, opId, relayerUrl, pathSuffix, bod
   return JSON.parse(Buffer.from(resp.bodyBase64 || "", "base64").toString("utf8") || "{}");
 }
 
-async function loadFheEncryptor(override = null) {
+/// Bridges Fetch API calls from `@zama-fhe/sdk` through Cloak's host `brokerHttp` inside the
+/// zero-network Seatbelt sandbox (`deny network*`), pinning origins to `relayerUrl`/`fheRpcUrl`
+/// and stripping telemetry/credential headers.
+export function createBrokerFetch({ brokerHttp, opId, relayerUrl, fheRpcUrl = null }) {
+  const relayerOrigin = relayerUrl ? new URL(relayerUrl).origin : null;
+  const fheOrigin = fheRpcUrl ? new URL(fheRpcUrl).origin : null;
+  return async (input, init = {}) => {
+    if (typeof brokerHttp !== "function") {
+      const err = new Error("Cloak brokerHttp bridge is required inside the zero-network sandbox.");
+      err.code = "broker_unavailable";
+      throw err;
+    }
+    const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : String(input?.url ?? "");
+    const parsed = new URL(rawUrl);
+    let role = null;
+    if (relayerOrigin && parsed.origin === relayerOrigin) role = "zama_relayer";
+    else if (fheOrigin && parsed.origin === fheOrigin) role = "zama_fhe_rpc";
+    if (!role) {
+      const err = new Error(`Refused unpinned SDK fetch origin '${parsed.origin}'`);
+      err.code = "disallowed_sdk_fetch_origin";
+      throw err;
+    }
+    const method = String(init?.method || (typeof input === "object" && input?.method) || "GET").toUpperCase();
+    const rawHeaders = {};
+    const srcHeaders = init?.headers || (typeof input === "object" && input?.headers);
+    if (srcHeaders && typeof srcHeaders.forEach === "function") {
+      srcHeaders.forEach((v, k) => { rawHeaders[k] = String(v); });
+    } else if (srcHeaders && typeof srcHeaders === "object") {
+      for (const [k, v] of Object.entries(srcHeaders)) rawHeaders[k] = String(v);
+    }
+    let bodyBase64 = null;
+    if (init?.body != null) {
+      if (typeof init.body === "string") bodyBase64 = Buffer.from(init.body, "utf8").toString("base64");
+      else if (init.body instanceof Uint8Array || Buffer.isBuffer(init.body)) bodyBase64 = Buffer.from(init.body).toString("base64");
+      else if (init.body instanceof ArrayBuffer) bodyBase64 = Buffer.from(new Uint8Array(init.body)).toString("base64");
+      else bodyBase64 = Buffer.from(String(init.body), "utf8").toString("base64");
+    }
+    const resp = await brokerHttp({
+      role,
+      opId,
+      method,
+      url: parsed.toString(),
+      headers: sanitizeOutboundHeaders(rawHeaders),
+      bodyBase64,
+    });
+    const status = Number(resp?.status ?? 500);
+    const bytes = Buffer.from(resp?.bodyBase64 || "", "base64");
+    const responseHeaders = new Headers();
+    if (resp?.headers && typeof resp.headers === "object") {
+      for (const [k, v] of Object.entries(resp.headers)) {
+        if (k && v != null) responseHeaders.set(String(k), String(v));
+      }
+    }
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: responseHeaders,
+      async text() { return bytes.toString("utf8"); },
+      async json() { return JSON.parse(bytes.toString("utf8") || "{}"); },
+      async arrayBuffer() { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); },
+      async bytes() { return new Uint8Array(bytes); },
+    };
+  };
+}
+
+async function loadFheEncryptor(override = null, brokerContext = null) {
   if (typeof override === "function") return override;
   let sdk;
   try {
@@ -221,10 +296,20 @@ async function loadFheEncryptor(override = null) {
   if (typeof sdk?.encryptUint64 === "function") return sdk.encryptUint64;
   if (typeof sdk?.createInstance === "function") {
     return async ({ chainId, contractAddress, userAddress, amount, relayerUrl }) => {
-      // Runtime-pack wiring note: inside Cloak's zero-network Seatbelt sandbox (`deny network*`),
-      // `sdk.createInstance` cannot open direct sockets and must be supplied a custom `fetch`
-      // adapter bridged through `brokerHttp` when the pinned `@zama-fhe/sdk` pack is enabled.
-      const instance = await sdk.createInstance({ chainId, relayerUrl, telemetry: TELEMETRY_MODE });
+      const fetchAdapter = brokerContext?.brokerHttp
+        ? createBrokerFetch({
+            brokerHttp: brokerContext.brokerHttp,
+            opId: brokerContext.opId,
+            relayerUrl,
+            fheRpcUrl: brokerContext.fheRpcUrl || null,
+          })
+        : undefined;
+      const instance = await sdk.createInstance({
+        chainId,
+        relayerUrl,
+        telemetry: TELEMETRY_MODE,
+        ...(fetchAdapter ? { fetch: fetchAdapter } : {}),
+      });
       const input = instance.createEncryptedInput(contractAddress, userAddress);
       input.add64(amount);
       const enc = await input.encrypt();
@@ -351,7 +436,8 @@ export async function revealBalance({
   if (!BYTES32_RE.test(ciphertextHandle)) throw new Error("Invalid confidentialBalanceOf ciphertext handle");
   const startTimestamp = Math.floor(Date.now() / 1000);
   const durationDays = 1;
-  const domain = { name: "Decryption", version: "1", chainId: net.chainId, verifyingContract: wrapper };
+  const verifyingContract = assertValidAddress(net.decryptionVerifyingContract, "decryptionVerifyingContract");
+  const domain = { name: "Decryption", version: "1", chainId: net.chainId, verifyingContract };
   const types = {
     UserDecryptRequestVerification: [
       { name: "publicKey", type: "bytes" },
@@ -443,15 +529,18 @@ export async function prepareConfidentialTransfer({
   recipient,
   amountAtomic,
   relayerUrl,
+  fheRpcUrl = null,
   wrapperVerificationStatus = "verifiedValid",
   fheEncryptor = null,
+  brokerHttp = null,
+  opId = null,
 }) {
   const net = requireNetwork(network, { requireVerified: true, wrapperVerificationStatus, action: "confidential transfer" });
   const wrapper = assertValidAddress(wrapperAddress, "wrapperAddress");
   const from = assertValidAddress(sender, "sender");
   const to = assertValidAddress(recipient, "recipient");
   const amount = assertPositiveUint(amountAtomic, "amountAtomic", UINT64_MAX);
-  const encrypt = await loadFheEncryptor(fheEncryptor);
+  const encrypt = await loadFheEncryptor(fheEncryptor, { brokerHttp, opId, fheRpcUrl });
   const enc = await encrypt({
     chainId: net.chainId,
     contractAddress: wrapper,
@@ -486,15 +575,18 @@ export async function prepareUnwrap({
   recipient,
   amountAtomic,
   relayerUrl,
+  fheRpcUrl = null,
   wrapperVerificationStatus = "verifiedValid",
   fheEncryptor = null,
+  brokerHttp = null,
+  opId = null,
 }) {
   const net = requireNetwork(network, { requireVerified: true, wrapperVerificationStatus, action: "unwrap" });
   const wrapper = assertValidAddress(wrapperAddress, "wrapperAddress");
   const from = assertValidAddress(sender, "sender");
   const to = assertValidAddress(recipient, "recipient");
   const amount = assertPositiveUint(amountAtomic, "amountAtomic", UINT64_MAX);
-  const encrypt = await loadFheEncryptor(fheEncryptor);
+  const encrypt = await loadFheEncryptor(fheEncryptor, { brokerHttp, opId, fheRpcUrl });
   const enc = await encrypt({
     chainId: net.chainId,
     contractAddress: wrapper,
@@ -590,6 +682,51 @@ export function prepareSetOperator({ network = "sepolia", wrapperAddress, operat
   };
 }
 
+export function prepareDelegatedDecryption({
+  network = "sepolia",
+  wrapperAddress,
+  delegateAddress,
+  expirationDateUnix = 0,
+  revoke = false,
+  aclContractAddress = null,
+}) {
+  const net = requireNetwork(network);
+  const acl = assertValidAddress(aclContractAddress || net.aclContract, "aclContractAddress");
+  const wrapper = assertValidAddress(wrapperAddress, "wrapperAddress");
+  const delegate = assertValidAddress(delegateAddress, "delegateAddress");
+  if (delegate.toLowerCase() === wrapper.toLowerCase()) {
+    throw new Error("Delegate address cannot equal the confidential token wrapper contract");
+  }
+  let data;
+  let exp = 0n;
+  if (revoke) {
+    data = `${SELECTORS.revokeDelegationForUserDecryption}${padAddress32(delegate)}${padAddress32(wrapper)}`;
+  } else {
+    exp = assertPositiveUint(expirationDateUnix, "expirationDateUnix", UINT64_MAX);
+    const nowUnix = BigInt(Math.floor(Date.now() / 1000));
+    if (exp <= nowUnix) throw new Error("expirationDateUnix must be strictly in the future");
+    data = `${SELECTORS.delegateForUserDecryption}${padAddress32(delegate)}${padAddress32(wrapper)}${padUint256(exp)}`;
+  }
+  const tx = {
+    to: acl,
+    data,
+    value: "0",
+    chainId: net.chainId,
+    step: revoke ? "revoke_decryption" : "grant_decryption",
+  };
+  return {
+    kind: revoke ? "revokeDecryption" : "grantDecryption",
+    network,
+    chainId: net.chainId,
+    aclContractAddress: acl,
+    wrapperAddress: wrapper,
+    delegateAddress: delegate,
+    expirationDateUnix: revoke ? 0 : Number(exp),
+    transaction: tx,
+    preparedTxDigest: sha256Prefixed({ tx }),
+  };
+}
+
 function startStdioLoop() {
   const volatileStorage = new VolatileMemoryStorage();
   const pendingBroker = new Map();
@@ -662,16 +799,19 @@ function startStdioLoop() {
           ok = prepareWrap(params);
           break;
         case "prepare_confidential_transfer":
-          ok = await prepareConfidentialTransfer(params);
+          ok = await prepareConfidentialTransfer({ ...params, brokerHttp, opId });
           break;
         case "prepare_unwrap":
-          ok = await prepareUnwrap(params);
+          ok = await prepareUnwrap({ ...params, brokerHttp, opId });
           break;
         case "check_and_prepare_finalize_unwrap":
           ok = await checkAndPrepareFinalizeUnwrap({ ...params, brokerHttp, opId });
           break;
         case "prepare_set_operator":
           ok = prepareSetOperator(params);
+          break;
+        case "prepare_delegated_decryption":
+          ok = prepareDelegatedDecryption(params);
           break;
         default: {
           const err = new Error(`Unsupported Zama worker op '${frame.op}'`);

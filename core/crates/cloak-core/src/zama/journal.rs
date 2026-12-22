@@ -145,6 +145,10 @@ pub enum ZamaProposalStatus {
 #[serde(rename_all = "camelCase")]
 pub struct ZamaAgentProposal {
     pub proposal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_label: Option<String>,
     pub network: ZamaNetwork,
     pub asset_symbol: String,
     pub wrapper_address: String,
@@ -369,7 +373,11 @@ pub fn complete_unwrap_finalization(
     let validated_hash = match finalize_tx_hash {
         Some(raw) => Some(validate_tx_hash(raw, "finalizeTxHash")?),
         None if already_finalized_onchain => None,
-        None => return Err(ZamaError::OnchainTxHashRequired { action: "finalizeUnwrap" }),
+        None => {
+            return Err(ZamaError::OnchainTxHashRequired {
+                action: "finalizeUnwrap",
+            });
+        }
     };
     mutate_zama_op(data_dir, op_id, |op| {
         op.phase = ZamaOperationPhase::Complete;
@@ -382,6 +390,90 @@ pub fn complete_unwrap_finalization(
         }
         if already_finalized_onchain {
             op.note = Some("Confirmed already finalized onchain during reconciliation.".into());
+        }
+        op.updated_at = now.to_rfc3339();
+        Ok(())
+    })
+}
+
+/// Reconciles an on-chain receipt poll against a recorded Zama operation without ever regressing
+/// terminal phases or step-2 unwrap states.
+pub fn reconcile_zama_operation_receipt(
+    data_dir: &Path,
+    op_id: &str,
+    tx_hash: &str,
+    receipt_succeeded: Option<bool>,
+    block_number: Option<u64>,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let checked_hash = validate_tx_hash(tx_hash, "txHash")?;
+    mutate_zama_op(data_dir, op_id, |op| {
+        let matches_primary = op
+            .tx_hash
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(&checked_hash));
+        let matches_finalize = op
+            .finalize_tx_hash
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(&checked_hash));
+        if !matches_primary && !matches_finalize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "receipt txHash does not match recorded operation hash",
+            ));
+        }
+        if matches!(
+            op.phase,
+            ZamaOperationPhase::Complete
+                | ZamaOperationPhase::Failed
+                | ZamaOperationPhase::Cancelled
+                | ZamaOperationPhase::Expired
+        ) {
+            return Ok(());
+        }
+        if op.kind == ZamaOperationKind::ConvertToPublic
+            && !matches_finalize
+            && matches!(
+                op.phase,
+                ZamaOperationPhase::WaitingForFinalization | ZamaOperationPhase::ReadyToFinish
+            )
+        {
+            if receipt_succeeded == Some(true) {
+                op.needs_reconcile_on_reopen = false;
+                op.updated_at = now.to_rfc3339();
+            }
+            return Ok(());
+        }
+        let block_label = block_number
+            .map(|b| format!(" (block #{b})"))
+            .unwrap_or_default();
+        match receipt_succeeded {
+            None => {
+                if op.phase == ZamaOperationPhase::Submitted {
+                    op.phase = ZamaOperationPhase::Confirming;
+                }
+                op.needs_reconcile_on_reopen = true;
+                op.note = Some("Transaction still pending onchain confirmation.".into());
+            }
+            Some(false) => {
+                op.phase = ZamaOperationPhase::Failed;
+                op.needs_reconcile_on_reopen = false;
+                op.error_message = Some(format!("Transaction reverted onchain{block_label}."));
+                op.note = Some(format!("Reverted onchain{block_label}."));
+            }
+            Some(true) => {
+                op.needs_reconcile_on_reopen = false;
+                op.error_message = None;
+                if op.kind == ZamaOperationKind::ConvertToPublic && !matches_finalize {
+                    op.phase = ZamaOperationPhase::WaitingForFinalization;
+                    op.note = Some(format!(
+                        "Unwrap confirmed onchain{block_label}; awaiting Zama relayer finalization proof."
+                    ));
+                } else {
+                    op.phase = ZamaOperationPhase::Complete;
+                    op.note = Some(format!("Confirmed onchain{block_label}."));
+                }
+            }
         }
         op.updated_at = now.to_rfc3339();
         Ok(())
@@ -606,7 +698,7 @@ fn validate_pending_proposal_for_intent(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn validate_zama_action_preconditions(
+pub(crate) fn validate_zama_action_preconditions(
     data_dir: &Path,
     profile: SecurityProfile,
     offline_enforced: bool,
@@ -708,6 +800,125 @@ pub struct ZamaExecuteRequest {
 pub struct ZamaAuthorizeOutcome {
     pub approval_binding_digest: String,
     pub operation: ZamaOperationRecord,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZamaStageSignedOpRequest {
+    pub network: ZamaNetwork,
+    pub kind: ZamaOperationKind,
+    pub stage: ApprovalStage,
+    pub asset_symbol: String,
+    pub wrapper_address: String,
+    #[serde(default)]
+    pub underlying_token: Option<String>,
+    pub recipient: String,
+    pub plaintext_amount_atomic: String,
+    pub tx_hash: String,
+    #[serde(default)]
+    pub unwrap_request_id: Option<String>,
+    #[serde(default)]
+    pub burnt_amount_handle: Option<String>,
+    #[serde(default)]
+    pub existing_op_id: Option<String>,
+    pub approval_binding_digest: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Persists an in-flight `ZamaOperationRecord` with deterministic `signed.txHash` and
+/// `needs_reconcile_on_reopen = true` BEFORE `broadcastRawTransaction`, ensuring crash-safe
+/// recovery even if broadcast, step-2 confirmation, or post-broadcast networking fails.
+pub fn stage_zama_signed_operation(
+    data_dir: &Path,
+    req: ZamaStageSignedOpRequest,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let tx_hash = validate_tx_hash(&req.tx_hash, "txHash")?;
+    let wrapper = validate_evm_address(&req.wrapper_address, "wrapperAddress")?;
+    let recipient = validate_evm_address(&req.recipient, "recipient")?;
+    if let Some(ref op_id) = req.existing_op_id {
+        return mutate_zama_op(data_dir, op_id, |op| {
+            if req.stage == ApprovalStage::FinalPublish {
+                op.finalize_tx_hash = Some(tx_hash.clone());
+            } else {
+                op.tx_hash = Some(tx_hash.clone());
+            }
+            op.approval_binding_digest = Some(req.approval_binding_digest.clone());
+            op.needs_reconcile_on_reopen = true;
+            op.note = req
+                .note
+                .clone()
+                .or_else(|| Some("Signed transaction staged before broadcast.".into()));
+            op.updated_at = now.to_rfc3339();
+            Ok(())
+        });
+    }
+    let now_str = now.to_rfc3339();
+    let record = ZamaOperationRecord {
+        op_id: format!("zop_{}", Uuid::new_v4().simple()),
+        network: req.network,
+        kind: req.kind,
+        phase: ZamaOperationPhase::Confirming,
+        asset_symbol: req.asset_symbol,
+        wrapper_address: wrapper,
+        underlying_token: req.underlying_token,
+        recipient: Some(recipient),
+        public_transition_amount_atomic: if req.kind == ZamaOperationKind::ConfidentialTransfer {
+            None
+        } else {
+            Some(req.plaintext_amount_atomic)
+        },
+        tx_hash: Some(tx_hash),
+        unwrap_request_id: req.unwrap_request_id,
+        burnt_amount_handle: req.burnt_amount_handle,
+        finalize_tx_hash: None,
+        approval_binding_digest: Some(req.approval_binding_digest),
+        needs_reconcile_on_reopen: true,
+        note: req
+            .note
+            .or_else(|| Some("Signed transaction staged before broadcast.".into())),
+        error_message: None,
+        created_at: now_str.clone(),
+        updated_at: now_str,
+    };
+    record_zama_operation(data_dir, record)
+}
+
+/// Transitions a previously staged signed operation after RPC broadcast succeeds without
+/// re-checking post-broadcast approval TTL or live Tor posture.
+pub fn mark_zama_operation_broadcast(
+    data_dir: &Path,
+    op_id: &str,
+    tx_hash: &str,
+    stage: ApprovalStage,
+    source_proposal_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let validated_hash = validate_tx_hash(tx_hash, "txHash")?;
+    let op = mutate_zama_op(data_dir, op_id, |op| {
+        if stage == ApprovalStage::FinalPublish {
+            op.finalize_tx_hash = Some(validated_hash.clone());
+            op.phase = ZamaOperationPhase::Confirming;
+            op.note = Some("Broadcast unwrap finalization; awaiting onchain confirmation.".into());
+        } else {
+            op.tx_hash = Some(validated_hash.clone());
+            op.phase = if op.kind == ZamaOperationKind::ConvertToPublic {
+                ZamaOperationPhase::WaitingForFinalization
+            } else {
+                ZamaOperationPhase::Submitted
+            };
+            op.note = Some("Broadcast with verified ApprovalBindingV3.".into());
+        }
+        op.needs_reconcile_on_reopen = true;
+        op.error_message = None;
+        op.updated_at = now.to_rfc3339();
+        Ok(())
+    })?;
+    if let Some(prop_id) = source_proposal_id {
+        let _ = update_zama_proposal_status(data_dir, prop_id, ZamaProposalStatus::Approved);
+    }
+    Ok(op)
 }
 
 /// Phase 2 (Execution time): re-reads live `PolicyEpochStore`, verifies a previously-minted
@@ -856,6 +1067,8 @@ pub fn build_zama_agent_proposal(
     let ttl = ttl_seconds.clamp(60, 3_600);
     Ok(ZamaAgentProposal {
         proposal_id: format!("zama_prop_{}", Uuid::new_v4().simple()),
+        batch_id: None,
+        batch_label: None,
         network,
         asset_symbol: asset_symbol.trim().to_string(),
         wrapper_address: wrapper,
@@ -947,6 +1160,31 @@ pub fn update_zama_proposal_status(
             };
             prop.status = status;
             Ok(prop.clone())
+        })
+        .map_err(|e| ZamaError::JournalIo(e.to_string()))
+}
+
+pub fn dismiss_zama_proposal_batch(data_dir: &Path, batch_id: &str) -> Result<usize, ZamaError> {
+    let trimmed = batch_id.trim();
+    if trimmed.is_empty() {
+        return Err(ZamaError::ApprovalRevalidationFailed {
+            code: "invalid_batch_id".into(),
+            message: "batchId must be non-empty".into(),
+        });
+    }
+    let journal = OwnerOnlyJournal::<ZamaJournal>::new(default_zama_journal_path(data_dir));
+    journal
+        .mutate(|j| {
+            let mut count = 0usize;
+            for prop in &mut j.proposals {
+                if prop.batch_id.as_deref() == Some(trimmed)
+                    && prop.status == ZamaProposalStatus::PendingOwnerApproval
+                {
+                    prop.status = ZamaProposalStatus::Dismissed;
+                    count += 1;
+                }
+            }
+            Ok(count)
         })
         .map_err(|e| ZamaError::JournalIo(e.to_string()))
 }
@@ -1069,7 +1307,9 @@ pub fn manage_zama_access_grant(
                 req.wrapper_address.as_deref().unwrap_or(""),
                 "wrapperAddress",
             )?;
-            let valid_until = req.expires_at_unix.ok_or(ZamaError::ExpiryRequiredByDefault)?;
+            let valid_until = req
+                .expires_at_unix
+                .ok_or(ZamaError::ExpiryRequiredByDefault)?;
             let grant = ZamaOperatorGrant {
                 grant_id: format!("zop_{}", Uuid::new_v4().simple()),
                 operator_address: operator,
@@ -1108,7 +1348,9 @@ pub fn manage_zama_access_grant(
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or(ZamaError::InvalidAmount { field: "callerLabel" })?
+                .ok_or(ZamaError::InvalidAmount {
+                    field: "callerLabel",
+                })?
                 .to_string();
             let expires = req
                 .expires_at_unix

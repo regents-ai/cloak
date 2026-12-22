@@ -891,10 +891,10 @@ struct AztecWalletView: View {
         }
 
         #if DEBUG || CLOAK_DEV_PRIVATE_FUNDS
-        Section("Revolut -> Private Aztec (Unverified Preview Stub)") {
+        Section("Revolut -> Private Aztec (zkTLS Dev Preview)") {
             CaptionNote(
-                "Dev-only preview stub: desktop validates SHA-256 commitment binding only (no cryptographic zkTLS verifier "
-                    + "or live Aztec PXE settlement yet). Approving records an Approved (Preview Stub) state locally."
+                "Dev preview: desktop verifies AWS Nitro COSE/X.509 (pinned PCR0), notary signatures, or signed "
+                    + "DKIM emails locally before Touch ID approval. Onchain settlement stays pending until confirmed."
             )
             if let err = wallet.revolutHandoffError {
                 ShieldedWalletProblemText(message: err)
@@ -1059,8 +1059,14 @@ struct AztecWalletView: View {
                         + (item.memoTag.map { " · \($0)" } ?? ""),
                     font: .caption2
                 )
+                if item.localProofVerified, let anchor = item.verifiedTrustAnchor {
+                    CaptionNote("Verified locally · \(anchor)", font: .caption2)
+                }
                 if let commit = item.proofCommitment {
                     CaptionNote("Proof: \(commit.prefix(20))…", font: .caption2)
+                }
+                if let noteCommit = item.noteCommitment {
+                    CaptionNote("Prepared note: \(noteCommit.prefix(20))…", font: .caption2)
                 }
                 if let err = item.errorMessage, !err.isEmpty {
                     Text(verbatim: err)
@@ -1073,11 +1079,19 @@ struct AztecWalletView: View {
         } trailing: {
             TMFlowLayout(spacing: 6) {
                 if item.status == .awaitingDesktopApproval {
-                    Button("Approve Stub (Touch ID)") {
+                    Button("Approve & Prepare Note (Touch ID)") {
                         Task { await wallet.approveRevolutHandoffLocally(sessionId: item.sessionId) }
                     }
                     .buttonStyle(.cloakProminent)
                     .controlSize(.small)
+                    .disabled(!item.localProofVerified)
+                } else if item.status == .provingAztecNote && item.localProofVerified && item.noteCommitment == nil {
+                    Button("Prepare Note in PXE") {
+                        Task { await wallet.approveRevolutHandoffLocally(sessionId: item.sessionId) }
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .controlSize(.small)
+                    .disabled(wallet.account == nil || wallet.busy || wallet.proving)
                 }
                 if !item.status.isTerminal {
                     Button("Cancel") {

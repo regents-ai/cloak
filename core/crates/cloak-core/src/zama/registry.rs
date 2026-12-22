@@ -10,6 +10,16 @@ use crate::zama::policy::{ZamaError, ZamaNetwork, validate_evm_address};
 pub const SEPOLIA_WRAPPER_REGISTRY_ADDRESS: &str = "0x2f0750Bbb0A246059d80e94c454586a7F27a128e";
 /// Official Ethereum Mainnet `TOKEN_WRAPPER_REGISTRY` from `zama-ai/protocol-registry` (`mainnet.json`).
 pub const MAINNET_WRAPPER_REGISTRY_ADDRESS: &str = "0xeb5015fF021DB115aCe010f23F55C2591059bBA0";
+/// Official Sepolia FHEVM ACL contract (`delegateForUserDecryption` / `revokeDelegationForUserDecryption`).
+pub const SEPOLIA_ACL_CONTRACT_ADDRESS: &str = "0xf0Ffdc93b7E186bC2f8CB3dAA75D86d1930A433D";
+/// Official Ethereum Mainnet FHEVM ACL contract.
+pub const MAINNET_ACL_CONTRACT_ADDRESS: &str = "0xcA2E8f1F656CD25C01F05d0b243Ab1ecd4a8ffb6";
+/// Official Sepolia Zama Gateway `DECRYPTION` EIP-712 verifying contract (`Decryption` v1).
+pub const SEPOLIA_DECRYPTION_VERIFYING_CONTRACT: &str =
+    "0x5D8BD78e2ea6bbE41f26dFe9fdaEAa349e077478";
+/// Official Ethereum Mainnet Zama Gateway `DECRYPTION` EIP-712 verifying contract (`Decryption` v1).
+pub const MAINNET_DECRYPTION_VERIFYING_CONTRACT: &str =
+    "0x0f6024a97684f7d90ddb0fAAD79cB15F2C888D24";
 
 /// Official Circle Sepolia USDC test ERC-20 token.
 pub const SEPOLIA_USDC_ADDRESS: &str = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
@@ -48,6 +58,10 @@ pub struct ZamaDeploymentSnapshot {
     pub chain_id: u64,
     pub registry_source: String,
     pub wrapper_registry_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acl_contract_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decryption_verifying_contract: Option<String>,
     pub default_chain_rpc_url: String,
     pub default_fhe_rpc_url: String,
     pub default_relayer_url: String,
@@ -66,6 +80,8 @@ pub fn reviewed_zama_deployment(network: ZamaNetwork) -> ZamaDeploymentSnapshot 
             chain_id: network.chain_id(),
             registry_source: "zama-ai/protocol-registry (testnet.json)".into(),
             wrapper_registry_address: Some(SEPOLIA_WRAPPER_REGISTRY_ADDRESS.into()),
+            acl_contract_address: Some(SEPOLIA_ACL_CONTRACT_ADDRESS.into()),
+            decryption_verifying_contract: Some(SEPOLIA_DECRYPTION_VERIFYING_CONTRACT.into()),
             default_chain_rpc_url: "https://ethereum-sepolia-rpc.publicnode.com".into(),
             default_fhe_rpc_url: "https://ethereum-sepolia-rpc.publicnode.com".into(),
             default_relayer_url: "https://relayer.testnet.zama.org".into(),
@@ -88,6 +104,8 @@ pub fn reviewed_zama_deployment(network: ZamaNetwork) -> ZamaDeploymentSnapshot 
             chain_id: network.chain_id(),
             registry_source: "zama-ai/protocol-registry (mainnet.json)".into(),
             wrapper_registry_address: Some(MAINNET_WRAPPER_REGISTRY_ADDRESS.into()),
+            acl_contract_address: Some(MAINNET_ACL_CONTRACT_ADDRESS.into()),
+            decryption_verifying_contract: Some(MAINNET_DECRYPTION_VERIFYING_CONTRACT.into()),
             default_chain_rpc_url: "https://ethereum-rpc.publicnode.com".into(),
             default_fhe_rpc_url: "https://ethereum-rpc.publicnode.com".into(),
             default_relayer_url: "https://relayer.mainnet.zama.org".into(),
@@ -111,6 +129,8 @@ pub fn reviewed_zama_deployment(network: ZamaNetwork) -> ZamaDeploymentSnapshot 
             registry_source:
                 "zama-ai/protocol-registry (mainnet.json — explicit wrapper review required)".into(),
             wrapper_registry_address: None,
+            acl_contract_address: None,
+            decryption_verifying_contract: None,
             default_chain_rpc_url: "https://polygon-bor-rpc.publicnode.com".into(),
             default_fhe_rpc_url: "https://polygon-bor-rpc.publicnode.com".into(),
             default_relayer_url: "https://relayer.mainnet.zama.org".into(),

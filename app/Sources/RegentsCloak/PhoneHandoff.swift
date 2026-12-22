@@ -442,18 +442,41 @@ final class PhoneHandoff {
             && req.status != .pending
             && !resolvedAztecApprovals.contains(req.id)
         {
+            resolvedAztecApprovals.insert(req.id)
             let approved = req.status == .approved && req.biometricVerified == true
-            do {
-                _ = try AztecWallet.sharedHandoffStore.reconcileApproval(
-                    approvalId: req.id.uuidString.lowercased(),
-                    approved: approved,
-                    note: req.note
-                )
-                resolvedAztecApprovals.insert(req.id)
-                AztecWallet.ifInitialized?.reloadRevolutHandoffs()
-                NotificationCenter.default.post(name: AztecWallet.handoffUpdatedNotification, object: req.id.uuidString.lowercased())
-            } catch {
-                continue
+            let approvalId = req.id.uuidString.lowercased()
+            let note = req.note
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let store = AztecWallet.sharedHandoffStore
+                let matched = store.listSessions().first { $0.approvalId?.lowercased() == approvalId }
+                var effectiveApproved = approved
+                var effectiveNote = note
+                var noteCommitment: String?
+                if approved, let session = matched {
+                    if !session.localProofVerified {
+                        effectiveApproved = false
+                        effectiveNote = "Rejected: proof did not pass desktop cryptographic zkTLS verification."
+                    } else if let wallet = AztecWallet.ifInitialized,
+                              let prepared = await wallet.settleVerifiedRevolutHandoff(session)
+                    {
+                        noteCommitment = prepared.noteCommitment
+                        effectiveNote = prepared.statusNote
+                    }
+                }
+                do {
+                    _ = try store.reconcileApproval(
+                        approvalId: approvalId,
+                        approved: effectiveApproved,
+                        note: effectiveNote,
+                        noteCommitment: noteCommitment,
+                        txHash: nil
+                    )
+                    AztecWallet.ifInitialized?.reloadRevolutHandoffs()
+                    NotificationCenter.default.post(name: AztecWallet.handoffUpdatedNotification, object: approvalId)
+                } catch {
+                    self.resolvedAztecApprovals.remove(req.id)
+                }
             }
         }
     }
@@ -468,7 +491,7 @@ final class PhoneHandoff {
             return errReply(
                 501,
                 "aztec_preview_disabled",
-                "Revolut zkTLS preview handoff is disabled in production builds."
+                "Revolut zkTLS preview handoff is disabled in production builds until trust anchors are pinned."
             )
         }
         let store = AztecWallet.sharedHandoffStore
@@ -538,6 +561,53 @@ final class PhoneHandoff {
                 return errReply(503, "companion_unavailable", "Phone companion host is unavailable.")
             }
             let desktopTorRouted = !(Launch.supervisor.torSocket ?? "").isEmpty
+            guard let existing = store.session(id: sid) else {
+                return errReply(404, "session_not_found", "Aztec handoff session not found.")
+            }
+            struct VerifyProofParams: Encodable {
+                let scheme: String
+                let sessionId: String
+                let intentHash: String
+                let nullifierHash: String
+                let fiatCurrency: String
+                let fiatAmountMinor: Int
+                let proofCommitment: String
+                let proofPayloadBase64: String
+                let allowedNitroPcr0Hex: [String]
+                let trustedNotaryPubkeys: [String]
+                let trustedDkimPubkeys: [String]
+            }
+            struct VerifiedProofDTO: Decodable {
+                let trustAnchorId: String
+            }
+            func envAllowlist(_ key: String) -> [String] {
+                (ProcessInfo.processInfo.environment[key] ?? "")
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            }
+            let verifiedTrustAnchor: String
+            do {
+                let verified: VerifiedProofDTO = try await CloakFFI.invokeDetached(
+                    "aztec.verify_zktls_proof",
+                    params: VerifyProofParams(
+                        scheme: sub.proofScheme.rawValue,
+                        sessionId: existing.sessionId,
+                        intentHash: existing.intentHash,
+                        nullifierHash: sub.nullifierHash,
+                        fiatCurrency: sub.publicSignals.fiatCurrency,
+                        fiatAmountMinor: sub.publicSignals.fiatAmountMinor,
+                        proofCommitment: sub.proofCommitment,
+                        proofPayloadBase64: sub.proofPayloadBase64,
+                        allowedNitroPcr0Hex: envAllowlist("CLOAK_AZTEC_ZKTLS_NITRO_PCR0"),
+                        trustedNotaryPubkeys: envAllowlist("CLOAK_AZTEC_ZKTLS_NOTARY_PUBKEYS"),
+                        trustedDkimPubkeys: envAllowlist("CLOAK_AZTEC_ZKTLS_DKIM_PUBKEYS")
+                    )
+                )
+                verifiedTrustAnchor = verified.trustAnchorId
+            } catch {
+                return errReply(422, "zktls_verify_failed", error.localizedDescription)
+            }
             let prepared: PreparedAztecProof
             do {
                 prepared = try store.prepareProof(
@@ -545,7 +615,8 @@ final class PhoneHandoff {
                     sub,
                     policyEpoch: livePolicy.policyEpoch,
                     postureHash: authHash.rawValue,
-                    desktopTorRouted: desktopTorRouted
+                    desktopTorRouted: desktopTorRouted,
+                    cryptographicTrustAnchor: verifiedTrustAnchor
                 )
             } catch {
                 return errReply(error.statusCode, error.code, error.message)

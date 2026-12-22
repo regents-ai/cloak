@@ -1,4 +1,5 @@
 import CloakControl
+import CryptoKit
 import Foundation
 import Security
 
@@ -31,6 +32,13 @@ public enum ZamaNetwork: String, CaseIterable, Identifiable, Codable, Sendable {
 
     public var isMainnet: Bool { self != .sepolia }
     public var requiresRelayerApiKey: Bool { isMainnet }
+    public var chainId: UInt64 {
+        switch self {
+        case .sepolia: 11_155_111
+        case .ethereumMainnet: 1
+        case .polygonMainnet: 137
+        }
+    }
 
     public var wrapperRegistryAddress: String? {
         switch self {
@@ -92,6 +100,54 @@ public enum ZamaTransportDecision: Equatable, Sendable {
         case .blockedTorUnavailable:
             "Tor routing is selected for Zama, but no Tor circuit is running yet."
         }
+    }
+}
+
+public enum ZamaFeeBudget {
+    /// Computes `2 * baseFee + priorityFee` failing closed (`nil`) on any `UInt64` overflow.
+    public static func computeMaxFeePerGas(baseFee: UInt64, priorityFee: UInt64) -> UInt64? {
+        let (doubled, mulOverflow) = baseFee.multipliedReportingOverflow(by: 2)
+        guard !mulOverflow else { return nil }
+        let (summed, addOverflow) = doubled.addingReportingOverflow(priorityFee)
+        guard !addOverflow else { return nil }
+        return summed
+    }
+
+    /// Computes cumulative maximum gas fee across multi-tx flows (`approve + wrap`) and fails
+    /// closed (`nil`) on overflow or if cumulative spend exceeds the approved `maxFeeWei` cap.
+    public static func checkCumulativeMaxFee(
+        priorCumulativeWei: UInt128,
+        gasLimit: UInt64,
+        maxFeePerGas: UInt64,
+        approvedCapWei: UInt128
+    ) -> UInt128? {
+        let (stepMax, mulOverflow) = UInt128(gasLimit).multipliedReportingOverflow(by: UInt128(maxFeePerGas))
+        guard !mulOverflow else { return nil }
+        let (nextTotal, addOverflow) = priorCumulativeWei.addingReportingOverflow(stepMax)
+        guard !addOverflow, nextTotal <= approvedCapWei else { return nil }
+        return nextTotal
+    }
+
+    /// Computes the deterministic host-side SHA-256 digest over the ordered prepared transactions,
+    /// matching Rust `compute_zama_prepared_tx_bundle_digest` (`[{"chainId":...,"data":...,"to":...,"value":...}]`).
+    public static func computePreparedTxBundleDigest(
+        _ txs: [(chainId: UInt64, to: String, data: String, value: String)]
+    ) -> String? {
+        guard !txs.isEmpty else { return nil }
+        let items: [[String: Any]] = txs.map { tx in
+            let cleanVal = tx.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [
+                "chainId": tx.chainId,
+                "data": tx.data.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                "to": tx.to.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                "value": cleanVal.isEmpty ? "0" : cleanVal,
+            ]
+        }
+        guard let json = try? JSONSerialization.data(
+            withJSONObject: items,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ) else { return nil }
+        return "sha256:" + SHA256.hash(data: json).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -250,6 +306,7 @@ public struct ZamaBrokerReply: Codable, Equatable, Sendable {
     public struct OkPayload: Codable, Equatable, Sendable {
         public let status: UInt16
         public let bodyBase64: String
+        public let headers: [String: String]?
     }
     public struct ErrPayload: Codable, Equatable, Sendable {
         public let code: String
@@ -261,11 +318,16 @@ public struct ZamaBrokerReply: Codable, Equatable, Sendable {
     public let ok: OkPayload?
     public let error: ErrPayload?
 
-    public static func success(id: UInt64, status: UInt16, body: Data) -> Self {
+    public static func success(
+        id: UInt64,
+        status: UInt16,
+        body: Data,
+        headers: [String: String]? = nil
+    ) -> Self {
         Self(
             type: "broker_http_reply",
             id: id,
-            ok: OkPayload(status: status, bodyBase64: body.base64EncodedString()),
+            ok: OkPayload(status: status, bodyBase64: body.base64EncodedString(), headers: headers),
             error: nil
         )
     }
@@ -276,9 +338,27 @@ public struct ZamaBrokerReply: Codable, Equatable, Sendable {
 }
 
 public struct ZamaSignerRequest: Codable, Equatable, Sendable {
+    public struct EIP712Domain: Codable, Equatable, Sendable {
+        public let name: String?
+        public let version: String?
+        public let chainId: UInt64?
+        public let verifyingContract: String?
+    }
+    public struct DecryptMessage: Codable, Equatable, Sendable {
+        public let publicKey: String?
+        public let contractAddresses: [String]?
+        public let startTimestamp: String?
+        public let durationDays: String?
+    }
+    public struct Payload: Codable, Equatable, Sendable {
+        public let domain: EIP712Domain?
+        public let message: DecryptMessage?
+    }
+
     public let id: UInt64
     public let opId: String
     public let action: String
+    public let payload: Payload?
 }
 
 public struct ZamaSignerReply: Codable, Equatable, Sendable {
@@ -324,7 +404,7 @@ public enum ZamaBrokerHTTP {
         maxBytes: Int = maxResponseBytes
     ) async -> ZamaBrokerReply {
         let cleanHeaders = ZamaBrokerPolicy.sanitizeWorkerHeaders(req.headers ?? [:])
-        switch await BrokerHTTPExecutor.perform(
+        switch await BrokerHTTPExecutor.performWithHeaders(
             method: req.method,
             allowedMethods: ZamaBrokerPolicy.allowedMethods,
             url: url,
@@ -336,11 +416,19 @@ public enum ZamaBrokerHTTP {
             redirectSourceLabel: "Zama endpoint"
         ) {
         case .success(let res):
-            return .success(id: req.id, status: res.status, body: res.body)
+            return .success(id: req.id, status: res.status, body: res.body, headers: res.headers)
         case .failure(let err):
             return .failure(id: req.id, code: err.code, message: err.message)
         }
     }
+}
+
+/// Dedicated macOS Keychain EVM signing namespace for `Private → Zama` (private keys never enter `worker.mjs`).
+public enum ZamaWalletKeychain: EVMWalletKeychainNamespace {
+    public static let storage = EVMWalletKeychain(
+        serviceName: "sh.regents.cloak.zama-evm-wallet",
+        label: "Regents Cloak Zama EVM wallet"
+    )
 }
 
 /// Isolated macOS Keychain vault for user-provided mainnet relayer API keys (never embedded or passed to worker).

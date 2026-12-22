@@ -20,6 +20,7 @@ OPTIONAL_AZTEC_BASE_PARTS = [("aztec_helper", "anon_funds_aztec/cloak-aztec-help
 OPTIONAL_AZTEC_PROVER_PARTS = [("aztec_prover", "anon_funds_aztec/bb")]
 OPTIONAL_AZTEC_CRS_PARTS = [("aztec_crs", "anon_funds_aztec/crs/bn254_g1_compressed.dat")]
 OPTIONAL_SEAL_PARTS = [("seal_cli", "anon_funds_seal/seal")]
+OPTIONAL_ZAMA_PARTS = [("zama_node", "anon_funds_zama/node"), ("zama_worker", "anon_funds_zama/worker/src/worker.mjs")]
 OPTIONAL_MLX_SERVE_PARTS = [("mlx_serve_bin", "mlx_serve/mlx-serve"), ("mlx_serve_metallib", "mlx_serve/lib/mlx.metallib")]
 OPTIONAL_AGENT_PARTS = [("agent_worker", "../Helpers/cloak-agent")]
 
@@ -86,6 +87,7 @@ def main() -> None:
     has_aztec_prover = has_aztec and all(part_file(p, path).is_file() for p, path in OPTIONAL_AZTEC_PROVER_PARTS)
     has_aztec_crs = has_aztec and all(part_file(p, path).is_file() for p, path in OPTIONAL_AZTEC_CRS_PARTS)
     has_seal = all(part_file(p, path).is_file() for p, path in OPTIONAL_SEAL_PARTS)
+    has_zama = all(part_file(p, path).is_file() for p, path in OPTIONAL_ZAMA_PARTS)
     has_mlx_serve = all(part_file(p, path).is_file() for p, path in OPTIONAL_MLX_SERVE_PARTS)
     has_agent_worker = all(part_file(p, path).is_file() for p, path in OPTIONAL_AGENT_PARTS)
     answer_models = sorted(
@@ -106,6 +108,7 @@ def main() -> None:
         + (list(OPTIONAL_AZTEC_PROVER_PARTS) if has_aztec_prover else [])
         + (list(OPTIONAL_AZTEC_CRS_PARTS) if has_aztec_crs else [])
         + (list(OPTIONAL_SEAL_PARTS) if has_seal else [])
+        + (list(OPTIONAL_ZAMA_PARTS) if has_zama else [])
         + (list(OPTIONAL_MLX_SERVE_PARTS) if has_mlx_serve else [])
         + (list(OPTIONAL_AGENT_PARTS) if has_agent_worker else [])
     )
