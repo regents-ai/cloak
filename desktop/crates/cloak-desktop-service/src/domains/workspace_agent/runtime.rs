@@ -63,8 +63,9 @@ use cloak_core::{
     is_strict_loopback_endpoint,
 };
 use cloak_door::local_server::{
-    LocalLoopbackClient, discover_loopback_servers_with_custom, format_muse_inference_error,
-    format_omlx_error, is_omlx_native_video_model_type, omlx_supports_v088,
+    LocalLoopbackClient, TargetEvidence, discover_loopback_servers_with_custom,
+    format_muse_inference_error, format_omlx_error, is_omlx_native_video_model_type,
+    omlx_supports_v088, parse_target_evidence_from_models_list,
 };
 
 const BOUNDLESS_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
@@ -686,17 +687,30 @@ pub(crate) fn local_model_matches(
         .any(|candidate| models_match(requested_display, requested_wire, candidate))
 }
 
-fn external_loopback_url(workspace_root: &Path, cfg: CloakConfig) -> Option<String> {
-    load_approved_local_engine_url(workspace_root).or_else(|| {
+fn is_placeholder_local_model(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("local")
+        || trimmed.eq_ignore_ascii_case("cloak-local")
+}
+
+fn external_loopback_target(
+    workspace_root: &Path,
+    cfg: CloakConfig,
+) -> Option<(String, Option<String>)> {
+    load_approved_local_engine(workspace_root).or_else(|| {
         cfg.local_server_url
             .or_else(|| std::env::var("CLOAK_LOCAL_SERVER_URL").ok())
             .and_then(|url| normalize_strict_loopback_origin(&url))
+            .map(|url| (url, None))
     })
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApprovedLocalEnginePref {
+    #[serde(default)]
+    custom_endpoints: Vec<String>,
     #[serde(default)]
     approved_server_url: Option<String>,
     #[serde(default)]
@@ -751,14 +765,18 @@ pub(super) fn normalize_strict_loopback_origin(raw: &str) -> Option<String> {
         .map(|_| canon)
 }
 
-fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
+fn load_local_engines_pref(data_dir: &Path) -> Option<ApprovedLocalEnginePref> {
     let path = data_dir.join("local-engines.json");
     if reject_symlink_path(&path).is_err() {
         return None;
     }
     let bytes =
         read_bounded_regular_file_if_present(&path, 64 * 1024, "local-engines.json").ok()??;
-    let pref: ApprovedLocalEnginePref = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>)> {
+    let pref = load_local_engines_pref(data_dir)?;
     if !pref.routing_enabled {
         return None;
     }
@@ -766,8 +784,23 @@ fn load_approved_local_engine(data_dir: &Path) -> Option<(String, Option<String>
     Some((url, pref.approved_server_kind))
 }
 
-fn load_approved_local_engine_url(data_dir: &Path) -> Option<String> {
-    load_approved_local_engine(data_dir).map(|(url, _)| url)
+fn load_custom_local_engine_urls(data_dir: &Path) -> Vec<String> {
+    let Some(pref) = load_local_engines_pref(data_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let approved = pref
+        .approved_server_url
+        .iter()
+        .filter(|_| pref.routing_enabled);
+    for raw in approved.chain(pref.custom_endpoints.iter().take(8)) {
+        if let Some(url) = normalize_strict_loopback_origin(raw)
+            && !out.contains(&url)
+        {
+            out.push(url);
+        }
+    }
+    out
 }
 
 const SURPLUS_GUARD_SIDECAR: &str = "surplus-payment-guard.json";
@@ -1109,7 +1142,16 @@ pub(crate) struct LocalLoopbackDiscover {
     pub(crate) fallback_gguf_names: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ApprovedExternalTarget {
+    pub(crate) url: String,
+    pub(crate) kind: Option<String>,
+    pub(crate) explicit_model: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) enum LocalEndpointPlan {
+    DiscoverExternal,
     Running {
         url: String,
         observed_model: String,
@@ -1121,73 +1163,64 @@ pub(crate) enum LocalEndpointPlan {
         url: String,
         model_id: String,
     },
-    ApprovedExternal {
-        url: String,
-        model_id: String,
-    },
-}
-
-impl LocalEndpointPlan {
-    fn into_dispatch(
-        self,
-        wire_model: String,
-    ) -> (
-        Option<String>,
-        Option<AutoStartGguf>,
-        Option<Box<LocalLoopbackDiscover>>,
-        String,
-        bool,
-    ) {
-        match self {
-            Self::Running {
-                url,
-                observed_model,
-            } => (Some(url), None, None, observed_model, false),
-            #[cfg(any(debug_assertions, test))]
-            Self::EnvLoopback { url, model_id } => (Some(url), None, None, model_id, true),
-            Self::ApprovedExternal { url, model_id } => (Some(url), None, None, model_id, true),
-            Self::AutoStart(auto) => (None, Some(auto), None, wire_model, false),
-            Self::DiscoverLoopback(disc) => (None, None, Some(disc), wire_model, false),
-        }
-    }
+    ApprovedExternal(ApprovedExternalTarget),
 }
 
 /// Shared local / external-loopback endpoint plan used identically by Ask and Agent dispatch.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalEndpointSpec {
-    pub(crate) base_url: Option<String>,
-    pub(crate) auto_start_model: Option<AutoStartGguf>,
-    pub(crate) local_discover: Option<Box<LocalLoopbackDiscover>>,
-    pub(crate) external_discover: bool,
-    pub(crate) is_external: bool,
-    pub(crate) model_id: String,
-    pub(crate) model_label: String,
+    plan: LocalEndpointPlan,
+    model_id: String,
+    model_label: String,
+    custom_endpoints: Vec<String>,
 }
 
 impl LocalEndpointSpec {
-    fn from_plan(plan: LocalEndpointPlan, wire_model: String, model_label: String) -> Self {
-        let (base_url, auto_start_model, local_discover, model_id, is_external) =
-            plan.into_dispatch(wire_model);
+    fn from_plan(
+        plan: LocalEndpointPlan,
+        model_id: String,
+        model_label: String,
+        data_dir: Option<&Path>,
+    ) -> Self {
+        let custom_endpoints = match plan {
+            LocalEndpointPlan::DiscoverExternal | LocalEndpointPlan::DiscoverLoopback(_) => {
+                data_dir
+                    .map(load_custom_local_engine_urls)
+                    .unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         Self {
-            external_discover: false,
-            base_url,
-            auto_start_model,
-            local_discover,
-            is_external,
+            plan,
             model_id,
             model_label,
+            custom_endpoints,
         }
     }
 
-    fn external(base_url: Option<String>, model_id: String, model_label: String) -> Self {
-        Self {
-            external_discover: base_url.is_none(),
-            base_url,
-            auto_start_model: None,
-            local_discover: None,
-            is_external: true,
-            model_id,
-            model_label,
+    fn external(
+        target: Option<(String, Option<String>)>,
+        data_dir: &Path,
+        model_id: String,
+        model_label: String,
+    ) -> Self {
+        let plan = match target {
+            Some((url, kind)) => LocalEndpointPlan::ApprovedExternal(ApprovedExternalTarget {
+                url,
+                kind,
+                explicit_model: (!is_placeholder_local_model(&model_id)).then(|| model_id.clone()),
+            }),
+            None => LocalEndpointPlan::DiscoverExternal,
+        };
+        Self::from_plan(plan, model_id, model_label, Some(data_dir))
+    }
+
+    fn is_external(&self) -> bool {
+        match self.plan {
+            LocalEndpointPlan::ApprovedExternal(_) | LocalEndpointPlan::DiscoverExternal => true,
+            #[cfg(any(debug_assertions, test))]
+            LocalEndpointPlan::EnvLoopback { .. } => true,
+            _ => false,
         }
     }
 
@@ -1198,17 +1231,6 @@ impl LocalEndpointSpec {
         managed_llama: &ManagedLlamaRuntime,
         cancel: &ActiveRunCancel,
     ) -> Result<(String, String), Result<&'static str, String>> {
-        if let Some(url) = &self.base_url {
-            return Ok((url.clone(), self.model_id.clone()));
-        }
-        if let Some(auto) = self.auto_start_model.clone() {
-            set_thread_activity(target, format!("Starting {}...", auto.display_name), 1);
-            return tokio::select! {
-                biased;
-                () = cancel.wait_cancelled() => Err(Ok("Local model startup stopped cleanly.")),
-                res = start_local_model(service, managed_llama, auto) => res.map_err(Err),
-            };
-        }
         let map_discover_err = |reason| {
             if cancel.is_cancelled() {
                 Ok("Stopped during local server discovery.")
@@ -1216,26 +1238,58 @@ impl LocalEndpointSpec {
                 Err(reason)
             }
         };
-        if let Some(disc) = &self.local_discover {
-            set_thread_activity(
-                target,
-                format!(
-                    "Checking local {} server for {}...",
-                    disc.engine, disc.display_name
-                ),
-                1,
-            );
-            return discover_matching_builtin_loopback(disc, &self.model_id, cancel)
+        match &self.plan {
+            LocalEndpointPlan::Running {
+                url,
+                observed_model,
+            } => Ok((url.clone(), observed_model.clone())),
+            #[cfg(any(debug_assertions, test))]
+            LocalEndpointPlan::EnvLoopback { url, model_id } => Ok((url.clone(), model_id.clone())),
+            LocalEndpointPlan::ApprovedExternal(approved) => {
+                set_thread_activity(
+                    target,
+                    format!("Checking approved server at {}…", approved.url),
+                    1,
+                );
+                resolve_approved_external_endpoint(approved, &self.model_label, cancel)
+                    .await
+                    .map_err(map_discover_err)
+            }
+            LocalEndpointPlan::AutoStart(auto) => {
+                set_thread_activity(target, format!("Starting {}…", auto.display_name), 1);
+                tokio::select! {
+                    biased;
+                    () = cancel.wait_cancelled() => Err(Ok("Local model startup stopped cleanly.")),
+                    res = start_local_model(service, managed_llama, auto.clone(), cancel) => res.map_err(Err),
+                }
+            }
+            LocalEndpointPlan::DiscoverLoopback(disc) => {
+                set_thread_activity(
+                    target,
+                    format!("Checking {} for {}…", disc.engine, disc.display_name),
+                    1,
+                );
+                discover_matching_builtin_loopback(
+                    disc,
+                    &self.model_id,
+                    &self.custom_endpoints,
+                    cancel,
+                )
                 .await
-                .map_err(map_discover_err);
-        }
-        if self.external_discover {
-            set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
-            return discover_matching_external_loopback(&self.model_label, &self.model_id, cancel)
+                .map_err(map_discover_err)
+            }
+            LocalEndpointPlan::DiscoverExternal => {
+                set_thread_activity(target, "Checking local servers…", 1);
+                discover_matching_external_loopback(
+                    &self.model_label,
+                    &self.model_id,
+                    &self.custom_endpoints,
+                    cancel,
+                )
                 .await
-                .map_err(map_discover_err);
+                .map_err(map_discover_err)
+            }
         }
-        Err(Err(preserved("No local model endpoint is available.")))
     }
 }
 
@@ -1254,15 +1308,20 @@ pub(crate) fn resolve_builtin_local_endpoint(
     } else {
         req_id_clean.unwrap_or("")
     };
-    let external_model = || {
-        if wire_model.trim().is_empty() {
-            req_id_clean.unwrap_or("local").to_owned()
+    let approved_external = || approved_external_dir.and_then(load_approved_local_engine);
+    let concrete_external_model = || -> Option<String> {
+        let candidate = if !wire_model.trim().is_empty() {
+            wire_model.trim()
         } else {
-            wire_model.to_owned()
-        }
+            req_id_clean.unwrap_or(req_disp_clean)
+        };
+        (!is_placeholder_local_model(candidate)).then(|| candidate.to_owned())
     };
+    let no_concrete_local = req_id_clean.is_none_or(is_placeholder_local_model)
+        && is_placeholder_local_model(req_disp_clean);
     #[cfg(any(debug_assertions, test))]
-    if approved_external_dir.is_some()
+    if no_concrete_local
+        && approved_external_dir.is_some()
         && !managed_llama.status().running
         && let Some(env_url) = std::env::var("CLOAK_LOCAL_SERVER_URL")
             .ok()
@@ -1270,16 +1329,19 @@ pub(crate) fn resolve_builtin_local_endpoint(
     {
         return Ok(LocalEndpointPlan::EnvLoopback {
             url: env_url,
-            model_id: external_model(),
+            model_id: concrete_external_model().unwrap_or_else(|| "local".into()),
         });
     }
-    if let Some(url) = approved_external_dir.and_then(load_approved_local_engine_url) {
-        return Ok(LocalEndpointPlan::ApprovedExternal {
-            url,
-            model_id: external_model(),
-        });
-    }
-    if req_id_clean.is_none() && req_disp_clean.is_empty() {
+    if no_concrete_local {
+        if let Some((url, kind)) = approved_external() {
+            return Ok(LocalEndpointPlan::ApprovedExternal(
+                ApprovedExternalTarget {
+                    url,
+                    kind,
+                    explicit_model: None,
+                },
+            ));
+        }
         return Err(preserved_dash(
             "No local model is installed or selected yet. \
              Download a curated model in Local Models or import a local GGUF file",
@@ -1300,31 +1362,6 @@ pub(crate) fn resolve_builtin_local_endpoint(
         let p = &entry.picker;
         matches_model(&p.model_id, &p.manifest_name, &p.display_name)
     };
-    let st = managed_llama.status();
-    if st.running
-        && let Some(url) = st.base_url
-    {
-        let running_id = st.model_id.as_deref().unwrap_or("");
-        let running_name = st.model_name.as_deref().unwrap_or(running_id);
-        let matches = live_models
-            .iter()
-            .find(|e| e.picker.running)
-            .is_some_and(matches_picker)
-            || matches_model(running_id, running_id, running_name);
-        let display_name = (!running_name.is_empty()).then_some(running_name);
-        if !matches {
-            let shown = display_name.unwrap_or("another local model");
-            return Err(preserved_dash(format!(
-                "Built-in local engine is running '{shown}', not '{req_label}'. \
-                 Switch models in Local Models or select '{shown}'"
-            )));
-        }
-        return Ok(LocalEndpointPlan::Running {
-            url,
-            observed_model: display_name.unwrap_or(wire_model).to_owned(),
-        });
-    }
-
     if let Some(entry) = live_models.iter().find(|e| matches_picker(e))
         && entry.picker.installed
     {
@@ -1377,6 +1414,35 @@ pub(crate) fn resolve_builtin_local_endpoint(
                 fallback_gguf_names,
             },
         )));
+    }
+
+    let st = managed_llama.status();
+    if st.running
+        && let Some(url) = st.base_url
+    {
+        let running_id = st.model_id.as_deref().unwrap_or("");
+        let running_name = st.model_name.as_deref().unwrap_or(running_id);
+        if matches_model(running_id, running_id, running_name) {
+            return Ok(LocalEndpointPlan::Running {
+                url,
+                observed_model: if running_name.is_empty() {
+                    wire_model
+                } else {
+                    running_name
+                }
+                .to_owned(),
+            });
+        }
+    }
+
+    if let Some((url, kind)) = approved_external() {
+        return Ok(LocalEndpointPlan::ApprovedExternal(
+            ApprovedExternalTarget {
+                url,
+                kind,
+                explicit_model: concrete_external_model(),
+            },
+        ));
     }
 
     let avail: Vec<&str> = live_models
@@ -1502,7 +1568,7 @@ fn build_local_openai_messages(
         ));
     }
     let is_omlx = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("oMLX"));
-    if has_video && !endpoint.is_external {
+    if has_video && !endpoint.is_external() {
         return Err(preserved_dash(
             "Local MP4 video decoding requires muse-inference (ExecuTorch) or oMLX 0.8.8+ on \
              127.0.0.1. Start or approve one in Local -> Local Servers, or remove the MP4 attachment",
@@ -1515,15 +1581,9 @@ fn build_local_openai_messages(
         ));
     }
     let is_muse = approved_kind.is_some_and(|k| k.eq_ignore_ascii_case("muse-inference"));
-    let builtin_supports_vision = endpoint
-        .auto_start_model
-        .as_ref()
-        .is_some_and(|m| m.mmproj_path.is_some())
-        || input
-            .live_local_models
-            .iter()
-            .any(|m| m.picker.running && m.mmproj_path.is_some());
-    let attach_multimodal = has_video || endpoint.is_external || builtin_supports_vision;
+    let builtin_supports_vision =
+        matches!(&endpoint.plan, LocalEndpointPlan::AutoStart(m) if m.mmproj_path.is_some());
+    let attach_multimodal = has_video || endpoint.is_external() || builtin_supports_vision;
     if !attach_multimodal {
         return Err(preserved_dash(
             "Choose a local model that can read images or remove the image before sending",
@@ -2084,17 +2144,20 @@ pub(crate) fn prepare_ask_dispatch(
 ) -> Result<PreparedAskDispatch, String> {
     let cfg = load_readonly_config(input.workspace_root, input.readonly_host_dir);
     let raw_route = input.route_id.trim();
-    let approved_kind = load_approved_local_engine(input.workspace_root).and_then(|(_, k)| k);
     let local_dispatch = |endpoint: LocalEndpointSpec| -> Result<PreparedAskDispatch, String> {
+        let effective_kind = match &endpoint.plan {
+            LocalEndpointPlan::ApprovedExternal(server) => server.kind.clone(),
+            _ => None,
+        };
         let (messages, has_video_media, has_mixed_video_and_image) =
-            build_local_openai_messages(&input, &endpoint, approved_kind.as_deref())?;
+            build_local_openai_messages(&input, &endpoint, effective_kind.as_deref())?;
         Ok(PreparedAskDispatch::LocalLoopback {
             endpoint,
             messages,
             reasoning_effort: input.reasoning_effort,
             has_video_media,
             has_mixed_video_and_image,
-            approved_server_kind: approved_kind.clone(),
+            approved_server_kind: effective_kind,
         })
     };
     let check_local = |id: &str| {
@@ -2111,7 +2174,8 @@ pub(crate) fn prepare_ask_dispatch(
             input.selected_model,
         );
         return local_dispatch(LocalEndpointSpec::external(
-            external_loopback_url(input.workspace_root, cfg),
+            external_loopback_target(input.workspace_root, cfg),
+            input.workspace_root,
             model_id,
             input.selected_model.to_owned(),
         ));
@@ -2142,6 +2206,7 @@ pub(crate) fn prepare_ask_dispatch(
             plan,
             model_id,
             input.selected_model.to_owned(),
+            allow_ext.then_some(input.workspace_root),
         ));
     }
 
@@ -2691,6 +2756,7 @@ async fn start_local_model(
     service: &DesktopService,
     runtime: &ManagedLlamaRuntime,
     auto: AutoStartGguf,
+    cancel: &ActiveRunCancel,
 ) -> Result<(String, String), String> {
     // Two chats can plan an auto-start before either has a ready endpoint.
     // Starting again would terminate the first chat's worker.
@@ -2700,13 +2766,31 @@ async fn start_local_model(
     if active.running
         && let Some(url) = active.base_url
     {
-        if active.model_id.as_deref() != Some(auto.model_id.as_str()) {
-            return Err(
-                "Another local model started. Switch models in Local Models. Your draft was preserved."
-                    .into(),
-            );
+        if active.model_id.as_deref() == Some(auto.model_id.as_str()) {
+            return Ok((url, active.model_name.unwrap_or(auto.display_name)));
         }
-        return Ok((url, active.model_name.unwrap_or(auto.display_name)));
+        // Reuse the current worker until all its consumers are finished.
+        let busy = {
+            let g = service.lock_inner();
+            let ws = &g.workspace_agent;
+            ws.active_cancels.iter().any(|(id, run)| {
+                !Arc::ptr_eq(&run.cancelled, &cancel.cancelled)
+                    && ws
+                        .thread_by_id(id)
+                        .is_some_and(|t| t.selected_route_id == "local")
+            })
+        };
+        if busy {
+            return Err(preserved_dash(
+                "Finish the other local reply before switching models",
+            ));
+        }
+        let door = service.door_gateway_snapshot();
+        if door.running && !door.paused && !service.connected_app_rules().0.is_empty() {
+            return Err(preserved_dash(
+                "Pause Connected Apps before switching local models",
+            ));
+        }
     }
     let mut cfg = ManagedLlamaConfig::new(&auto.model_id, &auto.display_name, auto.weights_path);
     cfg.mmproj_path = auto.mmproj_path;
@@ -2792,12 +2876,173 @@ async fn discover_loopback_cancellable(
     }
 }
 
+fn is_non_chat_only_target(ev: &TargetEvidence) -> bool {
+    !ev.advertised_capabilities.is_empty()
+        && ev.advertised_capabilities.iter().all(|cap| {
+            matches!(
+                cap.to_ascii_lowercase().as_str(),
+                "embeddings" | "rerank" | "decision"
+            )
+        })
+}
+
+async fn resolve_approved_external_endpoint(
+    target: &ApprovedExternalTarget,
+    requested_label: &str,
+    cancel: &ActiveRunCancel,
+) -> Result<(String, String), String> {
+    let url = normalize_strict_loopback_origin(&target.url).ok_or_else(|| {
+        preserved(format!(
+            "Refused non-loopback local server address '{}'.",
+            target.url
+        ))
+    })?;
+    let client = LocalLoopbackClient::new(&url)
+        .map_err(|e| preserved(format!("Invalid approved local server '{url}': {e}")))?;
+    let raw = tokio::select! {
+        biased;
+        () = cancel.wait_cancelled() => return Err("Stopped.".into()),
+        res = tokio::time::timeout(Duration::from_secs(2), client.fetch_models()) => {
+            match res {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(e)) => {
+                    return Err(preserved_dash(format!(
+                        "Could not reach approved local server at {url} ({e}). \
+                         Start it or update Local -> Models -> Local Servers"
+                    )));
+                }
+                Err(_) => {
+                    return Err(preserved_dash(format!(
+                        "Timed out reading /v1/models from approved local server at {url}. \
+                         Check the server in Local -> Models -> Local Servers"
+                    )));
+                }
+            }
+        }
+    };
+    if raw.len() > 2 * 1024 * 1024 {
+        return Err(preserved_dash(format!(
+            "Approved local server at {url} returned an oversized /v1/models response"
+        )));
+    }
+    let root: Value = serde_json::from_slice(&raw).map_err(|_| {
+        preserved_dash(format!(
+            "Approved local server at {url} returned unreadable /v1/models JSON"
+        ))
+    })?;
+    let kind = target.kind.as_deref().unwrap_or("Local server");
+    let evidence = parse_target_evidence_from_models_list(kind, &url, &root, 0, 0);
+    if evidence.is_empty() {
+        return Err(preserved_dash(format!(
+            "Approved local server at {url} reported no loaded models in /v1/models. \
+             Load a model in {kind} and retry"
+        )));
+    }
+    let models: Vec<String> = evidence.iter().map(|e| e.exact_model_id.clone()).collect();
+    let format_listing = || {
+        let head = models
+            .iter()
+            .take(6)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if models.len() > 6 {
+            format!("{head} (+{} more)", models.len() - 6)
+        } else {
+            head
+        }
+    };
+    if let Some(wire_model) = &target.explicit_model {
+        if let Some(matched) = models.iter().find(|m| *m == wire_model) {
+            return Ok((url, matched.clone()));
+        }
+        let mut matches = models
+            .iter()
+            .filter(|m| models_match(requested_label, wire_model, m));
+        if let Some(matched) = matches.next() {
+            if matches.next().is_some() {
+                return Err(preserved_dash(
+                    "Multiple models match. Select the exact model in Chat",
+                ));
+            }
+            return Ok((url, matched.clone()));
+        }
+        if let Some((base_id, adapter)) = wire_model.split_once(':')
+            && !base_id.trim().is_empty()
+            && !adapter.trim().is_empty()
+            && models.iter().any(|m| models_match(base_id, base_id, m))
+        {
+            let looks_omlx = target
+                .kind
+                .as_deref()
+                .is_some_and(|k| k.eq_ignore_ascii_case("oMLX"))
+                || root["data"].as_array().is_some_and(|rows| {
+                    rows.iter().any(|r| {
+                        r["owned_by"]
+                            .as_str()
+                            .is_some_and(|o| o.eq_ignore_ascii_case("omlx"))
+                    })
+                });
+            if looks_omlx {
+                let status = tokio::select! {
+                    biased;
+                    () = cancel.wait_cancelled() => return Err("Stopped.".into()),
+                    st = client.fetch_omlx_status() => st,
+                };
+                let ver = status
+                    .as_ref()
+                    .and_then(|s| s.get("version").and_then(Value::as_str))
+                    .or_else(|| {
+                        root.get("server_version")
+                            .or_else(|| root.get("version"))
+                            .and_then(Value::as_str)
+                    });
+                if omlx_supports_v088(ver) {
+                    return Ok((url, wire_model.clone()));
+                }
+            }
+        }
+        let shown = if requested_label.trim().is_empty() {
+            wire_model.as_str()
+        } else {
+            requested_label.trim()
+        };
+        return Err(preserved_dash(format!(
+            "Approved local server at {url} does not serve '{shown}' (loaded: {}). \
+             Select a served model or update Local -> Models -> Local Servers",
+            format_listing()
+        )));
+    }
+    let chat_model = evidence
+        .iter()
+        .find(|ev| {
+            ev.advertised_capabilities
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("chat"))
+        })
+        .or_else(|| evidence.iter().find(|ev| !is_non_chat_only_target(ev)));
+    if let Some(ev) = chat_model {
+        return Ok((url, ev.exact_model_id.clone()));
+    }
+    Err(preserved_dash(format!(
+        "Approved local server at {url} has no chat-capable models loaded (found: {}). \
+         Load a chat model in {kind} and retry",
+        format_listing()
+    )))
+}
+
 async fn discover_matching_builtin_loopback(
     disc: &LocalLoopbackDiscover,
     wire_model: &str,
+    custom_endpoints: &[String],
     cancel: &ActiveRunCancel,
 ) -> Result<(String, String), String> {
-    let custom: Vec<String> = disc.managed_url.iter().cloned().collect();
+    let mut custom: Vec<String> = disc.managed_url.iter().cloned().collect();
+    for url in custom_endpoints {
+        if !custom.contains(url) {
+            custom.push(url.clone());
+        }
+    }
     let found = discover_loopback_cancellable(Some(&custom), cancel).await?;
     if let Some(pair) = match_discovered_loopback(&found, &disc.display_name, wire_model) {
         return Ok(pair);
@@ -2820,15 +3065,28 @@ async fn discover_matching_builtin_loopback(
 async fn discover_matching_external_loopback(
     requested_display: &str,
     wire_model: &str,
+    custom_endpoints: &[String],
     cancel: &ActiveRunCancel,
 ) -> Result<(String, String), String> {
-    let found = discover_loopback_cancellable(None, cancel).await?;
+    let custom = (!custom_endpoints.is_empty()).then_some(custom_endpoints);
+    let found = discover_loopback_cancellable(custom, cancel).await?;
     if found.is_empty() {
         return Err(concat!(
             "No local OpenAI-compatible server found on 127.0.0.1 ",
             "(Ollama, llama-server, mlx-serve, muse-inference, or another configured local server). Your draft was preserved."
         )
         .into());
+    }
+    if is_placeholder_local_model(wire_model) && is_placeholder_local_model(requested_display) {
+        let listing = found
+            .iter()
+            .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(preserved_dash(format!(
+            "No external server is approved for routing yet (found: {listing}). \
+             Approve an endpoint in Local -> Models -> Local Servers or select a served model"
+        )));
     }
     if let Some(pair) = match_discovered_loopback(&found, requested_display, wire_model) {
         return Ok(pair);
@@ -3387,7 +3645,7 @@ async fn execute_ask_async(
                     LocalMcpEndpoint {
                         resolved_url: &resolved_url,
                         model_id: &model_id,
-                        is_local_builtin: !endpoint.is_external,
+                        is_local_builtin: !endpoint.is_external(),
                         reasoning_effort,
                     },
                     messages,
@@ -3414,12 +3672,17 @@ async fn execute_ask_async(
                 .until_stopped(upstream.complete_stream(DoorRoute::Local, body, "", None))
                 .await?
                 .map_err(|e| AskFailure::local_request(&resolved_url, e))?;
-            let mut done =
-                drain_stream_events(target, rx, cancel, "The local model", !endpoint.is_external)
-                    .await?;
+            let mut done = drain_stream_events(
+                target,
+                rx,
+                cancel,
+                "The local model",
+                !endpoint.is_external(),
+            )
+            .await?;
             done.repetition_guard_note =
                 guard_and_log_local_reply(service, target, &mut done.text, false);
-            done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external));
+            done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external()));
             return Ok(done);
         }
         PreparedAskDispatch::Cloud {
@@ -5630,7 +5893,8 @@ pub(crate) fn prepare_agent_dispatch(
                 ));
             }
             LocalEndpointSpec::external(
-                external_loopback_url(input.workspace_root, cfg),
+                external_loopback_target(input.workspace_root, cfg),
+                input.workspace_root,
                 wire_model,
                 input.selected_model.to_owned(),
             )
@@ -5645,9 +5909,16 @@ pub(crate) fn prepare_agent_dispatch(
                 input.managed_llama,
                 input.managed_mlx,
             )?;
-            LocalEndpointSpec::from_plan(plan, wire_model, input.selected_model.to_owned())
+            LocalEndpointSpec::from_plan(
+                plan,
+                wire_model,
+                input.selected_model.to_owned(),
+                input
+                    .allow_approved_external
+                    .then_some(input.workspace_root),
+            )
         };
-        let is_local_builtin = !endpoint.is_external;
+        let is_local_builtin = !endpoint.is_external();
         let model_label = endpoint.model_label.clone();
         return Ok(PreparedAgentDispatch {
             worker_bin,

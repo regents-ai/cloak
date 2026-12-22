@@ -167,6 +167,9 @@ impl LocalEnginesState {
     }
 
     pub(crate) fn cancel_server_scan(&mut self) {
+        if self.scanning_servers {
+            self.last_scan_at = None;
+        }
         self.scan_gen = self.scan_gen.saturating_add(1);
         self.active_scan = None;
         self.scanning_servers = false;
@@ -743,25 +746,52 @@ impl WorkspaceWindow {
         mutate: impl FnOnce(&mut LocalEnginesConfig) -> Result<String, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
+        self.mutate_engines_config_inner(mutate, false, cx);
+    }
+
+    fn mutate_engines_config_inner(
+        &self,
+        mutate: impl FnOnce(&mut LocalEnginesConfig) -> Result<String, String> + Send + 'static,
+        rescan_after: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
             return;
         }
-        self.bump_and_spawn_local_bg(
-            true,
-            |s| &mut s.engines.config_gen,
-            |s| {
-                s.engines.config_error = None;
-                s.engines.config_notice = None;
-            },
+        let expected_gen = local_ui_entity(&self.window_id, cx).update(cx, |s, _| {
+            s.engines.config_error = None;
+            s.engines.config_notice = None;
+            s.engines.config_gen = s.engines.config_gen.saturating_add(1);
+            s.engines.config_gen
+        });
+        self.spawn_local_bg_guarded(
+            (|s| &mut s.engines.config_gen, expected_gen),
+            |sess| !sess.locked,
             move |dir| mutate_engines_config_locked(&dir, mutate),
-            |s, res, _| {
+            move |s, res, _| {
                 s.engines.config_loaded = true;
                 match res {
                     Ok((cfg, note)) => {
                         s.engines.config = cfg;
                         s.engines.config_notice = Some(note);
+                        if rescan_after {
+                            s.engines.last_scan_at = None;
+                        }
+                        true
                     }
-                    Err(e) => s.engines.config_error = Some(e),
+                    Err(e) => {
+                        s.engines.config_error = Some(e);
+                        false
+                    }
+                }
+            },
+            move |this, ok, cx| {
+                if rescan_after
+                    && ok
+                    && !this.service.is_fixture_mode()
+                    && this.is_local_servers_visible(cx)
+                {
+                    this.trigger_loopback_server_scan(true, cx);
                 }
             },
             cx,
@@ -1454,7 +1484,7 @@ impl WorkspaceWindow {
                 );
             });
         };
-        self.mutate_engines_config_async(
+        self.mutate_engines_config_inner(
             move |c| {
                 if c.custom_endpoints.contains(&canon) {
                     return Ok(format!("{canon} is already saved."));
@@ -1465,10 +1495,9 @@ impl WorkspaceWindow {
                     ));
                 }
                 c.custom_endpoints.push(canon.clone());
-                Ok(format!(
-                    "Saved custom loopback endpoint {canon}. Click Refresh Servers to probe it."
-                ))
+                Ok(format!("Saved custom loopback endpoint {canon}."))
             },
+            true,
             cx,
         );
     }
@@ -1545,16 +1574,22 @@ impl WorkspaceWindow {
                 el.child(UiSurface::bar().gap_1().children(
                     cfg.custom_endpoints.iter().enumerate().map(|(ix, ep)| {
                         let target = ep.clone();
-                        Self::config_button(
+                        Btn::of(
                             format!("local-engines-custom-rm-{ix}"),
                             format!("{ep} ×"),
                             Btn::Ghost,
                             disabled,
-                            move |c| {
-                                c.custom_endpoints.retain(|u| u != &target);
-                                Ok(format!("Removed {target}."))
-                            },
-                            cx,
+                            cx.listener(move |t, _, _, cx| {
+                                let target = target.clone();
+                                t.mutate_engines_config_inner(
+                                    move |c| {
+                                        c.custom_endpoints.retain(|u| u != &target);
+                                        Ok(format!("Removed {target}."))
+                                    },
+                                    true,
+                                    cx,
+                                );
+                            }),
                         )
                     }),
                 ))
@@ -1594,17 +1629,24 @@ impl WorkspaceWindow {
             )
             .rows(notices)
             .when(fixture && has_live, |f| {
-                f.row(UiSurface::quiet("Offline fixture mode active — live host port probing is skipped.", cx))
+                f.row(UiSurface::quiet(
+                    "Offline fixture mode active — live host port probing is skipped.",
+                    cx,
+                ))
             })
             .when_some(cfg.approved_server_url.clone(), |f, approved| {
                 let on = cfg.routing_enabled;
-                let kind_lbl = cfg.approved_server_kind.as_deref().unwrap_or(GENERIC_SERVER);
+                let kind_lbl = cfg
+                    .approved_server_kind
+                    .as_deref()
+                    .unwrap_or(GENERIC_SERVER);
                 f.sub(
                     format!("Approved External Endpoint · {kind_lbl}"),
                     format!(
                         "{approved} · Saved in local-engines.json (routing {} — when enabled with \
-                         Offline Session off, local and External Local chat dispatch prefer this \
-                         numeric loopback endpoint).",
+                         Offline Session off, External Local chat and unselected Local chat use \
+                         this numeric loopback endpoint without overriding a selected built-in \
+                         model).",
                         Format::pick(on, "enabled", "paused")
                     ),
                     Btn::pair(
@@ -1618,8 +1660,9 @@ impl WorkspaceWindow {
                                 Ok(Format::pick(
                                     c.routing_enabled,
                                     "Enabled external loopback routing in local-engines.json. \
-                                     Local and External Local chat dispatch now prefer this \
-                                     approved numeric loopback endpoint whenever Offline Session is off.",
+                                     External Local chat and unselected Local chat now use this \
+                                     approved numeric loopback endpoint whenever Offline Session \
+                                     is off.",
                                     "Paused external loopback routing in local-engines.json. \
                                      Local chat dispatch uses built-in or configured endpoints.",
                                 )
@@ -1646,8 +1689,14 @@ impl WorkspaceWindow {
             })
             .rows(server_items)
             .row(custom_row)
-            .standalone(self.render_managed_mlx_section(sess.locked, fixture, mode, cx), cx)
-            .standalone(self.render_managed_muse_section(sess.locked, fixture, mode, cx), cx)
+            .standalone(
+                self.render_managed_mlx_section(sess.locked, fixture, mode, cx),
+                cx,
+            )
+            .standalone(
+                self.render_managed_muse_section(sess.locked, fixture, mode, cx),
+                cx,
+            )
             .finish(cx)
             .into_any_element()
     }

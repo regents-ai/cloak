@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Switch between installed local models in Chat without manually unloading the last one. Ask and Agent use the selected model even when an external server is configured.
 - Keep a Private wallet review separate from a dry run if the wallet is unavailable. Refresh Tor-dependent views after a disconnect, hide stale amounts and distinguish verified tools from files present on disk.
 - Keep provider selection separate from turning Cloud on, including while another window turns it off. Collapse long model source URLs under Details and close search with a second Escape.
 - Search across model providers in Chat and compare two choices side by side. First-run setup now shows a compatible download or an import, and wide Work pages keep the navigation in reach.
