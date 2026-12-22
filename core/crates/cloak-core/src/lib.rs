@@ -690,12 +690,12 @@ pub use provider_registry::{
     AccountLinkage, BUNDLED_PROVIDER_CATALOG_JSON, BundledPrivacyTaxonomy, COMPILED_ALLOWED_ORIGINS,
     CancellationSemantics, CloudPrivacyTag, DiscoveryMode, EndpointCapabilities,
     EvaluatedPrivacyTaxonomy, EvaluatedProviderMode, EvaluatedProviderTaxonomy, ExecutionLocation,
-    IntegrationDescriptor, IntegrationSphere,
+    IntegrationDescriptor, IntegrationSphere, ModelStyleTag,
     PaymentVisibility, PlaintextAccess, PlatformSupport, PrivacyFactMatrix, PrivacyTagMeta,
     ProtocolFamily, ProviderAuthType, ProviderDefinition, ProviderId, ProviderOverlayEntry,
     ProviderPrivacyModeSpec, ProviderRegistry, ProviderTaxonomySpec, RegistryError,
     RetentionPolicyKind, RetentionPolicyRecord, RuntimePrivacyContext, SignedCatalogOverlay,
-    TorSupportPolicy, VerificationStatus, provider_matches_tags,
+    TorSupportPolicy, VerificationStatus, provider_matches_gallery_filters, provider_matches_tags,
 };
 pub use task_grant::{
     CostStatus, DataReleaseSummary, EscalationPolicy, EvidenceRequirement, EvidenceStatus,

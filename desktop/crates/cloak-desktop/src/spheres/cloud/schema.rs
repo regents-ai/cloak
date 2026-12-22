@@ -6,8 +6,8 @@ use cloak_core::hyperv_guest::zkapi_supported_on_platform;
 use cloak_core::provider_catalog::{CatalogModelEntry, SignedCatalog};
 use cloak_core::provider_registry::{
     AccountLinkage, CancellationSemantics, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode,
-    ExecutionLocation, PlaintextAccess, PrivacyTagMeta, ProviderDefinition, ProviderRegistry,
-    RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
+    ExecutionLocation, ModelStyleTag, PlaintextAccess, PrivacyTagMeta, ProviderDefinition,
+    ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 
@@ -41,6 +41,8 @@ pub enum CloudProviderKey {
     Gray,
     Dolphin,
     Fireworks,
+    Lutheos,
+    Morph,
 }
 
 const PROVIDER_META: &[(&str, &str, &str)] = &[
@@ -141,6 +143,16 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
         "Fireworks",
         "Serverless open-weight inference with Trail of Bits ZDR assessment; third-party Nexus models blocked.",
     ),
+    (
+        "lutheos",
+        "Lutheos",
+        "Abliterated and standard open-weight models (DeepSeek, Qwen, GLM, Kimi) with contract ZDR.",
+    ),
+    (
+        "morph",
+        "Morph",
+        "Fast open-weight coding models and organization-approved uncensored/abliterated models.",
+    ),
 ];
 
 impl CloudProviderKey {
@@ -166,6 +178,8 @@ impl CloudProviderKey {
         Self::Gray,
         Self::Dolphin,
         Self::Fireworks,
+        Self::Lutheos,
+        Self::Morph,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -231,6 +245,8 @@ impl CloudProviderKey {
             Self::Gray => &[DoorRoute::Gray],
             Self::Dolphin => &[DoorRoute::Dolphin],
             Self::Fireworks => &[DoorRoute::Fireworks],
+            Self::Lutheos => &[DoorRoute::Lutheos],
+            Self::Morph => &[DoorRoute::Morph],
         }
     }
 
@@ -261,6 +277,7 @@ pub struct CloudProviderSchema {
     pub subtitle: &'static str,
     pub route_defs: Vec<ProviderDefinition>,
     pub modes: Vec<EvaluatedProviderMode>,
+    pub model_styles: Vec<ModelStyleTag>,
     pub models: Vec<CatalogModelEntry>,
     pub platform_supported: bool,
     pub platform_note: Option<String>,
@@ -325,18 +342,23 @@ pub fn build_provider_schemas(
                 key.catalog_ids()
             };
             let route_defs: Vec<_> = cids.iter().filter_map(|c| reg.get(c).cloned()).collect();
-            let mut modes: Vec<_> = tax
-                .providers
-                .iter()
-                .filter(|p| {
-                    p.provider_id == key.id()
-                        || cids.contains(&p.provider_id.as_str())
-                        || reg
-                            .get(&p.provider_id)
-                            .is_some_and(|d| key.catalog_ids().contains(&d.id.as_str()))
-                })
-                .flat_map(|p| p.modes.iter().cloned())
-                .collect();
+            let mut modes: Vec<_> = Vec::new();
+            let mut model_styles: Vec<ModelStyleTag> = Vec::new();
+            for p in tax.providers.iter().filter(|p| {
+                p.provider_id == key.id()
+                    || cids.contains(&p.provider_id.as_str())
+                    || reg
+                        .get(&p.provider_id)
+                        .is_some_and(|d| key.catalog_ids().contains(&d.id.as_str()))
+            }) {
+                modes.extend(p.modes.iter().cloned());
+                model_styles.extend(p.model_styles.iter().copied());
+            }
+            if model_styles.is_empty() {
+                model_styles.push(ModelStyleTag::Normal);
+            }
+            model_styles.sort();
+            model_styles.dedup();
             if modes.is_empty() && !route_defs.is_empty() {
                 modes = reg.evaluated_modes_for(key.id(), ctx);
             }
@@ -394,6 +416,7 @@ pub fn build_provider_schemas(
                 subtitle: key.subtitle(),
                 route_defs,
                 modes,
+                model_styles,
                 models,
                 platform_supported: supported,
                 platform_note,

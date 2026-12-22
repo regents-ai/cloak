@@ -124,6 +124,9 @@ fn is_uncharged_common_code(code: &str) -> bool {
             | "pearl_spend_cap_exceeded" | "pearl_tor_required" | "pearl_schema_invalid"
             | "fireworks_store_blocked" | "fireworks_third_party_model_blocked"
             | "fireworks_residency_mismatch" | "fireworks_account_precondition"
+            | "lutheos_unauthorized" | "lutheos_insufficient_credit"
+            | "morph_unauthorized" | "morph_insufficient_credits"
+            | "morph_privileged_access_required" | "morph_forbidden"
     )
 }
 

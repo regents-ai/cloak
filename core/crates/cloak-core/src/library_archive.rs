@@ -136,6 +136,8 @@ fn map_route_to_mac(route: ProjectRoutePreference) -> &'static str {
         ProjectRoutePreference::Gray => "gray",
         ProjectRoutePreference::Dolphin => "dolphin",
         ProjectRoutePreference::Fireworks => "fireworks",
+        ProjectRoutePreference::Lutheos => "lutheos",
+        ProjectRoutePreference::Morph => "morph",
     }
 }
 
@@ -167,6 +169,10 @@ fn parse_route_flexible(raw: Option<&str>) -> ProjectRoutePreference {
         }
         "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai" => {
             ProjectRoutePreference::Fireworks
+        }
+        "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai" => ProjectRoutePreference::Lutheos,
+        "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai" => {
+            ProjectRoutePreference::Morph
         }
         _ => ProjectRoutePreference::KeepCurrent,
     }

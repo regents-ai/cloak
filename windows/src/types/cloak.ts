@@ -7,7 +7,7 @@ export type DoorRoute =
   | "prime_inference" | "openrouter" | "engy" | "deepinfra" | "akashml"
   | "malibu" | "antseed" | "chutes" | "phala" | "pearl"
   | "orbio_incognito" | "orbio_gateway"
-  | "opengradient_private" | "opengradient_verified" | "blackthorn" | "gray" | "dolphin" | "fireworks";
+  | "opengradient_private" | "opengradient_verified" | "blackthorn" | "gray" | "dolphin" | "fireworks" | "lutheos" | "morph";
 export type TripwireDecision = "block" | "scrubAndSend" | "rerouteLocal";
 export type ProjectRoutePreference = "keepCurrent" | DoorRoute;
 export type ChatAttachmentKind = "text" | "pdf" | "document" | "image" | "audio" | "video";

@@ -873,6 +873,7 @@ fn unavailable_code(route: DoorRoute) -> &'static str {
         R::OpenGradientVerified => "opengradient_verified_unavailable", R::Phala => "phala_unavailable",
         R::Pearl => "pearl_unavailable", R::Blackthorn => "blackthorn_unavailable",
         R::Dolphin => "dolphin_unavailable", R::Fireworks => "fireworks_unavailable",
+        R::Lutheos => "lutheos_unavailable", R::Morph => "morph_unavailable",
     }
 }
 
@@ -2037,6 +2038,8 @@ fn billing_meta(route: DoorRoute, venice_pays: VenicePays) -> (SpendFundingKind,
         (R::Pearl, _) => c("pearl", "Pearl USD credits"), (R::Blackthorn, _) => c("blackthorn", "Blackthorn credits"),
         (R::Dolphin, _) => c("dolphin", "Dolphin credits"),
         (R::Fireworks, _) => c("fireworks", "Fireworks credits"),
+        (R::Lutheos, _) => c("lutheos", "Lutheos credits"),
+        (R::Morph, _) => c("morph", "Morph credits"),
     }
 }
 

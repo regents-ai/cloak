@@ -161,6 +161,16 @@ impl Parity070State {
                 }.into()),
                 false,
             ),
+            DoorRoute::Lutheos => (
+                "Lutheos prepaid USD credits",
+                Some("Abliterated and standard open-weight models with contract ZDR (lutheos.com)".into()),
+                false,
+            ),
+            DoorRoute::Morph => (
+                "Morph prepaid USD credits",
+                Some("Fast open-weight coding models and approval-gated uncensored models (api.morphllm.com)".into()),
+                false,
+            ),
             DoorRoute::Malibu => ("Malibu API key (1M free tokens/day)", Some("Apple Silicon pool; hosts see plaintext, no compute integrity proofs".into()), false),
             DoorRoute::Gray => (
                 "Gray.ai gCREDIT (MegaETH)",

@@ -9,7 +9,9 @@ pub mod dolphin;
 pub mod engy;
 pub mod fireworks;
 pub mod gray;
+pub mod lutheos;
 pub mod malibu;
+pub mod morph;
 pub mod opengradient;
 pub mod openrouter;
 pub mod orbio;
@@ -101,7 +103,15 @@ pub use fireworks::{
     resolve_fireworks_model_for_residency,
 };
 pub use gray::{GrayHooks, extract_gray_receipt_evidence};
+pub use lutheos::{
+    LUTHEOS_API_BASE, LUTHEOS_DEFAULT_MODEL, LUTHEOS_DOCS_URL, LUTHEOS_PRIVACY_URL,
+    LUTHEOS_PUBLIC_MODELS_URL, LUTHEOS_SIGN_IN_URL, LutheosHooks,
+};
 pub use malibu::{MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks};
+pub use morph::{
+    MORPH_API_BASE, MORPH_DASHBOARD_URL, MORPH_DEFAULT_MODEL, MORPH_DOCS_URL,
+    MORPH_PRIVILEGED_ACCESS_URL, MORPH_PUBLIC_MODELS_URL, MorphHooks,
+};
 pub use opengradient::{
     map_opengradient_error, opengradient_models_openai_json, shared_opengradient_service, shared_opengradient_service_existing_tor,
 };
@@ -132,6 +142,8 @@ fn hooks_for_route(route: DoorRoute, s: &CloudRouteSettings, for_inference: bool
         DoorRoute::Fireworks => Box::new(FireworksHooks {
             residency: s.fireworks_residency,
         }),
+        DoorRoute::Lutheos => Box::new(LutheosHooks),
+        DoorRoute::Morph => Box::new(MorphHooks),
         DoorRoute::Malibu => Box::new(MalibuHooks {
             attribution_opt_in: s.malibu_attribution, security_profile: s.security_profile, conversation_id: None,
         }),

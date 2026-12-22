@@ -438,6 +438,29 @@ route_catalog! {
             ("fireworks:accounts/fireworks/models/glm-5p3-flash", "GLM 5.3 Flash (Fireworks)", 131, 150, 500),
             ("fireworks:accounts/fireworks/models/qwen4-max", "Qwen 4 Max (Fireworks)", 262, 1_500, 4_500),
         ];
+    "lutheos" / "Private Cloud" => "Lutheos" | "Normal & Abliterated · ZDR" | "lutheos.com"
+        | "Abliterated and standard open-weight models with contract ZDR across GPU partners."
+        | ["ZDR", "Normal", "Abliterated"]
+        | [
+            ("lutheos:deepseek-v4.1-flash-abliterated", "DeepSeek V4.1 Flash 1214 Abliterated (Lutheos)", 1_000, 100, 400),
+            ("lutheos:qwen4-35b-abliterated", "Qwen4 35B Abliterated (Lutheos)", 1_000, 45, 150),
+            ("lutheos:glm-5.3-abliterated", "GLM 5.3 Abliterated (Lutheos)", 1_000, 900, 1_800),
+            ("lutheos:kimi-k3.1-pro-abliterated", "Kimi K3.1 Pro Abliterated (Lutheos)", 1_000, 1_750, 3_500),
+            ("lutheos:deepseek-v4.1-flash", "DeepSeek V4.1 Flash 1214 (Lutheos)", 1_000, 80, 320),
+            ("lutheos:glm-5.3-flash", "GLM 5.3 Flash (Lutheos)", 1_000, 80, 420),
+        ];
+    "morph" / "Private Cloud" => "Morph" | "Normal & Abliterated" | "api.morphllm.com"
+        | "Fast open-weight coding models plus approval-gated uncensored/abliterated models."
+        | ["Standard", "Normal", "Abliterated"]
+        | [
+            ("morph:morph-dsv41flash-1214", "DeepSeek V4.1 Flash 1214 (Morph)", 1_048, 90, 347),
+            ("morph:morph-kimik31", "Kimi K3.1 Pro (Morph)", 1_048, 1_431, 9_318),
+            ("morph:morph-glm53-744b", "GLM-5.3 744B (Morph)", 1_048, 1_800, 5_800),
+            ("morph:morph-qwen4-35b-a3b", "Qwen4 35B A3B (Morph)", 1_048, 60, 360),
+            ("morph:morph-dsv41flash-1214-abliterated", "DeepSeek V4.1 Flash 1214 Uncensored (Morph)", 1_048, 0, 0),
+            ("morph:morph-kimik3-abliterated", "Kimi K3.1 Pro Uncensored (Morph)", 1_048, 0, 0),
+            ("morph:morph-ergo-abliterated", "Amazon Ergo Uncensored (Morph)", 1_048, 0, 0),
+        ];
     "chutes" / "Private Cloud" => "Chutes (SN64)" | "Standard HTTPS" | "llm.chutes.ai"
         | "Standard HTTPS active; gateway sees routing & billing metadata."
         | ["Standard"]

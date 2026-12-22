@@ -2,12 +2,13 @@
 
 use super::{CloudProviderKey, CloudProviderSchema, CloudUiState, WorkspaceWindow, tag_accent_hex};
 use cloak_core::provider_registry::{
-    CloudPrivacyTag, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode,
+    CloudPrivacyTag, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode, ModelStyleTag,
 };
+use cloak_ui_kit::UiSurface;
 use gpui_kit::component::{
-    Sizable as _,
+    ActiveTheme as _, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,6 +26,8 @@ pub(super) fn provider_card_copy(
         ),
         CloudProviderKey::Near => ("Hardware-attested TEE · E2EE v4", None),
         CloudProviderKey::Fireworks => ("Audited Serverless ZDR · Trail of Bits", None),
+        CloudProviderKey::Lutheos => ("Normal & Abliterated · Contract ZDR", None),
+        CloudProviderKey::Morph => ("Fast open models & privileged abliterated", None),
         CloudProviderKey::Dolphin => ("Lighthouse GPUs · OpenRouter ZDR fallback", None),
         CloudProviderKey::Phala => ("Hardware-attested TEE · ZDR", None),
         CloudProviderKey::Orbio => ("Attested Incognito TEE & Gateway", None),
@@ -108,16 +111,19 @@ pub(super) fn provider_card_copy(
 pub(super) fn render_card_type_dots(
     key: CloudProviderKey,
     mode: Option<&EvaluatedProviderMode>,
+    model_styles: &[ModelStyleTag],
     taxonomy: &EvaluatedPrivacyTaxonomy,
-    selected: &std::collections::BTreeSet<CloudPrivacyTag>,
-    dark: bool,
-    pinned: bool,
+    ui: &CloudUiState,
+    (dark, pinned): (bool, bool),
     cx: &mut Context<WorkspaceWindow>,
 ) -> Div {
+    let selected = &ui.selected_tags;
+    let selected_styles = &ui.selected_model_styles;
     let tags: &[CloudPrivacyTag] = mode
         .filter(|m| !m.enforced_tags.is_empty())
         .map_or(&[CloudPrivacyTag::Standard], |m| m.enforced_tags.as_slice());
     let mode_note = mode.map(|m| format!(" ({})", m.label)).unwrap_or_default();
+    let has_abliterated = model_styles.contains(&ModelStyleTag::Abliterated);
     h_flex()
         .flex_1()
         .min_w_0()
@@ -162,4 +168,158 @@ pub(super) fn render_card_type_dots(
                     ),
             )
         }))
+        .when(has_abliterated, |row| {
+            let style = ModelStyleTag::Abliterated;
+            let dimmed = !selected_styles.is_empty() && !selected_styles.contains(&style);
+            let mut color = Hsla::from(rgb(style.accent_hex(dark)));
+            color.a = if dimmed { 0.28 } else { 0.95 };
+            let tip = format!("{}: {}", style.label(), style.tooltip());
+            row.child(
+                Button::new(format!("provider-style-{}-Abliterated", key.id()))
+                    .ghost()
+                    .xsmall()
+                    .p_0()
+                    .w(px(16.))
+                    .h(px(14.))
+                    .rounded(px(4.))
+                    .accessibility_label("Abliterated models available")
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.update_cloud_ui(cx, |st| {
+                            if !st.selected_model_styles.remove(&style) {
+                                st.selected_model_styles.insert(style);
+                            }
+                        });
+                    }))
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(color),
+                    ),
+            )
+        })
+}
+
+fn filter_pill(
+    id: String,
+    label: impl Into<SharedString>,
+    tip: String,
+    a11y: String,
+    (accent, active): (Hsla, bool),
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Button {
+    let inner = h_flex()
+        .items_center()
+        .gap(px(5.))
+        .child(
+            div()
+                .w(px(11.))
+                .h(px(5.))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(accent),
+        )
+        .child(
+            div()
+                .text_xs()
+                .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
+                .text_color(if active {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(label.into()),
+        );
+    Button::new(id)
+        .xsmall()
+        .ghost()
+        .toggled(active)
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if active {
+            accent.opacity(0.55)
+        } else {
+            cx.theme().border
+        })
+        .when(active, |b| b.bg(accent.opacity(0.14)))
+        .accessibility_label(a11y)
+        .tooltip(tip)
+        .on_click(on_click)
+        .child(inner)
+}
+
+pub(super) fn render_gallery_filter_bar(
+    ui: &CloudUiState,
+    taxonomy: &EvaluatedPrivacyTaxonomy,
+    dark: bool,
+    cx: &mut Context<WorkspaceWindow>,
+) -> Stateful<Div> {
+    let privacy_row = UiSurface::row_wrap()
+        .id("cloud-privacy-taxonomy-bar")
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(6.))
+        .child(UiSurface::quiet("Privacy (any)", cx).mr_1())
+        .children(taxonomy.tags.iter().map(|meta| {
+            let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
+            let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
+            let label = meta.label.clone();
+            let tip = format!("{label}: {}", meta.tooltip);
+            filter_pill(
+                format!("taxonomy-tag-{tag:?}"),
+                label.clone(),
+                tip,
+                format!("Filter by {label}"),
+                (accent, active),
+                cx.listener(move |this, _, _, cx| {
+                    this.update_cloud_ui(cx, |st| {
+                        if !st.selected_tags.remove(&tag) {
+                            st.selected_tags.insert(tag);
+                        }
+                    });
+                }),
+                cx,
+            )
+        }));
+    let style_row = UiSurface::row_wrap()
+        .id("cloud-model-style-bar")
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(px(6.))
+        .child(UiSurface::quiet("Models (any)", cx).mr_1())
+        .children(ModelStyleTag::ALL.iter().copied().map(|style| {
+            let active = ui.selected_model_styles.contains(&style);
+            let accent = Hsla::from(rgb(style.accent_hex(dark)));
+            let label = style.label();
+            let tip = format!("{label}: {}", style.tooltip());
+            filter_pill(
+                format!("model-style-tag-{style:?}"),
+                label,
+                tip,
+                format!("Filter by {label} models"),
+                (accent, active),
+                cx.listener(move |this, _, _, cx| {
+                    this.update_cloud_ui(cx, |st| {
+                        if !st.selected_model_styles.remove(&style) {
+                            st.selected_model_styles.insert(style);
+                        }
+                    });
+                }),
+                cx,
+            )
+        }));
+    v_flex()
+        .id("cloud-gallery-filters")
+        .w_full()
+        .min_w_0()
+        .gap(px(6.))
+        .child(privacy_row)
+        .child(style_row)
 }

@@ -42,6 +42,8 @@ pub const COMPILED_ALLOWED_ORIGINS: &[(&str, &[&str])] = &[
     ("gray", &["https://api.gray.ai", "https://gray.ai"]),
     ("dolphin", &["https://lighthouse.dphn.ai", "https://api.dphn.ai"]),
     ("fireworks", &["https://api.fireworks.ai", "https://us.api.fireworks.ai"]),
+    ("lutheos", &["https://lutheos.com"]),
+    ("morph", &["https://api.morphllm.com", "https://www.morphllm.com"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -51,6 +53,7 @@ pub enum ProviderId {
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OrbioIncognito, OrbioGateway,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin, Fireworks,
+    Lutheos, Morph,
     #[serde(untagged)] Custom(String),
 }
 
@@ -72,6 +75,8 @@ impl ProviderId {
             Self::Gray => "gray",
             Self::Dolphin => "dolphin",
             Self::Fireworks => "fireworks",
+            Self::Lutheos => "lutheos",
+            Self::Morph => "morph",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -95,6 +100,8 @@ impl ProviderId {
             DoorRoute::Gray => Self::Gray,
             DoorRoute::Dolphin => Self::Dolphin,
             DoorRoute::Fireworks => Self::Fireworks,
+            DoorRoute::Lutheos => Self::Lutheos,
+            DoorRoute::Morph => Self::Morph,
         }
     }
     pub fn door_route(&self) -> Option<DoorRoute> {
@@ -117,6 +124,8 @@ impl ProviderId {
             Self::Gray => DoorRoute::Gray,
             Self::Dolphin => DoorRoute::Dolphin,
             Self::Fireworks => DoorRoute::Fireworks,
+            Self::Lutheos => DoorRoute::Lutheos,
+            Self::Morph => DoorRoute::Morph,
             Self::Custom(_) => return None,
         })
     }
@@ -139,6 +148,8 @@ impl ProviderId {
             "gray" | "gray_ai" | "grayai" | "megaeth_gray" => Self::Gray,
             "dolphin" | "dphn" | "dolphin_network" | "dolphin_ai" => Self::Dolphin,
             "fireworks" | "fireworks_ai" | "fireworks-ai" | "fireworksai" => Self::Fireworks,
+            "lutheos" | "lutheos_ai" | "lutheos-ai" | "lutheosai" => Self::Lutheos,
+            "morph" | "morphllm" | "morph-llm" | "morph_llm" | "morph_ai" => Self::Morph,
             other => Self::Custom(other.to_string()),
         }
     }
@@ -262,8 +273,50 @@ pub struct ProviderPrivacyModeSpec {
     #[serde(default)] pub non_privacy_badge: Option<String>, #[serde(default)] pub caveat: Option<String>,
 }
 const fn default_true_flag() -> bool { true }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelStyleTag {
+    #[default]
+    Normal,
+    Abliterated,
+}
+
+impl ModelStyleTag {
+    pub const ALL: [Self; 2] = [Self::Normal, Self::Abliterated];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Abliterated => "Abliterated",
+        }
+    }
+
+    pub const fn tooltip(self) -> &'static str {
+        match self {
+            Self::Normal => "Standard open-weight or commercial models as published by their labs.",
+            Self::Abliterated => {
+                "Serves abliterated or uncensored model variants with reduced refusal directions."
+            }
+        }
+    }
+
+    pub const fn accent_hex(self, dark: bool) -> u32 {
+        match (self, dark) {
+            (Self::Normal, false) => 0x3B82F6,
+            (Self::Normal, true) => 0x60A5FA,
+            (Self::Abliterated, false) => 0xC026D3,
+            (Self::Abliterated, true) => 0xE879F9,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub struct ProviderTaxonomySpec { pub provider_id: String, #[serde(default)] pub catalog_ids: Vec<String>, #[serde(default)] pub modes: Vec<ProviderPrivacyModeSpec> }
+pub struct ProviderTaxonomySpec {
+    pub provider_id: String,
+    #[serde(default)] pub catalog_ids: Vec<String>,
+    #[serde(default)] pub model_styles: Vec<ModelStyleTag>,
+    #[serde(default)] pub modes: Vec<ProviderPrivacyModeSpec>,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct BundledPrivacyTaxonomy { #[serde(default)] pub tags: Vec<PrivacyTagMeta>, #[serde(default)] pub providers: Vec<ProviderTaxonomySpec> }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase", default)]
@@ -304,12 +357,32 @@ pub struct EvaluatedProviderMode {
     #[serde(skip_serializing_if = "Option::is_none")] pub non_privacy_badge: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub caveat: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub struct EvaluatedProviderTaxonomy { pub provider_id: String, pub modes: Vec<EvaluatedProviderMode> }
+pub struct EvaluatedProviderTaxonomy {
+    pub provider_id: String,
+    #[serde(default)] pub model_styles: Vec<ModelStyleTag>,
+    pub modes: Vec<EvaluatedProviderMode>,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct EvaluatedPrivacyTaxonomy { pub tags: Vec<PrivacyTagMeta>, pub providers: Vec<EvaluatedProviderTaxonomy> }
 /// Existential per-mode AND filter: matches ONLY if >=1 runnable mode enforces every selected tag.
 pub fn provider_matches_tags(modes: &[EvaluatedProviderMode], selected: &[CloudPrivacyTag]) -> bool {
     selected.is_empty() || modes.iter().any(|m| m.runnable && selected.iter().all(|t| m.enforced_tags.contains(t)))
+}
+/// Multi-axis gallery filter: OR within `selected_privacy`, OR within `selected_styles`,
+/// and AND across both filter groups.
+pub fn provider_matches_gallery_filters(
+    modes: &[EvaluatedProviderMode],
+    model_styles: &[ModelStyleTag],
+    selected_privacy: &[CloudPrivacyTag],
+    selected_styles: &[ModelStyleTag],
+) -> bool {
+    let privacy_ok = selected_privacy.is_empty()
+        || modes.iter().any(|m| {
+            m.runnable && selected_privacy.iter().any(|t| m.enforced_tags.contains(t))
+        });
+    let style_ok = selected_styles.is_empty()
+        || selected_styles.iter().any(|s| model_styles.contains(s));
+    privacy_ok && style_ok
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -411,7 +484,13 @@ impl ProviderRegistry {
                 let upstream: Vec<CloudPrivacyTag> = m.upstream_tags.iter().copied().filter(|t| !enforced.contains(t)).collect();
                 EvaluatedProviderMode { id: m.id.clone(), label: m.label.clone(), runnable, enforced_tags: enforced, upstream_tags: upstream, non_privacy_badge: m.non_privacy_badge.clone(), caveat: m.caveat.clone() }
             }).collect();
-            EvaluatedProviderTaxonomy { provider_id: spec.provider_id.clone(), modes }
+            let mut model_styles = spec.model_styles.clone();
+            if model_styles.is_empty() {
+                model_styles.push(ModelStyleTag::Normal);
+            }
+            model_styles.sort();
+            model_styles.dedup();
+            EvaluatedProviderTaxonomy { provider_id: spec.provider_id.clone(), model_styles, modes }
         }).collect();
         EvaluatedPrivacyTaxonomy { tags: self.taxonomy.tags.clone(), providers }
     }

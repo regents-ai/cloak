@@ -98,6 +98,8 @@ define_brand_logos! {
         Blackthorn => "blackthorn.png", "../assets/blackthorn.png", TILE;
         Dolphin => "dolphin.png", "../../../packaging/assets/logos/dolphin.png", TILE;
         Fireworks => "fireworks.png", "../../../packaging/assets/logos/fireworks.png", TILE_BORDER;
+        Lutheos => "lutheos.png", "../../../packaging/assets/logos/lutheos.png", TILE_BORDER;
+        Morph => "morph.png", "../../../packaging/assets/logos/morph.png", TILE_BORDER;
         Visa => "visa.png", "../assets/visa.png", TEMPLATE;
         TempoWordmark => "tempo-wordmark.png", "../../../packaging/assets/logos/tempo-wordmark.png", TEMPLATE;
     ],
@@ -137,7 +139,7 @@ impl BrandLogo {
                 I::Shield
             }
             Self::Zcash | Self::OpenGradient => I::ShieldCheck,
-            Self::Pearl | Self::Fireworks => I::Sparkles,
+            Self::Pearl | Self::Fireworks | Self::Lutheos | Self::Morph => I::Sparkles,
             _ => I::LayoutGrid,
         }
     }

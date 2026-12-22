@@ -29,11 +29,11 @@
   },
   "providerSummary": {
     "catalogSchemaVersion": 1,
-    "catalogRevision": "2026-12-09.1",
-    "totalRouteDefinitions": 26,
+    "catalogRevision": "2026-12-22.2",
+    "totalRouteDefinitions": 28,
     "localRouteCount": 1,
-    "cloudRouteCount": 25,
-    "cloudProviderGroupCount": 24,
+    "cloudRouteCount": 27,
+    "cloudProviderGroupCount": 26,
     "cloudProviderGroups": [
       "akashml",
       "antseed",
@@ -46,7 +46,9 @@
       "engy",
       "fireworks",
       "gray",
+      "lutheos",
       "malibu",
+      "morph",
       "near",
       "opengradient_private",
       "opengradient_verified",
@@ -572,11 +574,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:282dc98a365e03130b6f250f92a2c697580ef86ba1502147b73f89aee099cf6c",
+        "liveFilesSha256": "sha256:170e92b40d1d088d8849a70c0b0541b24a4e6d03f5248004a59b0a1f0a526319",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:282dc98a365e03130b6f250f92a2c697580ef86ba1502147b73f89aee099cf6c",
+            "expectedFilesSha256": "sha256:170e92b40d1d088d8849a70c0b0541b24a4e6d03f5248004a59b0a1f0a526319",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -584,7 +586,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:282dc98a365e03130b6f250f92a2c697580ef86ba1502147b73f89aee099cf6c",
+            "expectedFilesSha256": "sha256:170e92b40d1d088d8849a70c0b0541b24a4e6d03f5248004a59b0a1f0a526319",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -592,7 +594,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:282dc98a365e03130b6f250f92a2c697580ef86ba1502147b73f89aee099cf6c",
+            "expectedFilesSha256": "sha256:170e92b40d1d088d8849a70c0b0541b24a4e6d03f5248004a59b0a1f0a526319",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -600,7 +602,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:282dc98a365e03130b6f250f92a2c697580ef86ba1502147b73f89aee099cf6c",
+            "expectedFilesSha256": "sha256:170e92b40d1d088d8849a70c0b0541b24a4e6d03f5248004a59b0a1f0a526319",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1203,6 +1205,44 @@
       "executionLocation": "directCloudHost",
       "accountLinkage": "accountApiKey",
       "retentionKind": "zeroRetentionContract",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": true,
+        "windows": true
+      }
+    },
+    {
+      "id": "lutheos",
+      "displayName": "Lutheos",
+      "doorRoute": "lutheos",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "gatewayAndServingHost",
+      "verificationStatus": "none",
+      "executionLocation": "routedGatewayAndHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "zeroRetentionContract",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": true,
+        "windows": true
+      }
+    },
+    {
+      "id": "morph",
+      "displayName": "Morph",
+      "doorRoute": "morph",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "servingHostOnly",
+      "verificationStatus": "none",
+      "executionLocation": "directCloudHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "providerStandard",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,

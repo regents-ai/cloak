@@ -52,6 +52,8 @@ pub enum DoorRoute {
     Gray,
     Dolphin,
     Fireworks,
+    Lutheos,
+    Morph,
 }
 
 type RouteMeta = (
@@ -73,13 +75,13 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 };
 
 impl DoorRoute {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus,
         Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
-        Self::Blackthorn, Self::Gray, Self::Dolphin, Self::Fireworks,
+        Self::Blackthorn, Self::Gray, Self::Dolphin, Self::Fireworks, Self::Lutheos, Self::Morph,
     ];
 
     /// Parses any canonical route slug (`as_str`) or documented CLI alias into a [`DoorRoute`].
@@ -102,6 +104,8 @@ impl DoorRoute {
             "gray_ai" | "grayai" | "megaeth_gray" => Some(Self::Gray),
             "dphn" | "dolphin_network" | "dolphin_ai" => Some(Self::Dolphin),
             "fireworks_ai" | "fireworksai" => Some(Self::Fireworks),
+            "lutheos_ai" | "lutheosai" => Some(Self::Lutheos),
+            "morphllm" | "morph_llm" | "morph_ai" => Some(Self::Morph),
             _ => None,
         }
     }
@@ -171,6 +175,18 @@ impl DoorRoute {
             Self::Fireworks => (
                 "fireworks", "Fireworks", "Fireworks", "Fireworks · Audited Serverless ZDR", "Fireworks", "api.fireworks.ai", true,
                 "Fireworks API key", "Prepaid Fireworks USD credits at app.fireworks.ai (default serverless ZDR; Trail of Bits assessed).",
+            ),
+            Self::Lutheos => (
+                "lutheos", "Lutheos", "Lutheos", "Lutheos · Normal & Abliterated ZDR",
+                "Lutheos", "lutheos.com", true,
+                "Lutheos API key",
+                "Prepaid Lutheos USD credits (crypto top-ups from $1 or 30-day plans; contract ZDR across GPU partners).",
+            ),
+            Self::Morph => (
+                "morph", "Morph", "Morph", "Morph · Fast Open Models & Uncensored",
+                "Morph", "api.morphllm.com", true,
+                "Morph API key",
+                "Prepaid Morph USD credits, Ultra plan, or Base USDC top-ups at morphllm.com.",
             ),
             Self::Malibu => (
                 "malibu", "Malibu", "Malibu", "Malibu · Apple Silicon Pool", "Malibu", "api.malibu.tech", true,
@@ -339,7 +355,9 @@ impl SecurityProfile {
             | DoorRoute::Blackthorn
             | DoorRoute::Gray
             | DoorRoute::Dolphin
-            | DoorRoute::Fireworks => {
+            | DoorRoute::Fireworks
+            | DoorRoute::Lutheos
+            | DoorRoute::Morph => {
                 self.allows_token_inference()
             }
         }

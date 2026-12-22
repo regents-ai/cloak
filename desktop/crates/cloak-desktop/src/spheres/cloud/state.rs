@@ -230,6 +230,7 @@ default_struct! {
     pub providers_menu_open: bool,
     pub boundless_method: BoundlessMethod,
     pub selected_tags: BTreeSet<CloudPrivacyTag>,
+    pub selected_model_styles: BTreeSet<cloak_core::ModelStyleTag>,
     pub analytics_range: ActivityRangeFilter = ActivityRangeFilter::ThirtyDays,
     pub refresh_generation: u64 = 1,
     pub last_observed_tor: Option<bool>,
@@ -390,6 +391,8 @@ impl CloudUiState {
             Some("akash" | "akash_ml") => Provider(Key::AkashMl),
             Some("dphn" | "dolphin_network" | "dolphin-network") => Provider(Key::Dolphin),
             Some("fireworks-ai" | "fireworks_ai" | "fireworksai") => Provider(Key::Fireworks),
+            Some("lutheos-ai" | "lutheos_ai" | "lutheosai") => Provider(Key::Lutheos),
+            Some("morphllm" | "morph-llm" | "morph_llm" | "morph_ai") => Provider(Key::Morph),
             Some("antseed_buyer") => Provider(Key::Antseed),
             Some("arcium") => Provider(Key::Blackthorn),
             Some(

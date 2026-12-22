@@ -6,9 +6,10 @@ use cloak_core::{CloakConfig, ConnectedAppPolicy, DoorRoute, SecurityProfile, Sm
 use serde::{Deserialize, Serialize};
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const EXTENDED_ROUTES: [DoorRoute; 12] = [
+const EXTENDED_ROUTES: [DoorRoute; 14] = [
     DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
-    DoorRoute::Fireworks, DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Dolphin,
+    DoorRoute::Fireworks, DoorRoute::Lutheos, DoorRoute::Morph, DoorRoute::DeepInfra,
+    DoorRoute::AkashMl, DoorRoute::Dolphin,
     DoorRoute::Malibu, DoorRoute::Gray, DoorRoute::Chutes, DoorRoute::Phala,
 ];
 
@@ -104,7 +105,9 @@ pub fn classify_routing_outcome(
     if has(&[
         "insufficient_funds", "funding_required", "no_funds", "no_deposit", "no_wallet",
         "surplus_wallet_required", "surplus_cap_exceeded", "payment_required", "balance_depleted",
-        "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded", "fireworks_insufficient_credits",
+        "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
+        "fireworks_insufficient_credits", "lutheos_insufficient_credit",
+        "morph_insufficient_credits",
     ]) || tok(&["402"]) {
         // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
         return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, can_fallback, false, false);

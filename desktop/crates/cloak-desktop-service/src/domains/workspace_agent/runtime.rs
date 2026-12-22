@@ -1861,6 +1861,8 @@ fn prepare_cloud_provider(
             | DoorRoute::AkashMl
             | DoorRoute::Dolphin
             | DoorRoute::Fireworks
+            | DoorRoute::Lutheos
+            | DoorRoute::Morph
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

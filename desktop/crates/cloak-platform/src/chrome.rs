@@ -262,6 +262,8 @@ sub_route_enum! {
         AkashMl => "akashml" | ["akash-ml", "akash"],
         Dolphin => "dolphin" | ["dphn", "dolphin-network", "dolphin_network"],
         Fireworks => "fireworks" | ["fireworks-ai", "fireworks_ai", "fireworksai"],
+        Lutheos => "lutheos" | ["lutheos-ai", "lutheos_ai", "lutheosai"],
+        Morph => "morph" | ["morphllm", "morph-llm", "morph_llm", "morph_ai"],
         Malibu => "malibu",
         Antseed => "antseed" | ["antseed_buyer", "antseed-buyer"],
         Chutes => "chutes" | ["sn64"],

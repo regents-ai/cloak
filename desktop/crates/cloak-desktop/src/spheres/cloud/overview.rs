@@ -4,7 +4,7 @@ mod analytics;
 mod backups;
 mod cards;
 pub(super) use self::analytics::resolve_detail_cooldown;
-use cards::{provider_card_copy, render_card_type_dots};
+use cards::{provider_card_copy, render_card_type_dots, render_gallery_filter_bar};
 
 use super::break_ui::build_spend_series;
 use super::schema::{
@@ -32,7 +32,7 @@ use cloak_core::credentials::{
 };
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::provider_registry::{
-    EvaluatedPrivacyTaxonomy, PrivacyTagMeta, provider_matches_tags,
+    EvaluatedPrivacyTaxonomy, PrivacyTagMeta, provider_matches_gallery_filters,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::spend_guard::SpendPolicy;
@@ -50,8 +50,7 @@ use cloak_ui_kit::{
     PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _,
     chart::BarChart,
     h_flex,
     input::{Input, InputState},
@@ -1704,6 +1703,7 @@ impl WorkspaceWindow {
         let dark = cx.theme().is_dark();
         let break_mode = self.break_ui_mode(cx);
         let selected_vec: Vec<_> = ui.selected_tags.iter().copied().collect();
+        let selected_styles: Vec<_> = ui.selected_model_styles.iter().copied().collect();
         let mut filtered: Vec<_> = schemas
             .iter()
             .filter(|s| {
@@ -1716,65 +1716,16 @@ impl WorkspaceWindow {
             })
             .collect();
         let allowed_count = filtered.len();
-        filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
+        filtered.retain(|s| {
+            provider_matches_gallery_filters(
+                &s.modes,
+                &s.model_styles,
+                &selected_vec,
+                &selected_styles,
+            )
+        });
 
-        let tags = UiSurface::row_wrap()
-            .id("cloud-privacy-taxonomy-bar")
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap(px(6.))
-            .child(UiSurface::quiet("Filter by type", cx).mr_1())
-            .children(taxonomy.tags.iter().map(|meta| {
-                let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
-                let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
-                let label = meta.label.clone();
-                let tip = format!("{label}: {}", meta.tooltip);
-                let inner = h_flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(
-                        div()
-                            .w(px(11.))
-                            .h(px(5.))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(accent),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
-                            .text_color(if active {
-                                cx.theme().foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(label.clone()),
-                    );
-                Button::new(format!("taxonomy-tag-{tag:?}"))
-                    .xsmall()
-                    .ghost()
-                    .toggled(active)
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if active {
-                        accent.opacity(0.55)
-                    } else {
-                        cx.theme().border
-                    })
-                    .when(active, |b| b.bg(accent.opacity(0.14)))
-                    .accessibility_label(format!("Filter by {label}"))
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_cloud_ui(cx, |st| {
-                            if !st.selected_tags.remove(&tag) {
-                                st.selected_tags.insert(tag);
-                            }
-                        });
-                    }))
-                    .child(inner)
-            }));
+        let tags = render_gallery_filter_bar(ui, taxonomy, dark, cx);
         let owner = cx.weak_entity();
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
         filtered.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
@@ -1790,7 +1741,7 @@ impl WorkspaceWindow {
                     .find(|m| {
                         m.runnable
                             && !selected_vec.is_empty()
-                            && selected_vec.iter().all(|t| m.enforced_tags.contains(t))
+                            && selected_vec.iter().any(|t| m.enforced_tags.contains(t))
                     })
                     .or_else(|| schema.modes.iter().find(|m| m.runnable))
                     .or(schema.modes.first());
@@ -1808,6 +1759,10 @@ impl WorkspaceWindow {
                     text.push(' ');
                     text.push_str(w);
                 }
+                for style in &schema.model_styles {
+                    text.push(' ');
+                    text.push_str(style.label());
+                }
                 for model in &schema.models {
                     text.push(' ');
                     text.push_str(&model.display_name);
@@ -1824,8 +1779,15 @@ impl WorkspaceWindow {
                                 .border_color(cx.theme().primary.opacity(0.35))
                         })
                     });
-                let dots =
-                    render_card_type_dots(key, mode, taxonomy, &ui.selected_tags, dark, pinned, cx);
+                let dots = render_card_type_dots(
+                    key,
+                    mode,
+                    &schema.model_styles,
+                    taxonomy,
+                    ui,
+                    (dark, pinned),
+                    cx,
+                );
                 let identity = h_flex()
                     .w_full()
                     .min_w_0()
@@ -1901,6 +1863,7 @@ impl WorkspaceWindow {
                 (text, tile)
             })
             .collect();
+        let any_filters = !ui.selected_tags.is_empty() || !ui.selected_model_styles.is_empty();
         CatalogWorkbench::new(
             [
                 "cloud-provider-filter",
@@ -1919,9 +1882,12 @@ impl WorkspaceWindow {
             cards,
         )
         .heading("Cloud Providers", Some(allowed_count))
-        .filter_bar(tags, !ui.selected_tags.is_empty(), move |_, cx| {
+        .filter_bar(tags, any_filters, move |_, cx| {
             let _ = owner.update(cx, |ws, cx| {
-                ws.update_cloud_ui(cx, |st| st.selected_tags.clear())
+                ws.update_cloud_ui(cx, |st| {
+                    st.selected_tags.clear();
+                    st.selected_model_styles.clear();
+                })
             });
         })
     }

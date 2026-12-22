@@ -853,6 +853,32 @@ async fn probe_provider_health_inner(
                 Err((summary, detail)) => Err(ctx.fail(summary, detail)),
             };
         }
+        CloudProviderKey::Lutheos => {
+            return match super::abliterated_providers::probe_lutheos_live(
+                ctx.via_tor,
+                ctx.tor_proxy.clone(),
+                api_key.as_deref().map(String::as_str),
+                via,
+            )
+            .await
+            {
+                Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
+                Err((summary, detail)) => Err(ctx.fail(summary, detail)),
+            };
+        }
+        CloudProviderKey::Morph => {
+            return match super::abliterated_providers::probe_morph_live(
+                ctx.via_tor,
+                ctx.tor_proxy.clone(),
+                api_key.as_deref().map(String::as_str),
+                via,
+            )
+            .await
+            {
+                Ok((summary, detail)) => Ok(ctx.ok(summary, detail)),
+                Err((summary, detail)) => Err(ctx.fail(summary, detail)),
+            };
+        }
         _ => {}
     }
 
@@ -2336,6 +2362,14 @@ impl WorkspaceWindow {
                 "Fireworks key & live serverless models",
                 "Check key & models",
             ),
+            CloudProviderKey::Lutheos if saved_mask.is_none() => {
+                ("Lutheos Normal & Abliterated ZDR", "Check catalog")
+            }
+            CloudProviderKey::Lutheos => ("Lutheos key & live models", "Check key & models"),
+            CloudProviderKey::Morph if saved_mask.is_none() => {
+                ("Morph open & uncensored catalog", "Check catalog")
+            }
+            CloudProviderKey::Morph => ("Morph key & live models", "Check key & models"),
             _ => ("Live Endpoint Health & Balance", "Check Health & Balance"),
         };
         let probe_sub = match state {
@@ -2365,6 +2399,16 @@ impl WorkspaceWindow {
                      serverless models on {}.",
                     ui.fireworks_residency.host()
                 )
+            }
+            Readiness::Ready if key == CloudProviderKey::Lutheos && saved_mask.is_none() => {
+                "Check the live Lutheos normal & abliterated catalog or add an lrsk-... API key \
+                 from lutheos.com/sign-in."
+                    .into()
+            }
+            Readiness::Ready if key == CloudProviderKey::Morph && saved_mask.is_none() => {
+                "Check the live Morph catalog or add a Morph API key from \
+                 morphllm.com/dashboard/api-keys."
+                    .into()
             }
             Readiness::Ready => endpoint.as_ref().err().cloned().unwrap_or_else(|| {
                 let via = Format::pick(
@@ -2669,10 +2713,15 @@ impl WorkspaceWindow {
                 Some((i, o)) => format!("${i:.2} / ${o:.2} per 1M tok"),
                 None => "Pricing live on connect".into(),
             };
+            let style_prefix = if m.model_style == cloak_core::ModelStyleTag::Abliterated {
+                "Abliterated · "
+            } else {
+                ""
+            };
             Row::kv_sub(
                 m.display_name.clone(),
                 format!(
-                    "{} · {} ctx · {}",
+                    "{style_prefix}{} · {} ctx · {}",
                     Format::middle_truncate(&m.upstream_model_id, 46),
                     Format::thousands(m.context_window),
                     Format::pick(m.tools, "Tools", "Text only")
@@ -2788,6 +2837,8 @@ impl WorkspaceWindow {
                 ],
             ),
             K::Fireworks => return self.render_fireworks_panel(ui, cx),
+            K::Lutheos => return self.render_lutheos_panel(cx),
+            K::Morph => return self.render_morph_panel(cx),
             K::Phala | K::DeepInfra | K::AkashMl | K::Dolphin => {
                 let (gid, title, sub, val) = match key {
                     K::Phala => (

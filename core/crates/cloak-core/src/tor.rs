@@ -487,7 +487,9 @@ impl CoverTrafficPolicy {
             | DoorRoute::Pearl
             | DoorRoute::Gray
             | DoorRoute::Dolphin
-            | DoorRoute::Fireworks => user_enabled,
+            | DoorRoute::Fireworks
+            | DoorRoute::Lutheos
+            | DoorRoute::Morph => user_enabled,
         }
     }
     pub fn target_count(&self) -> usize { self.config.urls.len() }

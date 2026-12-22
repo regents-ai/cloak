@@ -183,6 +183,8 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 CloudSubRoute::AkashMl => "AkashML",
                 CloudSubRoute::Dolphin => "Dolphin",
                 CloudSubRoute::Fireworks => "Fireworks",
+                CloudSubRoute::Lutheos => "Lutheos",
+                CloudSubRoute::Morph => "Morph",
                 CloudSubRoute::Malibu => "Malibu",
                 CloudSubRoute::Antseed => "Antseed",
                 CloudSubRoute::Chutes => "Chutes",

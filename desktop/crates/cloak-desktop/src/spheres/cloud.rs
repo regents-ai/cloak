@@ -2,6 +2,7 @@
 //! Overview (`wallets`), provider groups resolved by stable route ID, Cloud Activity ledger,
 //! per-window `on_window_closed` eviction, and unconditional `LocalOnly`/`Offline`/Tor teardown.
 
+mod abliterated_providers;
 mod blackthorn;
 mod boundless;
 pub(crate) use boundless::BoundlessUi;
@@ -63,6 +64,8 @@ const fn cloud_sub_route_for_tab(tab: CloudTab) -> CloudSubRoute {
             CloudProviderKey::AkashMl => CloudSubRoute::AkashMl,
             CloudProviderKey::Dolphin => CloudSubRoute::Dolphin,
             CloudProviderKey::Fireworks => CloudSubRoute::Fireworks,
+            CloudProviderKey::Lutheos => CloudSubRoute::Lutheos,
+            CloudProviderKey::Morph => CloudSubRoute::Morph,
             CloudProviderKey::Malibu => CloudSubRoute::Malibu,
             CloudProviderKey::Antseed => CloudSubRoute::Antseed,
             CloudProviderKey::Chutes => CloudSubRoute::Chutes,
@@ -103,6 +106,8 @@ fn cloud_provider_mark(key: CloudProviderKey, size_px: f32, cx: &App) -> AnyElem
         CloudProviderKey::AkashMl => BrandLogo::AkashMl,
         CloudProviderKey::Dolphin => BrandLogo::Dolphin,
         CloudProviderKey::Fireworks => BrandLogo::Fireworks,
+        CloudProviderKey::Lutheos => BrandLogo::Lutheos,
+        CloudProviderKey::Morph => BrandLogo::Morph,
         CloudProviderKey::Malibu => BrandLogo::Malibu,
         CloudProviderKey::Antseed => BrandLogo::Antseed,
         CloudProviderKey::Chutes => BrandLogo::Chutes,
@@ -131,7 +136,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus, Fireworks],
+            &[OpenGradient, Venice, Surplus, Fireworks, Lutheos],
         ),
         (
             "Direct & Gateway",
@@ -140,6 +145,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             &[
                 Pearl,
                 Boundless,
+                Morph,
                 Dolphin,
                 Engy,
                 OpenRouter,

@@ -760,6 +760,8 @@ impl CloakRuntime {
             | DoorRoute::AkashMl
             | DoorRoute::Dolphin
             | DoorRoute::Fireworks
+            | DoorRoute::Lutheos
+            | DoorRoute::Morph
             | DoorRoute::Malibu
             | DoorRoute::Chutes
             | DoorRoute::Phala
@@ -2775,6 +2777,8 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
         | DoorRoute::AkashMl
         | DoorRoute::Dolphin
         | DoorRoute::Fireworks
+        | DoorRoute::Lutheos
+        | DoorRoute::Morph
         | DoorRoute::Malibu
         | DoorRoute::Antseed
         | DoorRoute::Chutes
@@ -3004,6 +3008,8 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
         DoorRoute::Dolphin => (FK::AccountCredit, CS::Unknown, nz, "Dolphin"),
         DoorRoute::Fireworks => (FK::AccountCredit, CS::Unknown, nz, "Fireworks"),
+        DoorRoute::Lutheos => (FK::AccountCredit, CS::Unknown, nz, "Lutheos"),
+        DoorRoute::Morph => (FK::AccountCredit, CS::Unknown, nz, "Morph"),
         DoorRoute::Malibu => (FK::AccountCredit, CS::Unknown, nz, "Malibu"),
         DoorRoute::Gray => (FK::AccountCredit, CS::Unknown, nz, "Gray.ai gCREDIT"),
         DoorRoute::Antseed => (FK::WalletPayment, CS::Unknown, nz, "Antseed P2P (Base USDC)"),
@@ -3571,6 +3577,8 @@ rt_cmds! { async
             | DoorRoute::AkashMl
             | DoorRoute::Dolphin
             | DoorRoute::Fireworks
+            | DoorRoute::Lutheos
+            | DoorRoute::Morph
             | DoorRoute::Malibu
             | DoorRoute::Antseed
             | DoorRoute::Chutes

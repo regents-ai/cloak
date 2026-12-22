@@ -9,7 +9,9 @@ use chrono::{DateTime, Utc};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use crate::provider_registry::{BUNDLED_PROVIDER_CATALOG_JSON, ProviderDefinition, ProviderRegistry};
+use crate::provider_registry::{
+    BUNDLED_PROVIDER_CATALOG_JSON, ModelStyleTag, ProviderDefinition, ProviderRegistry,
+};
 use crate::security_profile::SecurityProfile;
 use crate::storage::{make_owner_only_dir, write_owner_only_atomically};
 
@@ -39,6 +41,7 @@ pub struct CatalogModelEntry {
     pub display_name: String, pub context_window: u64, pub max_output: u64,
     #[serde(default)] pub modalities: Vec<String>, #[serde(default)] pub tools: bool,
     #[serde(default)] pub reasoning: bool, #[serde(default)] pub pricing: Option<CatalogPricing>,
+    #[serde(default)] pub model_style: ModelStyleTag,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct SignedCatalog {

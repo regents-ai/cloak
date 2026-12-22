@@ -24,6 +24,7 @@ pub enum ProjectRoutePreference {
     Local, Near, Venice, Tempo, Surplus, BoundlessX402, BoundlessKey, Zkapi,
     PrimeInference, OpenRouter, Engy, DeepInfra, AkashMl, Malibu, Antseed, Chutes,
     OpenGradientPrivate, OpenGradientVerified, Phala, Pearl, Blackthorn, Gray, Dolphin, Fireworks,
+    Lutheos, Morph,
 }
 
 impl ProjectRoutePreference {
@@ -47,6 +48,8 @@ impl ProjectRoutePreference {
             Self::Gray => DoorRoute::Gray,
             Self::Dolphin => DoorRoute::Dolphin,
             Self::Fireworks => DoorRoute::Fireworks,
+            Self::Lutheos => DoorRoute::Lutheos,
+            Self::Morph => DoorRoute::Morph,
         })
     }
 }
