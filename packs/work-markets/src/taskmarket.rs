@@ -688,7 +688,9 @@ async fn fetch_tm_browse(
     q: &str,
 ) -> Result<Vec<MarketRowData>, String> {
     let mut f = json!({ "limit": 50 });
-    if !q.trim().is_empty() {
+    if q.trim().is_empty() {
+        f["status"] = json!("open");
+    } else {
         f["q"] = json!(q.trim());
     }
     let val = dispatch_tm(
@@ -812,12 +814,29 @@ pub async fn execute_taskmarket_op(
     }
     match dispatch_tm(&mut ctrl, &dir, "highlighted_tasks", json!({})).await {
         Ok(val) => {
-            let rows = parse_tasks_val(&val, "Highlighted Taskmarket");
+            let rows: Vec<MarketRowData> = parse_tasks_val(&val, "Highlighted Taskmarket")
+                .into_iter()
+                .filter(|r| {
+                    r.chain_id == Some(configured_chain)
+                        && !r.flagged_untrusted
+                        && r.public_brief
+                            .as_ref()
+                            .is_none_or(|b| !b.is_expired() && !b.is_closed_or_inactive())
+                })
+                .collect();
             if !refresh {
-                out.notice = Some(format!(
-                    "Loaded {} highlighted Taskmarket listing(s).",
-                    rows.len()
-                ));
+                out.notice = Some(if rows.is_empty() {
+                    format!(
+                        "No open highlighted tasks right now on {}.",
+                        chain_display_name(configured_chain)
+                    )
+                } else {
+                    format!(
+                        "Loaded {} open highlighted listing(s) on {}.",
+                        rows.len(),
+                        chain_display_name(configured_chain)
+                    )
+                });
             }
             out.highlighted = Some(rows);
             out.highlighted_partial_error = vs(&val, &["error"]);

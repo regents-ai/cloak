@@ -15,6 +15,7 @@ use cloak_core::taskmarket::{
     CombinedLegalDocument, DraftTaskRequestInput, LegalStatusSummary, MarketEvent, OpKind, OpPhase,
     PrepareOpRequest, QuarantinedSubmissionReport, TapStatusSummary, TaskmarketConfigPatch,
     TaskmarketSnapshot, WalletBalanceSummary, WorkspaceDeliverableCandidate,
+    is_tap_supported_chain,
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::vault::WalletKind;
@@ -24,8 +25,8 @@ use cloak_desktop_service::{
 };
 #[cfg(feature = "pack-work-markets")]
 pub(crate) use cloak_pack_work_markets::taskmarket::{
-    TaskmarketQueueItem, TaskmarketSubmissionRow, chain_display_name, op_phase_label,
-    parse_action_queue_items, parse_submission_rows, prep_req, split_csv,
+    TaskmarketFetchOp, TaskmarketQueueItem, TaskmarketSubmissionRow, chain_display_name,
+    op_phase_label, parse_action_queue_items, parse_submission_rows, prep_req, split_csv,
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
@@ -93,6 +94,10 @@ pub(crate) struct TaskmarketWorkbenchState {
     pub post_private_terms_input: Option<Entity<InputState>>,
     pub post_mode: &'static str,
     pub post_terms: &'static str,
+    pub post_require_tap: bool,
+    pub microvm_busy: bool,
+    pub microvm_last_verified_ms: Option<u64>,
+    pub microvm_last_error: Option<String>,
 }
 
 #[cfg(feature = "pack-work-markets")]
@@ -100,6 +105,7 @@ impl TaskmarketWorkbenchState {
     pub(crate) fn cancel(&mut self) {
         self.op_slot.cancel();
         self.presence_busy = false;
+        self.microvm_busy = false;
         self.import_key_input = None;
     }
 
@@ -230,6 +236,7 @@ impl WorkWorkbenchView {
             return;
         }
         let op_gen = self.tm.wb.op_slot.cancel();
+        self.tm.wb.microvm_busy = false;
         let started = spawn_guarded(
             self,
             cx,
@@ -297,21 +304,31 @@ impl WorkWorkbenchView {
                 handle
                     .spawn_blocking(move || {
                         let snap = svc.taskmarket_snapshot_readonly()?;
+                        let tap = svc.taskmarket_tap_local_summary_readonly().ok();
                         let wallets = svc.taskmarket_available_cloak_wallets();
                         let ws_files = sel_id
                             .as_deref()
                             .and_then(|id| svc.taskmarket_scan_workspace(id).ok())
                             .unwrap_or_default();
-                        Ok((snap, wallets, sel_id, ws_files))
+                        Ok((snap, tap, wallets, sel_id, ws_files))
                     })
                     .await
                     .map_err(|e| e.to_string())?
             },
-            |view, (snap, wallets, scanned_id, ws_files), _| {
+            |view, (snap, tap, wallets, scanned_id, ws_files), _| {
                 let first_load = !view.tm.wb.snapshot_loaded;
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.snapshot_loaded = true;
                 view.tm.wb.cloak_wallets = wallets;
+                if let Some(tap_sum) = tap {
+                    view.tm.tap_ready = tap_sum.ready_to_sign;
+                    view.tm.tap_pending =
+                        tap_sum.pending_session.is_some() && !tap_sum.ready_to_sign;
+                    if let Some(h) = &mut view.tm.active_handoff {
+                        h.tap_ready = tap_sum.ready_to_sign;
+                    }
+                    view.tm.wb.tap_status = Some(tap_sum);
+                }
                 if let Some(tid) = scanned_id {
                     view.tm.wb.workspace_task_id = Some(tid);
                     view.tm.wb.workspace_files = ws_files;
@@ -371,16 +388,73 @@ impl WorkWorkbenchView {
         msg: &'static str,
         cx: &mut Cx,
     ) {
+        let chain_changed = patch.chain_id.is_some();
         let svc = self.service.clone();
         self.spawn_tm_service_op(
             false,
-            async move { svc.taskmarket_update_config(patch).await },
-            move |view, snap, cx| {
+            async move {
+                let snap = svc.taskmarket_update_config(patch).await?;
+                let tap = svc.taskmarket_tap_local_summary_readonly().ok();
+                Ok((snap, tap))
+            },
+            move |view, (snap, tap), cx| {
+                let new_chain = snap.config.chain_id;
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.snapshot_loaded = true;
                 view.tm.wb.balance = None;
-                view.tm.wb.tap_status = None;
+                if let Some(tap_sum) = tap {
+                    view.tm.tap_ready = tap_sum.ready_to_sign;
+                    view.tm.tap_pending =
+                        tap_sum.pending_session.is_some() && !tap_sum.ready_to_sign;
+                    if let Some(h) = &mut view.tm.active_handoff {
+                        h.tap_ready = tap_sum.ready_to_sign;
+                    }
+                    view.tm.wb.tap_status = Some(tap_sum);
+                } else {
+                    view.tm.wb.tap_status = None;
+                    view.tm.tap_ready = false;
+                    view.tm.tap_pending = false;
+                }
+                let keep_selected_id = chain_changed
+                    .then(|| {
+                        view.selected_row(cx)
+                            .filter(|r| r.chain_id == Some(new_chain))
+                            .map(|r| r.id)
+                    })
+                    .flatten();
+                if chain_changed {
+                    if !is_tap_supported_chain(new_chain) {
+                        view.tm.wb.post_require_tap = false;
+                    }
+                    view.tm.live_rows.clear();
+                    view.tm.highlighted_rows.clear();
+                    view.tm.highlighted_partial_error = None;
+                    view.tm.resolved_details.clear();
+                    view.tm.resolved_details_raw.clear();
+                    view.tm.pending_detail_retry = None;
+                    view.tm.wb.submissions.clear();
+                    view.tm.wb.submissions_task_id = None;
+                    view.tm.wb.quarantined_report = None;
+                    if keep_selected_id.is_none() {
+                        view.selected_item_id = None;
+                        view.tm.last_selected_id = None;
+                    }
+                    view.sync_tab_rows(WorkTabId::Taskmarket, cx);
+                }
                 view.succeed(msg, cx);
+                if chain_changed {
+                    let sess = view.session.read(cx).clone();
+                    if view.is_network_allowed(&sess) {
+                        if let Some(tid) = keep_selected_id {
+                            view.run_taskmarket_lookup_or_queue(tid, cx);
+                        } else {
+                            view.run_taskmarket_fetch(
+                                TaskmarketFetchOp::RefreshAll(String::new()),
+                                cx,
+                            );
+                        }
+                    }
+                }
             },
             cx,
         );
@@ -488,20 +562,30 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_run_tap(&mut self, action: TaskmarketTapAction, cx: &mut Cx) {
+        let is_remove = matches!(action, TaskmarketTapAction::RemoveKey);
         let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_tap_action(action, via_tor).await },
-            |view, tap, cx| {
+            move |view, tap, cx| {
                 view.tm.tap_ready = tap.ready_to_sign;
                 view.tm.tap_pending = tap.pending_session.is_some() && !tap.ready_to_sign;
                 if let Some(h) = &mut view.tm.active_handoff {
                     h.tap_ready = tap.ready_to_sign;
                 }
-                let msg = if tap.ready_to_sign {
-                    "Visa TAP is verified and ready to sign on Tempo.".to_owned()
+                let msg = if is_remove {
+                    "Removed local Visa TAP key for this wallet and network.".to_owned()
+                } else if tap.ready_to_sign {
+                    view.notices.error = None;
+                    format!(
+                        "Visa TAP verified on {} — RFC 9421 signing attaches to TAP bounties & Create Requests.",
+                        chain_display_name(tap.chain_id)
+                    )
                 } else if let Some(s) = &tap.pending_session {
-                    format!("Visa TAP enrolment status: {}", s.status)
+                    format!(
+                        "Visa TAP card check {} — finish in browser ($0 check), then click Poll TAP.",
+                        s.status
+                    )
                 } else if let Some(err) = &tap.error {
                     format!("Visa TAP check: {err}")
                 } else {
@@ -512,6 +596,58 @@ impl WorkWorkbenchView {
             },
             cx,
         );
+    }
+
+    pub(crate) fn tm_test_microvm(&mut self, cx: &mut Cx) {
+        if self.session.read(cx).locked
+            || self.break_ui_mode(cx) != BreakUiMode::Normal
+            || self.tm.wb.microvm_busy
+            || self.tm.wb.presence_busy
+        {
+            return;
+        }
+        let op_gen = self.tm.wb.op_slot.cancel();
+        let svc = self.service.clone();
+        self.tm.wb.microvm_busy = true;
+        self.tm.wb.microvm_last_error = None;
+        let started = spawn_guarded(
+            self,
+            cx,
+            &self.service,
+            (&self.tm.wb.op_slot.abort, None),
+            move |view, cx| view.work_guard(op_gen, false, cx),
+            async move { svc.workspace_verify_execution_guest().await },
+            move |view, result, cx| {
+                if view.tm.wb.op_slot.gen_id != op_gen {
+                    return;
+                }
+                view.tm.wb.op_slot.finish();
+                view.tm.wb.microvm_busy = false;
+                match result {
+                    Ok(receipt) => {
+                        view.tm.wb.microvm_last_verified_ms = Some(receipt.elapsed_ms);
+                        view.tm.wb.microvm_last_error = None;
+                        view.succeed(
+                            format!(
+                                "Isolated Linux MicroVM booted and verified in {} ms (NIC-less).",
+                                receipt.elapsed_ms
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        view.tm.wb.microvm_last_error = Some(e.clone());
+                        view.fail(format!("Isolated Linux MicroVM did not start: {e}"), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        self.tm.wb.op_slot.busy = started;
+        if !started {
+            self.tm.wb.microvm_busy = false;
+        }
+        cx.notify();
     }
 
     pub(crate) fn tm_open_visa_cli(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -570,6 +706,7 @@ impl WorkWorkbenchView {
             return;
         }
         let op_gen = self.tm.wb.op_slot.cancel();
+        self.tm.wb.microvm_busy = false;
         let opts = PathPromptOptions {
             files: true,
             directories: false,
@@ -730,6 +867,7 @@ impl WorkWorkbenchView {
             self.taskmarket_via_tor,
         );
         let op_gen = self.tm.wb.op_slot.cancel();
+        self.tm.wb.microvm_busy = false;
         self.tm.wb.presence_busy = true;
         let prompt = format!("Confirm it is you to execute Taskmarket action: {summary}");
         spawn_owner_presence_op(
@@ -948,6 +1086,15 @@ impl WorkWorkbenchView {
         let Some(reward_micro_usd) = parse_usd_to_micro(&reward_raw).filter(|&v| v > 0) else {
             return self.fail("Enter a positive USD reward amount (e.g. 25.00).", cx);
         };
+        let active_chain = self.tm.wb.active_chain_id();
+        let require_tap = self.tm.wb.post_require_tap;
+        if require_tap && !is_tap_supported_chain(active_chain) {
+            return self.fail(
+                "Visa TAP verification runs on Tempo networks (4217 or 42431). Switch network to Tempo first.",
+                cx,
+            );
+        }
+        let mode_extra = require_tap.then(|| json!({ "verifiedBy": ["tap:identity:verified"] }));
         let tags = split_csv(&read_trimmed_opt(&self.tm.wb.post_tags_input, cx));
         let extra_terms = split_csv(&read_trimmed_opt(&self.tm.wb.post_private_terms_input, cx));
         let input = DraftTaskRequestInput {
@@ -956,7 +1103,7 @@ impl WorkWorkbenchView {
             tags,
             reward_micro_usd,
             duration_secs: 86_400 * 3,
-            chain_id: Some(self.tm.wb.active_chain_id()),
+            chain_id: Some(active_chain),
             mode: Some(self.tm.wb.effective_post_mode().to_owned()),
             terms_preset: Some(self.tm.wb.effective_post_terms().to_owned()),
             checks: Vec::new(),
@@ -964,7 +1111,7 @@ impl WorkWorkbenchView {
             clean_room_id: None,
             private_holdout_checks: Vec::new(),
             holdout_pass_threshold_pct: None,
-            mode_extra: None,
+            mode_extra,
         };
         self.spawn_tm_snap_op(
             false,

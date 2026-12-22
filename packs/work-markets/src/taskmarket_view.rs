@@ -9,8 +9,8 @@ use crate::view_dsl::checkbox;
 use cloak_core::agents::DetectedCodingTool;
 use cloak_core::taskmarket::{
     CombinedLegalDocument, MarketEvent, OpKind, OpPhase, QuarantinedSubmissionReport,
-    TASKMARKET_NETWORKS, TapStatusSummary, TaskmarketSnapshot, WalletBalanceSummary,
-    WorkspaceDeliverableCandidate, task_link_target,
+    TASKMARKET_NETWORKS, TASKMARKET_TEMPO_CHAIN_ID, TapStatusSummary, TaskmarketSnapshot,
+    WalletBalanceSummary, WorkspaceDeliverableCandidate, is_tap_supported_chain, task_link_target,
 };
 use cloak_core::vault::WalletKind;
 use cloak_pack_sdk::path_safety::{
@@ -46,6 +46,9 @@ pub enum TmCmd {
     TapStatus,
     TapEnrol,
     TapPoll(Option<String>),
+    TapRemoveKey,
+    TestMicroVm,
+    OpenRuntimePacks,
     OpenVisaTab,
     OpenExternal(&'static str, String),
     RefreshBalance,
@@ -149,6 +152,11 @@ pub struct TaskmarketViewInput<'a> {
     pub recent_events: &'a [MarketEvent],
     pub highlighted_summary: &'a str,
     pub highlighted: &'a [TmHighlightedRef<'a>],
+    pub microvm_ready: bool,
+    pub microvm_needs_pack: bool,
+    pub microvm_verified: bool,
+    pub microvm_busy: bool,
+    pub microvm_detail: &'a str,
 }
 
 fn pick<T>(cond: bool, yes: T, no: T) -> T {
@@ -217,6 +225,7 @@ pub fn build_taskmarket_blocks(i: &TaskmarketViewInput<'_>) -> Vec<ViewBlock<TmC
             push_operations_rows(r, i);
             push_requester_and_feeds_rows(r, i);
         }
+        push_microvm_row(r, i);
         r.act(
             "Highlighted tasks",
             i.highlighted_summary,
@@ -409,57 +418,121 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
         );
     }
 
+    let tap_chain_ok = is_tap_supported_chain(i.active_chain_id);
+    let tap_verified = i.tap_status.is_some_and(|t| t.ready_to_sign) || i.tap_ready;
+    let has_local_tap = i.tap_status.is_some_and(|t| t.has_local_key);
     let sid = i
         .tap_status
+        .filter(|t| !t.ready_to_sign)
         .and_then(|t| t.pending_session.as_ref())
         .map(|p| p.session_id.clone());
     let tap_verify_url = i
         .tap_status
+        .filter(|t| !t.ready_to_sign)
         .and_then(|t| t.pending_session.as_ref())
         .map(|p| p.verification_url.clone())
         .filter(|u| u.starts_with("https://"));
-    let mut tap_acts = vec![
-        ViewAction::ghost(
+    let mut tap_acts = Vec::new();
+    if !tap_chain_ok {
+        tap_acts.push(ViewAction::primary(
+            "tm-tap-switch-tempo",
+            "Switch to Tempo",
+            dis,
+            SelectChain(TASKMARKET_TEMPO_CHAIN_ID),
+        ));
+    } else if tap_verified {
+        tap_acts.push(ViewAction::ghost(
+            "tm-tap-status",
+            "Check Status",
+            i.blocked || i.op_busy,
+            TapStatus,
+        ));
+        if has_local_tap {
+            tap_acts.push(ViewAction::danger(
+                "tm-tap-remove-key",
+                "Remove Local Key",
+                dis,
+                TapRemoveKey,
+            ));
+        }
+    } else {
+        tap_acts.push(ViewAction::ghost(
             "tm-tap-status",
             "Check TAP",
             i.blocked || i.op_busy,
             TapStatus,
-        ),
-        ViewAction::ghost(
+        ));
+        tap_acts.push(ViewAction::primary(
             "tm-tap-enrol",
             "Start TAP Enrolment",
             i.blocked || i.op_busy || !i.wallet_configured,
             TapEnrol,
-        ),
-        ViewAction::ghost(
-            "tm-tap-poll",
-            "Poll TAP",
-            i.blocked || i.op_busy,
-            TapPoll(sid),
-        ),
-        ViewAction::ghost("tm-open-visa-tab", "Open Visa CLI Tab", false, OpenVisaTab),
-    ];
-    if let Some(url) = tap_verify_url
-        && !i.blocked
-    {
-        tap_acts.push(ViewAction::primary(
-            "tm-tap-open-url",
-            "Open TAP Verification ↗",
-            false,
-            OpenExternal("tm-tap-ext", url),
         ));
+        if sid.is_some() {
+            tap_acts.push(ViewAction::ghost(
+                "tm-tap-poll",
+                "Poll TAP",
+                i.blocked || i.op_busy,
+                TapPoll(sid),
+            ));
+        }
+        if let Some(url) = tap_verify_url
+            && !i.blocked
+        {
+            tap_acts.push(ViewAction::primary(
+                "tm-tap-open-url",
+                "Open TAP Verification ↗",
+                false,
+                OpenExternal("tm-tap-ext", url),
+            ));
+        }
+        if has_local_tap {
+            tap_acts.push(ViewAction::danger(
+                "tm-tap-remove-key",
+                "Remove Local Key",
+                dis,
+                TapRemoveKey,
+            ));
+        }
     }
-    let tap_sub = i
-        .tap_status
-        .and_then(|t| {
-            t.pending_session
-                .as_ref()
-                .filter(|p| !p.verification_url.is_empty())
-                .map(|p| format!("Enrolment {}: {}", p.status, p.verification_url))
-                .or_else(|| t.wallet_verification_state.clone())
-        })
-        .unwrap_or_else(|| "Tempo TAP verification for TAP-verified bounties.".into());
-    r.acts("Visa TAP identity", end_truncate(&tap_sub, 90), tap_acts);
+    tap_acts.push(ViewAction::ghost(
+        "tm-open-visa-tab",
+        "Open Visa CLI Tab",
+        false,
+        OpenVisaTab,
+    ));
+    let tap_sub = if !tap_chain_ok {
+        "Visa TAP runs on Tempo networks (Tempo Mainnet 4217 / Moderato 42431).".into()
+    } else if tap_verified {
+        let key_part = i
+            .tap_status
+            .and_then(|t| t.key_id.as_deref())
+            .map(|k| format!(" · Key {}", middle_truncate(k, 18)))
+            .unwrap_or_default();
+        format!(
+            "Verified on {}{key_part} · RFC 9421 signing attaches to TAP bounties & Create Requests.",
+            chain_display_name(i.active_chain_id)
+        )
+    } else {
+        i.tap_status
+            .and_then(|t| {
+                t.pending_session
+                    .as_ref()
+                    .filter(|p| !p.verification_url.is_empty())
+                    .map(|p| {
+                        format!(
+                            "Card check {} — finish in browser ($0 check), then click Poll TAP.",
+                            p.status
+                        )
+                    })
+                    .or_else(|| t.wallet_verification_state.clone())
+            })
+            .unwrap_or_else(|| {
+                "Verify once on Tempo ($0 card check) for TAP-gated bounties & Create Requests."
+                    .into()
+            })
+    };
+    r.acts("Visa TAP identity", end_truncate(&tap_sub, 120), tap_acts);
 
     let bal_sub = i
         .balance
@@ -499,9 +572,92 @@ fn push_setup_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
     }
 }
 
+fn push_microvm_row(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
+    use TmCmd::*;
+    if i.preview {
+        return;
+    }
+    let mut acts = Vec::new();
+    if i.microvm_ready {
+        acts.push(ViewAction::ghost(
+            "tm-test-microvm",
+            pick(
+                i.microvm_busy,
+                "Testing MicroVM…",
+                pick(
+                    i.microvm_verified,
+                    "Re-test MicroVM",
+                    "Test / Start MicroVM",
+                ),
+            ),
+            i.locked || i.microvm_busy,
+            TestMicroVm,
+        ));
+    } else if i.microvm_needs_pack {
+        acts.push(ViewAction::primary(
+            "tm-install-linux-vm-pack",
+            "Install Linux VM Pack…",
+            i.locked,
+            OpenRuntimePacks,
+        ));
+    } else {
+        acts.push(ViewAction::ghost(
+            "tm-open-runtime-packs",
+            "Runtime Packs…",
+            i.locked,
+            OpenRuntimePacks,
+        ));
+    }
+    r.acts("Isolated Linux MicroVM", i.microvm_detail, acts);
+}
+
 fn push_selected_task_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>) {
     use TmCmd::*;
-    if let Some(b) = i.selected.as_ref().and_then(|s| s.public_brief) {
+    let sel_brief = i.selected.as_ref().and_then(|s| s.public_brief);
+    let wrong_chain_target = sel_brief
+        .filter(|b| b.is_wrong_chain(i.active_chain_id))
+        .and_then(|b| b.chain_id);
+    let task_expired = sel_brief.is_some_and(TaskmarketPublicBrief::is_expired);
+    let task_closed = sel_brief.is_some_and(TaskmarketPublicBrief::is_closed_or_inactive);
+    if let Some(target_cid) = wrong_chain_target {
+        let target_name = chain_display_name(target_cid);
+        let active_name = chain_display_name(i.active_chain_id);
+        let extra = if task_expired {
+            " This task has also expired and is read-only."
+        } else if task_closed {
+            " This task is no longer accepting entries."
+        } else {
+            ""
+        };
+        r.banner(
+            Some("tm-wrong-chain-banner"),
+            ViewTone::SecurityOrange,
+            format!("Task is on {target_name} (active network: {active_name})"),
+            Some(format!(
+                "Switch to {target_name} to interact with this task.{extra}"
+            )),
+            vec![ViewAction::primary(
+                "tm-switch-task-chain",
+                format!("Switch to {target_name}"),
+                i.locked || i.op_busy,
+                SelectChain(target_cid),
+            )],
+        );
+    } else if task_expired || task_closed {
+        let title = if task_expired {
+            "Task has expired (read-only)"
+        } else {
+            "Submission window is closed (read-only)"
+        };
+        r.banner(
+            Some("tm-inactive-task-banner"),
+            ViewTone::SecurityOrange,
+            title,
+            Some("Entries, bids, pitches, and new submissions are disabled for this task.".into()),
+            vec![],
+        );
+    }
+    if let Some(b) = sel_brief {
         let links = b
             .web_url
             .clone()
@@ -634,7 +790,13 @@ fn push_selected_task_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>)
     }
 
     let (tid, dis) = (sel.id, i.locked || i.op_busy);
-    let stage_sub = if i.selected_artifact_ids.is_empty() {
+    let write_blocked =
+        dis || sel.flagged_untrusted || wrong_chain_target.is_some() || task_expired || task_closed;
+    let stage_sub = if wrong_chain_target.is_some() {
+        "Switch to the task's network above before preparing submissions or worker actions."
+    } else if task_expired || task_closed {
+        "Task is read-only; staging and new submissions are disabled."
+    } else if i.selected_artifact_ids.is_empty() {
         "Scan workspace or pick a deliverable (.mp4 up to 500 MB, .json, .md, .zip) to stage & check."
     } else {
         "Staging the same file again replaces its selected revision."
@@ -652,13 +814,13 @@ fn push_selected_task_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInput<'_>)
             ViewAction::ghost(
                 "tm-pick-file",
                 "Pick & Stage File…",
-                dis,
+                dis || task_expired || task_closed,
                 PickFile(tid.into()),
             ),
             ViewAction::primary(
                 "tm-prepare-submit",
                 format!("Prepare Submit ({})", i.selected_artifact_ids.len()),
-                dis || i.selected_artifact_ids.is_empty() || sel.flagged_untrusted,
+                write_blocked || i.selected_artifact_ids.is_empty(),
                 PrepareSubmit(tid.into()),
             ),
         ],
@@ -869,7 +1031,10 @@ fn push_requester_and_feeds_rows(r: &mut ViewRows<TmCmd>, i: &TaskmarketViewInpu
     use TmCmd::*;
     r.act(
         "Post a Taskmarket task",
-        "Draft locally through the Disclosure Firewall, then approve with Owner Presence.",
+        concat!(
+            "Draft through the Disclosure Firewall, optionally require Visa TAP on Tempo, ",
+            "then approve with Owner Presence."
+        ),
         ViewAction::ghost(
             "tm-toggle-post",
             pick(i.show_post_task, "Hide Post Form", "Post a Task"),

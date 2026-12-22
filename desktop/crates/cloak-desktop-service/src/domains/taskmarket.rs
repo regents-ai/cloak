@@ -163,6 +163,10 @@ mod enabled {
             Ok(self.open_tm_ro(false, None)?.1.snapshot())
         }
 
+        pub fn taskmarket_tap_local_summary_readonly(&self) -> Result<TapStatusSummary, String> {
+            Ok(self.open_tm_ro(false, None)?.1.tap_local_summary())
+        }
+
         pub fn taskmarket_available_cloak_wallets(&self) -> Vec<(WalletKind, String)> {
             let Ok(rt) = self.taskmarket_posture(false, false) else {
                 return Vec::new();

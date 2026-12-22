@@ -71,8 +71,9 @@ pub const TASKMARKET_NETWORKS: &[TaskmarketNetworkSpec] = &[
     TaskmarketNetworkSpec { chain_id: TASKMARKET_TEMPO_TEST_CHAIN_ID, cli_network: "tempo-testnet", display_name: "Tempo Moderato", api_base_url: TASKMARKET_TESTNET_BASE_URL, web_origin: "https://testnet-market.daydreams.systems", rpc_url: "https://rpc.moderato.tempo.xyz", token_contract: TASKMARKET_TEMPO_OUSD, token_symbol: "OUSD", eip712_name: "OUSD", eip712_version: "1", native_symbol: "Sponsored", gas_sponsored: true, rail: PaymentRail::MppTempo, is_testnet: true },
 ];
 pub fn network_spec_for_chain(chain_id: u64) -> Option<&'static TaskmarketNetworkSpec> { TASKMARKET_NETWORKS.iter().find(|n| n.chain_id == chain_id) }
-/// Taskmarket task pages featured under Highlighted Tasks on Cloak's Earn tab.
-pub const HIGHLIGHTED_TASK_LINKS: &[&str] = &["https://taskmarket.dev/tasks/0xfea6e38bafdd556e898c68eeae96668d506dcd87e74967382bbbceefe949f234"];
+/// Optional curated Taskmarket task links; `highlighted_tasks` filters strictly to live,
+/// open, non-expired tasks matching the active chain and falls back to top open chain tasks.
+pub const HIGHLIGHTED_TASK_LINKS: &[&str] = &[];
 /// Validates a Taskmarket task/submission identifier before interpolating into URL paths, workspace paths, env files, or CLI args.
 pub fn validate_taskmarket_path_id<'a>(kind: &str, raw: &'a str) -> Result<&'a str, TaskmarketError> {
     let id = raw.trim();
@@ -670,14 +671,46 @@ impl OpKind {
         )
     }
 }
+/// Converts a task duration in seconds to the `POST /tasks` OpenAPI `duration` field (hours,
+/// strictly `> 0` and `<= 8760`).
+fn duration_secs_to_api_hours(duration_secs: u64) -> Value {
+    let clamped = duration_secs.clamp(300, 8760 * 3600);
+    if clamped % 3600 == 0 {
+        json!(clamped / 3600)
+    } else {
+        let hrs = ((clamped as f64) / 3600.0 * 100.0).round() / 100.0;
+        json!(hrs.clamp(0.08, 8760.0))
+    }
+}
 /// Builds a live `POST /tasks` request payload (`required: ['description', 'reward', 'duration', 'tags']`).
-/// Validates `termsPreset` to `standard | fast | flexible`.
+/// Converts `duration_secs` into OpenAPI hours (`<= 8760`) and validates `termsPreset` to `standard | fast | flexible`.
 pub fn build_create_task_body(
-    description: &str, reward_micro_usd: u64, duration_secs: u64, tags: &[String], chain_id: u64, mode: Option<&str>, terms_preset: Option<&str>,
+    description: &str,
+    reward_micro_usd: u64,
+    duration_secs: u64,
+    tags: &[String],
+    chain_id: u64,
+    mode: Option<&str>,
+    terms_preset: Option<&str>,
 ) -> Value {
-    let mut obj = serde_json::Map::from_iter([("description".into(), json!(description)), ("reward".into(), json!(reward_micro_usd.to_string())), ("duration".into(), json!(duration_secs)), ("tags".into(), json!(tags)), ("chainId".into(), json!(chain_id)),]);
-    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) { obj.insert("mode".into(), json!(m)); }
-    if let Some(t) = terms_preset.filter(|s| !s.trim().is_empty()) { let norm = match t.trim().to_ascii_lowercase().as_str() { "fast" => "fast", "flexible" => "flexible", _ => "standard" }; obj.insert("termsPreset".into(), json!(norm)); }
+    let mut obj = serde_json::Map::from_iter([
+        ("description".into(), json!(description)),
+        ("reward".into(), json!(reward_micro_usd.to_string())),
+        ("duration".into(), duration_secs_to_api_hours(duration_secs)),
+        ("tags".into(), json!(tags)),
+        ("chainId".into(), json!(chain_id)),
+    ]);
+    if let Some(m) = mode.filter(|s| !s.trim().is_empty()) {
+        obj.insert("mode".into(), json!(m));
+    }
+    if let Some(t) = terms_preset.filter(|s| !s.trim().is_empty()) {
+        let norm = match t.trim().to_ascii_lowercase().as_str() {
+            "fast" => "fast",
+            "flexible" => "flexible",
+            _ => "standard",
+        };
+        obj.insert("termsPreset".into(), json!(norm));
+    }
     Value::Object(obj)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OpPhase { Prepared, Approved, ChallengeRequested, PaymentSigned, Dispatched, Reconciling, Completed, Failed, Cancelled } #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub enum OutcomeTrack { #[default] NotStarted, Pending, Confirmed, Uncertain, Failed, NotApplicable, }
@@ -1805,6 +1838,41 @@ pub fn assess_eligibility_with_unlock(
 ) -> EligibilityAssessment {
     assess_eligibility_with_context(raw, now, private_access_unlocked, false)
 }
+pub fn is_open_task_status(status: Option<&str>) -> bool {
+    match status.map(|s| s.trim().to_ascii_lowercase()) {
+        None => true,
+        Some(s) if s.is_empty() => true,
+        Some(s) => matches!(
+            s.as_str(),
+            "open" | "active" | "accepting_submissions" | "live"
+        ),
+    }
+}
+pub fn humanize_task_status(raw: &str) -> String {
+    let cleaned = raw.trim().replace(['_', '-'], " ");
+    let mut words = cleaned.split_whitespace();
+    let Some(first) = words.next() else {
+        return "Open".into();
+    };
+    let mut out = String::new();
+    let mut chars = first.chars();
+    if let Some(ch) = chars.next() {
+        for upper in ch.to_uppercase() {
+            out.push(upper);
+        }
+        out.push_str(&chars.as_str().to_ascii_lowercase());
+    }
+    for word in words {
+        out.push(' ');
+        out.push_str(&word.to_ascii_lowercase());
+    }
+    out
+}
+pub fn is_task_open_and_active(sum: &RichTaskSummary) -> bool {
+    is_open_task_status(sum.status.as_deref())
+        && sum.submission_window_open
+        && sum.expiry_remaining_secs.is_none_or(|s| s > 0)
+}
 pub fn assess_eligibility_with_context(
     raw: &Value,
     now: DateTime<Utc>,
@@ -1813,6 +1881,14 @@ pub fn assess_eligibility_with_context(
 ) -> EligibilityAssessment {
     let raw = unwrap_task_obj(raw);
     let mut r = Vec::new();
+    if let Some(status) = j_str(raw, &["status"])
+        && !is_open_task_status(Some(status.as_str()))
+    {
+        r.push(format!(
+            "Task is {} (not open for entries)",
+            humanize_task_status(&status)
+        ));
+    }
     let terms = raw.get("terms").filter(|v| v.is_object());
     let staked = j_flag(raw, &["stakeRequired", "enforcedClaimStake", "stake_required"])
         || terms.is_some_and(|t| j_flag(t, &["stakeRequired", "stakeBps", "stake_required"]));
@@ -3065,7 +3141,13 @@ impl TaskmarketController {
         if desc.is_empty() || desc.chars().count() > 32_000 { return Err(TaskmarketError::InvalidState("Task description is required (1..=32000 chars).".into())); }
         if input.reward_micro_usd == 0 { return Err(TaskmarketError::InvalidState("rewardMicroUsd must be > 0.".into())); }
         if input.duration_secs < 300 || input.duration_secs > 30 * 86_400 { return Err(TaskmarketError::InvalidState("durationSecs must be between 300 seconds and 30 days.".into())); }
-        let tags: Vec<String> = input.tags.into_iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).take(12).collect();
+        let tags: Vec<String> = input
+            .tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .take(10)
+            .collect();
         if tags.is_empty() { return Err(TaskmarketError::InvalidState("At least one tag is required.".into())); }
         if caller_label.is_some() && input.reward_micro_usd > self.config.max_agent_proposed_escrow_micro_usd {
             return Err(TaskmarketError::SpendGuardRejected(format!("Proposed escrow {} exceeds maxAgentProposedEscrowMicroUsd ({})", input.reward_micro_usd, self.config.max_agent_proposed_escrow_micro_usd)));
@@ -3111,12 +3193,21 @@ impl TaskmarketController {
                 for key in [
                     "auctionFloorPrice",
                     "auctionStartPrice",
+                    "auctionType",
+                    "bidDeadline",
+                    "pitchDeadline",
+                    "maxPrice",
                     "unitPrice",
                     "maxUnits",
+                    "campaign",
                     "metricDescription",
                     "metricTarget",
                     "privateAccess",
+                    "taskVisibility",
+                    "submissionVisibility",
                     "accessPassword",
+                    "verifiedBy",
+                    "evaluatorRequirements",
                 ] {
                     if let Some(val) = extra_obj.get(key)
                         && !val.is_null()
@@ -3125,6 +3216,16 @@ impl TaskmarketController {
                     }
                 }
             }
+        }
+        let requested_tap = parse_verified_by_list(&body)
+            .iter()
+            .any(|v| v.to_ascii_lowercase().starts_with("tap:"));
+        if requested_tap && !is_tap_supported_chain(chain_id) {
+            return Err(TaskmarketError::InvalidState(
+                "Visa TAP verification runs on Tempo networks (4217 or 42431). \
+                 Switch Taskmarket network to Tempo first."
+                    .into(),
+            ));
         }
         let clean_room_id = input.clean_room_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         if let Some(ref cr_id) = clean_room_id {
@@ -3204,7 +3305,21 @@ impl TaskmarketController {
             if draft.clean_room_id.is_some() { " · Clean-Room sealed" } else { "" },
             if draft.holdout_check_count > 0 { format!(" · {} private holdout(s) sealed locally", draft.holdout_check_count) } else { String::new() }
         );
-        op.exact_effect = format!("{} (escrow {} micro-USD on chain {}, draft {}{overlap_note}{moat_note})", PUBLIC_TASK_VISIBILITY_WARNING, draft.reward_micro_usd, draft.chain_id, &draft.draft_id[..8.min(draft.draft_id.len())]);
+        let tap_note = if parse_verified_by_list(&draft.request_body)
+            .iter()
+            .any(|v| v.to_ascii_lowercase().starts_with("tap:"))
+        {
+            " · Visa TAP workers required"
+        } else {
+            ""
+        };
+        op.exact_effect = format!(
+            "{} (escrow {} micro-USD on chain {}, draft {}{overlap_note}{moat_note}{tap_note})",
+            PUBLIC_TASK_VISIBILITY_WARNING,
+            draft.reward_micro_usd,
+            draft.chain_id,
+            &draft.draft_id[..8.min(draft.draft_id.len())]
+        );
         self.journal.upsert_and_persist(op.clone())?;
         Ok(op)
     }
@@ -5733,6 +5848,8 @@ pub async fn dispatch_taskmarket_action(
         }
         SharedTaskmarketAction::HighlightedTasks(p) => {
             let caller_auth = p.caller_auth;
+            let active_chain = c.config.chain_id;
+            let tap_ok = c.local_tap_state().0;
             let mut raw_items = Vec::new();
             let mut failure: Option<TaskmarketError> = None;
             for link in HIGHLIGHTED_TASK_LINKS {
@@ -5741,11 +5858,75 @@ pub async fn dispatch_taskmarket_action(
                     Err(err) => failure = Some(err),
                 }
             }
-            if raw_items.is_empty() && let Some(err) = failure { return Err(err.into()); }
-            let raw = Value::Array(raw_items);
-            let tasks = parse_rich_task_list_with_tap(&raw, Utc::now(), c.local_tap_state().0);
-            let mut out = if ctx.include_raw_in_highlighted { json!({ "tasks": tasks, "raw": raw }) } else { json!({ "tasks": tasks }) };
-            if failure.is_some() && let Some(o) = out.as_object_mut() { o.insert("error".into(), json!("Some highlighted tasks could not be loaded.")); }
+            let now = Utc::now();
+            let mut tasks: Vec<RichTaskSummary> =
+                parse_rich_task_list_with_tap(&Value::Array(raw_items.clone()), now, tap_ok)
+                    .into_iter()
+                    .filter(|t| {
+                        t.chain_id == Some(active_chain)
+                            && is_task_open_and_active(t)
+                            && !t.brief_safety.flagged
+                    })
+                    .collect();
+            let mut raw_out = Value::Array(raw_items);
+            if tasks.is_empty() {
+                let eff = c.resolve_read_auth(caller_auth.as_ref());
+                let filter = TaskFilter {
+                    chain_id: Some(active_chain),
+                    status: Some("open".into()),
+                    limit: Some(25),
+                    ..TaskFilter::default()
+                };
+                match c.build_adapter(0)?.list_tasks(&filter, eff.as_ref()).await {
+                    Ok(browse_raw) => {
+                        let mut live: Vec<RichTaskSummary> =
+                            parse_rich_task_list_with_tap(&browse_raw, now, tap_ok)
+                                .into_iter()
+                                .filter(|t| {
+                                    t.chain_id == Some(active_chain)
+                                        && is_task_open_and_active(t)
+                                        && !t.brief_safety.flagged
+                                })
+                                .collect();
+                        live.sort_by(|a, b| {
+                            let ra = if a.net_reward_micro_usd > 0 {
+                                a.net_reward_micro_usd
+                            } else {
+                                a.reward_micro_usd
+                            };
+                            let rb = if b.net_reward_micro_usd > 0 {
+                                b.net_reward_micro_usd
+                            } else {
+                                b.reward_micro_usd
+                            };
+                            rb.cmp(&ra).then_with(|| a.id.cmp(&b.id))
+                        });
+                        live.truncate(3);
+                        tasks = live;
+                        raw_out = browse_raw;
+                        failure = None;
+                    }
+                    Err(err) if failure.is_none() => return Err(err.into()),
+                    Err(_) => {
+                        if let Some(err) = failure {
+                            return Err(err.into());
+                        }
+                    }
+                }
+            }
+            let mut out = if ctx.include_raw_in_highlighted {
+                json!({ "tasks": tasks, "raw": raw_out })
+            } else {
+                json!({ "tasks": tasks })
+            };
+            if failure.is_some()
+                && let Some(o) = out.as_object_mut()
+            {
+                o.insert(
+                    "error".into(),
+                    json!("Some highlighted tasks could not be loaded."),
+                );
+            }
             out
         }
         SharedTaskmarketAction::ListSubmissions(p) => c.list_submissions_and_verify(&p.task_id, p.caller_auth.as_ref()).await?,

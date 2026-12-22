@@ -31,9 +31,9 @@ use uuid::Uuid;
 
 use self::catalog::{LocalPickerModel, MissingModelRecommendation, ROUTE_CATALOG, route_by_id};
 use self::execution_guest::{
-    CheckOutcome, CheckPlan, CheckPlanSummary, CheckRecipe, CheckReport, ExecutionGuestController,
-    ExecutionGuestStatus, GuestLaunchOutcome, GuestRuntimeProbe, build_workspace_approval_binding,
-    effective_compare_original, format_command_line,
+    CheckOutcome, CheckPlan, CheckPlanSummary, CheckReceipt, CheckRecipe, CheckReport,
+    ExecutionGuestController, ExecutionGuestStatus, GuestLaunchOutcome, GuestRuntimeProbe,
+    build_workspace_approval_binding, effective_compare_original, format_command_line,
 };
 use self::gate_store::{
     GateRecordEntry, GateRecordKind, GateSessionRetention, GateStoreStatus, HostGateStore,
@@ -3061,6 +3061,19 @@ impl DesktopService {
         let probe = GuestRuntimeProbe::probe(&data_dir);
         let mut g = self.lock_inner();
         apply_execution_guest_probe_locked(&mut g, probe)
+    }
+
+    /// Boots a live disposable NIC-less Linux MicroVM probe to confirm virtualization, pinned
+    /// kernel/initrd, guest init, and vsock handshake start cleanly on this host.
+    pub async fn workspace_verify_execution_guest(&self) -> Result<CheckReceipt, String> {
+        let data_dir = active_data_dir(&self.lock_inner());
+        let receipt = execution_guest::run_execution_guest_selftest(&data_dir).await?;
+        let probe = GuestRuntimeProbe::probe(&data_dir);
+        let mut g = self.lock_inner();
+        let _ = apply_execution_guest_probe_locked(&mut g, probe);
+        g.workspace_agent.execution_guest.mark_selftest_verified();
+        broadcast_workspace_update(&mut g, None);
+        Ok(receipt)
     }
 
     pub fn workspace_agent_snapshot(&self) -> WorkspaceAgentSnapshot {

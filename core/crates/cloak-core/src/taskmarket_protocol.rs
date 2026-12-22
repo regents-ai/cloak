@@ -1606,8 +1606,13 @@ impl TaskmarketController {
             "Switch Taskmarket to Base Mainnet (8453) to deposit USDC into Private Funds.",
             "Switch to Base Mainnet", "SWITCH_TASKMARKET_NETWORK",
         );
-        let bal_fee = balance_shortfall(input.required_fee_micro_usd, false);
-        let bal_submit = (input.submit_requires_payment != Some(false)).then(|| bal_fee.clone()).flatten();
+        let task_actionable_on_chain = chain.is_none() && expired.is_none() && closed.is_none();
+        let bal_fee = task_actionable_on_chain
+            .then(|| balance_shortfall(input.required_fee_micro_usd, false))
+            .flatten();
+        let bal_submit = (task_actionable_on_chain && input.submit_requires_payment != Some(false))
+            .then(|| bal_fee.clone())
+            .flatten();
         let bal_post = balance_shortfall(
             input.required_escrow_micro_usd.saturating_add(input.required_fee_micro_usd),
             true,

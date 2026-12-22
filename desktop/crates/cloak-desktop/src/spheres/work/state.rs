@@ -295,15 +295,14 @@ pub(crate) struct TaskmarketUiState {
 
 impl TaskmarketUiState {
     #[cfg(feature = "pack-work-markets")]
-    pub(super) fn highlighted_summary(&self) -> String {
-        let networks = TASKMARKET_NETWORKS
+    pub(super) fn highlighted_summary(&self, active_chain_id: u64) -> String {
+        let net = TASKMARKET_NETWORKS
             .iter()
-            .filter(|n| !n.is_testnet)
+            .find(|n| n.chain_id == active_chain_id)
             .map(|n| format!("{} ({} · {})", n.display_name, n.chain_id, n.token_symbol))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let count = Format::plural(self.highlighted_rows.len(), "listing", "listings");
-        format!("{count} loaded · {networks}")
+            .unwrap_or_else(|| format!("Chain {active_chain_id}"));
+        let count = Format::plural(self.highlighted_rows.len(), "open listing", "open listings");
+        format!("{count} on {net}")
     }
 
     #[cfg(feature = "pack-work-markets")]
@@ -2239,7 +2238,7 @@ impl WorkWorkbenchView {
     }
 
     #[cfg(feature = "pack-work-markets")]
-    fn run_taskmarket_fetch(&mut self, op: TaskmarketFetchOp, cx: &mut Cx) {
+    pub(super) fn run_taskmarket_fetch(&mut self, op: TaskmarketFetchOp, cx: &mut Cx) {
         let Some(snap) = self.visible_snapshot(cx) else {
             return;
         };
