@@ -55,6 +55,7 @@ struct SiwaStateSnapshot {
 }
 
 pub struct AgentHomeSnapshot {
+    pub peers: super::peer_bridge::PeerBridgeSummary,
     pub live: AgentHomePosture,
     pub epoch: PolicyEpochFileView,
     pub policy_epoch_error: Option<String>,
@@ -403,6 +404,7 @@ impl DesktopService {
             let shielded_proposals = checked_shielded_path(dir)
                 .map(|p| ShieldedGrantLedger::read_only_pending_proposals(&p))
                 .unwrap_or_default();
+            let peers = super::peer_bridge::handoff_summary(dir, epoch.policy_epoch);
             let (mut jobs, jobs_error) = split_res(read_jobs(dir));
             let (receipts, receipts_error) = split_res(
                 storage::reject_symlink_path(&dir.join("job-records"))
@@ -427,6 +429,7 @@ impl DesktopService {
                 }
             }
             Some(AgentHomeSnapshot {
+                peers,
                 live,
                 epoch,
                 policy_epoch_error,

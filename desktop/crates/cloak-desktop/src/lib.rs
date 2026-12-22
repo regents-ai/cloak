@@ -17,11 +17,13 @@ pub mod spheres;
 pub mod state;
 pub mod updater;
 pub mod window_frame;
+mod window_menu;
 pub mod workspace;
 
-pub use spheres::chat::saved_work::{install_window_actions, request_quit};
+pub use spheres::chat::saved_work::request_quit;
 pub use state::{
     AppSession, ChatStore, CloakSphere, FundsStore, HostReadOnlyStore, InboxStore, LocalSubTab,
     LocalWorkIntegration, PreferencesStore, ReviewSession,
 };
+pub use window_menu::install_window_actions;
 pub use workspace::WorkspaceWindow;

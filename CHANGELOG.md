@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Use native window and chat menus, inspect peer handoffs separately from approvals, and try masking locally. Model sources and wallet and Antseed status now reflect the selected items.
 - Recover interrupted reservations when the app starts so opening Nanocode later cannot reclassify an active request.
 - Local model pickers now share one flow across platforms. Linux explains when Agent isolation is unavailable and keeps the draft.
 - Added Dolphin to Cloud, Chat and Connected Apps, including its model list and network activity.

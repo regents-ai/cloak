@@ -322,6 +322,16 @@ fn rail_website(rail: Rail) -> Option<&'static str> {
     })
 }
 
+fn wallet_runtime_gap(st: &PfState) -> Option<&'static str> {
+    if st.runtime.status_gen.is_some() && !st.runtime.status_loaded {
+        Some("Checking wallet status…")
+    } else if st.runtime.status_loaded && !st.wallet_sidecar_ready() {
+        Some("Wallet unavailable. Check its status in Vault & Seed.")
+    } else {
+        None
+    }
+}
+
 fn ppv2_readiness_hint(
     p: RailPanel<'_>,
     ctx: &ShieldedPoolCtx,
@@ -340,7 +350,8 @@ fn ppv2_readiness_hint(
         );
     }
     if !ctx.conn {
-        return (false, false, "Open a wallet on this network.".into());
+        let msg = wallet_runtime_gap(p.state).unwrap_or("Open a wallet on this network.");
+        return (false, false, msg.into());
     }
     match p.state.wallet_views.pending {
         Some((WalletRead::Prepare, _)) => {
@@ -625,6 +636,17 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         self.w.break_ui_mode(self.cx)
     }
 
+    fn wallet_open_cta(&self, chain: &str) -> (String, bool) {
+        match wallet_runtime_gap(self.p.state) {
+            Some(msg) => (msg.into(), false),
+            None => (format!("Open your {chain} wallet in Vault & Seed."), true),
+        }
+    }
+
+    fn open_vault_btn(&self, id: &'static str) -> Button {
+        self.modal(id, "Open Vault & Seed…", true, Modal::SeedRecovery)
+    }
+
     fn ro(
         &self,
         id: impl Into<SharedString>,
@@ -677,7 +699,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             ensure_window_inputs(w, cx, &t.window_id);
             t.pf_update(cx, |s| s.focus_modal(m));
         });
-        Btn::act(id, lbl, if prim { Btn::Primary } else { Btn::Ghost }, cb)
+        let kind = if prim { Btn::Primary } else { Btn::Ghost };
+        Btn::of(id, lbl, kind, self.p.session.locked, cb)
     }
 
     fn stage(
@@ -1042,12 +1065,17 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             "Enter a positive amount with up to eight decimal places.",
             "Enter a positive amount in the source asset’s units.",
         );
+        let gap = wallet_runtime_gap(st);
+        let open_wallet = !fixture
+            && self.p.policy.network_allowed
+            && self.mode() == BreakUiMode::Normal
+            && st.runtime.chain_id != Some(src.chain_id());
         let hint = if !self.p.policy.network_allowed {
             Some(self.p.policy.headline.as_str())
         } else if !fixture && self.mode() != BreakUiMode::Normal {
             Some("Leave the preview to request a wallet quote.")
-        } else if !fixture && st.runtime.chain_id != Some(src.chain_id()) {
-            Some("Open the source wallet in Vault & Seed.")
+        } else if open_wallet {
+            Some(gap.unwrap_or("Open the source wallet in Vault & Seed."))
         } else if !ai && fixture && src == dst {
             Some("Choose different assets for the swap.")
         } else if amount.is_err() {
@@ -1144,7 +1172,13 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 );
             }
         };
-        let review = self.prim("pf-quote-preview", lbl, dis, on_rev);
+        let review = if open_wallet && gap.is_none() {
+            let rev = self.ghost("pf-quote-preview", lbl, dis, on_rev);
+            Btn::pair(self.open_vault_btn("pf-quote-open-vault"), rev).into_any_element()
+        } else {
+            self.prim("pf-quote-preview", lbl, dis, on_rev)
+                .into_any_element()
+        };
         let note = if fixture {
             "Fixture preview. No funds move."
         } else if live_swap && src.chain_id() == dst_chain {
@@ -1239,20 +1273,34 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         {
             pos.push(self.qr("overview-wallet-eoa", "Opened EVM Custody Address QR", &v));
         }
+        let probing = st.runtime.status_gen.is_some();
+        let preview = mode != BreakUiMode::Normal;
+        let paused = self.p.policy.requires_hard_teardown
+            || sess.locked
+            || st.sync.locked
+            || sess.offline_session_enforced
+            || st.sync.offline
+            || sess.security_profile == SecurityProfile::LocalOnly
+            || st.sync.profile == Some(SecurityProfile::LocalOnly);
         let scs = [
             ("EVM wallet", &st.runtime.all.wallet_sidecar),
             ("Zcash wallet", &st.runtime.all.zcash_sidecar),
         ];
         for (name, st_s) in scs {
-            let lbl = match st_s {
-                Some(s) if s.staged && s.verified => {
-                    pick(s.running, "Running · Verified", "Staged · Verified")
-                }
-                _ => "Not connected",
+            let (lbl, detail) = match st_s {
+                _ if preview => ("Preview", "Live wallet checks pause during preview."),
+                Some(s) if s.staged && s.verified => (
+                    pick(s.running, "Running · Verified", "Staged · Verified"),
+                    s.detail.as_str(),
+                ),
+                Some(s) => ("Not connected", s.detail.as_str()),
+                None if paused => (
+                    self.p.policy.short_human_status(),
+                    self.p.policy.detail.as_str(),
+                ),
+                None if probing => ("Checking…", "Checking wallet status…"),
+                None => ("Not connected", "Select Refresh to check the wallet."),
             };
-            let detail = st_s
-                .as_ref()
-                .map_or("Refresh to check the wallet.", |s| &s.detail);
             pos.push(Row::kv_sub(name, detail, lbl, self.cx));
         }
         let summary_val = match mode {
@@ -1290,14 +1338,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .into_iter()
             .map(|r| self.overview_rail_card(r, &pins))
             .collect();
-        let probing = st.runtime.status_gen.is_some();
-        let dis = probing
-            || sess.locked
-            || st.sync.locked
-            || sess.offline_session_enforced
-            || st.sync.offline
-            || sess.security_profile == SecurityProfile::LocalOnly
-            || st.sync.profile == Some(SecurityProfile::LocalOnly);
+        let dis = probing || paused || preview;
         let r_lbl = pick(probing, "Refreshing…", "Refresh");
         let on_ref = WorkspaceWindow::refresh_private_rails_runtime_status;
         let refresh = self.ghost("private-refresh-rails-status", r_lbl, dis, on_ref);
@@ -1365,14 +1406,18 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .as_ref()
             .map(|s| super::models::pool_summary(s, asset));
         let pv_m = format!("Preview only. Presets fill the {asset} deposit amount.");
-        let op_m = format!("Open your {chain} wallet in Vault & Seed.");
+        let (op_m, can_open) = self.wallet_open_cta(chain);
         let id_m = "Sync to check pool activity. Event counts can include repeat deposits.";
         let pool_sub = ctx.status_sub(p, true, pv_m, op_m, live_sum, id_m);
         let mut presets = UiSurface::bar();
         if live {
+            if net && !ctx.conn && can_open {
+                presets = presets.child(self.open_vault_btn("ppv2-open-vault-seed"));
+            }
             if ready.is_none_or(|r| !r.artifacts_ready) {
                 let dis =
                     !net || !ctx.conn || ctx.busy || ready.is_some_and(|r| !r.worker_available);
+                let style = if ctx.conn { Btn::Primary } else { Btn::Ghost };
                 let run = move |s: &DesktopService, sid| s.prewarm_privacy_pool(cid, sid);
                 let app = |s: &mut PfState, r: PrivacyPoolsReadiness| {
                     let done = r.artifacts_ready;
@@ -1383,7 +1428,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 };
                 presets = presets.child(self.pool_btn(
                     ("ppv2-prewarm", "Prewarming…", "Prewarm Circuits"),
-                    (WalletRead::Prewarm, Btn::Primary, dis),
+                    (WalletRead::Prewarm, style, dis),
                     ctx.session,
                     run,
                     app,
@@ -1646,9 +1691,9 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             )
         });
         let pv_m = "Preview only. Sync & Prewarm require a live unlocked wallet.".into();
-        let op_m = format!("Open your {chain} wallet in Vault & Seed to sync RAILGUN.");
+        let (op_m, can_open) = self.wallet_open_cta(chain);
         let id_m = "Sync pool over Tor to reveal private balances, notes, and POI status.";
-        let sync_sub = ctx.status_sub(p, false, pv_m, op_m, snap_sum, id_m);
+        let sync_sub = ctx.status_sub(p, false, pv_m, op_m.clone(), snap_sum, id_m);
         let art_note = match &st.preview.railgun_artifacts {
             Some(a) if a.ready => {
                 let c = Format::middle_truncate(&a.pinned_commit, 10);
@@ -1664,6 +1709,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             None => "Prewarm Groth16 circuit artifacts over Tor before proving.".into(),
         };
         let sy_dis = !net || !ctx.conn || !live || st.privacy_shield_hidden || ctx.busy;
+        let sy_style = if ctx.conn { Btn::Primary } else { Btn::Ghost };
         let run_sy = move |s: &DesktopService, sid| s.sync_railgun_pool(cid, sid);
         let app_sy = move |s: &mut PfState, snap: RailgunWalletSnapshot| {
             s.set_status(format!(
@@ -1674,7 +1720,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         };
         let sync_btn = self.pool_btn(
             ("railgun-sync-btn", "Syncing…", "Sync Pool"),
-            (WalletRead::RailgunSync, Btn::Primary, sy_dis),
+            (WalletRead::RailgunSync, sy_style, sy_dis),
             ctx.session,
             run_sy,
             app_sy,
@@ -1697,7 +1743,9 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         let tx_hint = if !net {
             p.policy.headline.clone()
         } else if live && !ctx.conn {
-            format!("Open your {chain} wallet in Vault & Seed first.")
+            op_m
+        } else if !live && ctx.amt_res.is_err() {
+            format!("Preview only. Enter a {asset} amount to preview a clear-sign review.")
         } else if let Err(ref e) = ctx.amt_res {
             format!("Enter a positive {asset} amount. {e}")
         } else if is_ozk {
@@ -1768,7 +1816,12 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                     .filter(|a| a.starts_with("0zk"))
             })
             .flatten();
-        let pair = Btn::pair(sync_btn, pw_btn);
+        let open_rg = (live && net && !ctx.conn && can_open)
+            .then(|| self.open_vault_btn("railgun-open-vault-seed"));
+        let pool_bar = UiSurface::bar()
+            .children(open_rg)
+            .child(sync_btn)
+            .child(pw_btn);
         let pg = FormPageBuilder::new("railgun-panel")
             .gap(12.)
             .standalone(sels, self.cx)
@@ -1780,7 +1833,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             )
             .bare_section("railgun-controls", self.cx)
             .row(status)
-            .sub(pool_t, sync_sub, pair, self.cx)
+            .sub(pool_t, sync_sub, pool_bar, self.cx)
             .kv("Groth16 Proving Artifacts", art_note, art_val, self.cx)
             .row(inputs)
             .selectable("railgun-tx-actions", act_t, tx_hint, tx_m, tx_bar, self.cx)
@@ -1836,6 +1889,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             || st.wallet_views.pending.is_some()
             || st.runtime.zcash_unified_address.is_none()
             || preview;
+        let off = self.p.policy.requires_hard_teardown || self.p.session.locked;
+        let seed_dis = !ready || preview || off;
         let seed_lbl = pick(
             ready,
             "Create / Restore 24-Word Seed…",
@@ -1845,12 +1900,19 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .modal(
                 "zcash-open-seed-recovery",
                 seed_lbl,
-                false,
+                st.runtime.zcash_unified_address.is_none() && !seed_dis,
                 Modal::SeedRecovery,
             )
-            .disabled(!ready);
+            .disabled(seed_dis);
         let s_ok = "Create, restore, or export encrypted 0600 Zcash backup behind fresh OS Owner Presence.";
         let s_no = "Install the SHA-256-verified Zcash runtime pack above before creating or restoring a seed.";
+        let seed_sub = if preview {
+            "Preview only. Leave preview to manage a Zcash wallet."
+        } else if off {
+            self.p.policy.detail.as_str()
+        } else {
+            pick(ready, s_ok, s_no)
+        };
         let rec_lbl = pick(
             reading(st, WalletRead::Reconcile),
             "Checking…",
@@ -1883,7 +1945,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .bare_section("zcash-controls", self.cx)
             .row(status)
             .row(pack)
-            .sub(seed_t, pick(ready, s_ok, s_no), seed_btn, self.cx)
+            .sub(seed_t, seed_sub, seed_btn, self.cx)
             .view_action("Note Recovery & Reconcile", rec_s, rec_act, rec_cb, self.cx);
         let b32 = |d: &str| {
             d.bytes()
@@ -1958,13 +2020,15 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                     btn,
                     self.cx,
                 ));
-                let on_seal = self
-                    .cx
-                    .listener(|t, _, w, cx| t.open_rail(Rail::Seal, w, cx));
-                let seal_btn = Btn::ghost("pqai-crosslink-seal", "Open SEAL (Sepolia) →", on_seal);
+                let pq_act = cfg!(feature = "pack-private-crypto").then(|| {
+                    let on_seal = self
+                        .cx
+                        .listener(|t, _, w, cx| t.open_rail(Rail::Seal, w, cx));
+                    Btn::ghost("pqai-crosslink-seal", "Open SEAL (Sepolia) →", on_seal)
+                });
                 let msg = "PQAI Ethereum hegota-devnet-0 / EIP-8182 / leanPCS frame signing is locked \
                            off mainnet; upstream ZK-WHIR over GF(2^128) remains research-stage.";
-                (msg, pq, Some(seal_btn))
+                (msg, pq, pq_act)
             }
             Rail::GnosisVpn => {
                 let tor = pick(
@@ -1982,22 +2046,32 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                     ),
                     ("Network Boundary", bound.into()),
                 ];
-                let act = rail_website(rail).map(|url| {
-                    let cb = self
-                        .cx
-                        .listener(move |t, _, w, cx| t.review_rail_website(url, w, cx));
-                    Btn::ghost("pf-unavail-site-gnosis-vpn", "Review Documentation…", cb)
-                });
                 let msg = "Gnosis VPN HOPR mixnet tunnel requires signed gnosis_vpn-{ctl,root,worker} \
                            daemon binaries and All modes posture; Private Funds Tor remains independent.";
-                (msg, r, act)
+                (msg, r, None)
             }
-            _ => (
-                "This integration is unavailable in the current build.",
-                Vec::new(),
-                None,
-            ),
+            _ => {
+                let spec = rail.spec();
+                let r = vec![
+                    ("Network", spec.network_label.into()),
+                    ("Privacy", spec.privacy_disclosure.into()),
+                ];
+                ("Available in the optional private-crypto pack.", r, None)
+            }
         };
+        let action = action.or_else(|| {
+            rail_website(rail).map(|url| {
+                let id = if rail == Rail::GnosisVpn {
+                    "pf-unavail-site-gnosis-vpn".to_owned()
+                } else {
+                    format!("pf-unavail-site-{}", rail.key())
+                };
+                let cb = self
+                    .cx
+                    .listener(move |t, _, w, cx| t.review_rail_website(url, w, cx));
+                Btn::ghost(id, "Review Documentation…", cb)
+            })
+        });
         self.w
             .build_unavailable_rail_page(rail, status_rows, reason, rows, action, self.cx)
     }
@@ -2166,7 +2240,10 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
         );
         let ok_tag = pick(pol.allowed_within_policy, "Policy OK", "Escalation");
         let pol_tag = pick(amt.is_err(), "Enter Amount", ok_tag);
-        let ld_dis = !self.p.policy.network_allowed || loading || safe_res.is_err();
+        let ld_dis = !self.p.policy.network_allowed
+            || loading
+            || safe_res.is_err()
+            || self.w.is_any_break_ui_active(self.cx);
         let ld_lbl = pick(loading, "Loading Tor…", "Load Safe State");
         let ld_act = ("signer-load-safe-state", ld_lbl, Btn::Ghost, ld_dis);
         let ms_t = "Gnosis Safe v1.4.1 MultiSendCallOnly (inner DELEGATECALL blocked)";
@@ -2343,6 +2420,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
     fn panel_native_signer(&mut self) -> Stateful<Div> {
         use NativeSignerSubTab::*;
         let st = self.p.state;
+        let hide = st.privacy_shield_hidden || self.p.session.locked;
         let body: AnyElement = match st.preview.signer_sub_tab {
             Allowances => {
                 let n = allowances_for_mode(&st.allow.items, self.mode()).len();
@@ -2376,7 +2454,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                         "Target: {}\nJCS SHA-256: {}",
                         p.target_display, p.plan_jcs_sha256
                     );
-                    extras.push(self.ro("signer-hw-clearsign-digest", t, v, &p.amount_display));
+                    let amt = mask_if_shielded(&p.amount_display, hide);
+                    extras.push(self.ro("signer-hw-clearsign-digest", t, v, amt));
                 }
                 if let Some(l) = self.w.service.list_clear_sign_outcomes().first() {
                     let tx = l
@@ -2385,13 +2464,15 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                         .map(|h| format!(" · {}", Format::middle_truncate(h, 14)))
                         .unwrap_or_default();
                     let t = format!("Latest Live Outcome · {}", l.headline);
-                    let v = format!("{:?} · {}{tx}", l.outcome, l.detail);
-                    extras.push(self.ro("signer-last-live-outcome", t, v, &l.amount_display));
+                    let v = format!("{} · {}{tx}", l.outcome.label(), l.detail);
+                    let amt = mask_if_shielded(&l.amount_display, hide);
+                    extras.push(self.ro("signer-last-live-outcome", t, v, amt));
                 }
                 if let Some(l) = st.dry_run_records.first() {
                     let t = format!("Latest Dry-Run Receipt · {}", l.headline);
                     let v = format!("{} · {}", l.id, l.detail);
-                    extras.push(self.ro("signer-last-dryrun-receipt", t, v, &l.amount_display));
+                    let amt = mask_if_shielded(&l.amount_display, hide);
+                    extras.push(self.ro("signer-last-dryrun-receipt", t, v, amt));
                 }
                 let hw_btn = self.modal(
                     "signer-open-hw-btn",
@@ -2768,12 +2849,22 @@ impl WorkspaceWindow {
         self.switch_private_rail(rail, window, cx);
     }
 
-    fn rail_status(&self, st: &PfState, rail: Rail) -> (&'static str, NoticeTone, String, bool) {
+    fn rail_status(
+        &self,
+        st: &PfState,
+        rail: Rail,
+        preview: bool,
+    ) -> (&'static str, NoticeTone, String, bool) {
         let ov = st.active_rail == Rail::Overview;
         let p = self
             .service
             .evaluate_rail_posture(rail, false, false, false);
         let (badge, tone, detail) = match st.rail_runtime_status(rail) {
+            _ if preview => (
+                "Preview",
+                NoticeTone::InfoBlue,
+                "Live status checks pause during preview.".into(),
+            ),
             _ if !p.network_allowed => (p.short_human_status(), NoticeTone::Neutral, p.detail),
             Some(rt) => {
                 use RailConnectionState as C;
@@ -2799,13 +2890,18 @@ impl WorkspaceWindow {
                     detail,
                 )
             }
+            None if st.runtime.status_gen.is_some() => (
+                "Checking…",
+                NoticeTone::InfoBlue,
+                "Checking wallet and rail status…".into(),
+            ),
             None => (
                 "Not connected",
                 NoticeTone::Neutral,
                 rail.spec().summary.to_owned(),
             ),
         };
-        (badge, tone, detail, p.requires_hard_teardown)
+        (badge, tone, detail, p.requires_hard_teardown || preview)
     }
 
     pub(super) fn rail_runtime_status_row(
@@ -2814,7 +2910,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rail = st.active_rail;
-        let (badge, tone, detail, teardown) = self.rail_status(st, rail);
+        let preview = self.is_any_break_ui_active(cx);
+        let (badge, tone, detail, teardown) = self.rail_status(st, rail, preview);
         let probing = st.runtime.status_gen.is_some();
         let cb = move |t: &mut Self, cx: &mut Context<Self>| {
             if rail == Rail::PrivacyPoolsV2 {
@@ -2826,7 +2923,7 @@ impl WorkspaceWindow {
             format!("pf-rail-refresh-{}", rail.key()),
             pick(probing, "Checking…", "Refresh"),
         );
-        let dis = probing || teardown || st.sync.locked;
+        let dis = probing || teardown || preview || st.sync.locked || self.session.read(cx).locked;
         let act = Btn::view(id, lbl, Btn::Ghost, dis, cb, cx);
         let right = Btn::pair(StatusPill::label(badge, tone, cx), act);
         Row::sub(rail.spec().title, detail, right, cx)

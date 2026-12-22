@@ -1,9 +1,9 @@
 //! Settings has its own window in the desktop app. Embedded workspaces render the same page inline.
 use super::{SettingsGlobal, SettingsSphereSurface};
-use crate::spheres::chat::saved_work::CloseWindow;
 use crate::window_frame::{
     WindowFrameSpec, attach_window_frame_persistence, load_clamped_window_bounds,
 };
+use crate::window_menu::CloseWindow;
 use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::SettingsSubRoute;
 use gpui_kit::*;

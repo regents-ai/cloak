@@ -10,9 +10,9 @@ use cloak_desktop_service::{
 #[cfg(feature = "pack-private-crypto")]
 use cloak_ui_kit::Row;
 use cloak_ui_kit::{
-    BrandLogo, BrandMark, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone,
-    PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
-    UiSurface, VirtualList,
+    BrandLogo, BrandMark, BreakUiMode, Btn, EmptyState, FormPageBuilder, Format, LucideIcon,
+    NavRow, NoticeTone, PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell,
+    StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -328,10 +328,11 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn render_terms_gate(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let accept = Btn::act(
+        let accept = Btn::of(
             "private-terms-accept",
             "Accept & Continue",
             Btn::Primary,
+            self.is_any_break_ui_active(cx),
             cx.listener(|this, _, w, cx| {
                 let wid = this.window_id.clone();
                 update_window_state(cx, &wid, |s| s.terms_accepted = true);
@@ -403,7 +404,7 @@ impl WorkspaceWindow {
         let (pill_text, pill_tone) = if sess.offline_session_enforced {
             ("Offline Session", T::LocalOnly)
         } else if sess.security_profile == SecurityProfile::LocalOnly {
-            ("Local Only · Teardown", T::LocalOnly)
+            ("Local Only", T::LocalOnly)
         } else if sess.locked {
             ("Locked", T::Caution)
         } else {
@@ -494,6 +495,7 @@ impl WorkspaceWindow {
             .child(StatusPill::privacy(pill_text, pill_tone, cx));
 
         use ActivePrivateModal as M;
+        let locked = sess.locked;
         let modals = [
             (
                 "private-open-seed-recovery",
@@ -515,18 +517,20 @@ impl WorkspaceWindow {
             cx,
         );
         let actions = UiSurface::row_wrap()
-            .child(Btn::act(
+            .child(Btn::of(
                 "private-open-boundless-tour",
                 "Base & Tempo Tour",
                 Btn::Ghost,
+                locked,
                 cx.listener(|t, _, w, cx| t.open_boundless_tour_dialog(w, cx)),
             ))
             .child(shield)
             .children(modals.map(|(id, label, modal)| {
-                Btn::act(
+                Btn::of(
                     id,
                     label,
                     Btn::Ghost,
+                    locked,
                     cx.listener(move |this, _: &ClickEvent, w, cx| {
                         ensure_window_inputs(w, cx, &this.window_id);
                         let scan = with_window_state(cx, &this.window_id, |s| {
@@ -540,10 +544,11 @@ impl WorkspaceWindow {
                     }),
                 )
             }))
-            .child(Btn::act(
+            .child(Btn::of(
                 "private-lock-wipe",
                 "Lock & Wipe",
                 Btn::Danger,
+                locked,
                 cx.listener(|this, _, w, cx| {
                     this.evict_private_funds_qr_slot(cx);
                     this.clear_rail_secrets("Private Funds Lock & Wipe", cx);
@@ -577,6 +582,9 @@ impl WorkspaceWindow {
     }
 
     pub(super) fn probe_private_funds_tor_circuit(&mut self, cx: &mut Context<Self>) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         let live = match self.service.snapshot() {
             Ok(s) => s,
             Err(err) => {
@@ -674,10 +682,11 @@ impl WorkspaceWindow {
             && !sess.tor_available
         {
             let p = st.tor_probe_gen.is_some();
+            let dis = p || self.is_any_break_ui_active(cx);
             Some(Btn::v_primary(
                 "private-start-tor",
                 Format::pick(p, "Checking Tor…", "Check Tor"),
-                p,
+                dis,
                 Self::probe_private_funds_tor_circuit,
                 cx,
             ))
@@ -718,10 +727,24 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (total, active_rail, weak_self) = (rows.len(), st.active_rail, cx.weak_entity());
-        let empty_sub: SharedString = if st.filter_query.is_empty() {
-            "Attach a verified custody sidecar to inspect live entries.".into()
-        } else {
+        let empty_sub: SharedString = if !st.filter_query.is_empty() {
             format!("No entries match \"{}\".", st.filter_query).into()
+        } else if self.break_ui_mode(cx) != BreakUiMode::Normal {
+            "Preview empty state. Leave preview for live entries.".into()
+        } else if st.sync.locked
+            || st.sync.offline
+            || st.sync.profile == Some(SecurityProfile::LocalOnly)
+        {
+            "Paused while locked, offline, or in Local only.".into()
+        } else if matches!(
+            active_rail,
+            PrivateFundsRailId::Overview | PrivateFundsRailId::PqaiEthereum
+        ) {
+            active_rail.spec().summary.into()
+        } else if st.wallet_sidecar_ready() {
+            "Sync this rail or record a review to see entries here.".into()
+        } else {
+            "Open a wallet in Vault & Seed or refresh status.".into()
         };
         let list_body = VirtualList::uniform_or_empty(
             format!("private-vlist-{}", active_rail.key()),

@@ -54,11 +54,12 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, EmptyState, Format, MeterCard, NoticeTone, PageHeader, PostureBanner,
-    PrivacyBadgeTone, Row, SectionTabs, StatusPill, UiSurface,
+    BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, MeterCard, NoticeTone,
+    PageHeader, PostureBanner, PrivacyBadgeTone, Row, SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::InputState, v_flex};
+use gpui_kit::component::{Sizable as _, button::ButtonVariants as _, popover::Popover};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -678,6 +679,7 @@ impl WorkspaceWindow {
         let active_cat = ui.model_category;
         let active_studio = ui.studio_tab;
         let active_dl = ui.active_download.as_ref().map(ActiveModelDownload::view);
+        let active_dl_name = ui.active_download.as_ref().map(|a| a.display_name.clone());
         let active_dl_url = ui
             .active_download
             .as_ref()
@@ -691,34 +693,61 @@ impl WorkspaceWindow {
         let is_best_fit = move |m: &LocalModelEntry| {
             best_abliterated_id == Some(m.id.as_str()) && ram >= m.min_ram_gib
         };
-        let online_ok =
-            direct_downloads_allowed(sess.security_profile, sess.offline_session_enforced);
-        let picker_models = self.service.workspace_agent_snapshot().local_models;
+        let (profile, offline) = (sess.security_profile, sess.offline_session_enforced);
+        let online_ok = direct_downloads_allowed(profile, offline);
+        let policy = (profile, offline, sess.locked);
+        let agent_snap = self.service.workspace_agent_snapshot();
+        let selected_model = agent_snap
+            .active_thread
+            .as_deref()
+            .and_then(|t| t.selected_model_id.clone())
+            .or_else(|| ui.selected_model_id.clone());
         let mut live_models =
             build_local_model_catalog(&host.local_models, &ui.observed_model_statuses, &hw);
-        append_adopted_local_models(&mut live_models, &picker_models);
+        append_adopted_local_models(&mut live_models, &agent_snap.local_models);
         let all_models = apply_models_break_ui(live_models, break_mode);
         let mut cat_models: Vec<LocalModelEntry> = all_models
             .iter()
             .filter(|m| model_matches_category(m, active_cat))
             .cloned()
             .collect();
-        if active_cat == ModelCategoryTab::UncensoredAbliterated {
-            let rank = |m: &LocalModelEntry| (m.min_ram_gib <= ram, is_best_fit(m));
-            cat_models.sort_by(|a, b| {
-                rank(b)
-                    .cmp(&rank(a))
-                    .then_with(|| b.working_memory_gb.total_cmp(&a.working_memory_gb))
-            });
-        }
+        let is_dl = |m: &LocalModelEntry| {
+            active_dl
+                .as_ref()
+                .is_some_and(|d| d.matches_model(&m.id, m.pinned_catalog_id.as_deref()))
+        };
+        let uncensored = active_cat == ModelCategoryTab::UncensoredAbliterated;
+        let rank = |m: &LocalModelEntry| {
+            (
+                m.installed,
+                is_model_selected(m, selected_model.as_deref()),
+                is_dl(m),
+                m.has_partials,
+                m.min_ram_gib <= ram,
+                m.recommended_for_host,
+                uncensored && is_best_fit(m),
+            )
+        };
+        cat_models.sort_by(|a, b| {
+            let ord = rank(b).cmp(&rank(a));
+            if ord.is_eq() && uncensored {
+                b.working_memory_gb.total_cmp(&a.working_memory_gb)
+            } else {
+                ord
+            }
+        });
         let recommended = all_models.iter().find(|m| m.recommended_for_host);
         let models_dir = self.local_models_dir();
-        let cross_tab_dl = active_dl.as_ref().filter(|dl| {
-            !cat_models
-                .iter()
-                .any(|m| dl.matches_model(&m.id, m.pinned_catalog_id.as_deref()))
-        });
+        let cross_tab_dl = active_dl
+            .as_ref()
+            .filter(|_| !recommended.is_some_and(is_dl) && !cat_models.iter().any(is_dl));
         let installed_count = all_models.iter().filter(|m| m.installed).count();
+        let (mode_label, posture_tone) = download_mode(profile, offline);
+        let posture_label = if online_ok {
+            "Direct HTTPS downloads enabled".into()
+        } else {
+            format!("{mode_label} · Downloads paused")
+        };
         let header = PageHeader::new("Local Models")
             .subtitle(format!(
                 "{} · {} GB RAM · {} · {} installed",
@@ -727,18 +756,7 @@ impl WorkspaceWindow {
                 hw.os_label,
                 Format::plural(installed_count, "model", "models"),
             ))
-            .posture(
-                Format::pick(
-                    online_ok,
-                    "Direct HTTPS downloads enabled",
-                    "Zero external egress",
-                ),
-                if online_ok {
-                    PrivacyBadgeTone::PrivateCloud
-                } else {
-                    PrivacyBadgeTone::LocalOnly
-                },
-            )
+            .posture(posture_label, posture_tone)
             .render(cx);
         let reveal_btn = Btn::of(
             "models-reveal-overrides",
@@ -794,30 +812,30 @@ impl WorkspaceWindow {
         });
         let blocked_label = ui.blocked_download_label.clone();
         let observed_models = ui.observed_model_statuses.clone();
-        let selected_model = ui.selected_model_id.clone();
         let models_scroll = ui.models_scroll.clone();
-        let rec_card = recommended.map(|rec| {
-            render_recommended_model_card(
-                rec,
-                ram,
-                active_dl.as_ref(),
-                online_ok,
-                blocked_label.as_deref(),
-                &sess,
+        let mode_bar = (!online_ok && !sess.locked).then(|| {
+            render_inline_mode_switch_bar(
+                "models-top-mode-switch-bar",
+                blocked_label.as_deref().unwrap_or("Local model downloads"),
+                profile,
+                offline,
                 cx,
             )
         });
+        let rec_card = recommended
+            .map(|rec| render_recommended_model_card(rec, ram, active_dl.as_ref(), policy, cx));
         let cross_card = cross_tab_dl.map(|dl| {
             let cancel = Btn::of(
                 "models-cross-tab-cancel",
-                "Cancel",
+                Format::pick(dl.cancelling, "Cancelling…", "Cancel"),
                 Btn::Ghost,
-                dl.cancelling,
+                dl.cancelling || sess.locked,
                 cx.listener(|t, _, _, cx| t.cancel_active_model_download(cx)),
             );
+            let title = active_dl_name.clone().unwrap_or_else(|| dl.spec_id.clone());
             UiSurface::card("models-cross-tab-download", cx)
                 .gap_1()
-                .child(Row::custom(dl.spec_id.clone(), None, cancel, cx))
+                .child(Row::custom(title, None, cancel, cx))
                 .child(render_active_download_progress(dl, cx))
                 .when_some(active_dl_url, |c, url| {
                     c.child(render_wrapped_url_row(
@@ -840,9 +858,13 @@ impl WorkspaceWindow {
             let render_card = move |model: &LocalModelEntry, cx: &mut Context<Self>| {
                 render_model_row_card(
                     model,
-                    (ram, is_best_fit(model)),
+                    (
+                        ram,
+                        is_best_fit(model),
+                        is_model_selected(model, selected_model.as_deref()),
+                    ),
                     active_dl.as_ref(),
-                    selected_model.as_deref(),
+                    policy,
                     &observed_models,
                     &models_dir,
                     cx,
@@ -856,7 +878,7 @@ impl WorkspaceWindow {
                     .child(render_virtual_rows(
                         "models-virtual-list",
                         rows.len(),
-                        if narrow_320 { 384.0 } else { 280.0 },
+                        if narrow_320 { 264.0 } else { 208.0 },
                         380.0,
                         &models_scroll,
                         cx,
@@ -875,6 +897,7 @@ impl WorkspaceWindow {
             .child(reveal_btn)
             .children(override_el)
             .children(return_bar)
+            .children(mode_bar)
             .children(rec_card)
             .children(
                 show_mlx
@@ -899,7 +922,7 @@ impl WorkspaceWindow {
                 "Model Studio, KV Cache & Local Engines",
                 Some(
                     "Inspect local GGUF/HF repos, fine-tune LoRA adapters, shred KV cache, manage \
-                      Apple Silicon MLX runtimes, or scan loopback servers."
+                     local runtimes, or scan loopback servers."
                         .into(),
                 ),
                 cx,
@@ -966,6 +989,9 @@ impl WorkspaceWindow {
                     ),
                     cx,
                 )];
+                let (p, off) = (sess.security_profile, sess.offline_session_enforced);
+                let mode = download_mode(p, off).0;
+                let blocked_tip = (!online_ok).then(|| blocked_download_reason(p, off));
                 for row in pinned_unfiltered_lora_rows() {
                     let aid = &row.adapter.id;
                     let installed = ui
@@ -1000,6 +1026,8 @@ impl WorkspaceWindow {
                             "{} ({sz}{scale}) · {prog} · Applies to: {models}",
                             Format::pick(cancelling, "Cancelling download", "Downloading")
                         )
+                    } else if !online_ok {
+                        format!("{sz}{scale} · Paused in {mode} · Applies to: {models}")
                     } else {
                         format!("{sz}{scale} · SHA-256 pinned · Applies to: {models}")
                     };
@@ -1011,7 +1039,7 @@ impl WorkspaceWindow {
                             bid,
                             Format::pick(cancelling, "Cancelling…", "Cancel"),
                             Btn::Danger,
-                            cancelling,
+                            cancelling || sess.locked,
                             cx.listener(|t, _, _, cx| t.cancel_active_model_download(cx)),
                         )
                     } else {
@@ -1019,12 +1047,13 @@ impl WorkspaceWindow {
                         Btn::of(
                             bid,
                             format!("Install ({sz})"),
-                            active_button_style(lora_unfiltered),
-                            sess.locked,
+                            active_button_style(lora_unfiltered && online_ok),
+                            sess.locked || !online_ok,
                             cx.listener(move |t, _, _, cx| {
                                 t.handle_unfiltered_lora_download(&adapter, &name, cx);
                             }),
                         )
+                        .when_some(blocked_tip.clone(), |b, tip| b.tooltip(tip))
                     };
                     rows.push(Row::sub(row.display_name.clone(), sub, act, cx));
                 }
@@ -3593,18 +3622,78 @@ pub(super) fn model_card(
     UiSurface::titled_card(id, title, Some(subtitle.into()), None, cx)
 }
 
+fn download_mode(profile: SecurityProfile, offline: bool) -> (&'static str, PrivacyBadgeTone) {
+    match (offline, profile) {
+        (true, _) => ("Offline Session", PrivacyBadgeTone::LocalOnly),
+        (false, SecurityProfile::PrivateCloud) => ("Direct HTTPS", PrivacyBadgeTone::PrivateCloud),
+        (false, SecurityProfile::AnonCloud) => ("Anon cloud", PrivacyBadgeTone::AnonymousTor),
+        (false, SecurityProfile::LocalOnly) => ("Local only", PrivacyBadgeTone::LocalOnly),
+    }
+}
+
+fn is_model_selected(m: &LocalModelEntry, selected_id: Option<&str>) -> bool {
+    selected_id.is_some_and(|sel| sel == m.id || m.pinned_catalog_id.as_deref() == Some(sel))
+}
+
+fn render_model_source_row(
+    id: impl Into<String>,
+    m: &LocalModelEntry,
+    show_inline_url: bool,
+    cx: &Context<WorkspaceWindow>,
+) -> Div {
+    let id = id.into();
+    let label = format!(
+        "Repo: {} · rev {} · {}",
+        Format::middle_truncate(&m.repo, 40),
+        Format::middle_truncate(&m.revision, 12),
+        m.license
+    );
+    if show_inline_url {
+        return render_wrapped_url_row(id, &label, &m.download_url, cx);
+    }
+    let (mut details, url) = (label.clone(), m.download_url.clone());
+    if m.pinned_files.is_empty() {
+        details.push_str(&format!("\n{url}"));
+    }
+    for f in &m.pinned_files {
+        let f_url = f.download_url(DEFAULT_HUGGINGFACE_BASE_URL);
+        let (p, sz, sha) = (&f.path, Format::bytes(f.size), &f.sha256);
+        details.push_str(&format!("\n\n{p} ({sz})\n{f_url}\nsha256: {sha}"));
+    }
+    let copy = CopySecretButton::labeled(format!("copy-url-{id}"), "Copy URL", url, false);
+    let src_lbl = Format::pick(m.pinned_files.is_empty(), "Source", "Source & SHA-256");
+    let pop = Popover::new(format!("{id}-src"))
+        .anchor(Anchor::TopRight)
+        .trigger(
+            Button::new(format!("{id}-src-btn"))
+                .xsmall()
+                .ghost()
+                .label(src_lbl)
+                .accessibility_label(format!("Source and hashes for {}", m.display_name)),
+        )
+        .content(move |_, w, cx| {
+            let text = UiSurface::selectable_mono(format!("{id}-src-text"), details.clone(), cx);
+            ConfirmSheet::clamped_scroll(format!("{id}-src-scroll"), w)
+                .w((w.viewport_size().width - px(32.)).min(px(360.)))
+                .child(text)
+        });
+    UiSurface::bar()
+        .justify_between()
+        .child(UiSurface::quiet(label, cx).flex_1().min_w(px(140.)))
+        .child(Btn::pair(pop, copy))
+}
+
 fn render_recommended_model_card(
     rec: &LocalModelEntry,
     host_ram_gib: u32,
     active_dl: Option<&ActiveDownloadView>,
-    online_ok: bool,
-    blocked_label: Option<&str>,
-    session: &crate::state::AppSession,
+    policy: (SecurityProfile, bool, bool),
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let rec_active =
         active_dl.filter(|a| a.matches_model(&rec.id, rec.pinned_catalog_id.as_deref()));
     let fits = host_ram_gib >= rec.min_ram_gib;
+    let online_ok = direct_downloads_allowed(policy.0, policy.1);
     model_card(
         "local-models-recommended-card",
         format!("Hardware-Matched Pick · {}", rec.display_name),
@@ -3623,33 +3712,15 @@ fn render_recommended_model_card(
                 ),
                 cx,
             ))
-            .child(model_download_button(rec, rec_active, true, cx)),
+            .child(model_download_button(rec, rec_active, true, policy, cx)),
     )
-    .children(model_download_details(rec, rec_active, cx))
-    .child(render_wrapped_url_row(
+    .children(model_download_details(rec, rec_active, online_ok, cx))
+    .child(render_model_source_row(
         "recommended-model-url",
-        Format::pick(
-            rec.pinned_catalog_id.is_some(),
-            "Hugging Face download source",
-            "Hugging Face model repo (manual import)",
-        ),
-        &rec.download_url,
+        rec,
+        rec_active.is_some() || (!rec.installed && rec.has_partials),
         cx,
     ))
-    .when(!online_ok && !rec.installed, |card| {
-        let target = blocked_label.unwrap_or(Format::pick(
-            rec.pinned_catalog_id.is_some(),
-            &rec.display_name,
-            "Local model downloads",
-        ));
-        card.child(render_inline_mode_switch_bar(
-            "models-top-mode-switch-bar",
-            target,
-            session.security_profile,
-            session.offline_session_enforced,
-            cx,
-        ))
-    })
 }
 
 fn render_high_ram_abliterated_mlx_card(
@@ -3850,6 +3921,7 @@ fn model_download_button(
     m: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
     recommended: bool,
+    (profile, offline, locked): (SecurityProfile, bool, bool),
     cx: &Context<WorkspaceWindow>,
 ) -> Button {
     let (model_id, display_name) = (m.id.clone(), m.display_name.clone());
@@ -3859,33 +3931,41 @@ fn model_download_button(
         ElementId::from(format!("model-dl-{}", m.id))
     };
     let is_cancelling = active.is_some_and(|a| a.cancelling);
+    let is_pinned = m.pinned_catalog_id.is_some();
+    let online_ok = direct_downloads_allowed(profile, offline);
+    let blocked_online = !m.installed && active.is_none() && is_pinned && !online_ok;
     let label = if m.installed {
         Format::pick(m.is_external_decision, "Staged on disk", "Installed")
     } else if is_cancelling {
         "Cancelling…"
     } else if active.is_some() {
         Format::pick(recommended, "Cancel download", "Cancel")
-    } else if m.pinned_catalog_id.is_none() {
+    } else if !is_pinned {
         "Manual import"
     } else if m.has_partials {
         Format::pick(recommended, "Resume download", "Resume")
     } else {
         "Download"
     };
+    let disabled = m.installed || is_cancelling || locked || blocked_online;
     Btn::of(
         id,
         label,
-        Btn::Primary,
-        m.installed || is_cancelling,
+        active_button_style(!disabled && is_pinned),
+        disabled,
         cx.listener(move |this, _, _, cx| {
             this.handle_model_download_click(&model_id, &display_name, cx);
         }),
     )
+    .when(blocked_online, |b| {
+        b.tooltip(blocked_download_reason(profile, offline))
+    })
 }
 
 fn model_download_details(
     model: &LocalModelEntry,
     active: Option<&ActiveDownloadView>,
+    online_ok: bool,
     cx: &App,
 ) -> Option<Div> {
     if let Some(download) = active {
@@ -3894,11 +3974,13 @@ fn model_download_details(
     if model.installed || !model.has_partials || model.partial_bytes == 0 {
         return None;
     }
-    let hint = Format::pick(
-        model.pinned_catalog_id.is_some(),
-        "click Resume to continue SHA-256 verification",
-        "import or verify local files in Model Studio",
-    );
+    let hint = if model.pinned_catalog_id.is_none() {
+        "import or verify local files in Model Studio"
+    } else if !online_ok {
+        "paused by privacy mode — switch to Private cloud above to resume"
+    } else {
+        "click Resume to continue SHA-256 verification"
+    };
     Some(UiSurface::quiet(
         format!(
             "Partial download on disk: {} saved ({hint}).",
@@ -3917,19 +3999,20 @@ fn model_requirements(model: &LocalModelEntry) -> String {
 
 fn render_model_row_card(
     m: &LocalModelEntry,
-    (host_ram_gib, is_best_fit): (u32, bool),
+    (host_ram_gib, is_best_fit, is_selected): (u32, bool, bool),
     active_download: Option<&ActiveDownloadView>,
-    selected_model_id: Option<&str>,
+    policy: (SecurityProfile, bool, bool),
     observed: &BTreeMap<String, cloak_core::models::InstalledModelStatus>,
     models_dir: &Path,
     cx: &mut Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
+    let (online_ok, locked) = (direct_downloads_allowed(policy.0, policy.1), policy.2);
     let can_delete_curated = m
         .pinned_catalog_id
         .as_deref()
+        .filter(|_| !locked)
         .and_then(|pid| observed.get(pid))
-        .is_some_and(|st| st.installed);
-    let is_selected = selected_model_id == Some(m.id.as_str());
+        .is_some_and(|st| st.installed || st.has_partials || st.installed_bytes > 0);
     let fits = host_ram_gib >= m.min_ram_gib;
     let row_active =
         active_download.filter(|a| a.matches_model(&m.id, m.pinned_catalog_id.as_deref()));
@@ -3990,7 +4073,7 @@ fn render_model_row_card(
             }),
         )
     } else {
-        model_download_button(m, row_active, false, cx)
+        model_download_button(m, row_active, false, policy, cx)
     };
 
     let actions = h_flex()
@@ -4004,7 +4087,7 @@ fn render_model_row_card(
                 format!("model-select-{}", m.id),
                 Format::pick(is_selected, "Active", "Select"),
                 Btn::Ghost,
-                is_selected,
+                is_selected || locked,
                 cx.listener(move |this, _, _, cx| {
                     let snapshot = this.service.workspace_request_route_change_with_id(
                         "local",
@@ -4031,7 +4114,7 @@ fn render_model_row_card(
             let (model_id, name) = (m.id.clone(), m.display_name.clone());
             bar.child(Btn::act(
                 format!("model-delete-{}", m.id),
-                "Delete",
+                Format::pick(m.installed, "Delete", "Discard"),
                 Btn::Danger,
                 cx.listener(move |this, _, _, cx| {
                     this.delete_installed_local_model(&model_id, &name, cx)
@@ -4059,7 +4142,7 @@ fn render_model_row_card(
                 )
                 .child(actions),
         )
-        .children(model_download_details(m, row_active, cx))
+        .children(model_download_details(m, row_active, online_ok, cx))
         .child(UiSurface::quiet(Format::end_truncate(&m.summary, 180), cx))
         .when(
             m.category == ModelCategoryTab::UncensoredAbliterated
@@ -4067,15 +4150,10 @@ fn render_model_row_card(
                 && !m.evidence.is_empty(),
             |el| el.child(UiSurface::quiet(Format::end_truncate(&m.evidence, 220), cx)),
         )
-        .child(render_wrapped_url_row(
+        .child(render_model_source_row(
             format!("model-url-{}", m.id),
-            &format!(
-                "Repo: {} · rev {} · {}",
-                Format::middle_truncate(&m.repo, 44),
-                Format::middle_truncate(&m.revision, 12),
-                m.license
-            ),
-            &m.download_url,
+            m,
+            row_active.is_some() || (!m.installed && m.has_partials),
             cx,
         ))
         .when(m.is_external_decision, |el| {
@@ -4126,7 +4204,7 @@ fn render_model_row_card(
                 .body(Format::pick(
                     m.working_memory_gb < m.download_gb,
                     "SSD-streamed Engram / large MoE model stays strictly opt-in.",
-                    "Large opt-in model — verify unified RAM and free disk before downloading.",
+                    "Large opt-in model — verify available RAM and free disk before downloading.",
                 ))
                 .render(cx),
             )
@@ -4882,7 +4960,7 @@ impl WorkspaceWindow {
                     Row::kv_sub(
                         "Connection",
                         policy_note,
-                        Format::pick(online_ok, "Direct HTTPS", "Offline"),
+                        download_mode(sess.security_profile, sess.offline_session_enforced).0,
                         cx,
                     ),
                 ],

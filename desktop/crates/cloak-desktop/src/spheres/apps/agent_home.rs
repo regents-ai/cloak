@@ -1,6 +1,9 @@
-//! Connected Apps -> Agent Home sub-tab: unified Proposals Inbox across all 19 MCP domains,
-//! live OS Owner Presence approve/decline & legacy pre-V3 re-rehearsal, `PolicyEpoch` &
-//! hard-blocked scopes, Project Context Packs, read-only Job Journal, and Ed25519 receipts.
+//! Connected Apps -> Agent Home sub-tab: Proposals Inbox across MCP domains, read-only
+//! Peer Bridge handoff summary, live OS Owner Presence approve/decline & legacy pre-V3
+//! re-rehearsal, `PolicyEpoch` & hard-blocked scopes, Project Context Packs, Job Journal,
+//! and Ed25519 receipts.
+
+mod peer;
 
 use super::break_ui::{
     ALL_MCP_DOMAINS, ContextPackRow, JobRow, UnifiedProposalRow, build_context_packs,
@@ -483,6 +486,7 @@ pub(super) fn agent_home_snapshot(service: &DesktopService) -> AgentHomeDiskSnap
         })
         .collect();
     AgentHomeDiskSnapshot {
+        peers: snap.peers,
         persisted_policy_epoch: persisted,
         policy_epoch_error: snap.policy_epoch_error,
         proposals,
@@ -782,7 +786,7 @@ impl WorkspaceWindow {
             } else {
                 "No pending proposals"
             },
-            "Staged agent proposals across all 19 MCP domains appear here for owner review.",
+            "Staged agent proposals appear here for your review.",
         );
         let prop_list = VirtualList::uniform_or_empty(
             "agent-home-proposals-virtual",
@@ -803,13 +807,14 @@ impl WorkspaceWindow {
             .into_any_element()
         });
         let p_title = format!(
-            "Unified Proposals Inbox ({} across {} domains)",
-            Format::plural(len, "proposal", "proposals"),
-            ALL_MCP_DOMAINS.len()
+            "Proposals Inbox ({})",
+            Format::plural(len, "proposal", "proposals")
         );
-        let prop_hdr = PageHeader::new(p_title).compact()
-            .subtitle("Virtualized feed across all 19 MCP domains · wallet proposals route to Lock #2 review.")
-            .maybe_right(clear_btn).render(cx);
+        let prop_hdr = PageHeader::new(p_title)
+            .compact()
+            .subtitle("Staged agent actions wait here for your review. Wallet requests open in a dedicated review screen.")
+            .maybe_right(clear_btn)
+            .render(cx);
         let pack_rows: Vec<_> = packs
             .iter()
             .map(|p| {
@@ -848,7 +853,7 @@ impl WorkspaceWindow {
                 );
                 Row::kv_sub(
                     t,
-                    format!("PolicyEpoch {} · {sig}", p.policy_epoch),
+                    format!("Policy Epoch {} · {sig}", p.policy_epoch),
                     format_relative_age(p.recorded_at, now),
                     cx,
                 )
@@ -859,15 +864,12 @@ impl WorkspaceWindow {
             .draft_preview
             .clone()
             .map(|p| render_draft_preview(p, cx));
+        let posture_lbl = security_posture_summary(stamp, sess.apps_paused);
         let ep_title = format!(
-            "PolicyEpoch {}{ep_note} · Gen {} · Accounting Rev {}",
-            sess.policy_epoch, sess.service_generation, sess.accounting_revision
+            "Policy Epoch #{}{ep_note} · {posture_lbl}",
+            sess.policy_epoch
         );
-        let ep_sub = format!(
-            "Posture digest: {} · Hard-blocked scopes: {} (never grantable)",
-            Format::middle_truncate(&hash, 34),
-            CapabilityScope::HARD_BLOCKED.len()
-        );
+        let ep_sub = "Review what an agent can do before you approve.";
         let ep_ctrl = UiSurface::row_wrap()
             .gap_1()
             .child(Btn::v_ghost(
@@ -879,9 +881,9 @@ impl WorkspaceWindow {
             .child(Btn::v_ghost(
                 "agent-home-toggle-v3-drawer",
                 if drawer {
-                    "Hide ApprovalBindingV3"
+                    "Hide details"
                 } else {
-                    "ApprovalBindingV3…"
+                    "Security details…"
                 },
                 |t, cx| {
                     t.update_apps_ui(cx, |st| {
@@ -891,11 +893,11 @@ impl WorkspaceWindow {
                 cx,
             ));
         let abandoned_msg = "Some jobs from a previous session could not be marked for recovery. Restart Cloak to try again.";
-        FormPageBuilder::new("agent-home-tab-scroll")
+        let page = FormPageBuilder::new("agent-home-tab-scroll")
             .gap(12.)
             .bare_section("agent-home-policy-epoch-group", cx)
             .sub(ep_title, ep_sub, ep_ctrl, cx)
-            .when(drawer, |b| b.row(render_v3_drawer(cx)))
+            .when(drawer, |b| b.row(render_v3_drawer(&sess, &hash, cx)))
             .when_some(
                 store_notice(&snap.policy_epoch_error, normal, cx),
                 |b, n| b.standalone(n, cx),
@@ -906,7 +908,8 @@ impl WorkspaceWindow {
             .standalone(prop_hdr, cx)
             .standalone(chips, cx)
             .when_some(draft_el, |b, el| b.standalone(el, cx))
-            .standalone(prop_list, cx)
+            .standalone(prop_list, cx);
+        peer::render_section(page, &snap.peers, locked, normal, cx)
             .when_some(store_notice(&snap.packs_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })
@@ -1007,16 +1010,34 @@ impl WorkspaceWindow {
     }
 }
 
-fn render_v3_drawer(cx: &App) -> Div {
+fn security_posture_summary(stamp: AppsPostureStamp, apps_paused: bool) -> String {
+    let mode = match (stamp.locked, stamp.offline, stamp.effective_profile) {
+        (true, _, _) => return "Locked".into(),
+        (_, true, _) => return "Offline session".into(),
+        (_, _, SecurityProfile::LocalOnly) => "Local only",
+        (_, _, SecurityProfile::AnonCloud) => "Anon only (Tor)",
+        (_, _, SecurityProfile::PrivateCloud) => "All modes",
+    };
+    if apps_paused {
+        format!("{mode} · Apps paused")
+    } else {
+        mode.into()
+    }
+}
+
+fn render_v3_drawer(sess: &AppSession, hash: &str, cx: &App) -> Div {
     let head = format!(
-        "ApprovalBindingV3 (schema v{APPROVAL_BINDING_SCHEMA_VERSION}) · Canonical RFC 8785 JCS Execution Revalidation"
+        "Posture digest: {} · Policy Epoch #{} · ApprovalBindingV3 (schema v{APPROVAL_BINDING_SCHEMA_VERSION})",
+        Format::middle_truncate(hash, 34),
+        sess.policy_epoch,
     );
     let body = format!(
-        "Required V3 operation IDs ({}): {}\n\
-         Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, ModifySecurityPosture. \
-         Any epoch drift invalidates pending approvals automatically.",
+        "Required V3 operations ({}): {}\n\
+         Hard-blocked scopes ({}): ReadFinancialInfo, ExternalPublication, ModifySecurityPosture. \
+         Any security posture change increments the Policy Epoch and marks staged approvals stale automatically.",
         V3_REQUIRED_OPERATION_IDS.len(),
-        Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
+        Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150),
+        CapabilityScope::HARD_BLOCKED.len(),
     );
     UiSurface::padded(
         PostureBanner::note(NoticeTone::InfoBlue, head, body, cx).id("approval-binding-v3-drawer"),

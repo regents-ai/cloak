@@ -325,7 +325,7 @@ mod view_model_render {
         ViewAction, ViewBlock, ViewBtn, ViewControl, ViewRow, ViewTone,
     };
 
-    const fn map_tone(tone: ViewTone) -> NoticeTone {
+    pub(crate) const fn map_tone(tone: ViewTone) -> NoticeTone {
         match tone {
             ViewTone::LiveGreen => NoticeTone::LiveGreen,
             ViewTone::InfoBlue => NoticeTone::InfoBlue,
@@ -713,6 +713,8 @@ mod view_model_render {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
+pub(crate) use view_model_render::map_tone;
 #[cfg(any(
     feature = "pack-p2p-serving",
     feature = "pack-work-markets",

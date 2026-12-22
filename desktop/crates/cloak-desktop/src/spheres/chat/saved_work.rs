@@ -2477,36 +2477,3 @@ fn save_copy(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     f.write_all(text.as_bytes())?;
     f.sync_all()
 }
-
-gpui_kit::actions!(cloak, [CloseWindow, QuitCloak, ShowSettings]);
-
-pub fn install_window_actions(service: DesktopService, cx: &mut App) {
-    use MenuItem as Item;
-    use gpui_kit::component::input as edit;
-    let sc = |k: &str, a: Box<dyn Action>| {
-        KeyBinding::load(k, a, None, false, None, cx).expect("standard platform shortcut")
-    };
-    cx.bind_keys([
-        sc("secondary-,", Box::new(ShowSettings)),
-        sc("secondary-w", Box::new(CloseWindow)),
-        sc("secondary-q", Box::new(QuitCloak)),
-    ]);
-    cx.on_action(move |_: &QuitCloak, cx| request_quit(service.clone(), cx));
-    cx.set_menus([
-        Menu::new("Cloak").items([
-            Item::action("Settings…", ShowSettings),
-            Item::separator(),
-            Item::action("Quit Cloak", QuitCloak),
-        ]),
-        Menu::new("File").items([Item::action("Close Window", CloseWindow)]),
-        Menu::new("Edit").items([
-            Item::os_action("Undo", edit::Undo, OsAction::Undo),
-            Item::os_action("Redo", edit::Redo, OsAction::Redo),
-            Item::separator(),
-            Item::os_action("Cut", edit::Cut, OsAction::Cut),
-            Item::os_action("Copy", edit::Copy, OsAction::Copy),
-            Item::os_action("Paste", edit::Paste, OsAction::Paste),
-            Item::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
-        ]),
-    ]);
-}

@@ -6,9 +6,13 @@ use super::pick;
 #[cfg(feature = "pack-p2p-serving")]
 use super::schema::{LiveLoadState, WorkTabId};
 #[cfg(feature = "pack-p2p-serving")]
-use super::shell::app_shell::{WorkAsyncSlot, WorkPosture, render_view_blocks_with_slots};
+use super::shell::app_shell::{
+    WorkAsyncSlot, WorkPosture, map_tone, render_view_blocks_with_slots,
+};
+#[cfg(all(test, feature = "pack-p2p-serving"))]
+use super::state::AntseedHealthReadout;
 #[cfg(feature = "pack-p2p-serving")]
-use super::state::{AntseedHealthReadout, Cx, WorkWorkbenchView};
+use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::settings::SettingsAnchor;
 #[cfg(feature = "pack-p2p-serving")]
@@ -42,8 +46,9 @@ pub(crate) use cloak_pack_p2p_serving::antseed::{
 use cloak_pack_p2p_serving::antseed_view::{
     AntCmd, AntseedRuntimeView, AntseedViewInput, AntseedWalletView, SLOT_ANTS_AMOUNT_BAR,
     SLOT_COLONY_JOIN_INPUT, SLOT_COLONY_PAYOUT_INPUT, SLOT_HANDOFFS, SLOT_TRY_ASK_INPUT,
-    build_antseed_cockpit_blocks,
+    antseed_overview_summary, build_antseed_cockpit_blocks,
 };
+#[cfg(feature = "pack-p2p-serving")]
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
 #[cfg(feature = "pack-p2p-serving")]
@@ -51,7 +56,7 @@ use cloak_ui_kit::Btn::{self, Ghost, Primary};
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::NoticeTone::LiveGreen;
 #[cfg(feature = "pack-p2p-serving")]
-use cloak_ui_kit::{ActionBar, BreakUiMode, Format, PageHeader, StatusPill, UiSurface};
+use cloak_ui_kit::{BreakUiMode, Format, PageHeader, StatusPill, UiSurface};
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::base::StyledExt as _;
 #[cfg(feature = "pack-p2p-serving")]
@@ -98,6 +103,7 @@ pub(crate) struct AntseedCockpitState {
     pub colony_join_input: Option<Entity<InputState>>,
     pub payout_wallet_input: Option<Entity<InputState>>,
     pub ants_amount_input: Option<Entity<InputState>>,
+    pub show_diagnostics: bool,
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -133,6 +139,7 @@ impl AntseedCockpitState {
         self.buyer_probe = LiveLoadState::NotLoaded;
         (self.try_ask_outcome, self.action_note) = (None, None);
         if locked {
+            self.show_diagnostics = false;
             self.ledger = LiveLoadState::NotLoaded;
             self.heatmap = LiveLoadState::NotLoaded;
             self.runtime = LiveLoadState::NotLoaded;
@@ -696,14 +703,6 @@ impl WorkWorkbenchView {
             AntCmd::ConfirmRepair => self.execute_antseed_verifier_repair(cx),
             AntCmd::LoadWallet => self.load_antseed_wallet_async(cx),
             AntCmd::BrowseFree => self.browse_free_antseed_offers(w, cx),
-            AntCmd::OpenLocalModels => self.open_local_models_from_antseed(w, cx),
-            AntCmd::OpenPrivateFunds => self.nav_to(
-                CloakDestination::PrivateFunds {
-                    sub: PrivateFundsSubRoute::Overview,
-                },
-                w,
-                cx,
-            ),
             AntCmd::PickJoinFile => self.pick_colony_join_file(cx),
             AntCmd::BindLocalModel(id) => self.update_colony_plan_quick(
                 move |p| {
@@ -918,68 +917,83 @@ impl WorkWorkbenchView {
         Some(card.test_support().into_any_element())
     }
 
-    fn render_handoffs(
-        &self,
-        hro: &AntseedHealthReadout,
-        inst: usize,
-        wpos: usize,
-        lk: bool,
-        cx: &Cx,
-    ) -> AnyElement {
-        let lbl = |b: &str, n: usize, suf: &str| {
+    fn render_handoffs(&self, view: &AntseedViewInput<'_>, wpos: usize, cx: &Cx) -> AnyElement {
+        let (status, tone, chips) = antseed_overview_summary(view);
+        let tone = map_tone(tone);
+        let lbl = |b: &str, n: usize, s: &str| {
             if n > 0 {
-                format!("{b} ({n}{suf})")
+                format!("{b} ({n}{s})")
             } else {
-                b.into()
+                b.to_owned()
             }
         };
-        let nav = |id: &'static str, txt: String, dst: CloakDestination| {
+        let (pend, funds) = if view.locked {
+            (0, 0)
+        } else {
+            (view.hro.pending_proposals, wpos)
+        };
+        let navs = [
+            (
+                "antseed-handoff-agent",
+                lbl("Agent Home", pend, " pending"),
+                CloakDestination::Apps {
+                    sub: AppsSubRoute::AgentHome,
+                },
+            ),
+            (
+                "antseed-handoff-wallet",
+                lbl("Private Funds", funds, ""),
+                CloakDestination::PrivateFunds {
+                    sub: PrivateFundsSubRoute::Overview,
+                },
+            ),
+            (
+                "antseed-handoff-chat",
+                "Chat".into(),
+                CloakDestination::Chat { item_id: None },
+            ),
+        ]
+        .map(|(id, txt, dst)| {
             Btn::act(
                 id,
                 txt,
                 Ghost,
                 cx.listener(move |t, _, w, cx| t.nav_to(dst.clone(), w, cx)),
             )
-        };
-        let bar = ActionBar::new("antseed-handoffs-bar")
-            .leading(UiSurface::section_header(
-                "Desktop Runtime Handoffs",
-                Some(
-                    "Reuse downloaded local weights, review agent proposals, or reconcile Base USDC."
-                        .into(),
-                ),
+        });
+        let actions = UiSurface::row_wrap()
+            .child(Btn::v_win_act(
+                "antseed-handoff-models",
+                lbl("Local Models", view.installed_models, ""),
+                Ghost,
+                Self::open_local_models_from_antseed,
                 cx,
             ))
-            .secondary(Btn::act(
-                "antseed-handoff-models",
-                lbl("Local Models", inst, ""),
-                Ghost,
-                cx.listener(|t, _, w, cx| t.open_local_models_from_antseed(w, cx)),
-            ))
-            .secondary(nav(
-                "antseed-handoff-agent",
-                lbl("Agent Home", hro.pending_proposals, " pending"),
-                CloakDestination::Apps {
-                    sub: AppsSubRoute::AgentHome,
-                },
-            ))
-            .secondary(nav(
-                "antseed-handoff-wallet",
-                lbl("Desktop Wallet", pick(lk, 0, wpos), ""),
-                CloakDestination::PrivateFunds {
-                    sub: PrivateFundsSubRoute::Overview,
-                },
-            ))
-            .secondary(nav(
-                "antseed-handoff-chat",
-                "Test in Chat".into(),
-                CloakDestination::Chat { item_id: None },
-            ))
-            .render(cx);
+            .children(navs)
+            .child(
+                Btn::toggle(
+                    "antseed-diagnostics-toggle",
+                    pick(view.show_diagnostics, "Hide details", "Details"),
+                    view.show_diagnostics,
+                    cx.listener(|t, _, _, cx| {
+                        t.local.antseed_cockpit.show_diagnostics =
+                            !t.local.antseed_cockpit.show_diagnostics;
+                        cx.notify();
+                    }),
+                )
+                .tooltip("Show runtime health, privacy boundary, and MCP tools"),
+            );
         UiSurface::card("antseed-desktop-handoffs", cx)
             .role(Role::Region)
-            .aria_label("Antseed Desktop Runtime Handoffs")
-            .child(bar)
+            .aria_label("Antseed Overview")
+            .child(
+                UiSurface::bar()
+                    .id("antseed-handoffs-bar")
+                    .justify_between()
+                    .child(StatusPill::label(status, tone, cx))
+                    .child(actions),
+            )
+            .child(UiSurface::kv_inline_chips(chips, cx))
             .test_support()
             .into_any_element()
     }
@@ -991,14 +1005,13 @@ impl WorkWorkbenchView {
             self.effective_ledger(s, cx),
         );
         let mkt = self.read_only_antseed_offers(s, &nav, cx);
-        let host_models = self.host_readonly.read(cx).host.local_models.clone();
-        let installed: Vec<_> = host_models.iter().filter(|m| m.installed).collect();
-        let names: Vec<&str> = installed
-            .iter()
-            .take(2)
-            .map(|m| m.display_name.as_str())
-            .collect();
-        let first_id = installed.first().map(|m| m.id.as_str());
+        let (installed_models, first_id) = {
+            let ms = &self.host_readonly.read(cx).host.local_models;
+            (
+                ms.iter().filter(|m| m.installed).count(),
+                ms.iter().find(|m| m.installed).map(|m| m.id.clone()),
+            )
+        };
         let wpos = self.wallet_positions(s, cx);
         let ck = &self.local.antseed_cockpit;
         let rt = ck.runtime.loaded();
@@ -1009,7 +1022,8 @@ impl WorkWorkbenchView {
             net_ok: self.is_network_allowed(s),
             net_profile: !s.offline_session_enforced
                 && s.security_profile != SecurityProfile::LocalOnly,
-            is_macos: self.service.platform_capabilities().os == "macos",
+            os_name: self.service.platform_capabilities().os,
+            show_diagnostics: ck.show_diagnostics,
             via_tor: self.antseed_via_tor(s),
             tor_required: s.security_profile == SecurityProfile::AnonCloud,
             tor_available: s.tor_available,
@@ -1019,10 +1033,8 @@ impl WorkWorkbenchView {
             action_busy: busy,
             try_ask_busy: tbusy,
             wallet_busy: ck.wallet_slot.is_active(),
-            installed_models: installed.len(),
-            first_installed_model_id: first_id,
-            installed_model_names: &names,
-            wallet_positions: wpos,
+            installed_models,
+            first_installed_model_id: first_id.as_deref(),
             nav: &nav,
             hro: &hro,
             mkt: &mkt,
@@ -1070,8 +1082,7 @@ impl WorkWorkbenchView {
         let payout_inp = ck.payout_wallet_input.clone();
         let try_inp = ck.try_prompt_input.clone();
         let ants_inp = ck.ants_amount_input.clone();
-        let mut handoffs_opt =
-            Some(self.render_handoffs(&hro, installed.len(), wpos, s.locked, cx));
+        let mut handoffs_opt = Some(self.render_handoffs(&view_input, wpos, cx));
         render_view_blocks_with_slots(
             blocks,
             Self::exec_ant_cmd,

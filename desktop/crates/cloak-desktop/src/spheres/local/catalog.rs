@@ -8,8 +8,8 @@ use crate::runtime_packs::{
 };
 use cloak_core::models::{
     CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
-    TESTED_LOCAL_MODELS_JSON, detect_gpu_backend, detect_system_memory_gib, find_curated_model,
-    load_curated_catalog,
+    ModelFileSpec, TESTED_LOCAL_MODELS_JSON, detect_gpu_backend, detect_system_memory_gib,
+    find_curated_model, load_curated_catalog,
 };
 use cloak_desktop_service::domains::frontier_local_models::{
     SpeculativeDraftKind, catalog_recommendation_priority, frontier_model_by_id,
@@ -107,6 +107,7 @@ pub(crate) struct LocalModelEntry {
     pub repo: String,
     pub revision: String,
     pub download_url: String,
+    pub pinned_files: Vec<ModelFileSpec>,
     pub license: String,
     pub summary: String,
     pub evidence: String,
@@ -338,6 +339,7 @@ fn hydrate_catalog_entry(
         .category
         .chat_runnable(entry.context_tokens, entry.is_external_decision);
     entry.download_url = catalog_download_url(curated, &entry.repo, &entry.revision);
+    entry.pinned_files = curated.map(|s| s.files.clone()).unwrap_or_default();
     entry.installed = installed;
     entry.has_partials = has_partials;
     entry.partial_bytes = partial_bytes;

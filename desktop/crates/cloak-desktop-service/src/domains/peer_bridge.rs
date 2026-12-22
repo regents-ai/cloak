@@ -13,6 +13,8 @@ use cloak_core::DomainMcpCallContext;
 #[cfg(feature = "pack-peer-bridge")]
 use cloak_core::agent_home::PolicyEpochStore;
 use cloak_core::agent_home::PolicySnapshot;
+#[cfg(feature = "pack-peer-bridge")]
+use cloak_pack_peer_bridge::channel::{DeliveryStatus, ProposalStatus};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -21,6 +23,56 @@ use crate::domains::types::{ServiceEvent, ServiceEventKind};
 #[cfg(feature = "pack-peer-bridge")]
 use crate::service::broadcast_event;
 use crate::service::{DesktopService, ServiceInner};
+
+#[cfg(feature = "pack-peer-bridge")]
+const MAX_PEER_SUMMARY_ITEMS: usize = 20;
+
+/// Sanitized read-only status for a Peer Bridge handoff (ordered by review priority).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeerHandoffStatus {
+    Pending,
+    Stale,
+    Unknown,
+    Held,
+    Woken,
+    Stored,
+    Rejected,
+}
+
+/// Bounded, sanitized read-only Peer Bridge handoff item (omits contents, keys, paths, commands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerHandoffSummary {
+    pub proposal_id: Uuid,
+    pub project_name: String,
+    pub peer_route: String,
+    pub status: PeerHandoffStatus,
+    pub masked_count: usize,
+}
+
+/// Bounded, sanitized read-only Peer Bridge summary for Agent Home.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerBridgeSummary {
+    pub total_count: usize,
+    pub items: Vec<PeerHandoffSummary>,
+    pub read_error: Option<String>,
+}
+
+#[cfg(feature = "pack-peer-bridge")]
+fn clean_label(raw: &str, max: usize, fallback: &'static str) -> String {
+    let s: String = raw
+        .split(|c: char| c.is_control() || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect();
+    if s.trim().is_empty() {
+        fallback.into()
+    } else {
+        s.trim().into()
+    }
+}
 
 #[cfg(feature = "pack-peer-bridge")]
 fn live_policy_epoch(data_dir: &Path) -> u64 {
@@ -152,6 +204,62 @@ pub(crate) fn dispatch_peer_mcp_tool(
             "peer_bridge_unavailable",
             format!("Cloak Peer Bridge pack is disabled; '{name}' is unavailable."),
         ))
+    }
+}
+
+pub(super) fn handoff_summary(dir: &Path, epoch: u64) -> PeerBridgeSummary {
+    #[cfg(feature = "pack-peer-bridge")]
+    {
+        let mut out = PeerBridgeSummary::default();
+        let Ok(raw) = cloak_pack_peer_bridge::PeerBridge::open(dir)
+            .store()
+            .list_proposals(None)
+        else {
+            out.read_error = Some("Could not read saved Peer Bridge handoffs.".into());
+            return out;
+        };
+        let mut rows: Vec<_> = raw
+            .into_iter()
+            .map(|p| {
+                let st = match (p.status, p.delivery_status) {
+                    (ProposalStatus::Pending, _) if epoch == 0 || p.policy_epoch != epoch => {
+                        PeerHandoffStatus::Stale
+                    }
+                    (ProposalStatus::Pending, _) => PeerHandoffStatus::Pending,
+                    (ProposalStatus::Rejected, _) => PeerHandoffStatus::Rejected,
+                    (_, Some(DeliveryStatus::Woken)) => PeerHandoffStatus::Woken,
+                    (_, Some(DeliveryStatus::Stored)) => PeerHandoffStatus::Stored,
+                    (_, Some(DeliveryStatus::Held)) => PeerHandoffStatus::Held,
+                    _ => PeerHandoffStatus::Unknown,
+                };
+                (st, p)
+            })
+            .collect();
+        rows.sort_by_key(|(st, p)| (*st, std::cmp::Reverse(p.created_at), p.proposal_id));
+        out.total_count = rows.len();
+        for (status, p) in rows.into_iter().take(MAX_PEER_SUMMARY_ITEMS) {
+            let base = Path::new(&p.project_root)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            out.items.push(PeerHandoffSummary {
+                proposal_id: p.proposal_id,
+                project_name: clean_label(base, 32, "project"),
+                peer_route: format!(
+                    "{} -> {}",
+                    clean_label(&p.from_peer, 24, "peer"),
+                    clean_label(&p.to_peer, 24, "peer")
+                ),
+                status,
+                masked_count: p.masked_count,
+            });
+        }
+        out
+    }
+    #[cfg(not(feature = "pack-peer-bridge"))]
+    {
+        let _ = (dir, epoch);
+        PeerBridgeSummary::default()
     }
 }
 

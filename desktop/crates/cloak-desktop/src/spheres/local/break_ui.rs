@@ -277,6 +277,7 @@ mod fixtures {
                     0
                 },
                 pinned_catalog_id: None,
+                pinned_files: Vec::new(),
                 opt_in_large: opt_in,
                 supports_vision: i % 3 == 0,
                 supports_tools: ctx > 0,

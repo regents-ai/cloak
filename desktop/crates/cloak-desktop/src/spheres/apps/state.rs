@@ -20,7 +20,6 @@ use cloak_core::app_platform::{
     DEFAULT_JOURNAL_MAX_BYTES, PendingProposalStatus, find_domain_for_tool, read_bounded_json,
 };
 use cloak_core::credentials::WalletSigningKey as ZeroizingSecret;
-use cloak_core::firewall_demo::SecretFirewallDemoResult;
 use cloak_core::hermes::{
     HERMES_MCP_END, HERMES_MCP_START, HermesCloudAuditReport, HermesWireOptions,
     detect_hermes_installation, hermes_home_for_profile, unwire_hermes, unwire_hermes_context_mcp,
@@ -397,6 +396,7 @@ pub struct AgentHomeProposalEntry {
 
 #[derive(Debug, Clone, Default)]
 pub struct AgentHomeDiskSnapshot {
+    pub peers: cloak_desktop_service::domains::peer_bridge::PeerBridgeSummary,
     pub persisted_policy_epoch: Option<u64>,
     pub policy_epoch_error: Option<String>,
     pub proposals: Vec<AgentHomeProposalEntry>,
@@ -475,7 +475,6 @@ pub struct AppsUiState {
     pub policy: DoorGatewayPolicy,
     pub neural: NeuralPiiDiskSnapshot,
     pub firewall_policy_error: Option<String>,
-    pub firewall_demo: Option<SecretFirewallDemoResult>,
     pub agent_home: AgentHomeDiskSnapshot,
     pub draft_preview: Option<StagedHandoffPreview>,
     pub selected_domain_filter: Option<String>,

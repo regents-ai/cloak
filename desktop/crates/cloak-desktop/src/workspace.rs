@@ -5,13 +5,16 @@ mod unlock;
 
 use crate::onboarding::{OnboardingInit, OnboardingState};
 use crate::router::destination_sphere;
-use crate::spheres::chat::saved_work::{CloseWindow, SavedWork, ShowSettings, request_quit};
+use crate::spheres::chat::saved_work::{SavedWork, request_quit};
 use crate::spheres::settings::{AppIconVisibility, Presentation, SettingsAnchor};
 use crate::state::{
     AppSession, ChatStore, CloakSphere, FundsStore, HostReadOnlyStore, InboxStore,
     PreferencesStore, ReviewSession,
 };
 use crate::window_frame::{MAIN_WINDOW_FRAME, PersistedWindowFrame, save_window_frame_atomic};
+use crate::window_menu::{
+    CloseWindow, NewLocalChat, ShowSettings, ToggleChatSidebar, TogglePopOutChat,
+};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_desktop_service::{
@@ -1827,10 +1830,10 @@ impl WorkspaceWindow {
                             && !this.help_open;
                         if is_chat_dbl {
                             if !std::mem::take(&mut this.entered_chat_on_first_click) {
-                                this.chat_sidebar_toggle_seq =
-                                    this.chat_sidebar_toggle_seq.saturating_add(1);
+                                this.toggle_chat_sidebar(cx);
+                            } else {
+                                cx.notify();
                             }
-                            cx.notify();
                         } else {
                             this.entered_chat_on_first_click = sphere == CloakSphere::Chat
                                 && (this.active_sphere != CloakSphere::Chat || this.help_open);
@@ -2660,6 +2663,21 @@ impl WorkspaceWindow {
         true
     }
 
+    fn can_use_workspace_menu(&self, window: &mut Window, cx: &mut App) -> bool {
+        !self.session.read(cx).locked
+            && self.active_context_prompt.is_none()
+            && !self.onboarding.modal_open
+            && !window.has_active_dialog(cx)
+            && !self.is_quick_bar_open(cx)
+            && !self.is_command_wheel_open(cx)
+            && !self.is_settings_recording_shortcut(cx)
+    }
+
+    pub(crate) fn toggle_chat_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.chat_sidebar_toggle_seq = self.chat_sidebar_toggle_seq.saturating_add(1);
+        cx.notify();
+    }
+
     fn handle_root_capture_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -3332,15 +3350,31 @@ impl Render for WorkspaceWindow {
         div()
             .id("cloak-desktop-root")
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
-                if !this.session.read(cx).locked
-                    && this.active_context_prompt.is_none()
-                    && !this.onboarding.modal_open
-                    && !window.has_active_dialog(cx)
-                    && !this.is_quick_bar_open(cx)
-                    && !this.is_command_wheel_open(cx)
-                    && !this.is_settings_recording_shortcut(cx)
-                {
+                if this.can_use_workspace_menu(window, cx) {
                     this.select_sphere(CloakSphere::Settings, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewLocalChat, window, cx| {
+                if this.can_use_workspace_menu(window, cx) {
+                    this.dispatch_shell_command(
+                        cloak_platform::chrome::ShellCommand::NewLocalChat,
+                        window,
+                        cx,
+                    );
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleChatSidebar, window, cx| {
+                if this.can_use_workspace_menu(window, cx) {
+                    if this.active_sphere != CloakSphere::Chat || this.help_open {
+                        this.select_sphere(CloakSphere::Chat, window, cx);
+                    } else {
+                        this.toggle_chat_sidebar(cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &TogglePopOutChat, window, cx| {
+                if this.can_use_workspace_menu(window, cx) {
+                    this.dispatch_shortcut_action("pop_out_chat", window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {

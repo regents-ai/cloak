@@ -3,6 +3,7 @@
 //! Secret Firewall, and Neural PII.
 
 mod coding_agents;
+mod firewall;
 mod spending;
 
 use super::break_ui::preview_remote_leases;
@@ -18,7 +19,6 @@ use crate::integration_shell::{
     PostureRequirement, spawn_await_apply, spawn_bg_apply, spawn_bg_guarded,
 };
 use crate::workspace::WorkspaceWindow;
-use cloak_core::firewall_demo::run_secret_firewall_demo;
 use cloak_core::hermes::{HermesWireOptions, audit_hermes_profile_for_cloud};
 use cloak_core::neural_pii::TRACKED_LABELS;
 use cloak_core::remote_mcp::{
@@ -680,7 +680,7 @@ impl WorkspaceWindow {
                 "Automatic secret blocking and reversible local PII masking before requests leave this device.",
                 cx,
             );
-        self.add_firewall(page, ui, stamp, can_mut, cx)
+        self.add_firewall(page, ui, stamp, can_mut, window, cx)
             .finish_scroll(cx)
     }
 
@@ -1152,6 +1152,7 @@ impl WorkspaceWindow {
         ui: &AppsUiState,
         stamp: AppsPostureStamp,
         can_mut: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
         let (dl_ok, sz, n_busy, inst) = (
@@ -1219,10 +1220,14 @@ impl WorkspaceWindow {
             "On-device Neural PII detector (NewmeanPII{ver} · {} categories)",
             TRACKED_LABELS.len()
         );
-        b.view_switch("Automatic secret blocking",
+        let b = b
+            .view_switch(
+                "Automatic secret blocking",
                 "Blocks API keys, private keys, and credentials before requests leave this computer (saved to door-gateway-policy.json).",
                 ("fw-block-secrets-switch", ui.policy.block_secrets, fw_dis),
-                |t, v, cx| t.trigger_firewall_patch((Some(v), None, None), cx), cx)
+                |t, v, cx| t.trigger_firewall_patch((Some(v), None, None), cx),
+                cx,
+            )
             .view_switch(
                 "Rewrite & rehydrate personal details",
                 concat!(
@@ -1233,25 +1238,8 @@ impl WorkspaceWindow {
                 |t, v, cx| t.trigger_firewall_patch((None, Some(v), None), cx),
                 cx,
             )
-            .sub(n_title, ui.neural_pii_subtitle(stamp), Btn::pair(n_btn, n_sw), cx)
-            .view_action("Interactive Secret Firewall Self-Test",
-                "Runs live in memory with 0 bytes sent to verify secret blocking + PII round-trip.",
-                ("apps-firewall-demo-run", "Run 0-Network Demo", Btn::Primary, false),
-                |t, cx| t.update_apps_ui(cx, |st| st.firewall_demo = Some(run_secret_firewall_demo())), cx)
-            .when_some(ui.firewall_demo.clone(), |b, d| {
-                let body = format!(
-                    "Blocked kinds: {} · Bytes sent: {}\nMasked outbound: {}\nRestored locally (exact={}): {}",
-                    d.detected_secret_kinds.join(", "),
-                    d.bytes_sent,
-                    Format::end_truncate(&d.masked_pii_output, 110),
-                    d.pii_roundtrip_exact,
-                    Format::end_truncate(&d.restored_pii_output, 110),
-                );
-                b.row(UiSurface::padded(
-                    PostureBanner::note(NoticeTone::LiveGreen, d.summary, body, cx)
-                        .id("apps-firewall-demo-result"),
-                ))
-            })
+            .sub(n_title, ui.neural_pii_subtitle(stamp), Btn::pair(n_btn, n_sw), cx);
+        self.add_firewall_preview(b, ui, stamp, can_mut, window, cx)
     }
 }
 

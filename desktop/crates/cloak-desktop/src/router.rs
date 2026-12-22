@@ -955,8 +955,7 @@ impl WorkspaceWindow {
                     return self.start_cloud_mode(route, window, cx);
                 }
                 (true, "s") if self.active_sphere == CloakSphere::Chat && !self.help_open => {
-                    self.chat_sidebar_toggle_seq = self.chat_sidebar_toggle_seq.saturating_add(1);
-                    cx.notify();
+                    self.toggle_chat_sidebar(cx);
                     return true;
                 }
                 _ => {}

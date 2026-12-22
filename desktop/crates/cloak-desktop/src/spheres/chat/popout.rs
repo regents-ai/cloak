@@ -3,7 +3,7 @@
 //! control, single-stream `Stop` authority, atomic frame persistence, and unconditional teardown
 //! on thread delete or session lock (`PRD §4`, `0.11.5` `AppDelegate+Windows.swift` parity).
 
-use super::saved_work::{CloseWindow, SavedWork};
+use super::saved_work::SavedWork;
 use super::state::{
     MessageLinks, TranscriptPosition, TranscriptScroller, banner, chat_activity_label,
     render_message_card, render_message_scroller, render_running_activity_bar,
@@ -14,6 +14,7 @@ use crate::window_frame::{
     POPOUT_WINDOW_FRAME, PersistedWindowFrame, attach_window_frame_debounced_quit,
     default_window_bounds, load_clamped_window_bounds, save_window_frame_atomic,
 };
+use crate::window_menu::{CloseWindow, TogglePopOutChat};
 use crate::workspace::WorkspaceWindow;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AgentRunState, ConversationThread, DesktopService, EventSubscriber};
@@ -1178,6 +1179,9 @@ impl Render for PopOutChatWindow {
             .composer(composer)
             .render(cx)
             .when(pad_top, |r| r.pt(px(32.)))
+            .on_action(cx.listener(|this, _: &TogglePopOutChat, w, cx| {
+                this.dock_self(w, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseWindow, w, cx| {
                 if this.request_close(w, cx) {
                     w.remove_window();
