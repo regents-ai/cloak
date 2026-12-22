@@ -33,21 +33,14 @@ pub use lite::{
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkycloakMode {
-    /// Observes live turns, highlights targets, and provides Pause/Step/Redirect/Stop with zero
-    /// synthetic desktop clicks or keystrokes.
     #[default]
     Guide,
-    /// Owner-leased bounded actions gated by `StrictReconciler`, `HeldInputLedger`,
-    /// `IdempotencyService`, and `ApprovalBindingV3`.
     Act,
 }
 
 impl SkycloakMode {
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::Guide => "Guide",
-            Self::Act => "Act",
-        }
+        match self { Self::Guide => "Guide", Self::Act => "Act" }
     }
 }
 
@@ -61,9 +54,7 @@ pub enum SkycloakError {
     UnresolvedHeldInputs,
     #[error("Observation failed strict reconciliation: {0}")]
     ReconcileRejected(ReconcileRejection),
-    #[error(
-        "Semantic action failed ({0}); silent fallback to blind coordinate clicks is forbidden."
-    )]
+    #[error("Semantic action failed ({0}); silent fallback to blind coordinate clicks is forbidden.")]
     SemanticFallbackForbidden(String),
     #[error("Idempotency key conflict for '{0}': payload digest differs from recorded request.")]
     IdempotencyConflict(String),

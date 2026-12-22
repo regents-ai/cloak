@@ -17,7 +17,10 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::app_platform::{OwnerOnlyJournal, read_bounded_json, reject_symlink_path};
+use crate::app_platform::{read_bounded_json, reject_symlink_path};
+use crate::integration_kit::{
+    JsonParams, McpArgs, McpErr, McpProp as P, McpToolSpec as S, TypedStore, build_mcp_tools,
+};
 use crate::remote_mcp::redact_remote_mcp_json_secrets;
 use crate::security_profile::SecurityProfile;
 use crate::spend_guard::{
@@ -106,22 +109,25 @@ impl ScienceError {
     }
 }
 
+fn jerr(e: impl std::fmt::Display) -> ScienceError { ScienceError::JournalPersistence(e.to_string()) }
+fn bad(m: impl Into<String>) -> ScienceError { ScienceError::InvalidState(m.into()) }
+fn leak_clean(s: &ArtifactLeakScan) -> bool {
+    s.secret_count == 0 && s.private_term_hits.is_empty() && s.corpus_overlap_hits.is_empty()
+}
+fn short_id(prefix: &str) -> String { format!("{prefix}-{}", &Uuid::new_v4().simple().to_string()[..12]) }
+
 pub(crate) fn load_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
     fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 pub(crate) fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), ScienceError> {
-    let bytes = serde_json::to_vec_pretty(value).map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-    storage::write_owner_only_atomically(path, &bytes).map_err(|e| ScienceError::JournalPersistence(e.to_string()))
+    let bytes = serde_json::to_vec_pretty(value).map_err(jerr)?;
+    storage::write_owner_only_atomically(path, &bytes).map_err(jerr)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum EvidenceState {
-    Documented,
-    SourceObserved,
-    LiveVerified,
-}
+pub enum EvidenceState { Documented, SourceObserved, LiveVerified }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -161,14 +167,18 @@ pub const COMPILED_SCIENCE_CONTRACTS: &[ContractManifestEntry] = &[
 ];
 
 pub fn to_eip55_checksum(address: &str) -> Option<String> {
-    let hex_part = address.trim().strip_prefix("0x").or_else(|| address.trim().strip_prefix("0X"))?;
-    if hex_part.len() != 40 {
-        return None;
-    }
-    hex::decode(hex_part).ok().map(|b| crate::credentials::to_eip55_checksum(&b))
+    let t = address.trim();
+    let hex_part = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))?;
+    (hex_part.len() == 40)
+        .then(|| hex::decode(hex_part).ok().map(|b| crate::credentials::to_eip55_checksum(&b)))
+        .flatten()
 }
 
-pub fn verify_manifest_contract(chain_id: u64, address: &str, require_write: bool) -> Result<&'static ContractManifestEntry, ScienceError> {
+pub fn verify_manifest_contract(
+    chain_id: u64,
+    address: &str,
+    require_write: bool,
+) -> Result<&'static ContractManifestEntry, ScienceError> {
     let trimmed = address.trim();
     if !is_valid_evm_address(trimmed) {
         return Err(ScienceError::UnverifiedContract(format!("invalid EVM address '{trimmed}'")));
@@ -197,18 +207,19 @@ pub enum ScienceIdentityKind {
 }
 
 impl ScienceIdentityKind {
+    const ALL: [Self; 5] = [
+        Self::CloakUser, Self::BioServiceIdentity, Self::MoleculeApiCredential,
+        Self::MoleculeAgentContributor, Self::CloakWallet,
+    ];
+
     pub fn parse(raw: &str) -> Result<Self, ScienceError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "cloakuser" | "cloak_user" => Ok(Self::CloakUser),
             "bioserviceidentity" | "bio_service_identity" => Ok(Self::BioServiceIdentity),
             "moleculeapicredential" | "molecule_api_credential" => Ok(Self::MoleculeApiCredential),
-            "moleculeagentcontributor" | "molecule_agent_contributor" => {
-                Ok(Self::MoleculeAgentContributor)
-            }
+            "moleculeagentcontributor" | "molecule_agent_contributor" => Ok(Self::MoleculeAgentContributor),
             "cloakwallet" | "cloak_wallet" => Ok(Self::CloakWallet),
-            other => Err(ScienceError::InvalidState(format!(
-                "unknown science identity kind '{other}'"
-            ))),
+            other => Err(bad(format!("unknown science identity kind '{other}'"))),
         }
     }
 
@@ -223,12 +234,7 @@ impl ScienceIdentityKind {
     }
 
     pub const fn configurable_in_gui(self) -> bool {
-        matches!(
-            self,
-            Self::BioServiceIdentity
-                | Self::MoleculeApiCredential
-                | Self::MoleculeAgentContributor
-        )
+        matches!(self, Self::BioServiceIdentity | Self::MoleculeApiCredential | Self::MoleculeAgentContributor)
     }
 
     pub const fn display_label(self) -> &'static str {
@@ -244,27 +250,17 @@ impl ScienceIdentityKind {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SealedScienceIdentityRecord {
-    kind: ScienceIdentityKind,
-    secret: String,
-    updated_at: DateTime<Utc>,
-}
+struct SealedScienceIdentityRecord { kind: ScienceIdentityKind, secret: String, updated_at: DateTime<Utc> }
 
 impl std::fmt::Debug for SealedScienceIdentityRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SealedScienceIdentityRecord")
-            .field("kind", &self.kind)
-            .field("secret", &"[REDACTED]")
-            .field("updated_at", &self.updated_at)
-            .finish()
+            .field("kind", &self.kind).field("secret", &"[REDACTED]").field("updated_at", &self.updated_at).finish()
     }
 }
 
 impl Drop for SealedScienceIdentityRecord {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.secret.zeroize();
-    }
+    fn drop(&mut self) { use zeroize::Zeroize; self.secret.zeroize(); }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,14 +279,7 @@ pub struct ScienceIdentityStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SciencePrivacyProfile {
-    #[default]
-    LocalOnly,
-    ResearchNetwork,
-    Publish,
-    Financial,
-    Legal,
-}
+pub enum SciencePrivacyProfile { #[default] LocalOnly, ResearchNetwork, Publish, Financial, Legal }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,14 +301,9 @@ pub struct ScienceRuntimeConfig {
 impl Default for ScienceRuntimeConfig {
     fn default() -> Self {
         Self {
-            privacy_profile: SciencePrivacyProfile::LocalOnly,
-            security_profile: SecurityProfile::LocalOnly,
-            offline_session_enforced: false,
-            require_tor: false,
-            allow_anon_public_reads: false,
-            tor_socks_port: None,
-            tor_socks_unix_path: None,
-            private_terms: Vec::new(),
+            privacy_profile: SciencePrivacyProfile::LocalOnly, security_profile: SecurityProfile::LocalOnly,
+            offline_session_enforced: false, require_tor: false, allow_anon_public_reads: false,
+            tor_socks_port: None, tor_socks_unix_path: None, private_terms: Vec::new(),
         }
     }
 }
@@ -373,9 +357,7 @@ impl ScienceNetworkGate {
     }
 
     pub fn ensure_allowed(&self) -> Result<(), ScienceError> {
-        if self.allowed {
-            return Ok(());
-        }
+        if self.allowed { return Ok(()); }
         let msg = self.reason.clone().unwrap_or_else(|| "Outbound network blocked.".into());
         if msg.to_ascii_lowercase().contains("tor") {
             Err(ScienceError::TorRequired(msg))
@@ -388,38 +370,20 @@ impl ScienceNetworkGate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScienceOpKind {
-    BiosLiteratureResearch,
-    StageOpenLabsPost,
-    MoleculeStageUpload,
-    MoleculeRoleChange,
-    LaunchpadAction,
-    MoleculeTokenizationProposal,
+    BiosLiteratureResearch, StageOpenLabsPost, MoleculeStageUpload,
+    MoleculeRoleChange, LaunchpadAction, MoleculeTokenizationProposal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ScienceOpPhase {
-    Prepared,
-    Approved,
-    ChallengeRequested,
-    PaymentSigned,
-    Dispatched,
-    Reconciling,
-    Completed,
-    Failed,
-    Cancelled,
+    Prepared, Approved, ChallengeRequested, PaymentSigned, Dispatched,
+    Reconciling, Completed, Failed, Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ScienceOutcomeTrack {
-    #[default]
-    NotStarted,
-    Confirmed,
-    Uncertain,
-    Failed,
-    NotApplicable,
-}
+pub enum ScienceOutcomeTrack { #[default] NotStarted, Confirmed, Uncertain, Failed, NotApplicable }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -437,14 +401,8 @@ pub struct SciencePaymentBinding {
 impl SciencePaymentBinding {
     #[allow(clippy::too_many_arguments)]
     pub fn verify_against_challenge(
-        &self,
-        protocol: &str,
-        chain_id: u64,
-        asset: &str,
-        atomic_amount: &str,
-        payee: &str,
-        request_digest: &str,
-        now: DateTime<Utc>,
+        &self, protocol: &str, chain_id: u64, asset: &str, atomic_amount: &str,
+        payee: &str, request_digest: &str, now: DateTime<Utc>,
     ) -> Result<(), ScienceError> {
         for (ok, msg) in [
             (now < self.expires_at, "payment approval expired"),
@@ -455,9 +413,7 @@ impl SciencePaymentBinding {
             (self.payee.eq_ignore_ascii_case(payee.trim()), "payee mismatch"),
             (self.request_digest.eq_ignore_ascii_case(request_digest.trim()), "request digest mismatch"),
         ] {
-            if !ok {
-                return Err(ScienceError::PaymentBindingMismatch(msg.into()));
-            }
+            if !ok { return Err(ScienceError::PaymentBindingMismatch(msg.into())); }
         }
         Ok(())
     }
@@ -500,97 +456,76 @@ pub struct ScienceOperation {
 impl ScienceOperation {
     #[allow(clippy::too_many_arguments)]
     pub fn new_prepared(
-        kind: ScienceOpKind,
-        privacy_profile: SciencePrivacyProfile,
-        actor_identity: ScienceIdentityKind,
-        idempotency_key: String,
-        payload_sha256: String,
-        summary: String,
-        exact_effect: String,
+        kind: ScienceOpKind, privacy_profile: SciencePrivacyProfile, actor_identity: ScienceIdentityKind,
+        idempotency_key: String, payload_sha256: String, summary: String, exact_effect: String,
         payment_binding: Option<SciencePaymentBinding>,
     ) -> Self {
+        let payment_outcome = if payment_binding.is_some() {
+            ScienceOutcomeTrack::NotStarted
+        } else {
+            ScienceOutcomeTrack::NotApplicable
+        };
         Self {
-            op_id: Uuid::new_v4(),
-            kind,
-            phase: ScienceOpPhase::Prepared,
-            privacy_profile,
-            actor_identity,
-            idempotency_key,
-            payload_sha256,
-            summary,
-            exact_effect,
-            approved_by_human: false,
-            payment_outcome: if payment_binding.is_some() {
-                ScienceOutcomeTrack::NotStarted
-            } else {
-                ScienceOutcomeTrack::NotApplicable
-            },
-            payment_binding,
-            spend_reservation_id: None,
-            action_outcome: ScienceOutcomeTrack::NotStarted,
-            tx_hash: None,
-            last_error: None,
-            updated_at: Utc::now(),
-            target_lab_id: None,
-            stage_id: None,
-            target_visibility: None,
-            target_member_id: None,
-            target_role: None,
-            proposed_by: None,
+            op_id: Uuid::new_v4(), kind, phase: ScienceOpPhase::Prepared, privacy_profile, actor_identity,
+            idempotency_key, payload_sha256, summary, exact_effect, approved_by_human: false,
+            payment_binding, spend_reservation_id: None, payment_outcome,
+            action_outcome: ScienceOutcomeTrack::NotStarted, tx_hash: None, last_error: None,
+            updated_at: Utc::now(), target_lab_id: None, stage_id: None, target_visibility: None,
+            target_member_id: None, target_role: None, proposed_by: None,
         }
     }
 }
 
 /// Authorizes an immutable [`SciencePaymentBinding`] against Cloak's shared [`SpendLedger`].
 pub fn authorize_science_payment_quote(
-    op: &ScienceOperation,
-    binding: &SciencePaymentBinding,
-    spend_policy: &SpendPolicy,
-    spend_ledger: &mut SpendLedger,
-    now: DateTime<Utc>,
+    op: &ScienceOperation, binding: &SciencePaymentBinding, spend_policy: &SpendPolicy,
+    spend_ledger: &mut SpendLedger, now: DateTime<Utc>,
 ) -> Result<Uuid, ScienceError> {
     let network = match binding.chain_id {
         8453 => PaymentNetworkId::Base,
         1 => PaymentNetworkId::Ethereum,
-        other => {
-            return Err(ScienceError::PaymentBindingMismatch(format!(
-                "unsupported science payment chain {other}"
-            )));
-        }
+        other => return Err(ScienceError::PaymentBindingMismatch(format!("unsupported science payment chain {other}"))),
     };
     let quote = SpendQuote {
-        idempotency_key: op.idempotency_key.clone(),
-        app_id: None,
-        service: "bio-science".into(),
-        provider: binding.protocol.clone(),
-        recipient: Some(binding.payee.clone()),
-        network: Some(network),
-        expected_chain_id: Some(binding.chain_id),
-        asset: binding.asset.clone(),
-        max_micro_usd: binding.max_cost_micro_usd,
-        leaves_this_device: op.summary.clone(),
+        idempotency_key: op.idempotency_key.clone(), app_id: None, service: "bio-science".into(),
+        provider: binding.protocol.clone(), recipient: Some(binding.payee.clone()),
+        network: Some(network), expected_chain_id: Some(binding.chain_id), asset: binding.asset.clone(),
+        max_micro_usd: binding.max_cost_micro_usd, leaves_this_device: op.summary.clone(),
         funding_kind: SpendFundingKind::WalletPayment,
     };
     match spend_ledger.authorize(&quote, spend_policy, None, None, None, now) {
         SpendDecision::Approved { reservation_id } => Ok(reservation_id),
-        SpendDecision::IdempotentReplay { .. } => Err(ScienceError::InvalidState(
-            "payment already settled for this operation idempotency key".into(),
-        )),
+        SpendDecision::IdempotentReplay { .. } => {
+            Err(bad("payment already settled for this operation idempotency key"))
+        }
         SpendDecision::Rejected(rej) => Err(ScienceError::PaymentBindingMismatch(rej.to_string())),
     }
 }
 
-pub struct ScienceOpJournal {
-    path: PathBuf,
-    ops: Vec<ScienceOperation>,
+fn validate_approve_preconditions(
+    op: &ScienceOperation, expected_sha: &str, human_ok: bool, via_agent: bool,
+) -> Result<(), ScienceError> {
+    if via_agent || !human_ok {
+        return Err(ScienceError::ApprovalRequired("Human review of exact immutable payload is required.".into()));
+    }
+    if op.privacy_profile == SciencePrivacyProfile::Legal {
+        return Err(ScienceError::LegalNonDelegable("Legal acts require human browser handoff.".into()));
+    }
+    if op.phase != ScienceOpPhase::Prepared {
+        return Err(bad(format!("cannot approve op in phase {:?}", op.phase)));
+    }
+    if !op.payload_sha256.eq_ignore_ascii_case(expected_sha.trim()) {
+        return Err(ScienceError::ApprovalRequired("Staged payload hash changed; re-review first.".into()));
+    }
+    Ok(())
 }
 
+pub struct ScienceOpJournal { path: PathBuf, ops: Vec<ScienceOperation> }
 static SCIENCE_BOOT_RECOVERED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 impl ScienceOpJournal {
-    fn journal_path(data_dir: &Path) -> PathBuf {
-        data_dir.join("science").join("ops-journal.json")
-    }
+    fn store(path: PathBuf) -> TypedStore<Vec<ScienceOperation>> { TypedStore::new(path) }
+    fn journal_path(data_dir: &Path) -> PathBuf { data_dir.join("science").join("ops-journal.json") }
 
     fn recover_interrupted_ops(ops: &mut [ScienceOperation]) -> bool {
         let now = Utc::now();
@@ -622,99 +557,78 @@ impl ScienceOpJournal {
         changed
     }
 
-    /// Runs file-locked crash recovery at most once per process boot per `data_dir`.
     pub fn recover_once_per_boot(data_dir: &Path) -> Result<(), ScienceError> {
         storage::recover_once_per_boot(&SCIENCE_BOOT_RECOVERED, data_dir, || Self::open(data_dir).map(|_| ()))
     }
 
-    /// Explicit restart/boot open: atomically recovers any interrupted in-flight ops under file lock.
     pub fn open(data_dir: &Path) -> Result<Self, ScienceError> {
         let path = Self::journal_path(data_dir);
-        let (ops, _) = OwnerOnlyJournal::<Vec<ScienceOperation>>::new(path.clone())
+        let (ops, _) = Self::store(path.clone())
             .read_or_reconcile(|ops| Self::recover_interrupted_ops(ops))
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+            .map_err(jerr)?;
         storage::mark_boot_recovered(&SCIENCE_BOOT_RECOVERED, data_dir);
         Ok(Self { path, ops })
     }
 
-    /// Pure read-only live open: never mutates active in-flight ops on snapshot/list/get calls.
     pub fn open_live(data_dir: &Path) -> Result<Self, ScienceError> {
         let path = Self::journal_path(data_dir);
-        let ops = OwnerOnlyJournal::<Vec<ScienceOperation>>::new(path.clone())
-            .load_read_only()
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+        let ops = Self::store(path.clone()).load_read_only().map_err(jerr)?;
         Ok(Self { path, ops })
     }
 
-    pub fn list(&self) -> &[ScienceOperation] {
-        &self.ops
-    }
-
-    pub fn get(&self, op_id: Uuid) -> Option<&ScienceOperation> {
-        self.ops.iter().find(|o| o.op_id == op_id)
-    }
-
+    pub fn list(&self) -> &[ScienceOperation] { &self.ops }
+    pub fn get(&self, op_id: Uuid) -> Option<&ScienceOperation> { self.ops.iter().find(|o| o.op_id == op_id) }
     fn require_op(&self, op_id: Uuid) -> Result<ScienceOperation, ScienceError> {
-        self.get(op_id).cloned().ok_or_else(|| ScienceError::InvalidState(format!("op {op_id} not found")))
+        self.get(op_id).cloned().ok_or_else(|| bad(format!("op {op_id} not found")))
     }
 
-    fn mutate_op_locked<F>(&mut self, op_id: Uuid, f: F) -> Result<ScienceOperation, ScienceError>
-    where
-        F: FnOnce(&mut ScienceOperation) -> Result<bool, ScienceError>,
-    {
-        let (merged, saved) = OwnerOnlyJournal::<Vec<ScienceOperation>>::new(self.path.clone()).mutate_typed(
-            |cur| {
-                let slot = cur
-                    .iter_mut()
-                    .find(|x| x.op_id == op_id)
-                    .ok_or_else(|| ScienceError::InvalidState(format!("op {op_id} not found")))?;
-                let changed = f(slot)?;
-                Ok((changed, slot.clone()))
-            },
-            |e| ScienceError::UnsafePath(e.to_string()),
-            |e| ScienceError::JournalPersistence(e.to_string()),
-        )?;
+    fn mutate_locked<R>(
+        &mut self,
+        f: impl FnOnce(&mut Vec<ScienceOperation>) -> Result<(bool, R), ScienceError>,
+    ) -> Result<R, ScienceError> {
+        let (merged, saved) = Self::store(self.path.clone())
+            .mutate_typed(f, |e| ScienceError::UnsafePath(e.to_string()), jerr)?;
         self.ops = merged;
         Ok(saved)
+    }
+
+    fn mutate_op_locked(
+        &mut self,
+        op_id: Uuid,
+        f: impl FnOnce(&mut ScienceOperation) -> Result<bool, ScienceError>,
+    ) -> Result<ScienceOperation, ScienceError> {
+        self.mutate_locked(|cur| {
+            let slot = cur.iter_mut().find(|x| x.op_id == op_id).ok_or_else(|| bad(format!("op {op_id} not found")))?;
+            let changed = f(slot)?;
+            Ok((changed, slot.clone()))
+        })
     }
 
     pub fn upsert(&mut self, op: ScienceOperation) -> Result<ScienceOperation, ScienceError> {
-        let (merged, saved) = OwnerOnlyJournal::<Vec<ScienceOperation>>::new(self.path.clone()).mutate_typed(
-            |cur| {
-                if let Some(slot) = cur.iter_mut().find(|x| x.op_id == op.op_id) {
-                    *slot = op.clone();
-                } else if let Some(existing) = cur.iter().find(|x| {
-                    x.idempotency_key == op.idempotency_key
-                        && !matches!(x.phase, ScienceOpPhase::Failed | ScienceOpPhase::Cancelled)
-                }) {
-                    return Ok((false, existing.clone()));
-                } else {
-                    cur.insert(0, op.clone());
-                }
-                Ok((true, op.clone()))
-            },
-            |e| ScienceError::UnsafePath(e.to_string()),
-            |e| ScienceError::JournalPersistence(e.to_string()),
-        )?;
-        self.ops = merged;
-        Ok(saved)
+        self.mutate_locked(|cur| {
+            if let Some(slot) = cur.iter_mut().find(|x| x.op_id == op.op_id) {
+                *slot = op.clone();
+            } else if let Some(existing) = cur.iter().find(|x| {
+                x.idempotency_key == op.idempotency_key
+                    && !matches!(x.phase, ScienceOpPhase::Failed | ScienceOpPhase::Cancelled)
+            }) {
+                return Ok((false, existing.clone()));
+            } else {
+                cur.insert(0, op.clone());
+            }
+            Ok((true, op))
+        })
     }
 
-    pub fn approve_op(&mut self, op_id: Uuid, expected_sha: &str, human_ok: bool, via_agent: bool) -> Result<ScienceOperation, ScienceError> {
+    pub fn approve_op(
+        &mut self, op_id: Uuid, expected_sha: &str, human_ok: bool, via_agent: bool,
+    ) -> Result<ScienceOperation, ScienceError> {
         if via_agent || !human_ok {
             return Err(ScienceError::ApprovalRequired("Human review of exact immutable payload is required.".into()));
         }
         let expected_clean = expected_sha.trim().to_string();
         self.mutate_op_locked(op_id, |op| {
-            if op.privacy_profile == SciencePrivacyProfile::Legal {
-                return Err(ScienceError::LegalNonDelegable("Legal acts require human browser handoff.".into()));
-            }
-            if op.phase != ScienceOpPhase::Prepared {
-                return Err(ScienceError::InvalidState(format!("cannot approve op in phase {:?}", op.phase)));
-            }
-            if !op.payload_sha256.eq_ignore_ascii_case(&expected_clean) {
-                return Err(ScienceError::ApprovalRequired("Staged payload hash changed; re-review first.".into()));
-            }
+            validate_approve_preconditions(op, &expected_clean, human_ok, via_agent)?;
             op.approved_by_human = true;
             op.phase = ScienceOpPhase::Approved;
             op.updated_at = Utc::now();
@@ -728,7 +642,7 @@ impl ScienceOpJournal {
                 return Ok(false);
             }
             if matches!(op.phase, ScienceOpPhase::PaymentSigned | ScienceOpPhase::Dispatched) {
-                return Err(ScienceError::InvalidState("cannot cancel in-flight operation; reconcile first".into()));
+                return Err(bad("cannot cancel in-flight operation; reconcile first"));
             }
             if let (Some(res_id), Some(ledger)) = (op.spend_reservation_id, spend_ledger) {
                 let _ = ledger.reconcile_reservation(res_id, None, None, None, true);
@@ -741,26 +655,24 @@ impl ScienceOpJournal {
     }
 
     pub fn reconcile_op(
-        &mut self,
-        op_id: Uuid,
-        remote_completed: Option<bool>,
-        tx_hash: Option<String>,
-        via_mcp: bool,
-        spend_ledger: Option<&mut SpendLedger>,
+        &mut self, op_id: Uuid, remote_completed: Option<bool>, tx_hash: Option<String>,
+        via_mcp: bool, spend_ledger: Option<&mut SpendLedger>,
     ) -> Result<ScienceOperation, ScienceError> {
         self.mutate_op_locked(op_id, |op| {
             if op.phase == ScienceOpPhase::Prepared {
                 return Err(ScienceError::ApprovalRequired("cannot reconcile unapproved Prepared op".into()));
             }
-            if via_mcp
-                && !matches!(op.phase, ScienceOpPhase::ChallengeRequested | ScienceOpPhase::PaymentSigned | ScienceOpPhase::Dispatched | ScienceOpPhase::Reconciling)
-            {
+            if via_mcp && !matches!(
+                op.phase,
+                ScienceOpPhase::ChallengeRequested | ScienceOpPhase::PaymentSigned
+                    | ScienceOpPhase::Dispatched | ScienceOpPhase::Reconciling
+            ) {
                 return Err(ScienceError::ApprovalRequired(format!("cannot reconcile op in {:?} via MCP", op.phase)));
             }
             if matches!(op.phase, ScienceOpPhase::Completed | ScienceOpPhase::Failed | ScienceOpPhase::Cancelled) {
                 return Ok(false);
             }
-            let pay_track = |t| if op.payment_binding.is_some() { t } else { ScienceOutcomeTrack::NotApplicable };
+            let pay = |t| if op.payment_binding.is_some() { t } else { ScienceOutcomeTrack::NotApplicable };
             match remote_completed {
                 Some(true) => {
                     if let (Some(res_id), Some(ledger)) = (op.spend_reservation_id, spend_ledger) {
@@ -768,7 +680,7 @@ impl ScienceOpJournal {
                         let _ = ledger.reconcile_reservation(res_id, amt, None, tx_hash.clone(), false);
                     }
                     op.phase = ScienceOpPhase::Completed;
-                    op.payment_outcome = pay_track(ScienceOutcomeTrack::Confirmed);
+                    op.payment_outcome = pay(ScienceOutcomeTrack::Confirmed);
                     op.action_outcome = ScienceOutcomeTrack::Confirmed;
                     op.tx_hash = tx_hash.or(op.tx_hash.clone());
                     op.last_error = None;
@@ -778,12 +690,12 @@ impl ScienceOpJournal {
                         let _ = ledger.reconcile_reservation(res_id, None, None, None, true);
                     }
                     op.phase = ScienceOpPhase::Failed;
-                    op.payment_outcome = pay_track(ScienceOutcomeTrack::Failed);
+                    op.payment_outcome = pay(ScienceOutcomeTrack::Failed);
                     op.action_outcome = ScienceOutcomeTrack::Failed;
                 }
                 None => {
                     op.phase = ScienceOpPhase::Reconciling;
-                    op.payment_outcome = pay_track(ScienceOutcomeTrack::Uncertain);
+                    op.payment_outcome = pay(ScienceOutcomeTrack::Uncertain);
                     op.action_outcome = ScienceOutcomeTrack::Uncertain;
                 }
             }
@@ -793,8 +705,6 @@ impl ScienceOpJournal {
     }
 }
 
-/// Rejects `..` traversal and ANY symlink across every ancestor component and leaf
-/// (allowing only macOS root OS-owned `/var` -> `private/var` and `/tmp` -> `private/tmp`).
 pub fn reject_any_symlink_in_path(path: &Path) -> Result<(), ScienceError> {
     reject_symlink_path(path).map_err(|e| ScienceError::UnsafePath(e.to_string()))?;
     let meta = fs::symlink_metadata(path)
@@ -834,65 +744,46 @@ pub struct StagedSciencePayload {
 
 #[allow(clippy::too_many_arguments)]
 pub fn stage_science_payload(
-    data_dir: &Path,
-    destination: &str,
-    privacy_profile: SciencePrivacyProfile,
-    source_path: Option<&Path>,
-    inline_bytes: Option<&[u8]>,
-    file_name: &str,
-    mime_type: &str,
-    is_remote: bool,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
-    reversible: bool,
+    data_dir: &Path, destination: &str, privacy_profile: SciencePrivacyProfile,
+    source_path: Option<&Path>, inline_bytes: Option<&[u8]>, file_name: &str, mime_type: &str,
+    is_remote: bool, private_terms: &[String], private_corpus: &[(String, String)], reversible: bool,
 ) -> Result<StagedSciencePayload, ScienceError> {
     if is_remote && source_path.is_some() {
-        return Err(ScienceError::RemoteHostPathForbidden("Remote MCP leases cannot pass host sourcePath; use inlineContent.".into()));
+        return Err(ScienceError::RemoteHostPathForbidden(
+            "Remote MCP leases cannot pass host sourcePath; use inlineContent.".into(),
+        ));
     }
     let raw = match (source_path, inline_bytes) {
         (Some(path), None) => {
             reject_any_symlink_in_path(path)?;
-            let (_safe, bytes) = read_safe_mcp_staging_bytes(data_dir, path, MAX_LOCAL_SCIENCE_STAGE_BYTES, false)
+            read_safe_mcp_staging_bytes(data_dir, path, MAX_LOCAL_SCIENCE_STAGE_BYTES, false)
                 .map_err(|e| match e {
                     crate::taskmarket::TaskmarketError::AuthorizationDenied(m) => ScienceError::UnsafePath(m),
-                    other => ScienceError::InvalidState(other.to_string()),
-                })?;
-            bytes
+                    other => bad(other.to_string()),
+                })?.1
         }
-        (None, Some(bytes)) => {
-            if bytes.len() > MAX_REMOTE_SCIENCE_INLINE_BYTES {
-                return Err(ScienceError::InvalidState(format!("inline payload exceeds {MAX_REMOTE_SCIENCE_INLINE_BYTES} byte cap")));
-            }
-            bytes.to_vec()
-        }
-        _ => return Err(ScienceError::InvalidState("provide sourcePath or inlineContent".into())),
+        (None, Some(bytes)) if bytes.len() <= MAX_REMOTE_SCIENCE_INLINE_BYTES => bytes.to_vec(),
+        (None, Some(_)) => return Err(bad(format!("inline payload exceeds {MAX_REMOTE_SCIENCE_INLINE_BYTES} byte cap"))),
+        _ => return Err(bad("provide sourcePath or inlineContent")),
     };
     let (clean, scrub_report) = scrub_deliverable_metadata(&raw, mime_type, file_name);
     let leak_scan = scan_for_disclosure(&clean, private_terms, private_corpus);
     let frozen_sha256 = sha256_hex_bytes(&clean);
     let stage_id = Uuid::new_v4().to_string();
-    let safe_name: String = file_name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let safe_name: String = file_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
     let staged_path = data_dir.join("science").join("staging").join(format!("{stage_id}-{safe_name}"));
-    storage::write_owner_only_atomically(&staged_path, &clean).map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+    storage::write_owner_only_atomically(&staged_path, &clean).map_err(jerr)?;
     let exact_preview = String::from_utf8(clean.iter().copied().take(4_000).collect())
         .unwrap_or_else(|_| format!("<binary {} bytes · sha256:{frozen_sha256}>", clean.len()));
     Ok(StagedSciencePayload {
-        stage_id,
-        lab_id: None,
-        file_name: file_name.into(),
-        staged_path,
-        size_bytes: clean.len(),
-        frozen_sha256: frozen_sha256.clone(),
-        ready_for_review: leak_scan.secret_count == 0 && leak_scan.private_term_hits.is_empty() && leak_scan.corpus_overlap_hits.is_empty(),
+        stage_id, lab_id: None, file_name: file_name.into(), staged_path, size_bytes: clean.len(),
+        frozen_sha256: frozen_sha256.clone(), ready_for_review: leak_clean(&leak_scan),
         disclosure: DisclosurePreview {
-            destination: destination.into(),
-            privacy_profile,
-            payload_sha256: frozen_sha256,
-            byte_len: clean.len(),
-            exact_preview,
-            leak_scan,
-            metadata_scrubbed: Some(scrub_report),
-            reversible,
+            destination: destination.into(), privacy_profile, payload_sha256: frozen_sha256,
+            byte_len: clean.len(), exact_preview, leak_scan, metadata_scrubbed: Some(scrub_report), reversible,
         },
     })
 }
@@ -901,19 +792,11 @@ pub fn stage_science_payload(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum BiosResearchMode {
-    LiteratureEvidenceOnly,
-}
+pub enum BiosResearchMode { LiteratureEvidenceOnly }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LiteratureQueryKind {
-    Papers,
-    Patents,
-    ClinicalTrials,
-    PublicDatabase,
-    EvidenceSynthesis,
-}
+pub enum LiteratureQueryKind { Papers, Patents, ClinicalTrials, PublicDatabase, EvidenceSynthesis }
 
 impl LiteratureQueryKind {
     pub fn parse(raw: &str) -> Result<Self, ScienceError> {
@@ -948,33 +831,23 @@ const DISALLOWED_BIO_CAPABILITIES: &[&str] = &[
 
 fn check_disallowed_bio_text(text: &str) -> Result<(), ScienceError> {
     let low = text.to_ascii_lowercase();
-    for term in DISALLOWED_BIO_CAPABILITIES {
-        if low.contains(term) {
-            return Err(ScienceError::ScientificSafetyBoundaryViolation(format!(
-                "blocked by strict literature-only safety boundary (matched '{term}')"
-            )));
-        }
+    if let Some(term) = DISALLOWED_BIO_CAPABILITIES.iter().find(|t| low.contains(**t)) {
+        return Err(ScienceError::ScientificSafetyBoundaryViolation(format!(
+            "blocked by strict literature-only safety boundary (matched '{term}')"
+        )));
     }
     Ok(())
 }
 
-pub fn validate_scientific_safety_request(
-    req: &BioResearchRequest,
-) -> Result<LiteratureQueryKind, ScienceError> {
-    if let Some(ref raw) = req.raw_capability_override
-        && !raw.trim().is_empty()
-    {
+pub fn validate_scientific_safety_request(req: &BioResearchRequest) -> Result<LiteratureQueryKind, ScienceError> {
+    if let Some(ref raw) = req.raw_capability_override && !raw.trim().is_empty() {
         return Err(ScienceError::ScientificSafetyBoundaryViolation(format!(
             "generic BIOS tool/capability override '{raw}' is permanently forbidden"
         )));
     }
     let kind = LiteratureQueryKind::parse(&req.query_kind)?;
     let q = req.question.trim();
-    if q.is_empty() {
-        return Err(ScienceError::InvalidState(
-            "research question is required".into(),
-        ));
-    }
+    if q.is_empty() { return Err(bad("research question is required")); }
     check_disallowed_bio_text(q)?;
     Ok(kind)
 }
@@ -1004,7 +877,9 @@ pub struct BiosResearchResult {
     pub citations: Vec<String>,
 }
 
-pub fn build_research_disclosure_preview(req: &BioResearchRequest, private_terms: &[String]) -> Result<DisclosurePreview, ScienceError> {
+pub fn build_research_disclosure_preview(
+    req: &BioResearchRequest, private_terms: &[String],
+) -> Result<DisclosurePreview, ScienceError> {
     let kind = validate_scientific_safety_request(req)?;
     let exact = format!("mode=literatureEvidenceOnly\nqueryKind={kind:?}\nquestion={}", req.question.trim());
     let payload_sha256 = sha256_hex_bytes(exact.as_bytes());
@@ -1013,12 +888,7 @@ pub fn build_research_disclosure_preview(req: &BioResearchRequest, private_terms
     Ok(DisclosurePreview {
         destination: "BIOS Literature Evidence API (Phase 2 — preview only in Release Cut 1)".into(),
         privacy_profile: SciencePrivacyProfile::ResearchNetwork,
-        payload_sha256,
-        byte_len,
-        exact_preview: exact,
-        leak_scan,
-        metadata_scrubbed: None,
-        reversible: false,
+        payload_sha256, byte_len, exact_preview: exact, leak_scan, metadata_scrubbed: None, reversible: false,
     })
 }
 
@@ -1031,32 +901,22 @@ pub struct CachedReadOnlyBioAdapter;
 impl BioAdapter for CachedReadOnlyBioAdapter {
     fn fetch_openlabs(&self, query: &str) -> Result<Vec<OpenLabsProject>, ScienceError> {
         let q = query.trim().to_ascii_lowercase();
-        Ok(baseline_openlabs_catalog()
-            .into_iter()
-            .filter(|p| q.is_empty() || p.title.to_ascii_lowercase().contains(&q) || p.hypothesis_summary.to_ascii_lowercase().contains(&q))
-            .collect())
+        Ok(baseline_openlabs_catalog().into_iter().filter(|p| {
+            q.is_empty() || p.title.to_ascii_lowercase().contains(&q) || p.hypothesis_summary.to_ascii_lowercase().contains(&q)
+        }).collect())
     }
 }
 
 pub fn baseline_openlabs_catalog() -> Vec<OpenLabsProject> {
-    vec![
-        OpenLabsProject {
-            project_id: "ol-longevity-senolytics-2026".into(),
-            title: "Comparative Senolytic Biomarker Meta-Analysis".into(),
-            hypothesis_summary: "Systematic literature synthesis comparing phase-2 clinical trial biomarker endpoints across open cohorts.".into(),
-            evidence_state: EvidenceState::Documented,
-            citation_count: 14,
-            browser_url: "https://openlabs.bio".into(),
-        },
-        OpenLabsProject {
-            project_id: "ol-neuro-proteomics-index".into(),
-            title: "Open Proteomics Reproducibility Index".into(),
-            hypothesis_summary: "Bibliographic audit of open-access mass-spectrometry datasets and metadata provenance standards.".into(),
-            evidence_state: EvidenceState::Documented,
-            citation_count: 9,
-            browser_url: "https://openlabs.bio".into(),
-        },
-    ]
+    [
+        ("ol-longevity-senolytics-2026", "Comparative Senolytic Biomarker Meta-Analysis",
+         "Systematic literature synthesis comparing phase-2 clinical trial biomarker endpoints across open cohorts.", 14),
+        ("ol-neuro-proteomics-index", "Open Proteomics Reproducibility Index",
+         "Bibliographic audit of open-access mass-spectrometry datasets and metadata provenance standards.", 9),
+    ].into_iter().map(|(id, title, hyp, cites)| OpenLabsProject {
+        project_id: id.into(), title: title.into(), hypothesis_summary: hyp.into(),
+        evidence_state: EvidenceState::Documented, citation_count: cites, browser_url: "https://openlabs.bio".into(),
+    }).collect()
 }
 
 // --- Molecule Labs Honest Non-ZK Data Room & Legal/Onchain Separation ---
@@ -1071,20 +931,13 @@ pub trait MoleculeEnvelope: Send + Sync {
 pub struct UnverifiedProtocolEnvelope;
 
 impl MoleculeEnvelope for UnverifiedProtocolEnvelope {
-    fn scheme_id(&self) -> &'static str {
-        "unverified-molecule-envelope-pending-upstream-spec"
-    }
-
-    fn is_upstream_verified(&self) -> bool {
-        false
-    }
-
+    fn scheme_id(&self) -> &'static str { "unverified-molecule-envelope-pending-upstream-spec" }
+    fn is_upstream_verified(&self) -> bool { false }
     fn seal_for_lab(&self, _: &[u8], _: &str, _: &[String]) -> Result<Vec<u8>, ScienceError> {
         Err(ScienceError::UpstreamCryptoSpecRequired(
             "Molecule Labs upstream envelope cipher & key-service spec not verified; refusing to invent encryption.".into(),
         ))
     }
-
     fn open_from_lab(&self, _: &[u8], _: &str) -> Result<Zeroizing<Vec<u8>>, ScienceError> {
         Err(ScienceError::UpstreamCryptoSpecRequired(
             "Molecule Labs upstream envelope decryption requires verified protocol specification.".into(),
@@ -1094,24 +947,16 @@ impl MoleculeEnvelope for UnverifiedProtocolEnvelope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum FileVisibility {
-    #[default]
-    LocalConfidential,
-    Public,
-    PrivateEncryptedLocally,
-}
+pub enum FileVisibility { #[default] LocalConfidential, Public, PrivateEncryptedLocally }
 
 impl FileVisibility {
     pub fn from_remote_metadata(remote_vis: Option<&str>, enc_verified: bool, scheme: Option<&str>) -> (Self, &'static str, bool) {
         match remote_vis.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("public") => (Self::Public, MOLECULE_PUBLIC_LABEL, false),
-            Some("private") | Some("privateencryptedlocally") => {
-                if enc_verified && scheme.is_some_and(|s| !s.trim().is_empty()) {
-                    (Self::PrivateEncryptedLocally, MOLECULE_PRIVATE_ENCRYPTED_LABEL, true)
-                } else {
-                    (Self::LocalConfidential, MOLECULE_PRIVATE_UNENCRYPTED_LABEL, false)
-                }
+            Some("private" | "privateencryptedlocally") if enc_verified && scheme.is_some_and(|s| !s.trim().is_empty()) => {
+                (Self::PrivateEncryptedLocally, MOLECULE_PRIVATE_ENCRYPTED_LABEL, true)
             }
+            Some("private" | "privateencryptedlocally") => (Self::LocalConfidential, MOLECULE_PRIVATE_UNENCRYPTED_LABEL, false),
             _ => (Self::LocalConfidential, MOLECULE_LOCAL_CONFIDENTIAL_LABEL, false),
         }
     }
@@ -1119,12 +964,7 @@ impl FileVisibility {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum MoleculeRole {
-    Owner,
-    Contributor,
-    Viewer,
-    AgentContributor,
-}
+pub enum MoleculeRole { Owner, Contributor, Viewer, AgentContributor }
 
 impl MoleculeRole {
     pub fn parse_delegable_target(raw: &str) -> Result<Self, ScienceError> {
@@ -1133,7 +973,7 @@ impl MoleculeRole {
             "viewer" => Ok(Self::Viewer),
             "agentcontributor" | "agent_contributor" => Ok(Self::AgentContributor),
             "owner" => Err(ScienceError::LegalNonDelegable("Lab ownership transfer is strictly non-delegable to agents.".into())),
-            other => Err(ScienceError::InvalidState(format!("unknown Molecule role '{other}'"))),
+            other => Err(bad(format!("unknown Molecule role '{other}'"))),
         }
     }
 }
@@ -1168,54 +1008,41 @@ pub struct LabFileEntry {
 }
 
 pub fn baseline_molecule_labs() -> Vec<MoleculeLab> {
-    vec![
-        MoleculeLab {
-            lab_id: "mol-local-draft-lab".into(),
-            name: "Local Research Data Room (Draft)".into(),
-            category: "localDraft".into(),
-            summary: "Local confidential research bibliography and staged upload room (zero outbound in LocalOnly).".into(),
-            chain_id: 8453,
-            contract_address: "0xECdF4f05384056507485C90aeAb0a83268760D6E".into(),
-            evidence_state: EvidenceState::SourceObserved,
-            privacy_note: "Unknown files default to Local confidential. Private encrypted files involve Molecule's key service and are NOT zero-knowledge.".into(),
-        },
-        MoleculeLab {
-            lab_id: "mol-watched-base-lab-01".into(),
-            name: "Watched Public Base Lab (Observed)".into(),
-            category: "watchedPublic".into(),
-            summary: "Read-only observation of Base Labs contracts observed Nov 12, 2026 (uncorroborated registry).".into(),
-            chain_id: 8453,
-            contract_address: "0x9F96027eeAFb9ad5F2b5d7043B36Ee96B2EeBE92".into(),
-            evidence_state: EvidenceState::SourceObserved,
-            privacy_note: "Read-only contract observation until corroborated against an official Molecule deployment registry.".into(),
-        },
-    ]
+    [
+        ("mol-local-draft-lab", "Local Research Data Room (Draft)", "localDraft",
+         "Local confidential research bibliography and staged upload room (zero outbound in LocalOnly).",
+         "0xECdF4f05384056507485C90aeAb0a83268760D6E",
+         "Unknown files default to Local confidential. Private encrypted files involve Molecule's key service and are NOT zero-knowledge."),
+        ("mol-watched-base-lab-01", "Watched Public Base Lab (Observed)", "watchedPublic",
+         "Read-only observation of Base Labs contracts observed Nov 12, 2026 (uncorroborated registry).",
+         "0x9F96027eeAFb9ad5F2b5d7043B36Ee96B2EeBE92",
+         "Read-only contract observation until corroborated against an official Molecule deployment registry."),
+    ].into_iter().map(|(id, name, cat, sum, addr, note)| MoleculeLab {
+        lab_id: id.into(), name: name.into(), category: cat.into(), summary: sum.into(),
+        chain_id: 8453, contract_address: addr.into(), evidence_state: EvidenceState::SourceObserved, privacy_note: note.into(),
+    }).collect()
 }
 
 pub fn baseline_lab_files(lab_id: &str) -> Vec<LabFileEntry> {
     let mk = |fid: &str, p: &str, sz: u64, sha: &str, vis: Option<&str>, badge: Option<&str>| {
         let (visibility, label, encrypted_locally) = FileVisibility::from_remote_metadata(vis, false, None);
         LabFileEntry {
-            file_id: fid.into(),
-            lab_id: lab_id.into(),
-            path: p.into(),
-            version: 1,
-            size_bytes: sz,
-            content_sha256: sha.into(),
-            visibility,
-            encrypted_locally,
-            is_zero_knowledge: false,
-            encryption_label: label.into(),
-            agent_contribution_badge: badge.map(str::to_string),
+            file_id: fid.into(), lab_id: lab_id.into(), path: p.into(), version: 1, size_bytes: sz,
+            content_sha256: sha.into(), visibility, encrypted_locally, is_zero_knowledge: false,
+            encryption_label: label.into(), agent_contribution_badge: badge.map(str::to_string),
         }
     };
     if lab_id == "mol-local-draft-lab" {
         return vec![
-            mk("file-bib-001", "bibliography/senolytics-evidence-table.md", 1_420, "b1946ac92492d2347c6235b4d2611184b1946ac92492d2347c6235b4d2611184", None, Some("Agent Contribution · Literature Synthesis Agent")),
-            mk("file-notes-002", "notes/unverified-private-example.md", 512, "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", Some("private"), None),
+            mk("file-bib-001", "bibliography/senolytics-evidence-table.md", 1_420,
+               "b1946ac92492d2347c6235b4d2611184b1946ac92492d2347c6235b4d2611184",
+               None, Some("Agent Contribution · Literature Synthesis Agent")),
+            mk("file-notes-002", "notes/unverified-private-example.md", 512,
+               "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", Some("private"), None),
         ];
     }
-    vec![mk("file-pub-001", "README.md", 256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Some("public"), None)]
+    vec![mk("file-pub-001", "README.md", 256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", Some("public"), None)]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1321,92 +1148,47 @@ pub struct MoleculeTokenizationInspection {
 }
 
 pub fn baseline_launch_listings() -> Vec<BioLaunchListing> {
-    vec![
-        BioLaunchListing {
-            launch_id: "bio-launch-senolytics-meta".into(),
-            name: "Senolytic Biomarker Replication Initiative".into(),
-            thesis_summary: "Open meta-analysis & biomarker harmonization for published senolytic phase-2 clinical endpoints (science-first discovery).".into(),
-            funding_status: "Read-only preview · Funding writes disabled until contracts are Live-verified".into(),
-            chain_id: 8453,
-            contract_address: "0xECdF4f05384056507485C90aeAb0a83268760D6E".into(),
-            evidence_state: EvidenceState::SourceObserved,
-            write_supported: false,
-            watched: false,
-            browser_url: "https://app.bio.xyz".into(),
-        },
-        BioLaunchListing {
-            launch_id: "bio-launch-proteomics-open".into(),
-            name: "Open Proteomics Reference Commons".into(),
-            thesis_summary: "Public bibliographic index and open-access mass-spectrometry reproducibility benchmarks.".into(),
-            funding_status: "Read-only preview · Browser handoff only".into(),
-            chain_id: 8453,
-            contract_address: "0x9F96027eeAFb9ad5F2b5d7043B36Ee96B2EeBE92".into(),
-            evidence_state: EvidenceState::SourceObserved,
-            write_supported: false,
-            watched: false,
-            browser_url: "https://app.bio.xyz".into(),
-        },
-    ]
+    [
+        ("bio-launch-senolytics-meta", "Senolytic Biomarker Replication Initiative",
+         "Open meta-analysis & biomarker harmonization for published senolytic phase-2 clinical endpoints (science-first discovery).",
+         "Read-only preview · Funding writes disabled until contracts are Live-verified",
+         "0xECdF4f05384056507485C90aeAb0a83268760D6E"),
+        ("bio-launch-proteomics-open", "Open Proteomics Reference Commons",
+         "Public bibliographic index and open-access mass-spectrometry reproducibility benchmarks.",
+         "Read-only preview · Browser handoff only",
+         "0x9F96027eeAFb9ad5F2b5d7043B36Ee96B2EeBE92"),
+    ].into_iter().map(|(id, name, thesis, status, addr)| BioLaunchListing {
+        launch_id: id.into(), name: name.into(), thesis_summary: thesis.into(), funding_status: status.into(),
+        chain_id: 8453, contract_address: addr.into(), evidence_state: EvidenceState::SourceObserved,
+        write_supported: false, watched: false, browser_url: "https://app.bio.xyz".into(),
+    }).collect()
 }
 
 pub fn baseline_tokenization_inspections() -> Vec<MoleculeTokenizationInspection> {
-    let legal = || LegalRightsNotice {
-        rights_interpretation: RIGHTS_INTERPRETATION_NOT_COMPUTED.into(),
-        computes_patent_ownership_pct: false,
-        agent_can_accept_legal_terms: false,
-        ownership_warning: LEGAL_OWNERSHIP_WARNING.into(),
-        browser_handoff_url: "https://app.molecule.xyz".into(),
-    };
-    vec![
-        MoleculeTokenizationInspection {
-            target_id: "mol-base-labs-8453".into(),
-            title: "Molecule Base Labs (OclTokenizer · Chain 8453)".into(),
-            onchain_state: OnchainIpState {
-                protocol: "base-labs".into(),
-                chain_id: 8453,
-                chain_name: "Base".into(),
-                contract_name: "OclTokenizer".into(),
-                contract_address: "0x62F532C3f563D974deEc103AAb8cC597f4f9c84E".into(),
-                eip55_verified: true,
-                evidence_state: EvidenceState::SourceObserved,
-                write_supported: false,
-                observed_summary: "Third-party observed Base Labs tokenizer (Nov 12, 2026); strictly read-only until corroborated by an official Molecule deployment registry.".into(),
-            },
-            legal_rights: legal(),
+    [
+        ("mol-base-labs-8453", "Molecule Base Labs (OclTokenizer · Chain 8453)", "base-labs", 8453, "Base",
+         "OclTokenizer", "0x62F532C3f563D974deEc103AAb8cC597f4f9c84E", true, EvidenceState::SourceObserved,
+         "Third-party observed Base Labs tokenizer (Nov 12, 2026); strictly read-only \
+          until corroborated by an official Molecule deployment registry."),
+        ("mol-legacy-ipnft-1", "Legacy Molecule IP-NFT (Ethereum · Chain 1)", "legacy-ipnft", 1, "Ethereum",
+         "IP-NFT", "0xcaD88677CA87a7815728C72D74B4ff4982d54Fc1", true, EvidenceState::Documented,
+         "Documented in official Molecule repository; read-only inspection with human browser handoff for legal/tokenization actions."),
+        ("mol-legacy-crowdsale-1", "Legacy Molecule Crowdsale (Ethereum · Chain 1)", "legacy-ipnft", 1, "Ethereum",
+         "Crowdsale", "0xf0a8d23f38e9cbbe01c4ed37f23bd519b65bc6c2", false, EvidenceState::Documented,
+         "Documented lowercase address pending official EIP-55 checksum corroboration; read-only."),
+    ].into_iter().map(|(id, title, proto, cid, cname, contract, addr, eip55, ev, summary)| MoleculeTokenizationInspection {
+        target_id: id.into(), title: title.into(),
+        onchain_state: OnchainIpState {
+            protocol: proto.into(), chain_id: cid, chain_name: cname.into(), contract_name: contract.into(),
+            contract_address: addr.into(), eip55_verified: eip55, evidence_state: ev,
+            write_supported: false, observed_summary: summary.into(),
         },
-        MoleculeTokenizationInspection {
-            target_id: "mol-legacy-ipnft-1".into(),
-            title: "Legacy Molecule IP-NFT (Ethereum · Chain 1)".into(),
-            onchain_state: OnchainIpState {
-                protocol: "legacy-ipnft".into(),
-                chain_id: 1,
-                chain_name: "Ethereum".into(),
-                contract_name: "IP-NFT".into(),
-                contract_address: "0xcaD88677CA87a7815728C72D74B4ff4982d54Fc1".into(),
-                eip55_verified: true,
-                evidence_state: EvidenceState::Documented,
-                write_supported: false,
-                observed_summary: "Documented in official Molecule repository; read-only inspection with human browser handoff for legal/tokenization actions.".into(),
-            },
-            legal_rights: legal(),
+        legal_rights: LegalRightsNotice {
+            rights_interpretation: RIGHTS_INTERPRETATION_NOT_COMPUTED.into(),
+            computes_patent_ownership_pct: false, agent_can_accept_legal_terms: false,
+            ownership_warning: LEGAL_OWNERSHIP_WARNING.into(), browser_handoff_url: "https://app.molecule.xyz".into(),
         },
-        MoleculeTokenizationInspection {
-            target_id: "mol-legacy-crowdsale-1".into(),
-            title: "Legacy Molecule Crowdsale (Ethereum · Chain 1)".into(),
-            onchain_state: OnchainIpState {
-                protocol: "legacy-ipnft".into(),
-                chain_id: 1,
-                chain_name: "Ethereum".into(),
-                contract_name: "Crowdsale".into(),
-                contract_address: "0xf0a8d23f38e9cbbe01c4ed37f23bd519b65bc6c2".into(),
-                eip55_verified: false,
-                evidence_state: EvidenceState::Documented,
-                write_supported: false,
-                observed_summary: "Documented lowercase address pending official EIP-55 checksum corroboration; read-only.".into(),
-            },
-            legal_rights: legal(),
-        },
-    ]
+    }).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1437,54 +1219,32 @@ pub struct ScienceController {
 impl ScienceController {
     pub fn open(data_dir: &Path) -> Result<Self, ScienceError> {
         let config = load_json_or_default(&data_dir.join("science").join("config.json"));
-        Ok(Self {
-            data_dir: data_dir.to_path_buf(),
-            config,
-            adapter: Arc::new(CachedReadOnlyBioAdapter),
-        })
+        Ok(Self { data_dir: data_dir.to_path_buf(), config, adapter: Arc::new(CachedReadOnlyBioAdapter) })
     }
 
-    pub fn with_adapter(mut self, adapter: Arc<dyn BioAdapter>) -> Self {
-        self.adapter = adapter;
-        self
+    pub fn with_adapter(mut self, adapter: Arc<dyn BioAdapter>) -> Self { self.adapter = adapter; self }
+    fn store<T: Serialize + DeserializeOwned + Default>(&self, file: &str) -> TypedStore<T> {
+        TypedStore::new(self.data_dir.join("science").join(file))
     }
-
-    fn mutate_journal<T, R>(
-        &self,
-        file: &str,
-        f: impl FnOnce(&mut T) -> Result<R, String>,
-    ) -> Result<R, ScienceError>
-    where
-        T: Serialize + DeserializeOwned + Default,
-    {
-        self.journal::<T>(file)
-            .mutate_typed(
-                |v| f(v).map(|r| (true, r)).map_err(ScienceError::JournalPersistence),
-                |e| ScienceError::JournalPersistence(e.to_string()),
-                |e| ScienceError::JournalPersistence(e.to_string()),
-            )
-            .map(|(_, r)| r)
+    fn load_store<T: Serialize + DeserializeOwned + Default>(&self, file: &str) -> T {
+        self.store::<T>(file).load_read_only().unwrap_or_default()
     }
-
+    fn mutate_store<T: Serialize + DeserializeOwned + Default, R>(
+        &self, file: &str, f: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, ScienceError> {
+        self.store::<T>(file).mutate(|v| Ok(f(v))).map_err(jerr)
+    }
     fn clean_actor(raw: Option<&str>) -> Option<String> {
         raw.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
     }
-
     fn clean_citations(citations: Vec<String>) -> Vec<String> {
         citations.into_iter().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).take(50).collect()
     }
-
-    fn journal<T: Serialize + DeserializeOwned + Default>(&self, file: &str) -> OwnerOnlyJournal<T> {
-        OwnerOnlyJournal::new(self.data_dir.join("science").join(file))
+    fn find_identity(&self, kind: ScienceIdentityKind) -> Result<ScienceIdentityStatus, ScienceError> {
+        self.identities().into_iter().find(|i| i.kind == kind).ok_or_else(|| bad("identity status missing"))
     }
 
-    pub fn sync_runtime_gate(
-        &mut self,
-        sp: SecurityProfile,
-        offline: bool,
-        port: Option<u16>,
-        unix: Option<String>,
-    ) {
+    pub fn sync_runtime_gate(&mut self, sp: SecurityProfile, offline: bool, port: Option<u16>, unix: Option<String>) {
         self.config.security_profile = sp;
         self.config.offline_session_enforced = offline;
         self.config.tor_socks_port = port;
@@ -1493,12 +1253,8 @@ impl ScienceController {
 
     pub fn network_gate(&self) -> ScienceNetworkGate {
         ScienceNetworkGate::evaluate(
-            self.config.security_profile,
-            self.config.offline_session_enforced,
-            self.config.privacy_profile,
-            self.config.require_tor,
-            self.config.tor_socks_port,
-            self.config.tor_socks_unix_path.as_deref(),
+            self.config.security_profile, self.config.offline_session_enforced, self.config.privacy_profile,
+            self.config.require_tor, self.config.tor_socks_port, self.config.tor_socks_unix_path.as_deref(),
             self.config.allow_anon_public_reads,
         )
     }
@@ -1508,139 +1264,75 @@ impl ScienceController {
     }
 
     pub fn identities(&self) -> Vec<ScienceIdentityStatus> {
-        let all = [
-            ScienceIdentityKind::CloakUser,
-            ScienceIdentityKind::BioServiceIdentity,
-            ScienceIdentityKind::MoleculeApiCredential,
-            ScienceIdentityKind::MoleculeAgentContributor,
-            ScienceIdentityKind::CloakWallet,
-        ];
-        all.into_iter()
-            .map(|kind| {
-                let (configured, configured_hint) = match kind.seal_filename() {
-                    None => (true, Some("Touch ID / macOS user".into())),
-                    Some(file) => {
-                        let path = self.data_dir.join("science").join(file);
-                        if reject_symlink_path(&path).is_ok() && path.is_file() {
-                            let hint = read_bounded_json::<SealedScienceIdentityRecord>(&path, 16_384)
-                                .ok()
-                                .flatten()
-                                .map(|r| format!("Saved {}", r.updated_at.format("%Y-%m-%d")))
-                                .unwrap_or_else(|| "Saved locally".into());
-                            (true, Some(hint))
-                        } else {
-                            (false, None)
-                        }
-                    }
-                };
-                ScienceIdentityStatus {
-                    kind,
-                    label: kind.display_label().into(),
-                    configured,
-                    isolated: true,
-                    agent_accessible: false,
-                    configured_hint,
-                    configurable_in_gui: kind.configurable_in_gui(),
+        ScienceIdentityKind::ALL.into_iter().map(|kind| {
+            let (configured, configured_hint) = match kind.seal_filename() {
+                None => (true, Some("Touch ID / macOS user".into())),
+                Some(file) => {
+                    let path = self.data_dir.join("science").join(file);
+                    if reject_symlink_path(&path).is_ok() && path.is_file() {
+                        let hint = read_bounded_json::<SealedScienceIdentityRecord>(&path, 16_384)
+                            .ok().flatten()
+                            .map(|r| format!("Saved {}", r.updated_at.format("%Y-%m-%d")))
+                            .unwrap_or_else(|| "Saved locally".into());
+                        (true, Some(hint))
+                    } else { (false, None) }
                 }
-            })
-            .collect()
+            };
+            ScienceIdentityStatus {
+                kind, label: kind.display_label().into(), configured, isolated: true,
+                agent_accessible: false, configured_hint, configurable_in_gui: kind.configurable_in_gui(),
+            }
+        }).collect()
     }
 
-    pub fn configure_identity(
-        &self,
-        kind: ScienceIdentityKind,
-        raw_secret: &str,
-    ) -> Result<ScienceIdentityStatus, ScienceError> {
+    pub fn configure_identity(&self, kind: ScienceIdentityKind, raw_secret: &str) -> Result<ScienceIdentityStatus, ScienceError> {
         if !kind.configurable_in_gui() {
-            return Err(ScienceError::InvalidState(format!(
-                "{} cannot be configured via credential key slot.",
-                kind.display_label()
-            )));
+            return Err(bad(format!("{} cannot be configured via credential key slot.", kind.display_label())));
         }
         let secret = Zeroizing::new(raw_secret.trim().to_string());
         if secret.is_empty() || secret.len() > MAX_IDENTITY_SECRET_BYTES {
-            return Err(ScienceError::InvalidState(
-                "credential secret must be 1..=4096 bytes".into(),
-            ));
+            return Err(bad("credential secret must be 1..=4096 bytes"));
         }
-        if secret.chars().any(|c| c.is_control()) {
-            return Err(ScienceError::InvalidState(
-                "credential secret must not contain control characters".into(),
-            ));
+        if secret.chars().any(char::is_control) {
+            return Err(bad("credential secret must not contain control characters"));
         }
-        let file = kind
-            .seal_filename()
-            .ok_or_else(|| ScienceError::InvalidState("missing seal path".into()))?;
+        let file = kind.seal_filename().ok_or_else(|| bad("missing seal path"))?;
         let sci_dir = self.data_dir.join("science");
-        storage::make_owner_only_dir(&sci_dir)
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+        storage::make_owner_only_dir(&sci_dir).map_err(jerr)?;
         let path = sci_dir.join(file);
         reject_symlink_path(&path).map_err(|e| ScienceError::UnsafePath(e.to_string()))?;
-        let record = SealedScienceIdentityRecord {
-            kind,
-            secret: secret.as_str().to_string(),
-            updated_at: Utc::now(),
-        };
-        let encoded = Zeroizing::new(
-            serde_json::to_vec_pretty(&record)
-                .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?,
-        );
-        storage::write_owner_only_atomically(&path, encoded.as_slice())
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-        self.identities()
-            .into_iter()
-            .find(|i| i.kind == kind)
-            .ok_or_else(|| ScienceError::InvalidState("identity status missing".into()))
+        let record = SealedScienceIdentityRecord { kind, secret: secret.as_str().to_string(), updated_at: Utc::now() };
+        let encoded = Zeroizing::new(serde_json::to_vec_pretty(&record).map_err(jerr)?);
+        storage::write_owner_only_atomically(&path, encoded.as_slice()).map_err(jerr)?;
+        self.find_identity(kind)
     }
 
-    pub fn clear_identity(
-        &self,
-        kind: ScienceIdentityKind,
-    ) -> Result<ScienceIdentityStatus, ScienceError> {
+    pub fn clear_identity(&self, kind: ScienceIdentityKind) -> Result<ScienceIdentityStatus, ScienceError> {
         if !kind.configurable_in_gui() {
-            return Err(ScienceError::InvalidState(format!(
-                "{} cannot be cleared via credential key slot.",
-                kind.display_label()
-            )));
+            return Err(bad(format!("{} cannot be cleared via credential key slot.", kind.display_label())));
         }
         if let Some(file) = kind.seal_filename() {
             let path = self.data_dir.join("science").join(file);
             reject_symlink_path(&path).map_err(|e| ScienceError::UnsafePath(e.to_string()))?;
-            if path.exists() {
-                fs::remove_file(&path)
-                    .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-            }
+            if path.exists() { fs::remove_file(&path).map_err(jerr)?; }
         }
-        self.identities()
-            .into_iter()
-            .find(|i| i.kind == kind)
-            .ok_or_else(|| ScienceError::InvalidState("identity status missing".into()))
+        self.find_identity(kind)
     }
 
     pub fn snapshot(&self) -> Result<ScienceWorkspaceSnapshot, ScienceError> {
         Ok(ScienceWorkspaceSnapshot {
-            network_gate: self.network_gate(),
-            bios_mode: BiosResearchMode::LiteratureEvidenceOnly,
+            network_gate: self.network_gate(), bios_mode: BiosResearchMode::LiteratureEvidenceOnly,
             envelope_verified: UnverifiedProtocolEnvelope.is_upstream_verified(),
-            rights_interpretation: RIGHTS_INTERPRETATION_NOT_COMPUTED,
-            computes_patent_ownership_pct: false,
-            identities: self.identities(),
-            openlabs: baseline_openlabs_catalog(),
-            openlabs_drafts: self.list_openlabs_drafts(),
-            cached_research: self.load_research_cache(),
-            labs: self.list_labs(),
-            launches: self.list_launches(),
-            tokenization: baseline_tokenization_inspections(),
-            contracts: COMPILED_SCIENCE_CONTRACTS.to_vec(),
+            rights_interpretation: RIGHTS_INTERPRETATION_NOT_COMPUTED, computes_patent_ownership_pct: false,
+            identities: self.identities(), openlabs: baseline_openlabs_catalog(),
+            openlabs_drafts: self.list_openlabs_drafts(), cached_research: self.load_research_cache(),
+            labs: self.list_labs(), launches: self.list_launches(),
+            tokenization: baseline_tokenization_inspections(), contracts: COMPILED_SCIENCE_CONTRACTS.to_vec(),
             operations: ScienceOpJournal::open_live(&self.data_dir)?.list().to_vec(),
         })
     }
 
-    pub fn search_research(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<OpenLabsProject>, ScienceError> {
+    pub fn search_research(&self, query: &str, limit: usize) -> Result<Vec<OpenLabsProject>, ScienceError> {
         let mut items = if self.network_gate().allowed {
             self.adapter.fetch_openlabs(query)?
         } else {
@@ -1651,201 +1343,112 @@ impl ScienceController {
     }
 
     pub fn get_project(&self, project_id: &str) -> Result<OpenLabsProject, ScienceError> {
-        self.search_research("", 50)?
-            .into_iter()
-            .find(|p| p.project_id == project_id)
-            .ok_or_else(|| {
-                ScienceError::InvalidState(format!("OpenLabs project '{project_id}' not found"))
-            })
+        self.search_research("", 50)?.into_iter().find(|p| p.project_id == project_id)
+            .ok_or_else(|| bad(format!("OpenLabs project '{project_id}' not found")))
     }
 
-    pub fn preview_literature_research(
-        &self,
-        req: &BioResearchRequest,
-    ) -> Result<Value, ScienceError> {
+    pub fn preview_literature_research(&self, req: &BioResearchRequest) -> Result<Value, ScienceError> {
         let preview = build_research_disclosure_preview(req, &self.config.private_terms)?;
         self.network_gate().ensure_allowed()?;
         Ok(json!({
-            "phase": "phase2ReadOnlyDisclosurePreview",
-            "mode": BiosResearchMode::LiteratureEvidenceOnly,
-            "disclosurePreview": preview,
-            "remoteExecutionAllowed": false,
+            "phase": "phase2ReadOnlyDisclosurePreview", "mode": BiosResearchMode::LiteratureEvidenceOnly,
+            "disclosurePreview": preview, "remoteExecutionAllowed": false,
             "note": "Exact outgoing query previewed. Live BIOS remote dispatch activates once upstream literature-only endpoints & x402 payee are pinned."
         }))
     }
 
     pub fn save_research_note(
-        &self,
-        question: &str,
-        query_kind: &str,
-        synthesis_markdown: &str,
-        citations: Vec<String>,
-        peer_review_status: Option<&str>,
+        &self, question: &str, query_kind: &str, synthesis_markdown: &str,
+        citations: Vec<String>, peer_review_status: Option<&str>,
     ) -> Result<BiosResearchResult, ScienceError> {
-        let req = BioResearchRequest {
-            question: question.into(),
-            query_kind: query_kind.into(),
-            raw_capability_override: None,
-        };
-        let kind = validate_scientific_safety_request(&req)?;
+        let kind = validate_scientific_safety_request(&BioResearchRequest {
+            question: question.into(), query_kind: query_kind.into(), raw_capability_override: None,
+        })?;
         let synth = synthesis_markdown.trim();
-        if synth.len() > 64 * 1024 {
-            return Err(ScienceError::InvalidState(
-                "research note synthesis exceeds 64 KiB cap".into(),
-            ));
-        }
+        if synth.len() > 64 * 1024 { return Err(bad("research note synthesis exceeds 64 KiB cap")); }
         check_disallowed_bio_text(synth)?;
-        let clean_cites = Self::clean_citations(citations);
         let entry = BiosResearchResult {
-            research_id: format!("bio-res-{}", &Uuid::new_v4().simple().to_string()[..12]),
-            mode: BiosResearchMode::LiteratureEvidenceOnly,
-            query_kind: kind,
+            research_id: short_id("bio-res"), mode: BiosResearchMode::LiteratureEvidenceOnly, query_kind: kind,
             question: question.trim().into(),
             synthesis_markdown: if synth.is_empty() {
                 "Saved local literature question (pending BIOS synthesis or local review).".into()
-            } else {
-                synth.into()
-            },
+            } else { synth.into() },
             author_identity: "Cloak User (Local Notebook)".into(),
-            peer_review_status: peer_review_status
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Local Draft (Not Peer-Reviewed)")
-                .into(),
+            peer_review_status: Self::clean_actor(peer_review_status)
+                .unwrap_or_else(|| "Local Draft (Not Peer-Reviewed)".into()),
             correctness_assessment: "Not Evaluated by Cloak".into(),
-            citations: clean_cites,
+            citations: Self::clean_citations(citations),
         };
-        self.mutate_journal::<Vec<BiosResearchResult>, _>("research-cache.json", |list| {
+        self.mutate_store::<Vec<BiosResearchResult>, _>("research-cache.json", |list| {
             list.insert(0, entry.clone());
             list.truncate(MAX_LOCAL_RESEARCH_NOTES);
-            Ok(())
         })?;
         Ok(entry)
     }
 
     pub fn delete_research_note(&self, research_id: &str) -> Result<bool, ScienceError> {
-        let removed = self
-            .journal::<Vec<BiosResearchResult>>("research-cache.json")
-            .mutate(|list| {
-                let before = list.len();
-                list.retain(|r| r.research_id != research_id);
-                Ok(list.len() < before)
-            })
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-        Ok(removed)
+        self.mutate_store::<Vec<BiosResearchResult>, _>("research-cache.json", |list| {
+            let before = list.len();
+            list.retain(|r| r.research_id != research_id);
+            list.len() < before
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn verify_payment_challenge(
-        &self,
-        op_id: Uuid,
-        protocol: &str,
-        chain_id: u64,
-        asset: &str,
-        atomic_amount: &str,
-        payee: &str,
-        request_digest: &str,
-        spend_policy: &SpendPolicy,
-        spend_ledger: &mut SpendLedger,
+        &self, op_id: Uuid, protocol: &str, chain_id: u64, asset: &str, atomic_amount: &str,
+        payee: &str, request_digest: &str, spend_policy: &SpendPolicy, spend_ledger: &mut SpendLedger,
         now: DateTime<Utc>,
     ) -> Result<Uuid, ScienceError> {
-        let journal = ScienceOpJournal::open_live(&self.data_dir)?;
-        let op = journal.require_op(op_id)?;
+        let op = ScienceOpJournal::open_live(&self.data_dir)?.require_op(op_id)?;
         if op.phase != ScienceOpPhase::Approved || !op.approved_by_human {
-            return Err(ScienceError::ApprovalRequired(
-                "Payment execution requires prior human approval.".into(),
-            ));
+            return Err(ScienceError::ApprovalRequired("Payment execution requires prior human approval.".into()));
         }
         let binding = op.payment_binding.as_ref().ok_or_else(|| {
             ScienceError::PaymentBindingMismatch("operation has no immutable payment binding".into())
         })?;
-        binding.verify_against_challenge(
-            protocol,
-            chain_id,
-            asset,
-            atomic_amount,
-            payee,
-            request_digest,
-            now,
-        )?;
+        binding.verify_against_challenge(protocol, chain_id, asset, atomic_amount, payee, request_digest, now)?;
         verify_manifest_contract(chain_id, payee, true)?;
         authorize_science_payment_quote(&op, binding, spend_policy, spend_ledger, now)
     }
 
-    pub fn get_research_result(
-        &self,
-        research_id: &str,
-    ) -> Result<BiosResearchResult, ScienceError> {
-        self.load_research_cache()
-            .into_iter()
-            .find(|r| r.research_id == research_id)
-            .ok_or_else(|| {
-                ScienceError::InvalidState(format!("research result '{research_id}' not found"))
-            })
+    pub fn get_research_result(&self, research_id: &str) -> Result<BiosResearchResult, ScienceError> {
+        self.load_research_cache().into_iter().find(|r| r.research_id == research_id)
+            .ok_or_else(|| bad(format!("research result '{research_id}' not found")))
     }
 
     pub fn list_labs(&self) -> Vec<MoleculeLab> {
         let mut labs = baseline_molecule_labs();
-        let custom: Vec<MoleculeLab> = self
-            .journal::<Vec<MoleculeLab>>("local-labs.json")
-            .load_read_only()
-            .unwrap_or_default();
-        for lab in custom {
-            if !labs.iter().any(|x| x.lab_id == lab.lab_id) {
-                labs.push(lab);
-            }
+        for lab in self.load_store::<Vec<MoleculeLab>>("local-labs.json") {
+            if !labs.iter().any(|x| x.lab_id == lab.lab_id) { labs.push(lab); }
         }
         labs
     }
 
-    pub fn create_local_lab(
-        &self,
-        name: &str,
-        summary: &str,
-    ) -> Result<MoleculeLab, ScienceError> {
-        let clean_name = name.trim();
-        if clean_name.is_empty() || clean_name.len() > 120 {
-            return Err(ScienceError::InvalidState(
-                "lab name must be 1..=120 characters".into(),
-            ));
-        }
-        let clean_summary = summary.trim();
-        if clean_summary.len() > 500 {
-            return Err(ScienceError::InvalidState(
-                "lab summary must be <= 500 characters".into(),
-            ));
-        }
+    pub fn create_local_lab(&self, name: &str, summary: &str) -> Result<MoleculeLab, ScienceError> {
+        let (clean_name, clean_summary) = (name.trim(), summary.trim());
+        if clean_name.is_empty() || clean_name.len() > 120 { return Err(bad("lab name must be 1..=120 characters")); }
+        if clean_summary.len() > 500 { return Err(bad("lab summary must be <= 500 characters")); }
         check_disallowed_bio_text(clean_name)?;
         check_disallowed_bio_text(clean_summary)?;
         let lab = MoleculeLab {
-            lab_id: format!("mol-local-{}", &Uuid::new_v4().simple().to_string()[..12]),
-            name: clean_name.into(),
-            category: "localDraft".into(),
+            lab_id: short_id("mol-local"), name: clean_name.into(), category: "localDraft".into(),
             summary: if clean_summary.is_empty() {
-                "Local confidential research data room on this Mac (zero outbound in LocalOnly)."
-                    .into()
-            } else {
-                clean_summary.into()
-            },
-            chain_id: 8453,
-            contract_address: "0xECdF4f05384056507485C90aeAb0a83268760D6E".into(),
+                "Local confidential research data room on this Mac (zero outbound in LocalOnly).".into()
+            } else { clean_summary.into() },
+            chain_id: 8453, contract_address: "0xECdF4f05384056507485C90aeAb0a83268760D6E".into(),
             evidence_state: EvidenceState::SourceObserved,
             privacy_note: "Local confidential room. Private encrypted sync stays blocked until upstream MoleculeEnvelope is verified (never zero-knowledge).".into(),
         };
-        self.journal::<Vec<MoleculeLab>>("local-labs.json")
-            .mutate(|list| {
-                list.insert(0, lab.clone());
-                list.truncate(MAX_LOCAL_LABS);
-                Ok(())
-            })
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+        self.mutate_store::<Vec<MoleculeLab>, _>("local-labs.json", |list| {
+            list.insert(0, lab.clone());
+            list.truncate(MAX_LOCAL_LABS);
+        })?;
         Ok(lab)
     }
 
     fn ensure_lab_writable(&self, lab: &MoleculeLab, action: &str) -> Result<(), ScienceError> {
-        if lab.category == "localDraft" {
-            return Ok(());
-        }
+        if lab.category == "localDraft" { return Ok(()); }
         verify_manifest_contract(lab.chain_id, &lab.contract_address, true).map_err(|_| {
             ScienceError::UnverifiedContract(format!(
                 "Lab '{}' is a read-only observed Base contract until verified against an official Molecule deployment registry. {action}",
@@ -1856,26 +1459,16 @@ impl ScienceController {
     }
 
     pub fn get_lab(&self, lab_id: &str) -> Result<MoleculeLab, ScienceError> {
-        self.list_labs()
-            .into_iter()
-            .find(|l| l.lab_id == lab_id)
-            .ok_or_else(|| ScienceError::InvalidState(format!("Molecule Lab '{lab_id}' not found")))
+        self.list_labs().into_iter().find(|l| l.lab_id == lab_id)
+            .ok_or_else(|| bad(format!("Molecule Lab '{lab_id}' not found")))
     }
 
     pub fn list_files(&self, lab_id: &str) -> Result<Vec<LabFileEntry>, ScienceError> {
         let _ = self.get_lab(lab_id)?;
-        let persisted: Vec<LabFileEntry> = self
-            .journal::<Vec<LabFileEntry>>("lab-files.json")
-            .load_read_only()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| f.lab_id == lab_id)
-            .collect();
-        let mut merged = persisted;
+        let mut merged: Vec<LabFileEntry> = self.load_store::<Vec<LabFileEntry>>("lab-files.json")
+            .into_iter().filter(|f| f.lab_id == lab_id).collect();
         for base in baseline_lab_files(lab_id) {
-            if !merged.iter().any(|f| f.path.eq_ignore_ascii_case(&base.path)) {
-                merged.push(base);
-            }
+            if !merged.iter().any(|f| f.path.eq_ignore_ascii_case(&base.path)) { merged.push(base); }
         }
         Ok(merged)
     }
@@ -1884,68 +1477,35 @@ impl ScienceController {
         let _ = self.get_lab(lab_id)?;
         let epoch = DateTime::<Utc>::from_timestamp(0, 0).unwrap_or_else(Utc::now);
         let mut roles = vec![LabRoleAssignment {
-            lab_id: lab_id.into(),
-            member_id: "Cloak User (Human Owner)".into(),
-            role: MoleculeRole::Owner,
-            assigned_by: "Desktop Owner Authority".into(),
-            updated_at: epoch,
+            lab_id: lab_id.into(), member_id: "Cloak User (Human Owner)".into(),
+            role: MoleculeRole::Owner, assigned_by: "Desktop Owner Authority".into(), updated_at: epoch,
         }];
-        let persisted: Vec<LabRoleAssignment> = self
-            .journal::<Vec<LabRoleAssignment>>("lab-roles.json")
-            .load_read_only()
-            .unwrap_or_default();
-        for entry in persisted.into_iter().filter(|r| r.lab_id == lab_id) {
-            if !roles
-                .iter()
-                .any(|x| x.member_id.eq_ignore_ascii_case(&entry.member_id))
-            {
-                roles.push(entry);
-            }
+        for entry in self.load_store::<Vec<LabRoleAssignment>>("lab-roles.json").into_iter().filter(|r| r.lab_id == lab_id) {
+            if !roles.iter().any(|x| x.member_id.eq_ignore_ascii_case(&entry.member_id)) { roles.push(entry); }
         }
         Ok(roles)
     }
 
-    pub fn get_provenance(
-        &self,
-        lab_id: &str,
-        file_id: Option<&str>,
-    ) -> Result<Vec<LabProvenanceRecord>, ScienceError> {
+    pub fn get_provenance(&self, lab_id: &str, file_id: Option<&str>) -> Result<Vec<LabProvenanceRecord>, ScienceError> {
         let files = self.list_files(lab_id)?;
-        let persisted: Vec<LabProvenanceRecord> = self
-            .journal::<Vec<LabProvenanceRecord>>("lab-provenance.json")
-            .load_read_only()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.lab_id == lab_id)
-            .collect();
-        let mut out = persisted;
+        let mut out: Vec<LabProvenanceRecord> = self.load_store::<Vec<LabProvenanceRecord>>("lab-provenance.json")
+            .into_iter().filter(|p| p.lab_id == lab_id).collect();
+        let epoch = DateTime::<Utc>::from_timestamp(0, 0).unwrap_or_else(Utc::now);
         for f in files {
-            if !out.iter().any(|p| p.file_id == f.file_id) {
-                let author = if f.agent_contribution_badge.is_some() {
-                    "Molecule Agent Contributor (Human-Reviewed)".to_string()
-                } else {
-                    "Cloak User (Human Author)".to_string()
-                };
-                out.push(LabProvenanceRecord {
-                    file_id: f.file_id.clone(),
-                    lab_id: f.lab_id.clone(),
-                    path: f.path.clone(),
-                    latest_version: f.version,
-                    author_identity: author.clone(),
-                    agent_contribution_badge: f.agent_contribution_badge.clone(),
-                    service_model_provenance: None,
-                    citations: vec![format!("sha256:{}", f.content_sha256)],
-                    revisions: vec![LabFileRevision {
-                        version: f.version,
-                        content_sha256: f.content_sha256,
-                        size_bytes: f.size_bytes,
-                        author_identity: author,
-                        agent_contribution_badge: f.agent_contribution_badge,
-                        service_model_provenance: None,
-                        recorded_at: DateTime::<Utc>::from_timestamp(0, 0).unwrap_or_else(Utc::now),
-                    }],
-                });
-            }
+            if out.iter().any(|p| p.file_id == f.file_id) { continue; }
+            let author = if f.agent_contribution_badge.is_some() {
+                "Molecule Agent Contributor (Human-Reviewed)"
+            } else { "Cloak User (Human Author)" }.to_string();
+            out.push(LabProvenanceRecord {
+                file_id: f.file_id, lab_id: f.lab_id, path: f.path, latest_version: f.version,
+                author_identity: author.clone(), agent_contribution_badge: f.agent_contribution_badge.clone(),
+                service_model_provenance: None, citations: vec![format!("sha256:{}", f.content_sha256)],
+                revisions: vec![LabFileRevision {
+                    version: f.version, content_sha256: f.content_sha256, size_bytes: f.size_bytes,
+                    author_identity: author, agent_contribution_badge: f.agent_contribution_badge,
+                    service_model_provenance: None, recorded_at: epoch,
+                }],
+            });
         }
         if let Some(target) = file_id.map(str::trim).filter(|s| !s.is_empty()) {
             out.retain(|p| p.file_id == target);
@@ -1955,145 +1515,84 @@ impl ScienceController {
 
     #[allow(clippy::too_many_arguments)]
     pub fn stage_upload(
-        &self,
-        lab_id: &str,
-        file_name: &str,
-        mime_type: &str,
-        source_path: Option<&Path>,
-        inline_bytes: Option<&[u8]>,
-        is_remote: bool,
-        private_corpus: &[(String, String)],
+        &self, lab_id: &str, file_name: &str, mime_type: &str, source_path: Option<&Path>,
+        inline_bytes: Option<&[u8]>, is_remote: bool, private_corpus: &[(String, String)],
     ) -> Result<StagedSciencePayload, ScienceError> {
         let _ = self.get_lab(lab_id)?;
         let mut staged = stage_science_payload(
-            &self.data_dir,
-            &format!("Molecule Lab {lab_id}"),
-            SciencePrivacyProfile::Publish,
-            source_path,
-            inline_bytes,
-            file_name,
-            mime_type,
-            is_remote,
-            &self.config.private_terms,
-            private_corpus,
-            false,
+            &self.data_dir, &format!("Molecule Lab {lab_id}"), SciencePrivacyProfile::Publish,
+            source_path, inline_bytes, file_name, mime_type, is_remote, &self.config.private_terms, private_corpus, false,
         )?;
         staged.lab_id = Some(lab_id.to_string());
-        let active_stage_ids: HashSet<String> = ScienceOpJournal::open_live(&self.data_dir)
+        let active_ids: HashSet<String> = ScienceOpJournal::open_live(&self.data_dir)
             .map(|j| {
-                j.list()
-                    .iter()
+                j.list().iter()
                     .filter(|op| matches!(op.phase, ScienceOpPhase::Prepared | ScienceOpPhase::Approved))
-                    .filter_map(|op| op.stage_id.clone())
-                    .collect()
+                    .filter_map(|op| op.stage_id.clone()).collect()
             })
             .unwrap_or_default();
-        let evicted_paths = self
-            .journal::<Vec<StagedSciencePayload>>("staged-uploads.json")
-            .mutate(|all| {
-                all.insert(0, staged.clone());
-                let mut evicted = Vec::new();
-                if all.len() > MAX_STAGED_SCIENCE_UPLOADS {
-                    let mut kept = Vec::with_capacity(all.len());
-                    let mut non_referenced_count = 0usize;
-                    for entry in all.drain(..) {
-                        if active_stage_ids.contains(&entry.stage_id) {
-                            kept.push(entry);
-                        } else if non_referenced_count < MAX_STAGED_SCIENCE_UPLOADS {
-                            non_referenced_count += 1;
-                            kept.push(entry);
-                        } else {
-                            evicted.push(entry.staged_path);
-                        }
+        let evicted_paths = self.mutate_store::<Vec<StagedSciencePayload>, _>("staged-uploads.json", |all| {
+            all.insert(0, staged.clone());
+            let mut evicted = Vec::new();
+            if all.len() > MAX_STAGED_SCIENCE_UPLOADS {
+                let (mut kept, mut non_ref) = (Vec::with_capacity(all.len()), 0usize);
+                for entry in all.drain(..) {
+                    if active_ids.contains(&entry.stage_id) {
+                        kept.push(entry);
+                    } else if non_ref < MAX_STAGED_SCIENCE_UPLOADS {
+                        non_ref += 1;
+                        kept.push(entry);
+                    } else {
+                        evicted.push(entry.staged_path);
                     }
-                    *all = kept;
                 }
-                Ok(evicted)
-            })
-            .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-        for path in evicted_paths {
-            self.remove_staged_file_if_owned(&path);
-        }
+                *all = kept;
+            }
+            evicted
+        })?;
+        for path in evicted_paths { self.remove_staged_file_if_owned(&path); }
         Ok(staged)
     }
 
-    pub fn propose_upload(
-        &self,
-        lab_id: &str,
-        stage_id: &str,
-        visibility: &str,
-    ) -> Result<ScienceOperation, ScienceError> {
+    pub fn propose_upload(&self, lab_id: &str, stage_id: &str, visibility: &str) -> Result<ScienceOperation, ScienceError> {
         self.propose_upload_with_actor(lab_id, stage_id, visibility, None)
     }
 
     pub fn propose_upload_with_actor(
-        &self,
-        lab_id: &str,
-        stage_id: &str,
-        visibility: &str,
-        proposed_by: Option<&str>,
+        &self, lab_id: &str, stage_id: &str, visibility: &str, proposed_by: Option<&str>,
     ) -> Result<ScienceOperation, ScienceError> {
         let lab = self.get_lab(lab_id)?;
-        let all: Vec<StagedSciencePayload> = self
-            .journal::<Vec<StagedSciencePayload>>("staged-uploads.json")
-            .load_read_only()
-            .unwrap_or_default();
-        let staged = all
-            .into_iter()
-            .find(|s| s.stage_id == stage_id)
-            .ok_or_else(|| {
-                ScienceError::InvalidState(format!("staged upload '{stage_id}' not found"))
-            })?;
-        if let Some(staged_lab) = staged.lab_id.as_deref()
-            && staged_lab != lab_id
-        {
-            return Err(ScienceError::InvalidState(format!(
-                "staged upload '{stage_id}' belongs to lab '{staged_lab}', not '{lab_id}'"
-            )));
+        let staged = self.load_store::<Vec<StagedSciencePayload>>("staged-uploads.json")
+            .into_iter().find(|s| s.stage_id == stage_id)
+            .ok_or_else(|| bad(format!("staged upload '{stage_id}' not found")))?;
+        if let Some(staged_lab) = staged.lab_id.as_deref() && staged_lab != lab_id {
+            return Err(bad(format!("staged upload '{stage_id}' belongs to lab '{staged_lab}', not '{lab_id}'")));
         }
         if !staged.ready_for_review {
             return Err(ScienceError::DisclosureBlocked(
-                concat!(
-                    "Staged Lab artifact blocked by PrivacyShield. Remove flagged secrets, ",
-                    "personal info, or private terms and re-stage before proposing.",
-                )
-                .into(),
+                "Staged Lab artifact blocked by PrivacyShield. Remove flagged secrets, \
+                 personal info, or private terms and re-stage before proposing.".into(),
             ));
         }
         self.ensure_lab_writable(
-            &lab,
-            "Switch to or create a local room (e.g. 'mol-local-draft-lab') to stage and commit files.",
+            &lab, "Switch to or create a local room (e.g. 'mol-local-draft-lab') to stage and commit files.",
         )?;
-        if visibility.eq_ignore_ascii_case("privateEncryptedLocally")
-            && !UnverifiedProtocolEnvelope.is_upstream_verified()
-        {
+        if visibility.eq_ignore_ascii_case("privateEncryptedLocally") && !UnverifiedProtocolEnvelope.is_upstream_verified() {
             return Err(ScienceError::UpstreamCryptoSpecRequired(
-                concat!(
-                    "Cannot publish PrivateEncryptedLocally until upstream MoleculeEnvelope ",
-                    "spec is verified. Use visibility 'localConfidential' for local rooms ",
-                    "or 'public' for intentionally public artifacts.",
-                )
-                .into(),
+                "Cannot publish PrivateEncryptedLocally until upstream MoleculeEnvelope \
+                 spec is verified. Use visibility 'localConfidential' for local rooms \
+                 or 'public' for intentionally public artifacts.".into(),
             ));
         }
+        let actor_id = if proposed_by.is_some() {
+            ScienceIdentityKind::MoleculeAgentContributor
+        } else { ScienceIdentityKind::CloakUser };
         let mut op = ScienceOperation::new_prepared(
-            ScienceOpKind::MoleculeStageUpload,
-            SciencePrivacyProfile::Publish,
-            if proposed_by.is_some() {
-                ScienceIdentityKind::MoleculeAgentContributor
-            } else {
-                ScienceIdentityKind::CloakUser
-            },
+            ScienceOpKind::MoleculeStageUpload, SciencePrivacyProfile::Publish, actor_id,
             format!("mol-upload-{stage_id}-{}", visibility.trim().to_ascii_lowercase()),
             staged.frozen_sha256.clone(),
-            format!(
-                "Molecule upload · {} -> {} ({visibility})",
-                staged.file_name, lab_id
-            ),
-            format!(
-                "Publish {} (sha256:{}) to Lab {lab_id} ({visibility})",
-                staged.file_name, staged.frozen_sha256
-            ),
+            format!("Molecule upload · {} -> {} ({visibility})", staged.file_name, lab_id),
+            format!("Publish {} (sha256:{}) to Lab {lab_id} ({visibility})", staged.file_name, staged.frozen_sha256),
             None,
         );
         op.target_lab_id = Some(lab_id.into());
@@ -2103,38 +1602,22 @@ impl ScienceController {
         ScienceOpJournal::open_live(&self.data_dir)?.upsert(op)
     }
 
-    pub fn propose_role_change(
-        &self,
-        lab_id: &str,
-        member_id: &str,
-        role: &str,
-    ) -> Result<ScienceOperation, ScienceError> {
+    pub fn propose_role_change(&self, lab_id: &str, member_id: &str, role: &str) -> Result<ScienceOperation, ScienceError> {
         self.propose_role_change_with_actor(lab_id, member_id, role, None)
     }
 
     pub fn propose_role_change_with_actor(
-        &self,
-        lab_id: &str,
-        member_id: &str,
-        role: &str,
-        proposed_by: Option<&str>,
+        &self, lab_id: &str, member_id: &str, role: &str, proposed_by: Option<&str>,
     ) -> Result<ScienceOperation, ScienceError> {
         let lab = self.get_lab(lab_id)?;
-        self.ensure_lab_writable(
-            &lab,
-            "Role updates are only enabled on local rooms (e.g. 'mol-local-draft-lab').",
-        )?;
+        self.ensure_lab_writable(&lab, "Role updates are only enabled on local rooms (e.g. 'mol-local-draft-lab').")?;
         let clean_member = member_id.trim();
         if clean_member.is_empty() || clean_member.len() > 120 {
-            return Err(ScienceError::InvalidState(
-                "memberId must be 1..=120 characters".into(),
-            ));
+            return Err(bad("memberId must be 1..=120 characters"));
         }
         let target = MoleculeRole::parse_delegable_target(role)?;
         let mut op = ScienceOperation::new_prepared(
-            ScienceOpKind::MoleculeRoleChange,
-            SciencePrivacyProfile::Publish,
-            ScienceIdentityKind::MoleculeApiCredential,
+            ScienceOpKind::MoleculeRoleChange, SciencePrivacyProfile::Publish, ScienceIdentityKind::MoleculeApiCredential,
             format!("mol-role-{}", Uuid::new_v4()),
             sha256_hex_bytes(format!("{lab_id}|{clean_member}|{target:?}").as_bytes()),
             format!("Molecule role proposal · {clean_member} -> {target:?} in {lab_id}"),
@@ -2150,71 +1633,37 @@ impl ScienceController {
 
     fn remove_staged_file_if_owned(&self, path: &Path) {
         let staging_root = self.data_dir.join("science").join("staging");
-        if path.starts_with(&staging_root)
-            && reject_any_symlink_in_path(path).is_ok()
-            && path.is_file()
-        {
+        if path.starts_with(&staging_root) && reject_any_symlink_in_path(path).is_ok() && path.is_file() {
             let _ = fs::remove_file(path);
         }
     }
 
     fn cleanup_consumed_stage(&self, stage_id: &str) {
-        if let Ok(removed) = self
-            .journal::<Vec<StagedSciencePayload>>("staged-uploads.json")
-            .mutate(|all| {
-                let mut paths = Vec::new();
-                all.retain(|entry| {
-                    if entry.stage_id == stage_id {
-                        paths.push(entry.staged_path.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                Ok(paths)
-            })
-        {
-            for path in removed {
-                self.remove_staged_file_if_owned(&path);
-            }
+        if let Ok(removed) = self.mutate_store::<Vec<StagedSciencePayload>, _>("staged-uploads.json", |all| {
+            let mut paths = Vec::new();
+            all.retain(|e| if e.stage_id == stage_id { paths.push(e.staged_path.clone()); false } else { true });
+            paths
+        }) {
+            for path in removed { self.remove_staged_file_if_owned(&path); }
         }
     }
 
-    fn cleanup_stage_if_unreferenced(
-        &self,
-        journal: &ScienceOpJournal,
-        exclude_op_id: Uuid,
-        stage_id: &str,
-    ) {
-        let still_referenced = journal.list().iter().any(|other| {
-            other.op_id != exclude_op_id
-                && other.stage_id.as_deref() == Some(stage_id)
-                && matches!(other.phase, ScienceOpPhase::Prepared | ScienceOpPhase::Approved)
+    fn cleanup_stage_if_unreferenced(&self, journal: &ScienceOpJournal, exclude_op_id: Uuid, stage_id: &str) {
+        let still_ref = journal.list().iter().any(|o| {
+            o.op_id != exclude_op_id && o.stage_id.as_deref() == Some(stage_id)
+                && matches!(o.phase, ScienceOpPhase::Prepared | ScienceOpPhase::Approved)
         });
-        if !still_referenced {
-            self.cleanup_consumed_stage(stage_id);
-        }
+        if !still_ref { self.cleanup_consumed_stage(stage_id); }
     }
 
-    fn open_op_journal_and_ledger(
-        &self,
-        op_id: Uuid,
-    ) -> Result<(ScienceOpJournal, Option<SpendLedger>), ScienceError> {
+    fn open_op_journal_and_ledger(&self, op_id: Uuid) -> Result<(ScienceOpJournal, Option<SpendLedger>), ScienceError> {
         let journal = ScienceOpJournal::open_live(&self.data_dir)?;
-        let needs_ledger = journal
-            .get(op_id)
-            .and_then(|o| o.spend_reservation_id)
-            .is_some();
-        let ledger = needs_ledger
-            .then(|| SpendLedger::open_live(Some(self.data_dir.join("spend-ledger.json")), 200));
+        let needs = journal.get(op_id).and_then(|o| o.spend_reservation_id).is_some();
+        let ledger = needs.then(|| SpendLedger::open_live(Some(self.data_dir.join("spend-ledger.json")), 200));
         Ok((journal, ledger))
     }
 
-    fn mark_op_completed(
-        journal: &mut ScienceOpJournal,
-        op_id: Uuid,
-        now: DateTime<Utc>,
-    ) -> Result<ScienceOperation, ScienceError> {
+    fn mark_op_completed(journal: &mut ScienceOpJournal, op_id: Uuid, now: DateTime<Utc>) -> Result<ScienceOperation, ScienceError> {
         journal.mutate_op_locked(op_id, |slot| {
             slot.phase = ScienceOpPhase::Completed;
             slot.action_outcome = ScienceOutcomeTrack::Confirmed;
@@ -2226,372 +1675,211 @@ impl ScienceController {
     pub fn cancel_op_with_ledger(&self, op_id: Uuid) -> Result<ScienceOperation, ScienceError> {
         let (mut journal, mut ledger) = self.open_op_journal_and_ledger(op_id)?;
         let op = journal.cancel_op(op_id, ledger.as_mut())?;
-        if op.kind == ScienceOpKind::MoleculeStageUpload
-            && let Some(ref sid) = op.stage_id
-        {
+        if op.kind == ScienceOpKind::MoleculeStageUpload && let Some(ref sid) = op.stage_id {
             self.cleanup_stage_if_unreferenced(&journal, op.op_id, sid);
         }
         Ok(op)
     }
 
     pub fn reconcile_op_with_ledger(
-        &self,
-        op_id: Uuid,
-        remote_completed: Option<bool>,
-        tx_hash: Option<String>,
-        via_mcp: bool,
+        &self, op_id: Uuid, remote_completed: Option<bool>, tx_hash: Option<String>, via_mcp: bool,
     ) -> Result<ScienceOperation, ScienceError> {
         let (mut journal, mut ledger) = self.open_op_journal_and_ledger(op_id)?;
         journal.reconcile_op(op_id, remote_completed, tx_hash, via_mcp, ledger.as_mut())
     }
 
+    fn commit_local_stage_upload(
+        &self, journal: &mut ScienceOpJournal, op: &ScienceOperation, lab_id: &str, staged: &StagedSciencePayload,
+    ) -> Result<ScienceOperation, ScienceError> {
+        let (visibility, enc_label, encrypted_locally) =
+            FileVisibility::from_remote_metadata(op.target_visibility.as_deref(), false, None);
+        let badge = op.proposed_by.as_ref().map(|p| format!("Agent Contribution · {p}"));
+        let author = if op.proposed_by.is_some() {
+            "Molecule Agent Contributor (Owner-Approved)"
+        } else { "Cloak User (Human Owner)" }.to_string();
+        let now = Utc::now();
+        let base_ver = baseline_lab_files(lab_id).into_iter()
+            .find(|b| b.path.eq_ignore_ascii_case(&staged.file_name)).map_or(0, |b| b.version);
+        let committed = self.mutate_store::<Vec<LabFileEntry>, _>("lab-files.json", |files| {
+            if let Some(ex) = files.iter_mut().find(|f| f.lab_id == lab_id && f.path.eq_ignore_ascii_case(&staged.file_name)) {
+                ex.version = ex.version.saturating_add(1);
+                ex.size_bytes = staged.size_bytes as u64;
+                ex.content_sha256 = staged.frozen_sha256.clone();
+                ex.visibility = visibility;
+                ex.encrypted_locally = encrypted_locally;
+                ex.is_zero_knowledge = false;
+                ex.encryption_label = enc_label.into();
+                ex.agent_contribution_badge = badge.clone();
+                ex.clone()
+            } else {
+                let entry = LabFileEntry {
+                    file_id: short_id("file"), lab_id: lab_id.into(), path: staged.file_name.clone(),
+                    version: base_ver.saturating_add(1), size_bytes: staged.size_bytes as u64,
+                    content_sha256: staged.frozen_sha256.clone(), visibility, encrypted_locally,
+                    is_zero_knowledge: false, encryption_label: enc_label.into(), agent_contribution_badge: badge.clone(),
+                };
+                files.insert(0, entry.clone());
+                entry
+            }
+        })?;
+        self.mutate_store::<Vec<LabProvenanceRecord>, _>("lab-provenance.json", |records| {
+            let rev = LabFileRevision {
+                version: committed.version, content_sha256: committed.content_sha256.clone(),
+                size_bytes: committed.size_bytes, author_identity: author.clone(),
+                agent_contribution_badge: badge.clone(), service_model_provenance: op.proposed_by.clone(),
+                recorded_at: now,
+            };
+            if let Some(rec) = records.iter_mut().find(|r| r.file_id == committed.file_id) {
+                rec.latest_version = committed.version;
+                rec.author_identity = author;
+                rec.agent_contribution_badge = badge;
+                rec.service_model_provenance = op.proposed_by.clone();
+                rec.revisions.insert(0, rev);
+            } else {
+                records.insert(0, LabProvenanceRecord {
+                    file_id: committed.file_id, lab_id: lab_id.into(), path: committed.path,
+                    latest_version: committed.version, author_identity: author, agent_contribution_badge: badge,
+                    service_model_provenance: op.proposed_by.clone(),
+                    citations: vec![format!("sha256:{}", committed.content_sha256)], revisions: vec![rev],
+                });
+            }
+        })?;
+        let done = Self::mark_op_completed(journal, op.op_id, now)?;
+        self.cleanup_stage_if_unreferenced(journal, op.op_id, &staged.stage_id);
+        Ok(done)
+    }
+
     /// Human-only approval binding exact SHA-256, then applying local-draft data-room or role changes.
-    /// Runs ALL pre-checks BEFORE mutating `ops-journal.json` so rejected calls never
-    /// leave forbidden or drifted operations persisted as `Approved`.
+    /// Runs ALL pre-checks BEFORE mutating `ops-journal.json` so rejected calls never leave `Approved`.
     pub fn approve_and_apply_op(
-        &self,
-        op_id: Uuid,
-        expected_sha: &str,
-        human_ok: bool,
-        via_agent: bool,
+        &self, op_id: Uuid, expected_sha: &str, human_ok: bool, via_agent: bool,
     ) -> Result<ScienceOperation, ScienceError> {
         let mut journal = ScienceOpJournal::open_live(&self.data_dir)?;
         let preview = journal.require_op(op_id)?;
-        if via_agent || !human_ok {
-            return Err(ScienceError::ApprovalRequired(
-                "Human review of exact immutable payload is required.".into(),
-            ));
-        }
-        if preview.privacy_profile == SciencePrivacyProfile::Legal {
-            return Err(ScienceError::LegalNonDelegable(
-                "Legal acts require human browser handoff.".into(),
-            ));
-        }
-        if preview.phase != ScienceOpPhase::Prepared {
-            return Err(ScienceError::InvalidState(format!(
-                "cannot approve op in phase {:?}",
-                preview.phase
-            )));
-        }
-        if !preview
-            .payload_sha256
-            .eq_ignore_ascii_case(expected_sha.trim())
-        {
-            return Err(ScienceError::ApprovalRequired(
-                "Staged payload hash changed; re-review first.".into(),
-            ));
-        }
-
-        // Pre-validate all domain-specific invariants BEFORE persisting `Approved` to disk.
-        let mut verified_local_stage: Option<(String, StagedSciencePayload)> = None;
-        let mut verified_role_apply: Option<(String, String, MoleculeRole)> = None;
+        validate_approve_preconditions(&preview, expected_sha, human_ok, via_agent)?;
+        let (mut verified_stage, mut verified_role) = (None, None);
         match preview.kind {
             ScienceOpKind::MoleculeStageUpload => {
-                if preview
-                    .target_visibility
-                    .as_deref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case("privateEncryptedLocally"))
+                if preview.target_visibility.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("privateEncryptedLocally"))
                     && !UnverifiedProtocolEnvelope.is_upstream_verified()
                 {
                     return Err(ScienceError::UpstreamCryptoSpecRequired(
                         "Cannot apply PrivateEncryptedLocally upload before MoleculeEnvelope spec is verified.".into(),
                     ));
                 }
-                if let (Some(lab_id), Some(stage_id)) =
-                    (preview.target_lab_id.clone(), preview.stage_id.clone())
-                {
+                if let (Some(lab_id), Some(stage_id)) = (preview.target_lab_id.clone(), preview.stage_id.clone()) {
                     let lab = self.get_lab(&lab_id)?;
                     if lab.category == "localDraft" {
-                        let staged = self
-                            .journal::<Vec<StagedSciencePayload>>("staged-uploads.json")
-                            .load_read_only()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .find(|s| s.stage_id == stage_id)
-                            .ok_or_else(|| {
-                                ScienceError::InvalidState(format!(
-                                    "staged upload '{stage_id}' missing during commit"
-                                ))
-                            })?;
-                        if !staged
-                            .frozen_sha256
-                            .eq_ignore_ascii_case(&preview.payload_sha256)
-                        {
-                            return Err(ScienceError::ApprovalRequired(
-                                "Staged payload hash drifted before local commit.".into(),
-                            ));
+                        let staged = self.load_store::<Vec<StagedSciencePayload>>("staged-uploads.json")
+                            .into_iter().find(|s| s.stage_id == stage_id)
+                            .ok_or_else(|| bad(format!("staged upload '{stage_id}' missing during commit")))?;
+                        if !staged.frozen_sha256.eq_ignore_ascii_case(&preview.payload_sha256) {
+                            return Err(ScienceError::ApprovalRequired("Staged payload hash drifted before local commit.".into()));
                         }
                         reject_any_symlink_in_path(&staged.staged_path)?;
-                        let disk_bytes = fs::read(&staged.staged_path).map_err(|e| {
-                            ScienceError::InvalidState(format!(
-                                "staged payload file missing or unreadable during commit: {e}"
-                            ))
-                        })?;
-                        let actual_disk_sha = sha256_hex_bytes(&disk_bytes);
-                        if !actual_disk_sha.eq_ignore_ascii_case(&preview.payload_sha256) {
+                        let disk_bytes = fs::read(&staged.staged_path)
+                            .map_err(|e| bad(format!("staged payload file missing or unreadable during commit: {e}")))?;
+                        if !sha256_hex_bytes(&disk_bytes).eq_ignore_ascii_case(&preview.payload_sha256) {
                             return Err(ScienceError::ApprovalRequired(
                                 "Staged file bytes on disk changed since review; re-stage before approving.".into(),
                             ));
                         }
-                        verified_local_stage = Some((lab_id, staged));
+                        verified_stage = Some((lab_id, staged));
                     } else {
                         self.ensure_lab_writable(&lab, "Use a local room to commit files.")?;
                     }
                 }
             }
             ScienceOpKind::MoleculeRoleChange => {
-                if let (Some(lab_id), Some(member_id), Some(role)) = (
-                    preview.target_lab_id.clone(),
-                    preview.target_member_id.clone(),
-                    preview.target_role,
-                ) {
+                if let (Some(lab_id), Some(member_id), Some(role)) =
+                    (preview.target_lab_id.clone(), preview.target_member_id.clone(), preview.target_role)
+                {
                     if role == MoleculeRole::Owner {
-                        return Err(ScienceError::LegalNonDelegable(
-                            "Lab ownership transfer is strictly non-delegable.".into(),
-                        ));
+                        return Err(ScienceError::LegalNonDelegable("Lab ownership transfer is strictly non-delegable.".into()));
                     }
-                    let lab = self.get_lab(&lab_id)?;
-                    if lab.category != "localDraft" {
+                    if self.get_lab(&lab_id)?.category != "localDraft" {
                         return Err(ScienceError::UnverifiedContract(
                             "Remote Molecule lab role updates are read-only until verified against an official Molecule deployment registry.".into(),
                         ));
                     }
-                    verified_role_apply = Some((lab_id, member_id, role));
+                    verified_role = Some((lab_id, member_id, role));
                 }
             }
             _ => {}
         }
-
-        // All pre-checks succeeded; atomically transition Prepared -> Approved under file lock.
-        let mut op = journal.approve_op(op_id, expected_sha, human_ok, via_agent)?;
-        if let Some((lab_id, staged)) = verified_local_stage {
-            let (visibility, enc_label, encrypted_locally) = FileVisibility::from_remote_metadata(
-                op.target_visibility.as_deref(),
-                false,
-                None,
-            );
-            let badge = op
-                .proposed_by
-                .as_ref()
-                .map(|p| format!("Agent Contribution · {p}"));
-            let author = if op.proposed_by.is_some() {
-                "Molecule Agent Contributor (Owner-Approved)".to_string()
-            } else {
-                "Cloak User (Human Owner)".to_string()
-            };
-            let now = Utc::now();
-            let baseline_ver = baseline_lab_files(&lab_id)
-                .into_iter()
-                .find(|b| b.path.eq_ignore_ascii_case(&staged.file_name))
-                .map(|b| b.version)
-                .unwrap_or(0);
-            let committed = self
-                .journal::<Vec<LabFileEntry>>("lab-files.json")
-                .mutate(|files| {
-                    if let Some(existing) = files.iter_mut().find(|f| {
-                        f.lab_id == lab_id && f.path.eq_ignore_ascii_case(&staged.file_name)
-                    }) {
-                        existing.version = existing.version.saturating_add(1);
-                        existing.size_bytes = staged.size_bytes as u64;
-                        existing.content_sha256 = staged.frozen_sha256.clone();
-                        existing.visibility = visibility;
-                        existing.encrypted_locally = encrypted_locally;
-                        existing.is_zero_knowledge = false;
-                        existing.encryption_label = enc_label.into();
-                        existing.agent_contribution_badge = badge.clone();
-                        Ok(existing.clone())
-                    } else {
-                        let entry = LabFileEntry {
-                            file_id: format!(
-                                "file-{}",
-                                &Uuid::new_v4().simple().to_string()[..12]
-                            ),
-                            lab_id: lab_id.clone(),
-                            path: staged.file_name.clone(),
-                            version: baseline_ver.saturating_add(1),
-                            size_bytes: staged.size_bytes as u64,
-                            content_sha256: staged.frozen_sha256.clone(),
-                            visibility,
-                            encrypted_locally,
-                            is_zero_knowledge: false,
-                            encryption_label: enc_label.into(),
-                            agent_contribution_badge: badge.clone(),
-                        };
-                        files.insert(0, entry.clone());
-                        Ok(entry)
-                    }
-                })
-                .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-            self.journal::<Vec<LabProvenanceRecord>>("lab-provenance.json")
-                .mutate(|records| {
-                    let rev = LabFileRevision {
-                        version: committed.version,
-                        content_sha256: committed.content_sha256.clone(),
-                        size_bytes: committed.size_bytes,
-                        author_identity: author.clone(),
-                        agent_contribution_badge: badge.clone(),
-                        service_model_provenance: op.proposed_by.clone(),
-                        recorded_at: now,
-                    };
-                    if let Some(rec) = records
-                        .iter_mut()
-                        .find(|r| r.file_id == committed.file_id)
-                    {
-                        rec.latest_version = committed.version;
-                        rec.author_identity = author.clone();
-                        rec.agent_contribution_badge = badge.clone();
-                        rec.service_model_provenance = op.proposed_by.clone();
-                        rec.revisions.insert(0, rev);
-                    } else {
-                        records.insert(
-                            0,
-                            LabProvenanceRecord {
-                                file_id: committed.file_id.clone(),
-                                lab_id: lab_id.clone(),
-                                path: committed.path.clone(),
-                                latest_version: committed.version,
-                                author_identity: author,
-                                agent_contribution_badge: badge,
-                                service_model_provenance: op.proposed_by.clone(),
-                                citations: vec![format!("sha256:{}", committed.content_sha256)],
-                                revisions: vec![rev],
-                            },
-                        );
-                    }
-                    Ok(())
-                })
-                .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
-            let consumed_stage = staged.stage_id.clone();
-            op = Self::mark_op_completed(&mut journal, op_id, now)?;
-            self.cleanup_stage_if_unreferenced(&journal, op_id, &consumed_stage);
-            return Ok(op);
+        let op = journal.approve_op(op_id, expected_sha, human_ok, via_agent)?;
+        if let Some((lab_id, staged)) = verified_stage {
+            return self.commit_local_stage_upload(&mut journal, &op, &lab_id, &staged);
         }
-        if let Some((lab_id, member_id, role)) = verified_role_apply {
+        if let Some((lab_id, member_id, role)) = verified_role {
             let now = Utc::now();
-            self.journal::<Vec<LabRoleAssignment>>("lab-roles.json")
-                .mutate(|roles| {
-                    if let Some(slot) = roles.iter_mut().find(|r| {
-                        r.lab_id == lab_id && r.member_id.eq_ignore_ascii_case(&member_id)
-                    }) {
-                        slot.role = role;
-                        slot.updated_at = now;
-                    } else {
-                        roles.push(LabRoleAssignment {
-                            lab_id: lab_id.clone(),
-                            member_id: member_id.clone(),
-                            role,
-                            assigned_by: "Cloak User (Human Owner)".into(),
-                            updated_at: now,
-                        });
-                    }
-                    Ok(())
-                })
-                .map_err(|e| ScienceError::JournalPersistence(e.to_string()))?;
+            self.mutate_store::<Vec<LabRoleAssignment>, _>("lab-roles.json", |roles| {
+                if let Some(slot) = roles.iter_mut().find(|r| r.lab_id == lab_id && r.member_id.eq_ignore_ascii_case(&member_id)) {
+                    slot.role = role;
+                    slot.updated_at = now;
+                } else {
+                    roles.push(LabRoleAssignment {
+                        lab_id, member_id, role, assigned_by: "Cloak User (Human Owner)".into(), updated_at: now,
+                    });
+                }
+            })?;
             return Self::mark_op_completed(&mut journal, op_id, now);
         }
         Ok(op)
     }
 
     pub fn stage_openlabs_post(
-        &self,
-        title: &str,
-        body: &str,
-        citations: Vec<String>,
-        private_corpus: &[(String, String)],
+        &self, title: &str, body: &str, citations: Vec<String>, private_corpus: &[(String, String)],
     ) -> Result<OpenLabsPostDraft, ScienceError> {
-        let clean_title = title.trim();
-        let clean_body = body.trim();
+        let (clean_title, clean_body) = (title.trim(), body.trim());
         if clean_title.is_empty() || clean_body.is_empty() {
-            return Err(ScienceError::InvalidState(
-                "OpenLabs post title and body are required".into(),
-            ));
+            return Err(bad("OpenLabs post title and body are required"));
         }
         if clean_title.len() + clean_body.len() > 256 * 1024 {
-            return Err(ScienceError::InvalidState(
-                "OpenLabs post draft exceeds 256 KiB cap".into(),
-            ));
+            return Err(bad("OpenLabs post draft exceeds 256 KiB cap"));
         }
-        let combined = format!("{clean_title}\n{clean_body}");
         validate_scientific_safety_request(&BioResearchRequest {
-            question: combined,
-            query_kind: "evidenceSynthesis".into(),
-            raw_capability_override: None,
+            question: format!("{clean_title}\n{clean_body}"),
+            query_kind: "evidenceSynthesis".into(), raw_capability_override: None,
         })?;
         let clean_cites = Self::clean_citations(citations);
         let cite_section = if clean_cites.is_empty() {
             String::new()
-        } else {
-            format!("\n\nReferences:\n- {}", clean_cites.join("\n- "))
-        };
+        } else { format!("\n\nReferences:\n- {}", clean_cites.join("\n- ")) };
         let canonical = format!("# {clean_title}\n\n{clean_body}{cite_section}");
-        let leak_scan =
-            scan_for_disclosure(canonical.as_bytes(), &self.config.private_terms, private_corpus);
+        let leak_scan = scan_for_disclosure(canonical.as_bytes(), &self.config.private_terms, private_corpus);
         let frozen_sha256 = sha256_hex_bytes(canonical.as_bytes());
-        let ready = leak_scan.secret_count == 0
-            && leak_scan.private_term_hits.is_empty()
-            && leak_scan.corpus_overlap_hits.is_empty();
         let draft = OpenLabsPostDraft {
-            draft_id: format!("ol-draft-{}", &Uuid::new_v4().simple().to_string()[..12]),
-            title: clean_title.into(),
-            body: clean_body.into(),
-            citations: clean_cites,
-            frozen_sha256: frozen_sha256.clone(),
-            ready_for_review: ready,
+            draft_id: short_id("ol-draft"), title: clean_title.into(), body: clean_body.into(),
+            citations: clean_cites, frozen_sha256: frozen_sha256.clone(), ready_for_review: leak_clean(&leak_scan),
             disclosure: DisclosurePreview {
                 destination: "OpenLabs Public Post (Browser Handoff)".into(),
-                privacy_profile: SciencePrivacyProfile::Publish,
-                payload_sha256: frozen_sha256,
-                byte_len: canonical.len(),
-                exact_preview: canonical.chars().take(4_000).collect(),
-                leak_scan,
-                metadata_scrubbed: None,
-                reversible: false,
+                privacy_profile: SciencePrivacyProfile::Publish, payload_sha256: frozen_sha256,
+                byte_len: canonical.len(), exact_preview: canonical.chars().take(4_000).collect(),
+                leak_scan, metadata_scrubbed: None, reversible: false,
             },
-            browser_url: "https://openlabs.bio".into(),
-            created_at: Utc::now(),
+            browser_url: "https://openlabs.bio".into(), created_at: Utc::now(),
         };
-        self.mutate_journal::<Vec<OpenLabsPostDraft>, _>("staged-openlabs.json", |all| {
+        self.mutate_store::<Vec<OpenLabsPostDraft>, _>("staged-openlabs.json", |all| {
             all.insert(0, draft.clone());
             all.truncate(MAX_OPENLABS_DRAFTS);
-            Ok(())
         })?;
         Ok(draft)
     }
 
-    pub fn list_openlabs_drafts(&self) -> Vec<OpenLabsPostDraft> {
-        self.journal::<Vec<OpenLabsPostDraft>>("staged-openlabs.json")
-            .load_read_only()
-            .unwrap_or_default()
-    }
+    pub fn list_openlabs_drafts(&self) -> Vec<OpenLabsPostDraft> { self.load_store("staged-openlabs.json") }
 
-    pub fn propose_openlabs_post(
-        &self,
-        draft_id: &str,
-        proposed_by: Option<&str>,
-    ) -> Result<ScienceOperation, ScienceError> {
-        let draft = self
-            .list_openlabs_drafts()
-            .into_iter()
-            .find(|d| d.draft_id == draft_id)
-            .ok_or_else(|| {
-                ScienceError::InvalidState(format!("OpenLabs draft '{draft_id}' not found"))
-            })?;
+    pub fn propose_openlabs_post(&self, draft_id: &str, proposed_by: Option<&str>) -> Result<ScienceOperation, ScienceError> {
+        let draft = self.list_openlabs_drafts().into_iter().find(|d| d.draft_id == draft_id)
+            .ok_or_else(|| bad(format!("OpenLabs draft '{draft_id}' not found")))?;
         if !draft.ready_for_review {
-            return Err(ScienceError::DisclosureBlocked(
-                "OpenLabs draft blocked by Two-Way Disclosure Firewall.".into(),
-            ));
+            return Err(ScienceError::DisclosureBlocked("OpenLabs draft blocked by Two-Way Disclosure Firewall.".into()));
         }
         let mut op = ScienceOperation::new_prepared(
-            ScienceOpKind::StageOpenLabsPost,
-            SciencePrivacyProfile::Publish,
-            ScienceIdentityKind::BioServiceIdentity,
-            format!("openlabs-post-{draft_id}"),
-            draft.frozen_sha256.clone(),
+            ScienceOpKind::StageOpenLabsPost, SciencePrivacyProfile::Publish, ScienceIdentityKind::BioServiceIdentity,
+            format!("openlabs-post-{draft_id}"), draft.frozen_sha256.clone(),
             format!("OpenLabs post draft · {}", draft.title),
-            format!(
-                "Human review required before copying frozen draft (sha256:{}) to OpenLabs in browser.",
-                draft.frozen_sha256
-            ),
+            format!("Human review required before copying frozen draft (sha256:{}) to OpenLabs in browser.", draft.frozen_sha256),
             None,
         );
         op.stage_id = Some(draft_id.into());
@@ -2600,75 +1888,39 @@ impl ScienceController {
     }
 
     pub fn list_launches(&self) -> Vec<BioLaunchListing> {
-        let watched: Vec<String> = self
-            .journal::<Vec<String>>("launch-watchlist.json")
-            .load_read_only()
-            .unwrap_or_default();
-        baseline_launch_listings()
-            .into_iter()
-            .map(|mut item| {
-                item.watched = watched.iter().any(|id| id == &item.launch_id);
-                item
-            })
-            .collect()
+        let watched: Vec<String> = self.load_store("launch-watchlist.json");
+        baseline_launch_listings().into_iter().map(|mut item| {
+            item.watched = watched.iter().any(|id| id == &item.launch_id);
+            item
+        }).collect()
     }
 
-    pub fn toggle_launch_watchlist(
-        &self,
-        launch_id: &str,
-    ) -> Result<Vec<BioLaunchListing>, ScienceError> {
-        let valid = baseline_launch_listings()
-            .iter()
-            .any(|l| l.launch_id == launch_id);
-        if !valid {
-            return Err(ScienceError::InvalidState(format!(
-                "Bio Launchpad listing '{launch_id}' not found"
-            )));
+    pub fn toggle_launch_watchlist(&self, launch_id: &str) -> Result<Vec<BioLaunchListing>, ScienceError> {
+        if !baseline_launch_listings().iter().any(|l| l.launch_id == launch_id) {
+            return Err(bad(format!("Bio Launchpad listing '{launch_id}' not found")));
         }
-        self.mutate_journal::<Vec<String>, _>("launch-watchlist.json", |list| {
-            if let Some(pos) = list.iter().position(|x| x == launch_id) {
-                list.remove(pos);
-            } else {
-                list.push(launch_id.to_string());
-            }
-            Ok(())
+        self.mutate_store::<Vec<String>, _>("launch-watchlist.json", |list| {
+            if let Some(pos) = list.iter().position(|x| x == launch_id) { list.remove(pos); }
+            else { list.push(launch_id.to_string()); }
         })?;
         Ok(self.list_launches())
     }
 
     pub fn propose_launch_action(
-        &self,
-        launch_id: &str,
-        action: &str,
-        contract_override: Option<&str>,
-        chain_id_override: Option<u64>,
+        &self, launch_id: &str, action: &str, contract_override: Option<&str>, chain_id_override: Option<u64>,
     ) -> Result<ScienceOperation, ScienceError> {
         let clean_action = action.trim();
-        if clean_action.is_empty() {
-            return Err(ScienceError::InvalidState(
-                "launch action is required".into(),
-            ));
-        }
+        if clean_action.is_empty() { return Err(bad("launch action is required")); }
         if let Some(addr) = contract_override {
-            let cid = chain_id_override.unwrap_or(8453);
-            verify_manifest_contract(cid, addr, true)?;
+            verify_manifest_contract(chain_id_override.unwrap_or(8453), addr, true)?;
         }
-        let listing = self
-            .list_launches()
-            .into_iter()
-            .find(|l| l.launch_id == launch_id)
-            .ok_or_else(|| {
-                ScienceError::InvalidState(format!("Bio Launchpad listing '{launch_id}' not found"))
-            })?;
+        let listing = self.list_launches().into_iter().find(|l| l.launch_id == launch_id)
+            .ok_or_else(|| bad(format!("Bio Launchpad listing '{launch_id}' not found")))?;
         verify_manifest_contract(listing.chain_id, &listing.contract_address, true)?;
         let op = ScienceOperation::new_prepared(
-            ScienceOpKind::LaunchpadAction,
-            SciencePrivacyProfile::Financial,
-            ScienceIdentityKind::CloakWallet,
+            ScienceOpKind::LaunchpadAction, SciencePrivacyProfile::Financial, ScienceIdentityKind::CloakWallet,
             format!("bio-launch-{launch_id}-{clean_action}"),
-            sha256_hex_bytes(
-                format!("{launch_id}|{clean_action}|{}", listing.contract_address).as_bytes(),
-            ),
+            sha256_hex_bytes(format!("{launch_id}|{clean_action}|{}", listing.contract_address).as_bytes()),
             format!("Bio Launchpad · {clean_action} on {}", listing.name),
             format!("Human Touch ID + SpendGuard approval required for {clean_action}."),
             None,
@@ -2676,28 +1928,17 @@ impl ScienceController {
         ScienceOpJournal::open_live(&self.data_dir)?.upsert(op)
     }
 
-    pub fn inspect_tokenization(
-        &self,
-        target_id: Option<&str>,
-    ) -> Result<Vec<MoleculeTokenizationInspection>, ScienceError> {
+    pub fn inspect_tokenization(&self, target_id: Option<&str>) -> Result<Vec<MoleculeTokenizationInspection>, ScienceError> {
         let mut all = baseline_tokenization_inspections();
         if let Some(id) = target_id.map(str::trim).filter(|s| !s.is_empty()) {
             all.retain(|t| t.target_id.eq_ignore_ascii_case(id));
-            if all.is_empty() {
-                return Err(ScienceError::InvalidState(format!(
-                    "tokenization target '{id}' not found"
-                )));
-            }
+            if all.is_empty() { return Err(bad(format!("tokenization target '{id}' not found"))); }
         }
         Ok(all)
     }
 
     pub fn propose_tokenization(
-        &self,
-        lab_id: &str,
-        summary: &str,
-        accept_legal_terms: bool,
-        proposed_by: Option<&str>,
+        &self, lab_id: &str, summary: &str, accept_legal_terms: bool, proposed_by: Option<&str>,
     ) -> Result<ScienceOperation, ScienceError> {
         if accept_legal_terms {
             return Err(ScienceError::LegalNonDelegable(
@@ -2706,21 +1947,15 @@ impl ScienceController {
         }
         let lab = self.get_lab(lab_id)?;
         let clean = summary.trim();
-        let label = if clean.is_empty() {
+        let label: String = if clean.is_empty() {
             format!("Browser handoff review for {}", lab.name)
-        } else {
-            clean.chars().take(240).collect()
-        };
+        } else { clean.chars().take(240).collect() };
         let mut op = ScienceOperation::new_prepared(
-            ScienceOpKind::MoleculeTokenizationProposal,
-            SciencePrivacyProfile::Legal,
-            ScienceIdentityKind::CloakUser,
+            ScienceOpKind::MoleculeTokenizationProposal, SciencePrivacyProfile::Legal, ScienceIdentityKind::CloakUser,
             format!("mol-tokenize-{lab_id}-{}", Uuid::new_v4()),
             sha256_hex_bytes(format!("{lab_id}|{label}").as_bytes()),
             format!("Molecule tokenization handoff · {}", lab.name),
-            format!(
-                "{RIGHTS_INTERPRETATION_NOT_COMPUTED}. Open https://app.molecule.xyz in your browser to review legal documents directly."
-            ),
+            format!("{RIGHTS_INTERPRETATION_NOT_COMPUTED}. Open https://app.molecule.xyz in your browser to review legal documents directly."),
             None,
         );
         op.target_lab_id = Some(lab_id.into());
@@ -2728,15 +1963,11 @@ impl ScienceController {
         ScienceOpJournal::open_live(&self.data_dir)?.upsert(op)
     }
 
-    /// Structured action-graph readiness summary so agents and UI never hit dead ends blindly.
     pub fn action_graph_readiness(&self) -> Value {
         let gate = self.network_gate();
         let labs = self.list_labs();
-        let (writable, readonly): (Vec<&MoleculeLab>, Vec<&MoleculeLab>) =
-            labs.iter().partition(|l| l.category == "localDraft");
-        let ops = ScienceOpJournal::open_live(&self.data_dir)
-            .map(|j| j.list().to_vec())
-            .unwrap_or_default();
+        let (writable, readonly): (Vec<_>, Vec<_>) = labs.iter().partition(|l| l.category == "localDraft");
+        let ops = ScienceOpJournal::open_live(&self.data_dir).map(|j| j.list().to_vec()).unwrap_or_default();
         let is_legal = |o: &ScienceOperation| o.privacy_profile == SciencePrivacyProfile::Legal;
         let pending_approval = ops.iter().filter(|o| o.phase == ScienceOpPhase::Prepared && !is_legal(o)).count();
         let pending_legal = ops.iter().filter(|o| o.phase == ScienceOpPhase::Prepared && is_legal(o)).count();
@@ -2746,19 +1977,15 @@ impl ScienceController {
             .count();
         let idents = self.identities();
         let configured: Vec<&str> = idents.iter().filter(|i| i.configured).map(|i| i.label.as_str()).collect();
-        let missing: Vec<Value> = idents
-            .iter()
-            .filter(|i| !i.configured)
-            .map(|i| {
-                let unblock = match i.kind {
-                    ScienceIdentityKind::CloakWallet => "Create or fund a wallet in Cloud & Funds when live paid writes open.",
-                    ScienceIdentityKind::CloakUser => "Uses macOS Touch ID / owner sign-in.",
-                    _ => "Optional: set in Work → Bio → Setup, Keys & Activity when live remote sync is needed.",
-                };
-                json!({ "kind": i.kind, "label": i.label, "unblock": unblock })
-            })
-            .collect();
-        let mut next_steps: Vec<String> = Vec::new();
+        let missing: Vec<Value> = idents.iter().filter(|i| !i.configured).map(|i| {
+            let unblock = match i.kind {
+                ScienceIdentityKind::CloakWallet => "Create or fund a wallet in Cloud & Funds when live paid writes open.",
+                ScienceIdentityKind::CloakUser => "Uses macOS Touch ID / owner sign-in.",
+                _ => "Optional: set in Work → Bio → Setup, Keys & Activity when live remote sync is needed.",
+            };
+            json!({ "kind": i.kind, "label": i.label, "unblock": unblock })
+        }).collect();
+        let mut next_steps = Vec::new();
         if !gate.allowed {
             let why = gate.reason.as_deref().unwrap_or("Local-only mode");
             next_steps.push(format!("Outbound research preview paused ({why}). Open Settings → General → Security, or continue offline."));
@@ -2775,23 +2002,17 @@ impl ScienceController {
             ));
         }
         json!({
-            "networkGate": gate,
-            "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified(),
-            "envelopeHint": concat!(
-                "Use 'localConfidential' or 'public' for local rooms; ",
-                "'privateEncryptedLocally' awaits upstream MoleculeEnvelope verification.",
-            ),
+            "networkGate": gate, "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified(),
+            "envelopeHint": "Use 'localConfidential' or 'public' for local rooms; \
+                'privateEncryptedLocally' awaits upstream MoleculeEnvelope verification.",
             "writableLabIds": writable.iter().map(|l| l.lab_id.as_str()).collect::<Vec<_>>(),
             "readOnlyLabIds": readonly.iter().map(|l| l.lab_id.as_str()).collect::<Vec<_>>(),
-            "pendingApprovalCount": pending_approval,
-            "pendingLegalHandoffCount": pending_legal,
-            "reconcilingCount": reconciling,
-            "configuredIdentities": configured,
-            "missingIdentities": missing,
+            "pendingApprovalCount": pending_approval, "pendingLegalHandoffCount": pending_legal,
+            "reconcilingCount": reconciling, "configuredIdentities": configured, "missingIdentities": missing,
             "worksOfflineWithZeroAccountOrFunds": [
-                "cloak_bio_search_research", "cloak_bio_stage_openlabs_post",
-                "cloak_mol_list_labs", "cloak_mol_stage_upload", "cloak_mol_propose_upload",
-                "cloak_mol_propose_role_change", "cloak_bio_list_launches", "cloak_mol_get_tokenization"
+                "cloak_bio_search_research", "cloak_bio_stage_openlabs_post", "cloak_mol_list_labs",
+                "cloak_mol_stage_upload", "cloak_mol_propose_upload", "cloak_mol_propose_role_change",
+                "cloak_bio_list_launches", "cloak_mol_get_tokenization"
             ],
             "nextSteps": next_steps,
         })
@@ -2802,16 +2023,10 @@ impl ScienceController {
     }
 
     fn load_research_cache(&self) -> Vec<BiosResearchResult> {
-        let cached: Vec<BiosResearchResult> = self
-            .journal::<Vec<BiosResearchResult>>("research-cache.json")
-            .load_read_only()
-            .unwrap_or_default();
-        if !cached.is_empty() {
-            return cached;
-        }
+        let cached: Vec<BiosResearchResult> = self.load_store("research-cache.json");
+        if !cached.is_empty() { return cached; }
         vec![BiosResearchResult {
-            research_id: "bio-res-sample-001".into(),
-            mode: BiosResearchMode::LiteratureEvidenceOnly,
+            research_id: "bio-res-sample-001".into(), mode: BiosResearchMode::LiteratureEvidenceOnly,
             query_kind: LiteratureQueryKind::EvidenceSynthesis,
             question: "Summarize open-access clinical biomarker concordance in published senolytic trials.".into(),
             synthesis_markdown: "Cached local research notebook entry. Save your own local literature notes or configure ResearchNetwork to preview BIOS queries.".into(),
@@ -2838,71 +2053,98 @@ pub struct ScienceMcpContext {
     pub private_corpus: Vec<(String, String)>,
 }
 
-pub(crate) fn mcp_tool_def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
-    crate::app_platform::mcp_tool_def(name, desc, props, req, false)
-}
-
-pub(crate) fn mcp_req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, (u16, &'static str, String)> {
-    args.get(k)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| (400, "invalid_request", format!("missing required string '{k}'")))
-}
-
-pub(crate) fn build_string_props(keys: &[&str]) -> Value {
-    Value::Object(
-        keys.iter()
-            .map(|k| ((*k).into(), json!({"type": "string"})))
-            .collect(),
-    )
+pub(crate) fn mcp_req_str<'a>(args: &'a Value, k: &str) -> Result<&'a str, McpErr> {
+    McpArgs(args).opt_str(k).ok_or_else(|| (400, "invalid_request", format!("missing required string '{k}'")))
 }
 
 pub(crate) fn extend_unique_terms<S: AsRef<str>>(dst: &mut Vec<String>, src: impl IntoIterator<Item = S>) {
     for raw in src {
         let t = raw.as_ref().trim();
-        if !t.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(t)) {
-            dst.push(t.into());
-        }
-    }
-}
-
-fn merge_arg_private_terms(cfg: &mut ScienceRuntimeConfig, args: &Value) {
-    if let Some(terms) = args.get("privateTerms").and_then(Value::as_array) {
-        extend_unique_terms(&mut cfg.private_terms, terms.iter().filter_map(Value::as_str));
+        if !t.is_empty() && !dst.iter().any(|x| x.eq_ignore_ascii_case(t)) { dst.push(t.into()); }
     }
 }
 
 pub fn science_mcp_tool_definitions() -> Vec<Value> {
-    let simple: &[(&str, &str, &[&str], &[&str])] = &[
-        ("cloak_bio_search_research", "Search OpenLabs & local literature.", &["query"], &["query"]),
-        ("cloak_bio_get_project", "Inspect an OpenLabs project.", &["projectId"], &["projectId"]),
-        ("cloak_bio_get_research_result", "Fetch cached literature synthesis.", &["researchId"], &["researchId"]),
-        ("cloak_bio_list_launches", "List Bio Launchpad studies (science thesis first; read-only).", &[], &[]),
-        ("cloak_bio_propose_openlabs_post", "Queue staged OpenLabs draft for human review & browser handoff.", &["draftId"], &["draftId"]),
-        ("cloak_mol_list_labs", "List Molecule Labs.", &[], &[]),
-        ("cloak_mol_get_lab", "Inspect Molecule Lab, roles & contract evidence.", &["labId"], &["labId"]),
-        ("cloak_mol_list_files", "List Molecule Lab files with honest non-ZK labels.", &["labId"], &["labId"]),
-        ("cloak_mol_get_provenance", "Inspect human vs agent contributor provenance, citations & version hashes.", &["labId", "fileId"], &["labId"]),
-        ("cloak_mol_get_tokenization", "Inspect Base Labs & Legacy IPNFT onchain state separately from legal rights.", &["targetId"], &[]),
-        ("cloak_science_list_ops", "List durable Bio/Molecule operations.", &[], &[]),
-        ("cloak_science_get_op", "Inspect one durable Bio/Molecule operation without secrets.", &["opId"], &["opId"]),
-        ("cloak_science_reconcile_op", "Reconcile in-flight op without duplicate retry.", &["opId"], &["opId"]),
-    ];
-    let mut out: Vec<Value> = simple
-        .iter()
-        .map(|(n, d, p, r)| mcp_tool_def(n, d, build_string_props(p), r))
-        .collect();
-    out.extend([
-        mcp_tool_def("cloak_bio_research", "Literature/evidence ONLY (never design or wet-lab).", json!({"question":{"type":"string"},"queryKind":{"type":"string","enum":["papers","patents","clinicalTrials","publicDatabase","evidenceSynthesis"]}}), &["question"]),
-        mcp_tool_def("cloak_bio_stage_openlabs_post", "Stage OpenLabs post draft with Two-Way Disclosure scan & frozen SHA-256.", json!({"title":{"type":"string"},"body":{"type":"string"},"citations":{"type":"array","items":{"type":"string"}},"privateTerms":{"type":"array","items":{"type":"string"}}}), &["title", "body"]),
-        mcp_tool_def("cloak_bio_propose_launch_action", "Prepare Launchpad intent (blocks unverified contracts automatically; never signs).", json!({"launchId":{"type":"string"},"action":{"type":"string"},"contractAddress":{"type":"string"},"chainId":{"type":"integer"}}), &["launchId", "action"]),
-        mcp_tool_def("cloak_mol_stage_upload", "Stage upload: reject symlinks, scan secrets/privateTerms, freeze SHA-256.", json!({"labId":{"type":"string"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"sourcePath":{"type":"string"},"inlineContent":{"type":"string"},"privateTerms":{"type":"array","items":{"type":"string"}}}), &["labId", "fileName"]),
-        mcp_tool_def("cloak_mol_propose_upload", "Queue staged Molecule upload for human review.", json!({"labId":{"type":"string"},"stageId":{"type":"string"},"visibility":{"type":"string","enum":["localConfidential","public","privateEncryptedLocally"]}}), &["labId", "stageId"]),
-        mcp_tool_def("cloak_mol_propose_role_change", "Propose Contributor/Viewer/AgentContributor role (Owner non-delegable).", json!({"labId":{"type":"string"},"memberId":{"type":"string"},"role":{"type":"string","enum":["contributor","viewer","agentContributor"]}}), &["labId", "memberId", "role"]),
-        mcp_tool_def("cloak_mol_propose_tokenization", "Queue human browser-handoff tokenization proposal (cannot accept legal terms).", json!({"labId":{"type":"string"},"summary":{"type":"string"},"acceptLegalTerms":{"type":"boolean"}}), &["labId"]),
-    ]);
-    out
+    const QKINDS: &[&str] = &["papers", "patents", "clinicalTrials", "publicDatabase", "evidenceSynthesis"];
+    const VIS: &[&str] = &["localConfidential", "public", "privateEncryptedLocally"];
+    const ROLES: &[&str] = &["contributor", "viewer", "agentContributor"];
+    const S_LAB: &[P] = &[P::str_plain("labId")];
+    const S_OP: &[P] = &[P::str_plain("opId")];
+    build_mcp_tools(&[
+        S::open("cloak_bio_search_research", "Search OpenLabs & local literature.", &[P::str_plain("query")], &["query"]),
+        S::open("cloak_bio_get_project", "Inspect an OpenLabs project.", &[P::str_plain("projectId")], &["projectId"]),
+        S::open("cloak_bio_get_research_result", "Fetch cached literature synthesis.", &[P::str_plain("researchId")], &["researchId"]),
+        S::open("cloak_bio_list_launches", "List Bio Launchpad studies (science thesis first; read-only).", &[], &[]),
+        S::open(
+            "cloak_bio_propose_openlabs_post",
+            "Queue staged OpenLabs draft for human review & browser handoff.",
+            &[P::str_plain("draftId")],
+            &["draftId"],
+        ),
+        S::open("cloak_mol_list_labs", "List Molecule Labs.", &[], &[]),
+        S::open("cloak_mol_get_lab", "Inspect Molecule Lab, roles & contract evidence.", S_LAB, &["labId"]),
+        S::open("cloak_mol_list_files", "List Molecule Lab files with honest non-ZK labels.", S_LAB, &["labId"]),
+        S::open(
+            "cloak_mol_get_provenance",
+            "Inspect human vs agent contributor provenance, citations & version hashes.",
+            &[P::str_plain("labId"), P::str_plain("fileId")],
+            &["labId"],
+        ),
+        S::open(
+            "cloak_mol_get_tokenization",
+            "Inspect Base Labs & Legacy IPNFT onchain state separately from legal rights.",
+            &[P::str_plain("targetId")],
+            &[],
+        ),
+        S::open("cloak_science_list_ops", "List durable Bio/Molecule operations.", &[], &[]),
+        S::open("cloak_science_get_op", "Inspect one durable Bio/Molecule operation without secrets.", S_OP, &["opId"]),
+        S::open("cloak_science_reconcile_op", "Reconcile in-flight op without duplicate retry.", S_OP, &["opId"]),
+        S::open(
+            "cloak_bio_research",
+            "Literature/evidence ONLY (never design or wet-lab).",
+            &[P::str_plain("question"), P::enum_str("queryKind", QKINDS, None)],
+            &["question"],
+        ),
+        S::open(
+            "cloak_bio_stage_openlabs_post",
+            "Stage OpenLabs post draft with Two-Way Disclosure scan & frozen SHA-256.",
+            &[P::str_plain("title"), P::str_plain("body"), P::str_array("citations", None), P::str_array("privateTerms", None)],
+            &["title", "body"],
+        ),
+        S::open(
+            "cloak_bio_propose_launch_action",
+            "Prepare Launchpad intent (blocks unverified contracts automatically; never signs).",
+            &[P::str_plain("launchId"), P::str_plain("action"), P::str_plain("contractAddress"), P::int_min("chainId", 0, None)],
+            &["launchId", "action"],
+        ),
+        S::open(
+            "cloak_mol_stage_upload",
+            "Stage upload: reject symlinks, scan secrets/privateTerms, freeze SHA-256.",
+            &[
+                P::str_plain("labId"), P::str_plain("fileName"), P::str_plain("mimeType"),
+                P::str_plain("sourcePath"), P::str_plain("inlineContent"), P::str_array("privateTerms", None),
+            ],
+            &["labId", "fileName"],
+        ),
+        S::open(
+            "cloak_mol_propose_upload",
+            "Queue staged Molecule upload for human review.",
+            &[P::str_plain("labId"), P::str_plain("stageId"), P::enum_str("visibility", VIS, None)],
+            &["labId", "stageId"],
+        ),
+        S::open(
+            "cloak_mol_propose_role_change",
+            "Propose Contributor/Viewer/AgentContributor role (Owner non-delegable).",
+            &[P::str_plain("labId"), P::str_plain("memberId"), P::enum_str("role", ROLES, None)],
+            &["labId", "memberId", "role"],
+        ),
+        S::open(
+            "cloak_mol_propose_tokenization",
+            "Queue human browser-handoff tokenization proposal (cannot accept legal terms).",
+            &[P::str_plain("labId"), P::str_plain("summary"), P::bool_plain("acceptLegalTerms")],
+            &["labId"],
+        ),
+    ])
 }
 
 pub fn sanitize_mcp_json(val: Value) -> Value {
@@ -2912,63 +2154,45 @@ pub fn sanitize_mcp_json(val: Value) -> Value {
 }
 
 pub fn dispatch_science_mcp_tool_with_context(
-    data_dir: &Path,
-    name: &str,
-    args: &Value,
-    ctx: &ScienceMcpContext,
-) -> Result<Value, (u16, &'static str, String)> {
+    data_dir: &Path, name: &str, args: &Value, ctx: &ScienceMcpContext,
+) -> Result<Value, McpErr> {
     let err = |e: ScienceError| (e.http_status(), e.code(), e.to_string());
-    let opt = |k: &str| args.get(k).and_then(Value::as_str);
+    let a = McpArgs(args);
     let req = |k: &str| mcp_req_str(args, k);
-    let str_vec = |k: &str| -> Vec<String> {
-        args.get(k)
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default()
-    };
+    let parse_op = || Uuid::parse_str(req("opId")?).map_err(|e| (400, "invalid_request", e.to_string()));
     ScienceOpJournal::recover_once_per_boot(data_dir).map_err(err)?;
     let mut ctrl = ScienceController::open(data_dir).map_err(err)?;
     let eff_sp = ctx.security_profile.unwrap_or(ctrl.config.security_profile);
-    let eff_off = match ctx.offline_session_enforced {
-        Some(live_off) => live_off,
-        None => ctrl.config.offline_session_enforced,
-    };
-    let eff_port = ctx.tor_socks_port.or(ctrl.config.tor_socks_port);
-    let eff_unix = ctx
-        .tor_socks_unix_path
-        .clone()
-        .or_else(|| ctrl.config.tor_socks_unix_path.clone());
-    ctrl.sync_runtime_gate(eff_sp, eff_off, eff_port, eff_unix);
-    if ctx.security_profile.is_some()
-        || ctx.offline_session_enforced.is_some()
-        || ctx.require_tor.is_some()
-    {
+    let eff_off = ctx.offline_session_enforced.unwrap_or(ctrl.config.offline_session_enforced);
+    ctrl.sync_runtime_gate(
+        eff_sp, eff_off, ctx.tor_socks_port.or(ctrl.config.tor_socks_port),
+        ctx.tor_socks_unix_path.clone().or_else(|| ctrl.config.tor_socks_unix_path.clone()),
+    );
+    if ctx.security_profile.is_some() || ctx.offline_session_enforced.is_some() || ctx.require_tor.is_some() {
         if ctx.security_profile.is_some() || ctx.offline_session_enforced.is_some() {
             ctrl.config.privacy_profile = if eff_off || eff_sp == SecurityProfile::LocalOnly {
                 SciencePrivacyProfile::LocalOnly
-            } else {
-                SciencePrivacyProfile::ResearchNetwork
-            };
+            } else { SciencePrivacyProfile::ResearchNetwork };
             ctrl.config.allow_anon_public_reads = !eff_off && eff_sp != SecurityProfile::LocalOnly;
         }
         ctrl.config.require_tor = (eff_sp != SecurityProfile::PrivateCloud)
-            || eff_off
-            || ctx.require_tor.unwrap_or(ctrl.config.require_tor);
+            || eff_off || ctx.require_tor.unwrap_or(ctrl.config.require_tor);
     }
     let actor = ctx.caller_label.as_deref();
     extend_unique_terms(&mut ctrl.config.private_terms, &ctx.private_terms);
     let out = match name {
-        "cloak_bio_search_research" => json!({"results": ctrl.search_research(req("query")?, args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize).map_err(err)?}),
+        "cloak_bio_search_research" => {
+            let lim = a.opt_u64("limit").unwrap_or(10) as usize;
+            json!({"results": ctrl.search_research(req("query")?, lim).map_err(err)?})
+        }
         "cloak_bio_get_project" => json!({"project": ctrl.get_project(req("projectId")?).map_err(err)?}),
         "cloak_bio_research" => {
-            merge_arg_private_terms(&mut ctrl.config, args);
+            extend_unique_terms(&mut ctrl.config.private_terms, a.str_vec("privateTerms"));
             let r = BioResearchRequest {
                 question: req("question")?.into(),
-                query_kind: opt("queryKind").unwrap_or("papers").into(),
-                raw_capability_override: opt("tool")
-                    .or_else(|| opt("capability"))
-                    .or_else(|| opt("workflow"))
-                    .map(str::to_string),
+                query_kind: a.opt_str_raw("queryKind").unwrap_or("papers").into(),
+                raw_capability_override: a.opt_str_raw("tool").or_else(|| a.opt_str_raw("capability"))
+                    .or_else(|| a.opt_str_raw("workflow")).map(str::to_string),
             };
             validate_scientific_safety_request(&r).map_err(err)?;
             ctrl.preview_literature_research(&r).map_err(err)?
@@ -2976,75 +2200,74 @@ pub fn dispatch_science_mcp_tool_with_context(
         "cloak_bio_get_research_result" => json!({"result": ctrl.get_research_result(req("researchId")?).map_err(err)?}),
         "cloak_bio_list_launches" => json!({"launches": ctrl.list_launches()}),
         "cloak_bio_stage_openlabs_post" => {
-            merge_arg_private_terms(&mut ctrl.config, args);
-            json!({"draft": ctrl.stage_openlabs_post(req("title")?, req("body")?, str_vec("citations"), &ctx.private_corpus).map_err(err)?})
+            extend_unique_terms(&mut ctrl.config.private_terms, a.str_vec("privateTerms"));
+            let d = ctrl
+                .stage_openlabs_post(req("title")?, req("body")?, a.str_vec("citations"), &ctx.private_corpus)
+                .map_err(err)?;
+            json!({"draft": d})
         }
         "cloak_bio_propose_openlabs_post" => json!({"operation": ctrl.propose_openlabs_post(req("draftId")?, actor).map_err(err)?}),
         "cloak_bio_propose_launch_action" => {
-            let cid = args.get("chainId").and_then(Value::as_u64);
-            json!({"operation": ctrl.propose_launch_action(req("launchId")?, req("action")?, opt("contractAddress"), cid).map_err(err)?})
+            let op = ctrl
+                .propose_launch_action(req("launchId")?, req("action")?, a.opt_str_raw("contractAddress"), a.opt_u64("chainId"))
+                .map_err(err)?;
+            json!({"operation": op})
         }
         "cloak_mol_list_labs" => {
             let labs = ctrl.list_labs();
-            let writable_ids: Vec<&str> = labs.iter().filter(|l| l.category == "localDraft").map(|l| l.lab_id.as_str()).collect();
-            json!({
-                "labs": labs,
-                "writableLabIds": writable_ids,
-                "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified(),
-            })
+            let writable: Vec<&str> = labs.iter().filter(|l| l.category == "localDraft").map(|l| l.lab_id.as_str()).collect();
+            json!({ "labs": labs, "writableLabIds": writable, "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified() })
         }
         "cloak_mol_get_lab" => {
             let lab_id = req("labId")?;
             let lab = ctrl.get_lab(lab_id).map_err(err)?;
             let writable = lab.category == "localDraft";
-            let blocked: Vec<&str> = if writable {
-                vec![
-                    "privateEncryptedLocally upload (awaiting upstream MoleculeEnvelope verification)",
-                    "owner role transfer (legal non-delegable)",
-                ]
+            let blocked: &[&str] = if writable {
+                &["privateEncryptedLocally upload (awaiting upstream MoleculeEnvelope verification)",
+                  "owner role transfer (legal non-delegable)"]
             } else {
-                vec![
-                    "propose_upload (observed Base contract is read-only)",
-                    "propose_role_change (observed Base contract is read-only)",
-                    "owner role transfer (legal non-delegable)",
-                ]
+                &["propose_upload (observed Base contract is read-only)",
+                  "propose_role_change (observed Base contract is read-only)",
+                  "owner role transfer (legal non-delegable)"]
             };
             json!({
-                "lab": lab,
-                "roles": ctrl.list_roles(lab_id).map_err(err)?,
-                "writableLocally": writable,
-                "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified(),
-                "blockedActions": blocked,
+                "lab": lab, "roles": ctrl.list_roles(lab_id).map_err(err)?, "writableLocally": writable,
+                "envelopeVerified": UnverifiedProtocolEnvelope.is_upstream_verified(), "blockedActions": blocked,
             })
         }
         "cloak_mol_list_files" => json!({"files": ctrl.list_files(req("labId")?).map_err(err)?}),
-        "cloak_mol_get_provenance" => json!({"provenance": ctrl.get_provenance(req("labId")?, opt("fileId")).map_err(err)?}),
-        "cloak_mol_get_tokenization" => json!({"inspections": ctrl.inspect_tokenization(opt("targetId")).map_err(err)?}),
+        "cloak_mol_get_provenance" => json!({"provenance": ctrl.get_provenance(req("labId")?, a.opt_str_raw("fileId")).map_err(err)?}),
+        "cloak_mol_get_tokenization" => json!({"inspections": ctrl.inspect_tokenization(a.opt_str_raw("targetId")).map_err(err)?}),
         "cloak_mol_stage_upload" => {
-            merge_arg_private_terms(&mut ctrl.config, args);
-            json!({"staged": ctrl.stage_upload(req("labId")?, req("fileName")?, opt("mimeType").unwrap_or("text/plain"), opt("sourcePath").map(PathBuf::from).as_deref(), opt("inlineContent").map(str::as_bytes), ctx.is_remote, &ctx.private_corpus).map_err(err)?})
+            extend_unique_terms(&mut ctrl.config.private_terms, a.str_vec("privateTerms"));
+            let sp = a.opt_str_raw("sourcePath").map(PathBuf::from);
+            let inline = a.opt_str_raw("inlineContent").map(str::as_bytes);
+            let mime = a.opt_str_raw("mimeType").unwrap_or("text/plain");
+            let stg = ctrl
+                .stage_upload(req("labId")?, req("fileName")?, mime, sp.as_deref(), inline, ctx.is_remote, &ctx.private_corpus)
+                .map_err(err)?;
+            json!({"staged": stg})
         }
-        "cloak_mol_propose_upload" => json!({"operation": ctrl.propose_upload_with_actor(req("labId")?, req("stageId")?, opt("visibility").unwrap_or("localConfidential"), actor).map_err(err)?}),
-        "cloak_mol_propose_role_change" => json!({"operation": ctrl.propose_role_change_with_actor(req("labId")?, req("memberId")?, req("role")?, actor).map_err(err)?}),
+        "cloak_mol_propose_upload" => {
+            let vis = a.opt_str_raw("visibility").unwrap_or("localConfidential");
+            json!({"operation": ctrl.propose_upload_with_actor(req("labId")?, req("stageId")?, vis, actor).map_err(err)?})
+        }
+        "cloak_mol_propose_role_change" => {
+            json!({"operation": ctrl.propose_role_change_with_actor(req("labId")?, req("memberId")?, req("role")?, actor).map_err(err)?})
+        }
         "cloak_mol_propose_tokenization" => {
-            let accept_legal = args
-                .get("acceptLegalTerms")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            json!({"operation": ctrl.propose_tokenization(req("labId")?, opt("summary").unwrap_or(""), accept_legal, actor).map_err(err)?})
+            let sum = a.opt_str_raw("summary").unwrap_or("");
+            let op = ctrl
+                .propose_tokenization(req("labId")?, sum, a.bool_or("acceptLegalTerms", false), actor)
+                .map_err(err)?;
+            json!({"operation": op})
         }
-        "cloak_science_list_ops" => json!({
-            "operations": ScienceOpJournal::open_live(data_dir).map_err(err)?.list(),
-            "readiness": ctrl.action_graph_readiness(),
-        }),
-        "cloak_science_get_op" => {
-            let id = Uuid::parse_str(req("opId")?).map_err(|e| (400, "invalid_request", e.to_string()))?;
-            json!({"operation": ctrl.get_op(id).map_err(err)?})
+        "cloak_science_list_ops" => {
+            let ops = ScienceOpJournal::open_live(data_dir).map_err(err)?.list().to_vec();
+            json!({ "operations": ops, "readiness": ctrl.action_graph_readiness() })
         }
-        "cloak_science_reconcile_op" => {
-            let id = Uuid::parse_str(req("opId")?).map_err(|e| (400, "invalid_request", e.to_string()))?;
-            json!({"operation": ctrl.reconcile_op_with_ledger(id, None, None, true).map_err(err)?})
-        }
+        "cloak_science_get_op" => json!({"operation": ctrl.get_op(parse_op()?).map_err(err)?}),
+        "cloak_science_reconcile_op" => json!({"operation": ctrl.reconcile_op_with_ledger(parse_op()?, None, None, true).map_err(err)?}),
         _ => return Err((400, "unknown_tool", format!("Unknown science MCP tool '{name}'"))),
     };
     Ok(sanitize_mcp_json(out))
@@ -3070,297 +2293,138 @@ pub struct ScienceActionPolicy {
 impl Default for ScienceActionPolicy {
     fn default() -> Self {
         Self {
-            security_profile: SecurityProfile::LocalOnly,
-            offline_session_enforced: false,
-            require_tor: None,
-            allow_anon_public_reads: None,
-            tor_socks_port: None,
-            tor_socks_unix_path: None,
-            private_terms: Vec::new(),
-            private_corpus: Vec::new(),
-            allow_param_gate: false,
-            allow_param_corpus: false,
-            human_confirmed_override: None,
+            security_profile: SecurityProfile::LocalOnly, offline_session_enforced: false,
+            require_tor: None, allow_anon_public_reads: None, tor_socks_port: None, tor_socks_unix_path: None,
+            private_terms: Vec::new(), private_corpus: Vec::new(), allow_param_gate: false,
+            allow_param_corpus: false, human_confirmed_override: None,
         }
     }
 }
 
-pub(crate) fn action_req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, ScienceError> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ScienceError::InvalidState(format!("{key} is required")))
-}
+pub(crate) fn action_json_val<T: Serialize>(value: T) -> Result<Value, ScienceError> { serde_json::to_value(value).map_err(jerr) }
 
-pub(crate) fn action_opt_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-pub(crate) fn action_str_vec(params: &Value, key: &str) -> Vec<String> {
-    params
-        .get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-pub(crate) fn action_private_corpus(
-    params: &Value,
-    policy: &ScienceActionPolicy,
-) -> Vec<(String, String)> {
-    if !policy.allow_param_corpus {
-        return policy.private_corpus.clone();
-    }
+pub(crate) fn action_private_corpus(params: &Value, policy: &ScienceActionPolicy) -> Vec<(String, String)> {
     let mut out = policy.private_corpus.clone();
-    if let Some(arr) = params.get("privateCorpus").and_then(Value::as_array) {
+    if policy.allow_param_corpus && let Some(arr) = params.get("privateCorpus").and_then(Value::as_array) {
         for pair in arr {
-            let Some(items) = pair.as_array() else {
-                continue;
-            };
-            if let (Some(label), Some(text)) = (
-                items.first().and_then(Value::as_str),
-                items.get(1).and_then(Value::as_str),
-            ) {
-                out.push((label.to_string(), text.to_string()));
+            if let Some(items) = pair.as_array()
+                && let (Some(l), Some(t)) = (items.first().and_then(Value::as_str), items.get(1).and_then(Value::as_str))
+            {
+                out.push((l.to_string(), t.to_string()));
             }
         }
     }
     out
 }
 
-pub(crate) fn action_json_val<T: Serialize>(value: T) -> Result<Value, ScienceError> {
-    serde_json::to_value(value).map_err(|e| ScienceError::JournalPersistence(e.to_string()))
-}
-
 pub fn dispatch_science_action(
-    data_dir: &Path,
-    op: &str,
-    params: &Value,
-    policy: &ScienceActionPolicy,
+    data_dir: &Path, op: &str, params: &Value, policy: &ScienceActionPolicy,
 ) -> Result<Value, ScienceError> {
     let _ = ScienceOpJournal::recover_once_per_boot(data_dir);
+    let p = JsonParams(params);
+    let req = |k: &str| p.req_str(k, bad);
     let open_ctrl = || ScienceController::open(data_dir);
     let merge_terms = |ctrl: &mut ScienceController| {
         extend_unique_terms(&mut ctrl.config.private_terms, &policy.private_terms);
-        extend_unique_terms(
-            &mut ctrl.config.private_terms,
-            action_str_vec(params, "privateTerms"),
-        );
+        extend_unique_terms(&mut ctrl.config.private_terms, p.str_vec("privateTerms"));
     };
     let apply_gate = |cfg: &mut ScienceRuntimeConfig| {
         cfg.security_profile = policy.security_profile;
         cfg.offline_session_enforced = policy.offline_session_enforced;
-        if let Some(req_tor) = policy.require_tor {
-            cfg.require_tor = req_tor;
-        }
-        if let Some(anon) = policy.allow_anon_public_reads {
-            cfg.allow_anon_public_reads = anon;
-        }
+        if let Some(v) = policy.require_tor { cfg.require_tor = v; }
+        if let Some(v) = policy.allow_anon_public_reads { cfg.allow_anon_public_reads = v; }
         cfg.tor_socks_port = policy.tor_socks_port;
         cfg.tor_socks_unix_path = policy.tor_socks_unix_path.clone();
         if policy.allow_param_gate {
-            if let Some(pp) = params
-                .get("privacyProfile")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-            {
-                cfg.privacy_profile = pp;
-            }
-            if let Some(req_tor) = params.get("requireTor").and_then(Value::as_bool) {
-                cfg.require_tor = req_tor;
-            }
-            if let Some(anon) = params.get("allowAnonPublicReads").and_then(Value::as_bool) {
-                cfg.allow_anon_public_reads = anon;
-            }
-            if let Some(port) = params
-                .get("torSocksPort")
-                .and_then(Value::as_u64)
-                .and_then(|v| u16::try_from(v).ok())
-            {
-                cfg.tor_socks_port = Some(port);
-            }
-            if let Some(unix) = action_opt_str(params, "torSocksUnixPath") {
-                cfg.tor_socks_unix_path = Some(unix.to_string());
-            }
+            if let Some(pp) = p.opt_from_json("privacyProfile") { cfg.privacy_profile = pp; }
+            if let Some(v) = params.get("requireTor").and_then(Value::as_bool) { cfg.require_tor = v; }
+            if let Some(v) = params.get("allowAnonPublicReads").and_then(Value::as_bool) { cfg.allow_anon_public_reads = v; }
+            if let Some(port) = p.opt_u64("torSocksPort").and_then(|v| u16::try_from(v).ok()) { cfg.tor_socks_port = Some(port); }
+            if let Some(unix) = p.opt_str("torSocksUnixPath") { cfg.tor_socks_unix_path = Some(unix.to_string()); }
         } else {
-            cfg.privacy_profile = if cfg.offline_session_enforced
-                || cfg.security_profile == SecurityProfile::LocalOnly
-            {
-                SciencePrivacyProfile::LocalOnly
-            } else {
-                SciencePrivacyProfile::ResearchNetwork
-            };
-            cfg.allow_anon_public_reads =
-                !cfg.offline_session_enforced && cfg.security_profile != SecurityProfile::LocalOnly;
+            let allowed = !cfg.offline_session_enforced && cfg.security_profile != SecurityProfile::LocalOnly;
+            cfg.privacy_profile = if allowed { SciencePrivacyProfile::ResearchNetwork } else { SciencePrivacyProfile::LocalOnly };
+            cfg.allow_anon_public_reads = allowed;
         }
     };
-    let parse_op_id = || {
-        Uuid::parse_str(action_req_str(params, "opId")?)
-            .map_err(|e| ScienceError::InvalidState(e.to_string()))
-    };
-    let bool_param = |k: &str, def: bool| params.get(k).and_then(Value::as_bool).unwrap_or(def);
+    let parse_op_id = || Uuid::parse_str(req("opId")?).map_err(|e| bad(e.to_string()));
     match op {
         "science.snapshot" | "science.update_config" => {
             let mut ctrl = open_ctrl()?;
             apply_gate(&mut ctrl.config);
-            if op == "science.update_config" {
-                ctrl.save_config()?;
-            }
+            if op == "science.update_config" { ctrl.save_config()?; }
             action_json_val(ctrl.snapshot()?)
         }
         "bio.preview_research" => {
             let mut ctrl = open_ctrl()?;
             apply_gate(&mut ctrl.config);
             merge_terms(&mut ctrl);
-            let req = BioResearchRequest {
-                question: action_req_str(params, "question")?.into(),
-                query_kind: action_opt_str(params, "queryKind")
-                    .unwrap_or("papers")
-                    .into(),
-                raw_capability_override: action_opt_str(params, "tool")
-                    .or_else(|| action_opt_str(params, "capability"))
-                    .map(str::to_string),
-            };
-            ctrl.preview_literature_research(&req)
+            ctrl.preview_literature_research(&BioResearchRequest {
+                question: req("question")?.into(),
+                query_kind: p.opt_str("queryKind").unwrap_or("papers").into(),
+                raw_capability_override: p.opt_str("tool").or_else(|| p.opt_str("capability")).map(str::to_string),
+            })
         }
         "bio.save_research_note" => action_json_val(open_ctrl()?.save_research_note(
-            action_req_str(params, "question")?,
-            action_opt_str(params, "queryKind").unwrap_or("papers"),
-            action_opt_str(params, "synthesisMarkdown").unwrap_or(""),
-            action_str_vec(params, "citations"),
-            action_opt_str(params, "peerReviewStatus"),
+            req("question")?, p.opt_str("queryKind").unwrap_or("papers"),
+            p.opt_str("synthesisMarkdown").unwrap_or(""), p.str_vec("citations"), p.opt_str("peerReviewStatus"),
         )?),
-        "bio.delete_research_note" => Ok(json!({
-            "deleted": open_ctrl()?.delete_research_note(action_req_str(params, "researchId")?)?
-        })),
+        "bio.delete_research_note" => Ok(json!({ "deleted": open_ctrl()?.delete_research_note(req("researchId")?)? })),
         "bio.stage_openlabs_post" => {
             let mut ctrl = open_ctrl()?;
             merge_terms(&mut ctrl);
             let corpus = action_private_corpus(params, policy);
-            action_json_val(ctrl.stage_openlabs_post(
-                action_req_str(params, "title")?,
-                action_req_str(params, "body")?,
-                action_str_vec(params, "citations"),
-                &corpus,
-            )?)
+            action_json_val(ctrl.stage_openlabs_post(req("title")?, req("body")?, p.str_vec("citations"), &corpus)?)
         }
-        "bio.propose_openlabs_post" => action_json_val(
-            open_ctrl()?.propose_openlabs_post(action_req_str(params, "draftId")?, None)?,
-        ),
-        "bio.toggle_launch_watchlist" => Ok(json!({
-            "launches": open_ctrl()?.toggle_launch_watchlist(action_req_str(params, "launchId")?)?
-        })),
-        "molecule.create_local_lab" => action_json_val(open_ctrl()?.create_local_lab(
-            action_req_str(params, "name")?,
-            action_opt_str(params, "summary").unwrap_or(""),
-        )?),
+        "bio.propose_openlabs_post" => action_json_val(open_ctrl()?.propose_openlabs_post(req("draftId")?, None)?),
+        "bio.toggle_launch_watchlist" => Ok(json!({ "launches": open_ctrl()?.toggle_launch_watchlist(req("launchId")?)? })),
+        "molecule.create_local_lab" => action_json_val(open_ctrl()?.create_local_lab(req("name")?, p.opt_str("summary").unwrap_or(""))?),
         "molecule.list_files" => {
-            let ctrl = open_ctrl()?;
-            let lab_id = action_req_str(params, "labId")?;
+            let (ctrl, lab_id) = (open_ctrl()?, req("labId")?);
             Ok(json!({
-                "files": ctrl.list_files(lab_id)?,
-                "roles": ctrl.list_roles(lab_id)?,
+                "files": ctrl.list_files(lab_id)?, "roles": ctrl.list_roles(lab_id)?,
                 "provenance": ctrl.get_provenance(lab_id, None)?,
             }))
         }
-        "molecule.get_provenance" => {
-            let prov = open_ctrl()?.get_provenance(
-                action_req_str(params, "labId")?,
-                action_opt_str(params, "fileId"),
-            )?;
-            Ok(json!({ "provenance": prov }))
-        }
-        "molecule.get_tokenization" => Ok(json!({
-            "inspections": open_ctrl()?.inspect_tokenization(action_opt_str(params, "targetId"))?
-        })),
+        "molecule.get_provenance" => Ok(json!({ "provenance": open_ctrl()?.get_provenance(req("labId")?, p.opt_str("fileId"))? })),
+        "molecule.get_tokenization" => Ok(json!({ "inspections": open_ctrl()?.inspect_tokenization(p.opt_str("targetId"))? })),
         "molecule.stage_upload" => {
             let mut ctrl = open_ctrl()?;
             merge_terms(&mut ctrl);
             let corpus = action_private_corpus(params, policy);
-            let is_remote = if policy.allow_param_gate {
-                bool_param("isRemote", false)
-            } else {
-                false
-            };
-            action_json_val(
-                ctrl.stage_upload(
-                    action_req_str(params, "labId")?,
-                    action_req_str(params, "fileName")?,
-                    action_opt_str(params, "mimeType").unwrap_or("text/plain"),
-                    action_opt_str(params, "sourcePath")
-                        .map(PathBuf::from)
-                        .as_deref(),
-                    params
-                        .get("inlineContent")
-                        .and_then(Value::as_str)
-                        .map(str::as_bytes),
-                    is_remote,
-                    &corpus,
-                )?,
-            )
+            let is_remote = policy.allow_param_gate && p.bool_or("isRemote", false);
+            let sp = p.opt_str("sourcePath").map(PathBuf::from);
+            let inline = p.opt_str_raw("inlineContent").map(str::as_bytes);
+            action_json_val(ctrl.stage_upload(
+                req("labId")?, req("fileName")?, p.opt_str("mimeType").unwrap_or("text/plain"),
+                sp.as_deref(), inline, is_remote, &corpus,
+            )?)
         }
         "molecule.propose_upload" => action_json_val(open_ctrl()?.propose_upload(
-            action_req_str(params, "labId")?,
-            action_req_str(params, "stageId")?,
-            action_opt_str(params, "visibility").unwrap_or("localConfidential"),
+            req("labId")?, req("stageId")?, p.opt_str("visibility").unwrap_or("localConfidential"),
         )?),
         "molecule.propose_role_change" => action_json_val(open_ctrl()?.propose_role_change(
-            action_req_str(params, "labId")?,
-            action_req_str(params, "memberId")?,
-            action_req_str(params, "role")?,
+            req("labId")?, req("memberId")?, req("role")?,
         )?),
         "science.configure_identity" => {
-            let kind = ScienceIdentityKind::parse(action_req_str(params, "kind")?)?;
-            action_json_val(
-                open_ctrl()?.configure_identity(kind, action_req_str(params, "secret")?)?,
-            )
+            let kind = ScienceIdentityKind::parse(req("kind")?)?;
+            action_json_val(open_ctrl()?.configure_identity(kind, req("secret")?)?)
         }
-        "science.clear_identity" => {
-            let kind = ScienceIdentityKind::parse(action_req_str(params, "kind")?)?;
-            action_json_val(open_ctrl()?.clear_identity(kind)?)
-        }
+        "science.clear_identity" => action_json_val(open_ctrl()?.clear_identity(ScienceIdentityKind::parse(req("kind")?)?)?),
         "science.mcp_tools" => Ok(json!({ "tools": science_mcp_tool_definitions() })),
         "science.approve_op" => {
-            let human_ok = policy
-                .human_confirmed_override
-                .unwrap_or_else(|| bool_param("humanConfirmed", false));
-            action_json_val(open_ctrl()?.approve_and_apply_op(
-                parse_op_id()?,
-                action_req_str(params, "expectedPayloadSha256")?,
-                human_ok,
-                false,
-            )?)
+            let human_ok = policy.human_confirmed_override.unwrap_or_else(|| p.bool_or("humanConfirmed", false));
+            action_json_val(open_ctrl()?.approve_and_apply_op(parse_op_id()?, req("expectedPayloadSha256")?, human_ok, false)?)
         }
         "science.cancel_op" => action_json_val(open_ctrl()?.cancel_op_with_ledger(parse_op_id()?)?),
         "science.reconcile_op" => action_json_val(open_ctrl()?.reconcile_op_with_ledger(
-            parse_op_id()?,
-            params.get("remoteCompleted").and_then(Value::as_bool),
-            action_opt_str(params, "txHash").map(str::to_string),
-            false,
+            parse_op_id()?, params.get("remoteCompleted").and_then(Value::as_bool),
+            p.opt_str("txHash").map(str::to_string), false,
         )?),
         "science.verify_contract" => {
-            let chain_id = params
-                .get("chainId")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| ScienceError::InvalidState("chainId is required".into()))?;
-            action_json_val(verify_manifest_contract(
-                chain_id,
-                action_req_str(params, "address")?,
-                bool_param("requireWrite", false),
-            )?)
+            let chain_id = p.opt_u64("chainId").ok_or_else(|| bad("chainId is required"))?;
+            action_json_val(verify_manifest_contract(chain_id, req("address")?, p.bool_or("requireWrite", false))?)
         }
-        _ => Err(ScienceError::InvalidState(format!(
-            "unsupported science op: {op}"
-        ))),
+        _ => Err(bad(format!("unsupported science op: {op}"))),
     }
 }

@@ -18,67 +18,46 @@ pub enum NotebookTemplateKind {
 }
 
 impl NotebookTemplateKind {
+    const ALL: [Self; 4] = [Self::BioEmu2Mlx, Self::BioDaoPortfolio, Self::BioAiEvidence, Self::LocalBioModels];
+
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "bioemu2" | "bioemu2-mlx" | "bioemu2mlx" | "bioemu2_mlx" => Some(Self::BioEmu2Mlx),
-            "biodao" | "biodao-portfolio" | "biodaoportfolio" | "biodao_portfolio" => {
-                Some(Self::BioDaoPortfolio)
-            }
-            "bio-ai-evidence" | "bioaievidence" | "bio_ai_evidence" | "evidence" => {
-                Some(Self::BioAiEvidence)
-            }
-            "local-bio-models" | "localbiomodels" | "local_bio_models" | "models" => {
-                Some(Self::LocalBioModels)
-            }
+            "biodao" | "biodao-portfolio" | "biodaoportfolio" | "biodao_portfolio" => Some(Self::BioDaoPortfolio),
+            "bio-ai-evidence" | "bioaievidence" | "bio_ai_evidence" | "evidence" => Some(Self::BioAiEvidence),
+            "local-bio-models" | "localbiomodels" | "local_bio_models" | "models" => Some(Self::LocalBioModels),
             _ => None,
         }
     }
 
-    pub const fn id(self) -> &'static str {
+    const fn meta(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::BioEmu2Mlx => "bioemu2-mlx",
-            Self::BioDaoPortfolio => "biodao-portfolio",
-            Self::BioAiEvidence => "bio-ai-evidence",
-            Self::LocalBioModels => "local-bio-models",
+            Self::BioEmu2Mlx => (
+                "bioemu2-mlx", "BioEmu2-MLX · Conformational Studio",
+                "Interactive Boltzmann free-energy landscape, RMSD trajectory, Cα contact map & local PDB parser for BioEmu2-MLX.",
+            ),
+            Self::BioDaoPortfolio => (
+                "biodao-portfolio", "Bio Protocol BioDAOs · Research Portfolio",
+                "Filterable VitaDAO, AthenaDAO, CerebrumDAO, CryoDAO, HairDAO & OpenLabs research explorer with live BibTeX.",
+            ),
+            Self::BioAiEvidence => (
+                "bio-ai-evidence", "Bio × AI · Evidence & Meta-Analysis",
+                "Interactive PRISMA study filter, pure-Python inverse-variance forest plot, I² heterogeneity & citation export.",
+            ),
+            Self::LocalBioModels => (
+                "local-bio-models", "Local Apple Silicon Bio Models",
+                "Compare BioEmu2-MLX, ESMC-300M, ESM-2 650M, BioMistral 7B & MedGemma 4B fit across Apple Silicon RAM tiers.",
+            ),
         }
     }
 
-    pub const fn default_title(self) -> &'static str {
-        match self {
-            Self::BioEmu2Mlx => "BioEmu2-MLX · Conformational Studio",
-            Self::BioDaoPortfolio => "Bio Protocol BioDAOs · Research Portfolio",
-            Self::BioAiEvidence => "Bio × AI · Evidence & Meta-Analysis",
-            Self::LocalBioModels => "Local Apple Silicon Bio Models",
-        }
-    }
-
-    pub const fn subtitle(self) -> &'static str {
-        match self {
-            Self::BioEmu2Mlx => {
-                "Interactive Boltzmann free-energy landscape, RMSD trajectory, Cα contact map & local PDB parser for BioEmu2-MLX."
-            }
-            Self::BioDaoPortfolio => {
-                "Filterable VitaDAO, AthenaDAO, CerebrumDAO, CryoDAO, HairDAO & OpenLabs research explorer with live BibTeX."
-            }
-            Self::BioAiEvidence => {
-                "Interactive PRISMA study filter, pure-Python inverse-variance forest plot, I² heterogeneity & citation export."
-            }
-            Self::LocalBioModels => {
-                "Compare BioEmu2-MLX, ESMC-300M, ESM-2 650M, BioMistral 7B & MedGemma 4B fit across Apple Silicon RAM tiers."
-            }
-        }
-    }
-
+    pub const fn id(self) -> &'static str { self.meta().0 }
+    pub const fn default_title(self) -> &'static str { self.meta().1 }
+    pub const fn subtitle(self) -> &'static str { self.meta().2 }
     pub fn dependencies(self) -> Vec<String> {
-        match self {
-            Self::BioEmu2Mlx => vec!["mlx".into()],
-            _ => vec![],
-        }
+        if self == Self::BioEmu2Mlx { vec!["mlx".into()] } else { vec![] }
     }
-
-    pub const fn origin(self) -> NotebookConsumerOrigin {
-        NotebookConsumerOrigin::Bio
-    }
+    pub const fn origin(self) -> NotebookConsumerOrigin { NotebookConsumerOrigin::Bio }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,20 +70,9 @@ pub struct NotebookTemplateInfo {
 }
 
 pub fn notebook_template_catalog() -> Vec<NotebookTemplateInfo> {
-    [
-        NotebookTemplateKind::BioEmu2Mlx,
-        NotebookTemplateKind::BioDaoPortfolio,
-        NotebookTemplateKind::BioAiEvidence,
-        NotebookTemplateKind::LocalBioModels,
-    ]
-    .into_iter()
-    .map(|k| NotebookTemplateInfo {
-        id: k.id().into(),
-        title: k.default_title().into(),
-        subtitle: k.subtitle().into(),
-        dependencies: k.dependencies(),
-    })
-    .collect()
+    NotebookTemplateKind::ALL.into_iter().map(|k| NotebookTemplateInfo {
+        id: k.id().into(), title: k.default_title().into(), subtitle: k.subtitle().into(), dependencies: k.dependencies(),
+    }).collect()
 }
 
 pub fn build_template_cells(kind: NotebookTemplateKind) -> Vec<NotebookCell> {
@@ -116,27 +84,14 @@ pub fn build_template_cells(kind: NotebookTemplateKind) -> Vec<NotebookCell> {
     }
 }
 
-fn hidden_py(id: &str, name: &str, params: &[&str], code: &str) -> NotebookCell {
+fn py_cell(id: &str, name: &str, params: &[&str], hide_code: bool, code: &str) -> NotebookCell {
     NotebookCell {
-        cell_id: id.into(),
-        name: name.into(),
-        cell_type: NotebookCellType::Python,
-        code: code.trim().into(),
-        params: params.iter().map(|s| (*s).into()).collect(),
-        hide_code: true,
+        cell_id: id.into(), name: name.into(), cell_type: NotebookCellType::Python,
+        code: code.trim().into(), params: params.iter().map(|s| (*s).into()).collect(), hide_code,
     }
 }
-
-fn visible_py(id: &str, name: &str, params: &[&str], code: &str) -> NotebookCell {
-    NotebookCell {
-        cell_id: id.into(),
-        name: name.into(),
-        cell_type: NotebookCellType::Python,
-        code: code.trim().into(),
-        params: params.iter().map(|s| (*s).into()).collect(),
-        hide_code: false,
-    }
-}
+fn hidden_py(id: &str, name: &str, params: &[&str], code: &str) -> NotebookCell { py_cell(id, name, params, true, code) }
+fn visible_py(id: &str, name: &str, params: &[&str], code: &str) -> NotebookCell { py_cell(id, name, params, false, code) }
 
 fn bioemu2_cells() -> Vec<NotebookCell> {
     vec![
