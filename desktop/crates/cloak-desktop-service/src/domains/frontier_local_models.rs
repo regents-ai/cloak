@@ -1223,14 +1223,20 @@ mod tests {
 
     #[test]
     fn agent_safe_selector_rejects_non_tool_models_and_falls_back_cleanly() {
-        let picked =
-            select_agent_safe_model(&[MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_COMPACT], 32, true)
-                .expect("agent fallback");
+        let older_build = Some(MIN_MUSE_TOOL_CALL_LLAMA_BUILD - 1);
+        let picked = select_agent_safe_model_for_build(
+            &[MUSE_GLIMMER_15_Q4_XL, MUSE_GLIMMER_15_COMPACT],
+            32,
+            true,
+            older_build,
+        )
+        .expect("agent fallback");
         assert!(picked.supports_tools);
         assert_eq!(picked.id, QWEN4_35B_UD_Q3_ID);
 
-        let picked16 = select_agent_safe_model(&[MUSE_GLIMMER_15_COMPACT], 16, false)
-            .expect("16 GB agent fallback");
+        let picked16 =
+            select_agent_safe_model_for_build(&[MUSE_GLIMMER_15_COMPACT], 16, false, older_build)
+                .expect("16 GB agent fallback");
         assert!(picked16.supports_tools);
         assert_eq!(picked16.id, INKLING_ORA_26_ID);
     }

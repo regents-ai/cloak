@@ -716,9 +716,9 @@ mod tests {
             assert_eq!(
                 pick.id,
                 match ram {
-                    8 | 12 => "qwen35-4b-vmlx",
+                    8 | 12 => "qwen35-4b",
                     16 => "inkling-mini-ora-2.6bpw",
-                    _ => "qwen4-35b-a3b-ud-q3",
+                    _ => cloak_core::models::MUSE_GLIMMER_15_Q4_XL,
                 }
             );
             assert!(picks.next().is_none());
@@ -829,7 +829,7 @@ mod tests {
     fn frontier_profiles_wire_accurate_tools_vision_and_speculation_badges() {
         let entries = catalog(96);
         let glimmer = model(&entries, cloak_core::models::MUSE_GLIMMER_15_Q4_XL);
-        assert!(!glimmer.supports_tools);
+        assert!(glimmer.supports_tools);
         assert!(glimmer.supports_vision);
         assert_eq!(glimmer.context_tokens, 32_768);
         assert_eq!(

@@ -553,14 +553,11 @@ pub fn parse_antseed_offer((ix, val): (usize, &Value)) -> AntseedOfferSelection 
         if im == 0 && om == 0 && f_free != Some(false) {
             (0, true, "Free ($0.00)".into())
         } else {
-            let usd = |price| {
-                let mut label = format_usd_micros(price);
-                if (100..10_000).contains(&price) && label.ends_with('0') {
-                    label.pop();
-                }
-                label
-            };
-            let label = format!("{} / {} per 1M", usd(im), usd(om));
+            let label = format!(
+                "{} / {} per 1M",
+                format_usd_micros(im),
+                format_usd_micros(om)
+            );
             (im.saturating_add(om), false, label)
         }
     } else {

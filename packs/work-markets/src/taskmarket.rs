@@ -455,7 +455,7 @@ pub fn extract_task_lookup(raw: &str) -> Option<TaskLookup> {
         let bare = tokens
             .clone()
             .find(|s| is_code(s))
-            .or_else(|| tokens.find(|s| is_hex_id(s)))?;
+            .or_else(|| tokens.find(|s| is_exact_hex_id(s)))?;
         Some((bare, None))
     })?;
     if is_code(id) {

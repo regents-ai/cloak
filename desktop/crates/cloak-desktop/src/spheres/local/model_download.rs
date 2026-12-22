@@ -475,9 +475,9 @@ mod tests {
         );
         assert_eq!(
             resolve_downloadable_model_spec("qwen35-4b-vmlx")
-                .expect("qwen35 manifest alias pinned")
+                .expect("qwen35 vMLX variant pinned")
                 .id,
-            "qwen35-4b"
+            "qwen35-4b-vmlx"
         );
         assert_eq!(
             resolve_downloadable_model_spec("nvidia-nemotron-3.5-decision-8b-nvfp4")

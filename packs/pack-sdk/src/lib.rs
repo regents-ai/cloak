@@ -407,12 +407,12 @@ pub mod path_safety {
         }
     }
 
-    /// Formats micro-USD (`1_000_000` = `$1.00`) cleanly without float drift.
+    /// Keep two decimal places for whole cents and show exact sub-cent prices.
     pub fn format_usd_micros(micro_usd: u64) -> String {
-        let cents = (micro_usd + 5_000) / 10_000;
-        let dollars = cents / 100;
-        let rem = cents % 100;
-        format!("${}.{rem:02}", format_thousands(dollars))
+        let dollars = format_thousands(micro_usd / 1_000_000);
+        let fraction = format!("{:06}", micro_usd % 1_000_000);
+        let digits = fraction.trim_end_matches('0').len().max(2);
+        format!("${dollars}.{}", &fraction[..digits])
     }
 
     /// Formats a byte count into human-readable binary units (`B`, `KB`, `MB`, `GB`, `TB`).
