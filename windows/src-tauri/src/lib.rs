@@ -3309,40 +3309,10 @@ fn recent_history(history: &[ChatHistoryMessage]) -> &[ChatHistoryMessage] {
     let kept = history.iter().rev().take_while(|m| { used += m.sent().chars().count() + m.attachments.iter().map(|f| f.text.chars().count()).sum::<usize>(); used <= MAX_CHAT_HISTORY_CHARS }).count();
     &history[history.len() - kept..]
 }
-fn chat_scan_text(prompt: &str, attachments: &[ChatAttachment], notes: Option<&str>, history: &[ChatHistoryMessage]) -> String {
-    std::iter::once(prompt).chain(attachments.iter().map(|f| f.text.as_str())).chain(notes)
-        .chain(history.iter().flat_map(|m| std::iter::once(m.sent()).chain(m.attachments.iter().map(|f| f.text.as_str())))).collect::<Vec<_>>().join("\n\n")
-}
-fn attachments_stay_local(r: &ChatTurnRequest) -> bool { r.route == DoorRoute::Local || (r.attachments.is_empty() && r.history.iter().all(|m| m.attachments.is_empty())) }
-fn sent_images(attachments: &[ChatAttachment]) -> impl Iterator<Item = (&str, &str)> {
-    attachments.iter().filter(|a| a.kind == ChatAttachmentKind::Image).filter_map(|a| Some((a.image_mime_type.as_deref().unwrap_or("image/png"), a.image_data_base64.as_deref()?))).take(4)
-}
-fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), AppError> {
-    if sent_images(attachments).fold(0usize, |t, (_, b)| t.saturating_add(b.len())) > 8 * 1024 * 1024 { return Err(AppError::InvalidInput("Attached images exceed the 8 MB per-message limit.".into())); }
-    Ok(())
-}
-fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
-    let files: Vec<String> = attachments.iter().filter(|f| !f.text.is_empty()).map(|f| format!("### {}{}\n{}", f.name, if f.truncated { " (truncated)" } else { "" }, f.text)).collect();
-    if files.is_empty() { content.into() } else { format!("[Local Context — use when relevant to answer the user's request]\n## Attached Local Files\n{}\n[/Local Context]\n\nUser message:\n{content}", files.join("\n\n")) }
-}
-fn local_message_content(content: &str, attachments: &[ChatAttachment]) -> Value {
-    let (text, images): (_, Vec<_>) = (with_attachments(content, attachments), sent_images(attachments).collect());
-    if images.is_empty() { return Value::String(text); }
-    let mut parts = vec![json!({ "type": "text", "text": text })];
-    parts.extend(images.into_iter().map(|(mime, b64)| json!({ "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{b64}") } })));
-    Value::Array(parts)
-}
-fn local_chat_messages(local_context: Option<&str>, notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str, attachments: &[ChatAttachment]) -> Vec<Value> {
-    let mut out = Vec::new();
-    let sys = match (local_context, notes) { (Some(lc), Some(n)) => Some(format!("{lc}\n\n{n}")), (a, b) => a.or(b).map(str::to_string) };
-    if let Some(s) = sys { out.push(json!({ "role": "system", "content": s })); }
-    for m in history {
-        let content = if m.role == ChatRole::User { local_message_content(&m.content, &m.attachments) } else { Value::String(with_attachments(&m.content, &m.attachments)) };
-        out.push(json!({ "role": m.role, "content": content }));
-    }
-    out.push(json!({ "role": "user", "content": local_message_content(prompt, attachments) }));
-    out
-}
+use attachments::{
+    attachments_stay_local, chat_scan_text, local_chat_messages, sent_images,
+    validate_local_image_limits, with_attachments,
+};
 fn blocks_before_send(r: &ChatTurnRequest, block_secrets: bool, secrets: usize) -> bool { r.route != DoorRoute::Local && block_secrets && secrets > 0 && !r.allow_scrub_and_send }
 fn chat_messages(notes: Option<&str>, history: &[ChatHistoryMessage], prompt: &str) -> Vec<Value> {
     notes.map(|c| json!({ "role": "system", "content": c })).into_iter()

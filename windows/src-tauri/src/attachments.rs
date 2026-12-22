@@ -2,11 +2,14 @@
 //! transcription via Windows PowerShell WinRT/Speech) and offline workspace translation.
 
 use std::{fs::File, io::Read, path::{Path, PathBuf}, process::Stdio, time::Duration};
-use cloak_core::{ProcessJobObject, extract_docx_text, extract_odt_text, extract_rtf_text, inspect_image_attachment, read_pdf_pages};
+use cloak_core::{
+    DoorRoute, ProcessJobObject, extract_docx_text, extract_odt_text, extract_rtf_text,
+    inspect_image_attachment, read_pdf_pages,
+};
 use cloak_door::LocalLoopbackClient;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use crate::contract::{ChatAttachment, ChatAttachmentKind};
+use crate::contract::{ChatAttachment, ChatAttachmentKind, ChatHistoryMessage, ChatRole, ChatTurnRequest};
 use crate::{AppError, extract_assistant_text, noted, platform_io, session_log};
 
 const MAX_CHARACTERS: usize = 12_000;
@@ -136,6 +139,122 @@ fn length_words(seconds: f64) -> String { match hms(seconds, true) { (h, m, _) i
 fn timestamp(seconds: f64, with_hours: bool) -> String { let (h, m, s) = hms(seconds, false); if with_hours || h > 0 { format!("{h:02}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") } }
 fn text_attachment(name: String, text: String, truncated: bool, kind: ChatAttachmentKind, detail: Option<String>) -> ChatAttachment {
     ChatAttachment { name, text, truncated, kind, detail, image_data_base64: None, image_mime_type: None, video_data_uri: None }
+}
+
+pub(crate) fn chat_scan_text(
+    prompt: &str,
+    attachments: &[ChatAttachment],
+    notes: Option<&str>,
+    history: &[ChatHistoryMessage],
+) -> String {
+    std::iter::once(prompt)
+        .chain(attachments.iter().map(|f| f.text.as_str()))
+        .chain(notes)
+        .chain(history.iter().flat_map(|m| {
+            std::iter::once(m.sent()).chain(m.attachments.iter().map(|f| f.text.as_str()))
+        }))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub(crate) fn attachments_stay_local(r: &ChatTurnRequest) -> bool {
+    r.route == DoorRoute::Local
+        || (r.attachments.is_empty() && r.history.iter().all(|m| m.attachments.is_empty()))
+}
+
+pub(crate) fn sent_images(attachments: &[ChatAttachment]) -> impl Iterator<Item = (&str, &str)> {
+    attachments
+        .iter()
+        .filter(|a| a.kind == ChatAttachmentKind::Image)
+        .filter_map(|a| {
+            Some((
+                a.image_mime_type.as_deref().unwrap_or("image/png"),
+                a.image_data_base64.as_deref()?,
+            ))
+        })
+        .take(4)
+}
+
+pub(crate) fn validate_local_image_limits(attachments: &[ChatAttachment]) -> Result<(), AppError> {
+    let total = sent_images(attachments).fold(0usize, |t, (_, b)| t.saturating_add(b.len()));
+    if total > 8 * 1024 * 1024 {
+        return Err(AppError::InvalidInput(
+            "Attached images exceed the 8 MB per-message limit.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn with_attachments(content: &str, attachments: &[ChatAttachment]) -> String {
+    let files: Vec<String> = attachments
+        .iter()
+        .filter(|f| !f.text.is_empty())
+        .map(|f| {
+            format!(
+                "### {}{}\n{}",
+                f.name,
+                if f.truncated { " (truncated)" } else { "" },
+                f.text
+            )
+        })
+        .collect();
+    if files.is_empty() {
+        content.into()
+    } else {
+        format!(
+            concat!(
+                "[Local Context — use when relevant to answer the user's request]\n",
+                "## Attached Local Files\n{}\n[/Local Context]\n\nUser message:\n{}"
+            ),
+            files.join("\n\n"),
+            content
+        )
+    }
+}
+
+fn local_message_content(content: &str, attachments: &[ChatAttachment]) -> Value {
+    let (text, images): (_, Vec<_>) = (
+        with_attachments(content, attachments),
+        sent_images(attachments).collect(),
+    );
+    if images.is_empty() {
+        return Value::String(text);
+    }
+    let mut parts = vec![json!({ "type": "text", "text": text })];
+    parts.extend(images.into_iter().map(|(mime, b64)| {
+        json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{b64}") }
+        })
+    }));
+    Value::Array(parts)
+}
+
+pub(crate) fn local_chat_messages(
+    local_context: Option<&str>,
+    notes: Option<&str>,
+    history: &[ChatHistoryMessage],
+    prompt: &str,
+    attachments: &[ChatAttachment],
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    let sys = match (local_context, notes) {
+        (Some(lc), Some(n)) => Some(format!("{lc}\n\n{n}")),
+        (a, b) => a.or(b).map(str::to_string),
+    };
+    if let Some(s) = sys {
+        out.push(json!({ "role": "system", "content": s }));
+    }
+    for m in history {
+        let content = if m.role == ChatRole::User {
+            local_message_content(&m.content, &m.attachments)
+        } else {
+            Value::String(with_attachments(&m.content, &m.attachments))
+        };
+        out.push(json!({ "role": m.role, "content": content }));
+    }
+    out.push(json!({ "role": "user", "content": local_message_content(prompt, attachments) }));
+    out
 }
 
 pub(crate) fn has_inline_video(attachments: &[ChatAttachment]) -> bool {
