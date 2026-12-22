@@ -1,10 +1,4 @@
-//! OpenRouter (`https://openrouter.ai/api/v1`) provider adapter:
-//! - Hard `provider: { only, require_parameters: true, allow_fallbacks: false }` allowlist
-//! - Honest ZDR / Safety Retention classification (`SafetyRetentionPossible` unless confirmed strict)
-//! - `plugins: []` enforced by default; zero attribution headers by default (opt-in under PrivateCloud)
-//! - Ephemeral loopback OAuth PKCE reusing `cloak_core::regents_account::generate_pkce_pair()` +
-//!   immediate `GET /api/v1/key` cap/expiry inspection
-
+//! OpenRouter (`https://openrouter.ai/api/v1`) provider adapter + PKCE OAuth key exchange.
 use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 use cloak_core::{ProviderKeyMetadata, SecurityProfile, regents_account::generate_pkce_pair};
@@ -18,9 +12,8 @@ pub const OPENROUTER_API_BASE: &str = "https://openrouter.ai/api/v1";
 pub const OPENROUTER_AUTH_URL: &str = "https://openrouter.ai/auth";
 pub const OPENROUTER_PKCE_TTL_SECS: i64 = 300;
 
-/// Honest ZDR status: NEVER reports `VerifiedStrict` unless account guardrail confirms
-/// Safety Retention is disabled (or the caller explicitly opted into strict ZDR + guardrail).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum OpenRouterZdrStatus { VerifiedStrict, SafetyRetentionPossible, Unknown }
 
 impl OpenRouterZdrStatus {
@@ -48,26 +41,22 @@ pub struct OpenRouterHooks {
     pub attribution_opt_in: bool,
     pub security_profile: SecurityProfile,
 }
-
 impl Default for OpenRouterHooks {
     fn default() -> Self {
-        Self { allowed_hosts: Vec::new(), require_zdr: false, allow_plugins: false, attribution_opt_in: false, security_profile: SecurityProfile::PrivateCloud }
+        Self {
+            allowed_hosts: Vec::new(), require_zdr: false, allow_plugins: false,
+            attribution_opt_in: false, security_profile: SecurityProfile::PrivateCloud,
+        }
     }
 }
-
 impl OpenAiCompatHooks for OpenRouterHooks {
     fn provider_id(&self) -> &'static str { "openrouter" }
     fn base_url(&self) -> String { OPENROUTER_API_BASE.into() }
     fn extra_headers(&self) -> BTreeMap<String, String> {
-        let mut h = BTreeMap::new();
-        if self.attribution_opt_in && self.security_profile == SecurityProfile::PrivateCloud {
-            h.insert("http-referer".into(), "https://regents.app".into());
-            h.insert("x-title".into(), "Regents Cloak".into());
-        }
-        h
+        super::attribution_headers(self.attribution_opt_in, self.security_profile, &[])
     }
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
-        let Some(obj) = body.as_object_mut() else { return Err(DoorFailure::unreadable_request("OpenRouter body must be JSON object")); };
+        let obj = super::require_json_object(body, "OpenRouter body must be JSON object")?;
         if !self.allow_plugins { obj.insert("plugins".into(), json!([])); }
         let hosts: Vec<String> = self.allowed_hosts.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
         if !hosts.is_empty() || self.require_zdr {
@@ -82,8 +71,6 @@ impl OpenAiCompatHooks for OpenRouterHooks {
     }
 }
 
-/// Ensures prompt-cache prefix stability: keeps `system` message first and strips volatile
-/// per-turn timestamps from prefix messages when caching is desired.
 pub fn ensure_prompt_cache_prefix_stable(body: &mut Value) {
     if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
         let mut sys_idx = 0usize;
@@ -105,14 +92,12 @@ pub struct OpenRouterPkceSession {
     pub auth_url: String,
     pub expires_at: DateTime<Utc>,
 }
-
 impl OpenRouterPkceSession {
     pub fn start(callback_port: u16, now: DateTime<Utc>) -> Result<Self, String> {
         let (verifier, challenge) = generate_pkce_pair().map_err(|e| e.to_string())?;
-        let mut raw_state = [0u8; 24];
-        rand::rngs::OsRng.fill_bytes(&mut raw_state);
-        let state = hex::encode(raw_state);
-        let callback_url = format!("http://127.0.0.1:{callback_port}/callback");
+        let mut raw = [0u8; 24];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let (state, callback_url) = (hex::encode(raw), format!("http://127.0.0.1:{callback_port}/callback"));
         let auth_url = format!("{OPENROUTER_AUTH_URL}?callback_url={callback_url}&code_challenge={challenge}&code_challenge_method=S256&state={state}");
         Ok(Self { verifier, challenge, state, callback_url, auth_url, expires_at: now + Duration::seconds(OPENROUTER_PKCE_TTL_SECS) })
     }
@@ -120,44 +105,43 @@ impl OpenRouterPkceSession {
         if now > self.expires_at { return Err("pkce_expired"); }
         if !cloak_core::constant_time_eq(self.state.as_bytes(), returned_state.as_bytes()) { return Err("pkce_state_mismatch"); }
         let c = code.trim();
-        if c.is_empty() { return Err("pkce_missing_code"); }
-        Ok(c.into())
+        (!c.is_empty()).then(|| c.into()).ok_or("pkce_missing_code")
     }
     pub fn exchange_request_body(&self, code: &str) -> Value {
         json!({ "code": code, "code_verifier": self.verifier.as_str(), "code_challenge_method": "S256" })
     }
 }
 
-/// Parses `GET /api/v1/key` metadata into [`ProviderKeyMetadata`].
 pub fn parse_openrouter_key_info(body: &[u8]) -> Result<ProviderKeyMetadata, String> {
     let v: Value = serde_json::from_slice(body).map_err(|e| format!("invalid /api/v1/key JSON: {e}"))?;
     let d = v.get("data").unwrap_or(&v);
     let to_micro = |k: &str| d.get(k).and_then(Value::as_f64).filter(|x| x.is_finite() && *x >= 0.0).map(|x| (x * 1_000_000.0).round() as u64);
     Ok(ProviderKeyMetadata {
         label: d.get("label").and_then(Value::as_str).map(str::to_string),
-        credit_limit_micro_usd: to_micro("limit"),
-        usage_micro_usd: to_micro("usage"),
+        credit_limit_micro_usd: to_micro("limit"), usage_micro_usd: to_micro("usage"),
         expires_at: d.get("expires_at").and_then(Value::as_str).map(str::to_string),
-        is_free_tier: d.get("is_free_tier").and_then(Value::as_bool),
-        checked_at: Some(Utc::now()),
+        is_free_tier: d.get("is_free_tier").and_then(Value::as_bool), checked_at: Some(Utc::now()),
     })
 }
 
-/// Exchanges a verified PKCE authorization code (`POST /api/v1/auth/keys`) and immediately
-/// inspects `GET /api/v1/key` so the user sees actual key caps/expiry before sending prompts.
-pub async fn exchange_and_inspect_pkce_key(adapter: &OpenAiCompatAdapter<OpenRouterHooks>, session: &OpenRouterPkceSession, code: &str) -> Result<(Zeroizing<String>, Option<ProviderKeyMetadata>), DoorFailure> {
-    let url = format!("{OPENROUTER_API_BASE}/auth/keys");
-    let mut h = BTreeMap::new();
-    h.insert("content-type".into(), "application/json".into());
+pub async fn exchange_and_inspect_pkce_key(
+    adapter: &OpenAiCompatAdapter<OpenRouterHooks>, session: &OpenRouterPkceSession, code: &str,
+) -> Result<(Zeroizing<String>, Option<ProviderKeyMetadata>), DoorFailure> {
+    let h = BTreeMap::from([("content-type".into(), "application/json".into())]);
     let payload = serde_json::to_vec(&session.exchange_request_body(code)).map_err(|_| DoorFailure::invalid_upstream())?;
-    let (st, _, bytes) = adapter.execute_whole("POST", &url, h, Some(&payload)).await.map_err(DoorFailure::from)?;
-    if !(200..300).contains(&st) { return Err(DoorFailure::new(axum::http::StatusCode::UNAUTHORIZED, "openrouter_pkce_exchange_failed", "OpenRouter rejected the PKCE code exchange.")); }
+    let (st, _, bytes) = adapter.execute_whole("POST", &format!("{OPENROUTER_API_BASE}/auth/keys"), h, Some(&payload))
+        .await.map_err(DoorFailure::from)?;
+    if !(200..300).contains(&st) {
+        return Err(DoorFailure::new(
+            axum::http::StatusCode::UNAUTHORIZED, "openrouter_pkce_exchange_failed", "OpenRouter rejected the PKCE code exchange.",
+        ));
+    }
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| DoorFailure::invalid_upstream())?;
-    let key = v.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
-        .ok_or_else(DoorFailure::invalid_upstream)?;
-    let key = Zeroizing::new(key.to_string());
-    let mut kh = BTreeMap::new();
-    kh.insert("authorization".into(), format!("Bearer {}", key.as_str()));
+    let key = Zeroizing::new(
+        v.get("key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            .ok_or_else(DoorFailure::invalid_upstream)?.to_string(),
+    );
+    let kh = BTreeMap::from([("authorization".into(), format!("Bearer {}", key.as_str()))]);
     let meta = match adapter.execute_whole("GET", &format!("{OPENROUTER_API_BASE}/key"), kh, None).await {
         Ok((200..=299, _, kb)) => parse_openrouter_key_info(&kb).ok(),
         _ => None,

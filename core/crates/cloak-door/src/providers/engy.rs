@@ -1,9 +1,5 @@
-//! Engy SN53 (`https://api.engy.ai/v1`) provider adapter:
-//! independent ZDR, region, and TOPLOC proof toggles; fail-closed `503` on no eligible worker;
-//! TOPLOC proofs explicitly tagged `EvidenceStatus::ProofReceivedUnverified`.
-
+//! Engy SN53 (`https://api.engy.ai/v1`) provider adapter.
 use std::collections::BTreeMap;
-use axum::http::StatusCode;
 use cloak_core::EvidenceStatus;
 use serde_json::{Value, json};
 use crate::{error::DoorFailure, openai_compat::{OpenAiCompatHooks, default_http_error}};
@@ -17,57 +13,49 @@ pub struct EngyHooks {
     pub allowed_regions: Vec<String>,
     pub request_toploc: bool,
 }
-
+impl EngyHooks {
+    fn clean_regions(&self) -> Vec<String> {
+        self.allowed_regions.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect()
+    }
+}
 impl OpenAiCompatHooks for EngyHooks {
     fn provider_id(&self) -> &'static str { "engy" }
     fn base_url(&self) -> String { ENGY_API_BASE.into() }
     fn extra_headers(&self) -> BTreeMap<String, String> {
         let mut h = BTreeMap::new();
         if self.require_zdr { h.insert("x-engy-zdr".into(), "true".into()); }
-        let regions: Vec<String> = self.allowed_regions.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
+        let regions = self.clean_regions();
         if !regions.is_empty() { h.insert("x-engy-regions".into(), regions.join(",")); }
         if self.request_toploc { h.insert("x-engy-proof".into(), "toploc".into()); }
         h
     }
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
-        if let Some(obj) = body.as_object_mut() {
-            let regions: Vec<String> = self.allowed_regions.iter().map(|r| r.trim().to_string()).filter(|r| !r.is_empty()).collect();
-            if self.require_zdr || !regions.is_empty() || self.request_toploc {
-                let mut prov = obj.get("provider").and_then(Value::as_object).cloned().unwrap_or_default();
-                if self.require_zdr { prov.insert("zdr".into(), json!(true)); }
-                if !regions.is_empty() { prov.insert("regions".into(), json!(regions)); }
-                if self.request_toploc { prov.insert("require_proof".into(), json!(true)); }
-                obj.insert("provider".into(), Value::Object(prov));
-            }
+        let regions = self.clean_regions();
+        if let Some(obj) = body.as_object_mut() && (self.require_zdr || !regions.is_empty() || self.request_toploc) {
+            let mut prov = obj.get("provider").and_then(Value::as_object).cloned().unwrap_or_default();
+            if self.require_zdr { prov.insert("zdr".into(), json!(true)); }
+            if !regions.is_empty() { prov.insert("regions".into(), json!(regions)); }
+            if self.request_toploc { prov.insert("require_proof".into(), json!(true)); }
+            obj.insert("provider".into(), Value::Object(prov));
         }
         Ok(())
     }
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
         if status == 503 {
-            let txt = String::from_utf8_lossy(body);
-            return DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "engy_no_eligible_worker",
-                "Engy has no eligible worker matching your ZDR/region constraints. Cloak refused to relax your constraints.").with_detail(txt.trim());
+            return DoorFailure::unavailable(
+                "engy_no_eligible_worker",
+                "Engy has no eligible worker matching your ZDR/region constraints. Cloak refused to relax your constraints.",
+            ).with_detail(String::from_utf8_lossy(body).trim());
         }
         default_http_error(self.provider_id(), status, body)
     }
 }
 
-fn is_non_empty_proof_str(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    !trimmed.is_empty()
-        && !trimmed.chars().any(char::is_control)
-        && !matches!(trimmed.to_ascii_lowercase().as_str(), "false" | "none" | "null" | "0")
-}
-
-/// Extracts TOPLOC proof receipt metadata from response headers or completion JSON.
-/// ALWAYS returns `EvidenceStatus::ProofReceivedUnverified` when a non-empty proof is present.
 pub fn extract_toploc_evidence(headers: &BTreeMap<String, String>, body: &[u8]) -> EvidenceStatus {
-    let has_hdr = headers.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("x-engy-toploc-proof") && is_non_empty_proof_str(v)
-    });
+    let has_hdr = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("x-engy-toploc-proof") && super::is_valid_proof_token(v, None));
     let has_body = serde_json::from_slice::<Value>(body).ok().is_some_and(|v| {
         v.get("toploc_proof").or_else(|| v.pointer("/engy/toploc_proof")).is_some_and(|p| match p {
-            Value::String(s) => is_non_empty_proof_str(s),
+            Value::String(s) => super::is_valid_proof_token(s, None),
             Value::Object(m) => !m.is_empty(),
             Value::Array(a) => !a.is_empty(),
             _ => false,
@@ -75,9 +63,7 @@ pub fn extract_toploc_evidence(headers: &BTreeMap<String, String>, body: &[u8]) 
     });
     if has_hdr || has_body {
         EvidenceStatus::ProofReceivedUnverified { kind: "toploc".into(), note: TOPLOC_UNVERIFIED_NOTE.into() }
-    } else {
-        EvidenceStatus::None
-    }
+    } else { EvidenceStatus::None }
 }
 
 #[cfg(test)]

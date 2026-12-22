@@ -31,10 +31,21 @@ pub trait OpenAiCompatHooks: Send + Sync {
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure { default_http_error(self.provider_id(), status, body) }
 }
 
+impl OpenAiCompatHooks for Box<dyn OpenAiCompatHooks> {
+    fn provider_id(&self) -> &'static str { (**self).provider_id() }
+    fn base_url(&self) -> String { (**self).base_url() }
+    fn validate_url(&self, url: &str) -> Result<(), DoorFailure> { (**self).validate_url(url) }
+    fn extra_headers(&self) -> BTreeMap<String, String> { (**self).extra_headers() }
+    fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> { (**self).prepare_chat_body(body) }
+    fn normalize_models(&self, raw: Vec<u8>) -> Result<Vec<u8>, DoorFailure> { (**self).normalize_models(raw) }
+    fn inspect_completion(&self, status: u16, headers: &BTreeMap<String, String>, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        (**self).inspect_completion(status, headers, body)
+    }
+    fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure { (**self).map_http_error(status, body) }
+}
+
 pub fn default_http_error(provider: &str, status: u16, body: &[u8]) -> DoorFailure {
-    let detail = serde_json::from_slice::<Value>(body).ok()
-        .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")).and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(240).collect());
+    let detail = crate::providers::extract_error_detail(body, 240);
     let (st, code, msg) = match status {
         401 | 403 => (StatusCode::UNAUTHORIZED, "provider_unauthorized", format!("{provider} rejected your API key.")),
         402 => (StatusCode::PAYMENT_REQUIRED, "insufficient_funds", format!("{provider} account has insufficient balance.")),
@@ -116,68 +127,82 @@ impl<H: OpenAiCompatHooks> OpenAiCompatAdapter<H> {
         redaction_map: Option<RedactionMap>, tx: mpsc::Sender<StreamEvent>,
     ) -> Result<(), DispatchOutcome> {
         let url = format!("{}/chat/completions", self.hooks.base_url().trim_end_matches('/'));
-        if let Err(err) = self.validate_url(&url) {
-            let _ = tx.send(failure_to_stream_event(&err.failure)).await;
-            return Err(err);
-        }
-        let encoded = match self.prepare_encoded(raw_openai_body, true) {
-            Ok(b) => b,
-            Err(err) => { let _ = tx.send(failure_to_stream_event(&err.failure)).await; return Err(err); }
-        };
-        let headers = self.build_headers(Some(api_key), "text/event-stream");
-        let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
-        let mut tr = IncrementalSseTranslator::new(host, expected_model, redaction_map);
-        let mut stream = match self.open_post_stream(&url, headers, encoded).await {
+        let setup = async {
+            self.validate_url(&url)?;
+            let encoded = self.prepare_encoded(raw_openai_body, true)?;
+            self.open_post_stream(&url, self.build_headers(Some(api_key), "text/event-stream"), encoded).await
+        }.await;
+        let mut stream = match setup {
             Ok(s) => s,
             Err(err) => { let _ = tx.send(failure_to_stream_event(&err.failure)).await; return Err(err); }
         };
-        loop {
-            match stream.next_chunk().await {
-                Ok(Some(c)) => { for ev in tr.push_bytes(&c) { if tx.send(ev).await.is_err() { return Ok(()); } } }
-                Ok(None) => break,
-                Err(err) => {
-                    if !tr.is_finished() { let _ = tx.send(failure_to_stream_event(&err.failure)).await; }
-                    return Err(err);
-                }
+        let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let mut tr = IncrementalSseTranslator::new(host, expected_model, redaction_map);
+        while let Some(chunk) = match stream.next_chunk().await {
+            Ok(c) => c,
+            Err(err) => {
+                if !tr.is_finished() { let _ = tx.send(failure_to_stream_event(&err.failure)).await; }
+                return Err(err);
             }
+        } {
+            for ev in tr.push_bytes(&chunk) { if tx.send(ev).await.is_err() { return Ok(()); } }
         }
         if !tr.is_finished() {
             for ev in tr.finish_eof() { if tx.send(ev).await.is_err() { break; } }
-            return Err(DispatchOutcome::new(true, DoorFailure::new(StatusCode::BAD_GATEWAY, "stream_unfinished", crate::chat_stream::ChatStreamError::Unfinished.to_string())));
+            return Err(DispatchOutcome::new(
+                true, DoorFailure::bad_gateway("stream_unfinished", crate::chat_stream::ChatStreamError::Unfinished.to_string()),
+            ));
         }
         Ok(())
+    }
+    async fn send_direct(
+        client: &Client, method: reqwest::Method, url: &str, headers: BTreeMap<String, String>, body: Option<Vec<u8>>,
+    ) -> Result<reqwest::Response, DispatchOutcome> {
+        let mut req = client.request(method, url);
+        for (k, v) in headers { req = req.header(k, v); }
+        if let Some(b) = body { req = req.body(b); }
+        req.send().await.map_err(|e| {
+            DispatchOutcome::new(!e.is_connect(), DoorFailure::unavailable("provider_unreachable", e.to_string()))
+        })
     }
     async fn open_post_stream(&self, url: &str, headers: BTreeMap<String, String>, encoded: Vec<u8>) -> Result<OpenedCompatStream, DispatchOutcome> {
         match &self.transport {
             CompatTransport::Direct { client, .. } => {
-                let mut req = client.post(url).body(encoded);
-                for (k, v) in headers { req = req.header(k, v); }
-                let resp = req.send().await.map_err(|e| DispatchOutcome::new(!e.is_connect(), DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "provider_unreachable", e.to_string())))?;
+                let resp = Self::send_direct(client, reqwest::Method::POST, url, headers, Some(encoded)).await?;
                 let st = resp.status().as_u16();
                 if !(200..300).contains(&st) { let b = resp.bytes().await.unwrap_or_default(); self.check_status(st, &b)?; unreachable!() }
                 Ok(OpenedCompatStream::Direct(resp))
             }
             CompatTransport::Sender { sender, identity, via_tor } => {
-                let ans = sender.provider_stream(self.hooks.provider_id(), identity, "POST", url, headers, Some(&encoded)).await.map_err(|s| map_sidecar_stop(s, *via_tor))?;
+                let ans = sender.provider_stream(self.hooks.provider_id(), identity, "POST", url, headers, Some(&encoded))
+                    .await.map_err(|s| map_sidecar_stop(s, *via_tor))?;
                 let st = ans.status;
-                if !(200..300).contains(&st) { let b = ans.whole().await.map_err(|s| map_sidecar_stop(s, *via_tor))?; self.check_status(st, &b)?; unreachable!() }
+                if !(200..300).contains(&st) {
+                    let b = ans.whole().await.map_err(|s| map_sidecar_stop(s, *via_tor))?;
+                    self.check_status(st, &b)?;
+                    unreachable!()
+                }
                 Ok(OpenedCompatStream::Sender { ans, via_tor: *via_tor })
             }
         }
     }
-    pub async fn execute_whole(&self, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), DispatchOutcome> {
+    pub async fn execute_whole(
+        &self, method: &'static str, url: &str, headers: BTreeMap<String, String>, body: Option<&[u8]>,
+    ) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), DispatchOutcome> {
         match &self.transport {
             CompatTransport::Direct { client, .. } => {
-                let mut req = client.request(if method == "POST" { reqwest::Method::POST } else { reqwest::Method::GET }, url);
-                for (k, v) in headers { req = req.header(k, v); }
-                if let Some(b) = body { req = req.body(b.to_vec()); }
-                let resp = req.send().await.map_err(|e| DispatchOutcome::new(!e.is_connect(), DoorFailure::new(StatusCode::SERVICE_UNAVAILABLE, "provider_unreachable", e.to_string())))?;
+                let m = if method == "POST" { reqwest::Method::POST } else { reqwest::Method::GET };
+                let resp = Self::send_direct(client, m, url, headers, body.map(<[u8]>::to_vec)).await?;
                 let st = resp.status().as_u16();
-                let rh = resp.headers().iter().map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
-                let bytes = resp.bytes().await.map_err(|e| DispatchOutcome::new(true, DoorFailure::new(StatusCode::BAD_GATEWAY, "provider_read_failed", e.to_string())))?.to_vec();
+                let rh = resp.headers().iter()
+                    .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+                let bytes = resp.bytes().await
+                    .map_err(|e| DispatchOutcome::new(true, DoorFailure::bad_gateway("provider_read_failed", e.to_string())))?.to_vec();
                 Ok((st, rh, bytes))
             }
-            CompatTransport::Sender { sender, identity, via_tor } => sender.provider_whole(self.hooks.provider_id(), identity, method, url, headers, body).await.map_err(|s| map_sidecar_stop(s, *via_tor)),
+            CompatTransport::Sender { sender, identity, via_tor } => sender
+                .provider_whole(self.hooks.provider_id(), identity, method, url, headers, body)
+                .await.map_err(|s| map_sidecar_stop(s, *via_tor)),
         }
     }
 }

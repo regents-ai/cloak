@@ -1,17 +1,7 @@
 //! Antseed local P2P buyer (`http://127.0.0.1:8377/v1`) OpenAI-compatible adapter.
-//!
-//! Honest disclosures & security boundaries:
-//! - Traffic is dispatched ONLY to the local loopback Antseed buyer (`127.0.0.1:8377`), never
-//!   redirected, and never routed through Tor SOCKS to loopback.
-//! - The Antseed buyer forwards requests over P2P to remote serving peers who read prompt
-//!   plaintext (`PlaintextAccess::GatewayAndServingHost`, `VerificationStatus::None`).
-//! - Strictly gated to `SecurityProfile::PrivateCloud` (blocked under `LocalOnly` and `AnonCloud`)
-//!   with zero silent auto-failover to or from other cloud providers.
-
 use axum::http::StatusCode;
 use reqwest::Url;
 use serde_json::Value;
-
 use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
 pub const ANTSEED_BUYER_API_BASE: &str = "http://127.0.0.1:8377/v1";
@@ -20,156 +10,73 @@ pub const ANTSEED_BUYER_API_BASE: &str = "http://127.0.0.1:8377/v1";
 pub struct AntseedHooks;
 
 impl OpenAiCompatHooks for AntseedHooks {
-    fn provider_id(&self) -> &'static str {
-        "antseed"
-    }
-
-    fn base_url(&self) -> String {
-        ANTSEED_BUYER_API_BASE.into()
-    }
-
+    fn provider_id(&self) -> &'static str { "antseed" }
+    fn base_url(&self) -> String { ANTSEED_BUYER_API_BASE.into() }
     fn validate_url(&self, url: &str) -> Result<(), DoorFailure> {
-        let parsed = Url::parse(url).map_err(|_| {
-            DoorFailure::new(
-                StatusCode::FORBIDDEN,
-                "disallowed_provider_origin",
-                "Antseed buyer URL is invalid.",
-            )
-        })?;
-        let is_loopback = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"));
-        let port_ok = parsed.port() == Some(8377);
-        let scheme_ok = parsed.scheme() == "http";
-        let creds_clean = parsed.username().is_empty() && parsed.password().is_none();
-        let path_ok = matches!(parsed.path(), "/v1/models" | "/v1/chat/completions");
-        if !(scheme_ok && is_loopback && port_ok && creds_clean && path_ok) {
-            return Err(DoorFailure::new(
-                StatusCode::FORBIDDEN,
-                "disallowed_provider_origin",
-                "Antseed DoorRoute is pinned strictly to loopback http://127.0.0.1:8377/v1.",
-            ));
-        }
-        Ok(())
+        let p = Url::parse(url).map_err(|_| DoorFailure::forbidden("disallowed_provider_origin", "Antseed buyer URL is invalid."))?;
+        let ok = p.scheme() == "http" && matches!(p.host_str(), Some("127.0.0.1" | "localhost")) && p.port() == Some(8377)
+            && p.username().is_empty() && p.password().is_none() && matches!(p.path(), "/v1/models" | "/v1/chat/completions");
+        ok.then_some(()).ok_or_else(|| DoorFailure::forbidden(
+            "disallowed_provider_origin", "Antseed DoorRoute is pinned strictly to loopback http://127.0.0.1:8377/v1.",
+        ))
     }
-
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
-        let Some(obj) = body.as_object_mut() else {
-            return Err(DoorFailure::unreadable_request(
-                "Antseed request body must be a JSON object.",
-            ));
-        };
+        let obj = super::require_json_object(body, "Antseed request body must be a JSON object.")?;
         if let Some(model) = obj.get("model").and_then(Value::as_str) {
-            let trimmed = model.trim();
-            if trimmed.is_empty() {
-                return Err(DoorFailure::new(
-                    StatusCode::BAD_REQUEST,
-                    "antseed_model_required",
-                    "Specify a model or peerId@service route offered by your running Antseed buyer.",
+            let t = model.trim();
+            if t.is_empty() {
+                return Err(DoorFailure::bad_request(
+                    "antseed_model_required", "Specify a model or peerId@service route offered by your running Antseed buyer.",
                 ));
             }
-            if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-                return Err(DoorFailure::new(
-                    StatusCode::BAD_REQUEST,
-                    "antseed_invalid_route",
-                    "Antseed model or peerId@service route must not contain whitespace or control characters.",
+            if t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(DoorFailure::bad_request(
+                    "antseed_invalid_route", "Antseed model or peerId@service route must not contain whitespace or control characters.",
                 ));
             }
-            if let Some((peer, service)) = trimmed.split_once('@')
-                && (peer.is_empty() || service.is_empty() || service.contains('@'))
-            {
-                return Err(DoorFailure::new(
-                    StatusCode::BAD_REQUEST,
-                    "antseed_invalid_route",
-                    "Pinned Antseed routes must use peerId@service with non-empty peer and service IDs.",
+            if let Some((peer, svc)) = t.split_once('@') && (peer.is_empty() || svc.is_empty() || svc.contains('@')) {
+                return Err(DoorFailure::bad_request(
+                    "antseed_invalid_route", "Pinned Antseed routes must use peerId@service with non-empty peer and service IDs.",
                 ));
             }
-            if trimmed != model {
-                obj.insert("model".into(), Value::String(trimmed.to_string()));
-            }
+            if t != model { obj.insert("model".into(), Value::String(t.to_string())); }
         }
         Ok(())
     }
-
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
-        let detail = serde_json::from_slice::<Value>(body)
-            .ok()
-            .and_then(|v| {
-                v.pointer("/error/message")
-                    .or_else(|| v.get("message"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| String::from_utf8_lossy(body).chars().take(512).collect());
-        let short_detail: String = detail.chars().take(200).collect();
-        let suffix = if short_detail.trim().is_empty() {
-            String::new()
-        } else {
-            format!(" ({short_detail})")
-        };
-        match status {
-            500 | 502 | 503
-                if detail.contains("@antseed/antseed-verifier")
-                    && detail.contains("version-locked") =>
-            {
-                let msg = if let Some((pinned, installed)) =
-                    cloak_core::antseed_mcp::parse_verifier_mismatch_error(&detail)
-                {
-                    match installed {
-                        Some(inst) => format!(
-                            "@antseed/antseed-verifier is version-locked to {pinned} ({inst} installed). \
-                             Prepare or repair the pinned verifier in Work → Antseed → Use."
-                        ),
-                        None => format!(
-                            "@antseed/antseed-verifier@{pinned} is not installed. \
-                             Prepare the pinned verifier in Work → Antseed → Use."
-                        ),
-                    }
-                } else {
-                    "Prepare the pinned verifier and restart the buyer with verification required in Work → Antseed → Use.".into()
-                };
-                DoorFailure::new(StatusCode::BAD_GATEWAY, "antseed_verifier_mismatch", msg)
-            }
-            500 | 502 | 503 if detail.contains("failed required verification") => DoorFailure::new(
-                StatusCode::BAD_GATEWAY,
-                "antseed_verification_failed",
-                "Antseed couldn’t verify the selected seller.",
-            ),
-            402 => DoorFailure::new(
-                StatusCode::PAYMENT_REQUIRED,
-                "antseed_deposit_exhausted",
-                format!(
-                    "Antseed Base USDC buyer deposit is empty or too low. Top up your buyer deposit in Work → Antseed → Use.{suffix}"
+        let detail = super::extract_error_detail(body, 512);
+        let suf = super::error_detail_suffix(&detail, 200);
+        if matches!(status, 500 | 502 | 503) && detail.contains("@antseed/antseed-verifier") && detail.contains("version-locked") {
+            let msg = match cloak_core::antseed_mcp::parse_verifier_mismatch_error(&detail) {
+                Some((pin, Some(inst))) => format!(
+                    "@antseed/antseed-verifier is version-locked to {pin} ({inst} installed). \
+                     Prepare or repair the pinned verifier in Work → Antseed → Use."
                 ),
-            ),
-            404 => DoorFailure::new(
-                StatusCode::NOT_FOUND,
-                "antseed_model_not_found",
-                format!("No connected Antseed peer currently serves the requested model.{suffix}"),
-            ),
-            408 | 504 => DoorFailure::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "antseed_peer_timeout",
-                format!("Antseed serving peer timed out before completing the reply.{suffix}"),
-            ),
-            429 => DoorFailure::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "antseed_peer_at_capacity",
-                format!(
-                    "Pinned Antseed peer is at full concurrency. Pick another offer with spare capacity.{suffix}"
+                Some((pin, None)) => format!(
+                    "@antseed/antseed-verifier@{pin} is not installed. Prepare the pinned verifier in Work → Antseed → Use."
                 ),
-            ),
-            502 | 503 => DoorFailure::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "antseed_buyer_unavailable",
-                format!(
-                    "Antseed local buyer (127.0.0.1:8377) is unavailable. Start the buyer in Work → Antseed → Use.{suffix}"
-                ),
-            ),
-            _ => DoorFailure::new(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                "antseed_upstream_error",
-                format!("Antseed buyer returned HTTP {status}.{suffix}"),
-            ),
+                None => "Prepare the pinned verifier and restart the buyer with verification required in Work → Antseed → Use.".into(),
+            };
+            return DoorFailure::bad_gateway("antseed_verifier_mismatch", msg);
         }
+        if matches!(status, 500 | 502 | 503) && detail.contains("failed required verification") {
+            return DoorFailure::bad_gateway("antseed_verification_failed", "Antseed couldn’t verify the selected seller.");
+        }
+        let (st, code, msg) = match status {
+            402 => (StatusCode::PAYMENT_REQUIRED, "antseed_deposit_exhausted",
+                format!("Antseed Base USDC buyer deposit is empty or too low. Top up your buyer deposit in Work → Antseed → Use.{suf}")),
+            404 => (StatusCode::NOT_FOUND, "antseed_model_not_found",
+                format!("No connected Antseed peer currently serves the requested model.{suf}")),
+            408 | 504 => (StatusCode::GATEWAY_TIMEOUT, "antseed_peer_timeout",
+                format!("Antseed serving peer timed out before completing the reply.{suf}")),
+            429 => (StatusCode::TOO_MANY_REQUESTS, "antseed_peer_at_capacity",
+                format!("Pinned Antseed peer is at full concurrency. Pick another offer with spare capacity.{suf}")),
+            502 | 503 => (StatusCode::SERVICE_UNAVAILABLE, "antseed_buyer_unavailable",
+                format!("Antseed local buyer (127.0.0.1:8377) is unavailable. Start the buyer in Work → Antseed → Use.{suf}")),
+            _ => (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), "antseed_upstream_error",
+                format!("Antseed buyer returned HTTP {status}.{suf}")),
+        };
+        DoorFailure::new(st, code, msg)
     }
 }
 

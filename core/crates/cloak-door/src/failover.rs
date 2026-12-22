@@ -2,64 +2,15 @@
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-
 use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
 use serde::{Deserialize, Serialize};
-
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const fn preferred_order(preset: SmartPrivatePreset) -> [DoorRoute; 14] {
-    match preset {
-        SmartPrivatePreset::Fast => [
-            DoorRoute::Near,
-            DoorRoute::Venice,
-            DoorRoute::Tempo,
-            DoorRoute::Zkapi,
-            DoorRoute::Surplus,
-            DoorRoute::PrimeInference,
-            DoorRoute::OpenRouter,
-            DoorRoute::Engy,
-            DoorRoute::DeepInfra,
-            DoorRoute::AkashMl,
-            DoorRoute::Malibu,
-            DoorRoute::Gray,
-            DoorRoute::Chutes,
-            DoorRoute::Phala,
-        ],
-        SmartPrivatePreset::Coding => [
-            DoorRoute::Near,
-            DoorRoute::Tempo,
-            DoorRoute::Venice,
-            DoorRoute::Zkapi,
-            DoorRoute::Surplus,
-            DoorRoute::PrimeInference,
-            DoorRoute::OpenRouter,
-            DoorRoute::Engy,
-            DoorRoute::DeepInfra,
-            DoorRoute::AkashMl,
-            DoorRoute::Malibu,
-            DoorRoute::Gray,
-            DoorRoute::Chutes,
-            DoorRoute::Phala,
-        ],
-        SmartPrivatePreset::Reasoning => [
-            DoorRoute::Zkapi,
-            DoorRoute::Near,
-            DoorRoute::Tempo,
-            DoorRoute::Venice,
-            DoorRoute::Surplus,
-            DoorRoute::PrimeInference,
-            DoorRoute::OpenRouter,
-            DoorRoute::Engy,
-            DoorRoute::DeepInfra,
-            DoorRoute::AkashMl,
-            DoorRoute::Malibu,
-            DoorRoute::Gray,
-            DoorRoute::Chutes,
-            DoorRoute::Phala,
-        ],
-    }
-}
+const EXTENDED_ROUTES: [DoorRoute; 10] = [
+    DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
+    DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Malibu, DoorRoute::Gray,
+    DoorRoute::Chutes, DoorRoute::Phala,
+];
 
 const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
     match preset {
@@ -69,27 +20,30 @@ const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
     }
 }
 
+fn preferred_order(preset: SmartPrivatePreset) -> impl Iterator<Item = DoorRoute> {
+    core_preset_order(preset).into_iter().chain(EXTENDED_ROUTES)
+}
+
+const fn no_auto_failover(route: DoorRoute) -> bool {
+    matches!(
+        route,
+        DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn
+            | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
+    )
+}
+
 /// Shared normalized routing outcome taxonomy used consistently across Rust and Swift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RoutingOutcomeKind {
-    TemporarilyBusy,
-    Unavailable,
-    FundingRequired,
-    UnsupportedCapabilityOrContext,
-    AuthOrAuthorizationFailure,
-    UserCancelled,
-    AcceptedOutcomeUncertain,
+    TemporarilyBusy, Unavailable, FundingRequired, UnsupportedCapabilityOrContext,
+    AuthOrAuthorizationFailure, UserCancelled, AcceptedOutcomeUncertain,
 }
 
 /// Distinct cancellation lifecycle stages so execution reservations track real worker state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CancellationStage {
-    StreamStopped,
-    WorkerCancelRequested,
-    WorkerConfirmedStopped,
-}
+pub enum CancellationStage { StreamStopped, WorkerCancelRequested, WorkerConfirmedStopped }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,137 +69,83 @@ fn has_code_token(low: &str, token: &str) -> bool {
 /// `accepted_paid_work` must be set ONLY when the upstream/settlement layer actually accepted
 /// paid work and its completion became uncertain — never inferred from a pre-accept timeout.
 pub fn classify_routing_outcome(
-    route: DoorRoute,
-    code: &str,
-    retry_after_secs: Option<u64>,
-    accepted_paid_work: bool,
+    route: DoorRoute, code: &str, retry_after_secs: Option<u64>, accepted_paid_work: bool,
 ) -> NormalizedRoutingOutcome {
     let trimmed = code.trim();
     let low = trimmed.to_ascii_lowercase();
     let vendor_detail = (!trimmed.is_empty()).then(|| trimmed.chars().take(120).collect());
+    let has = |keys: &[&str]| keys.iter().any(|k| low.contains(k));
+    let tok = |codes: &[&str]| codes.iter().any(|c| has_code_token(&low, c));
+    let can_fallback = !no_auto_failover(route);
     let mk = |kind, cooldown_secs, model_scoped_cooldown, allows_fallback, penalizes_provider_health, requires_reconciliation| {
         NormalizedRoutingOutcome {
-            kind, cooldown_secs, model_scoped_cooldown, allows_fallback, penalizes_provider_health, requires_reconciliation,
-            vendor_detail: vendor_detail.clone(),
+            kind, cooldown_secs, model_scoped_cooldown, allows_fallback, penalizes_provider_health,
+            requires_reconciliation, vendor_detail: vendor_detail.clone(),
         }
     };
     // Transport / reachability / Tor / pre-dispatch failures MUST enter cooldown instead of 0s AcceptedOutcomeUncertain.
-    let pre_dispatch_transport = [
+    let pre_dispatch_transport = has(&[
         "tor_down", "tor_exit_blocked", "unreachable", "unavailable", "sender_unreachable",
         "sender_sidecar_unavailable", "provider_unreachable", "provider_unavailable",
         "near_unreachable", "surplus_unreachable", "zkapi_unreachable", "pearl_tor_required",
-    ].iter().any(|k| low.contains(k));
+    ]);
     if !pre_dispatch_transport
-        && (accepted_paid_work
-            || ["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"].iter().any(|k| low.contains(k)))
+        && (accepted_paid_work || has(&["accepted_outcome_uncertain", "payment_outcome_uncertain", "settlement_ambiguous"]))
     {
         return mk(RoutingOutcomeKind::AcceptedOutcomeUncertain, 0, false, false, false, true);
     }
-    if ["user_cancelled", "user_canceled", "request_cancelled", "client_disconnected", "aborted", "cancelled", "canceled"]
-        .iter().any(|k| low == *k || low.contains(k))
-    {
+    if has(&["user_cancelled", "user_canceled", "request_cancelled", "client_disconnected", "aborted", "cancelled", "canceled"]) {
         return mk(RoutingOutcomeKind::UserCancelled, 0, false, false, false, false);
     }
-    if [
+    if has(&[
         "unauthorized", "invalid_api_key", "forbidden", "permission_denied", "permission_budget_exhausted",
         "security_profile_blocked", "browser_origin_denied", "auth_failed", "private_cloud_off", "app_paused",
         "connected_apps_paused", "secret_blocked", "pearl_unauthorized", "pearl_not_configured", "pearl_profile_blocked",
-    ].iter().any(|k| low.contains(k)) || has_code_token(&low, "401") || has_code_token(&low, "403") {
+    ]) || tok(&["401", "403"]) {
         return mk(RoutingOutcomeKind::AuthOrAuthorizationFailure, 0, false, false, false, false);
     }
-    if [
+    if has(&[
         "insufficient_funds", "funding_required", "no_funds", "no_deposit", "no_wallet",
         "surplus_wallet_required", "surplus_cap_exceeded", "payment_required", "balance_depleted",
         "credit_exhausted", "pearl_credit_exhausted", "pearl_spend_cap_exceeded",
-    ].iter().any(|k| low.contains(k)) || has_code_token(&low, "402") {
+    ]) || tok(&["402"]) {
         // Pearl, Antseed, and Blackthorn must NEVER auto-failover to another provider.
-        let allows_fallback = !matches!(
-            route,
-            DoorRoute::Pearl
-                | DoorRoute::Antseed
-                | DoorRoute::Blackthorn
-                | DoorRoute::BoundlessX402
-                | DoorRoute::BoundlessKey
-        );
-        return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, allows_fallback, false, false);
+        return mk(RoutingOutcomeKind::FundingRequired, NO_FUNDS_SECS, false, can_fallback, false, false);
     }
-    if [
+    if has(&[
         "context_length_exceeded", "context_overflow", "unsupported_capability", "unsupported_operation",
         "unsupported_media_type", "model_not_found", "invalid_request_error", "request_too_large",
         "vision_unsupported", "tools_unsupported", "structured_output_unsupported", "pearl_model_not_found",
         "pearl_bad_request", "pearl_residency_mismatch",
-    ].iter().any(|k| low.contains(k))
-        || has_code_token(&low, "400") || has_code_token(&low, "404") || has_code_token(&low, "413") || has_code_token(&low, "422")
-    {
+    ]) || tok(&["400", "404", "413", "422"]) {
         return mk(RoutingOutcomeKind::UnsupportedCapabilityOrContext, 0, false, false, false, false);
     }
-    if ["rate_limit", "too_many", "temporarily_busy", "capacity_exhausted", "overloaded", "shedding", "pearl_rate_limited"]
-        .iter().any(|k| low.contains(k)) || has_code_token(&low, "429") || has_code_token(&low, "529")
+    if has(&["rate_limit", "too_many", "temporarily_busy", "capacity_exhausted", "overloaded", "shedding", "pearl_rate_limited"])
+        || tok(&["429", "529"])
     {
         let wait = retry_after_secs.map_or(DEFAULT_BUSY_SECS, |s| s.clamp(5, 180));
-        return mk(
-            RoutingOutcomeKind::TemporarilyBusy,
-            wait,
-            true,
-            !matches!(
-                route,
-                DoorRoute::Pearl
-                    | DoorRoute::Antseed
-                    | DoorRoute::Blackthorn
-                    | DoorRoute::BoundlessX402
-                    | DoorRoute::BoundlessKey
-            ),
-            false,
-            false,
-        );
+        return mk(RoutingOutcomeKind::TemporarilyBusy, wait, true, can_fallback, false, false);
     }
-    if [
+    if has(&[
         "attestation_failed", "phala_receipt_failed", "zdr_unavailable", "privacy_level_unavailable",
         "chutes_e2ee_not_configured", "chutes_attestation_failed", "signature_invalid", "signature_unavailable",
-    ].iter().any(|k| low.contains(k)) {
+    ]) {
         let uncertain = accepted_paid_work || low.contains("phala_receipt_failed");
-        let kind = if uncertain { RoutingOutcomeKind::AcceptedOutcomeUncertain } else { RoutingOutcomeKind::UnsupportedCapabilityOrContext };
+        let kind = if uncertain { RoutingOutcomeKind::AcceptedOutcomeUncertain }
+            else { RoutingOutcomeKind::UnsupportedCapabilityOrContext };
         return mk(kind, 0, false, false, false, uncertain);
     }
-    if [
+    if has(&[
         "unavailable", "timed_out", "timeout", "tor_down", "tor_exit_blocked", "unreachable", "failed",
         "provider_upstream_error", "sender_failed", "deposit_persist_failed", "invalid_upstream_response",
         "model_budget_unavailable", "pay_frame_too_large", "pay_stream_closed", "pay_frame_error",
         "pay_invalid_held", "pay_invalid_answer", "pay_unknown_frame", "pearl_upstream_error", "pearl_tor_required",
-    ].iter().any(|k| low.contains(k)) || has_code_token(&low, "502") || has_code_token(&low, "503") || has_code_token(&low, "504") {
-        return mk(
-            RoutingOutcomeKind::Unavailable,
-            OUTAGE_SECS,
-            false,
-            !matches!(
-                route,
-                DoorRoute::Pearl
-                    | DoorRoute::Antseed
-                    | DoorRoute::Blackthorn
-                    | DoorRoute::BoundlessX402
-                    | DoorRoute::BoundlessKey
-            ),
-            true,
-            false,
-        );
+    ]) || tok(&["502", "503", "504"]) {
+        return mk(RoutingOutcomeKind::Unavailable, OUTAGE_SECS, false, can_fallback, true, false);
     }
     // Conservative unknown vendor outcome: allow fallback only when caller permits
     // (never Pearl, Antseed, or Blackthorn), do not fabricate a 120s outage.
-    mk(
-        RoutingOutcomeKind::Unavailable,
-        0,
-        false,
-        !matches!(
-            route,
-            DoorRoute::Pearl
-                | DoorRoute::Antseed
-                | DoorRoute::Blackthorn
-                | DoorRoute::BoundlessX402
-                | DoorRoute::BoundlessKey
-        ),
-        false,
-        false,
-    )
+    mk(RoutingOutcomeKind::Unavailable, 0, false, can_fallback, false, false)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -258,14 +158,8 @@ impl ProviderHealth {
     pub fn record(&mut self, route: DoorRoute, failure: Option<&str>, now: Instant) {
         self.record_for_model(route, None, failure, false, now);
     }
-
     pub fn record_for_model(
-        &mut self,
-        route: DoorRoute,
-        model_id: Option<&str>,
-        failure: Option<&str>,
-        accepted_paid_work: bool,
-        now: Instant,
+        &mut self, route: DoorRoute, model_id: Option<&str>, failure: Option<&str>, accepted_paid_work: bool, now: Instant,
     ) {
         if !route.is_cloud() { return; }
         match failure {
@@ -276,20 +170,12 @@ impl ProviderHealth {
             }
         }
     }
-
     pub fn record_success(&mut self, route: DoorRoute, model_id: Option<&str>) {
         self.resting_until.remove(&route);
-        if let Some(m) = model_id {
-            self.model_busy_until.remove(&(route, m.to_string()));
-        }
+        if let Some(m) = model_id { self.model_busy_until.remove(&(route, m.to_string())); }
     }
-
     pub fn record_outcome(
-        &mut self,
-        route: DoorRoute,
-        model_id: Option<&str>,
-        outcome: &NormalizedRoutingOutcome,
-        now: Instant,
+        &mut self, route: DoorRoute, model_id: Option<&str>, outcome: &NormalizedRoutingOutcome, now: Instant,
     ) {
         self.prune_expired(now);
         if !route.is_cloud() || outcome.cooldown_secs == 0 { return; }
@@ -305,56 +191,36 @@ impl ProviderHealth {
             self.resting_until.insert(route, (until, outcome.kind));
         }
     }
-
     pub fn prune_expired(&mut self, now: Instant) {
         self.resting_until.retain(|_, (u, _)| *u > now);
         self.model_busy_until.retain(|_, u| *u > now);
     }
-
     pub fn active_outcome(&self, route: DoorRoute, now: Instant) -> Option<RoutingOutcomeKind> {
         self.resting_until.get(&route).filter(|(u, _)| *u > now).map(|(_, k)| *k)
     }
-
     pub fn is_model_busy(&self, route: DoorRoute, model_id: &str, now: Instant) -> bool {
         self.model_busy_until.get(&(route, model_id.to_string())).is_some_and(|&u| u > now)
     }
-
     pub fn plan_for_model(
-        &self,
-        preset: SmartPrivatePreset,
-        profile: SecurityProfile,
-        model_id: Option<&str>,
-        ready: impl Fn(DoorRoute) -> bool,
-        now: Instant,
+        &self, preset: SmartPrivatePreset, profile: SecurityProfile, model_id: Option<&str>,
+        ready: impl Fn(DoorRoute) -> bool, now: Instant,
     ) -> Vec<DoorRoute> {
         let (healthy, resting): (Vec<_>, Vec<_>) = preferred_order(preset)
-            .into_iter()
             .filter(|&r| profile.allows_route(r) && ready(r))
             .partition(|&r| {
-                let route_ok = self.resting_until.get(&r).is_none_or(|&(u, _)| u <= now);
-                let model_ok = model_id.is_none_or(|m| !self.is_model_busy(r, m, now));
-                route_ok && model_ok
+                self.resting_until.get(&r).is_none_or(|&(u, _)| u <= now)
+                    && model_id.is_none_or(|m| !self.is_model_busy(r, m, now))
             });
         healthy.into_iter().chain(resting).collect()
     }
-
-    pub fn plan(&self, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant) -> Vec<DoorRoute> {
+    pub fn plan(
+        &self, preset: SmartPrivatePreset, profile: SecurityProfile, ready: impl Fn(DoorRoute) -> bool, now: Instant,
+    ) -> Vec<DoorRoute> {
         self.plan_for_model(preset, profile, None, ready, now)
     }
-
     pub fn failover(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, now: Instant) -> Vec<DoorRoute> {
         // OrbioIncognito, Pearl, Antseed, and Blackthorn must never silently fall over.
-        if !primary.is_cloud()
-            || matches!(
-                primary,
-                DoorRoute::OrbioIncognito
-                    | DoorRoute::Pearl
-                    | DoorRoute::Antseed
-                    | DoorRoute::Blackthorn
-                    | DoorRoute::BoundlessX402
-                    | DoorRoute::BoundlessKey
-            )
-        {
+        if !primary.is_cloud() || primary == DoorRoute::OrbioIncognito || no_auto_failover(primary) {
             return Vec::new();
         }
         let core = core_preset_order(preset);
@@ -369,14 +235,8 @@ impl ProviderHealth {
 /// preset ordering while strictly honoring `SecurityProfile`.
 #[allow(clippy::too_many_arguments)]
 pub async fn select_auto_routes(
-    health: &ProviderHealth,
-    decisions: &DecisionEngine,
-    prompt: Option<&str>,
-    preset: SmartPrivatePreset,
-    profile: SecurityProfile,
-    local_ready: bool,
-    ready: impl Fn(DoorRoute) -> bool,
-    now: Instant,
+    health: &ProviderHealth, decisions: &DecisionEngine, prompt: Option<&str>, preset: SmartPrivatePreset,
+    profile: SecurityProfile, local_ready: bool, ready: impl Fn(DoorRoute) -> bool, now: Instant,
 ) -> (Vec<DoorRoute>, Option<SmartRouteDecision>) {
     let mut ordered = health.plan(preset, profile, &ready, now);
     if profile == SecurityProfile::LocalOnly {
@@ -384,13 +244,12 @@ pub async fn select_auto_routes(
     }
     if let Some(text) = prompt.filter(|s| !s.trim().is_empty()) {
         let decision = decisions.classify_smart_route(text, profile, preset, local_ready).await;
-        if decision.bucket == "local_required_unavailable" {
-            return (Vec::new(), Some(decision));
-        }
+        if decision.bucket == "local_required_unavailable" { return (Vec::new(), Some(decision)); }
         let pick = decision.recommended_route;
         if !matches!(pick, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey)
             && profile.allows_route(pick)
-            && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick)) {
+            && (pick == DoorRoute::Local && local_ready || pick != DoorRoute::Local && ready(pick))
+        {
             ordered.retain(|&r| r != pick);
             ordered.insert(0, pick);
         }

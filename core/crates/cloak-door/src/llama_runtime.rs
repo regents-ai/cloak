@@ -40,22 +40,13 @@ pub enum LlamaRuntimeError {
 
 /// Locates the `llama-server` the installer carries (and in debug builds, dev overrides or PATH).
 pub fn locate_llama_server() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["llama-server.exe"]
-    } else {
-        &["llama-server", "cloak-rewriter-llama"]
-    };
+    let names: &[&str] = if cfg!(windows) { &["llama-server.exe"] } else { &["llama-server", "cloak-rewriter-llama"] };
     #[cfg(target_os = "macos")]
     let install_dirs: &[&str] = &["../Helpers", "../Helpers/llama-runtime", "llama-runtime", "", "binaries"];
     #[cfg(not(target_os = "macos"))]
     let install_dirs: &[&str] = &["llama-runtime", "", "binaries"];
     cloak_core::sidecar_integrity::locate_installed_sidecar(
-        "CLOAK_LLAMA_SERVER_BIN",
-        names,
-        install_dirs,
-        &["llama-runtime", ""],
-        &[],
-        true,
+        "CLOAK_LLAMA_SERVER_BIN", names, install_dirs, &["llama-runtime", ""], &[], true,
     )
 }
 
@@ -108,151 +99,87 @@ pub struct ChatTemplate { pub file: PathBuf, pub kwargs: String }
 impl ManagedLlamaConfig {
     pub fn new(model_id: impl Into<String>, model_name: impl Into<String>, weights_path: impl Into<PathBuf>) -> Self {
         Self {
-            model_id: model_id.into(),
-            model_name: model_name.into(),
-            weights_path: weights_path.into(),
-            mmproj_path: None,
-            ctx_size: 4_096,
-            n_gpu_layers: None,
-            startup_timeout: DEFAULT_LLAMA_STARTUP_TIMEOUT,
-            binary_override: None,
-            sleep_idle: Some(Duration::from_secs(120)),
-            lora_path: None,
-            lora_scale: None,
-            chat_template: None,
-            kv_cache_type: Some("q8_0".to_string()),
-            flash_attn: true,
-            parallel_slots: 4,
-            kv_unified: true,
-            fit_target_mib: None,
-            router_mode_memory_margin_mib: None,
-            draft_model_path: None,
-            draft_max: None,
-            spec_type: None,
-            native_speculation_active: false,
-            vocab_fingerprint: None,
-            tensor_override: None,
-            reasoning_effort: None,
-            engram_ssd_streaming: false,
+            model_id: model_id.into(), model_name: model_name.into(), weights_path: weights_path.into(),
+            mmproj_path: None, ctx_size: 4_096, n_gpu_layers: None, startup_timeout: DEFAULT_LLAMA_STARTUP_TIMEOUT,
+            binary_override: None, sleep_idle: Some(Duration::from_secs(120)), lora_path: None, lora_scale: None,
+            chat_template: None, kv_cache_type: Some("q8_0".into()), flash_attn: true, parallel_slots: 4,
+            kv_unified: true, fit_target_mib: None, router_mode_memory_margin_mib: None, draft_model_path: None,
+            draft_max: None, spec_type: None, native_speculation_active: false, vocab_fingerprint: None,
+            tensor_override: None, reasoning_effort: None, engram_ssd_streaming: false,
         }
     }
 }
 
 /// Builds loopback-only `llama-server` CLI arguments (`--host 127.0.0.1`).
 pub fn build_llama_server_args(cfg: &ManagedLlamaConfig, port: u16, gpu_backend: GpuBackend) -> Vec<String> {
-    let mut args = vec![
-        "--host".into(), "127.0.0.1".into(),
-        "--port".into(), port.to_string(),
-        "--model".into(), cfg.weights_path.to_string_lossy().into_owned(),
-        "--alias".into(), cfg.model_name.clone(),
-        "--ctx-size".into(), cfg.ctx_size.max(512).to_string(),
-    ];
-    if let Some(p) = &cfg.mmproj_path {
-        args.extend(["--mmproj".into(), p.to_string_lossy().into_owned()]);
-    }
+    let mut args = Vec::with_capacity(28);
+    fn flag(args: &mut Vec<String>, k: &str, v: String) { args.extend([k.to_owned(), v]); }
+    flag(&mut args, "--host", "127.0.0.1".into());
+    flag(&mut args, "--port", port.to_string());
+    flag(&mut args, "--model", cfg.weights_path.to_string_lossy().into_owned());
+    flag(&mut args, "--alias", cfg.model_name.clone());
+    flag(&mut args, "--ctx-size", cfg.ctx_size.max(512).to_string());
+    if let Some(p) = &cfg.mmproj_path { flag(&mut args, "--mmproj", p.to_string_lossy().into_owned()); }
     if let Some(p) = &cfg.lora_path {
         let path_str = p.to_string_lossy().into_owned();
         if let Some(scale) = cfg.lora_scale.filter(|s| s.is_finite() && *s > 0.0) {
             args.extend(["--lora-scaled".into(), path_str, format!("{scale:.2}")]);
         } else {
-            args.extend(["--lora".into(), path_str]);
+            flag(&mut args, "--lora", path_str);
         }
     }
     let is_glimmer = matches!(
         cfg.model_id.as_str(),
-        MUSE_GLIMMER_15
-            | MUSE_GLIMMER_15_COMPACT
-            | MUSE_GLIMMER_15_Q4_XL
-            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS
-            | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
+        MUSE_GLIMMER_15 | MUSE_GLIMMER_15_COMPACT | MUSE_GLIMMER_15_Q4_XL
+            | MUSE_GLIMMER_15_UNCENSORED_IQ4_XS | MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2
     );
-    let is_nemochonk = matches!(
-        cfg.model_id.as_str(),
-        MISTRAL_5_NEMOCHONK_MXFP4 | MISTRAL_5_NEMOCHONK_UD_Q4
-    );
+    let is_nemochonk = matches!(cfg.model_id.as_str(), MISTRAL_5_NEMOCHONK_MXFP4 | MISTRAL_5_NEMOCHONK_UD_Q4);
     // Let llama.cpp fit large frontier checkpoints across discrete GPU VRAM and host RAM;
     // Apple Silicon unified memory uses full Metal offload.
-    let full_offload = gpu_backend.is_gpu_accelerated()
-        && (!(is_glimmer || is_nemochonk) || gpu_backend == GpuBackend::Metal);
+    let full_offload = gpu_backend.is_gpu_accelerated() && (!(is_glimmer || is_nemochonk) || gpu_backend == GpuBackend::Metal);
     let ngl = cfg.n_gpu_layers.unwrap_or(if full_offload { 99 } else { 0 });
-    if ngl > 0 {
-        args.extend(["--n-gpu-layers".into(), ngl.to_string()]);
-    }
-    args.extend(["--parallel".into(), cfg.parallel_slots.max(1).to_string()]);
-    if cfg.kv_unified {
-        args.push("--kv-unified".into());
-    }
-    if cfg.flash_attn {
-        args.extend(["--flash-attn".into(), "on".into()]);
-    }
+    if ngl > 0 { flag(&mut args, "--n-gpu-layers", ngl.to_string()); }
+    flag(&mut args, "--parallel", cfg.parallel_slots.max(1).to_string());
+    if cfg.kv_unified { args.push("--kv-unified".into()); }
+    if cfg.flash_attn { flag(&mut args, "--flash-attn", "on".into()); }
     if let Some(kv) = &cfg.kv_cache_type {
-        args.extend([
-            "--cache-type-k".into(),
-            kv.clone(),
-            "--cache-type-v".into(),
-            kv.clone(),
-        ]);
+        flag(&mut args, "--cache-type-k", kv.clone());
+        flag(&mut args, "--cache-type-v", kv.clone());
     }
-    if let Some(fit_mib) = cfg.fit_target_mib {
-        args.extend(["--fit-target".into(), fit_mib.to_string()]);
-    }
+    if let Some(fit_mib) = cfg.fit_target_mib { flag(&mut args, "--fit-target", fit_mib.to_string()); }
     if let Some(margin_mib) = cfg.router_mode_memory_margin_mib {
-        args.extend([
-            "--models-max".into(),
-            "0".into(),
-            "--models-memory-margin".into(),
-            margin_mib.to_string(),
-        ]);
+        flag(&mut args, "--models-max", "0".into());
+        flag(&mut args, "--models-memory-margin", margin_mib.to_string());
     }
-    let spec_disabled = cfg.native_speculation_active
-        || cfg.draft_max == Some(0)
+    let spec_disabled = cfg.native_speculation_active || cfg.draft_max == Some(0)
         || cfg.spec_type.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("none"));
     if !spec_disabled {
-        if let Some(draft) = &cfg.draft_model_path {
-            args.extend(["--model-draft".into(), draft.to_string_lossy().into_owned()]);
-        }
-        if let Some(dmax) = cfg.draft_max {
-            args.extend(["--spec-draft-n-max".into(), dmax.max(1).to_string()]);
-        }
-        if let Some(spec) = &cfg.spec_type {
-            args.extend(["--spec-type".into(), spec.clone()]);
-        }
+        if let Some(draft) = &cfg.draft_model_path { flag(&mut args, "--model-draft", draft.to_string_lossy().into_owned()); }
+        if let Some(dmax) = cfg.draft_max { flag(&mut args, "--spec-draft-n-max", dmax.max(1).to_string()); }
+        if let Some(spec) = &cfg.spec_type { flag(&mut args, "--spec-type", spec.clone()); }
     }
-    if let Some(ot) = &cfg.tensor_override {
-        args.extend(["-ot".into(), ot.clone()]);
-    }
-    if let Some(effort) = cfg
-        .reasoning_effort
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        args.extend(["--reasoning-effort".into(), effort.to_owned()]);
+    if let Some(ot) = &cfg.tensor_override { flag(&mut args, "-ot", ot.clone()); }
+    if let Some(effort) = cfg.reasoning_effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        flag(&mut args, "--reasoning-effort", effort.to_owned());
     } else if is_glimmer && cfg.chat_template.is_none() {
         // Glimmer 1.5's embedded template defaults to xhigh; use low by default for snappy chat.
-        args.extend([
-            "--chat-template-kwargs".into(),
-            r#"{"reasoning_effort":"low"}"#.into(),
-        ]);
+        flag(&mut args, "--chat-template-kwargs", r#"{"reasoning_effort":"low"}"#.into());
     }
     if cfg.engram_ssd_streaming {
-        args.extend([
-            "--load-mode".into(), "mmap".into(),
-            "--lazy-mode".into(), "on".into(),
-            "--override-tensor".into(), "per_layer_token_embd.weight=CPU".into(),
-            "--temp".into(), "1.0".into(), "--top-p".into(), "1.0".into(), "--top-k".into(), "0".into(), "--min-p".into(), "0.0".into(),
-        ]);
-        if cfg.chat_template.is_none() { args.extend(["--chat-template-kwargs".into(), r#"{"reasoning_effort":75}"#.into()]); }
+        for (k, v) in [
+            ("--load-mode", "mmap"), ("--lazy-mode", "on"),
+            ("--override-tensor", "per_layer_token_embd.weight=CPU"),
+            ("--temp", "1.0"), ("--top-p", "1.0"), ("--top-k", "0"), ("--min-p", "0.0"),
+        ] { flag(&mut args, k, v.into()); }
+        if cfg.chat_template.is_none() { flag(&mut args, "--chat-template-kwargs", r#"{"reasoning_effort":75}"#.into()); }
         if !gpu_backend.is_gpu_accelerated() { args.push("--no-repack".into()); }
     }
-    if let Some(idle) = cfg.sleep_idle { args.extend(["--sleep-idle-seconds".into(), idle.as_secs().max(1).to_string()]); }
+    if let Some(idle) = cfg.sleep_idle { flag(&mut args, "--sleep-idle-seconds", idle.as_secs().max(1).to_string()); }
     if let Some(t) = &cfg.chat_template {
-        args.extend([
-            "--jinja".into(),
-            "--chat-template-file".into(), t.file.to_string_lossy().into_owned(),
-            "--chat-template-kwargs".into(), t.kwargs.clone(),
-            "--reasoning-format".into(), "none".into(),
-        ]);
+        args.push("--jinja".into());
+        flag(&mut args, "--chat-template-file", t.file.to_string_lossy().into_owned());
+        flag(&mut args, "--chat-template-kwargs", t.kwargs.clone());
+        flag(&mut args, "--reasoning-format", "none".into());
     }
     args
 }
@@ -276,9 +203,7 @@ pub fn build_linux_ld_library_path(binary: &Path, vulkan_plugin: Option<&Path>, 
     };
     if let Some(p) = binary.parent() { push_unique(p.to_path_buf()); }
     if let Some(p) = vulkan_plugin.and_then(Path::parent) { push_unique(p.to_path_buf()); }
-    if let Some(prev) = existing {
-        for entry in std::env::split_paths(prev) { push_unique(entry); }
-    }
+    if let Some(prev) = existing { for entry in std::env::split_paths(prev) { push_unique(entry); } }
     (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok()).flatten()
 }
 
@@ -331,8 +256,7 @@ pub fn parse_listed_device(stdout: &str, backend: GpuBackend) -> Option<String> 
 }
 
 async fn probe_bundled_device(binary: &Path, backend: GpuBackend, plugin: Option<&Path>) -> Option<String> {
-    if cloak_core::verify_sidecar_before_spawn(binary).is_err() { return None; }
-    if plugin.is_some_and(|p| !p.is_file()) { return None; }
+    if cloak_core::verify_sidecar_before_spawn(binary).is_err() || plugin.is_some_and(|p| !p.is_file()) { return None; }
     let mut probe = tokio::process::Command::from(engine_command(binary, plugin, true));
     let res = tokio::time::timeout(Duration::from_secs(8), probe.arg("--list-devices").kill_on_drop(true).output()).await.ok()?.ok()?;
     res.status.success().then(|| parse_listed_device(&String::from_utf8_lossy(&res.stdout), backend)).flatten()
@@ -357,39 +281,25 @@ impl ActiveLlamaInner {
     fn clear(&mut self) {
         self.job = None;
         if let Some(mut child) = self.child.take() { let _ = child.kill(); let _ = child.wait(); }
-        self.ready = false;
-        self.model_id = None;
-        self.model_name = None;
-        self.base_url = None;
-        self.has_vision_mmproj = false;
+        (self.ready, self.model_id, self.model_name, self.base_url, self.has_vision_mmproj) = (false, None, None, None, false);
     }
     fn status(&self) -> ManagedLlamaStatus {
+        let name = self.model_name.as_deref().unwrap_or("local model");
         let summary = if self.ready {
-            format!(
-                "Running {} on {} ({}{})",
-                self.model_name.as_deref().unwrap_or("local model"),
-                self.base_url.as_deref().unwrap_or("127.0.0.1"),
-                self.gpu_backend.label(),
-                if self.has_vision_mmproj { " + Vision" } else { "" }
-            )
+            let url = self.base_url.as_deref().unwrap_or("127.0.0.1");
+            let vis = if self.has_vision_mmproj { " + Vision" } else { "" };
+            format!("Running {name} on {url} ({}{vis})", self.gpu_backend.label())
         } else if self.child.is_some() {
-            format!(
-                "Starting {} ({})...",
-                self.model_name.as_deref().unwrap_or("local model"),
-                self.gpu_backend.label()
-            )
+            format!("Starting {name} ({})...", self.gpu_backend.label())
         } else if self.binary_path.is_some() {
             "Local engine ready. Start a downloaded model to chat offline.".to_owned()
-        } else { "The local engine is missing. Reinstall Cloak, or connect a local server.".to_owned() };
+        } else {
+            "The local engine is missing. Reinstall Cloak, or connect a local server.".to_owned()
+        };
         ManagedLlamaStatus {
-            running: self.ready,
-            model_id: self.model_id.clone(),
-            model_name: self.model_name.clone(),
-            base_url: self.base_url.clone(),
-            gpu_backend: self.gpu_backend,
-            has_vision_mmproj: self.has_vision_mmproj,
-            binary_path: self.binary_path.as_ref().map(|p| p.to_string_lossy().into_owned()),
-            summary,
+            running: self.ready, model_id: self.model_id.clone(), model_name: self.model_name.clone(),
+            base_url: self.base_url.clone(), gpu_backend: self.gpu_backend, has_vision_mmproj: self.has_vision_mmproj,
+            binary_path: self.binary_path.as_ref().map(|p| p.to_string_lossy().into_owned()), summary,
         }
     }
 }
@@ -405,9 +315,8 @@ impl ManagedLlamaRuntime {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(ActiveLlamaInner {
-                generation: 0, ready: false, child: None, job: None,
-                model_id: None, model_name: None, base_url: None, has_vision_mmproj: false,
-                binary_path: locate_llama_server(), gpu_backend: default_cpu_backend(), command: None,
+                generation: 0, ready: false, child: None, job: None, model_id: None, model_name: None, base_url: None,
+                has_vision_mmproj: false, binary_path: locate_llama_server(), gpu_backend: default_cpu_backend(), command: None,
             }),
         }
     }
@@ -439,37 +348,32 @@ impl ManagedLlamaRuntime {
                 }
             }
             self.launch(&cfg, &binary, generation, default_cpu_backend(), Some("none"), None).await
-        } else { self.launch(&cfg, &binary, generation, detect_gpu_backend(), None, None).await }
+        } else {
+            self.launch(&cfg, &binary, generation, detect_gpu_backend(), None, None).await
+        }
     }
     async fn launch(
         &self, cfg: &ManagedLlamaConfig, binary: &Path, generation: u64,
         backend: GpuBackend, device: Option<&str>, plugin: Option<&Path>,
     ) -> Result<ManagedLlamaStatus, LlamaRuntimeError> {
-        cloak_core::verify_sidecar_before_spawn(binary)
-            .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
+        cloak_core::verify_sidecar_before_spawn(binary).map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
         let port = allocate_loopback_port()?;
         let base_url = format!("http://127.0.0.1:{port}");
         let health_url = format!("{base_url}/health");
-        let client = cloak_core::build_strict_loopback_client(
-            Some(Duration::from_millis(500)),
-            Duration::from_secs(2),
-        ).map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
+        let client = cloak_core::build_strict_loopback_client(Some(Duration::from_millis(500)), Duration::from_secs(2))
+            .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
         {
             let mut s = self.lock_inner();
             if s.generation != generation { return Err(LlamaRuntimeError::Cancelled); }
             let mut cmd = engine_command(binary, plugin, false);
-            cmd.args(build_llama_server_args(cfg, port, backend));
-            cmd.args(["--offline", "--no-webui"]);
+            cmd.args(build_llama_server_args(cfg, port, backend)).args(["--offline", "--no-webui"]);
             if let Some(dev) = device {
                 cmd.args(["--device", dev]);
-                if !backend.is_gpu_accelerated() {
-                    cmd.args(["--n-gpu-layers", "0"]);
-                }
+                if !backend.is_gpu_accelerated() { cmd.args(["--n-gpu-layers", "0"]); }
             }
             cmd.stdout(Stdio::null()).stderr(Stdio::null());
             let cmd_line = command_line(&cmd);
-            let child = cloak_core::spawn_managed_child(cmd)
-                .map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
+            let child = cloak_core::spawn_managed_child(cmd).map_err(|e| LlamaRuntimeError::SpawnFailed(e.to_string()))?;
             s.command = Some(cmd_line);
             s.job = ProcessJobObject::attach_pid(child.id()).ok();
             s.child = Some(child);
@@ -480,18 +384,12 @@ impl ManagedLlamaRuntime {
             s.binary_path = Some(binary.to_path_buf());
             s.gpu_backend = backend;
         }
-        struct LaunchGuard<'a> {
-            inner: &'a Mutex<ActiveLlamaInner>,
-            generation: u64,
-            armed: bool,
-        }
+        struct LaunchGuard<'a> { inner: &'a Mutex<ActiveLlamaInner>, generation: u64, armed: bool }
         impl Drop for LaunchGuard<'_> {
             fn drop(&mut self) {
                 if self.armed {
                     let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.generation == self.generation && !s.ready {
-                        s.clear();
-                    }
+                    if s.generation == self.generation && !s.ready { s.clear(); }
                 }
             }
         }
@@ -501,29 +399,18 @@ impl ManagedLlamaRuntime {
             let healthy = client.get(&health_url).send().await.is_ok_and(|r| r.status().is_success());
             let outcome = {
                 let mut s = self.lock_inner();
-                if s.generation != generation {
-                    Some(Err(LlamaRuntimeError::Cancelled))
-                } else if let Some(c) = s.child.as_mut() {
-                    if let Ok(Some(exit)) = c.try_wait() {
-                        s.clear();
-                        Some(Err(LlamaRuntimeError::ExitedEarly(exit.to_string())))
-                    } else if healthy {
-                        s.ready = true;
-                        Some(Ok(s.status()))
-                    } else if Instant::now() >= deadline {
+                if s.generation != generation { Some(Err(LlamaRuntimeError::Cancelled)) }
+                else if let Some(c) = s.child.as_mut() {
+                    if let Ok(Some(exit)) = c.try_wait() { s.clear(); Some(Err(LlamaRuntimeError::ExitedEarly(exit.to_string()))) }
+                    else if healthy { s.ready = true; Some(Ok(s.status())) }
+                    else if Instant::now() >= deadline {
                         s.clear();
                         Some(Err(LlamaRuntimeError::HealthTimeout(cfg.startup_timeout.as_secs())))
-                    } else {
-                        None
                     }
-                } else {
-                    Some(Err(LlamaRuntimeError::ExitedEarly("process stopped".into())))
-                }
+                    else { None }
+                } else { Some(Err(LlamaRuntimeError::ExitedEarly("process stopped".into()))) }
             };
-            if let Some(res) = outcome {
-                launch_guard.armed = false;
-                return res;
-            }
+            if let Some(res) = outcome { launch_guard.armed = false; return res; }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
