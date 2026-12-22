@@ -932,12 +932,47 @@ fn daemon_pid(status: &Value) -> Option<u32> {
     ju(obj(status, "daemon"), "pid")?.try_into().ok()
 }
 
+fn has_connection_file(home: &Path) -> bool {
+    std::fs::symlink_metadata(
+        home.join(".darkbloom")
+            .join("desktop")
+            .join("connection.json"),
+    )
+    .is_ok()
+}
+
 fn read_daemon_state(
     conn: &ConnectionFile,
     cancel: &AtomicBool,
     can_send: &dyn Fn() -> bool,
 ) -> Result<Value, DaemonError> {
     loopback_control_json(conn, "GET", "/control/v1/state", None, cancel, can_send)
+}
+
+fn post_daemon_action(
+    conn: &ConnectionFile,
+    body: &Value,
+    cancel: &AtomicBool,
+    can_send: &dyn Fn() -> bool,
+) -> Result<Value, DaemonError> {
+    loopback_control_json(
+        conn,
+        "POST",
+        "/control/v1/actions",
+        Some(body),
+        cancel,
+        can_send,
+    )
+}
+
+fn https_verification_url(v: &Value) -> Option<String> {
+    vs(v, &["verificationUrl", "verification_url", "url"]).filter(|u| u.starts_with("https://"))
+}
+
+fn find_operation<'a>(state: &'a Value, id: &str) -> Option<&'a Value> {
+    arr(state, "operations")
+        .iter()
+        .find(|op| js(op, "id").as_deref() == Some(id))
 }
 
 fn load_verified_loopback_conn(
@@ -1225,14 +1260,7 @@ pub fn apply_darkbloom_settings_blocking(
     let settings_state =
         |action: &Value| action_state(action, &conn.token, "Darkbloom settings update");
     let native_changed = !base.native_daemon_fields_eq(draft);
-    let ack = match loopback_control_json(
-        &conn,
-        "POST",
-        "/control/v1/actions",
-        Some(&payload),
-        &req.cancel,
-        can_send,
-    ) {
+    let ack = match post_daemon_action(&conn, &payload, &req.cancel, can_send) {
         Ok(ack) => ack,
         Err((status, _, detail)) => return classify_rejection(status, detail, live_ds),
     };
@@ -1258,10 +1286,7 @@ pub fn apply_darkbloom_settings_blocking(
             Err(_) => break,
         };
         let current = parse_daemon_settings(&state);
-        if let Some(op) = arr(&state, "operations")
-            .iter()
-            .find(|op| js(op, "id").as_deref() == Some(op_id.as_str()))
-        {
+        if let Some(op) = find_operation(&state, &op_id) {
             let result = match settings_state(op) {
                 Ok(result) => result,
                 Err(error) => return classify_action_error(error, current.unwrap_or(live_ds)),
@@ -1322,8 +1347,7 @@ fn parse_active_operations(state: &Value, token: &str) -> Vec<DarkbloomActiveOp>
                 progress: jf(op, "progress")
                     .filter(|p| p.is_finite())
                     .map(|p| pick(p > 1.0, p / 100.0, p).clamp(0.0, 1.0)),
-                verification_url: vs(op, &["verificationUrl", "verification_url", "url"])
-                    .filter(|u| u.starts_with("https://")),
+                verification_url: https_verification_url(op),
                 user_code: scrub(&["userCode", "user_code", "code"], 32),
                 message: scrub(&["message", "phase", "detail"], 140),
             })
@@ -1333,11 +1357,7 @@ fn parse_active_operations(state: &Value, token: &str) -> Vec<DarkbloomActiveOp>
 }
 
 pub fn teardown_darkbloom_for_posture_blocking(home: &Path, stop_all: bool) {
-    let conn_path = home
-        .join(".darkbloom")
-        .join("desktop")
-        .join("connection.json");
-    if std::fs::symlink_metadata(&conn_path).is_err() {
+    if !has_connection_file(home) {
         return;
     }
     let Ok(conn) = load_connection(home) else {
@@ -1351,14 +1371,7 @@ pub fn teardown_darkbloom_for_posture_blocking(home: &Path, stop_all: bool) {
     );
     for action in actions {
         let body = json!({ "id": Uuid::new_v4().to_string(), "action": action });
-        let _ = loopback_control_json(
-            &conn,
-            "POST",
-            "/control/v1/actions",
-            Some(&body),
-            &cancel,
-            &allow,
-        );
+        let _ = post_daemon_action(&conn, &body, &cancel, &allow);
     }
 }
 
@@ -1381,20 +1394,10 @@ pub fn send_darkbloom_control_action_blocking(
         obj.entry("id".to_owned())
             .or_insert_with(|| Value::String(action_id.clone()));
     }
-    let ack = loopback_control_json(
-        &conn,
-        "POST",
-        "/control/v1/actions",
-        Some(&payload),
-        cancel,
-        can_send,
-    )
-    .map_err(redacted_error)?;
+    let ack = post_daemon_action(&conn, &payload, cancel, can_send).map_err(redacted_error)?;
     let state = action_state(&ack, &conn.token, label).map_err(|(_, msg)| msg)?;
     let op_id = js(&ack, "id").unwrap_or(action_id);
-    let verify_url = vs(&ack, &["verificationUrl", "verification_url", "url"])
-        .filter(|u| u.starts_with("https://"));
-    Ok((op_id, state, verify_url))
+    Ok((op_id, state, https_verification_url(&ack)))
 }
 
 fn current_hour_in_quiet_window(start: u8, end: u8) -> bool {
@@ -1492,9 +1495,7 @@ pub fn fetch_darkbloom_snapshot_blocking(
             let state = read_daemon_state(&conn, cancel, can_send).ok()?;
             outcome.active_operations = parse_active_operations(&state, &conn.token);
             if let Some((label, id)) = pending_op
-                && let Some(op) = arr(&state, "operations")
-                    .iter()
-                    .find(|op| js(op, "id").as_ref() == Some(id))
+                && let Some(op) = find_operation(&state, id)
             {
                 outcome.op_result = match action_state(op, &conn.token, label) {
                     Err((_, message)) => Some(Err(message)),
@@ -1556,11 +1557,7 @@ pub fn probe_darkbloom_running_blocking(
     home: &Path,
     ctx: &DomainMcpCallContext,
 ) -> bool {
-    let conn_path = home
-        .join(".darkbloom")
-        .join("desktop")
-        .join("connection.json");
-    if std::fs::symlink_metadata(&conn_path).is_err() {
+    if !has_connection_file(home) {
         return false;
     }
     dispatch_darkbloom_mcp_tool(dir, home, "cloak_darkbloom_status", &json!({}), ctx).is_ok_and(

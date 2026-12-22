@@ -6,20 +6,24 @@
 use std::time::Duration;
 
 use chrono::Utc;
+use cloak_core::monerium::MoneriumEnvironment;
 use cloak_core::monerium::{
     MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_LOOPBACK_REDIRECT_URI, MoneriumAccountKind as AccKind,
-    MoneriumChain as Chain, MoneriumEnvironment, MoneriumOAuthStart, MoneriumOrderDraft,
+    MoneriumChain as Chain, MoneriumOAuthStart, MoneriumOrderDraft,
     MoneriumOrderIntent as OrderIntent, MoneriumOrderPhase as Phase,
     MoneriumRecipientKind as RecipKind, MoneriumRiskSeverity as RiskSev, MoneriumSiweChallenge,
-    build_counterpart_details_json, format_eur_cents, format_iban_display, parse_eur_to_cents,
-    validate_and_normalize_iban,
+    format_eur_cents, format_iban_display, parse_eur_to_cents,
 };
-use cloak_desktop_service::{
-    MoneriumExecuteOrderParams, MoneriumPrepareOrderParams, MoneriumServiceSnapshot as MonSnap,
+use cloak_desktop_service::MoneriumServiceSnapshot as MonSnap;
+use cloak_desktop_service::{MoneriumExecuteOrderParams, MoneriumPrepareOrderParams};
+use cloak_pack_private_crypto::monerium::{
+    active_wallet_matches_draft, format_eur_input, is_intent_approval_current, posture_banner,
+    profile_subtitle, session_badge_label, total_eure_cents, validate_order_form_draft,
+    wallet_link_subtitle,
 };
 use cloak_ui_kit::{
-    ActionBar, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, MetricItem, PrivacyBadgeTone,
-    Row, SectionTabs, StatusPill, UiSurface,
+    ActionBar, Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, PrivacyBadgeTone, Row,
+    SectionTabs, StatusPill, UiSurface,
 };
 use gpui_kit::component::{button::Button, input::InputState};
 
@@ -28,9 +32,11 @@ use crate::spheres::shared_integration::{
     wipe_secret_string,
 };
 
+use super::modals::{ClearSignConfirmLayout, render_clear_sign_confirm_sheet};
 use super::models::{mask_if_shielded, sanitize_untrusted};
 use super::rail_panels::RailPanel;
-use super::shell::{defer_pf, flex_in};
+use super::rail_panels::map_pack_tone;
+use super::shell::defer_pf;
 use super::state::{InputBinder, ensure_rail_inputs, replace_secret, sync_input_pairs};
 use super::*;
 
@@ -50,7 +56,7 @@ enum OrderSnapshot {
 }
 
 fn approval_current(intent: &OrderIntent, epoch: u64) -> bool {
-    intent.approval_binding.policy_epoch == epoch && intent.can_submit_at(Utc::now())
+    is_intent_approval_current(intent, epoch, Utc::now())
 }
 
 fn busy_slot(s: &mut PrivateFundsUiState) -> &mut Option<u64> {
@@ -213,8 +219,7 @@ impl MoneriumUiState {
             }
         }
         if self.daily_cap_draft.trim().is_empty() {
-            let c = snap.daily_spend.limit_cents;
-            self.daily_cap_draft = format!("{}.{:02}", c / 100, c % 100);
+            self.daily_cap_draft = format_eur_input(snap.daily_spend.limit_cents);
             self.pending_sync_inputs = true;
         }
         if snap.session.connected {
@@ -234,7 +239,7 @@ impl MoneriumUiState {
         self.recipient_name_draft = d.recipient_name.clone();
         self.recipient_country_draft = d.recipient_country.clone().unwrap_or_default();
         self.recipient_iban_draft = d.recipient_iban.clone();
-        self.eur_amount_draft = format!("{}.{:02}", d.amount_cents / 100, d.amount_cents % 100);
+        self.eur_amount_draft = format_eur_input(d.amount_cents);
         self.memo_draft = d.memo.clone().unwrap_or_default();
         self.active_draft_id = Some(d.draft_id.clone());
         self.open_order(None);
@@ -476,42 +481,12 @@ fn ext_btn(
 }
 
 fn active_wallet_matches(m: &MoneriumUiState) -> bool {
-    m.snapshot
-        .as_ref()
-        .and_then(|s| s.active_wallet_address.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(|a| {
-            let d = m.source_addr_draft.trim();
-            d.is_empty() || d.eq_ignore_ascii_case(a)
-        })
-}
-
-fn mon_posture_banner(t_ok: bool, use_tor: bool, detail: &str) -> (Tone, &'static str, String) {
-    if !t_ok {
-        let t = Format::pick(
-            use_tor,
-            "Private Funds Tor & All Modes Boundary",
-            "All Modes Boundary",
-        );
-        (Tone::SecurityOrange, t, detail.to_owned())
-    } else if use_tor {
-        let b = "Traffic routes over Private Funds Tor (socks5h://). Monerium links a \
-                 regulated SEPA IBAN to your chosen address — keep it separate from shielded pools.";
-        (
-            Tone::InfoBlue,
-            "Monerium KYC-Linked IBAN Privacy Boundary",
-            b.into(),
-        )
-    } else {
-        let b = "Monerium is using Direct HTTPS (exposes your IP to Monerium; shielded pools \
-                 remain Tor-only). Keep this KYC IBAN separate from shielded addresses.";
-        (
-            Tone::SecurityOrange,
-            "Monerium Direct HTTPS & KYC Privacy Boundary",
-            b.into(),
-        )
-    }
+    active_wallet_matches_draft(
+        m.snapshot
+            .as_ref()
+            .and_then(|s| s.active_wallet_address.as_deref()),
+        &m.source_addr_draft,
+    )
 }
 
 impl WorkspaceWindow {
@@ -759,8 +734,19 @@ impl WorkspaceWindow {
             A::SetUseTor(on) => {
                 let t = "Monerium routing set to Private Funds Tor.";
                 let d = "Monerium set to Direct HTTPS (shielded pools still require Tor).";
+                let drop_live = on && !self.session.read(cx).tor_available;
                 let res = self.service.monerium_set_use_tor(env, on);
-                self.mon_snap(res, true, Format::pick(on, t, d), cx);
+                self.mon_snap_with(
+                    res,
+                    true,
+                    move |s| {
+                        if drop_live {
+                            s.monerium.teardown(false);
+                        }
+                    },
+                    Format::pick(on, t, d),
+                    cx,
+                );
             }
             A::Disconnect => {
                 let ok = format!("Disconnected Monerium {en} and cleared sealed OAuth session.");
@@ -1203,20 +1189,28 @@ impl WorkspaceWindow {
         let cb_ready = snap.is_some_and(|s| s.has_pending_oauth_callback);
         let loopback = snap.is_some_and(|s| s.loopback_listening);
         let use_tor = snap.is_none_or(|s| s.use_tor);
-        let t_ok = (!use_tor || sess.tor_available)
-            && sess.security_profile == SecurityProfile::PrivateCloud
-            && !off;
+        let all_modes_open = !off && sess.security_profile == SecurityProfile::PrivateCloud;
+        let t_ok = (!use_tor || sess.tor_available) && all_modes_open;
         let has_cid = !m.client_id_draft.trim().is_empty()
             || snap.is_some_and(|s| s.configured_client_id.is_some());
         let (busy, hidden) = (m.busy_gen.is_some(), st.privacy_shield_hidden);
         let off_busy = off || busy;
+        let edit_dis = !all_modes_open || busy;
+        let f_in = |id: &'static str, w: f32, s: &Entity<InputState>| {
+            UiSurface::flex_input(id, w, s, !all_modes_open).into_any_element()
+        };
         if !self.is_any_break_ui_active(cx) {
             if cb_ready
                 && snap.is_some_and(|s| s.session.has_pending_oauth && s.egress.allowed)
                 && !busy
             {
                 defer_pf(cx, |t, cx| t.monerium_complete_oauth_action(cx));
-            } else if loopback && !cb_ready && !connected && m.loopback_poll_gen.is_none() {
+            } else if all_modes_open
+                && loopback
+                && !cb_ready
+                && !connected
+                && m.loopback_poll_gen.is_none()
+            {
                 defer_pf(cx, |t, cx| t.monerium_schedule_loopback_poll(cx));
             }
         }
@@ -1228,24 +1222,14 @@ impl WorkspaceWindow {
         let mask = |v: &str| mask_if_shielded(v, hidden);
         let safe = |v: &str| mask_if_shielded(&sanitize_untrusted(v), hidden);
 
-        let eure_c = snap.map_or(0u64, |s| {
-            s.journal
-                .balances
-                .iter()
-                .fold(0, |a, b| a.saturating_add(b.amount_cents))
-        });
+        let eure_c = snap.map_or(0u64, |s| total_eure_cents(&s.journal.balances));
         let today = Utc::now().date_naive().to_string();
         let daily = snap.map(|s| &s.daily_spend).filter(|d| {
             m.orders == OrderSnapshot::Current
                 && d.environment == m.environment
                 && d.utc_day == today
         });
-        let conn_lbl = match (connected, cb_ready, loopback) {
-            (true, _, _) => format!("Connected ({})", m.environment.display_name()),
-            (_, true, _) => "Callback ready".into(),
-            (_, _, true) => "Waiting for browser…".into(),
-            _ => "Disconnected".into(),
-        };
+        let conn_lbl = session_badge_label(connected, cb_ready, loopback, m.environment);
         let n_ibans = snap.map_or(0, |s| s.journal.ibans.len()).to_string();
         let rem = daily.map_or_else(|| "Unavailable".into(), |d| mask(&d.remaining_formatted));
         let bal = mask(&format_eur_cents(eure_c));
@@ -1302,7 +1286,7 @@ impl WorkspaceWindow {
             "monerium-use-tor",
             "Route Monerium over Tor",
             use_tor,
-            off_busy,
+            edit_dis,
             tor_cb,
         );
         let (api, cid_n) = (m.environment.api_base(), m.chain.chain_id(m.environment));
@@ -1338,7 +1322,7 @@ impl WorkspaceWindow {
         let oauth_acts = if connected {
             let b1 =
                 A::Sync(None).btn_as("monerium-sync", sync_lbl, Btn::Primary, busy || !t_ok, cx);
-            Btn::pair(b1, A::Disconnect.ghost(busy, cx))
+            Btn::pair(b1, A::Disconnect.ghost(busy || sess.locked, cx))
         } else {
             let no_man = !cb_ready
                 && (m.oauth_code_draft.trim().is_empty() || m.oauth_state_draft.trim().is_empty());
@@ -1349,30 +1333,16 @@ impl WorkspaceWindow {
             let b2 = A::CompleteOAuth.btn_as("monerium-complete-oauth", lbl, Btn::Ghost, d2, cx);
             Btn::pair(b1, b2)
         };
-        let cid_note = match snap.and_then(|s| s.client_id_source.as_deref()) {
-            Some("bundled") => "Built-in Cloak Client ID ready",
-            Some("env") => "Environment Client ID ready",
-            Some("custom") => "Custom Client ID saved",
-            _ => "Paste your Monerium OAuth Client ID (or set CLOAK_MONERIUM_*_CLIENT_ID)",
-        };
         let redir = Format::pick(
             m.use_loopback_oauth,
             MONERIUM_LOOPBACK_REDIRECT_URI,
             MONERIUM_CLOAK_REDIRECT_URI,
         );
-        let prof_sub = match snap.filter(|s| s.session.connected) {
-            Some(s) => {
-                let ss = &s.session;
-                let who = ss
-                    .email
-                    .as_deref()
-                    .or(ss.default_profile.as_deref())
-                    .unwrap_or("connected");
-                let st_l = ss.profile_state.as_deref().unwrap_or("active");
-                format!("Profile {who} ({st_l}) · {cid_note}")
-            }
-            None => format!("{cid_note} · Callback {redir}"),
-        };
+        let prof_sub = profile_subtitle(
+            snap.filter(|s| s.session.connected).map(|s| &s.session),
+            snap.and_then(|s| s.client_id_source.as_deref()),
+            redir,
+        );
         r.sub("Monerium OAuth 2.0 PKCE", prof_sub, oauth_acts);
         if !connected && let Some(err) = snap.and_then(|s| s.last_oauth_error.as_deref()) {
             let b = PostureBanner::new(Tone::ErrorRed, "OAuth Callback Error")
@@ -1386,17 +1356,17 @@ impl WorkspaceWindow {
                 "https://monerium.dev",
             );
             let p_sp = ("monerium-open-portal", "Monerium Portal", "monerium-portal");
-            let b_port = ext_btn(p_sp, portal.into(), off, cx);
+            let b_port = ext_btn(p_sp, portal.into(), !all_modes_open, cx);
             r.strip([
-                flex_in("monerium-cid-in", 220., &inp.client_id),
-                flex_in("monerium-email-in", 170., &inp.email),
-                A::SaveClientId.ghost(off_busy, cx).into_any_element(),
+                f_in("monerium-cid-in", 220., &inp.client_id),
+                f_in("monerium-email-in", 170., &inp.email),
+                A::SaveClientId.ghost(edit_dis, cx).into_any_element(),
                 b_port.into_any_element(),
             ]);
             if !connected && m.pending_oauth_start.is_some() {
                 r.strip([
-                    flex_in("monerium-oauth-code-in", 200., &inp.oauth_code),
-                    flex_in("monerium-oauth-state-in", 180., &inp.oauth_state),
+                    f_in("monerium-oauth-code-in", 200., &inp.oauth_code),
+                    f_in("monerium-oauth-state-in", 180., &inp.oauth_state),
                 ]);
             }
         } else {
@@ -1404,17 +1374,22 @@ impl WorkspaceWindow {
                 ensure_monerium_inputs(w, cx, &t.window_id);
                 cx.notify();
             });
-            let open = Btn::act(
+            let open_btn = Btn::of(
                 "monerium-enable-inputs",
                 "Configure Client ID & Forms…",
                 Btn::Ghost,
+                !all_modes_open,
                 cb,
             );
-            r.strip([open.into_any_element()]);
+            r.sub(
+                "Monerium OAuth & SEPA Forms",
+                "Open inputs to configure your OAuth Client ID, SIWE link, or SEPA transfer.",
+                open_btn,
+            );
         }
         if let Some(ref o) = m.pending_oauth_start {
             let a_sp = ("monerium-open-auth-url", "Open in Browser", "monerium-auth");
-            let b1 = ext_btn(a_sp, o.auth_url.clone(), off, cx);
+            let b1 = ext_btn(a_sp, o.auth_url.clone(), !all_modes_open, cx);
             let b2 = r.copy("monerium-copy-auth-url", o.auth_url.clone());
             let ttl = format!("PKCE Sign-In URL (redirects to {})", o.redirect_uri);
             let url = o.auth_url.clone();
@@ -1424,21 +1399,7 @@ impl WorkspaceWindow {
         // SIWE wallet linking & IBANs
         let eoa_1c = m.account_kind == SelfCustodyEoa && active_wallet_matches(m);
         let active_addr = snap.and_then(|s| s.active_wallet_address.as_deref());
-        let wallet_sub = if eoa_1c {
-            let s = Format::middle_truncate(active_addr.unwrap_or(""), 14);
-            format!(
-                "Cloak Wallet {s} ready for 1-click ownership signing (owner confirmation required)."
-            )
-        } else if m.account_kind == SafeV141 {
-            "Safe v1.4.1 uses EIP-1271 contract signatures. Build the challenge, sign in Safe, then paste.".into()
-        } else if let Some(addr) = active_addr {
-            let s = Format::middle_truncate(addr, 14);
-            format!(
-                "Active Cloak Wallet is {s} — match it for 1-click signing, or paste an external signature."
-            )
-        } else {
-            "Open your Cloak EVM wallet for 1-click signing, or build & paste an external signature.".into()
-        };
+        let wallet_sub = wallet_link_subtitle(m.account_kind, active_addr, eoa_1c);
         let (no_net, no_src) = (
             busy || !t_ok || !connected,
             m.source_addr_draft.trim().is_empty(),
@@ -1451,14 +1412,14 @@ impl WorkspaceWindow {
         let prov = A::ProvisionIban.ghost(no_net || no_src, cx);
         let mut siwe_acts = UiSurface::bar().child(link_btn).child(prov);
         if !eoa_1c {
-            siwe_acts = siwe_acts.child(A::BuildSiwe.ghost(off || no_src, cx));
+            siwe_acts = siwe_acts.child(A::BuildSiwe.ghost(!all_modes_open || no_src, cx));
         }
         let w_ttl = "Self-Custody Wallet (EIP-4361 SIWE) & IBAN";
         r.sub(w_ttl, wallet_sub, siwe_acts);
         if let Some(inp) = &m.inputs {
-            let mut fs = vec![flex_in("monerium-source-addr-in", 240., &inp.source_addr)];
+            let mut fs = vec![f_in("monerium-source-addr-in", 240., &inp.source_addr)];
             if !eoa_1c || !m.siwe_sig_draft.trim().is_empty() {
-                fs.push(flex_in("monerium-siwe-sig-in", 220., &inp.siwe_sig));
+                fs.push(f_in("monerium-siwe-sig-in", 220., &inp.siwe_sig));
             }
             r.strip(fs);
         }
@@ -1518,9 +1479,13 @@ impl WorkspaceWindow {
             },
         );
         let cap_right: AnyElement = if let Some(inp) = &m.inputs {
-            let dis = off_busy || parse_eur_to_cents(&m.daily_cap_draft).is_err();
-            let cap_in =
-                UiSurface::flex_input("monerium-daily-cap-in", 110., &inp.daily_cap, false);
+            let dis = edit_dis || parse_eur_to_cents(&m.daily_cap_draft).is_err();
+            let cap_in = UiSurface::flex_input(
+                "monerium-daily-cap-in",
+                110.,
+                &inp.daily_cap,
+                !all_modes_open,
+            );
             let cap_b = A::UpdateCap.ghost(dis, cx);
             UiSurface::bar()
                 .child(cap_in)
@@ -1534,14 +1499,14 @@ impl WorkspaceWindow {
             StatusPill::label(left, Tone::Neutral, cx).into_any_element()
         };
         r.sub("Daily EUR Spend Cap", allowance.clone(), cap_right);
-        let clr_dis = off_busy || snap.is_none_or(|s| s.journal.orders.is_empty());
+        let clr_dis = edit_dis || snap.is_none_or(|s| s.journal.orders.is_empty());
         let (b_ref, b_clr) = (
             A::Refresh.ghost(off_busy, cx),
             A::ClearHistory.ghost(clr_dis, cx),
         );
         r.sub("Saved SEPA orders", allowance, Btn::pair(b_ref, b_clr));
         if let Some(s) = snap {
-            let dis = off_busy || m.orders != OrderSnapshot::Current;
+            let dis = edit_dis || m.orders != OrderSnapshot::Current;
             let live = t_ok && connected;
             for it in s
                 .journal
@@ -1587,33 +1552,19 @@ impl WorkspaceWindow {
         }
 
         // Outgoing EURe -> SEPA Instant transfer form
-        let norm_iban = validate_and_normalize_iban(&m.recipient_iban_draft);
-        let amt_ok = parse_eur_to_cents(&m.eur_amount_draft).is_ok();
-        let ctry = (!m.recipient_country_draft.trim().is_empty())
-            .then_some(m.recipient_country_draft.trim());
-        let details = norm_iban.as_ref().ok().map(|ib| {
-            build_counterpart_details_json(m.recipient_kind, &m.recipient_name_draft, ctry, ib)
-        });
-        let can_prep = !off_busy
+        let form = validate_order_form_draft(
+            m.recipient_kind,
+            &m.recipient_name_draft,
+            &m.recipient_country_draft,
+            &m.recipient_iban_draft,
+            &m.eur_amount_draft,
+        );
+        let can_prep = !edit_dis
             && m.orders == OrderSnapshot::Current
             && m.open_intent_id.is_none()
             && m.prepared_order.is_none()
-            && norm_iban.is_ok()
-            && amt_ok
-            && details.as_ref().is_some_and(Result::is_ok)
+            && form.can_prepare
             && !no_src;
-        let hint = if !m.recipient_iban_draft.trim().is_empty() && norm_iban.is_err() {
-            "IBAN failed local ISO 13616 MOD-97 check.".to_owned()
-        } else if !m.eur_amount_draft.trim().is_empty() && !amt_ok {
-            "Enter a positive EUR decimal with at most 2 decimals (e.g. 125.50).".to_owned()
-        } else if !m.recipient_name_draft.trim().is_empty()
-            && let Some(Err(e)) = details
-        {
-            e.to_string()
-        } else {
-            "Stage a deterministic ERC-7730 clear-sign preview before signing or submitting."
-                .to_owned()
-        };
         let rc_o = &[(Company, "Company"), (Individual, "Individual")];
         let rc_b = r.pick(
             "monerium-recipient-kind",
@@ -1625,20 +1576,21 @@ impl WorkspaceWindow {
         let prep_bar = UiSurface::bar()
             .child(rc_b)
             .child(A::PrepareOrder.pri(!can_prep, cx));
-        r.sub("Outgoing EURe → SEPA Instant", hint, prep_bar);
+        r.sub("Outgoing EURe → SEPA Instant", form.hint, prep_bar);
         if let Some(inp) = &m.inputs {
             r.strip([
-                flex_in("monerium-rec-name-in", 180., &inp.recipient_name),
-                flex_in("monerium-rec-country-in", 96., &inp.recipient_country),
-                flex_in("monerium-rec-iban-in", 210., &inp.recipient_iban),
+                f_in("monerium-rec-name-in", 180., &inp.recipient_name),
+                f_in("monerium-rec-country-in", 96., &inp.recipient_country),
+                f_in("monerium-rec-iban-in", 210., &inp.recipient_iban),
             ]);
             r.strip([
-                flex_in("monerium-eur-amt-in", 140., &inp.eur_amount),
-                flex_in("monerium-memo-in", 220., &inp.memo),
+                f_in("monerium-eur-amt-in", 140., &inp.eur_amount),
+                f_in("monerium-memo-in", 220., &inp.memo),
             ]);
         }
 
-        let (tone, title, body) = mon_posture_banner(t_ok, use_tor, &panel.policy.detail);
+        let (v_tone, title, body) = posture_banner(t_ok, use_tor, &panel.policy.detail);
+        let tone = map_pack_tone(v_tone);
         let needs_rel = snap.is_some_and(|s| s.journal.intents.iter().any(|i| i.needs_release()));
         let rel = Some(
             "Check storage and reopen Cloak. The original order will not be sent again.".into(),
@@ -1797,7 +1749,10 @@ impl WorkspaceWindow {
             ));
         }
         if let Some(inp) = &m.inputs {
-            r.strip([flex_in("monerium-order-sig-in", 280., &inp.order_sig)]);
+            r.strip([
+                UiSurface::flex_input("monerium-order-sig-in", 280., &inp.order_sig, busy)
+                    .into_any_element(),
+            ]);
         }
 
         let tone = if prepared.environment.is_production() {
@@ -1806,17 +1761,21 @@ impl WorkspaceWindow {
             PrivacyBadgeTone::PrivateCloud
         };
         let close_cb = cx.listener(|t, _, _, cx| t.run_monerium_act(A::CloseReview, cx));
-        let risks = prev.risks.iter().map(|f| {
-            let t = match f.severity {
-                RiskSev::Critical => Tone::ErrorRed,
-                RiskSev::Caution => Tone::SecurityOrange,
-                RiskSev::Info => Tone::Neutral,
-            };
-            PostureBanner::new(t, f.title.clone())
-                .body(f.detail.clone())
-                .render(cx)
-                .into_any_element()
-        });
+        let risks = prev
+            .risks
+            .iter()
+            .map(|f| {
+                let t = match f.severity {
+                    RiskSev::Critical => Tone::ErrorRed,
+                    RiskSev::Caution => Tone::SecurityOrange,
+                    RiskSev::Info => Tone::Neutral,
+                };
+                PostureBanner::new(t, f.title.clone())
+                    .body(f.detail.clone())
+                    .render(cx)
+                    .into_any_element()
+            })
+            .collect();
         let ack_rows: [(bool, usize, &'static str, &'static str); 3] = [
             (
                 true,
@@ -1838,9 +1797,10 @@ impl WorkspaceWindow {
             ),
         ];
         let ack_vals = [m.review_verified_ack, m.review_risk_ack, m.review_prod_ack];
-        let checks = v_flex()
-            .gap_1p5()
-            .children(ack_rows.into_iter().filter(|a| a.0).map(|(_, k, id, lbl)| {
+        let checks = ack_rows
+            .into_iter()
+            .filter(|a| a.0)
+            .map(|(_, k, id, lbl)| {
                 let cb = cx.listener(move |t, c, _, cx| {
                     t.pf_update(cx, |s| match k {
                         0 => s.monerium.review_verified_ack = *c,
@@ -1848,8 +1808,9 @@ impl WorkspaceWindow {
                         _ => s.monerium.review_prod_ack = *c,
                     })
                 });
-                UiSurface::checkbox(id, lbl, ack_vals[k], busy, cb)
-            }));
+                UiSurface::checkbox(id, lbl, ack_vals[k], busy, cb).into_any_element()
+            })
+            .collect();
         let ready = can_submit_live
             && !busy
             && m.review_acks_satisfied(self.session.read(cx).policy_epoch)
@@ -1875,17 +1836,25 @@ impl WorkspaceWindow {
         let bar = ActionBar::new("monerium-clear-sign-actions")
             .secondary(close_b)
             .primary(sub_btn);
-        let ttl = format!("ERC-7730 Clear-Sign Review · {}", prev.action);
-        let fields = UiSurface::group_rows("monerium-clear-sign-fields", r.v, cx);
-        let cid = "monerium-clear-sign-card";
-        let xid = "monerium-clear-sign-header-close";
-        ConfirmSheet::clear_sign(cid, ttl, xid, close_cb)
-            .posture(prepared.environment.display_name(), tone)
-            .extras(risks)
-            .extra(fields)
-            .extra(checks)
-            .action_bar(bar, cx)
-            .render(cx)
+        render_clear_sign_confirm_sheet(
+            ClearSignConfirmLayout {
+                id: "monerium-clear-sign-card",
+                title: format!("ERC-7730 Clear-Sign Review · {}", prev.action).into(),
+                subtitle: None,
+                close_id: "monerium-clear-sign-header-close",
+                posture: Some((prepared.environment.display_name(), tone)),
+                warning: None,
+                top_banners: risks,
+                fields_id: "monerium-clear-sign-fields",
+                fields: r.v,
+                after_fields: Vec::new(),
+                checks,
+                footer_banners: Vec::new(),
+            },
+            bar,
+            close_cb,
+            cx,
+        )
     }
 }
 

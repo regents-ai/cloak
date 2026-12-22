@@ -965,7 +965,7 @@ impl WorkspaceWindow {
             self.return_link = None;
         }
         if sphere == CloakSphere::PrivateFunds {
-            self.teardown_private_funds_lifecycle(true, cx);
+            self.teardown_private_funds_lifecycle(cx);
         }
         cx.notify();
     }

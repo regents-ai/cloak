@@ -12,11 +12,13 @@ default = [
     "pack-science-notebooks",
     "pack-work-markets",
     "pack-p2p-serving",
+    "pack-private-crypto",
     "pack-regents-network",
 ]
 pack-science-notebooks = ["dep:cloak-pack-science-notebooks"]
-pack-work-markets = ["dep:cloak-pack-work-markets"]
-pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
+pack-work-markets = ["dep:cloak-pack-work-markets", "cloak-desktop-service/pack-work-markets"]
+pack-p2p-serving = ["dep:cloak-pack-p2p-serving", "cloak-desktop-service/pack-p2p-serving"]
+pack-private-crypto = ["dep:cloak-pack-private-crypto", "cloak-desktop-service/pack-private-crypto"]
 pack-regents-network = ["dep:cloak-pack-regents-network"]
 # Dev-only offline fixture pilot mode. Unreachable in production builds without this feature.
 fixture-pilot = [
@@ -31,6 +33,7 @@ chrono.workspace = true
 cloak-core.workspace = true
 cloak-desktop-service = { path = "../cloak-desktop-service" }
 cloak-pack-p2p-serving = { workspace = true, optional = true }
+cloak-pack-private-crypto = { workspace = true, optional = true }
 cloak-pack-regents-network = { workspace = true, optional = true }
 cloak-pack-science-notebooks = { workspace = true, optional = true }
 cloak-pack-sdk.workspace = true

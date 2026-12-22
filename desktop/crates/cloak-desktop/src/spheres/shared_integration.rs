@@ -35,6 +35,7 @@ use crate::state::AbortSlot;
 /// Explicit domain posture badges so Private Funds never substitutes Cloud `token_tor`.
 pub(crate) const PRIVATE_FUNDS_TOR_BADGE: (&str, PrivacyBadgeTone) =
     ("Tor Mandatory", PrivacyBadgeTone::AnonymousTor);
+#[cfg(feature = "pack-regents-network")]
 pub(crate) const REGENTS_ONLINE_BADGE: (&str, PrivacyBadgeTone) =
     ("Regents Online", PrivacyBadgeTone::Neutral);
 
@@ -114,6 +115,7 @@ pub(crate) fn session_fence_matches(
         && now.policy_epoch == epoch
 }
 
+#[cfg(feature = "pack-regents-network")]
 pub(crate) fn spawn_slot_tokio<V: 'static, T: Send + 'static>(
     view: &mut V,
     cx: &mut Context<V>,
@@ -356,6 +358,7 @@ pub(crate) fn nonempty_json_str(value: &Value) -> Option<&str> {
     value.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
+#[cfg(feature = "pack-regents-network")]
 pub(crate) fn format_countdown_secs(secs: i64) -> String {
     let s = secs.max(0);
     format!("{}m {:02}s", s / 60, s % 60)

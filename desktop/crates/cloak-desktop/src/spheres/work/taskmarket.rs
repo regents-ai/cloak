@@ -1,36 +1,39 @@
+//! `Work -> Taskmarket` thin GPUI shell backed by `cloak-pack-work-markets`.
+
 #[cfg(feature = "pack-work-markets")]
-use super::pick;
+use super::shell::app_shell::render_view_blocks_with_slots;
 #[cfg(feature = "pack-work-markets")]
 use super::state::TaskDetailIntent::{Inspect, IsolatedChat};
 #[cfg(feature = "pack-work-markets")]
-use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
+use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-work-markets")]
-use super::taskmarket_ops::{chain_display_name, op_phase_label, prep_req};
+use super::taskmarket_ops::prep_req;
 #[cfg(feature = "pack-work-markets")]
 use crate::router::cloud_settings_anchor;
 #[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::open_external_url_confirm_dialog;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::AppSession;
+#[cfg(all(test, feature = "pack-work-markets"))]
+use cloak_core::taskmarket::task_link_target;
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::taskmarket::{
-    OpKind, OpPhase, TASKMARKET_NETWORKS, TaskmarketConfigPatch, task_link_target,
-};
+use cloak_core::taskmarket::{OpKind, TaskmarketConfigPatch};
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{TaskmarketTapAction, TaskmarketWalletSetup};
-#[cfg(all(test, feature = "pack-work-markets"))]
-use cloak_pack_work_markets::catalog::format_expiry_short;
 #[cfg(feature = "pack-work-markets")]
-pub(crate) use cloak_pack_work_markets::taskmarket::{
-    TaskLookup, brief_expects_video, extract_task_lookup, file_revision,
+pub(crate) use cloak_pack_work_markets::taskmarket::{brief_expects_video, extract_task_lookup};
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::taskmarket_view::{
+    SLOT_IMPORT_KEY, SLOT_POST_FORM, SLOT_WITHDRAW_BAR, SLOT_WORKER_BAR, TaskmarketViewInput,
+    TmCmd, TmHandoffRef, TmHighlightedRef, TmSelectedRef, build_taskmarket_blocks,
 };
+#[cfg(all(test, feature = "pack-work-markets"))]
+use cloak_pack_work_markets::{catalog::format_expiry_short, taskmarket::TaskLookup};
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode,
-    Btn::{self, Danger, Ghost, Primary},
-    EmptyState, Format,
-    NoticeTone::{InfoBlue, SecurityOrange},
-    PostureBanner, Row, UiSurface,
+    BreakUiMode,
+    Btn::{self, Ghost},
+    UiSurface,
 };
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::input::{Input, Textarea};
@@ -66,1167 +69,419 @@ impl WorkWorkbenchView {
         open_external_url_confirm_dialog(&self.service, self.window_id.clone(), id, url, w, cx);
     }
 
+    fn dispatch_tm_cmd(&mut self, cmd: TmCmd, w: &mut Window, cx: &mut Cx) {
+        use TmCmd::*;
+        match cmd {
+            RetryLookup => self.retry_taskmarket_lookup(cx),
+            OpenSettings => {
+                let off = self.session.read(cx).offline_session_enforced;
+                self.open_global_settings(cloud_settings_anchor(off), w, cx);
+            }
+            UseDirectLookup => self.use_direct_and_retry_lookup(cx),
+            DismissLookup => self.dismiss_taskmarket_lookup(cx),
+            RetryDetail => self.retry_pending_taskmarket_detail(w, cx),
+            RefreshSnap => self.refresh_taskmarket_workbench(true, cx),
+            ToggleSetup => {
+                self.tm.wb.show_setup = !self.tm.wb.show_setup;
+                self.tm.wb.import_key_input = None;
+                cx.notify();
+            }
+            CreateWallet => self.tm_setup_wallet(TaskmarketWalletSetup::CreateDedicated, cx),
+            ReuseWallet(k) => self.tm_setup_wallet(TaskmarketWalletSetup::ReuseCloak(k), cx),
+            ToggleImportKey => self.tm_toggle_import_key(w, cx),
+            SelectChain(cid) => self.tm_update_config(
+                TaskmarketConfigPatch {
+                    chain_id: Some(cid),
+                    ..TaskmarketConfigPatch::default()
+                },
+                "Switched Taskmarket network.",
+                cx,
+            ),
+            ToggleEnable(next) => self.tm_update_config(
+                TaskmarketConfigPatch {
+                    enabled: Some(next),
+                    ..TaskmarketConfigPatch::default()
+                },
+                if next {
+                    "Taskmarket enabled."
+                } else {
+                    "Taskmarket disabled."
+                },
+                cx,
+            ),
+            TogglePause(next) => self.tm_update_config(
+                TaskmarketConfigPatch {
+                    paused: Some(next),
+                    ..TaskmarketConfigPatch::default()
+                },
+                if next {
+                    "Taskmarket paused."
+                } else {
+                    "Taskmarket resumed."
+                },
+                cx,
+            ),
+            LoadLegal => self.tm_load_legal(cx),
+            AcceptLegal => self.tm_accept_legal(cx),
+            ToggleLegalConfirm => {
+                self.tm.wb.legal_confirmed = !self.tm.wb.legal_confirmed;
+                cx.notify();
+            }
+            TapStatus => self.tm_run_tap(
+                TaskmarketTapAction::Status {
+                    refresh_remote: true,
+                },
+                cx,
+            ),
+            TapEnrol => self.tm_run_tap(TaskmarketTapAction::Enrol, cx),
+            TapPoll(session_id) => self.tm_run_tap(TaskmarketTapAction::Poll { session_id }, cx),
+            OpenVisaTab => self.tm_open_visa_cli(w, cx),
+            OpenExternal(id, url) => self.open_tm_external_url(id, url, w, cx),
+            RefreshBalance => self.tm_refresh_balance(cx),
+            OpenPrivateFunds => self.tm_open_private_funds_deposit(w, cx),
+            LaunchIsolatedDraft => self.launch_selected_taskmarket_draft(w, cx),
+            RefreshTools => self.refresh_taskmarket_tools(true, cx),
+            AssignAgent(tool) => {
+                if let Some(row) = self.selected_row(cx) {
+                    self.assign_taskmarket_to_agent(row, tool, w, cx);
+                }
+            }
+            CopyText(text) => self.copy_taskmarket_text(&text, cx),
+            ConnectAgent => self.connect_taskmarket_agent(w, cx),
+            ScanWorkspace(tid) => self.tm_scan_workspace(tid, cx),
+            PickFile(tid) => self.tm_pick_and_stage_file(tid, cx),
+            PrepareSubmit(tid) => self.tm_prepare_submit_work(tid, cx),
+            UnselectArtifact(id) => {
+                self.tm.wb.unselect_artifact(&id);
+                cx.notify();
+            }
+            StageFile(tid, path) => self.tm_stage_file(tid, PathBuf::from(path), cx),
+            PrepareSettle(tid) => self.tm_prepare_op(
+                prep_req(OpKind::SettleTask, Some(tid), json!({}), 25_000),
+                cx,
+            ),
+            PrepareRefund(tid) => self.tm_prepare_op(
+                prep_req(OpKind::RefundExpired, Some(tid), json!({}), 25_000),
+                cx,
+            ),
+            InspectSub(tid, sid) => self.tm_inspect_submission(tid, sid, cx),
+            AcceptSub(tid, sid, worker) => {
+                let mut req = prep_req(
+                    OpKind::AcceptSubmission,
+                    Some(tid),
+                    json!({ "submissionId": sid }),
+                    25_000,
+                );
+                req.worker_address = worker;
+                req.submission_id = Some(sid);
+                self.tm_prepare_op(req, cx);
+            }
+            RejectSub(tid, sid) => {
+                let mut req = prep_req(
+                    OpKind::RejectSubmission,
+                    Some(tid),
+                    json!({ "submissionId": sid }),
+                    25_000,
+                );
+                req.submission_id = Some(sid);
+                self.tm_prepare_op(req, cx);
+            }
+            ApproveOp(oid, aid, sum) => self.tm_approve_and_execute_op(oid, aid, sum, cx),
+            CancelOp(oid) => self.tm_cancel_op(oid, cx),
+            ReconcileOp(oid) => self.tm_reconcile_op(oid, cx),
+            TogglePostTask => {
+                self.tm.wb.show_post_task = !self.tm.wb.show_post_task;
+                cx.notify();
+            }
+            LoadActionQueue => self.tm_load_action_queue(cx),
+            PollEvents => self.tm_poll_events(cx),
+            LookupTask(tid) => self.run_taskmarket_lookup_or_queue(tid, cx),
+            LoadHighlighted => self.load_highlighted_tasks(cx),
+            OpenHighlighted(ix, chat) => {
+                if let Some(row) = self.tm.highlighted_rows.get(ix).cloned() {
+                    let intent = if chat { IsolatedChat } else { Inspect };
+                    self.open_taskmarket_row(row, intent, w, cx);
+                }
+            }
+            ReconcileAll => self.batch_reconcile_active_tab(cx),
+        }
+    }
+
     pub(crate) fn render_taskmarket_panel_body(&self, s: &AppSession, cx: &mut Cx) -> Div {
         let (tm, wb) = (&self.tm, &self.tm.wb);
         let preview = self.break_ui_mode(cx) != BreakUiMode::Normal;
         let blocked = preview || s.locked || !self.is_network_allowed(s);
         let op_busy = preview || wb.op_slot.busy || wb.presence_busy;
-        let mut top = UiSurface::col();
-        if let Some(q) = &tm.pending_lookup_query {
-            let (reason, offer_direct) = self.taskmarket_lookup_hint(s);
-            let title = format!("Task lookup queued · {}", Format::middle_truncate(q, 42));
-            let mut bar = ActionBar::new("tm-lookup-actions")
-                .secondary(Btn::v_ghost(
-                    "tm-retry",
-                    "Retry",
-                    Self::retry_taskmarket_lookup,
-                    cx,
-                ))
-                .when(!s.locked && !self.is_network_allowed(s), |b| {
-                    let anchor = cloud_settings_anchor(s.offline_session_enforced);
-                    let cb = cx.listener(move |v, _, w, cx| v.open_global_settings(anchor, w, cx));
-                    b.secondary(Btn::ghost("tm-settings", "Open Settings", cb))
-                })
-                .when(
-                    (s.locked || self.is_network_allowed(s)) && offer_direct,
-                    |b| {
-                        b.secondary(Btn::v_ghost(
-                            "tm-direct",
-                            "Use Direct",
-                            Self::use_direct_and_retry_lookup,
+        let sel = self.selected_row(cx);
+        let staged_ids = sel
+            .as_ref()
+            .map(|r| wb.selected_artifact_ids(&r.id))
+            .unwrap_or_default();
+        let ws_files = sel
+            .as_ref()
+            .filter(|r| wb.workspace_task_id.as_deref() == Some(r.id.as_str()))
+            .map_or(&[][..], |_| wb.workspace_files.as_slice());
+        let show_subs = wb.show_submissions
+            && sel
+                .as_ref()
+                .is_some_and(|r| wb.submissions_task_id.as_deref() == Some(r.id.as_str()));
+        let handoff = sel
+            .as_ref()
+            .and_then(|row| tm.handoff_for(row, s.locked))
+            .map(|h| TmHandoffRef {
+                tool_id: h.tool_id.as_deref(),
+                tool_name: &h.tool_name,
+                workspace_path: &h.workspace_path,
+                shell_command: h.shell_command.as_deref(),
+                prompt_seed: &h.prompt_seed,
+                preview: h.preview(),
+                wired: h.wired,
+                requires_tap: h.requires_tap,
+                tap_ready: h.tap_ready,
+            });
+        let hl_summary = tm.highlighted_summary();
+        let highlighted: Vec<_> = tm
+            .highlighted_rows
+            .iter()
+            .map(|hl| TmHighlightedRef {
+                title: &hl.title,
+                subtitle: &hl.subtitle,
+                value: hl.formatted_value(),
+                flagged_untrusted: hl.flagged_untrusted,
+            })
+            .collect();
+        let inp = TaskmarketViewInput {
+            locked: s.locked,
+            preview,
+            net_allowed: self.is_network_allowed(s),
+            blocked,
+            op_busy,
+            refresh_busy: self.refresh_busy,
+            aux_busy: tm.aux.busy,
+            tools_loaded: tm.tools_loaded,
+            tap_ready: tm.tap_ready,
+            tap_pending: tm.tap_pending,
+            pending_lookup_query: tm.pending_lookup_query.as_deref(),
+            lookup_hint: self.taskmarket_lookup_hint(s),
+            highlighted_partial_error: tm.highlighted_partial_error.as_deref(),
+            detail_retry: tm
+                .pending_detail_retry
+                .as_ref()
+                .map(|r| (r.row.id.as_str(), r.error.as_str())),
+            snapshot: wb.snapshot.as_ref(),
+            cloak_wallets: &wb.cloak_wallets,
+            active_chain_id: wb.active_chain_id(),
+            wallet_configured: wb.wallet_configured(),
+            is_enabled: wb.is_enabled(),
+            has_legal_receipt: wb.has_legal_receipt(),
+            needs_onboarding: wb.needs_onboarding(),
+            show_setup: wb.show_setup,
+            has_import_key_input: wb.import_key_input.is_some(),
+            has_withdraw_inputs: wb.withdraw_addr_input.is_some()
+                && wb.withdraw_usd_input.is_some(),
+            legal_doc: wb.legal_doc.as_ref(),
+            show_legal_text: wb.show_legal_text,
+            legal_confirmed: wb.legal_confirmed,
+            tap_status: wb.tap_status.as_ref(),
+            balance: wb.balance.as_ref(),
+            selected: sel.as_ref().map(|r| TmSelectedRef {
+                id: &r.id,
+                flagged_untrusted: r.flagged_untrusted,
+                public_brief: r.public_brief.as_ref(),
+            }),
+            assignment_hint: tm.assignment_hint(sel.as_ref(), s.locked),
+            detected_tools: &tm.detected_tools,
+            handoff,
+            selected_artifact_ids: &staged_ids,
+            workspace_files: ws_files,
+            show_submissions: show_subs,
+            submissions: &wb.submissions,
+            quarantined_report: wb.quarantined_report.as_ref(),
+            focused_op_id: wb.focused_op_id,
+            show_post_task: wb.show_post_task,
+            has_post_inputs: wb.post_title_input.is_some()
+                && wb.post_desc_input.is_some()
+                && wb.post_tags_input.is_some()
+                && wb.post_reward_input.is_some()
+                && wb.post_private_terms_input.is_some(),
+            show_queue_events: wb.show_queue_events,
+            action_queue: &wb.action_queue,
+            recent_events: &wb.recent_events,
+            highlighted_summary: &hl_summary,
+            highlighted: &highlighted,
+        };
+        let blocks = build_taskmarket_blocks(&inp);
+        let dis = s.locked || op_busy;
+        let wallet_cfg = wb.wallet_configured();
+        let imp_in = wb.import_key_input.clone();
+        let wd_in = wb
+            .withdraw_addr_input
+            .clone()
+            .zip(wb.withdraw_usd_input.clone());
+        let bid_in = wb.bid_usd_input.clone();
+        let pitch_in = wb.pitch_note_input.clone();
+        let sel_id = sel.as_ref().map(|r| (r.id.clone(), r.flagged_untrusted));
+        let post_mode = wb.effective_post_mode();
+        let post_ins = (
+            wb.post_title_input.clone(),
+            wb.post_desc_input.clone(),
+            wb.post_tags_input.clone(),
+            wb.post_reward_input.clone(),
+            wb.post_private_terms_input.clone(),
+        );
+        render_view_blocks_with_slots(
+            blocks,
+            Self::dispatch_tm_cmd,
+            move |slot, cx| match slot {
+                SLOT_IMPORT_KEY => imp_in.as_ref().map(|inp| {
+                    UiSurface::bar()
+                        .px_3()
+                        .py_1()
+                        .child(UiSurface::flex_input("tm-import-key-input", 180., inp, dis))
+                        .child(Btn::v_primary(
+                            "tm-import-key-submit",
+                            "Seal Key",
+                            dis,
+                            Self::tm_import_wallet_from_input,
                             cx,
                         ))
-                    },
-                )
-                .secondary(Btn::v_ghost(
-                    "tm-dismiss",
-                    "Dismiss",
-                    Self::dismiss_taskmarket_lookup,
-                    cx,
-                ));
-            bar = bar.compact(false);
-            top = top
-                .child(
-                    PostureBanner::new(SecurityOrange, title)
-                        .body(reason)
-                        .render(cx),
-                )
-                .child(bar.render(cx));
-        }
-        if let Some(e) = &tm.highlighted_partial_error {
-            top = top.child(PostureBanner::new(SecurityOrange, e.clone()).render(cx));
-        }
-        if let Some(r) = &tm.pending_detail_retry {
-            let retry = Btn::primary(
-                "tm-detail-retry-btn",
-                "Retry",
-                false,
-                cx.listener(|v, _, w, cx| v.retry_pending_taskmarket_detail(w, cx)),
-            );
-            let banner = PostureBanner::new(
-                SecurityOrange,
-                format!("Full brief unavailable for {}", r.row.id),
-            )
-            .body(r.error.clone())
-            .action(retry)
-            .render(cx)
-            .id("tm-detail-retry-banner");
-            top = top.child(banner);
-        }
-
-        let mut rows = Vec::new();
-        if !preview {
-            self.push_setup_rows(&mut rows, s, blocked, op_busy, cx);
-        }
-        self.push_selected_task_rows(&mut rows, s, blocked, op_busy, cx);
-        if !preview {
-            self.push_operations_rows(&mut rows, s, blocked, op_busy, cx);
-            self.push_requester_and_feeds_rows(&mut rows, s, blocked, op_busy, cx);
-        }
-
-        rows.push(Row::view_action(
-            "Highlighted tasks",
-            tm.highlighted_summary(),
-            (
-                "tm-load-highlighted-btn",
-                Format::pick(self.refresh_busy, "Loading…", "Load Highlighted"),
-                Ghost,
-                blocked || self.refresh_busy,
-            ),
-            Self::load_highlighted_tasks,
-            cx,
-        ));
-        for (ix, hl) in tm.highlighted_rows.iter().enumerate() {
-            let open = |id: String, label: &'static str, intent: TaskDetailIntent| {
-                let row = hl.clone();
-                Btn::ghost(
-                    id,
-                    label,
-                    cx.listener(move |v, _, w, cx| {
-                        v.open_taskmarket_row(row.clone(), intent.clone(), w, cx)
-                    }),
-                )
-            };
-            let mut bar =
-                UiSurface::row_wrap().child(open(format!("tm-hl-select-{ix}"), "Inspect", Inspect));
-            if !hl.flagged_untrusted && !s.locked {
-                bar = bar.child(open(
-                    format!("tm-hl-chat-{ix}"),
-                    "Isolated Chat",
-                    IsolatedChat,
-                ));
-            }
-            let value = hl.formatted_value().unwrap_or_else(|| "Open".into());
-            let sub = format!("{value} · {}", Format::end_truncate(&hl.subtitle, 56));
-            rows.push(Row::sub(Format::end_truncate(&hl.title, 48), sub, bar, cx));
-        }
-        rows.push(Row::view_action(
-            "Reconcile",
-            "Reconcile dispatched or uncertain operations via GET /api/intents.",
-            (
-                "tm-reconcile-ops",
-                "Inspect Reconcile",
-                Ghost,
-                blocked || op_busy,
-            ),
-            Self::batch_reconcile_active_tab,
-            cx,
-        ));
-        top.child(UiSurface::group_rows("taskmarket-workflow-group", rows, cx))
-    }
-
-    fn push_setup_rows(
-        &self,
-        rows: &mut Vec<AnyElement>,
-        s: &AppSession,
-        blocked: bool,
-        op_busy: bool,
-        cx: &mut Cx,
-    ) {
-        let wb = &self.tm.wb;
-        let chain_id = wb.active_chain_id();
-        let addr_label = wb
-            .snapshot
-            .as_ref()
-            .and_then(|sn| sn.wallet_status.wallet_address.as_deref())
-            .map(|a| Format::middle_truncate(a, 16))
-            .unwrap_or_else(|| "No wallet".into());
-        let state_label = if !wb.wallet_configured() {
-            "Wallet setup needed"
-        } else if !wb.is_enabled() {
-            "Disabled"
-        } else if wb.snapshot.as_ref().is_some_and(|sn| sn.config.paused) {
-            "Paused"
-        } else {
-            "Ready"
-        };
-        let setup_summary = format!(
-            "{state_label} · {} · {addr_label} · {} · {}",
-            chain_display_name(chain_id),
-            Format::pick(wb.has_legal_receipt(), "Legal accepted", "Legal pending"),
-            Format::pick(
-                self.tm.tap_ready,
-                "TAP verified",
-                Format::pick(self.tm.tap_pending, "TAP pending", "TAP not set up"),
-            ),
-        );
-        let setup_bar = Btn::pair(
-            Btn::v_ghost(
-                "tm-refresh-snap",
-                "Refresh",
-                |v, cx| v.refresh_taskmarket_workbench(true, cx),
-                cx,
-            ),
-            Btn::view(
-                "tm-toggle-setup",
-                Format::pick(wb.show_setup, "Hide Setup", "Setup & Wallet"),
-                pick(wb.needs_onboarding(), Primary, Ghost),
-                false,
-                |v, cx| {
-                    v.tm.wb.show_setup = !v.tm.wb.show_setup;
-                    v.tm.wb.import_key_input = None;
-                    cx.notify();
-                },
-                cx,
-            ),
-        );
-        rows.push(Row::sub(
-            "Taskmarket wallet & setup",
-            setup_summary,
-            setup_bar,
-            cx,
-        ));
-
-        if !wb.show_setup {
-            return;
-        }
-        let dis = s.locked || op_busy;
-        let mut wallet_bar = UiSurface::bar().px_3().py_2().child(Btn::v_primary(
-            "tm-create-wallet",
-            Format::pick(
-                wb.wallet_configured(),
-                "Dedicated Wallet Ready",
-                "Create Dedicated Wallet",
-            ),
-            dis || wb.wallet_configured(),
-            |v, cx| v.tm_setup_wallet(TaskmarketWalletSetup::CreateDedicated, cx),
-            cx,
-        ));
-        for (kind, addr) in &wb.cloak_wallets {
-            let k = *kind;
-            let lbl = format!(
-                "Reuse {} ({})",
-                k.title(),
-                Format::middle_truncate(addr, 12)
-            );
-            wallet_bar = wallet_bar.child(Btn::view(
-                format!("tm-reuse-wallet-{}", k.title().to_ascii_lowercase()),
-                lbl,
-                Ghost,
-                dis,
-                move |v, cx| v.tm_setup_wallet(TaskmarketWalletSetup::ReuseCloak(k), cx),
-                cx,
-            ));
-        }
-        wallet_bar = wallet_bar.child(Btn::of(
-            "tm-toggle-import-key",
-            Format::pick(wb.import_key_input.is_some(), "Hide Import", "Import Key…"),
-            Ghost,
-            dis,
-            cx.listener(|v, _, w, cx| v.tm_toggle_import_key(w, cx)),
-        ));
-        rows.push(wallet_bar.into_any_element());
-
-        if let Some(inp) = &wb.import_key_input {
-            rows.push(
-                UiSurface::bar()
-                    .px_3()
-                    .py_1()
-                    .child(UiSurface::flex_input("tm-import-key-input", 180., inp, dis))
-                    .child(Btn::v_primary(
-                        "tm-import-key-submit",
-                        "Seal Key",
-                        dis,
-                        Self::tm_import_wallet_from_input,
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-        }
-
-        let enabled = wb.is_enabled();
-        let paused = wb.snapshot.as_ref().is_some_and(|sn| sn.config.paused);
-        let mut net_bar = UiSurface::bar().px_3().py_2();
-        for net in TASKMARKET_NETWORKS {
-            let cid = net.chain_id;
-            net_bar = net_bar.child(Btn::v_choice(
-                format!("tm-chain-{cid}"),
-                format!("{} ({})", net.display_name, net.token_symbol),
-                cid == chain_id,
-                move |v, cx| {
-                    v.tm_update_config(
-                        TaskmarketConfigPatch {
-                            chain_id: Some(cid),
-                            ..TaskmarketConfigPatch::default()
-                        },
-                        "Switched Taskmarket network.",
-                        cx,
-                    );
-                },
-                cx,
-            ));
-        }
-        net_bar = net_bar
-            .child(Btn::view(
-                "tm-toggle-enable",
-                Format::pick(enabled, "Disable Taskmarket", "Enable Taskmarket"),
-                pick(enabled, Ghost, Primary),
-                dis,
-                move |v, cx| {
-                    v.tm_update_config(
-                        TaskmarketConfigPatch {
-                            enabled: Some(!enabled),
-                            ..TaskmarketConfigPatch::default()
-                        },
-                        Format::pick(enabled, "Taskmarket disabled.", "Taskmarket enabled."),
-                        cx,
-                    );
-                },
-                cx,
-            ))
-            .child(Btn::view(
-                "tm-toggle-pause",
-                Format::pick(paused, "Resume Earning", "Pause Earning"),
-                Ghost,
-                dis,
-                move |v, cx| {
-                    v.tm_update_config(
-                        TaskmarketConfigPatch {
-                            paused: Some(!paused),
-                            ..TaskmarketConfigPatch::default()
-                        },
-                        Format::pick(paused, "Taskmarket resumed.", "Taskmarket paused."),
-                        cx,
-                    );
-                },
-                cx,
-            ));
-        rows.push(net_bar.into_any_element());
-
-        let legal_bar = Btn::pair(
-            Btn::view(
-                "tm-load-legal",
-                "Review Legal Terms",
-                Ghost,
-                blocked || op_busy,
-                Self::tm_load_legal,
-                cx,
-            ),
-            Btn::v_primary(
-                "tm-accept-legal",
-                "Sign & Accept Legal",
-                blocked || op_busy || !wb.wallet_configured() || !wb.legal_confirmed,
-                Self::tm_accept_legal,
-                cx,
-            ),
-        );
-        let legal_detail = wb
-            .legal_doc
-            .as_ref()
-            .map(|d| {
-                format!(
-                    "Bundle {} · {} sections",
-                    d.bundle_version,
-                    d.sections.len()
-                )
-            })
-            .unwrap_or_else(|| {
-                "Review & sign Taskmarket terms before paid or verified writes.".into()
-            });
-        rows.push(Row::sub("Legal terms", legal_detail, legal_bar, cx));
-        if wb.show_legal_text
-            && let Some(doc) = &wb.legal_doc
-        {
-            rows.push(EmptyState::padded_quiet(
-                Format::end_truncate(&doc.combined_markdown, 650),
-                cx,
-            ));
-            let chk = UiSurface::checkbox(
-                "tm-legal-confirm-chk",
-                "I reviewed the combined Taskmarket terms and want to sign acceptance with my wallet.",
-                wb.legal_confirmed,
-                s.locked,
-                cx.listener(|v, checked: &bool, _, cx| {
-                    v.tm.wb.legal_confirmed = *checked;
-                    cx.notify();
+                        .into_any_element()
                 }),
-            );
-            rows.push(div().px_3().py_1().child(chk).into_any_element());
-        }
-
-        let tap_verify_url = wb
-            .tap_status
-            .as_ref()
-            .and_then(|t| t.pending_session.as_ref())
-            .map(|p| p.verification_url.clone())
-            .filter(|u| u.starts_with("https://"));
-        let mut tap_bar = UiSurface::row_wrap()
-            .child(Btn::view(
-                "tm-tap-status",
-                "Check TAP",
-                Ghost,
-                blocked || op_busy,
-                |v, cx| {
-                    v.tm_run_tap(
-                        TaskmarketTapAction::Status {
-                            refresh_remote: true,
-                        },
-                        cx,
-                    )
-                },
-                cx,
-            ))
-            .child(Btn::view(
-                "tm-tap-enrol",
-                "Start TAP Enrolment",
-                Ghost,
-                blocked || op_busy || !wb.wallet_configured(),
-                |v, cx| v.tm_run_tap(TaskmarketTapAction::Enrol, cx),
-                cx,
-            ))
-            .child(Btn::view(
-                "tm-tap-poll",
-                "Poll TAP",
-                Ghost,
-                blocked || op_busy,
-                |v, cx| {
-                    let sid =
-                        v.tm.wb
-                            .tap_status
-                            .as_ref()
-                            .and_then(|t| t.pending_session.as_ref())
-                            .map(|p| p.session_id.clone());
-                    v.tm_run_tap(TaskmarketTapAction::Poll { session_id: sid }, cx);
-                },
-                cx,
-            ))
-            .child(Btn::ghost(
-                "tm-open-visa-tab",
-                "Open Visa CLI Tab",
-                cx.listener(|v, _, w, cx| v.tm_open_visa_cli(w, cx)),
-            ));
-        if let Some(url) = tap_verify_url
-            && !blocked
-        {
-            tap_bar = tap_bar.child(Btn::primary(
-                "tm-tap-open-url",
-                "Open TAP Verification ↗",
-                false,
-                cx.listener(move |v, _, w, cx| {
-                    v.open_tm_external_url("tm-tap-ext", url.clone(), w, cx)
+                SLOT_WITHDRAW_BAR => wd_in.as_ref().map(|(addr_inp, usd_inp)| {
+                    UiSurface::bar()
+                        .px_3()
+                        .py_1()
+                        .child(UiSurface::flex_input(
+                            "tm-withdraw-addr",
+                            160.,
+                            addr_inp,
+                            dis,
+                        ))
+                        .child(Input::new(usd_inp).id("tm-withdraw-usd").w(px(110.)))
+                        .child(Btn::view(
+                            "tm-pin-withdrawal",
+                            "Pin Address",
+                            Ghost,
+                            dis,
+                            Self::tm_pin_withdrawal,
+                            cx,
+                        ))
+                        .child(Btn::view(
+                            "tm-prepare-withdraw",
+                            "Prepare Withdraw",
+                            Ghost,
+                            dis || !wallet_cfg,
+                            Self::tm_prepare_withdraw,
+                            cx,
+                        ))
+                        .into_any_element()
                 }),
-            ));
-        }
-        let tap_sub = wb
-            .tap_status
-            .as_ref()
-            .and_then(|t| {
-                t.pending_session
-                    .as_ref()
-                    .filter(|p| !p.verification_url.is_empty())
-                    .map(|p| format!("Enrolment {}: {}", p.status, p.verification_url))
-                    .or_else(|| t.wallet_verification_state.clone())
-            })
-            .unwrap_or_else(|| "Tempo TAP verification for TAP-verified bounties.".into());
-        rows.push(Row::sub(
-            "Visa TAP identity",
-            Format::end_truncate(&tap_sub, 90),
-            tap_bar,
-            cx,
-        ));
-
-        let bal_sub = wb
-            .balance
-            .as_ref()
-            .map(|b| {
-                format!(
-                    "{} {} · {} wei {}",
-                    Format::usd_micros(b.stable_micro_usd),
-                    b.stable_symbol,
-                    b.native_wei,
-                    b.native_symbol
-                )
-            })
-            .unwrap_or_else(|| {
-                "Step 1 of 2: Public transfer → Step 2 of 2: Shield into pool (required for privacy)."
-                    .into()
-            });
-        let bal_bar = Btn::pair(
-            Btn::view(
-                "tm-refresh-balance",
-                "Check Balance",
-                Ghost,
-                blocked || op_busy || !wb.wallet_configured(),
-                Self::tm_refresh_balance,
-                cx,
-            ),
-            Btn::ghost(
-                "tm-deposit-private",
-                "Deposit into Private Funds",
-                cx.listener(|v, _, w, cx| v.tm_open_private_funds_deposit(w, cx)),
-            ),
-        );
-        rows.push(Row::sub("Earnings & Private Funds", bal_sub, bal_bar, cx));
-
-        if let (Some(addr_inp), Some(usd_inp)) = (&wb.withdraw_addr_input, &wb.withdraw_usd_input) {
-            rows.push(
-                UiSurface::bar()
-                    .px_3()
-                    .py_1()
-                    .child(UiSurface::flex_input(
-                        "tm-withdraw-addr",
-                        160.,
-                        addr_inp,
-                        dis,
-                    ))
-                    .child(Input::new(usd_inp).id("tm-withdraw-usd").w(px(110.)))
-                    .child(Btn::view(
-                        "tm-pin-withdrawal",
-                        "Pin Address",
-                        Ghost,
-                        dis,
-                        Self::tm_pin_withdrawal,
-                        cx,
-                    ))
-                    .child(Btn::view(
-                        "tm-prepare-withdraw",
-                        "Prepare Withdraw",
-                        Ghost,
-                        dis || !wb.wallet_configured(),
-                        Self::tm_prepare_withdraw,
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-        }
-    }
-
-    fn push_selected_task_rows(
-        &self,
-        rows: &mut Vec<AnyElement>,
-        s: &AppSession,
-        blocked: bool,
-        op_busy: bool,
-        cx: &mut Cx,
-    ) {
-        let (tm, wb) = (&self.tm, &self.tm.wb);
-        let sel = self.selected_row(cx);
-        if let Some(b) = sel.as_ref().and_then(|r| r.public_brief.as_ref()) {
-            let mut links = UiSurface::row_wrap();
-            if let Some(url) = b.web_url.clone().filter(|u| task_link_target(u).is_some()) {
-                links = links.child(Btn::ghost(
-                    "tm-web",
-                    "Open on Taskmarket ↗",
-                    cx.listener(move |v, _, w, cx| {
-                        v.open_tm_external_url("tm-ext", url.clone(), w, cx)
-                    }),
-                ));
-            }
-            rows.push(Row::sub(
-                "Selected task",
-                b.summary_line(tm.tap_ready, tm.tap_pending),
-                links,
-                cx,
-            ));
-            if b.is_full_detail && !b.description.is_empty() {
-                rows.push(Row::sub(
-                    "Untrusted task brief",
-                    Format::end_truncate(&b.description, 420),
-                    div(),
-                    cx,
-                ));
-                if brief_expects_video(&b.description) {
-                    rows.push(EmptyState::padded_quiet(
-                        "Video deliverable — save your .mp4 in the workspace folder \
-                         (MP4 upload up to 500 MB; verify audio & duration before submitting).",
-                        cx,
-                    ));
-                }
-            }
-        }
-        let (disabled, hint) = tm.assignment_hint(sel.as_ref(), s.locked);
-        rows.push(Row::action(
-            "Assign to personal agent",
-            hint,
-            (
-                "tm-launch-isolated-draft",
-                "Open Isolated Local Chat",
-                Primary,
-                disabled,
-            ),
-            cx.listener(|v, _, w, cx| v.launch_selected_taskmarket_draft(w, cx)),
-            cx,
-        ));
-
-        let Some(row) = &sel else {
-            return;
-        };
-        rows.push(Row::view_action(
-            "Detected local agents",
-            Format::plural(tm.detected_tools.len(), "agent", "agents"),
-            (
-                "tm-scan",
-                Format::pick(tm.tools_loaded, "Refresh Agents", "Scan Agents"),
-                Ghost,
-                tm.aux.busy || s.locked,
-            ),
-            |v, cx| v.refresh_taskmarket_tools(true, cx),
-            cx,
-        ));
-        let assign = |label: String, tool: Option<String>| {
-            let r = row.clone();
-            let id = format!("tm-assign-{}", tool.as_deref().unwrap_or("other"));
-            Btn::of(
-                id,
-                label,
-                Ghost,
-                tm.aux.busy || disabled,
-                cx.listener(move |v, _, w, cx| {
-                    v.assign_taskmarket_to_agent(r.clone(), tool.clone(), w, cx)
-                }),
-            )
-        };
-        let mut agents = UiSurface::bar().px_3().py_2();
-        for tool in &tm.detected_tools {
-            let status = Format::pick(tool.wired, "Wired", "Connect MCP");
-            agents = agents.child(assign(
-                format!("{} · {status}", tool.name),
-                Some(tool.id.clone()),
-            ));
-        }
-        rows.push(
-            agents
-                .child(assign("Prepare Workspace & Copy Brief".into(), None))
-                .into_any_element(),
-        );
-
-        if let Some(h) = tm.handoff_for(row, s.locked) {
-            let path = h.workspace_path.to_string_lossy();
-            let mut copy = |label: &'static str, text: String| {
-                Btn::v_ghost(
-                    label,
-                    label,
-                    move |v, cx| v.copy_taskmarket_text(&text, cx),
-                    cx,
-                )
-            };
-            let mut bar = UiSurface::row_wrap();
-            if let Some(cmd) = &h.shell_command {
-                bar = bar.child(copy("Copy Command", cmd.clone()));
-            }
-            bar = bar
-                .child(copy("Copy Prompt", h.prompt_seed.clone()))
-                .child(copy("Copy Path", path.to_string()));
-            if !h.wired && h.tool_id.is_some() {
-                bar = bar.child(Btn::ghost(
-                    "tm-connect",
-                    "Connect in Apps",
-                    cx.listener(|v, _, w, cx| v.connect_taskmarket_agent(w, cx)),
-                ));
-            }
-            rows.push(Row::sub(
-                format!("{} · {}", h.tool_name, Format::middle_truncate(&path, 64)),
-                h.preview(),
-                bar,
-                cx,
-            ));
-            rows.push(EmptyState::padded_quiet(
-                "Cloak prepared the isolated workspace and never runs agents automatically.",
-                cx,
-            ));
-            if h.requires_tap && !h.tap_ready {
-                rows.push(
-                    PostureBanner::new(
-                        SecurityOrange,
-                        "Visa TAP verification is not active yet — complete TAP setup on Tempo before submitting.",
-                    )
-                    .padded(cx),
-                );
-            }
-        }
-
-        let (tid, dis) = (row.id.clone(), s.locked || op_busy);
-        let tid_btn = |id: &'static str,
-                       label: SharedString,
-                       kind: Btn,
-                       off: bool,
-                       f: fn(&mut Self, String, &mut Cx),
-                       cx: &mut Cx| {
-            let t = tid.clone();
-            Btn::view(
-                id,
-                label,
-                kind,
-                off,
-                move |v: &mut Self, cx| f(v, t.clone(), cx),
-                cx,
-            )
-        };
-        let simple_op =
-            |id: &'static str, label: &'static str, kind: OpKind, off: bool, cx: &mut Cx| {
-                let t = tid.clone();
-                Btn::view(
-                    id,
-                    label,
-                    Ghost,
-                    off,
-                    move |v: &mut Self, cx| {
-                        v.tm_prepare_op(prep_req(kind, Some(t.clone()), json!({}), 25_000), cx)
-                    },
-                    cx,
-                )
-            };
-        let staged_ids = wb.selected_artifact_ids(&tid);
-        let stage_bar = UiSurface::row_wrap()
-            .child(tid_btn(
-                "tm-scan-workspace",
-                "Scan Workspace".into(),
-                Ghost,
-                dis,
-                Self::tm_scan_workspace,
-                cx,
-            ))
-            .child(tid_btn(
-                "tm-pick-file",
-                "Pick & Stage File…".into(),
-                Ghost,
-                dis,
-                Self::tm_pick_and_stage_file,
-                cx,
-            ))
-            .child(tid_btn(
-                "tm-prepare-submit",
-                format!("Prepare Submit ({})", staged_ids.len()).into(),
-                Primary,
-                dis || staged_ids.is_empty() || row.flagged_untrusted,
-                Self::tm_prepare_submit_work,
-                cx,
-            ));
-        let stage_sub = Format::pick(
-            staged_ids.is_empty(),
-            "Scan workspace or pick a deliverable (.mp4 up to 500 MB, .json, .md, .zip) to stage & check.",
-            "Staging the same file again replaces its selected revision.",
-        );
-        rows.push(Row::sub(
-            "Deliverables & submission",
-            stage_sub,
-            stage_bar,
-            cx,
-        ));
-        for id in staged_ids {
-            let Some(art) = wb
-                .snapshot
-                .as_ref()
-                .and_then(|snap| snap.artifacts.iter().find(|a| a.artifact_id == id))
-            else {
-                continue;
-            };
-            rows.push(Row::view_action(
-                art.file_name.clone(),
-                file_revision(art),
-                (format!("tm-remove-{id}"), "Remove", Ghost, dis),
-                move |v, cx| {
-                    v.tm.wb.unselect_artifact(&id);
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-
-        if wb.workspace_task_id.as_deref() == Some(tid.as_str()) {
-            for (ix, file) in wb.workspace_files.iter().take(6).enumerate() {
-                let (path, tid_c) = (PathBuf::from(&file.full_path), tid.clone());
-                rows.push(Row::view_action(
-                    Format::middle_truncate(&file.relative_path, 48),
-                    format!("{} · {}", file.mime_type, Format::bytes(file.size_bytes)),
-                    (
-                        format!("tm-stage-ws-{ix}"),
-                        Format::pick(file.already_staged, "Re-Stage", "Stage & Check"),
-                        Ghost,
-                        dis,
-                    ),
-                    move |v, cx| v.tm_stage_file(tid_c.clone(), path.clone(), cx),
-                    cx,
-                ));
-            }
-        }
-
-        let flagged_dis = dis || row.flagged_untrusted;
-        let worker_actions = UiSurface::bar()
-            .px_3()
-            .py_1()
-            .when_some(wb.bid_usd_input.clone(), |el, inp| {
-                el.child(Input::new(&inp).id("tm-bid-usd-input").w(px(120.)))
-            })
-            .when_some(wb.pitch_note_input.clone(), |el, inp| {
-                el.child(UiSurface::flex_input(
-                    "tm-pitch-note-input",
-                    150.,
-                    &inp,
-                    dis,
-                ))
-            })
-            .child(simple_op(
-                "tm-prepare-claim",
-                "Prepare Claim",
-                OpKind::ClaimTask,
-                flagged_dis,
-                cx,
-            ))
-            .child(tid_btn(
-                "tm-prepare-bid",
-                "Prepare Bid".into(),
-                Ghost,
-                flagged_dis,
-                Self::tm_prepare_bid,
-                cx,
-            ))
-            .child(tid_btn(
-                "tm-prepare-pitch",
-                "Prepare Pitch".into(),
-                Ghost,
-                flagged_dis,
-                Self::tm_prepare_pitch,
-                cx,
-            ))
-            .child(tid_btn(
-                "tm-load-subs",
-                "Submissions".into(),
-                Ghost,
-                blocked || op_busy,
-                Self::tm_load_submissions,
-                cx,
-            ));
-        rows.push(worker_actions.into_any_element());
-
-        if wb.show_submissions && wb.submissions_task_id.as_deref() == Some(tid.as_str()) {
-            let unwind_bar = Btn::pair(
-                simple_op(
-                    "tm-prepare-settle",
-                    "Prepare Settle",
-                    OpKind::SettleTask,
-                    dis,
-                    cx,
-                ),
-                simple_op(
-                    "tm-prepare-refund",
-                    "Prepare Refund",
-                    OpKind::RefundExpired,
-                    dis,
-                    cx,
-                ),
-            );
-            rows.push(Row::sub(
-                format!("Task submissions ({})", wb.submissions.len()),
-                "Inspect submissions in quarantine before accepting (pays worker for this task).",
-                unwind_bar,
-                cx,
-            ));
-            for (ix, sub_row) in wb.submissions.iter().take(8).enumerate() {
-                let (sid, worker) = (
-                    sub_row.submission_id.clone(),
-                    sub_row.worker_address.clone(),
-                );
-                let (tid_i, tid_a, tid_r) = (tid.clone(), tid.clone(), tid.clone());
-                let (sid_i, sid_a) = (sid.clone(), sid.clone());
-                let sbar = UiSurface::row_wrap()
-                    .child(Btn::view(
-                        format!("tm-sub-inspect-{ix}"),
-                        "Inspect",
-                        Ghost,
-                        blocked || op_busy,
-                        move |v: &mut Self, cx| {
-                            v.tm_inspect_submission(tid_i.clone(), sid_i.clone(), cx)
-                        },
-                        cx,
-                    ))
-                    .child(Btn::v_primary(
-                        format!("tm-sub-accept-{ix}"),
-                        "Accept (Pay Worker)",
-                        dis,
-                        move |v: &mut Self, cx| {
-                            let mut req = prep_req(
-                                OpKind::AcceptSubmission,
-                                Some(tid_a.clone()),
-                                json!({ "submissionId": sid_a }),
-                                25_000,
-                            );
-                            req.worker_address = worker.clone();
-                            req.submission_id = Some(sid_a.clone());
-                            v.tm_prepare_op(req, cx);
-                        },
-                        cx,
-                    ))
-                    .child(Btn::view(
-                        format!("tm-sub-reject-{ix}"),
-                        "Reject",
-                        Danger,
-                        dis,
-                        move |v: &mut Self, cx| {
-                            let mut req = prep_req(
-                                OpKind::RejectSubmission,
-                                Some(tid_r.clone()),
-                                json!({ "submissionId": sid }),
-                                25_000,
-                            );
-                            req.submission_id = Some(sid.clone());
-                            v.tm_prepare_op(req, cx);
-                        },
-                        cx,
-                    ));
-                let w_lbl = sub_row
-                    .worker_address
-                    .as_deref()
-                    .map(|a| Format::middle_truncate(a, 16))
-                    .unwrap_or_else(|| "unknown worker".into());
-                let title = sub_row
-                    .reference_code
-                    .as_deref()
-                    .unwrap_or(&sub_row.submission_id);
-                rows.push(Row::sub(
-                    format!(
-                        "{} · {}",
-                        Format::middle_truncate(title, 20),
-                        sub_row.status
-                    ),
-                    format!("Worker {w_lbl}"),
-                    sbar,
-                    cx,
-                ));
-            }
-            if let Some(rep) = &wb.quarantined_report {
-                let clean = rep.all_hashes_matched
-                    && rep.all_checks_passed
-                    && rep.safety_reasons.is_empty();
-                let msg = format!(
-                    "Quarantined {} · {} file(s) · hashes {} · checks {} · {}",
-                    Format::middle_truncate(&rep.submission_id, 16),
-                    rep.files.len(),
-                    Format::pick(rep.all_hashes_matched, "OK", "MISMATCH"),
-                    Format::pick(rep.all_checks_passed, "OK", "FAILED"),
-                    rep.safety_risk_level
-                );
-                rows.push(
-                    PostureBanner::new(pick(clean, InfoBlue, SecurityOrange), msg).padded(cx),
-                );
-            }
-        }
-    }
-
-    fn push_operations_rows(
-        &self,
-        rows: &mut Vec<AnyElement>,
-        s: &AppSession,
-        blocked: bool,
-        op_busy: bool,
-        cx: &mut Cx,
-    ) {
-        let Some(snap) = &self.tm.wb.snapshot else {
-            return;
-        };
-        if snap.operations.is_empty() {
-            return;
-        }
-        let mut ops: Vec<_> = snap.operations.iter().rev().take(8).collect();
-        if let Some(focused) = self.tm.wb.focused_op_id {
-            if let Some(pos) = ops.iter().position(|o| o.op_id == focused) {
-                let item = ops.remove(pos);
-                ops.insert(0, item);
-            } else if let Some(item) = snap.operations.iter().find(|o| o.op_id == focused) {
-                ops.insert(0, item);
-                ops.truncate(8);
-            }
-        }
-        for (ix, op) in ops.into_iter().enumerate() {
-            let (oid, aid) = (op.op_id, op.artifact_id.clone());
-            let summary = if op.approval_summary.trim().is_empty() {
-                format!("{:?}", op.kind)
-            } else {
-                op.approval_summary.clone()
-            };
-            let mut bar = UiSurface::row_wrap();
-            match op.phase {
-                OpPhase::Prepared | OpPhase::Approved => {
-                    let mut missing_file = false;
-                    if op.kind == OpKind::SubmitWork {
-                        for id in op.effective_artifact_ids() {
-                            if let Some(art) = snap.artifacts.iter().find(|a| a.artifact_id == id) {
-                                rows.push(Row::sub(
-                                    format!("Submit {}", art.file_name),
-                                    file_revision(art),
-                                    div(),
+                SLOT_WORKER_BAR => sel_id.as_ref().map(|(tid, flagged)| {
+                    let flagged_dis = dis || *flagged;
+                    let (t1, t2, t3, t4) = (tid.clone(), tid.clone(), tid.clone(), tid.clone());
+                    UiSurface::bar()
+                        .px_3()
+                        .py_1()
+                        .when_some(bid_in.clone(), |el, inp| {
+                            el.child(Input::new(&inp).id("tm-bid-usd-input").w(px(120.)))
+                        })
+                        .when_some(pitch_in.clone(), |el, inp| {
+                            el.child(UiSurface::flex_input(
+                                "tm-pitch-note-input",
+                                150.,
+                                &inp,
+                                dis,
+                            ))
+                        })
+                        .child(Btn::view(
+                            "tm-prepare-claim",
+                            "Prepare Claim",
+                            Ghost,
+                            flagged_dis,
+                            move |v: &mut Self, cx| {
+                                v.tm_prepare_op(
+                                    prep_req(
+                                        OpKind::ClaimTask,
+                                        Some(t1.clone()),
+                                        json!({}),
+                                        25_000,
+                                    ),
                                     cx,
-                                ));
-                            } else {
-                                missing_file = true;
-                                rows.push(EmptyState::padded_quiet(
-                                    "A file is unavailable. Cancel and prepare the submission again.",
-                                    cx,
-                                ));
-                            }
-                        }
-                    }
-                    let s_approve = summary.clone();
-                    bar = bar
-                        .child(Btn::v_primary(
-                            format!("tm-op-approve-{ix}"),
-                            Format::pick(
-                                op.phase == OpPhase::Approved,
-                                "Execute Now",
-                                "Approve & Execute",
-                            ),
-                            blocked || op_busy || missing_file,
-                            move |v, cx| {
-                                v.tm_approve_and_execute_op(oid, aid.clone(), s_approve.clone(), cx)
+                                )
                             },
                             cx,
                         ))
                         .child(Btn::view(
-                            format!("tm-op-cancel-{ix}"),
-                            "Cancel",
-                            Danger,
-                            s.locked || op_busy,
-                            move |v, cx| v.tm_cancel_op(oid, cx),
+                            "tm-prepare-bid",
+                            "Prepare Bid",
+                            Ghost,
+                            flagged_dis,
+                            move |v: &mut Self, cx| v.tm_prepare_bid(t2.clone(), cx),
                             cx,
-                        ));
-                }
-                OpPhase::Reconciling
-                | OpPhase::Dispatched
-                | OpPhase::PaymentSigned
-                | OpPhase::ChallengeRequested => {
-                    bar = bar.child(Btn::v_primary(
-                        format!("tm-op-reconcile-{ix}"),
-                        "Reconcile",
-                        blocked || op_busy,
-                        move |v, cx| v.tm_reconcile_op(oid, cx),
-                        cx,
-                    ));
-                }
-                _ => {}
-            }
-            let by = op
-                .proposed_by
-                .as_deref()
-                .map(|p| format!(" · by {p}"))
-                .unwrap_or_default();
-            let cost = if op.approved_max_micro_usd > 0 {
-                format!(" · max {}", Format::usd_micros(op.approved_max_micro_usd))
-            } else {
-                String::new()
-            };
-            let sub = format!(
-                "{} · {}{by}{cost}",
-                op_phase_label(op.phase),
-                Format::end_truncate(&op.exact_effect, 72)
-            );
-            rows.push(Row::sub(Format::end_truncate(&summary, 52), sub, bar, cx));
-        }
-    }
-
-    fn push_requester_and_feeds_rows(
-        &self,
-        rows: &mut Vec<AnyElement>,
-        s: &AppSession,
-        blocked: bool,
-        op_busy: bool,
-        cx: &mut Cx,
-    ) {
-        let wb = &self.tm.wb;
-        rows.push(Row::view_action(
-            "Post a Taskmarket task",
-            "Draft locally through the Disclosure Firewall, then approve with Owner Presence.",
-            (
-                "tm-toggle-post",
-                Format::pick(wb.show_post_task, "Hide Post Form", "Post a Task"),
-                Ghost,
-                false,
-            ),
-            |v, cx| {
-                v.tm.wb.show_post_task = !v.tm.wb.show_post_task;
-                cx.notify();
-            },
-            cx,
-        ));
-        if wb.show_post_task
-            && let (Some(ti), Some(di), Some(tgi), Some(ri), Some(pi)) = (
-                &wb.post_title_input,
-                &wb.post_desc_input,
-                &wb.post_tags_input,
-                &wb.post_reward_input,
-                &wb.post_private_terms_input,
-            )
-        {
-            let modes = UiSurface::bar().px_3().py_1().children(
-                ["bounty", "claim", "auction", "pitch"].iter().map(|&m| {
-                    Btn::v_choice(
-                        format!("tm-post-mode-{m}"),
-                        m,
-                        wb.effective_post_mode() == m,
-                        move |v, cx| {
-                            v.tm.wb.post_mode = m;
-                            cx.notify();
-                        },
-                        cx,
-                    )
-                }),
-            );
-            let form = UiSurface::col()
-                .px_3()
-                .py_2()
-                .child(Input::new(ti).id("tm-post-title"))
-                .child(div().id("tm-post-desc").child(Textarea::new(di)))
-                .child(
-                    UiSurface::bar()
-                        .child(UiSurface::flex_input("tm-post-tags", 140., tgi, false))
-                        .child(Input::new(ri).id("tm-post-reward").w(px(130.))),
-                )
-                .child(Input::new(pi).id("tm-post-private-terms"))
-                .child(modes)
-                .child(UiSurface::bar().child(Btn::v_primary(
-                    "tm-draft-prepare-task",
-                    "Validate & Prepare Create Task",
-                    s.locked || op_busy || !wb.wallet_configured(),
-                    Self::tm_draft_and_prepare_task,
-                    cx,
-                )));
-            rows.push(form.into_any_element());
-        }
-
-        let feed_bar = Btn::pair(
-            Btn::view(
-                "tm-action-queue-btn",
-                "Action Queue",
-                Ghost,
-                blocked || op_busy || !wb.wallet_configured(),
-                Self::tm_load_action_queue,
-                cx,
-            ),
-            Btn::view(
-                "tm-poll-events-btn",
-                "Poll Events",
-                Ghost,
-                blocked || op_busy,
-                Self::tm_poll_events,
-                cx,
-            ),
-        );
-        rows.push(Row::sub(
-            "Action queue & market events",
-            format!(
-                "{} queued · {} recent events",
-                wb.action_queue.len(),
-                wb.recent_events.len()
-            ),
-            feed_bar,
-            cx,
-        ));
-        if wb.show_queue_events {
-            for (ix, item) in wb.action_queue.iter().take(5).enumerate() {
-                let (title, detail) = (
-                    Format::end_truncate(&item.title, 48),
-                    Format::end_truncate(&item.detail, 90),
-                );
-                if let Some(tid) = item.task_id.clone() {
-                    rows.push(Row::view_action(
-                        title,
-                        detail,
-                        (
-                            format!("tm-queue-open-{ix}"),
-                            "Open Task",
+                        ))
+                        .child(Btn::view(
+                            "tm-prepare-pitch",
+                            "Prepare Pitch",
+                            Ghost,
+                            flagged_dis,
+                            move |v: &mut Self, cx| v.tm_prepare_pitch(t3.clone(), cx),
+                            cx,
+                        ))
+                        .child(Btn::view(
+                            "tm-load-subs",
+                            "Submissions",
                             Ghost,
                             blocked || op_busy,
-                        ),
-                        move |v, cx| v.run_taskmarket_lookup_or_queue(tid.clone(), cx),
-                        cx,
-                    ));
-                } else {
-                    rows.push(EmptyState::padded_quiet(
-                        format!("Queue · {title}: {detail}"),
-                        cx,
-                    ));
+                            move |v: &mut Self, cx| v.tm_load_submissions(t4.clone(), cx),
+                            cx,
+                        ))
+                        .into_any_element()
+                }),
+                SLOT_POST_FORM => {
+                    let (Some(ti), Some(di), Some(tgi), Some(ri), Some(pi)) = &post_ins else {
+                        return None;
+                    };
+                    let modes = UiSurface::bar().px_3().py_1().children(
+                        ["bounty", "claim", "auction", "pitch"].iter().map(|&m| {
+                            Btn::v_choice(
+                                format!("tm-post-mode-{m}"),
+                                m,
+                                post_mode == m,
+                                move |v, cx| {
+                                    v.tm.wb.post_mode = m;
+                                    cx.notify();
+                                },
+                                cx,
+                            )
+                        }),
+                    );
+                    Some(
+                        UiSurface::col()
+                            .px_3()
+                            .py_2()
+                            .child(Input::new(ti).id("tm-post-title"))
+                            .child(div().id("tm-post-desc").child(Textarea::new(di)))
+                            .child(
+                                UiSurface::bar()
+                                    .child(UiSurface::flex_input("tm-post-tags", 140., tgi, false))
+                                    .child(Input::new(ri).id("tm-post-reward").w(px(130.))),
+                            )
+                            .child(Input::new(pi).id("tm-post-private-terms"))
+                            .child(modes)
+                            .child(UiSurface::bar().child(Btn::v_primary(
+                                "tm-draft-prepare-task",
+                                "Validate & Prepare Create Task",
+                                dis || !wallet_cfg,
+                                Self::tm_draft_and_prepare_task,
+                                cx,
+                            )))
+                            .into_any_element(),
+                    )
                 }
-            }
-            for ev in wb.recent_events.iter().take(5) {
-                rows.push(EmptyState::padded_quiet(
-                    format!(
-                        "Event · {} ({})",
-                        ev.kind,
-                        ev.task_id.as_deref().unwrap_or("market")
-                    ),
-                    cx,
-                ));
-            }
-        }
+                _ => None,
+            },
+            cx,
+        )
     }
 }
 

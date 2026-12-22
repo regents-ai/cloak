@@ -1,5 +1,5 @@
 //! Shared 3-OS zero-network confined stdio worker and sealed-secret helpers for
-//! Private Funds sidecars (`zama`, `aztec`, `zcash`).
+//! Private Funds sidecars (`zama`, `aztec`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use super::worker_err;
 use cloak_core::sidecar_integrity::verify_sidecar_before_spawn;
 #[cfg(not(debug_assertions))]
 use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
@@ -14,7 +15,6 @@ use cloak_core::storage::{
     ProcessJobObject, SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
     reject_symlink_path, spawn_managed_child, write_owner_only_atomically,
 };
-use rand::RngCore;
 use serde_json::Value;
 
 use crate::domains::types::ServiceError;
@@ -86,7 +86,7 @@ impl ConfinedStdioChild {
             }
             #[cfg(windows)]
             Self::Windows { child, .. } => {
-                let _ = child.terminate();
+                let _ = child.kill();
             }
         }
     }
@@ -104,7 +104,6 @@ pub(crate) struct ConfinedWorkerSpec<'a> {
     pub executable: &'a Path,
     pub extra_verified_files: &'a [&'a Path],
     pub args: Vec<String>,
-    pub env: &'a [(&'a str, &'a str)],
     pub writable_dir: Option<&'a Path>,
     pub allow_macos_fork: bool,
     pub linux_empty_scratch_name: Option<&'a str>,
@@ -204,12 +203,7 @@ pub(crate) fn spawn_confined_zero_net_worker(
         );
         let mut cmd = Command::new("/usr/bin/sandbox-exec");
         cmd.arg("-p").arg(profile).arg(&canonical_exe);
-        for arg in &spec.args {
-            cmd.arg(arg);
-        }
-        for &(k, v) in spec.env {
-            cmd.env(k, v);
-        }
+        cmd.args(&spec.args).env_remove("NODE_OPTIONS");
         attach_unix_child(cmd, label)
     }
 
@@ -254,19 +248,22 @@ pub(crate) fn spawn_confined_zero_net_worker(
             network: NetworkCapabilityPolicy::ZeroNetwork,
             stdio: StdioPolicy::PipedStdioNullStderr,
             executable: canonical_exe.clone(),
-            args: spec.args.clone(),
+            args: spec.args.iter().map(Into::into).collect(),
             working_dir: parent.to_path_buf(),
             env: Vec::new(),
             readonly_dirs: vec![parent.to_path_buf()],
             readwrite_dirs: canonical_rw.into_iter().collect(),
             max_active_processes: Some(spec.win_max_processes),
-            max_job_memory_bytes: Some(spec.win_max_memory_bytes),
+            max_job_memory_bytes: Some(
+                usize::try_from(spec.win_max_memory_bytes)
+                    .map_err(|_| format!("{label} memory limit exceeds the host address space."))?,
+            ),
             allow_dynamic_code: spec.win_allow_dynamic_code,
         };
         let mut child = spawn_in_appcontainer(&win_spec)
             .map_err(|e| format!("Windows AppContainer {label} failed: {e}"))?;
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-            let _ = child.terminate();
+            let _ = child.kill();
             return Err(format!("{label} stdio pipes unavailable."));
         };
         Ok(ConfinedStdioChild::Windows {
@@ -283,11 +280,6 @@ pub(crate) fn spawn_confined_zero_net_worker(
             "Zero-network confinement for {label} is unsupported on this OS."
         ))
     }
-}
-
-pub(crate) fn is_regular_non_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0)
 }
 
 pub(crate) fn load_sealed_secret_string(
@@ -334,48 +326,6 @@ pub(crate) fn seal_secret_string(
         .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not save {label}: {e}")))
 }
 
-pub(crate) fn load_or_create_sealed_32b_hex(
-    data_dir: &Path,
-    dir_name: &str,
-    rel_path: &str,
-    aad: &[u8],
-    label: &str,
-) -> Result<String, ServiceError> {
-    make_owner_only_dir(&data_dir.join(dir_name)).map_err(|e| {
-        ServiceError::ExecutionBlocked(format!("Could not prepare {dir_name} dir: {e}"))
-    })?;
-    let path = data_dir.join(rel_path);
-    reject_symlink_path(&path)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe {label} path: {e}")))?;
-    let store = SecretStore::new(data_dir);
-    if let Some(sealed) = read_bounded_regular_file_if_present(&path, 4096, label)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not read {label}: {e}")))?
-    {
-        let mut plain = store.unprotect(&sealed, aad).map_err(|e| {
-            ServiceError::ExecutionBlocked(format!("Could not unseal {label}: {e}"))
-        })?;
-        if plain.len() != 32 {
-            plain.fill(0);
-            return Err(ServiceError::Worker(format!(
-                "Sealed {label} has invalid length."
-            )));
-        }
-        let hex_key = hex::encode(&plain);
-        plain.fill(0);
-        return Ok(hex_key);
-    }
-    let mut raw = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw);
-    let sealed = store
-        .protect(&raw, aad)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal {label}: {e}")))?;
-    let hex_key = hex::encode(raw);
-    raw.fill(0);
-    write_owner_only_atomically(&path, &sealed)
-        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not persist {label}: {e}")))?;
-    Ok(hex_key)
-}
-
 pub(crate) fn parse_broker_headers(frame: &Value) -> BTreeMap<String, String> {
     frame
         .get("headers")
@@ -386,4 +336,53 @@ pub(crate) fn parse_broker_headers(frame: &Value) -> BTreeMap<String, String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub(crate) enum WorkerFrameAction {
+    Done(Result<Value, ServiceError>),
+    Reply(Value),
+    Ignore,
+    TeardownErr(String),
+}
+
+pub(crate) fn worker_reply_err(kind: &str, id: u64, code: &str, msg: impl Into<String>) -> Value {
+    serde_json::json!({ "type": kind, "id": id, "error": { "code": code, "message": msg.into() } })
+}
+
+pub(crate) fn run_confined_json_rpc(
+    child: &mut ConfinedStdioChild,
+    label: &str,
+    max_bytes: usize,
+    req: &Value,
+    mut on_frame: impl FnMut(&Value) -> WorkerFrameAction,
+) -> Result<Value, (bool, ServiceError)> {
+    let write_json = |child: &mut ConfinedStdioChild, val: &Value, kind: &str| {
+        let bytes = serde_json::to_vec(val).map_err(|e| {
+            (
+                false,
+                worker_err(format!("Failed encoding {label} {kind}: {e}")),
+            )
+        })?;
+        child
+            .write_line(&bytes, label)
+            .map_err(|e| (true, worker_err(e)))
+    };
+    write_json(child, req, "request")?;
+    loop {
+        let raw = child
+            .read_line_bounded(max_bytes, label)
+            .map_err(|e| (true, worker_err(e)))?;
+        let frame: Value = serde_json::from_slice(&raw).map_err(|_| {
+            (
+                false,
+                worker_err(format!("{label} returned malformed JSON.")),
+            )
+        })?;
+        match on_frame(&frame) {
+            WorkerFrameAction::Done(res) => return res.map_err(|e| (false, e)),
+            WorkerFrameAction::TeardownErr(msg) => return Err((true, worker_err(msg))),
+            WorkerFrameAction::Ignore => continue,
+            WorkerFrameAction::Reply(val) => write_json(child, &val, "reply")?,
+        }
+    }
 }

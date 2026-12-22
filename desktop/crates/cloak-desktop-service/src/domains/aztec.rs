@@ -2,48 +2,74 @@
 //! Zero-network 3-OS confinement, OS-sealed SQLCipher key over stdin, Tor-only broker HTTP,
 //! real cryptographic Revolut zkTLS proof verification, and unconditional teardown.
 
+#[cfg(feature = "pack-private-crypto")]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "pack-private-crypto")]
 use chrono::Utc;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::TorSocksResolver;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::aztec::handoff::AztecClaimUpdate;
 use cloak_core::aztec::{
-    AztecActionGraph, AztecActionGraphInput, AztecCompanionSummary, AztecNetwork,
-    AztecPersistedStatusSummary, AztecZkTlsApprovalIntent, AztecZkTlsCreateRequest,
-    AztecZkTlsHandoffListResponse, AztecZkTlsHandoffSession, AztecZkTlsProofSubmission,
-    AztecZkTlsStatus, ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
-    ZkMoneyInspectedLink, ZkMoneyOxideVerification, ZkTlsVerifyConfig,
-    approve_aztec_handoff_in_journal, create_aztec_handoff_in_journal,
-    decline_aztec_handoff_in_journal, encode_v3_request_link, execute_aztec_broker_http,
-    inspect_zkmoney_url, load_aztec_handoff_journal_read_only, load_aztec_status_read_only,
-    mint_aztec_handoff_approval_binding, record_aztec_handoff_settlement,
-    resolve_zkmoney_handle_tor, save_aztec_status_summary, submit_aztec_handoff_proof_in_journal,
-    verify_oxide_enclave_and_portal_tor,
+    AztecActionGraph, AztecCompanionSummary, AztecNetwork, AztecZkTlsHandoffSession,
+    ZkMoneyOxideVerification,
 };
+#[cfg(feature = "pack-private-crypto")]
+use cloak_core::aztec::{
+    AztecActionGraphInput, AztecPersistedStatusSummary, AztecZkTlsApprovalIntent,
+    AztecZkTlsCreateRequest, AztecZkTlsHandoffListResponse, AztecZkTlsProofSubmission,
+    AztecZkTlsStatus, ZkMoneyFundingAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
+    ZkMoneyInspectedLink, ZkTlsVerifyConfig, approve_aztec_handoff_in_journal,
+    create_aztec_handoff_in_journal, decline_aztec_handoff_in_journal, encode_v3_request_link,
+    execute_aztec_broker_http, inspect_zkmoney_url, load_aztec_handoff_journal_read_only,
+    load_aztec_status_read_only, mint_aztec_handoff_approval_binding,
+    record_aztec_handoff_settlement, resolve_zkmoney_handle_tor, save_aztec_status_summary,
+    submit_aztec_handoff_proof_in_journal, verify_oxide_enclave_and_portal_tor,
+};
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::storage::{
     read_bounded_regular_file_if_present, reject_symlink_path, write_owner_only_atomically,
 };
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::trust_bundle::encode_standard_base64;
+#[cfg(feature = "pack-private-crypto")]
+use cloak_pack_private_crypto::aztec::{
+    companion_status_label, count_funded_atomic, extract_helper_header, pending_handoff_count,
+    validate_backup_passphrase,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(feature = "pack-private-crypto")]
 use uuid::Uuid;
 
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::agent_home::resolve_live_policy_for_mutation;
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::types::{PresenceEvidence, ServiceError};
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::confined_worker::{
-    ConfinedStdioChild, ConfinedWorkerSpec, is_regular_non_symlink, load_or_create_sealed_32b_hex,
-    parse_broker_headers, spawn_confined_zero_net_worker,
+    ConfinedStdioChild, ConfinedWorkerSpec, WorkerFrameAction, parse_broker_headers,
+    run_confined_json_rpc, spawn_confined_zero_net_worker, worker_reply_err,
 };
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
-use crate::domains::wallet_review::{WorkerFrameAction, run_confined_json_rpc, worker_reply_err};
+#[cfg(feature = "pack-private-crypto")]
+use crate::domains::wallet_review::{is_regular_non_symlink, load_or_create_sealed_32b_hex};
 use crate::service::DesktopService;
 
+#[cfg(feature = "pack-private-crypto")]
 const AZTEC_DB_KEY_FILE: &str = "aztec/db-key.enc";
+#[cfg(feature = "pack-private-crypto")]
 const AZTEC_DB_KEY_AAD: &[u8] = b"regents-cloak/aztec-db-key/v1";
+#[cfg(feature = "pack-private-crypto")]
 const MAX_HELPER_LINE_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(feature = "pack-private-crypto")]
 const MAX_BACKUP_FILE_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(feature = "pack-private-crypto")]
 const MAX_BROKER_SUBCALLS_PER_OP: usize = 32;
 
 macro_rules! def_str {
@@ -142,6 +168,7 @@ pub struct AztecSendRequest {
     pub memo: Option<String>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 #[derive(Default)]
 pub(crate) struct AztecRuntimeSlot {
     child: Option<ConfinedStdioChild>,
@@ -160,6 +187,7 @@ pub(crate) struct AztecRuntimeSlot {
     oxide: Option<ZkMoneyOxideVerification>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl AztecRuntimeSlot {
     fn bridge_account(&self, network: AztecNetwork) -> Result<&str, ServiceError> {
         self.account_address
@@ -199,12 +227,14 @@ impl AztecRuntimeSlot {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl Drop for AztecRuntimeSlot {
     fn drop(&mut self) {
         self.teardown();
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
     let bin = if cfg!(windows) {
         "cloak-aztec-helper.exe"
@@ -232,6 +262,7 @@ fn locate_aztec_helper_binary(data_dir: &Path) -> Option<PathBuf> {
     cands.into_iter().find(|p| is_regular_non_symlink(p))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn aztec_db_path(data_dir: &Path, network: AztecNetwork) -> PathBuf {
     data_dir.join("aztec").join(format!(
         "custody-{}.sqlcipher",
@@ -239,16 +270,15 @@ fn aztec_db_path(data_dir: &Path, network: AztecNetwork) -> PathBuf {
     ))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn check_backup_args(passphrase: &str, path: &Path, label: &str) -> Result<(), ServiceError> {
-    if passphrase.len() < 12 {
-        return Err(ServiceError::ExecutionBlocked(
-            "Backup passphrase must be at least 12 characters.".into(),
-        ));
-    }
+    validate_backup_passphrase(passphrase)
+        .map_err(|msg| ServiceError::ExecutionBlocked(msg.into()))?;
     reject_symlink_path(path)
         .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe {label}: {e}")))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn parse_view_vec<T: serde::de::DeserializeOwned>(val: &Value, key: &str) -> Option<Vec<T>> {
     Some(
         val.get(key)?
@@ -259,18 +289,20 @@ fn parse_view_vec<T: serde::de::DeserializeOwned>(val: &Value, key: &str) -> Opt
     )
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
-    if let Some(a) = val.get("accountAddress").and_then(Value::as_str) {
-        slot.account_address = Some(a.to_owned());
+    let hdr = extract_helper_header(val);
+    if hdr.account_address.is_some() {
+        slot.account_address = hdr.account_address;
     }
-    if let Some(k) = val.get("accountType").and_then(Value::as_str) {
-        slot.account_type = Some(k.to_owned());
+    if hdr.account_type.is_some() {
+        slot.account_type = hdr.account_type;
     }
-    if let Some(b) = val.get("syncedBlock").and_then(Value::as_u64) {
+    if let Some(b) = hdr.synced_block {
         slot.synced_block = b;
     }
-    if let Some(st) = val.get("status").and_then(Value::as_str) {
-        slot.needs_reconcile = matches!(st, "reconciling" | "outcome_unknown");
+    if let Some(needs) = hdr.needs_reconcile {
+        slot.needs_reconcile = needs;
     }
     if let Some(v) = parse_view_vec(val, "balances") {
         slot.balances = v;
@@ -286,19 +318,12 @@ fn parse_balances_into_slot(slot: &mut AztecRuntimeSlot, val: &Value) {
     }
 }
 
-fn pending_handoff_count(sessions: &[AztecZkTlsHandoffSession], now_ts: i64) -> usize {
-    sessions
-        .iter()
-        .filter(|h| !h.effective_status(now_ts).is_terminal())
-        .count()
-}
+#[cfg(feature = "pack-private-crypto")]
 fn funded_balance_count(balances: &[AztecTokenBalanceView]) -> usize {
-    balances
-        .iter()
-        .filter(|b| b.balance_atomic.trim().parse::<u128>().unwrap_or(0) > 0)
-        .count()
+    count_funded_atomic(balances.iter().map(|b| b.balance_atomic.as_str()))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl DesktopService {
     pub fn teardown_aztec_runtime(&self, _reason: &str) {
         if let Ok(mut slot) = self.aztec_runtime.lock() {
@@ -508,7 +533,6 @@ impl DesktopService {
                     executable: &bin,
                     extra_verified_files: &[],
                     args: Vec::new(),
-                    env: &[],
                     writable_dir: Some(&aztec_dir),
                     allow_macos_fork: true,
                     linux_empty_scratch_name: None,
@@ -1097,13 +1121,7 @@ impl DesktopService {
         let pending = load_aztec_handoff_journal_read_only(&dir)
             .map(|j| pending_handoff_count(&j.sessions, Utc::now().timestamp()))
             .unwrap_or(0);
-        let status = match (online, locked, helper_staged, pxe_ready) {
-            (false, _, _, _) => "offline",
-            (_, true, _, _) => "locked",
-            (_, _, false, _) => "pack_pending",
-            (_, _, _, true) => "ready",
-            _ => "not_configured",
-        };
+        let status = companion_status_label(online, locked, helper_staged, pxe_ready);
         AztecCompanionSummary {
             status: status.into(),
             network: network.wire_name().into(),
@@ -1391,5 +1409,59 @@ impl DesktopService {
                 format!("Unsupported op '{operation}'."),
             ),
         }
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+#[derive(Default)]
+pub(crate) struct AztecRuntimeSlot {
+    pub(crate) network: AztecNetwork,
+    pub(crate) account_open: bool,
+    pub(crate) balances: Vec<AztecTokenBalanceView>,
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl AztecRuntimeSlot {
+    pub(crate) fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self::default()))
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl DesktopService {
+    pub fn teardown_aztec_runtime(&self, _reason: &str) {}
+
+    pub fn aztec_companion_summary(&self) -> AztecCompanionSummary {
+        AztecCompanionSummary {
+            status: "pack_unavailable".into(),
+            network: AztecNetwork::Testnet.wire_name().into(),
+            is_preview_network: true,
+            pxe_ready: false,
+            tor_posture: "offline".into(),
+            shielded_balance_text: None,
+            revolut_rail_enabled: false,
+            pending_handoff_count: 0,
+        }
+    }
+
+    pub fn handle_companion_aztec_request(
+        &self,
+        _operation: &str,
+        _session_id: Option<&str>,
+        _raw_payload: Option<&Value>,
+        _desktop_fp: Option<&str>,
+    ) -> (u16, Vec<u8>) {
+        let body = json!({
+            "error": "pack_unavailable",
+            "message": "Private Crypto pack is not installed in this build."
+        });
+        (
+            501,
+            serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec()),
+        )
     }
 }

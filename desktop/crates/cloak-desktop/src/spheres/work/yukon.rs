@@ -6,11 +6,13 @@ use super::pick;
 use super::schema::WorkTabId;
 #[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
-    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, spawn_path_picker,
-    work_subview_visible,
+    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, render_view_blocks_with_slots,
+    spawn_path_picker, work_subview_visible,
 };
 #[cfg(feature = "pack-work-markets")]
 use super::state::WorkWorkbenchView;
+#[cfg(feature = "pack-work-markets")]
+use crate::spheres::shared_integration::spawn_owner_presence_op;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
@@ -18,34 +20,38 @@ use crate::workspace::WorkspaceWindow;
 #[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Duration, Utc};
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::security_profile::SecurityProfile;
-#[cfg(feature = "pack-work-markets")]
-use cloak_desktop_service::DesktopService;
-#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::domains::yukon::{
     YukonCheckoutInspectReply, YukonCheckoutInspectRequest, YukonError, YukonFetchEvent,
     YukonFetchKind, YukonFrontierPoint, YukonLeaderboard, YukonLedgerEntry, YukonLoadState,
     YukonOfflineCache, YukonOpPhase, YukonPreflightReply, YukonPreflightRequest,
     YukonProposeSubmissionInput, YukonReceipt, YukonReply, YukonStageCandidateInput,
     YukonSubmissionOp, YukonTracePolicyVerdict, YukonTrack, classify_yukon_load_state,
-    decode_and_ingest_catalog_bytes, decode_and_ingest_history_bytes, ingest_catalog_into_cache,
-    ingest_history_into_cache,
+    ingest_catalog_into_cache, ingest_history_into_cache,
 };
+#[cfg(feature = "pack-work-markets")]
+use cloak_desktop_service::{DesktopService, PresenceEvidence, ServiceError};
 #[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::yukon::{
-    YUKON_INPUT_SPECS as INPUT_SPECS, YUKON_LENS_WIRE as LENS_WIRE, YUKON_LENSES as LENSES,
-    build_yukon_chat_prompt, chart_range, downsample_indices, norm_axis, parse_opt_ms,
-    parse_trial_ms, preview_cache_payloads,
+    YUKON_INPUT_SPECS as INPUT_SPECS, YUKON_LENS_WIRE as LENS_WIRE, build_preview_cache,
+    build_yukon_chat_prompt, chart_range, downsample_indices, norm_axis, op_phase_lbl,
+    parse_opt_ms, parse_trial_ms,
 };
 #[cfg(feature = "pack-work-markets")]
-use cloak_ui_kit::Btn::{self, Danger, Ghost, Primary};
+pub(crate) use cloak_pack_work_markets::yukon_view::YukonSubTab;
 #[cfg(feature = "pack-work-markets")]
-use cloak_ui_kit::NoticeTone::{ErrorRed, InfoBlue, LiveGreen, Neutral, SecurityOrange};
+use cloak_pack_work_markets::yukon_view::{
+    SLOT_CHECKOUT_INPUTS, SLOT_FRONTIER_CHART, SLOT_LEDGER_INPUTS, SLOT_NOTICES, SLOT_PARETO_CHART,
+    SLOT_PREFLIGHT_INPUTS, SLOT_RECEIPTS_VLIST, SLOT_SEARCH, SLOT_TRACKS_VLIST, YukonCmd,
+    YukonViewInput, build_yukon_blocks,
+};
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::Btn::{Ghost, Primary};
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::NoticeTone::{InfoBlue, LiveGreen, Neutral, SecurityOrange};
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::{
-    ActionBar, BreakUiHarness, BreakUiMode, ConfirmSheet, EmptyState, FormPageBuilder, Format,
-    InputCap, MeterCard, MetricItem, PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs,
-    StatusPill, UiSurface, VirtualList,
+    BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, InputCap, MeterCard, PageHeader,
+    PrivacyBadgeTone, Row, SearchInput, StatusPill, UiSurface, VirtualList,
 };
 #[cfg(feature = "pack-work-markets")]
 use gpui_kit::base::StyledExt as _;
@@ -66,24 +72,6 @@ use std::rc::Rc;
 #[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
-#[cfg(feature = "pack-work-markets")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum YukonSubTab {
-    #[default]
-    Challenges,
-    Runs,
-    Submissions,
-    Settings,
-}
-#[cfg(feature = "pack-work-markets")]
-const SUB_TABS: &[(YukonSubTab, &str)] = &[
-    (YukonSubTab::Challenges, "Challenges"),
-    (YukonSubTab::Runs, "Runs"),
-    (YukonSubTab::Submissions, "Submissions"),
-    (YukonSubTab::Settings, "Settings"),
-];
-#[cfg(feature = "pack-work-markets")]
-const TRACK_FILTERS: &[(u8, &str)] = &[(0, "All"), (1, "Open"), (2, "Crypto")];
 #[cfg(feature = "pack-work-markets")]
 const IN_SEARCH: usize = 0;
 #[cfg(feature = "pack-work-markets")]
@@ -154,6 +142,7 @@ pub(crate) struct YukonPanelView {
     load_state: YukonLoadState,
     fetch: WorkAsyncSlot,
     browse: WorkAsyncSlot,
+    approve: WorkAsyncSlot,
     notices: WorkNotices,
     posture: WorkPosture,
     is_visible: bool,
@@ -218,6 +207,7 @@ impl YukonPanelView {
             load_state,
             fetch: WorkAsyncSlot::new(1),
             browse: WorkAsyncSlot::new(1),
+            approve: WorkAsyncSlot::new(1),
             notices: WorkNotices {
                 error: off.error,
                 ..Default::default()
@@ -233,12 +223,84 @@ impl YukonPanelView {
         }
     }
 
+    fn exec_cmd(&mut self, cmd: YukonCmd, w: &mut Window, cx: &mut Cx) {
+        use YukonCmd::*;
+        match cmd {
+            SetTab(tab) => {
+                self.browse.cancel();
+                self.approve.cancel();
+                self.ui.tab = tab;
+                self.ui.clear_armed = false;
+                cx.notify();
+            }
+            SetFilter(f) => {
+                self.ui.filter = f;
+                cx.notify();
+            }
+            StartFetch(k) => self.start_fetch(k, cx),
+            CancelFetch => {
+                self.fetch.cancel();
+                self.notices.notice = Some("Cancelled Yukon request.".into());
+                self.reclassify();
+                cx.notify();
+            }
+            OpenExt(u) => self.open_ext(&u, w, cx),
+            OpenChat => {
+                let sel = self.dataset(self.mode(cx)).1;
+                self.open_chat(sel, w, cx);
+            }
+            SetArm(arm) => {
+                self.ui.arm = arm;
+                cx.notify();
+            }
+            InspectCheckout => self.inspect_checkout(cx),
+            StageCandidate => {
+                let sel = self.dataset(self.mode(cx)).1;
+                self.stage_candidate(sel, cx);
+            }
+            SetLens(l) => {
+                self.ui.lens = l;
+                cx.notify();
+            }
+            AddLedger => {
+                let sel = self.dataset(self.mode(cx)).1;
+                self.add_ledger(sel, w, cx);
+            }
+            DelLedger(id) => self.del_ledger(id, cx),
+            RunPreflight => self.run_preflight(cx),
+            ToggleAck(oid) => {
+                if !self.ui.acked.insert(oid) {
+                    self.ui.acked.remove(&oid);
+                    self.approve.cancel();
+                }
+                cx.notify();
+            }
+            ExecOp(oid, kind) => {
+                let receipts = self.dataset(self.mode(cx)).2;
+                self.exec_op(oid, kind, &receipts, cx);
+            }
+            SetViaTor(v) => {
+                if self.ui.via_tor != v {
+                    self.ui.via_tor = v;
+                    self.fetch.cancel();
+                    cx.notify();
+                }
+            }
+            ClearCache => self.clear_cache(cx),
+            CancelClear => {
+                self.ui.clear_armed = false;
+                cx.notify();
+            }
+        }
+    }
+
     fn mode(&self, cx: &App) -> BreakUiMode {
         BreakUiHarness::mode_for(&self.window_id, cx)
     }
     fn cancel_all(&mut self) {
         self.fetch.cancel();
         self.browse.cancel();
+        self.approve.cancel();
     }
     fn inp(&self, ix: usize, trim: bool, cx: &App) -> String {
         let s = self
@@ -520,7 +582,7 @@ impl YukonPanelView {
                 (&prev, YukonLoadState::Empty)
             }
             _ => {
-                prev = build_preview_cache(mode);
+                prev = build_preview_cache(mode == BreakUiMode::WorstCase);
                 (&prev, YukonLoadState::OfflineCached)
             }
         };
@@ -880,24 +942,7 @@ impl YukonPanelView {
                     "Proposal prepared with Privacy Shield check. Tick owner confirmation below to approve locally.".into()
                 });
             }
-            1 => {
-                if !self.unlocked(cx) {
-                    return;
-                }
-                if !self.ui.acked.contains(&op_id) {
-                    return self.fail("Tick the explicit owner confirmation checkbox before approving this submission.", cx);
-                }
-                let dev = format!("cloak-desktop-{}", self.window_id);
-                let r = self
-                    .service
-                    .yukon_approve_proposal(op_id, Uuid::new_v4(), &dev, 300);
-                self.show_op(r, cx, |t, op| {
-                    t.ui.acked.remove(&op_id);
-                    let d = op.approval_digest.as_deref()
-                        .map_or_else(|| "minted".into(), |d| Format::end_truncate(d, 18));
-                    format!("ApprovalBindingV3 minted locally ({d}…). Native CLI dispatch remains off unless verified.")
-                });
-            }
+            1 => self.approve_op(op_id, cx),
             2 => {
                 let r = self
                     .service
@@ -917,6 +962,7 @@ impl YukonPanelView {
                 });
             }
             _ => {
+                self.approve.cancel();
                 let r = self.service.yukon_withdraw_proposal(op_id);
                 self.show_op(r, cx, |t, _| {
                     t.ui.acked.remove(&op_id);
@@ -924,6 +970,160 @@ impl YukonPanelView {
                 });
             }
         }
+    }
+
+    fn approve_op(&mut self, op_id: Uuid, cx: &mut Cx) {
+        if self.approve.is_active() || !self.is_visible || self.mode(cx) != BreakUiMode::Normal {
+            return;
+        }
+        let sess = self.session.read(cx).clone();
+        if sess.locked {
+            return self.fail("Unlock Cloak before approving a Yukon submission.", cx);
+        }
+        let expected_posture = WorkPosture::from_session(&sess);
+        if !expected_posture.is_online() {
+            return self.fail(
+                "Approving a Yukon submission requires Cloud allowed with Offline Session off.",
+                cx,
+            );
+        }
+        if !self.ui.acked.contains(&op_id) {
+            return self.fail(
+                "Tick the explicit owner confirmation checkbox before approving this submission.",
+                cx,
+            );
+        }
+        let fresh_ops = match self.service.yukon_list_ops(None) {
+            Ok(ops) => {
+                self.ops = ops;
+                &self.ops
+            }
+            Err(e) => return self.fail(e.message, cx),
+        };
+        let Some(op) = fresh_ops
+            .iter()
+            .find(|o| o.op_id == op_id && o.phase == YukonOpPhase::PendingOwnerApproval)
+            .cloned()
+        else {
+            self.ui.acked.remove(&op_id);
+            return self.fail(
+                "Proposal changed or is no longer awaiting approval. Review it again.",
+                cx,
+            );
+        };
+        if op.candidate_sha256.trim().is_empty()
+            || op.model.as_deref().unwrap_or("").is_empty()
+            || op.harness.as_deref().unwrap_or("").is_empty()
+        {
+            return self.fail(
+                "Model attribution and candidate digest are required before approval.",
+                cx,
+            );
+        }
+        let expected_sha = op.candidate_sha256.clone();
+        let expected_model = op.model.clone();
+        let expected_harness = op.harness.clone();
+        let expected_note = op.public_note.clone();
+        let (sgen, epoch) = (sess.service_generation, sess.policy_epoch);
+        let approve_gen = self.approve.cancel();
+        self.approve.busy = true;
+        self.notices.succeed("Waiting for owner confirmation…");
+        cx.notify();
+        let prompt = format!(
+            "Approve Yukon submission for {} (candidate {}…)",
+            op.track_title,
+            Format::end_truncate(&expected_sha, 16)
+        );
+        let sha_check = expected_sha.clone();
+        let sha_work = expected_sha;
+        spawn_owner_presence_op(
+            cx,
+            &self.service,
+            prompt,
+            (sgen, epoch, false),
+            move |t, err, _, cx| {
+                if t.approve.gen_id == approve_gen {
+                    t.approve.finish();
+                    t.fail(err, cx);
+                }
+            },
+            move |t, valid, cx| {
+                if t.approve.gen_id != approve_gen {
+                    return false;
+                }
+                let posture_ok =
+                    valid.is_some_and(|s| WorkPosture::from_snapshot(s) == expected_posture);
+                if !posture_ok
+                    || !t.is_visible
+                    || t.mode(cx) != BreakUiMode::Normal
+                    || !t.ui.acked.contains(&op_id)
+                {
+                    t.approve.finish();
+                    t.fail(
+                        "Session, posture, or confirmation changed during approval; nothing was approved.",
+                        cx,
+                    );
+                    return false;
+                }
+                let latest = match t.service.yukon_list_ops(None) {
+                    Ok(ops) => {
+                        t.ops = ops;
+                        t.ops.iter().find(|o| o.op_id == op_id).cloned()
+                    }
+                    Err(e) => {
+                        t.approve.finish();
+                        t.fail(e.message, cx);
+                        return false;
+                    }
+                };
+                let unchanged = latest.is_some_and(|cur| {
+                    cur.phase == YukonOpPhase::PendingOwnerApproval
+                        && cur.candidate_sha256 == sha_check
+                        && cur.model == expected_model
+                        && cur.harness == expected_harness
+                        && cur.public_note == expected_note
+                });
+                if !unchanged {
+                    t.ui.acked.remove(&op_id);
+                    t.approve.finish();
+                    t.fail(
+                        "Proposal changed during confirmation. Review the updated proposal again.",
+                        cx,
+                    );
+                    return false;
+                }
+                t.notices
+                    .succeed("Owner verified — recording Yukon approval…");
+                cx.notify();
+                true
+            },
+            move |svc: DesktopService, presence: PresenceEvidence| {
+                svc.yukon_approve_proposal(op_id, &sha_work, &presence, sgen, epoch, 300)
+                    .map_err(|e| ServiceError::ExecutionBlocked(e.message))
+            },
+            move |t, res, _, cx| {
+                if t.approve.gen_id != approve_gen {
+                    return;
+                }
+                t.approve.finish();
+                t.ops = t.service.yukon_list_ops(None).unwrap_or_default();
+                match res {
+                    Ok(approved) => {
+                        t.ui.acked.remove(&op_id);
+                        let d = approved
+                            .approval_digest
+                            .as_deref()
+                            .map_or_else(|| "minted".into(), |d| Format::end_truncate(d, 18));
+                        t.notices.succeed(format!(
+                            "ApprovalBindingV3 minted locally ({d}…) with verified owner presence. \
+                             Native CLI dispatch remains off unless verified."
+                        ));
+                        cx.notify();
+                    }
+                    Err(e) => t.fail(e.to_string(), cx),
+                }
+            },
+        );
     }
 
     fn clear_cache(&mut self, cx: &mut Cx) {
@@ -939,6 +1139,7 @@ impl YukonPanelView {
         }
         self.ui.clear_armed = false;
         self.fetch.cancel();
+        self.approve.cancel();
         self.ui.acked.clear();
         (self.ui.insp, self.ui.pre, self.ui.verdict) = (None, None, None);
         match self.service.yukon_clear_offline_data(false) {
@@ -981,47 +1182,6 @@ impl YukonPanelView {
                 t.ui.receipt = Some(rid);
                 cx.notify();
             }))
-    }
-
-    fn form_head(&self, f: impl FnOnce(&[Entity<InputState>], Div) -> Div) -> Vec<AnyElement> {
-        self.ui
-            .inputs
-            .as_ref()
-            .map(|ins| vec![f(ins, v_flex().p_3().gap_2()).into_any_element()])
-            .unwrap_or_default()
-    }
-
-    fn fetch_btn(
-        id: &'static str,
-        lbl: &'static str,
-        st: Btn,
-        dis: bool,
-        k: YukonFetchKind,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        Btn::view(
-            id,
-            lbl,
-            st,
-            dis,
-            move |t, cx| t.start_fetch(k.clone(), cx),
-            cx,
-        )
-        .into_any_element()
-    }
-
-    fn link_btn(id: &'static str, lbl: &'static str, u: &str, g_none: bool, cx: &Cx) -> AnyElement {
-        let (ok, dst) = (cloak_core::yukon::valid_external_url(u), u.to_owned());
-        let tip = dst.clone();
-        Btn::of(
-            id,
-            pick(ok, lbl, "Unapproved source"),
-            Ghost,
-            !ok || g_none,
-            cx.listener(move |t, _, w, cx| t.open_ext(&dst, w, cx)),
-        )
-        .tooltip(tip)
-        .into_any_element()
     }
 
     fn frontier_chart(
@@ -1243,16 +1403,8 @@ impl YukonPanelView {
             .into_any_element()
     }
 
-    fn render_challenges(
-        &self,
-        sess: &AppSession,
-        ds: &YukonDs,
-        compact: bool,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let (tracks, sel, subs, lb, ls) = (&ds.0, ds.1.as_ref(), &ds.2, ds.3.as_ref(), &ds.4);
-        let (busy, g_none) = (self.fetch.abort.is_armed(), self.fetch_guard(cx).is_none());
-        let dis = busy || g_none || self.ui.rate_until.is_some_and(|u| Utc::now() < u);
+    fn tracks_slot(&self, ds: &YukonDs, cx: &mut Cx) -> AnyElement {
+        let (tracks, sel, ls) = (&ds.0, ds.1.as_ref(), &ds.4);
         let q = self.inp(IN_SEARCH, true, cx).to_ascii_lowercase();
         let filtered: Rc<Vec<YukonTrack>> = Rc::new(
             tracks
@@ -1271,104 +1423,6 @@ impl YukonPanelView {
                 .cloned()
                 .collect(),
         );
-        let (fv, fs) = lb
-            .and_then(|l| l.frontier.iter().rfind(|p| p.is_record))
-            .map_or_else(
-                || {
-                    (
-                        ls.label().to_owned(),
-                        pick(
-                            sel.is_some(),
-                            "Refresh track history for frontier",
-                            "No Yukon catalog loaded yet",
-                        )
-                        .into(),
-                    )
-                },
-                |p| {
-                    (
-                        p.score_text.clone(),
-                        format!("Official record · {}", p.solver),
-                    )
-                },
-            );
-        let (pv, ps) = match lb {
-            Some(l) if !l.pareto_points.is_empty() => (
-                format!(
-                    "{} / {}",
-                    l.pareto_points.iter().filter(|p| p.on_frontier).count(),
-                    l.pareto_points.len()
-                ),
-                "Non-dominated Pareto points",
-            ),
-            Some(_) => ("Scalar track".into(), "Single-objective evaluation"),
-            None => (ls.label().to_owned(), "History not loaded"),
-        };
-        let fstrip = SectionTabs::view_choices(
-            "yukon-track-filter",
-            TRACK_FILTERS,
-            self.ui.filter,
-            |t, f, cx| {
-                t.ui.filter = f;
-                cx.notify();
-            },
-            cx,
-        );
-        let mut bar = ActionBar::new("yukon-challenges-bar")
-            .leading(fstrip)
-            .secondary(Self::link_btn(
-                "yukon-open-web",
-                "Open Yukon ↗",
-                "https://www.yukon.org/",
-                g_none,
-                cx,
-            ))
-            .primary(Self::fetch_btn(
-                "yukon-refresh-catalog",
-                pick(busy, "Loading…", "Refresh Challenges"),
-                Primary,
-                dis,
-                YukonFetchKind::Catalog,
-                cx,
-            ));
-        if let Some(u) = sel.and_then(|t| t.source_url.as_deref()) {
-            bar = bar.secondary(Self::link_btn(
-                "yukon-open-source",
-                "Open Source ↗",
-                u,
-                g_none,
-                cx,
-            ));
-        }
-        if let Some(tr) = sel {
-            let hk = YukonFetchKind::History {
-                track_id: tr.id,
-                eval_key: tr.eval_key.clone(),
-            };
-            bar = bar.secondary(Self::fetch_btn(
-                "yukon-refresh-history",
-                "Refresh Track History",
-                Ghost,
-                dis,
-                hk,
-                cx,
-            ));
-        }
-        if busy {
-            bar = bar.danger(Btn::view(
-                "yukon-cancel-fetch",
-                "Cancel",
-                Danger,
-                false,
-                |t, cx| {
-                    t.fetch.cancel();
-                    t.notices.notice = Some("Cancelled Yukon request.".into());
-                    t.reclassify();
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
         let (et, em) = match ls {
             YukonLoadState::NotLoaded => ("Public Yukon Catalog Not Loaded",
                 "Click Refresh Challenges (when Cloud is allowed) to discover public Yukon tracks. \
@@ -1417,582 +1471,58 @@ impl YukonPanelView {
             },
             cx,
         );
-        let mut tracks_col = UiSurface::col().id("yukon-track-list");
+        let mut col = UiSurface::col().id("yukon-track-list");
         if !filtered.is_empty() {
-            tracks_col = tracks_col.child(UiSurface::section_header(
+            col = col.child(UiSurface::section_header(
                 "Public Discovery Tracks (Read-Only)",
                 Some("Selecting a track persists across Work tabs and sphere switches.".into()),
                 cx,
             ));
         }
-        let mut page = FormPageBuilder::new("yukon-challenges-tab")
-            .gap(10.)
-            .metrics(
-                [
-                    MetricItem::new("Discovery State", ls.label())
-                        .subtitle(Format::plural(tracks.len(), "track", "tracks"))
-                        .primary(),
-                    MetricItem::new("Frontier", fv).subtitle(fs),
-                    MetricItem::new("Pareto", pv).subtitle(ps),
-                ],
-                cx,
-            )
-            .action_bar(bar, cx)
-            .when(self.ui.via_tor && !sess.tor_available, |b| {
-                b.standalone(UiSurface::quiet("Start Tor to refresh Yukon.", cx), cx)
-            })
-            .when_some(
-                self.ui.inputs.as_ref().and_then(|v| v.get(IN_SEARCH)),
-                |b, inp| b.standalone(SearchInput::field("yukon-track-search", inp, None, cx), cx),
-            )
-            .standalone(tracks_col.child(vlist), cx);
-        if let Some(tr) = sel {
-            let tid_s = tr.id.hyphenated().to_string();
-            let p50 = self
-                .ledger
-                .iter()
-                .filter(|e| e.track_id.eq_ignore_ascii_case(&tid_s))
-                .filter_map(YukonLedgerEntry::median_ms)
-                .min_by(f64::total_cmp);
-            let scope = tr
-                .editable_paths
-                .as_deref()
-                .filter(|p| !p.is_empty())
-                .map_or_else(|| "Inspect repository rules".into(), |p| p.join(", "));
-            page = page
-                .section_sub(
-                    "yukon-selected-track-detail",
-                    format!("Selected Track · {}", tr.title),
-                    format!("Track ID: {tid_s}"),
-                    cx,
-                )
-                .kv("Track & Evaluation", &tr.requirements, &tr.measure, cx)
-                .kv(
-                    "Editable Scope",
-                    scope,
-                    format!("{} cached receipts", subs.len()),
-                    cx,
-                )
-                .rows(
-                    tr.summary_lines
-                        .iter()
-                        .take(3)
-                        .map(|l| Row::kv_sub("Catalog Note", l, "Public", cx)),
-                )
-                .standalone(self.frontier_chart(tr, lb, p50, compact, cx), cx)
-                .standalone(self.pareto_chart(tr, lb, cx), cx);
-            if let Some(rc) = self
-                .ui
-                .receipt
-                .and_then(|rid| subs.iter().find(|r| r.id == rid))
-            {
-                page = page
-                    .section_sub(
-                        "yukon-selected-receipt-detail",
-                        "Selected Chart Point Receipt",
-                        "Click any Frontier bar or Pareto row to inspect its public receipt.",
-                        cx,
-                    )
-                    .row(receipt_row(rc, false, cx))
-                    .when_some(rc.claimed_score_text.as_ref(), |b, c| {
-                        b.kv("Claimed Score", c, "Unverified claim", cx)
-                    })
-                    .when_some(rc.promotion_status.as_ref(), |b, p| {
-                        b.kv("Promotion Status", p, "Official", cx)
-                    })
-                    .rows(rc.details.iter().take(3).map(|d| {
-                        Row::kv_sub("Receipt Detail", &d.text, pick(d.mono, "Ref", "Info"), cx)
-                    }));
-            }
-        }
-        page.finish(cx).into_any_element()
+        col.child(vlist).into_any_element()
     }
 
-    fn render_runs(&self, sel: Option<&YukonTrack>, cx: &mut Cx) -> AnyElement {
-        let tk = sel.map(|t| t.id.hyphenated().to_string());
-        let ledger: Vec<_> = self
-            .ledger
-            .iter()
-            .filter(|e| {
-                tk.as_deref()
-                    .is_none_or(|k| e.track_id.eq_ignore_ascii_case(k) || e.track_id == "general")
-            })
-            .take(12)
-            .collect();
-        let (t1, t2, t3) = (sel.cloned(), sel.cloned(), sel.cloned());
-        let mut insp_rows = self.form_head(|ins, form| {
-            let scopes = [
-                ("yukon-scope-arm", "Pinned ARM (solution-arm)", true),
-                ("yukon-scope-x86", "Pinned x86 (solution)", false),
-            ]
-            .map(|(id, lbl, arm)| {
-                Btn::v_choice(
-                    id,
-                    lbl,
-                    self.ui.arm == arm,
-                    move |t, cx| {
-                        t.ui.arm = arm;
-                        cx.notify();
-                    },
-                    cx,
-                )
-            });
-            let browse = Btn::of(
-                "yukon-checkout-browse-btn",
-                "Browse…",
-                Ghost,
-                self.browse_guard(cx).is_none(),
-                cx.listener(|t, _, w, cx| t.browse_checkout(w, cx)),
-            );
-            let mut acts = ActionBar::new("yukon-checkout-actions")
-                .leading(UiSurface::row_wrap().children(scopes))
-                .primary(Btn::v_primary(
-                    "yukon-inspect-checkout-btn",
-                    "Inspect Checkout",
-                    false,
-                    Self::inspect_checkout,
-                    cx,
-                ));
-            if let Some(i) = &self.ui.insp {
-                acts = acts.secondary(Btn::view(
-                    "yukon-stage-candidate-btn",
-                    "Freeze & Stage Candidate",
-                    Ghost,
-                    !i.preflight_findings.is_empty(),
-                    move |t, cx| t.stage_candidate(t2.clone(), cx),
-                    cx,
-                ));
-            }
-            form.child(UiSurface::quiet("Checkout folder", cx))
-                .child(UiSurface::input_bar(
-                    "yukon-checkout-dir",
-                    Some(&ins[IN_DIR]),
-                    browse,
-                ))
-                .child(Input::new(&ins[IN_EDITABLE]))
-                .child(acts.render(cx))
-        });
-        if let Some(i) = &self.ui.insp {
-            let f = Format::plural(i.files.len(), "file", "files");
-            let m = pick(
-                i.manifest_verified,
-                "SHA-256 verified",
-                "Unpinned editablePaths",
-            );
-            insp_rows.push(Row::kv_sub(
-                format!("Inspected Scope · {}", i.scope_label),
-                format!(
-                    "{f} · {} · Manifest {m}",
-                    Format::bytes(i.total_bytes as u64)
-                ),
-                pick(
-                    i.preflight_findings.is_empty(),
-                    "0 secrets",
-                    "Secrets blocked",
-                ),
-                cx,
-            ));
-            insp_rows.extend(i.preflight_findings.iter().take(6).map(|f| {
-                Row::kv_sub(
-                    format!("Secret Finding · {}", f.kind),
-                    format!("{}:{} (raw value never stored)", f.path, f.line),
-                    "Blocked",
-                    cx,
-                )
-            }));
-        }
-        let mut l_rows = self.form_head(|ins, form| {
-            form.child(SectionTabs::view_choices(
-                "yukon-ledger-lens",
-                LENSES,
-                self.ui.lens,
-                |t, l, cx| {
-                    t.ui.lens = l;
-                    cx.notify();
-                },
-                cx,
-            ))
-            .children(ins[IN_HYP..=IN_TRIALS].iter().map(Input::new))
-            .child(Btn::act(
-                "yukon-add-ledger-btn",
-                "Record Hypothesis to Local Ledger",
-                Primary,
-                cx.listener(move |t, _, w, cx| t.add_ledger(t3.clone(), w, cx)),
-            ))
-        });
-        if ledger.is_empty() {
-            l_rows.push(Row::kv_sub(
-                "Shared Research Ledger (yukon/ledger.json)",
-                "No local hypotheses recorded for this track yet.",
-                "0 entries",
-                cx,
-            ));
-        } else {
-            l_rows.extend(ledger.into_iter().enumerate().map(|(ix, e)| {
-                let (eid, timing) = (
-                    e.id,
-                    e.median_ms()
-                        .map(|m| format!("p50 {m:.2} ms (unverified)"))
-                        .or_else(|| e.baseline_ms.map(|b| format!("base {b:.2} ms")))
-                        .unwrap_or_else(|| "no trials".into()),
-                );
-                Row::view_action(
-                    Format::end_truncate(&e.hypothesis, 52),
-                    format!("{} · {} · {timing} · {}", e.lens, e.status, e.target_file),
-                    (format!("yukon-del-ledger-{ix}"), "Remove", Ghost, false),
-                    move |t, cx| t.del_ledger(eid, cx),
-                    cx,
-                )
-            }));
-        }
-        let b_ttl = sel.map_or_else(
-            || "Research Brief · General Yukon".into(),
-            |t| format!("Research Brief · {}", t.title),
-        );
-        FormPageBuilder::new("yukon-runs-tab").gap(10.)
-            .banner(Neutral, "Supervised Local Prep & Research Ledger (Never Auto-Runs CLI)",
-                Some("Cloak never executes the yukon CLI or coding agents automatically. \
-                      All local timings are unverified dev estimates.".into()), cx)
-            .section_sub("yukon-local-handoff", "Supervised Execution & Isolated Local Chat",
-                "Launches a clean Local Chat thread excluding your personal AI Profile & Memory.", cx)
-            .action(b_ttl, "Switching back from Chat returns to this exact selected track.",
-                ("yukon-open-isolated-chat", "Open Isolated Local Chat", Primary, false),
-                cx.listener(move |t, _, w, cx| t.open_chat(t1.clone(), w, cx)), cx)
-            .section_sub("yukon-checkout-inspector", "Local Checkout Inspector & Candidate Freeze",
-                "Only regular files are allowed. Cloak rejects symbolic links, hard links, .env files, and .git metadata.", cx)
-            .rows(insp_rows)
-            .section_sub("yukon-shared-ledger", "Local Owner-Only Research Ledger",
-                "Persisted locally in yukon/ledger.json; readable offline.", cx)
-            .rows(l_rows).finish(cx).into_any_element()
-    }
-
-    fn render_submissions(
-        &self,
-        sess: &AppSession,
-        sel: Option<&YukonTrack>,
-        subs: &[YukonReceipt],
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let online = WorkPosture::from_session(sess).is_online();
-        let ops: &[YukonSubmissionOp] = if self.mode(cx) == BreakUiMode::Empty {
-            &[]
-        } else {
-            &self.ops
-        };
-        let matching: Vec<_> = ops
-            .iter()
-            .filter(|op| sel.is_none_or(|t| op.track_id == t.id))
-            .take(12)
-            .collect();
-        let mut pre_rows = self.form_head(|ins, form| {
-            form.child(UiSurface::quiet(
-                "Verify Yukon CLI trace-capture policy & scan submission attribution/note offline",
-                cx,
-            ))
-            .children(
-                [IN_TRACE_VER, IN_TRACE_JSON, IN_MODEL, IN_HARNESS, IN_NOTE]
-                    .map(|i| Input::new(&ins[i])),
-            )
-            .child(Btn::v_primary(
-                "yukon-verify-preflight-btn",
-                "Run Trace Policy & Privacy Preflight",
-                false,
-                Self::run_preflight,
-                cx,
-            ))
-        });
-        pre_rows.push(match &self.ui.verdict {
-            Some(v) => Row::kv_sub(
-                format!("Trace Policy Verdict (CLI {})", v.cli_version),
-                pick(
-                    v.verified_off,
-                    "Trace capture verified OFF — trace privacy prerequisite satisfied.",
-                    "Trace capture is ON or unverified — external submission stays blocked.",
-                ),
-                pick(v.verified_off, "Verified OFF", "Blocked"),
-                cx,
-            ),
-            None => Row::kv_sub(
-                "Trace Capture Disclosure",
-                "Unknown until verified via structured CLI policy JSON above.",
-                "Unverified",
-                cx,
-            ),
-        });
-        if let Some(p) = &self.ui.pre {
-            let note = p.scrubbed_notes.as_deref().map_or_else(
-                || "No note provided.".into(),
-                |n| Format::end_truncate(n, 84),
-            );
-            pre_rows.push(Row::kv_sub(
-                "Privacy Shield Note Preflight",
-                note,
-                format!(
-                    "{} scrubbed · {}",
-                    p.scrubbed_count,
-                    Format::plural(p.findings.len(), "secret", "secrets")
-                ),
-                cx,
-            ));
-        }
-        let (rcpts, trace_ok) = (
-            Rc::<[YukonReceipt]>::from(subs),
-            self.ui.verdict.as_ref().is_some_and(|v| v.verified_off),
-        );
-        let op_rows: Vec<AnyElement> = if matching.is_empty() {
-            vec![Row::kv_sub(
-                "Submission Operations (yukon/ops.json)",
-                "No staged candidates or proposals yet. Inspect & stage a clean checkout in Runs.",
-                "0 ops",
-                cx,
-            )]
-        } else {
-            matching
-                .into_iter()
-                .enumerate()
-                .map(|(ix, op)| self.render_op(ix, op, &rcpts, online, trace_ok, cx))
-                .collect()
-        };
-        let rdata = rcpts.clone();
+    fn receipts_slot(&self, subs: &[YukonReceipt], cx: &mut Cx) -> AnyElement {
+        let rdata = Rc::<[YukonReceipt]>::from(subs);
         let rlist = VirtualList::uniform_or_empty(
             "yukon-receipts-vlist",
             cx.entity(),
-            (rcpts.len().min(60), 54., 300.),
+            (rdata.len().min(60), 54., 300.),
             None,
             EmptyState::new(
                 "yukon-receipts-empty",
                 "Public History Receipts",
                 "No public receipts loaded for the selected track yet.",
             ),
-            move |_, ix, _, cx| receipt_row(&rdata[ix], true, cx),
+            move |_, ix, _, cx| {
+                let r = &rdata[ix];
+                let sc = r.score.as_deref().unwrap_or("Unscored");
+                let val = match r.promotion_status.as_deref() {
+                    Some(p) if !p.is_empty() => format!("{sc} · {p}"),
+                    _ => sc.into(),
+                };
+                Row::kv_sub(
+                    format!("{} · {}", r.solver, r.decision),
+                    format!(
+                        "Receipt {} · {}",
+                        r.id,
+                        r.created_at.as_deref().unwrap_or("timestamp unknown")
+                    ),
+                    val,
+                    cx,
+                )
+            },
             cx,
         );
-        let rblock = UiSurface::col()
+        UiSurface::col()
             .id("yukon-public-receipts")
             .child(UiSurface::section_header(
                 "Public Track Submission History (Read-Only)",
                 Some("Decoded directly via cloak_core::yukon::decode_history_bytes.".into()),
                 cx,
             ))
-            .child(rlist);
-        FormPageBuilder::new("yukon-submissions-tab").gap(10.)
-            .banner(SecurityOrange, "Public Submission Review & Owner Confirmation Gate",
-                Some("Strictly separate from discovery and local prep. External dispatch requires Privacy Shield \
-                      preflight, verified trace-capture OFF, and explicit owner approval.".into()), cx)
-            .section_sub("yukon-trace-preflight", "Trace Privacy & Public Note Preflight",
-                "Never executes the yukon CLI automatically; validates policy JSON and scrubs notes offline.", cx).rows(pre_rows)
-            .section_sub("yukon-submission-ops", "Staged Candidates & Owner Approval Queue",
-                "At-most-once dispatch locks; never auto-retries ambiguous network attempts.", cx).rows(op_rows)
-            .standalone(rblock, cx).finish(cx).into_any_element()
-    }
-
-    fn render_op(
-        &self,
-        ix: usize,
-        op: &YukonSubmissionOp,
-        rcpts: &Rc<[YukonReceipt]>,
-        online: bool,
-        trace_ok: bool,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let (oid, ack) = (op.op_id, self.ui.acked.contains(&op.op_id));
-        let attr = match (&op.model, &op.harness) {
-            (Some(m), Some(h)) => format!("{m} / {h}"),
-            _ => "Attribution pending".into(),
-        };
-        let ttl = format!(
-            "{} · {} · {}…",
-            op.track_title,
-            op_phase_lbl(op.phase),
-            Format::end_truncate(&op.candidate_sha256, 18)
-        );
-        let sum = format!(
-            "{} · {} · {attr}",
-            Format::bytes(op.total_bytes as u64),
-            Format::plural(op.files.len(), "file", "files")
-        );
-        let mut bar = ActionBar::new(format!("yukon-op-bar-{ix}"));
-        let specs = [
-            (
-                op.phase == YukonOpPhase::Staged,
-                0u8,
-                "propose",
-                "Attach Attribution & Propose",
-                Primary,
-                false,
-            ),
-            (
-                op.phase == YukonOpPhase::PendingOwnerApproval,
-                1,
-                "approve",
-                "Approve Locally (ApprovalBindingV3)",
-                Primary,
-                !ack || !online,
-            ),
-            (
-                op.phase.is_dispatched_or_later(),
-                2,
-                "reconcile",
-                "Reconcile Against History",
-                Primary,
-                false,
-            ),
-            (
-                op.phase == YukonOpPhase::NeedsAttention,
-                3,
-                "resolve",
-                "Mark Verified Manually",
-                Ghost,
-                false,
-            ),
-            (
-                !op.phase.is_dispatched_or_later() && op.phase != YukonOpPhase::Withdrawn,
-                4,
-                "withdraw",
-                "Withdraw",
-                Ghost,
-                false,
-            ),
-        ];
-        for (show, kind, slug, lbl, style, dis) in specs {
-            if !show {
-                continue;
-            }
-            let r = rcpts.clone();
-            let b = Btn::view(
-                format!("yukon-{slug}-op-{ix}"),
-                lbl,
-                style,
-                dis,
-                move |t, cx| t.exec_op(oid, kind, &r, cx),
-                cx,
-            );
-            bar = if style == Primary {
-                bar.primary(b)
-            } else {
-                bar.secondary(b)
-            };
-        }
-        let mut box_el = v_flex().gap_1p5().p_2().child(
-            PageHeader::new(ttl)
-                .compact()
-                .right(UiSurface::quiet(sum, cx))
-                .render(cx),
-        );
-        if let Some(d) = op.approval_digest.as_deref() {
-            let gate = if op.is_approval_expired(Utc::now()) {
-                "Approval EXPIRED — re-approve required"
-            } else if trace_ok {
-                "Trace policy OFF · CLI submit off by default"
-            } else {
-                "Verify trace policy OFF above before external submit"
-            };
-            box_el = box_el.child(UiSurface::quiet(
-                format!(
-                    "ApprovalBindingV3 {}… · {gate}",
-                    Format::end_truncate(d, 18)
-                ),
-                cx,
-            ));
-        }
-        if let Some(n) = &op.status_note {
-            box_el = box_el.child(UiSurface::quiet(n.clone(), cx));
-        }
-        if op.phase == YukonOpPhase::PendingOwnerApproval {
-            let cb = cx.listener(move |t, ck: &bool, _, cx| {
-                if *ck {
-                    t.ui.acked.insert(oid);
-                } else {
-                    t.ui.acked.remove(&oid);
-                }
-                cx.notify();
-            });
-            box_el = box_el.child(UiSurface::checkbox(
-                format!("yukon-owner-ack-{ix}"),
-                "Owner confirmation: I reviewed the frozen candidate SHA-256, attribution, and public disclosure scope.",
-                ack, false, cb,
-            ));
-        }
-        box_el.child(bar.render(cx)).into_any_element()
-    }
-
-    fn render_settings(&self, sess: &AppSession, cx: &mut Cx) -> AnyElement {
-        let tor_sub = self
-            .service
-            .discover_managed_tor_endpoint(sess.tor_available)
-            .map_or_else(
-                || "Managed Tor is not running (never falls back to hardcoded port 9050).".into(),
-                |ep| format!("Live managed Tor endpoint detected ({ep})."),
-            );
-        let pos = match sess.security_profile {
-            SecurityProfile::LocalOnly => "Local only (network paused)",
-            SecurityProfile::AnonCloud => "Anonymous Cloud (public Yukon reads paused)",
-            SecurityProfile::PrivateCloud => pick(
-                sess.offline_session_enforced,
-                "Offline Session active",
-                "Cloud allowed",
-            ),
-        };
-        let store = format!(
-            "Catalog: {} · Histories: {} · Ledger: {} · Ops: {}",
-            self.cache
-                .catalog_fetched_at
-                .as_deref()
-                .unwrap_or("Not saved"),
-            self.cache.histories.len(),
-            self.ledger.len(),
-            self.ops.len()
-        );
-        let clear_desc = "Removes cached tracks/histories and non-dispatched local ops. Preserves dispatched recovery locks.";
-        let page = FormPageBuilder::new("yukon-settings-tab")
-            .section_sub("yukon-settings-transport", "Yukon Transport & Privacy Controls",
-                "Public catalog/history reads follow Settings security posture and optional managed Tor.", cx)
-            .kv("Global Security Posture", pos, format!("Epoch {}", sess.policy_epoch), cx)
-            .view_choices("Route Public Yukon Reads via Managed Tor", tor_sub,
-                ("yukon-tor", &[(false, "Direct HTTPS"), (true, "Via Managed Tor")], self.ui.via_tor),
-                |t, v, cx| if t.ui.via_tor != v { t.ui.via_tor = v; t.fetch.cancel(); cx.notify(); }, cx)
-            .kv("Offline Storage Summary", store, self.load_state.label(), cx);
-        let page = if self.ui.clear_armed {
-            page.standalone(
-                ConfirmSheet::inline(
-                    "yukon-clear-confirm",
-                    ErrorRed,
-                    "Confirm Clear Saved Yukon Offline Cache",
-                    Some(clear_desc.into()),
-                    (
-                        "yukon-clear-cancel",
-                        "Cancel",
-                        cx.listener(|t, _, _, cx| {
-                            t.ui.clear_armed = false;
-                            cx.notify();
-                        }),
-                    ),
-                    (
-                        "yukon-clear-cache-btn",
-                        "Confirm Clear Cache",
-                        Danger,
-                        sess.locked,
-                        cx.listener(|t, _, _, cx| t.clear_cache(cx)),
-                    ),
-                    cx,
-                ),
-                cx,
-            )
-        } else {
-            page.view_action(
-                "Clear Saved Yukon Offline Cache",
-                clear_desc,
-                (
-                    "yukon-clear-cache-btn",
-                    "Clear Saved Cache",
-                    Ghost,
-                    sess.locked,
-                ),
-                Self::clear_cache,
-                cx,
-            )
-        };
-        page.finish(cx).into_any_element()
+            .child(rlist)
+            .into_any_element()
     }
 }
 
@@ -2002,61 +1532,140 @@ impl Render for YukonPanelView {
         self.ensure_mounted(w, cx);
         let sess = self.session.read(cx).clone();
         let _ = self.sync_posture(&sess);
-        let (compact, ds) = (
-            w.viewport_size().width < px(640.),
-            self.dataset(self.mode(cx)),
-        );
-        let tone = match &ds.4 {
-            YukonLoadState::OfflineCached => PrivacyBadgeTone::LocalOnly,
-            YukonLoadState::Partial => PrivacyBadgeTone::PrivateCloud,
-            YukonLoadState::Failed { .. } => PrivacyBadgeTone::Caution,
-            _ => PrivacyBadgeTone::Neutral,
+        let compact = w.viewport_size().width < px(640.);
+        let mode = self.mode(cx);
+        let ds = self.dataset(mode);
+        let tor_ep = self
+            .service
+            .discover_managed_tor_endpoint(sess.tor_available);
+        let ops: &[YukonSubmissionOp] = if mode == BreakUiMode::Empty {
+            &[]
+        } else {
+            &self.ops
         };
-        let sync = match (
-            &self.ui.synced_at,
-            WorkPosture::from_session(&sess).is_online(),
-        ) {
-            (Some(_), true) => "Live synced · Cached offline",
-            (None, false) => "Offline mode · Cache readable",
-            _ => ds.4.label(),
+        let sel_rc = self
+            .ui
+            .receipt
+            .and_then(|rid| ds.2.iter().find(|r| r.id == rid));
+        let inp = YukonViewInput {
+            tab: self.ui.tab,
+            filter: self.ui.filter,
+            lens: self.ui.lens,
+            arm: self.ui.arm,
+            via_tor: self.ui.via_tor,
+            tor_available: sess.tor_available,
+            tor_endpoint: tor_ep.as_deref(),
+            online: WorkPosture::from_session(&sess).is_online(),
+            locked: sess.locked,
+            security_profile: sess.security_profile,
+            offline_enforced: sess.offline_session_enforced,
+            policy_epoch: sess.policy_epoch,
+            synced_at: self.ui.synced_at.as_deref(),
+            load_state: &ds.4,
+            busy: self.fetch.abort.is_armed(),
+            guard_none: self.fetch_guard(cx).is_none(),
+            rate_limited: self.ui.rate_until.is_some_and(|u| Utc::now() < u),
+            tracks: &ds.0,
+            selected: ds.1.as_ref(),
+            receipts: &ds.2,
+            selected_receipt: sel_rc,
+            leaderboard: ds.3.as_ref(),
+            cache: &self.cache,
+            ledger: &self.ledger,
+            ops,
+            insp: self.ui.insp.as_ref(),
+            pre: self.ui.pre.as_ref(),
+            verdict: self.ui.verdict.as_ref(),
+            acked: &self.ui.acked,
+            clear_armed: self.ui.clear_armed,
+            has_inputs: self.ui.inputs.is_some(),
         };
-        let body = match self.ui.tab {
-            YukonSubTab::Challenges => self.render_challenges(&sess, &ds, compact, cx),
-            YukonSubTab::Runs => self.render_runs(ds.1.as_ref(), cx),
-            YukonSubTab::Submissions => self.render_submissions(&sess, ds.1.as_ref(), &ds.2, cx),
-            YukonSubTab::Settings => self.render_settings(&sess, cx),
+        let blocks = build_yukon_blocks(&inp);
+        let p50 = ds.1.as_ref().and_then(|tr| {
+            let tid_s = tr.id.hyphenated().to_string();
+            self.ledger
+                .iter()
+                .filter(|e| e.track_id.eq_ignore_ascii_case(&tid_s))
+                .filter_map(YukonLedgerEntry::median_ms)
+                .min_by(f64::total_cmp)
+        });
+        let mut notices_el = {
+            let bs = self.notices.banners(cx);
+            (!bs.is_empty()).then(|| UiSurface::col().children(bs).into_any_element())
         };
-        let pills = UiSurface::bar()
-            .gap_1p5()
-            .child(StatusPill::privacy(
-                format!("State: {}", ds.4.label()),
-                tone,
-                cx,
-            ))
-            .child(StatusPill::label(sync, Neutral, cx))
-            .when_some(ds.1.as_ref(), |b, t| {
-                b.child(StatusPill::label(
-                    format!("Track: {}", Format::end_truncate(&t.title, 28)),
-                    InfoBlue,
-                    cx,
+        let mut search_el = self
+            .ui
+            .inputs
+            .as_ref()
+            .and_then(|v| v.get(IN_SEARCH))
+            .map(|inp| SearchInput::field("yukon-track-search", inp, None, cx).into_any_element());
+        let mut tracks_el =
+            (self.ui.tab == YukonSubTab::Challenges).then(|| self.tracks_slot(&ds, cx));
+        let mut frontier_el =
+            ds.1.as_ref()
+                .filter(|_| self.ui.tab == YukonSubTab::Challenges)
+                .map(|tr| self.frontier_chart(tr, ds.3.as_ref(), p50, compact, cx));
+        let mut pareto_el =
+            ds.1.as_ref()
+                .filter(|_| self.ui.tab == YukonSubTab::Challenges)
+                .map(|tr| self.pareto_chart(tr, ds.3.as_ref(), cx));
+        let mut checkout_el = self.ui.inputs.as_ref().map(|ins| {
+            let browse = Btn::of(
+                "yukon-checkout-browse-btn",
+                "Browse…",
+                Ghost,
+                self.browse_guard(cx).is_none(),
+                cx.listener(|t, _, w, cx| t.browse_checkout(w, cx)),
+            );
+            v_flex()
+                .p_3()
+                .gap_2()
+                .child(UiSurface::quiet("Checkout folder", cx))
+                .child(UiSurface::input_bar(
+                    "yukon-checkout-dir",
+                    Some(&ins[IN_DIR]),
+                    browse,
                 ))
-            });
-        let tabs = SectionTabs::view_choices(
-            "yukon-subtabs",
-            SUB_TABS,
-            self.ui.tab,
-            |t, tab, cx| {
-                t.browse.cancel();
-                t.ui.tab = tab;
-                t.ui.clear_armed = false;
-                cx.notify();
+                .child(Input::new(&ins[IN_EDITABLE]))
+                .into_any_element()
+        });
+        let mut ledger_el = self.ui.inputs.as_ref().map(|ins| {
+            v_flex()
+                .p_3()
+                .gap_2()
+                .children(ins[IN_HYP..=IN_TRIALS].iter().map(Input::new))
+                .into_any_element()
+        });
+        let mut preflight_el = self.ui.inputs.as_ref().map(|ins| {
+            v_flex()
+                .p_3()
+                .gap_2()
+                .children(
+                    [IN_TRACE_VER, IN_TRACE_JSON, IN_MODEL, IN_HARNESS, IN_NOTE]
+                        .map(|i| Input::new(&ins[i])),
+                )
+                .into_any_element()
+        });
+        let mut receipts_el =
+            (self.ui.tab == YukonSubTab::Submissions).then(|| self.receipts_slot(&ds.2, cx));
+        render_view_blocks_with_slots(
+            blocks,
+            Self::exec_cmd,
+            move |slot, _| match slot {
+                SLOT_NOTICES => notices_el.take(),
+                SLOT_SEARCH => search_el.take(),
+                SLOT_TRACKS_VLIST => tracks_el.take(),
+                SLOT_FRONTIER_CHART => frontier_el.take(),
+                SLOT_PARETO_CHART => pareto_el.take(),
+                SLOT_CHECKOUT_INPUTS => checkout_el.take(),
+                SLOT_LEDGER_INPUTS => ledger_el.take(),
+                SLOT_PREFLIGHT_INPUTS => preflight_el.take(),
+                SLOT_RECEIPTS_VLIST => receipts_el.take(),
+                _ => None,
             },
             cx,
-        );
-        UiSurface::col().id("yukon-workbench-panel")
-            .child(UiSurface::section_header("Yukon Research Workbench",
-                Some("Discovery, supervised local prep, and explicit owner-confirmed submission review.".into()), cx))
-            .child(pills).children(self.notices.banners(cx)).child(tabs).child(body)
+        )
+        .id("yukon-workbench-panel")
     }
 }
 
@@ -2067,36 +1676,6 @@ fn chart_card(id: &'static str, title: &'static str, right: String, cx: &App) ->
             .compact()
             .right(UiSurface::quiet(right, cx))
             .render(cx),
-    )
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn build_preview_cache(mode: BreakUiMode) -> YukonOfflineCache {
-    let (cat, histories, ts) = preview_cache_payloads(mode == BreakUiMode::WorstCase);
-    let mut c = YukonOfflineCache::default();
-    let _ = decode_and_ingest_catalog_bytes(&mut c, cat.as_bytes(), ts.clone());
-    for (tid, ek, raw) in histories {
-        let _ = decode_and_ingest_history_bytes(&mut c, tid, &ek, raw.as_bytes(), ts.clone());
-    }
-    c
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn receipt_row(r: &YukonReceipt, promo: bool, cx: &App) -> AnyElement {
-    let sc = r.score.as_deref().unwrap_or("Unscored");
-    let val = match r.promotion_status.as_deref() {
-        Some(p) if promo && !p.is_empty() => format!("{sc} · {p}"),
-        _ => sc.into(),
-    };
-    Row::kv_sub(
-        format!("{} · {}", r.solver, r.decision),
-        format!(
-            "Receipt {} · {}",
-            r.id,
-            r.created_at.as_deref().unwrap_or("timestamp unknown")
-        ),
-        val,
-        cx,
     )
 }
 
@@ -2123,23 +1702,6 @@ fn downsample_pts<'a>(
         .into_iter()
         .map(|i| pts[i])
         .collect()
-}
-
-#[cfg(feature = "pack-work-markets")]
-const fn op_phase_lbl(p: YukonOpPhase) -> &'static str {
-    match p {
-        YukonOpPhase::Staged => "Staged",
-        YukonOpPhase::PendingOwnerApproval => "Pending owner approval",
-        YukonOpPhase::Approved => "Approved",
-        YukonOpPhase::Dispatched => "Dispatched",
-        YukonOpPhase::CheckingSubmission => "Checking submission",
-        YukonOpPhase::NeedsAttention => "Needs attention",
-        YukonOpPhase::Accepted => "Accepted",
-        YukonOpPhase::Rejected => "Rejected",
-        YukonOpPhase::Promoted => "Promoted",
-        YukonOpPhase::Cancelled => "Cancelled",
-        YukonOpPhase::Withdrawn => "Withdrawn",
-    }
 }
 
 #[cfg(feature = "pack-work-markets")]

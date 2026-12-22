@@ -18,22 +18,18 @@ use cloak_core::poidh::{PoidhFeedItem, PoidhLocalDraft, PoidhOpRecord};
 use cloak_core::science::{ScienceOpKind, ScienceOpPhase, ScienceOperation, SciencePrivacyProfile};
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-work-markets")]
-use cloak_core::taskmarket::{RichTaskDetail, RichTaskSummary};
-#[cfg(feature = "pack-work-markets")]
 use cloak_core::visa::{self, Brief, Command, VisaProposal};
 #[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
 #[cfg(feature = "pack-work-markets")]
 pub use cloak_pack_work_markets::catalog::{
     IsolatedTaskmarketDraft, TaskmarketPublicBrief, arkhai_stage_label, check_visa_tempo_collision,
-    is_arkhai_deal_in_flight, parse_canonical_arkhai_quote_line,
 };
 #[cfg(feature = "pack-work-markets")]
 pub(super) use cloak_pack_work_markets::catalog::{
-    LiveVisaPosture, MarketRowData, VisaDraft, arkhai_deal_operation, arkhai_evidence_label,
-    revalidate_visa_free_fixture, row_from_arkhai_deal, row_from_arkhai_proposal,
-    row_from_pearl_receipt, row_from_poidh_draft, row_from_poidh_feed_item, row_from_poidh_op,
-    row_from_taskmarket_detail, row_from_taskmarket_summary,
+    LiveVisaPosture, MarketRowData, VisaDraft, revalidate_visa_free_fixture, row_from_arkhai_deal,
+    row_from_arkhai_proposal, row_from_pearl_receipt, row_from_poidh_draft,
+    row_from_poidh_feed_item, row_from_poidh_op,
 };
 use cloak_platform::PlatformCapabilities;
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, NoticeTone};
@@ -508,26 +504,6 @@ impl WorkItemRow {
     }
 
     #[cfg(feature = "pack-work-markets")]
-    pub fn from_taskmarket_summary(
-        sum: &RichTaskSummary,
-        extra_body: &str,
-        source_label: &str,
-    ) -> Self {
-        from_market_row(
-            WorkTabId::Taskmarket,
-            row_from_taskmarket_summary(sum, extra_body, source_label),
-        )
-    }
-
-    #[cfg(feature = "pack-work-markets")]
-    pub fn from_taskmarket_detail(detail: &RichTaskDetail, api_base: &str) -> Self {
-        from_market_row(
-            WorkTabId::Taskmarket,
-            row_from_taskmarket_detail(detail, api_base),
-        )
-    }
-
-    #[cfg(feature = "pack-work-markets")]
     pub fn from_arkhai_deal(deal: &AlkahestDeal) -> Self {
         from_market_row(WorkTabId::Arkhai, row_from_arkhai_deal(deal))
     }
@@ -727,26 +703,6 @@ impl<T> LiveLoadState<T> {
             _ => None,
         }
     }
-}
-
-#[cfg(feature = "pack-work-markets")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ArkhaiSubTab {
-    #[default]
-    Market,
-    Deals,
-    Sell,
-    Agents,
-}
-
-#[cfg(feature = "pack-work-markets")]
-impl ArkhaiSubTab {
-    pub const ITEMS: &'static [(Self, &'static str)] = &[
-        (Self::Market, "Market"),
-        (Self::Deals, "Deals"),
-        (Self::Sell, "Sell"),
-        (Self::Agents, "Agents"),
-    ];
 }
 
 #[cfg(feature = "pack-work-markets")]

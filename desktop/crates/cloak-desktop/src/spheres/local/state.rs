@@ -28,6 +28,9 @@ use cloak_desktop_service::domains::benchmarks::{
     StoredBenchReceipt,
 };
 use cloak_desktop_service::domains::legacy_chat_import::{LegacyChatImportReport, LegacyStoreKind};
+use cloak_desktop_service::domains::local_runtime::websites::{
+    SavedWebsiteEntry, WebsitePageRecord, WebsitePreviewRecord, WebsiteSearchMatch,
+};
 use cloak_desktop_service::domains::preferences::OnefoldImportPreviewWithConflicts;
 use cloak_desktop_service::{
     BUILTIN_RENEWAL_RECIPE_ID, CloudRecipeBriefPreview, DocumentRecipe, KvCacheRuntimeSnapshot,
@@ -143,38 +146,6 @@ impl WebsiteImportScope {
     }
 }
 
-/// One captured page returned by `cloak-web` and stored on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct WebsitePage {
-    pub url: String,
-    pub title: String,
-    pub text: String,
-}
-
-/// Preview payload returned by `cloak-web` prior to explicit user save.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct WebsitePreview {
-    pub pages: Vec<WebsitePage>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-/// Persisted metadata for an offline website snapshot stored on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SavedWebsiteRecord {
-    pub id: String,
-    pub url: String,
-    pub title: String,
-    pub page_count: usize,
-    pub saved_at: String,
-    #[serde(default)]
-    pub indexed: bool,
-    #[serde(default)]
-    pub rag_folder_id: Option<String>,
-    #[serde(default)]
-    pub index_error: Option<String>,
-}
-
 /// Cancellation handle for an active off-UI-thread `cloak-web` capture.
 pub(crate) struct ActiveWebsiteImportHandle {
     pub url: String,
@@ -200,7 +171,7 @@ pub(crate) enum WebsiteImportPhase {
     Preview {
         url: String,
         scope: WebsiteImportScope,
-        preview: WebsitePreview,
+        preview: WebsitePreviewRecord,
         saving: bool,
     },
     Failed {
@@ -213,20 +184,9 @@ pub(crate) enum WebsiteImportPhase {
 /// Reopened persisted website snapshot displayed in the offline reader.
 #[derive(Debug, Clone)]
 pub(crate) struct OpenedWebsiteView {
-    pub record: SavedWebsiteRecord,
-    pub pages: Vec<WebsitePage>,
+    pub record: SavedWebsiteEntry,
+    pub pages: Vec<WebsitePageRecord>,
     pub selected_page_ix: usize,
-}
-
-/// Offline search hit returned from `websites/index.sqlite3`.
-#[derive(Debug, Clone)]
-pub(crate) struct WebsiteSearchHit {
-    pub record_id: String,
-    pub site_title: String,
-    pub site_url: String,
-    pub page_ix: usize,
-    pub citation: String,
-    pub snippet: String,
 }
 
 local_tabs! {
@@ -415,13 +375,13 @@ local_ui_state! {
     pub website_library_loading: bool,
     pub website_library_loaded: bool,
     pub website_scope: WebsiteImportScope = WebsiteImportScope::Page,
-    pub website_records: Vec<SavedWebsiteRecord>,
+    pub website_records: Vec<SavedWebsiteEntry>,
     pub website_import_phase: WebsiteImportPhase = WebsiteImportPhase::Idle,
     pub website_opened: Option<OpenedWebsiteView>,
     pub website_store_notice: Option<String>,
     pub website_search_query: String,
     pub website_searching: bool,
-    pub website_search_hits: Vec<WebsiteSearchHit>,
+    pub website_search_hits: Vec<WebsiteSearchMatch>,
     pub websites_scroll: VirtualListScrollHandle = VirtualListScrollHandle::new(),
     pub notebook_selected_id: String = "bioemu2-mlx".into(),
     pub notebook_selected_doc_id: Option<String>,

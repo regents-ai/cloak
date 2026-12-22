@@ -5,6 +5,7 @@ members = [
     "science-notebooks",
     "work-markets",
     "p2p-serving",
+    "private-crypto",
     "regents-network",
 ]
 

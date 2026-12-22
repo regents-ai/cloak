@@ -97,15 +97,15 @@ pub fn export_supports_vision_video(model_path: &Path) -> Option<bool> {
 
 /// Side-effect-free probe for an installed `muse-inference` CLI on supported platforms.
 pub fn detect_muse_inference_readonly(data_dir: &Path) -> MuseInferenceDetectionReport {
-    let mut report = MuseInferenceDetectionReport::default();
-    if !PlatformCapabilities::current().supports_muse_inference() {
+    #[cfg(unix)]
+    if PlatformCapabilities::current().supports_muse_inference() {
+        let mut report = MuseInferenceDetectionReport::default();
+        detect_unix_muse_binary(data_dir, &mut report);
         return report;
     }
-    #[cfg(unix)]
-    detect_unix_muse_binary(data_dir, &mut report);
     #[cfg(not(unix))]
     let _ = data_dir;
-    report
+    MuseInferenceDetectionReport::default()
 }
 
 #[cfg(unix)]

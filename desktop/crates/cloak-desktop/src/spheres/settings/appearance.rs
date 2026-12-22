@@ -6,7 +6,7 @@ use super::schema::{
 };
 use crate::{state::CloakSphere, workspace::WorkspaceWindow};
 use cloak_ui_kit::{
-    ActionBar, BrandMark, Btn, ConfirmSheet, LucideIcon, Row, ThemeTokens, ToggleRow, UiSurface,
+    ActionBar, BrandMark, Btn, ConfirmSheet, LucideIcon, ThemeTokens, ToggleRow, UiSurface,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
@@ -201,13 +201,14 @@ fn choice(
     sample: Div,
     (w, h): (f32, f32),
 ) -> Button {
-    Button::new(id)
+    Button::new(id.clone())
         .ghost()
         .p_0()
         .w(px(w))
         .h(px(h))
         .flex_shrink_0()
         .aria_selected(sel)
+        .accessibility_id(id)
         .accessibility_label(name)
         .disabled(dis)
         .child(sample)
@@ -392,6 +393,7 @@ impl WorkspaceWindow {
             .h(px(36.))
             .px(px(10.))
             .disabled(dis)
+            .accessibility_id("iface-customize-sidebar")
             .accessibility_label("Customize sidebar")
             .child(
                 hrow(5.)
@@ -450,12 +452,10 @@ impl WorkspaceWindow {
             |p, v| p.tint_with_theme = v,
         );
         p.sec("settings-group-navigation", "Navigation", None);
-        let r1 = Row::custom("Sidebar behavior", None, behavior, p.cx);
-        p.el(r1);
+        p.row("Sidebar behavior", "", behavior);
         p.el(customize);
         p.sec("settings-group-panes", "Panes", None);
-        let r2 = Row::custom("Pane style", None, density_ctrl, p.cx);
-        p.el(r2);
+        p.row("Pane style", "", density_ctrl);
         p.finish()
     }
 

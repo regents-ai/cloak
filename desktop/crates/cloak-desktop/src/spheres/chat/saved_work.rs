@@ -7,12 +7,14 @@ use cloak_desktop_service::{
     MessageCompletionStatus, SaveAckScope, SavedThreadView, ServiceEventKind, StartTurnError,
     WaitingItem, WaitingItemError,
 };
-use cloak_ui_kit::{Btn, Format, InputCap, UiSurface};
+use cloak_ui_kit::{
+    Btn, ConfirmSheet, FormPageBuilder, Format, InputCap, NoticeTone, Row, StatusPill, UiSurface,
+};
 use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-        button::{Button, ButtonVariants as _},
-        dialog::{Dialog, DialogEntrance},
+        button::{Button, ButtonVariant, ButtonVariants as _},
+        dialog::Dialog,
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         v_flex,
@@ -127,21 +129,8 @@ fn open_review(
     });
 }
 
-fn dlg_h(w: &Window) -> Pixels {
-    (w.viewport_size().height - px(184.))
-        .max(px(84.))
-        .min(px(470.))
-}
-fn dlg_body(id: &'static str, w: &Window) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .w_full()
-        .max_h(dlg_h(w))
-        .overflow_y_scroll()
-        .gap_2()
-}
-fn dlg_foot() -> Div {
-    h_flex().gap_2().flex_wrap()
+fn dlg_scroll(id: &'static str, w: &Window) -> Stateful<Div> {
+    ConfirmSheet::clamped_scroll(id, w).gap_2()
 }
 fn dlg_err(msg: String, cx: &App) -> Div {
     div().text_sm().text_color(cx.theme().danger).child(msg)
@@ -154,24 +143,29 @@ fn dlg_shell(
     foot: impl IntoElement,
     w: &Window,
 ) -> Dialog {
-    d.title(title.into())
+    ConfirmSheet::dialog(d, title, 490.)
         .w((w.viewport_size().width - px(24.)).min(px(490.)))
-        .centered()
         .when(!closable, |d| d.overlay_closable(false))
         .child(body)
         .footer(foot)
         .on_ok(|_, _, _| false)
 }
 fn b_def(
-    id: &'static str,
+    id: impl Into<ElementId>,
     lbl: impl Into<SharedString>,
     f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    Button::new(id).label(lbl.into()).on_click(f)
+    Btn::ghost(id, lbl, f)
+        .with_variant(ButtonVariant::Default)
+        .small()
 }
 fn b_close(id: &'static str, lbl: &'static str, ghost: bool) -> Button {
-    let b = b_def(id, lbl, |_, w, cx| close_review(w, cx));
-    if ghost { b.ghost() } else { b }
+    let f = |_: &ClickEvent, w: &mut Window, cx: &mut App| close_review(w, cx);
+    if ghost {
+        Btn::ghost(id, lbl, f).small()
+    } else {
+        b_def(id, lbl, f)
+    }
 }
 fn comp_btn(
     id: &'static str,
@@ -180,16 +174,7 @@ fn comp_btn(
     tight: bool,
     f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Button {
-    let b = Button::new(id)
-        .small()
-        .when(tight, |b| b.xsmall())
-        .label(lbl)
-        .on_click(f);
-    match kind {
-        Btn::Primary => b.primary(),
-        Btn::Ghost => b.ghost(),
-        Btn::Danger => b.danger(),
-    }
+    Btn::act(id, lbl, kind, f).when(!tight, |b| b.small())
 }
 fn close_review(w: &mut Window, cx: &mut App) {
     let h = w.window_handle();
@@ -209,6 +194,7 @@ enum CloseIntent {
 }
 #[derive(Clone)]
 enum BarCmd {
+    Compare,
     Retry,
     Tools(u64),
     Waiting,
@@ -888,16 +874,17 @@ impl SavedWork {
                         .child(Format::pick(txt.is_empty(), "(empty)", txt).to_owned())
                 };
                 let body = if same {
-                    dlg_body("draft-versions", w)
+                    dlg_scroll("draft-versions", w)
                         .gap_3()
                         .child(ver("Both windows have the same text", &other))
                 } else {
-                    dlg_body("draft-versions", w)
+                    dlg_scroll("draft-versions", w)
                         .gap_3()
                         .child(ver("This window", &mine.text))
                         .child(ver("Other window", &other))
                 };
-                let foot = dlg_foot()
+                let foot = UiSurface::row_wrap()
+                    .gap_2()
                     .child(b_close("draft-cancel", "Cancel", true))
                     .child(b_def(
                         "draft-other",
@@ -932,14 +919,13 @@ impl SavedWork {
                 if !ed.read(cx).view.as_ref().is_some_and(|v| {
                     v.scope == sc && v.active_run_gen == rg && v.tool_review.is_some()
                 }) {
-                    return d
-                        .title("Tool results")
+                    return ConfirmSheet::dialog(d, "Tool results", 490.)
                         .child("This review is no longer open.");
                 }
                 let note = "Cloak can’t resume this answer. \
 “Retry save” saves the chat without running the model or tools again.";
                 let body = results.iter().fold(
-                    dlg_body("chat-tool-results", w).child(note),
+                    dlg_scroll("chat-tool-results", w).child(note),
                     |b, (name, res)| {
                         let txt = match res.as_deref() {
                             None => {
@@ -975,12 +961,11 @@ before requesting this action again."
             move |d, w, cx| {
                 let this = ed.read(cx);
                 let Some(cur) = this.view.as_ref().filter(|v| v.scope == sc) else {
-                    return d
-                        .title("Waiting questions")
+                    return ConfirmSheet::dialog(d, "Waiting questions", 490.)
                         .child("This conversation is no longer open.");
                 };
-                let mut list = dlg_body("waiting-list", w).gap_3();
-                let mut foot = dlg_foot();
+                let mut list = dlg_scroll("waiting-list", w).gap_3();
+                let mut foot = UiSurface::row_wrap().gap_2();
                 if let Some(edit) = this.editing.get(&sc.thread_id).filter(|e| e.scope == sc) {
                     let latest = cur.waiting_items.iter().find(|it| it.id == edit.item.id);
                     let changed = latest.is_none_or(|it| it.rev != edit.item.rev);
@@ -993,13 +978,14 @@ before requesting this action again."
                             None => "Question removed. You can still copy your edit.".into(),
                         });
                     }
+                    let editor_h = px(112.).min((w.viewport_size().height - px(184.)).max(px(84.)));
                     list = list.child(
                         Textarea::new(&edit.input)
                             .readonly(is_quitting(cx))
                             .accessibility_id("waiting-text")
                             .aria_label("Edit waiting question")
                             .w_full()
-                            .h(px(112.).min(dlg_h(w))),
+                            .h(editor_h),
                     );
                     let id = sc.thread_id.clone();
                     foot = foot.child(b_def(
@@ -1014,26 +1000,30 @@ before requesting this action again."
                     if let Some(item) = latest.cloned() {
                         let sc2 = sc.clone();
                         foot = foot.child(
-                            b_def(
+                            Btn::act(
                                 "waiting-apply",
                                 Format::pick(changed, "Replace reviewed version", "Save question"),
+                                Btn::Primary,
                                 w.listener_for(&ed, move |t, _, w, cx| {
                                     t.apply_question(&sc2, &item, w, cx)
                                 }),
                             )
-                            .primary(),
+                            .small(),
                         );
                     }
                 } else {
-                    if cur.waiting_items.is_empty() {
-                        list = list.child("No waiting questions.");
-                    }
-                    list = list.children(
-                        cur.waiting_items
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, it)| question_row(&ed, cur, ix, it, w)),
-                    );
+                    let rows: Vec<AnyElement> = cur
+                        .waiting_items
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, it)| question_row(&ed, cur, ix, it, w, cx))
+                        .collect();
+                    list = list.child(FormPageBuilder::rows_or_empty(
+                        "waiting-items-group",
+                        "No waiting questions.",
+                        rows,
+                        cx,
+                    ));
                     foot = foot.child(b_close("waiting-done", "Done", false));
                 }
                 if let Some(msg) = &this.message {
@@ -1300,17 +1290,19 @@ before requesting this action again."
                 (true, false) => "Delete chat",
                 (true, true) => "Delete chat, keep recovery",
             };
-            let mut acts = dlg_foot()
+            let mut acts = UiSurface::row_wrap()
+                .gap_2()
                 .child(b_close("chat-remove-cancel", "Cancel", true))
                 .child(
-                    b_def(
+                    Btn::act(
                         "chat-remove-confirm",
                         lbl,
+                        Btn::Danger,
                         apply(DeleteThreadAction::KeepRecoveryRecord),
                     )
-                    .danger(),
+                    .small(),
                 );
-            let mut body = dlg_body("remove-chat-body", w)
+            let mut body = dlg_scroll("remove-chat-body", w)
                 .child(div().text_sm().child(rev.thread.title.clone()))
                 .child(Format::pick(
                     delete,
@@ -1342,12 +1334,12 @@ before requesting this action again."
                         }),
                     ))
                     .child(
-                        b_def(
+                        Btn::ghost(
                             "chat-remove-evidence",
                             "Delete chat and recovery",
                             apply(DeleteThreadAction::DiscardRecoveryRecord),
                         )
-                        .ghost(),
+                        .small(),
                     );
                 body =
                     body.child("Keep the recovery record to review uncertain file changes later.");
@@ -1462,6 +1454,7 @@ before requesting this action again."
         let cb = cx.listener(move |t, _, w, cx| {
             if t.showing(&sc, cx) {
                 match &cmd {
+                    BarCmd::Compare => t.compare(w, cx),
                     BarCmd::Retry => {
                         let _ = t.service.chat_retry_save_scoped(&sc);
                         t.refresh(w, cx);
@@ -1471,11 +1464,7 @@ before requesting this action again."
                 }
             }
         });
-        if ghost {
-            Btn::ghost(id, lbl, cb)
-        } else {
-            Button::new(id).xsmall().label(lbl.into()).on_click(cb)
-        }
+        Btn::ghost(id, lbl, cb).when(!ghost, |b| b.with_variant(ButtonVariant::Default))
     }
 
     fn toggle_skycloak(
@@ -1518,22 +1507,23 @@ fn question_row(
     ix: usize,
     item: &WaitingItem,
     w: &mut Window,
-) -> Div {
+    cx: &App,
+) -> AnyElement {
     let files = cur.thread.waiting_attachment_names(&item.id);
     let mk = |id: &'static str, lbl: &'static str, ghost: bool, dis: bool, cmd: WaitCmd| {
         let (sc, it) = (cur.scope.clone(), item.clone());
-        let b = Button::new((id, ix))
-            .small()
-            .label(lbl)
-            .disabled(dis)
-            .on_click(w.listener_for(ed, move |t, _, w, cx| {
-                t.run_waiting_cmd(&sc, &it, cmd, w, cx)
-            }));
-        if ghost { b.ghost() } else { b }
+        let cb = w.listener_for(ed, move |t, _, w, cx| {
+            t.run_waiting_cmd(&sc, &it, cmd, w, cx)
+        });
+        if ghost {
+            Btn::ghost((id, ix), lbl, cb).small()
+        } else {
+            b_def((id, ix), lbl, cb)
+        }
+        .disabled(dis)
     };
-    let btns = h_flex()
+    let btns = UiSurface::row_wrap()
         .gap_1()
-        .flex_wrap()
         .child(mk(
             "waiting-send",
             "Send now",
@@ -1543,19 +1533,14 @@ fn question_row(
         ))
         .child(mk("waiting-edit", "Edit", true, false, WaitCmd::Edit))
         .child(mk("waiting-remove", "Remove", true, false, WaitCmd::Remove));
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap_1()
-        .child(div().text_sm().child(format!("{}. {}", ix + 1, item.text)))
-        .when(!files.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_xs()
-                    .child(format!("Attached · {}", files.join(" · "))),
-            )
-        })
-        .child(btns)
+    let sub: Option<SharedString> =
+        (!files.is_empty()).then(|| format!("Attached · {}", files.join(" · ")).into());
+    Row::new(format!("{}. {}", ix + 1, item.text))
+        .maybe_subtitle(sub)
+        .stacked(true)
+        .trailing(btns)
+        .render(cx)
+        .into_any_element()
 }
 
 fn start_error(e: StartTurnError) -> Option<String> {
@@ -1793,55 +1778,50 @@ impl Render for SavedWork {
             v.draft_rev,
             v.tool_review.clone(),
         );
-        let mut bar = h_flex()
+        let status_tone = if failed || conflict {
+            NoticeTone::ErrorRed
+        } else {
+            NoticeTone::Neutral
+        };
+        let bar = UiSurface::bar()
             .id("chat-saved-work")
-            .min_w_0()
-            .w_full()
-            .gap_2()
-            .flex_wrap()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
             .child(sr_live(
                 "draft-status",
                 format!("{status}. {count} waiting."),
             ))
-            .child(
-                div()
-                    .when(failed || conflict, |d| d.text_color(cx.theme().danger))
-                    .child(status),
-            );
-        if conflict {
-            bar = bar.child(
-                Button::new("draft-compare")
-                    .xsmall()
-                    .label(Format::pick(same, "Review", "Compare"))
-                    .on_click(cx.listener(|t, _, w, cx| t.compare(w, cx))),
-            );
-        }
-        if failed {
-            bar =
-                bar.child(self.bar_btn("draft-retry", "Retry save", sc.clone(), BarCmd::Retry, cx));
-        }
-        if tool_review.is_some() {
-            bar = bar.child(self.bar_btn(
-                "chat-tool-results-open",
-                "View tool results",
-                sc.clone(),
-                BarCmd::Tools(rg),
-                cx,
-            ));
-        }
-        if count > 0 || active_edit {
-            let lbl = if active_edit {
-                "Resume edit".into()
-            } else {
-                format!("{} waiting", Format::thousands(count as u64))
-            };
-            bar = bar.child(self.bar_btn("waiting-open", lbl, sc.clone(), BarCmd::Waiting, cx));
-        }
-        if let Some(msg) = self.message.as_deref() {
-            bar = bar.child(div().min_w_0().child(Format::end_truncate(msg, 240)));
-        }
+            .child(StatusPill::label(status, status_tone, cx))
+            .when(conflict, |b| {
+                b.child(self.bar_btn(
+                    "draft-compare",
+                    Format::pick(same, "Review", "Compare"),
+                    sc.clone(),
+                    BarCmd::Compare,
+                    cx,
+                ))
+            })
+            .when(failed, |b| {
+                b.child(self.bar_btn("draft-retry", "Retry save", sc.clone(), BarCmd::Retry, cx))
+            })
+            .when(tool_review.is_some(), |b| {
+                b.child(self.bar_btn(
+                    "chat-tool-results-open",
+                    "View tool results",
+                    sc.clone(),
+                    BarCmd::Tools(rg),
+                    cx,
+                ))
+            })
+            .when(count > 0 || active_edit, |b| {
+                let lbl = if active_edit {
+                    "Resume edit".into()
+                } else {
+                    format!("{} waiting", Format::thousands(count as u64))
+                };
+                b.child(self.bar_btn("waiting-open", lbl, sc.clone(), BarCmd::Waiting, cx))
+            })
+            .when_some(self.message.as_deref(), |b, msg| {
+                b.child(UiSurface::quiet(Format::end_truncate(msg, 240), cx).min_w_0())
+            });
 
         let sc_send = sc.clone();
         let send_btn = comp_btn(
@@ -2268,8 +2248,8 @@ fn quit_dialog(
                 cx.defer(move |cx| settle(s, prev, cx));
             }
         };
-        let mut acts = UiSurface::bar().w_auto();
-        let mut body = dlg_body("quit-details", w).text_sm();
+        let mut acts = UiSurface::row_wrap().gap_2();
+        let mut body = dlg_scroll("quit-details", w).text_sm();
         let title = match stage {
             Choice::Review => {
                 if changed {
@@ -2278,16 +2258,21 @@ fn quit_dialog(
                 if !items.local.is_empty() {
                     body = body.child("An edit is still open. Cancel quit to finish it.");
                 }
-                if !locked {
-                    body = body.children(items.conversations.values().map(|v| {
-                        div().child(format!(
-                            "{} · {}",
-                            Format::end_truncate(&v.thread.title, 84),
-                            Format::pick(save_failed(v), "Save failed", "Unsaved work")
-                        ))
-                    }));
+                if !locked && !items.conversations.is_empty() {
+                    let rows = items.conversations.values().map(|v| {
+                        let (lbl, tone) = if save_failed(v) {
+                            ("Save failed", NoticeTone::ErrorRed)
+                        } else {
+                            ("Unsaved work", NoticeTone::SecurityOrange)
+                        };
+                        Row::new(Format::end_truncate(&v.thread.title, 84))
+                            .status(lbl, tone, cx)
+                            .render(cx)
+                            .into_any_element()
+                    });
+                    body = body.child(UiSurface::group_rows("quit-conversations-group", rows, cx));
                 }
-                let notes = [
+                for (on, msg) in [
                     (
                         !items.missing.is_empty(),
                         "A conversation is no longer available.",
@@ -2297,8 +2282,7 @@ fn quit_dialog(
                         "Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.",
                     ),
                     (locked, "Unlock Cloak to review your work or save a copy."),
-                ];
-                for (on, msg) in notes {
+                ] {
                     if on {
                         body = body.child(msg);
                     }
@@ -2317,15 +2301,17 @@ fn quit_dialog(
                         a.child(b_def("quit-copy", "Save a copy…", choose(Choice::Copy)))
                     })
                     .when(retryable, |a| {
-                        a.child(b_def("quit-retry", "Retry save", act(false)).primary())
+                        a.child(
+                            Btn::act("quit-retry", "Retry save", Btn::Primary, act(false)).small(),
+                        )
                     })
                     .child(
-                        b_def(
+                        Btn::ghost(
                             "quit-discard",
                             "Quit without saving…",
                             choose(Choice::Discard),
                         )
-                        .ghost(),
+                        .small(),
                     );
                 "Unsaved work"
             }
@@ -2336,7 +2322,13 @@ fn quit_dialog(
                 acts = acts
                     .child(b_def("discard-back", "Back", choose(Choice::Review)))
                     .child(
-                        b_def("discard-confirm", "Discard changes and quit", act(true)).danger(),
+                        Btn::act(
+                            "discard-confirm",
+                            "Discard changes and quit",
+                            Btn::Danger,
+                            act(true),
+                        )
+                        .small(),
                     );
                 "Discard unsaved work?"
             }
@@ -2370,19 +2362,20 @@ fn quit_dialog(
                     .child(b_def("copy-choose", "Choose location…", save(None)).disabled(locked))
                     .when(downloads.is_dir(), |a| {
                         a.child(
-                            b_def(
+                            Btn::act(
                                 "copy-downloads",
                                 "Save in Downloads",
+                                Btn::Primary,
                                 save(Some(downloads.join(&fname))),
                             )
-                            .primary()
+                            .small()
                             .disabled(locked),
                         )
                     });
                 "Save a plain text copy?"
             }
         };
-        dlg_shell(dialog, title, false, body, acts, w).entrance(DialogEntrance::None)
+        dlg_shell(dialog, title, false, body, acts, w)
     });
 }
 

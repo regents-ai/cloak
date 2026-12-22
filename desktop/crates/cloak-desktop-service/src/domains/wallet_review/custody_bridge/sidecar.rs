@@ -26,16 +26,15 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use wallet_clear_sign_core::{RailKind, sha256_prefixed_jcs};
 
-use super::tor_bridge::{
-    TorConnectBridge, parse_loopback_socks5, probe_private_funds_tor_socks,
-    validate_managed_tor_unix_socket,
-};
+#[cfg(unix)]
+use super::tor_bridge::validate_managed_tor_unix_socket;
+use super::tor_bridge::{TorConnectBridge, parse_loopback_socks5, probe_private_funds_tor_socks};
 use super::{
     ACTIVE_SIDECAR_COUNT, BLACKHOLE_HTTP_PROXY, BLACKHOLE_SOCKS5_PROXY, CustodyBridgeError,
     CustodySidecarKind, CustodySidecarStatus, DEFAULT_RPC_TIMEOUT, MAX_SIDECAR_LINE_BYTES,
     MAX_STDERR_TAIL_BYTES, NEXT_SIDECAR_INSTANCE_ID, OpenedWalletSession, OpenedZcashSession,
-    TOR_UNAVAILABLE_ERR, blocked, clear_opt, io_err, j_nonempty, j_str_or, lock_unpoison,
-    normalize_lexical, proto_err, tor_err, wipe_bytes, wipe_json_strings, worker_err, write_flush,
+    TOR_UNAVAILABLE_ERR, blocked, clear_opt, io_err, j_str_or, lock_unpoison, normalize_lexical,
+    proto_err, tor_err, wipe_bytes, wipe_json_strings, worker_err, write_flush,
 };
 use crate::domains::types::{PresenceEvidence, ServiceError};
 use crate::domains::wallet_review::private_funds_policy::{
@@ -904,12 +903,14 @@ impl DesktopService {
             .and_then(|g| g.as_ref().and_then(|w| w.public_address.clone()))
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) fn active_evm_wallet_address(&self) -> Option<String> {
         self.opened_wallet_address()
     }
 
     /// Signs a UTF-8 EIP-191 personal message inside the supervised `cloak-wallet` sidecar
     /// without exposing private keys to the desktop host.
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) fn wallet_personal_sign_message(
         &self,
         message: &str,
@@ -925,12 +926,12 @@ impl DesktopService {
             }),
             false,
         )?;
-        let addr = j_nonempty(&val, "address")
+        let addr = super::j_nonempty(&val, "address")
             .ok_or_else(|| {
                 ServiceError::Runtime("cloak-wallet reply missing signer address.".into())
             })?
             .to_owned();
-        let sig = j_nonempty(&val, "signatureHex")
+        let sig = super::j_nonempty(&val, "signatureHex")
             .ok_or_else(|| {
                 ServiceError::Runtime("cloak-wallet reply missing signatureHex.".into())
             })?
@@ -940,6 +941,7 @@ impl DesktopService {
 
     /// Builds Ledger/Trezor USB HID personal-message packets and/or verifies a hardware signature
     /// via `cloak-wallet`'s `hardwareSignMessage` op.
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) fn wallet_hardware_sign_message(&self, req: Value) -> Result<Value, ServiceError> {
         self.wallet_rpc("hardwareSignMessage", req, false)
             .map_err(Into::into)

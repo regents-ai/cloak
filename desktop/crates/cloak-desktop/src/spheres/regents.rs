@@ -17,6 +17,7 @@ mod state;
 use crate::workspace::WorkspaceWindow;
 #[cfg(feature = "pack-regents-network")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-regents-network")]
 use cloak_desktop_service::DesktopService;
 use cloak_ui_kit::BreakUiMode;
 use gpui_kit::*;
@@ -157,59 +158,7 @@ mod enabled {
 #[cfg(not(feature = "pack-regents-network"))]
 mod disabled {
     use super::*;
-    use cloak_ui_kit::{EmptyState, SphereViewRegistry};
-
-    #[derive(Default)]
-    pub(crate) struct CompanionSession {
-        pub fingerprint: Option<String>,
-    }
-
-    #[derive(Default)]
-    pub(crate) struct CompanionUiState {
-        pub data: CompanionSession,
-    }
-
-    #[derive(Default)]
-    pub struct RegentsWorkbenchView {
-        pub(crate) companion: CompanionUiState,
-    }
-
-    fn keep_shared_helpers(
-        v: &mut RegentsWorkbenchView,
-        svc: &DesktopService,
-        cx: &mut Context<RegentsWorkbenchView>,
-    ) {
-        let _ = (
-            crate::spheres::shared_integration::REGENTS_ONLINE_BADGE,
-            crate::spheres::shared_integration::format_countdown_secs(0),
-        );
-        crate::spheres::shared_integration::spawn_slot_tokio(
-            v,
-            cx,
-            svc,
-            |_| unreachable!(),
-            async {},
-            |_, _, (), _| {},
-        );
-    }
-
-    impl Render for RegentsWorkbenchView {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let _ = (
-                &self.companion.data.fingerprint,
-                keep_shared_helpers as fn(&mut Self, &DesktopService, &mut Context<Self>),
-            );
-            div().id("regents-pack-disabled").p_6().child(
-                EmptyState::new(
-                    "regents-pack-disabled-card",
-                    "Regents Network Pack Disabled",
-                    "Rebuild Cloak with the `pack-regents-network` feature enabled to use Regents apps, \
-                     Account sync, SIWA agents, and Phone Companion.",
-                )
-                .render(cx),
-            )
-        }
-    }
+    use cloak_ui_kit::EmptyState;
 
     pub(crate) fn notify_regents_break_ui_changed(
         _ws_id: EntityId,
@@ -245,12 +194,6 @@ mod disabled {
         ) {
         }
 
-        pub(crate) fn regents_view(&self, cx: &mut Context<Self>) -> Entity<RegentsWorkbenchView> {
-            SphereViewRegistry::get_or_insert(cx.entity_id(), cx, |_| {
-                RegentsWorkbenchView::default()
-            })
-        }
-
         pub fn apply_regents_sub_route(
             &mut self,
             _sub: Option<&str>,
@@ -273,7 +216,16 @@ mod disabled {
                 .size_full()
                 .min_w_0()
                 .overflow_hidden()
-                .child(self.regents_view(cx))
+                .child(
+                    div().id("regents-pack-disabled").p_6().child(
+                        EmptyState::new(
+                            "regents-pack-disabled-card",
+                            "Regents Network unavailable",
+                            "This build doesn’t include account sync, SIWA or Phone Companion.",
+                        )
+                        .render(cx),
+                    ),
+                )
         }
     }
 }

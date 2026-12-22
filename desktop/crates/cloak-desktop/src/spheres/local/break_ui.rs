@@ -2,13 +2,8 @@
 
 use crate::spheres::local::catalog::{CategorizedOfflinePack, LocalModelEntry};
 use cloak_core::pqc_audit::PqcAuditReport;
-use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format};
-const WORST_EMAIL: &str = cloak_ui_kit::BreakUiHarness::WORST_EMAIL;
-const WORST_ZWJ_EMOJI: &str = cloak_ui_kit::BreakUiHarness::WORST_ZWJ_EMOJI;
-const WORST_VIETNAMESE: &str = cloak_ui_kit::BreakUiHarness::WORST_VIETNAMESE;
-const WORST_SUFFIX_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_SUFFIX_NAME;
-const WORST_MARKUP: &str = cloak_ui_kit::BreakUiHarness::WORST_MARKUP;
-const WORST_MULTILINE: &str = cloak_ui_kit::BreakUiHarness::WORST_MULTILINE;
+use cloak_ui_kit::BreakUiMode;
+
 pub(crate) const WORST_LONG_NAME: &str = cloak_ui_kit::BreakUiHarness::WORST_NAME;
 
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
@@ -145,6 +140,14 @@ pub(crate) fn apply_packs_break_ui(
 
 #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
 mod fixtures {
+    use cloak_ui_kit::{BreakUiHarness, Format};
+    const WORST_EMAIL: &str = BreakUiHarness::WORST_EMAIL;
+    const WORST_ZWJ_EMOJI: &str = BreakUiHarness::WORST_ZWJ_EMOJI;
+    const WORST_VIETNAMESE: &str = BreakUiHarness::WORST_VIETNAMESE;
+    const WORST_SUFFIX_NAME: &str = BreakUiHarness::WORST_SUFFIX_NAME;
+    const WORST_MARKUP: &str = BreakUiHarness::WORST_MARKUP;
+    const WORST_MULTILINE: &str = BreakUiHarness::WORST_MULTILINE;
+
     use super::*;
     use crate::spheres::local::catalog::{
         ModelCategoryTab, OfflinePackGroup, uses_external_decision_runtime,

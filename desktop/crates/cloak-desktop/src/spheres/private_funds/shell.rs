@@ -7,10 +7,12 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{
     DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
 };
+#[cfg(feature = "pack-private-crypto")]
+use cloak_ui_kit::Row;
 use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone,
-    PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill,
-    ThemeTokens, UiSurface, VirtualList,
+    PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
+    UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -106,19 +108,19 @@ fn rail_nav_button(
 
 const TERMS_ROWS: [(&str, &str, &str); 3] = [
     (
-        "11 Unified Rails Across macOS, Windows & Linux",
-        "Privacy Pools v2, RAILGUN, Zcash, PQAI, Tacit, SEAL, Aztec/zkTLS, Zama, Monerium, Gnosis VPN, Signer & DeFi.",
-        "Self-custodial",
+        "Your keys",
+        "Keep your recovery words safe. Cloak can’t restore them for you.",
+        "Self-custody",
     ),
     (
-        "Preview & Mainnet Guards",
-        "PQAI, SEAL, Aztec, Zama, and Zcash stay locked off mainnet.",
-        "Enforced",
+        "Your privacy",
+        "Switching services or leaving Private clears sensitive details. Use Lock to lock all of Cloak.",
+        "",
     ),
     (
-        "Honest Plan vs Execute Separation",
-        "Every transfer, revoke, or Safe batch binds an RFC 8785 JCS digest and ApprovalBindingV3.",
-        "ERC-7730",
+        "Your approval",
+        "Check the network, recipient and fees before you sign. Transfers can be irreversible.",
+        "",
     ),
 ];
 
@@ -136,6 +138,7 @@ pub(super) fn flex_in(id: &'static str, w: f32, state: &Entity<InputState>) -> A
     UiSurface::flex_input(id, w, state, false).into_any_element()
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) fn indexed_strip<const N: usize>(
     ins: &[Entity<InputState>; N],
     items: &[(&'static str, f32, usize)],
@@ -149,6 +152,7 @@ pub(super) fn indexed_strip<const N: usize>(
     )
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) fn open_inputs_row(
     ttl: impl Into<SharedString>,
     sub: impl Into<SharedString>,
@@ -180,6 +184,7 @@ impl WorkspaceWindow {
         });
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn pf_rail_result_bg<T: Send + 'static>(
         &self,
         tor: bool,
@@ -325,7 +330,7 @@ impl WorkspaceWindow {
     pub(super) fn render_terms_gate(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accept = Btn::act(
             "private-terms-accept",
-            "Accept & Open Private Funds",
+            "Accept & Continue",
             Btn::Primary,
             cx.listener(|this, _, w, cx| {
                 let wid = this.window_id.clone();
@@ -344,17 +349,8 @@ impl WorkspaceWindow {
                 div()
                     .text_lg()
                     .font_semibold()
-                    .child("Cloak Private Funds — Self-Custody & Privacy Boundary"),
+                    .child("Before you use Private Funds"),
             )
-            .child(integration_posture_banner(
-                PRIVATE_FUNDS_TOR_BADGE,
-                NoticeTone::SecurityOrange,
-                "Independent Private Funds Tor Policy & Hard Teardown",
-                "Private Funds enforces its own Tor policy separate from Cloud AI tokens, \
-                 locks on leave or rail switch, and clears clipboard secrets.",
-                None,
-                cx,
-            ))
             .child(FormPageBuilder::kv_group(
                 "private-terms-items",
                 TERMS_ROWS,
@@ -420,7 +416,7 @@ impl WorkspaceWindow {
                 P::AllModesOnly if st.active_rail == PrivateFundsRailId::Monerium => {
                     if !all_modes {
                         ("All Modes Required", T::Caution)
-                    } else if st.monerium.snapshot.as_ref().is_some_and(|s| !s.use_tor) {
+                    } else if st.monerium_snapshot().is_some_and(|s| !s.use_tor) {
                         ("Direct HTTPS", T::PrivateCloud)
                     } else if sess.tor_available {
                         ("Private Funds Tor", T::AnonymousTor)
@@ -578,18 +574,6 @@ impl WorkspaceWindow {
 
     pub(super) fn request_private_funds_unlock(&mut self, cx: &mut Context<Self>) {
         self.request_verified_unlock(cx);
-        let sess = self.session.read(cx).clone();
-        if !sess.locked {
-            self.funds.update(cx, |f, _| f.deactivated_message = None);
-            self.pf_update(cx, |s| {
-                s.cs.acks.clear();
-                s.cs.staged_effect = None;
-                s.status_banner = None;
-                s.error_banner = None;
-                s.mark_session_synced(&sess);
-            });
-            self.refresh_private_rails_runtime_status(cx);
-        }
     }
 
     pub(super) fn probe_private_funds_tor_circuit(&mut self, cx: &mut Context<Self>) {
@@ -680,11 +664,7 @@ impl WorkspaceWindow {
             let w = sess.os_auth_in_progress;
             Some(Btn::v_primary(
                 "private-unlock-fresh",
-                Format::pick(
-                    w,
-                    "Waiting for Owner Presence…",
-                    "Unlock with Fresh Owner Presence",
-                ),
+                Format::pick(w, "Verifying…", "Unlock"),
                 w,
                 Self::request_private_funds_unlock,
                 cx,
@@ -696,7 +676,7 @@ impl WorkspaceWindow {
             let p = st.tor_probe_gen.is_some();
             Some(Btn::v_primary(
                 "private-start-tor",
-                Format::pick(p, "Checking Tor Proxy…", "Check Private Funds Tor Proxy"),
+                Format::pick(p, "Checking Tor…", "Check Tor"),
                 p,
                 Self::probe_private_funds_tor_circuit,
                 cx,
@@ -707,7 +687,14 @@ impl WorkspaceWindow {
         UiSurface::col()
             .gap_1p5()
             .child(integration_posture_banner(
-                PRIVATE_FUNDS_TOR_BADGE,
+                if posture.uses_private_funds_tor {
+                    PRIVATE_FUNDS_TOR_BADGE
+                } else {
+                    (
+                        posture.short_human_status(),
+                        cloak_ui_kit::PrivacyBadgeTone::Neutral,
+                    )
+                },
                 tone,
                 posture.headline.clone(),
                 posture.detail.clone(),

@@ -4,8 +4,8 @@
 //! - `Work -> Bio & Molecule`: BioEmu2-MLX Seatbelt/subprocess installer & offline sampler
 //!   (`bio_runner`) plus bounded offline PDB/mmCIF/XYZ structure parsing & geometry (`structure`).
 //! - `Local -> Notebooks (marimo)`: executable discovery, loopback port allocation, `/health`
-//!   probing, isolated venv installer, token-redacting log pipes, and supervised child process
-//!   management (`marimo_runtime`).
+//!   probing, isolated venv installer, token-redacting log pipes, posture & mutation helpers,
+//!   and the managed loopback session lifecycle engine (`marimo_runtime`).
 //!
 //! Core Cloak GPUI panels (`bio_panel.rs`, `bio_viewer.rs`, `local/notebooks.rs`) stay pure
 //! presentation/state shells that delegate into this pack when enabled and degrade cleanly when

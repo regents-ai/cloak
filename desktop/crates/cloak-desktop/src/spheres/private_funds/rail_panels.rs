@@ -11,6 +11,7 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     LiveDefiPlanResult, LiveDefiState, LiveSafeState, PrivacyPoolsReadiness, PrivateQuoteRequest,
     RailConnectionState, RailgunArtifactStatus, RailgunWalletSnapshot, ZeroizingText,
 };
+#[cfg(feature = "pack-private-crypto")]
 use cloak_desktop_service::domains::wallet_review::locate_and_verify_sidecar_binary;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
@@ -18,14 +19,14 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
-    ActionBar, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, CopySecretButton, FormPageBuilder,
-    Format, LucideIcon, MetricItem, NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs,
-    StatusPill, UiSurface, WindowStore,
+    BreakUiMode, Btn, CatalogWorkbench, CopySecretButton, FormPageBuilder, Format, LucideIcon,
+    MetricItem, NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface,
+    WindowStore,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, VirtualListScrollHandle, WindowExt as _, button::Button,
-    h_flex, input::InputState, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Disableable as _, VirtualListScrollHandle, button::Button, h_flex,
+    input::InputState, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::*;
 use uuid::Uuid;
@@ -34,8 +35,8 @@ use wallet_clear_sign_core::{
 };
 
 use crate::spheres::shared_integration::{
-    qr_detail_row, readout_row, session_online_unlocked, unavailable_integration_card,
-    wipe_opt_secret,
+    open_external_url_confirm_dialog, qr_detail_row, readout_row, session_online_unlocked,
+    unavailable_integration_card, wipe_opt_secret,
 };
 use crate::state::{AppSession, FundsStore, gallery};
 use crate::workspace::WorkspaceWindow;
@@ -236,6 +237,18 @@ impl ShieldedPoolCtx {
         } else {
             live_sum.unwrap_or_else(|| idle.into())
         }
+    }
+}
+
+#[cfg(feature = "pack-private-crypto")]
+pub(super) const fn map_pack_tone(tone: cloak_pack_sdk::view_model::ViewTone) -> NoticeTone {
+    use cloak_pack_sdk::view_model::ViewTone as V;
+    match tone {
+        V::LiveGreen => NoticeTone::LiveGreen,
+        V::InfoBlue => NoticeTone::InfoBlue,
+        V::SecurityOrange => NoticeTone::SecurityOrange,
+        V::ErrorRed => NoticeTone::ErrorRed,
+        V::Neutral => NoticeTone::Neutral,
     }
 }
 
@@ -1951,7 +1964,6 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
 
     fn panel_unavailable_rail(&mut self) -> Stateful<Div> {
         let (st, rail) = (self.p.state, self.p.state.active_rail);
-        let spec = rail.spec();
         let mut status_rows = vec![self.status_row()];
         let (reason, rows, action) = match rail {
             Rail::PqaiEthereum => {
@@ -2041,23 +2053,8 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 None,
             ),
         };
-        let key = rail.key();
-        let cid = format!("pf-unavail-card-{key}");
-        let card = unavailable_integration_card(
-            cid,
-            spec.title,
-            spec.summary,
-            reason,
-            rows,
-            action,
-            self.cx,
-        );
-        FormPageBuilder::new(format!("pf-unavail-{key}"))
-            .gap(12.)
-            .bare_section(format!("pf-unavail-status-{key}"), self.cx)
-            .rows(status_rows)
-            .standalone(card, self.cx)
-            .finish(self.cx)
+        self.w
+            .build_unavailable_rail_page(rail, status_rows, reason, rows, action, self.cx)
     }
 
     fn render_safe_zodiac_group(&mut self) -> Stateful<Div> {
@@ -2696,11 +2693,20 @@ impl WorkspaceWindow {
             Rail::PrivacyPoolsV2 => ui.panel_ppv2().into_any_element(),
             Rail::Railgun => ui.panel_railgun().into_any_element(),
             Rail::Zcash => ui.panel_zcash().into_any_element(),
+            #[cfg(feature = "pack-private-crypto")]
             Rail::Tacit => ui.w.panel_tacit_view(panel, ui.cx).into_any_element(),
+            #[cfg(feature = "pack-private-crypto")]
             Rail::Seal => ui.w.panel_seal_view(panel, ui.cx).into_any_element(),
+            #[cfg(feature = "pack-private-crypto")]
             Rail::Aztec => ui.w.panel_aztec_view(panel, ui.cx).into_any_element(),
+            #[cfg(feature = "pack-private-crypto")]
             Rail::Zama => ui.w.panel_zama_view(panel, ui.cx).into_any_element(),
+            #[cfg(feature = "pack-private-crypto")]
             Rail::Monerium => ui.w.panel_monerium_view(panel, ui.cx).into_any_element(),
+            #[cfg(not(feature = "pack-private-crypto"))]
+            Rail::Tacit | Rail::Seal | Rail::Aztec | Rail::Zama | Rail::Monerium => {
+                ui.panel_unavailable_rail().into_any_element()
+            }
             Rail::PqaiEthereum | Rail::GnosisVpn => ui.panel_unavailable_rail().into_any_element(),
             Rail::NativeSignerDefi => ui.panel_native_signer().into_any_element(),
         }
@@ -2724,6 +2730,34 @@ impl WorkspaceWindow {
         )
     }
 
+    fn build_unavailable_rail_page(
+        &self,
+        rail: Rail,
+        status_rows: Vec<AnyElement>,
+        reason: &str,
+        rows: Vec<(&'static str, String)>,
+        action: Option<Button>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let (spec, key) = (rail.spec(), rail.key());
+        let card = unavailable_integration_card(
+            format!("pf-unavail-card-{key}"),
+            spec.title,
+            spec.summary,
+            reason,
+            rows,
+            action,
+            cx,
+        );
+        FormPageBuilder::new(format!("pf-unavail-{key}"))
+            .gap(12.)
+            .bare_section(format!("pf-unavail-status-{key}"), cx)
+            .rows(status_rows)
+            .standalone(card, cx)
+            .finish(cx)
+    }
+
+    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn verify_button(
         &self,
         id: &'static str,
@@ -2746,8 +2780,9 @@ impl WorkspaceWindow {
         Btn::of(id, pick(flags.0, labels.0, labels.1), flags.1, flags.2, cb)
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn verify_pack(&self, pack_id: &str) -> Result<String, String> {
-        if self.verify_offline_pack_manifest(pack_id) {
+        if self.service.verify_private_runtime_pack(pack_id) {
             Ok(format!("Verified {pack_id} pack manifest on disk."))
         } else {
             Err(format!(
@@ -2756,6 +2791,7 @@ impl WorkspaceWindow {
         }
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn verify_sidecar(
         &self,
         env: &str,
@@ -2852,47 +2888,14 @@ impl WorkspaceWindow {
     }
 
     fn review_rail_website(&self, url: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let live_ok = !self.is_any_break_ui_active(cx) && !self.service.is_fixture_mode();
-        let sess = self
-            .service
-            .snapshot()
-            .ok()
-            .filter(|s| funds_session_open(s) && live_ok)
-            .map(|s| (s.service_generation, s.policy_epoch));
-        let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let owner = owner.clone();
-            let on_open = move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                w.close_dialog(cx);
-                let ok = owner
-                    .read_with(cx, |ws, cx| {
-                        !ws.is_any_break_ui_active(cx)
-                            && sess.is_some_and(|(g, e)| !ws.pf_posture_stale(g, e))
-                    })
-                    .unwrap_or(false);
-                if ok {
-                    cx.open_url(url);
-                }
-            };
-            let open = Btn::primary("private-site-open", "Open Browser", sess.is_none(), on_open);
-            let cancel = Btn::ghost("private-site-cancel", "Cancel", |_, w, cx| {
-                w.close_dialog(cx)
-            });
-            let ok_m = "Your browser will connect directly outside Cloak.";
-            let msg = pick(
-                sess.is_some(),
-                ok_m,
-                "Browser access is unavailable in this mode.",
-            );
-            let foot = ActionBar::new("private-site-actions")
-                .secondary(cancel)
-                .primary(open)
-                .render(cx);
-            ConfirmSheet::dialog(dialog, "Open external link?", 420.)
-                .child(UiSurface::quiet(msg, cx))
-                .child(UiSurface::selectable_text("private-site-url", url, cx))
-                .footer(foot)
-        });
+        open_external_url_confirm_dialog(
+            &self.service,
+            self.window_id.clone(),
+            "private-site",
+            url.to_owned(),
+            window,
+            cx,
+        );
     }
 
     fn resolve_private_ens_over_tor(&self, rail: Rail, cx: &mut Context<Self>) {

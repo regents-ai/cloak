@@ -545,7 +545,7 @@ mod windows_hello_winrt {
                 return fg;
             }
         }
-        let mut state = (my_pid, ptr::null_mut());
+        let mut state = (my_pid, ptr::null_mut::<c_void>());
         unsafe { EnumWindows(enum_process_window, ptr::from_mut(&mut state) as isize) };
         if state.1.is_null() { fg } else { state.1 }
     }

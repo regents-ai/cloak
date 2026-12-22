@@ -18,6 +18,7 @@ use uuid::Uuid;
 use wallet_clear_sign_core::types::UNCERTAIN_DISPATCH_MESSAGE;
 use wallet_clear_sign_core::{project_for_inbox, sha256_prefixed_jcs};
 
+#[cfg(feature = "pack-p2p-serving")]
 use crate::domains::antseed::AntseedRuntimeSlot;
 use crate::domains::door_gateway::DoorGatewaySlot;
 use crate::domains::skycloak::SkycloakDomainState;
@@ -72,13 +73,16 @@ pub(crate) struct ServiceInner {
     pub(crate) pending_oauth_callbacks: BTreeMap<String, OAuthCallbackParams>,
     pub(crate) monerium_prod_unlocked_fence: Option<(u64, u64, Uuid)>,
     pub(crate) monerium_loopback_task: Option<tokio::task::JoinHandle<()>>,
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) monerium_loopback_error: Option<String>,
     #[cfg(test)]
     pub(crate) monerium_loopback_override: Option<String>,
     pub(crate) workspace_agent: WorkspaceAgentState,
     pub(crate) skycloak: SkycloakDomainState,
     pub(crate) door_gateway: DoorGatewaySlot,
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) antseed: AntseedRuntimeSlot,
     pub(crate) boundless: crate::domains::boundless_sessions::BoundlessRuntimeState,
     pub(crate) local_ipc: Option<crate::ipc::LocalIpcServer>,
@@ -267,6 +271,7 @@ impl DesktopService {
             pending_oauth_callbacks: BTreeMap::new(),
             monerium_prod_unlocked_fence: None,
             monerium_loopback_task: None,
+            #[cfg(feature = "pack-private-crypto")]
             monerium_loopback_error: None,
             #[cfg(test)]
             monerium_loopback_override: None,
@@ -277,9 +282,11 @@ impl DesktopService {
             ),
             skycloak: SkycloakDomainState::default(),
             door_gateway: DoorGatewaySlot::new_unattached(),
+            #[cfg(feature = "pack-private-crypto")]
             blackthorn_bridge: Arc::new(
                 crate::domains::blackthorn::ManagedBlackthornBridge::new_for_dir(dir),
             ),
+            #[cfg(feature = "pack-p2p-serving")]
             antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
             boundless: Default::default(),
             local_ipc: None,

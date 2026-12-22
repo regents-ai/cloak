@@ -96,6 +96,16 @@ pub struct AgreementActionRequest {
     pub wallet: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct ArkhaiStageParams {
+    pub reference: String,
+    pub gpu: ArkhaiGpu,
+    pub gpu_count: u32,
+    pub hours: u32,
+    pub hourly_vm_cents: u64,
+    pub fees_cents: u64,
+}
+
 impl ArkhaiNet {
     pub fn tr(&self) -> ArkhaiTransport<'_> {
         ArkhaiTransport {
@@ -477,6 +487,325 @@ impl ArkhaiNet {
         l.status = LSt::Published;
         Ok(l)
     }
+
+    pub async fn manage_listing(
+        self,
+        mut l: ScmSellerListingRecord,
+        id: String,
+        act: &'static str,
+        pins: Vec<ScmPrincipal>,
+    ) -> Result<ScmSellerListingRecord, ArkhaiError> {
+        let sg = self.signer()?;
+        let peer = self.peer(&l.target_url, &pins);
+        let res = mutate_storefront_listing(&sg, &peer, &id, act, self.tr()).await?;
+        if res["ok"] == false {
+            return Err(ArkhaiError::coded(
+                "listing_unchanged",
+                "Listing unchanged.",
+            ));
+        }
+        l.status = match act {
+            "pause" => LSt::Paused,
+            "resume" => LSt::Published,
+            _ => LSt::Closed,
+        };
+        Ok(l)
+    }
+}
+
+pub struct DealReviewInput<'a> {
+    pub deal: &'a AlkahestDeal,
+    pub op: &'a str,
+    pub live_mode: bool,
+    pub cfg_network: ArkhaiNetwork,
+    pub wallet_address: Option<&'a str>,
+    pub pending_fulfillment_uid: Option<&'a str>,
+    pub data_dir: Option<&'a Path>,
+    pub security_profile: SecurityProfile,
+    pub offline_session_enforced: bool,
+    pub now: DateTime<Utc>,
+}
+
+pub fn build_live_deal_review_notes(
+    i: &DealReviewInput<'_>,
+    mut notes: Vec<(String, String)>,
+) -> Result<Vec<(String, String)>, String> {
+    verify_pin(i.deal, "Escrow")?;
+    if !i.live_mode || i.cfg_network != i.deal.network {
+        return Err(format!(
+            "Select Live and {} for this deal.",
+            i.deal.network.label()
+        ));
+    }
+    let addr = i
+        .wallet_address
+        .ok_or("Create the dedicated Arkhai wallet in Market first.")?;
+    let dig =
+        cloak_core::jcs::sha256_prefixed_jcs(i.deal).map_err(|_| "Cannot verify deal terms.")?;
+    notes.extend([
+        ("Signing wallet".into(), addr.into()),
+        ("Deal SHA-256".into(), dig),
+    ]);
+    let dl =
+        dl_past(&i.deal.terms.reclaim_deadline_utc, i.now).ok_or("Invalid reclaim deadline.")?;
+    if i.op == "arkhai.erc7730_arbitrate.v3" {
+        let arb = i
+            .deal
+            .network
+            .arbiter_address(i.deal.arbiter_kind)
+            .ok_or("Unknown arbiter.")?;
+        let msg = "Paste 0x fulfillment UID (32 bytes) in the input field above to release escrow.";
+        let ful = i.pending_fulfillment_uid.and_then(uid).ok_or(msg)?;
+        let esc = i
+            .deal
+            .escrow_uid
+            .as_deref()
+            .and_then(uid)
+            .ok_or("Reconcile to find the escrow UID.")?;
+        notes.extend([
+            ("Action".into(), "Approve & Release".into()),
+            ("Arbiter".into(), arb.into()),
+            ("Fulfillment UID".into(), ful.into()),
+            ("Escrow UID".into(), esc.into()),
+        ]);
+    } else {
+        let rec = i.op == "arkhai.erc7730_reclaim.v3";
+        if dl != rec {
+            return Err("Check the deadline and reconcile this deal first.".into());
+        }
+        let dir = i.data_dir.ok_or("Profile unavailable.")?;
+        let pos =
+            arkhai_live_policy_snapshot(dir, i.security_profile, i.offline_session_enforced, i.now)
+                .map_err(|_| "Refresh the current privacy settings.")?;
+        let act = if rec { "reclaim" } else { "lock" };
+        let prev = build_arkhai_clear_sign_preview(i.deal, act, Some(addr), &pos, i.now)
+            .map_err(|e| e.to_string())?;
+        for st in prev.steps {
+            notes.extend([
+                (st.step_label, st.contract_address),
+                ("Method".into(), st.method_signature),
+                ("Selector".into(), st.selector_hex),
+                ("Calldata SHA-256".into(), st.calldata_sha256),
+            ]);
+            notes.extend(st.fields.into_iter().map(|f| (f.label, f.value)));
+        }
+    }
+    let mut wrapped = Vec::with_capacity(notes.len());
+    for (lbl, val) in notes {
+        let mut ch = val.chars();
+        for ix in 0.. {
+            let p: String = ch.by_ref().take(42).collect();
+            if p.is_empty() {
+                break;
+            }
+            let key = if ix == 0 {
+                lbl.clone()
+            } else {
+                "continued".into()
+            };
+            wrapped.push((key, p));
+        }
+    }
+    Ok(wrapped)
+}
+
+pub struct NegotiateDraftInput<'a> {
+    pub entry: &'a ScmCatalogEntry,
+    pub snap: &'a ArkhaiSnapshot,
+    pub raw_detail: &'a str,
+    pub mechanism: Mech,
+    pub shape: Shape,
+    pub router_hours: u32,
+    pub recurring: bool,
+    pub stop_rule: ScmStopRule,
+    pub api_credit_quantity: u64,
+}
+
+pub fn build_negotiate_request(i: &NegotiateDraftInput<'_>) -> Result<NegotiateRequest, String> {
+    let e = i.entry;
+    let raw = i.raw_detail;
+    let opts = serde_json::from_str::<Value>(raw).unwrap_or_default();
+    let fb = opts["storefront_url"].as_str().unwrap_or(raw);
+    let Some(url) = pub_url(e.storefront_url.as_deref().unwrap_or(fb)) else {
+        return Err("Paste the storefront HTTPS URL in the storefront field above.".into());
+    };
+    let mech = i.mechanism;
+    let net = i.snap.config.network;
+    if mech == Mech::AlkahestV1 && !net.live_escrow_supported() {
+        return Err("Select Ethereum or Base Sepolia for Alkahest.".into());
+    }
+    let api = e.domain_kind == Dom::ApiCredits;
+    let qty = i.api_credit_quantity;
+    let shape = if api {
+        (None, None, None)
+    } else {
+        i.shape
+            .map(|(c, r, d)| (Some(c), Some(r), Some(d)))
+            .unwrap_or((e.vcpu_count, e.ram_gb, e.disk_gb))
+    };
+    let opt = vs(&opts, &["option_id"]).unwrap_or_else(|| mech.wire_id().into());
+    let payer = (mech == Mech::ArkhaiPaymentsV1)
+        .then(|| {
+            vs(&opts, &["payer_account"])
+                .or_else(|| raw.strip_prefix("payer_account=").map(str::to_owned))
+                .or_else(|| {
+                    (!raw.is_empty() && !raw.starts_with(['{', '[']) && !raw.contains("://"))
+                        .then(|| raw.to_owned())
+                })
+        })
+        .flatten();
+    let reference = if api {
+        format!("{} · {qty} API credits", e.reference)
+    } else {
+        e.reference.clone()
+    };
+    let hrs = i.router_hours.min(e.max_hours.max(1));
+    let recur = !api && i.recurring && e.offering_mode == Off::Vm;
+    let mut ag = ScmAgreementRecord {
+        agreement_id: nid(),
+        request_id: nid(),
+        listing_id: e.listing_id.clone(),
+        reference,
+        storefront_url: url,
+        domain_kind: e.domain_kind,
+        mechanism: mech,
+        stage: Stage::Negotiating,
+        vcpu_count: shape.0,
+        ram_gb: shape.1,
+        disk_gb: shape.2,
+        duration_hours: hrs,
+        recurring_prepaid: recur,
+        stop_rule: i.stop_rule,
+        negotiation_id: None,
+        agreed_amount_display: None,
+        obligation_ref: None,
+        reservation_id: None,
+        api_base_url: None,
+        door_provider_id: None,
+        contact_redacted: false,
+        last_status_note: None,
+        updated_at_utc: Utc::now().to_rfc3339(),
+    };
+    if let Some(old) = i.snap.agreements.iter().find(|o| {
+        o.negotiation_id.is_none()
+            && o.domain_kind == ag.domain_kind
+            && o.listing_id == ag.listing_id
+            && o.storefront_url == ag.storefront_url
+            && o.mechanism == mech
+            && o.reference == ag.reference
+            && (api || o.duration_hours == hrs)
+            && o.recurring_prepaid == recur
+            && (api || o.stop_rule == ag.stop_rule)
+            && (o.vcpu_count, o.ram_gb, o.disk_gb) == shape
+    }) {
+        ag = old.clone();
+    }
+    let pins = registry_pins(i.snap, &ag.storefront_url);
+    Ok(NegotiateRequest {
+        ag,
+        pins,
+        opt,
+        net,
+        opts,
+        payer,
+        api_credit_quantity: api.then_some(qty),
+    })
+}
+
+pub fn registry_pins(snap: &ArkhaiSnapshot, url: &str) -> Vec<ScmPrincipal> {
+    snap.config
+        .registries
+        .iter()
+        .find(|r| r.url == url)
+        .map(|r| r.pinned_principals.clone())
+        .unwrap_or_default()
+}
+
+pub struct SellerListingInput {
+    pub listing: ScmSellerListingRecord,
+    pub publish: Option<(Value, Vec<ScmPrincipal>)>,
+}
+
+pub fn build_seller_listing_input(
+    snap: &ArkhaiSnapshot,
+    sell_url_raw: &str,
+    detail_raw: &str,
+    offering: Off,
+    sell_gpu: ArkhaiGpu,
+    sell_mechanisms: &[Mech],
+    act: &str,
+) -> Result<SellerListingInput, String> {
+    let url = pub_url(sell_url_raw);
+    if url.is_none() && (act != "draft" || !sell_url_raw.is_empty()) {
+        return Err("Enter a public HTTPS registry or storefront URL without a query.".into());
+    }
+    if sell_mechanisms.is_empty() {
+        return Err("Choose a settlement option.".into());
+    }
+    let api = offering == Off::ApiCredits;
+    let gpu = sell_gpu.as_str();
+    let target_url = url.unwrap_or_default();
+    let mut l = snap
+        .seller_listings
+        .iter()
+        .find(|x| {
+            x.status == LSt::Draft
+                && (x.target_url == target_url || x.target_url.is_empty())
+                && x.offering_mode == offering
+                && x.mechanisms == sell_mechanisms
+                && (api || x.gpu_model.as_deref() == Some(gpu))
+        })
+        .cloned()
+        .unwrap_or_else(|| ScmSellerListingRecord {
+            local_id: nid(),
+            remote_listing_id: None,
+            request_id: nid(),
+            target_url: String::new(),
+            domain_kind: if api { Dom::ApiCredits } else { Dom::Compute },
+            offering_mode: offering,
+            title: if api {
+                "API Credits".into()
+            } else {
+                format!("{gpu} {}", off_name(offering))
+            },
+            gpu_model: (!api).then(|| gpu.to_owned()),
+            gpu_count: u32::from(!api),
+            hourly_cents: if api {
+                0
+            } else {
+                sell_gpu.reference_hourly_cents_per_gpu()
+            },
+            mechanisms: sell_mechanisms.to_vec(),
+            status: LSt::Draft,
+            updated_at_utc: Utc::now().to_rfc3339(),
+        });
+    l.target_url = target_url;
+    if act == "draft" {
+        return Ok(SellerListingInput {
+            listing: l,
+            publish: None,
+        });
+    }
+    let raw = if detail_raw.is_empty() {
+        "{}"
+    } else {
+        detail_raw
+    };
+    let Ok(extra) = serde_json::from_str::<Value>(raw) else {
+        return Err("Enter seller details as JSON or leave the field empty.".into());
+    };
+    if !extra.is_object()
+        || extra
+            .get("settlement_options")
+            .is_some_and(|v| !v.is_array())
+    {
+        return Err("Use a JSON object with an optional settlement_options array.".into());
+    }
+    let pins = registry_pins(snap, &l.target_url);
+    Ok(SellerListingInput {
+        listing: l,
+        publish: Some((extra, pins)),
+    })
 }
 
 pub fn open_vault<T>(

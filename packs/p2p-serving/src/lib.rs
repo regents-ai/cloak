@@ -6,8 +6,10 @@
 
 pub mod antseed;
 pub mod antseed_view;
+pub mod colony;
 pub mod darkbloom;
 pub mod darkbloom_view;
+pub mod model_share;
 pub mod swarm;
 
 use cloak_pack_sdk::{

@@ -850,14 +850,16 @@ impl WorkspaceWindow {
                             .child(title),
                     )
                     .child(muted(10., sub, cx).line_height(px(13.)));
+                let btn_id = format!("settings-packs-{group:?}");
                 rows.push(
-                    Button::new(format!("settings-packs-{group:?}"))
+                    Button::new(btn_id.clone())
                         .ghost()
                         .w_full()
                         .h_auto()
                         .px(px(10.))
                         .py(px(13.))
                         .aria_expanded(open)
+                        .accessibility_id(btn_id)
                         .accessibility_label(title)
                         .child(
                             hrow(10.)
@@ -1161,12 +1163,7 @@ impl WorkspaceWindow {
                 SysAct::SetKvPersist,
             )
             .small();
-        let kv_ctrl = h_flex()
-            .items_center()
-            .gap_2()
-            .flex_wrap()
-            .child(shred)
-            .child(kv_sw);
+        let kv_ctrl = Btn::pair(shred, kv_sw).gap_2();
         p.sec("settings-group-models", "Models", Some(A::Models));
         p.info(
             "settings-idle",
@@ -1360,6 +1357,7 @@ impl WorkspaceWindow {
                     dis,
                     SysAct::SetRewrite(m),
                 )
+                .aria_selected(rw.mode == m)
             }),
         );
         let rw_sub = if rw.locked_by_paranoid {
@@ -1544,7 +1542,7 @@ impl WorkspaceWindow {
             p.row(
                 format!("Tripwire HUD — {} -> {}", tp.app_name, tp.destination),
                 format!("Detected: {}", tp.secret_kinds.join(", ")),
-                h_flex().gap_1().child(b_blk).child(b_scr),
+                Btn::pair(b_blk, b_scr),
             );
         }
         let b_cw = p.btn(
@@ -1572,15 +1570,12 @@ impl WorkspaceWindow {
                 .children(WheelSector::ALL.into_iter().map(|sec| {
                     let items = wheel.sectors.get(&sec).cloned().unwrap_or_default();
                     let ok = items.iter().filter(|i| i.enabled).count();
-                    v_flex()
+                    UiSurface::outlined_card(format!("dev-wheel-sector-{sec:?}"), p.cx)
                         .min_w(px(124.))
                         .flex_1()
                         .p_2()
                         .gap_0p5()
-                        .rounded(px(ThemeTokens::RADIUS_ROW))
                         .bg(p.cx.theme().background)
-                        .border_1()
-                        .border_color(p.cx.theme().border)
                         .child(UiSurface::heading_xs(format!(
                             "{} ({ok}/{})",
                             sec.title(),
@@ -1726,37 +1721,16 @@ impl WorkspaceWindow {
         let readonly =
             sess.locked || break_mode != BM::Normal || self.service.has_external_readonly_host();
 
-        let local = self.service.running_model_worker();
-        let commands: AnyElement =
-            if door.rewrite.worker_running || door.cover_traffic.tor_available || local.is_some() {
-                col(8.)
-                    .min_h(px(167.))
-                    .p_3()
-                    .text_size(px(13.))
-                    .items_center()
-                    .justify_center()
-                    .when_some(local, |d, t| d.child(format!("llama-server · {t}")))
-                    .when(door.rewrite.worker_running, |d| {
-                        d.child(format!("Local rewriter · {}", door.rewrite.model_label))
-                    })
-                    .when(door.cover_traffic.tor_available, |d| {
-                        d.child("Tor connection available")
-                    })
-                    .into_any_element()
-            } else {
-                EmptyState::new(
-                    "settings-dev-no-subprocesses",
-                    "No Active Subprocesses",
-                    "Tor and local inference worker status appear here while they run.",
-                )
-                .icon(LucideIcon::Command)
-                .centered()
-                .render(cx)
-                .bg(ThemeTokens::of(cx).card_surface)
-                .border_0()
-                .min_h(px(167.))
-                .into_any_element()
-            };
+        let mut active_cmds = Vec::new();
+        if let Some(t) = self.service.running_model_worker() {
+            active_cmds.push(format!("llama-server · {t}"));
+        }
+        if door.rewrite.worker_running {
+            active_cmds.push(format!("Local rewriter · {}", door.rewrite.model_label));
+        }
+        if door.cover_traffic.tor_available {
+            active_cmds.push("Tor connection available".to_owned());
+        }
 
         let host_store = self.host_readonly.read(cx).clone();
         let mut lines = vec![format!(
@@ -1814,9 +1788,7 @@ impl WorkspaceWindow {
             readonly || !port_changed,
             SysAct::CommitPort,
         );
-        let port_ctrl = h_flex()
-            .gap(px(6.))
-            .items_center()
+        let port_ctrl = UiSurface::row_wrap()
             .child(self.native_input(F::DoorPort, inputs.as_ref(), false, p.cx))
             .child(port_save);
         p.sec(
@@ -1835,7 +1807,27 @@ impl WorkspaceWindow {
         }
 
         p.sec("settings-group-spawned-commands", "Spawned Commands", None);
-        p.el(commands);
+        if active_cmds.is_empty() {
+            let empty = EmptyState::new(
+                "settings-dev-no-subprocesses",
+                "No Active Subprocesses",
+                "Tor and local inference worker status appear here while they run.",
+            )
+            .icon(LucideIcon::Command)
+            .centered()
+            .render(p.cx)
+            .bg(ThemeTokens::of(p.cx).card_surface)
+            .border_0()
+            .min_h(px(167.));
+            p.el(empty);
+        } else {
+            for cmd in active_cmds {
+                let row = Row::new(cmd)
+                    .status("Active", NoticeTone::LiveGreen, p.cx)
+                    .render(p.cx);
+                p.el(row);
+            }
+        }
 
         let copy_log = CopySecretButton::view_plain(
             "dev-copy-session-log",

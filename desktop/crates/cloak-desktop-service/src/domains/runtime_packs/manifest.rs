@@ -15,7 +15,7 @@ use crate::domains::workspace_agent::execution_guest::{
 };
 use cloak_core::app_platform::{DEFAULT_JOURNAL_MAX_BYTES, read_bounded_json};
 use cloak_core::integration_kit::IntegrationHttp;
-use cloak_core::sidecar_integrity::locate_bundled_manifest;
+use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
 use cloak_core::storage::reject_symlink_path;
 use serde::Deserialize;
 use std::fs;
@@ -135,6 +135,43 @@ fn default_pack_parts(id: &str) -> &'static [(&'static str, &'static str)] {
             }
         }
         _ => &[],
+    }
+}
+
+impl crate::DesktopService {
+    /// Check the installed helper and any worker script against the bundled pins.
+    /// A single installation must supply all required parts, including in legacy layouts.
+    pub fn verify_private_runtime_pack(&self, pack_id: &str) -> bool {
+        let exe = std::env::current_exe().ok();
+        let Some(manifest) = locate_bundled_manifest(exe.as_deref()) else {
+            return false;
+        };
+        let (binary, worker) = match pack_id {
+            "anon_funds_ppv2" | "anon_funds_zama" => ("node", Some("worker/src/worker.mjs")),
+            "anon_funds_zcash" => ("cloak-zcash-wallet", None),
+            "anon_funds_aztec" => ("cloak-aztec-helper", None),
+            "anon_funds_seal" => ("seal", None),
+            _ => return false,
+        };
+        let binary = format!("{binary}{}", std::env::consts::EXE_SUFFIX);
+        let data = self.data_dir();
+        let bundled = exe
+            .as_deref()
+            .and_then(Path::parent)
+            .into_iter()
+            .flat_map(|dir| [dir.join("../Resources"), dir.to_owned()]);
+        [data.join("runtime-packs"), data.join("packs")]
+            .into_iter()
+            .chain(bundled)
+            .any(|dir| {
+                let root = dir.join(pack_id);
+                let verified = |name: &str| {
+                    let path = root.join(name);
+                    safe_regular_file_size(&path).is_some_and(|len| len > 0)
+                        && verify_sidecar_against_manifest(&path, &manifest).is_ok()
+                };
+                verified(&binary) && worker.is_none_or(verified)
+            })
     }
 }
 

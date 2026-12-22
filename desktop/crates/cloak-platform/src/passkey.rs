@@ -11,7 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{PlatformError, base64_encode, sha256_bytes};
+use crate::PlatformError;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use crate::{base64_encode, sha256_bytes};
 
 pub const DEFAULT_SAFE_PASSKEY_TAG: &str = "sh.regents.cloak.safe.webauthn.p256.v1";
 pub const SAFE_WEBAUTHN_SIGNER_FACTORY_V021: &str = "0x1d31F259eE307358a26dFb23EB365939E8641195";
@@ -19,10 +21,12 @@ pub const SAFE_WEBAUTHN_RP_ID: &str = "cloak.regents.sh";
 pub const SAFE_WEBAUTHN_ORIGIN: &str = "https://cloak.regents.sh";
 
 // NIST P-256 curve order `n` and `n / 2` (big-endian) for Safe WebAuthn low-`s` normalization.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const P256_N: [u8; 32] = [
     0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84, 0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51,
 ];
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const P256_HALF_N: [u8; 32] = [
     0x7F, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
     0xDE, 0x73, 0x7D, 0x56, 0xD3, 0x8B, 0xCF, 0x42, 0x79, 0xDC, 0xE5, 0x61, 0x7E, 0x31, 0x92, 0xA8,
@@ -58,6 +62,7 @@ pub struct SafeWebAuthnAssertion {
     pub signature_data_hex: String,
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn hex_0x(bytes: &[u8]) -> String {
     const H: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(2 + bytes.len() * 2);
@@ -69,6 +74,7 @@ fn hex_0x(bytes: &[u8]) -> String {
     s
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn base64url_nopad(bytes: &[u8]) -> String {
     base64_encode(bytes)
         .replace('+', "-")
@@ -77,6 +83,7 @@ fn base64url_nopad(bytes: &[u8]) -> String {
         .to_owned()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn normalize_p256_low_s(s: [u8; 32]) -> [u8; 32] {
     if s <= P256_HALF_N {
         return s;
@@ -172,7 +179,7 @@ fn parse_raw_p256_signature(raw: &[u8]) -> Result<([u8; 32], [u8; 32]), Platform
 }
 
 /// Builds `(authenticatorData, clientDataFields, webauthnSigningDigest)` for a 32-byte Safe tx hash.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn build_webauthn_payload(safe_tx_hash: [u8; 32]) -> (Vec<u8>, String, [u8; 32]) {
     let rp_hash = sha256_bytes(SAFE_WEBAUTHN_RP_ID.as_bytes());
     let mut auth_data = Vec::with_capacity(37);
@@ -195,7 +202,7 @@ fn build_webauthn_payload(safe_tx_hash: [u8; 32]) -> (Vec<u8>, String, [u8; 32])
 
 /// ABI-encodes `(bytes authenticatorData, string clientDataFields, uint256[2] signature)` for
 /// Gnosis Safe `SafeWebAuthnSigner` (`EIP-1271` `isValidSignature`).
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn abi_encode_safe_webauthn_sig(
     auth_data: &[u8],
     client_data_fields: &str,

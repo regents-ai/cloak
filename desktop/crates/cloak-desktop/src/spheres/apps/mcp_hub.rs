@@ -14,8 +14,9 @@ use cloak_desktop_service::{
     ServiceError,
 };
 use cloak_ui_kit::{
-    ActionBar, BrandMark, Btn, CatalogWorkbench, ConfirmSheet, FormPageBuilder, Format, InputCap,
-    LucideIcon, NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill, UiSurface,
+    ActionBar, BrandMark, Btn, CatalogWorkbench, ConfirmSheet, EmptyState, FormPageBuilder, Format,
+    InputCap, LucideIcon, NoticeTone, PageHeader, PostureBanner, Row, SectionTabs, StatusPill,
+    UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -287,11 +288,8 @@ impl WorkspaceWindow {
             mask_pii: cfg.4,
             fields,
         };
-        self.update_apps_ui(cx, |st| {
-            st.mcp_config_server_id = None;
-            st.mcp_import_open = false;
-            st.mcp_setup_draft = Some(draft);
-        });
+        self.clear_mcp_overlays(w, cx);
+        self.update_apps_ui(cx, |st| st.mcp_setup_draft = Some(draft));
     }
 
     fn open_mcp_setup_custom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -381,27 +379,32 @@ impl WorkspaceWindow {
         }
     }
 
-    fn close_mcp_setup(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(d) = self.apps_ui(cx).and_then(|st| st.mcp_setup_draft.clone()) {
-            d.fields[5].update(cx, |inp, cx| inp.set_value("", w, cx));
-        }
-        self.update_apps_ui(cx, |st| st.mcp_setup_draft = None);
-    }
-
-    fn close_mcp_import(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ta) = self
+    fn clear_mcp_overlays(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let (sec, ta) = self
             .apps_ui(cx)
-            .and_then(|st| st.mcp_import_textarea.clone())
-        {
+            .map(|st| {
+                (
+                    st.mcp_setup_draft.as_ref().map(|d| d.fields[5].clone()),
+                    st.mcp_import_textarea.clone(),
+                )
+            })
+            .unwrap_or((None, None));
+        if let Some(inp) = sec {
+            inp.update(cx, |i, cx| i.set_value("", w, cx));
+        }
+        if let Some(ta) = ta {
             ta.update(cx, |t, cx| t.set_value("", w, cx));
         }
         self.update_apps_ui(cx, |st| {
+            st.mcp_config_server_id = None;
+            st.mcp_setup_draft = None;
             st.mcp_import_open = false;
             st.mcp_import_textarea = None;
         });
     }
 
     fn open_mcp_import(&self, w: &mut Window, cx: &mut Context<Self>) {
+        self.clear_mcp_overlays(w, cx);
         let ta = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .soft_wrap(true)
@@ -409,8 +412,6 @@ impl WorkspaceWindow {
                 .placeholder(MCP_JSON_HINT)
         });
         self.update_apps_ui(cx, |st| {
-            st.mcp_config_server_id = None;
-            st.mcp_setup_draft = None;
             st.mcp_import_textarea = Some(ta);
             st.mcp_import_open = true;
         });
@@ -424,7 +425,7 @@ impl WorkspaceWindow {
             return;
         };
         let raw = ta.read(cx).value().to_string();
-        self.close_mcp_import(w, cx);
+        self.clear_mcp_overlays(w, cx);
         self.run_mcp(
             false,
             move |svc| {
@@ -502,7 +503,7 @@ impl WorkspaceWindow {
             env_secrets: env_s,
             header_secrets: hdr_s,
         };
-        self.close_mcp_setup(w, cx);
+        self.clear_mcp_overlays(w, cx);
         self.run_mcp(
             false,
             move |svc| {
@@ -633,19 +634,33 @@ impl WorkspaceWindow {
                 cx,
             ),
         );
-        UiSurface::v_scroll("apps-mcp-hub-scroll")
+        UiSurface::scroll_pane("apps-mcp-hub-scroll")
             .child(hdr)
             .children(posture.map(|(t, h, b)| PostureBanner::note(t, h, b, cx)))
             .children(snap.store_error.clone().map(|e| {
                 PostureBanner::note(NoticeTone::SecurityOrange, "External MCP config warning", e, cx)
             }))
-            .children(ui.mcp_setup_draft.as_ref().map(|d| self.render_mcp_setup_modal(d, busy, window, cx)))
-            .when(ui.mcp_import_open, |el| el.child(self.render_mcp_import_modal(ui, busy, window, cx)))
+            .children(
+                ui.mcp_setup_draft
+                    .as_ref()
+                    .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
+            )
+            .when(ui.mcp_import_open, |el| {
+                el.child(self.render_mcp_import_modal(ui, busy, window, cx))
+            })
             .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
             .child(self.render_connected_servers(snap, locked, busy, cx))
             .child(self.render_popular_mcps(snap, &catalog, stamp.service_generation, locked, cx))
-            .child(UiSurface::group_rows("mcp-hub-manual-bar", [Row::sub("Manual MCP server setup",
-                "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.", manual, cx)], cx))
+            .child(UiSurface::group_rows(
+                "mcp-hub-manual-bar",
+                [Row::sub(
+                    "Manual MCP server setup",
+                    "Add any local stdio command, remote HTTPS endpoint, or import a standard mcp.json.",
+                    manual,
+                    cx,
+                )],
+                cx,
+            ))
     }
 
     fn render_connected_servers(
@@ -688,7 +703,9 @@ impl WorkspaceWindow {
                     )
                 };
                 let ref_dis = locked || busy || !s.enabled || s.blocked_reason.is_some();
-                let sw = Switch::new(format!("mcp-toggle-{}", s.id))
+                let sw_id = format!("mcp-toggle-{}", s.id);
+                let sw = Switch::new(sw_id.clone())
+                    .accessibility_id(sw_id)
                     .accessibility_label(format!("Toggle {}", s.name))
                     .checked(s.enabled)
                     .disabled(locked || busy)
@@ -711,19 +728,21 @@ impl WorkspaceWindow {
                         move |t, cx| t.mcp_refresh_one(id_r.clone(), Some(nm_r.clone()), cx),
                         cx,
                     ))
-                    .child(Btn::view(
+                    .child(Btn::v_win(
                         format!("mcp-configure-{}", s.id),
                         "Configure",
                         Btn::Ghost,
                         locked,
-                        move |t, cx| {
+                        move |t, w, cx| {
                             let id = id_c.clone();
-                            t.update_apps_ui(cx, |st| {
-                                st.mcp_setup_draft = None;
-                                st.mcp_import_open = false;
-                                st.mcp_config_server_id =
-                                    (st.mcp_config_server_id.as_deref() != Some(&id)).then_some(id);
-                            });
+                            let open = t
+                                .apps_ui(cx)
+                                .and_then(|st| st.mcp_config_server_id.as_deref())
+                                == Some(&id);
+                            t.clear_mcp_overlays(w, cx);
+                            if !open {
+                                t.update_apps_ui(cx, |st| st.mcp_config_server_id = Some(id));
+                            }
                         },
                         cx,
                     ))
@@ -782,7 +801,8 @@ impl WorkspaceWindow {
             s.clone(),
         );
         let tools_el: AnyElement = if s.tools.is_empty() {
-            UiSurface::quiet(
+            EmptyState::quiet_group(
+                "mcp-config-tools-empty",
                 "No tools discovered yet. Click Refresh Tools to inspect this server's catalog.",
                 cx,
             )
@@ -1055,6 +1075,7 @@ impl WorkspaceWindow {
                 cx,
             ));
         let bar = ActionBar::new("mcp-setup-actions")
+            .bordered_top(true)
             .primary(Btn::v_win(
                 "mcp-setup-save",
                 Format::pick(d.is_edit, "Save Changes", "Save & Connect"),
@@ -1067,7 +1088,7 @@ impl WorkspaceWindow {
                 "mcp-setup-cancel",
                 "Cancel",
                 Btn::Ghost,
-                |t, w, cx| t.close_mcp_setup(w, cx),
+                |t, w, cx| t.clear_mcp_overlays(w, cx),
                 cx,
             ))
             .render(cx);
@@ -1076,7 +1097,7 @@ impl WorkspaceWindow {
             d.title.clone(),
             Some("Configured behind Cloak's automatic secret blocking & PII firewall.".into()),
             "mcp-setup-close",
-            cx.listener(|t, _, w, cx| t.close_mcp_setup(w, cx)),
+            cx.listener(|t, _, w, cx| t.clear_mcp_overlays(w, cx)),
             cx,
         )
         .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
@@ -1091,6 +1112,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let bar = ActionBar::new("mcp-import-actions")
+            .bordered_top(true)
             .primary(Btn::v_win(
                 "mcp-import-submit",
                 "Import Servers",
@@ -1103,17 +1125,19 @@ impl WorkspaceWindow {
                 "mcp-import-cancel",
                 "Cancel",
                 Btn::Ghost,
-                |t, w, cx| t.close_mcp_import(w, cx),
+                |t, w, cx| t.clear_mcp_overlays(w, cx),
                 cx,
             ))
             .render(cx);
         let body = ConfirmSheet::clamped_scroll("mcp-import-scroll", window)
             .gap_2()
             .children(ui.mcp_import_textarea.as_ref().map(|ta| {
-                div()
-                    .id("mcp-import-textarea")
-                    .w_full()
-                    .child(Textarea::new(ta).w_full().h(px(160.)))
+                div().id("mcp-import-textarea").w_full().child(
+                    Textarea::new(ta)
+                        .aria_label("Import mcp.json")
+                        .w_full()
+                        .h(px(160.)),
+                )
             }))
             .child(UiSurface::quiet(
                 concat!(
@@ -1122,10 +1146,16 @@ impl WorkspaceWindow {
                 ),
                 cx,
             ));
-        ConfirmSheet::modal("mcp-hub-import-modal", "Import mcp.json",
+        ConfirmSheet::modal(
+            "mcp-hub-import-modal",
+            "Import mcp.json",
             Some("Paste a standard {\"mcpServers\": { ... }} JSON block. Secrets are sealed automatically.".into()),
-            "mcp-import-close", cx.listener(|t, _, w, cx| t.close_mcp_import(w, cx)), cx)
-            .child(body).child(bar)
+            "mcp-import-close",
+            cx.listener(|t, _, w, cx| t.clear_mcp_overlays(w, cx)),
+            cx,
+        )
+        .child(body)
+        .child(bar)
     }
 }
 

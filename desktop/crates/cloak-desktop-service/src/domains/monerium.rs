@@ -13,39 +13,60 @@
 //! - Fresh one-use verified OS owner presence (`PresenceEvidence`) required for Production unlock,
 //!   SIWE wallet linking, IBAN provisioning, raising daily EUR limits, and SEPA order execution.
 
+#[cfg(feature = "pack-private-crypto")]
 use chrono::{Duration, Utc};
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::monerium::{
     BeginMoneriumExecutionInput, MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_LOOPBACK_REDIRECT_URI,
-    MONERIUM_OWNERSHIP_MESSAGE, MoneriumAccountKind, MoneriumCallPosture, MoneriumChain,
-    MoneriumClient, MoneriumDailySpendSummary, MoneriumEgressDecision, MoneriumEnvironment,
-    MoneriumError, MoneriumJournal, MoneriumOAuthStart, MoneriumOrder, MoneriumOrderIntent,
-    MoneriumOrderPhase, MoneriumPreparedOrder, MoneriumRecipientKind, MoneriumSessionStatus,
-    MoneriumSiweChallenge, PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
+    MONERIUM_OWNERSHIP_MESSAGE, MoneriumCallPosture, MoneriumClient, MoneriumError,
+    MoneriumOAuthStart, MoneriumOrderPhase, MoneriumPreparedOrder, MoneriumSiweChallenge,
+    PrepareRedeemOrderInput, StartOAuthRequest, SubmitRedeemOrderRequest,
     build_eip4361_siwe_message, cancel_prepared_monerium_execution,
     claim_verified_monerium_execution, clear_monerium_display_history, dismiss_monerium_draft,
-    evaluate_monerium_egress, finalize_monerium_execution, format_eur_cents,
-    is_ambiguous_http_status, journal::record_monerium_sync_snapshot_with_access,
-    load_monerium_accounting_read_only, load_monerium_config_read_only,
-    load_monerium_journal_read_only, parse_eur_to_cents, prepare_monerium_redeem_order,
-    reconcile_monerium_interrupted_on_startup, reserve_verified_monerium_execution,
-    resolved_monerium_client_id, save_monerium_client_id, save_monerium_use_tor,
-    update_monerium_daily_limit, verify_eoa_eip191_signature,
+    evaluate_monerium_egress, finalize_monerium_execution, is_ambiguous_http_status,
+    journal::record_monerium_sync_snapshot_with_access, load_monerium_accounting_read_only,
+    load_monerium_config_read_only, load_monerium_journal_read_only, parse_eur_to_cents,
+    prepare_monerium_redeem_order, reconcile_monerium_interrupted_on_startup,
+    reserve_verified_monerium_execution, resolved_monerium_client_id, save_monerium_client_id,
+    save_monerium_use_tor, update_monerium_daily_limit, verify_eoa_eip191_signature,
 };
+use cloak_core::monerium::{
+    MoneriumAccountKind, MoneriumChain, MoneriumDailySpendSummary, MoneriumEgressDecision,
+    MoneriumEnvironment, MoneriumJournal, MoneriumOrder, MoneriumOrderIntent,
+    MoneriumRecipientKind, MoneriumSessionStatus,
+};
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-private-crypto")]
+use cloak_pack_private_crypto::monerium::{
+    MoneriumProbeConnection, classify_probe_status, select_probe_environment, total_eure_cents,
+};
+#[cfg(feature = "pack-private-crypto")]
+use cloak_pack_private_crypto::normalize_tor_endpoint;
+#[cfg(feature = "pack-private-crypto")]
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "pack-private-crypto")]
 use serde_json::Value;
+#[cfg(feature = "pack-private-crypto")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "pack-private-crypto")]
 use std::time::Duration as StdDuration;
 
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::agent_home::{live_posture_from_meta, resolve_live_policy_for_mutation};
-use crate::domains::types::{PresenceEvidence, ServiceError};
-use crate::domains::wallet_review::custody_bridge::{
-    RailConnectionState, RailRuntimeStatus, probe_private_funds_tor_socks,
-};
+#[cfg(feature = "pack-private-crypto")]
+use crate::domains::types::PresenceEvidence;
+use crate::domains::types::ServiceError;
+#[cfg(feature = "pack-private-crypto")]
+use crate::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
+use crate::domains::wallet_review::custody_bridge::{RailConnectionState, RailRuntimeStatus};
 use crate::domains::wallet_review::private_funds_policy::PrivateFundsRailId;
+#[cfg(feature = "pack-private-crypto")]
 use crate::host_readonly::OAuthCallbackParams;
-use crate::service::{DesktopService, ServiceInner, wire_to_profile};
+use crate::service::DesktopService;
+#[cfg(feature = "pack-private-crypto")]
+use crate::service::{ServiceInner, wire_to_profile};
 
 /// Secret-free read-only projection of Monerium state for GPUI Private Funds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,12 +125,14 @@ pub struct MoneriumExecutionResult {
     pub daily_spend: MoneriumDailySpendSummary,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 struct PreparedMoneriumIntent {
     data_dir: PathBuf,
     original_unlock: Option<(u64, u64, uuid::Uuid)>,
     intent: MoneriumOrderIntent,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 struct LiveMoneriumContext {
     data_dir: PathBuf,
     profile: SecurityProfile,
@@ -123,6 +146,7 @@ struct LiveMoneriumContext {
     loopback_override: Option<String>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl LiveMoneriumContext {
     fn prefer_tor(&self) -> bool {
         #[cfg(test)]
@@ -158,15 +182,7 @@ impl LiveMoneriumContext {
     }
 }
 
-fn normalize_tor_endpoint(raw: &str) -> String {
-    let trimmed = raw.trim();
-    trimmed
-        .strip_prefix("unix://")
-        .or_else(|| trimmed.strip_prefix("unix:"))
-        .unwrap_or(trimmed)
-        .to_owned()
-}
-
+#[cfg(feature = "pack-private-crypto")]
 fn map_monerium_err(err: MoneriumError) -> ServiceError {
     match err {
         MoneriumError::PolicyBlocked { message, .. }
@@ -180,6 +196,7 @@ fn map_monerium_err(err: MoneriumError) -> ServiceError {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn production_unlocked_for(g: &ServiceInner) -> bool {
     !g.meta.locked
         && !g.meta.offline_session_enforced
@@ -190,23 +207,27 @@ fn production_unlocked_for(g: &ServiceInner) -> bool {
             })
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn generate_siwe_nonce() -> String {
     let mut raw = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut raw);
     hex::encode(raw)
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn probe_monerium_tor(data_dir: &Path, tor_available: bool) -> Option<String> {
     if !tor_available {
         return None;
     }
-    probe_private_funds_tor_socks(data_dir).map(|raw| normalize_tor_endpoint(&raw))
+    probe_private_funds_tor_socks(data_dir).map(|raw| normalize_tor_endpoint(&raw).to_owned())
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn monerium_use_tor(dir: &Path) -> bool {
     load_monerium_config_read_only(dir).map_or(true, |c| c.use_tor)
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn verify_order_eoa_sig(intent: &MoneriumOrderIntent, sig_hex: &str) -> Result<(), ServiceError> {
     if intent.account_kind == MoneriumAccountKind::SelfCustodyEoa {
         verify_eoa_eip191_signature(
@@ -219,6 +240,7 @@ fn verify_order_eoa_sig(intent: &MoneriumOrderIntent, sig_hex: &str) -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl DesktopService {
     /// Test-only helper to point `MoneriumClient` at a local `http://127.0.0.1:<port>` mock API.
     #[cfg(test)]
@@ -244,7 +266,7 @@ impl DesktopService {
         let (dir, now, norm_tor) = (
             self.data_dir(),
             Utc::now(),
-            tor_endpoint.map(normalize_tor_endpoint),
+            tor_endpoint.map(|raw| normalize_tor_endpoint(raw).to_owned()),
         );
         let cfg = load_monerium_config_read_only(&dir).unwrap_or_default();
         let sess_of = |e| MoneriumClient::new(dir.clone(), e, norm_tor.clone()).session_status(now);
@@ -252,16 +274,13 @@ impl DesktopService {
             sess_of(MoneriumEnvironment::Sandbox),
             sess_of(MoneriumEnvironment::Production),
         );
-        let (env, sess) = if pr.connected {
-            (MoneriumEnvironment::Production, pr)
-        } else if sb.connected
-            || cfg.client_id_for(MoneriumEnvironment::Production).is_none()
-            || cfg.client_id_for(MoneriumEnvironment::Sandbox).is_some()
-        {
-            (MoneriumEnvironment::Sandbox, sb)
-        } else {
-            (MoneriumEnvironment::Production, pr)
-        };
+        let env = select_probe_environment(
+            sb.connected,
+            pr.connected,
+            cfg.client_id_for(MoneriumEnvironment::Sandbox).is_some(),
+            cfg.client_id_for(MoneriumEnvironment::Production).is_some(),
+        );
+        let sess = if env.is_production() { pr } else { sb };
         let mk = |connection, detail: String, balance_summary| RailRuntimeStatus {
             rail: PrivateFundsRailId::Monerium,
             connection,
@@ -280,48 +299,21 @@ impl DesktopService {
                 None,
             );
         };
-        let total_cents = journal
-            .balances
-            .iter()
-            .fold(0u64, |acc, b| acc.saturating_add(b.amount_cents));
-        let balance_summary = (sess.connected || total_cents > 0)
-            .then(|| format!("{} EURe", format_eur_cents(total_cents)));
-        let (dn, transport_ready) = (env.display_name(), !cfg.use_tor || norm_tor.is_some());
-        let (conn, detail) = if sess.connected && transport_ready {
-            let route = if cfg.use_tor {
-                "Private Funds Tor ready"
-            } else {
-                "Direct HTTPS"
-            };
-            (
-                RailConnectionState::ConnectedSynced,
-                format!(
-                    "Connected ({dn}) · {} IBAN(s) · {route}.",
-                    journal.ibans.len()
-                ),
-            )
-        } else if sess.connected {
-            (
-                RailConnectionState::ConnectedAwaitingSync,
-                format!(
-                    "Connected ({dn}) · Start Private Funds Tor to sync or submit SEPA orders."
-                ),
-            )
-        } else if sess.has_pending_oauth {
-            (
-                RailConnectionState::StagedDisconnected,
-                format!("OAuth PKCE sign-in pending ({dn}) · Finish callback in browser."),
-            )
-        } else if !sess.client_id.trim().is_empty() {
-            (
-                RailConnectionState::StagedDisconnected,
-                format!("{dn} OAuth client_id ready · Sign in to connect IBAN & EURe."),
-            )
-        } else {
-            (
-                RailConnectionState::NotConnected,
-                "Configure your Monerium OAuth client_id to connect SEPA Instant <-> EURe.".into(),
-            )
+        let (probe_conn, detail, balance_summary) = classify_probe_status(
+            env,
+            &sess,
+            cfg.use_tor,
+            norm_tor.is_some(),
+            journal.ibans.len(),
+            total_eure_cents(&journal.balances),
+        );
+        let conn = match probe_conn {
+            MoneriumProbeConnection::ConnectedSynced => RailConnectionState::ConnectedSynced,
+            MoneriumProbeConnection::ConnectedAwaitingSync => {
+                RailConnectionState::ConnectedAwaitingSync
+            }
+            MoneriumProbeConnection::StagedDisconnected => RailConnectionState::StagedDisconnected,
+            MoneriumProbeConnection::NotConnected => RailConnectionState::NotConnected,
         };
         mk(conn, detail, balance_summary)
     }
@@ -1305,6 +1297,41 @@ impl DesktopService {
         update_monerium_daily_limit(&data_dir, env, new_limit_cents, Utc::now())
             .map_err(map_monerium_err)?;
         self.monerium_snapshot(env)
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl DesktopService {
+    pub(crate) fn reconcile_monerium_on_startup(&self) {}
+
+    pub(crate) fn probe_monerium_rail_status(
+        &self,
+        _tor_endpoint: Option<&str>,
+    ) -> RailRuntimeStatus {
+        RailRuntimeStatus {
+            rail: PrivateFundsRailId::Monerium,
+            connection: RailConnectionState::NotConnected,
+            detail: "Private Crypto pack is not installed in this build. Enable \
+                     `pack-private-crypto` to use Monerium SEPA <-> EURe."
+                .into(),
+            balance_summary: None,
+        }
+    }
+
+    pub fn monerium_snapshot(
+        &self,
+        _env: MoneriumEnvironment,
+    ) -> Result<MoneriumServiceSnapshot, ServiceError> {
+        Err(ServiceError::ExecutionBlocked(
+            "Private Crypto pack is not installed in this build. Enable `pack-private-crypto` \
+             to use Monerium SEPA <-> EURe."
+                .into(),
+        ))
+    }
+
+    pub fn monerium_activity(&self) -> Result<Vec<MoneriumOrderIntent>, ServiceError> {
+        self.lock_inner().require_wallet_unlocked()?;
+        Ok(Vec::new())
     }
 }
 

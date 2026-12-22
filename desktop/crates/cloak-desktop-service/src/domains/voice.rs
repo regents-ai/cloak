@@ -461,11 +461,11 @@ fn clean_inline_markdown(line: &str) -> String {
 }
 
 fn has_wav_header(data: &[u8]) -> bool {
-    data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE")
+    data.len() >= 44 && data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE")
 }
 
 fn parse_pcm_wav_duration_secs(data: &[u8]) -> Option<f64> {
-    if data.len() < 44 || !has_wav_header(data) {
+    if !has_wav_header(data) {
         return None;
     }
     let (mut pos, mut byte_rate, mut data_bytes) = (12usize, None::<u32>, None::<u32>);
@@ -757,9 +757,7 @@ fn remove_incomplete_download_files(root: &Path) -> std::io::Result<()> {
             Err(e) => Err(e),
         }
     };
-    let all_present = SUPERTONIC_PINS
-        .iter()
-        .all(|&(rel, bytes, _)| safe_regular_file_size(&root.join(rel)) == Some(bytes));
+    let all_present = supertonic_files_present(root);
     for (rel, _, _) in SUPERTONIC_PINS {
         let dest = root.join(rel);
         let part = with_suffix(&dest, ".part");
@@ -826,10 +824,17 @@ fn scan_disk_state(root: &Path, loaded: bool) -> VoicePackState {
     }
 }
 
+fn supertonic_files_present(root: &Path) -> bool {
+    SUPERTONIC_PINS
+        .iter()
+        .all(|&(rel, bytes, _)| safe_regular_file_size(&root.join(rel)) == Some(bytes))
+}
+
 fn verify_supertonic_pins(root: &Path) -> bool {
     SUPERTONIC_PINS.iter().all(|&(rel, bytes, sha)| {
-        safe_regular_file_size(&root.join(rel)) == Some(bytes)
-            && sha256_file_hex(&root.join(rel)).is_ok_and(|hex| hex.eq_ignore_ascii_case(sha))
+        let path = root.join(rel);
+        safe_regular_file_size(&path) == Some(bytes)
+            && sha256_file_hex(&path).is_ok_and(|hex| hex.eq_ignore_ascii_case(sha))
     })
 }
 
@@ -874,11 +879,18 @@ fn explicit_supertonic_override_bin() -> Option<PathBuf> {
     cloak_core::env_override_binary("CLOAK_SUPERTONIC_BIN").filter(|p| is_non_symlink_executable(p))
 }
 
+fn verify_voice_helper_binary(path: &Path, label: &str) -> Result<(), String> {
+    reject_symlink_path(path).map_err(|e| format!("{label} rejected: {e}"))?;
+    if !is_non_symlink_executable(path) {
+        return Err(format!("{label} is missing or not a regular executable."));
+    }
+    cloak_core::verify_sidecar_before_spawn(path)
+        .map_err(|e| format!("{label} integrity check failed: {e}"))
+}
+
 fn verified_dictation_helper(data_dir: &Path, missing: &str) -> Result<PathBuf, String> {
     let path = locate_dictation_helper(Some(data_dir)).ok_or(missing)?;
-    reject_symlink_path(&path).map_err(|e| format!("On-device dictation helper rejected: {e}"))?;
-    cloak_core::verify_sidecar_before_spawn(&path)
-        .map_err(|e| format!("On-device dictation helper integrity check failed: {e}"))?;
+    verify_voice_helper_binary(&path, "On-device dictation helper")?;
     Ok(path)
 }
 
@@ -1042,21 +1054,14 @@ const VOICE_NOTES_INIT_SQL: &str = "PRAGMA secure_delete = ON;
          sealed BLOB NOT NULL
      );";
 
-fn open_voice_notes_db(root: &Path, writable: bool) -> Result<Option<Connection>, String> {
+fn open_voice_notes_db_readonly(root: &Path) -> Result<Option<Connection>, String> {
     open_owner_sqlite(
         &root.join(VOICE_NOTES_DB_FILE),
-        writable,
+        false,
         VOICE_NOTES_INIT_SQL,
         "voice_notes",
     )
-    .map_err(|_| {
-        if writable {
-            NOTE_UNSAVED_MSG
-        } else {
-            NOTES_UNREADABLE_MSG
-        }
-        .to_owned()
-    })
+    .map_err(|_| NOTES_UNREADABLE_MSG.to_owned())
 }
 
 fn voice_note_aad(id: Uuid) -> String {
@@ -1091,7 +1096,7 @@ fn read_saved_note(db: &Connection, root: &Path, id: Uuid) -> Result<VoiceNote, 
 }
 
 fn reopen_note(root: &Path, id: Uuid) -> Result<VoiceNote, String> {
-    let db = open_voice_notes_db(root, false)?.ok_or("This voice note is unavailable.")?;
+    let db = open_voice_notes_db_readonly(root)?.ok_or("This voice note is unavailable.")?;
     read_saved_note(&db, root, id)
 }
 
@@ -1597,9 +1602,7 @@ impl DesktopService {
             return Err("There is nothing to read aloud.".to_owned());
         }
         let mgr = self.voice_manager();
-        if !SUPERTONIC_PINS.iter().all(|&(rel, bytes, _)| {
-            safe_regular_file_size(&mgr.supertonic_root.join(rel)) == Some(bytes)
-        }) {
+        if !supertonic_files_present(&mgr.supertonic_root) {
             return self.playback_error(
                 "Download Supertonic 3 in Local -> Voice to use offline read-aloud.",
             );
@@ -2174,7 +2177,7 @@ impl DesktopService {
     pub fn voice_list_notes(&self) -> Result<Vec<VoiceNote>, String> {
         self.require_voice_unlocked("Unlock Cloak to view encrypted voice notes.")?;
         let root = self.data_dir();
-        let Some(db) = open_voice_notes_db(&root, false)? else {
+        let Some(db) = open_voice_notes_db_readonly(&root)? else {
             return Ok(Vec::new());
         };
         let store = SecretStore::new(&root);
@@ -3052,7 +3055,7 @@ fn run_cancellable_in_process_synthesis(
         return Ok(false);
     }
     let wav_bytes = encode_pcm16_wav(&samples, sample_rate);
-    if wav_bytes.len() < 44 || !has_wav_header(&wav_bytes) {
+    if !has_wav_header(&wav_bytes) {
         return Err("Supertonic 3 produced invalid WAV output.".to_owned());
     }
     fs::write(wav_path, &wav_bytes)
@@ -3108,12 +3111,7 @@ fn run_cancellable_external_synthesis(
     wav_path: &Path,
     spoken: &str,
 ) -> Result<bool, String> {
-    reject_symlink_path(runtime_bin).map_err(|e| format!("Supertonic runtime rejected: {e}"))?;
-    if !is_non_symlink_executable(runtime_bin) {
-        return Err("Supertonic runtime is missing or not a regular executable.".into());
-    }
-    cloak_core::verify_sidecar_before_spawn(runtime_bin)
-        .map_err(|e| format!("Supertonic runtime integrity check failed: {e}"))?;
+    verify_voice_helper_binary(runtime_bin, "Supertonic runtime")?;
     let mut cmd = Command::new(runtime_bin);
     cmd.args([
         "--model-dir",
@@ -3161,7 +3159,7 @@ fn run_cancellable_external_synthesis(
     }
     let header =
         fs::read(wav_path).map_err(|e| format!("Supertonic did not produce WAV audio: {e}"))?;
-    if header.len() < 44 || !has_wav_header(&header) {
+    if !has_wav_header(&header) {
         return Err("Supertonic runtime produced invalid WAV output.".to_owned());
     }
     Ok(true)

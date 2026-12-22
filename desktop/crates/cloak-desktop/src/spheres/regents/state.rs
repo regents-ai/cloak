@@ -7,7 +7,6 @@ use std::sync::Arc;
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::regents_account::PendingDeviceLink;
 use cloak_core::regents_work;
-use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_regents_tor_proxy;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_pack_regents_network::account::{
@@ -21,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::spheres::shared_integration::{AsyncSlot, set_opt_input, spawn_bg_ui, spawn_slot_tokio};
-use crate::state::{AppSession, CloakSphere, HostReadOnlyStore};
+use crate::state::{AppSession, CloakSphere, HostReadOnlyStore, SessionPosture};
 use crate::workspace::WorkspaceWindow;
 
 use super::companion::{load_siwa, load_siwa_in};
@@ -49,29 +48,6 @@ pub(crate) struct RegentsInputs {
     pub draft_body: Option<Entity<InputState>>,
     pub siwa_name: Option<Entity<InputState>>,
     pub siwa_code: Option<Entity<InputState>>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PostureStamp {
-    profile: SecurityProfile,
-    offline: bool,
-    policy_epoch: u64,
-    service_generation: u64,
-    tor_available: bool,
-    locked: bool,
-}
-
-impl PostureStamp {
-    fn from(s: &AppSession) -> Self {
-        Self {
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            policy_epoch: s.policy_epoch,
-            service_generation: s.service_generation,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
 }
 
 #[derive(Default)]
@@ -123,7 +99,7 @@ pub struct RegentsWorkbenchView {
     pub(crate) companion: CompanionUiState,
     pub(crate) mesh_peers: Vec<MeshPeerItem>,
     pub(crate) st: RegentsFlags,
-    last_posture: PostureStamp,
+    last_posture: SessionPosture,
     pub(crate) scroll_handle: VirtualListScrollHandle,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -191,7 +167,7 @@ impl RegentsWorkbenchView {
                 defend_picker_gen: 1,
                 ..Default::default()
             },
-            last_posture: PostureStamp::from(init),
+            last_posture: SessionPosture::from_session(init),
             scroll_handle: VirtualListScrollHandle::new(),
             _subscriptions: subs,
         }
@@ -531,7 +507,7 @@ impl RegentsWorkbenchView {
 
     pub(crate) fn sync_session_posture(&mut self, sess: &AppSession, cx: &App) -> bool {
         let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
-        let cur = PostureStamp::from(sess);
+        let cur = SessionPosture::from_session(sess);
         let unlocked = self.last_posture.locked && !sess.locked;
         let active = self.st.pending_external_url.is_some()
             || self.companion.needs_teardown(sess.locked)

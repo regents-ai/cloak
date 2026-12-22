@@ -209,6 +209,7 @@ impl OAuthCallbackParams {
     }
     opt_str_getters!(code, state, iss, error, error_description);
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) fn from_loopback(provider: &str, code: String, state: String) -> Self {
         Self {
             provider: provider.to_ascii_lowercase(),

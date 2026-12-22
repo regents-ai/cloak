@@ -112,11 +112,11 @@ fn posture_block(sess: &AppSession, ok: bool, msgs: [&'static str; 3]) -> Option
     }
 }
 
-fn page_form(
+pub(super) fn page_form(
     id: &'static str,
     title: &'static str,
-    sub: &'static str,
-    posture: Option<(&str, Badge)>,
+    sub: impl Into<SharedString>,
+    posture: Option<(SharedString, Badge)>,
     right: Option<AnyElement>,
     cx: &App,
 ) -> FormPageBuilder {
@@ -129,7 +129,7 @@ fn page_form(
         .standalone(hdr.render(cx), cx)
 }
 
-fn copy_btn(
+pub(super) fn copy_btn(
     id: impl Into<ElementId>,
     lbl: &'static str,
     text: String,
@@ -426,26 +426,30 @@ impl BrokerAction {
 struct BrokerUi<'a, 'b> {
     ed: &'a Entity<SecretsBrokerEditor>,
     dis: bool,
-    cx: WinCx<'a, 'b>,
+    cx: WinRef<'a, 'b>,
 }
 
 impl BrokerUi<'_, '_> {
     fn act(
-        &mut self,
+        &self,
         id: impl Into<ElementId>,
         lbl: &'static str,
         k: Btn,
         dis: bool,
         a: BrokerAction,
     ) -> Button {
-        let cb = move |this: &mut WorkspaceWindow, cx: WinCx<'_, '_>| {
-            this.run_secrets_broker_action(a.clone(), cx);
-        };
-        Btn::view(id, lbl, k, dis, cb, self.cx)
+        Btn::v_win(
+            id,
+            lbl,
+            k,
+            dis,
+            move |this, _, cx| this.run_secrets_broker_action(a.clone(), cx),
+            self.cx,
+        )
     }
 
     fn ed_mut(
-        &mut self,
+        &self,
         id: impl Into<ElementId>,
         lbl: &'static str,
         k: Btn,
@@ -453,12 +457,12 @@ impl BrokerUi<'_, '_> {
         f: impl Fn(&mut SecretsBrokerEditor) + 'static,
     ) -> Button {
         let ed = self.ed.clone();
-        Btn::view(
+        Btn::v_win(
             id,
             lbl,
             k,
             dis,
-            move |_, cx| {
+            move |_, _, cx| {
                 ed.update(cx, |e, cx| {
                     f(e);
                     cx.notify();
@@ -470,7 +474,7 @@ impl BrokerUi<'_, '_> {
     }
 
     fn ed_act(
-        &mut self,
+        &self,
         id: &'static str,
         lbl: &'static str,
         k: Btn,
@@ -478,12 +482,12 @@ impl BrokerUi<'_, '_> {
         build: fn(&SecretsBrokerEditor, &App) -> BrokerAction,
     ) -> Button {
         let ed = self.ed.clone();
-        Btn::view(
+        Btn::v_win(
             id,
             lbl,
             k,
             dis,
-            move |this, cx| {
+            move |this, _, cx| {
                 let act = build(ed.read(cx), cx);
                 this.run_secrets_broker_action(act, cx);
             },
@@ -492,30 +496,27 @@ impl BrokerUi<'_, '_> {
     }
 
     fn choices<T: Copy + PartialEq + std::fmt::Display + 'static>(
-        &mut self,
+        &self,
         title: &'static str,
         spec: (&'static str, &[(T, &'static str)], T),
         set: fn(&mut SecretsBrokerEditor, T),
     ) -> AnyElement {
         let (prefix, items, active) = spec;
-        let dis = self.dis;
-        let mut row = Ui::row_wrap();
-        for &(v, lbl) in items {
-            let btn = self.ed_mut(
+        let row = Ui::row_wrap().children(items.iter().map(|&(v, lbl)| {
+            self.ed_mut(
                 format!("{prefix}-{v}"),
                 lbl,
                 Btn::active_kind(active == v),
-                dis,
+                self.dis,
                 move |e| set(e, v),
-            );
-            row = row.child(btn);
-        }
+            )
+        }));
         Row::custom(title, None, row, self.cx).into_any_element()
     }
 }
 
 impl WorkspaceWindow {
-    fn local_unlocked_generation(&self, cx: &App) -> Option<u64> {
+    pub(super) fn local_unlocked_generation(&self, cx: &App) -> Option<u64> {
         if self.session.read(cx).locked {
             return None;
         }
@@ -527,6 +528,42 @@ impl WorkspaceWindow {
         (!self.is_any_break_ui_active(cx))
             .then(|| self.local_unlocked_generation(cx))
             .flatten()
+    }
+
+    pub(super) fn render_return_banner(
+        &self,
+        id: Option<&'static str>,
+        btn_id: &'static str,
+        lbl: &'static str,
+        url: &'static str,
+        refresh_guest: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let text = if refresh_guest && url == "cloak://chat" {
+            format!("Opened from {lbl} · Pending review stays preserved")
+        } else {
+            format!("Opened from {lbl} · Return route: {url}")
+        };
+        let btn = Btn::v_win_act(
+            btn_id,
+            format!("← Return to {lbl}"),
+            Btn::Primary,
+            move |this, w, cx| {
+                this.update_local_ui(cx, |st| st.return_deep_link = None);
+                if refresh_guest {
+                    let _ = this.service.workspace_refresh_execution_guest();
+                }
+                let _ = this.apply_deep_link(url, w, cx);
+            },
+            cx,
+        );
+        let b = PostureBanner::new(Tone::Neutral, text)
+            .action(btn)
+            .render(cx);
+        match id {
+            Some(eid) => b.id(eid).into_any_element(),
+            None => b.into_any_element(),
+        }
     }
 
     fn spawn_bg<T: Send + 'static>(
@@ -760,11 +797,9 @@ impl WorkspaceWindow {
         self.sync_private_inbox_from_disk(false, cx);
         let ui = local_ui_entity(&self.window_id, cx).read(cx);
         let items = inbox_items_for_mode(&ui.inbox_items, self.break_ui_mode(cx));
-        let (refused, corrupt) = (
+        let (refused, corrupt, scroll, sel_id, note_inp) = (
             ui.inbox_refused_notice.clone(),
             ui.inbox_corrupt_notice.clone(),
-        );
-        let (scroll, sel_id, note_inp) = (
             ui.inbox_scroll.clone(),
             ui.inbox_selected_id.clone(),
             ui.inbox_note_input.clone(),
@@ -776,71 +811,72 @@ impl WorkspaceWindow {
         let locked = self.session.read(cx).locked;
         let ro = locked || self.is_any_break_ui_active(cx);
         let note_save = note_inp.clone();
-        let b_ref = Btn::v_ghost(
-            "inbox-refresh-btn",
-            "Refresh",
-            |this, cx| {
-                this.sync_private_inbox_from_disk(true, cx);
-                cx.notify();
-            },
-            cx,
-        );
-        let b_guard = Btn::v_ghost(
-            "inbox-test-secret-guard",
-            "Verify .env Guard",
-            |this, cx| {
-                let (e, p) = (
-                    is_refused_secret_file(Path::new(".env.local")),
-                    is_refused_secret_file(Path::new("server.pem")),
-                );
-                let m = format!(
-                    "Secret-file guard active: .env.local refused={e}, server.pem refused={p}. Sensitive files are never ingested."
-                );
-                this.update_local_ui(cx, |s| s.inbox_refused_notice = Some(m));
-            },
-            cx,
-        );
-        let b_prof = Btn::v_primary(
-            "inbox-open-ai-profile",
-            "AI Profile",
-            false,
-            |t, cx| t.navigate_local_page(LocalPage::AiProfile, cx),
-            cx,
-        );
         let actions = ActionBar::new("inbox-header-actions")
-            .secondary(b_ref)
-            .secondary(b_guard)
-            .primary(b_prof)
+            .secondary(Btn::v_win_act(
+                "inbox-refresh-btn",
+                "Refresh",
+                Btn::Ghost,
+                |this, _, cx| {
+                    this.sync_private_inbox_from_disk(true, cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+            .secondary(Btn::v_win_act(
+                "inbox-test-secret-guard",
+                "Verify .env Guard",
+                Btn::Ghost,
+                |this, _, cx| {
+                    let (e, p) = (
+                        is_refused_secret_file(Path::new(".env.local")),
+                        is_refused_secret_file(Path::new("server.pem")),
+                    );
+                    let m = format!(
+                        "Secret-file guard active: .env.local refused={e}, server.pem refused={p}. Sensitive files are never ingested."
+                    );
+                    this.update_local_ui(cx, |s| s.inbox_refused_notice = Some(m));
+                },
+                cx,
+            ))
+            .primary(Btn::v_win_act(
+                "inbox-open-ai-profile",
+                "AI Profile",
+                Btn::Primary,
+                |t, _, cx| t.navigate_local_page(LocalPage::AiProfile, cx),
+                cx,
+            ))
             .render(cx)
             .into_any_element();
-        let save_cb =
-            cx.listener(move |this, _, w, cx| this.save_private_inbox_note(&note_save, w, cx));
-        let save_btn = Btn::of("inbox-add-note-btn", "Save Note", Btn::Primary, ro, save_cb);
-        let empty = (
-            "inbox-empty-state",
-            "Private Inbox is clear",
-            "Use Save to Inbox in Quick Bar or capture a local note above. \
-             Items stay on this device in private-inbox/items.json.",
-            None,
+        let save_btn = Btn::v_win(
+            "inbox-add-note-btn",
+            "Save Note",
+            Btn::Primary,
+            ro,
+            move |this, w, cx| this.save_private_inbox_note(&note_save, w, cx),
+            cx,
         );
-        let h = if narrow_320 { 172.0 } else { 92.0 };
         let list = render_virtual_or_empty(
             items,
-            empty,
+            (
+                "inbox-empty-state",
+                "Private Inbox is clear",
+                "Use Save to Inbox in Quick Bar or capture a local note above. \
+                 Items stay on this device in private-inbox/items.json.",
+                None,
+            ),
             "local-inbox-virtual",
-            (h, 360.0),
+            (if narrow_320 { 172.0 } else { 92.0 }, 360.0),
             &scroll,
             cx,
             move |_, item, _, _, cx| {
                 render_inbox_row(item, narrow_320, sel_id.as_deref(), locked, ro, cx)
             },
         );
-        let sub = "Backed directly by <data_dir>/private-inbox/items.json (0600). \
-                   Notes saved from Quick Bar appear here immediately and persist across restarts.";
         page_form(
             "local-inbox-page",
             "Private Inbox",
-            sub,
+            "Backed directly by <data_dir>/private-inbox/items.json (0600). \
+             Notes saved from Quick Bar appear here immediately and persist across restarts.",
             None,
             Some(actions),
             cx,
@@ -928,85 +964,82 @@ impl WorkspaceWindow {
             ui.snapshots_scroll.clone(),
         );
         let blocked = self.session.read(cx).locked || self.is_any_break_ui_active(cx);
-        let b_try = Btn::v_primary(
-            "local-projects-try-sample",
-            "Try sample (Juniper Pottery)",
-            blocked,
-            |this, cx| {
-                if this.local_action_generation(cx).is_some() {
-                    let msg = match this.service.workspace_try_juniper_sample() {
-                        Ok(_) => "Opened Juniper Pottery sample in a new local chat.".into(),
-                        Err(e) => format!("Could not open Juniper sample: {e}"),
-                    };
-                    this.set_local_status_notice(msg, cx);
-                }
-            },
-            cx,
-        );
-        let b_cap = Btn::view(
-            "local-snapshot-capture",
-            "Capture Snapshot",
-            Btn::Ghost,
-            blocked,
-            Self::capture_knowledge_snapshot,
-            cx,
-        );
-        let actions = Btn::pair(b_try, b_cap).into_any_element();
+        let actions = Btn::pair(
+            Btn::v_win(
+                "local-projects-try-sample",
+                "Try sample (Juniper Pottery)",
+                Btn::Primary,
+                blocked,
+                |this, _, cx| {
+                    if this.local_action_generation(cx).is_some() {
+                        let msg = match this.service.workspace_try_juniper_sample() {
+                            Ok(_) => "Opened Juniper Pottery sample in a new local chat.".into(),
+                            Err(e) => format!("Could not open Juniper sample: {e}"),
+                        };
+                        this.set_local_status_notice(msg, cx);
+                    }
+                },
+                cx,
+            ),
+            Btn::v_win(
+                "local-snapshot-capture",
+                "Capture Snapshot",
+                Btn::Ghost,
+                blocked,
+                |this, _, cx| this.capture_knowledge_snapshot(cx),
+                cx,
+            ),
+        )
+        .into_any_element();
         let snap_count = snaps.len();
-        let empty = (
-            "snapshots-empty",
-            "No Knowledge Snapshots saved",
-            "Choose Capture Snapshot to save your current preferences.",
-            None,
-        );
-        let h = if narrow_320 { 110.0 } else { 76.0 };
         let snap_list = render_virtual_or_empty(
             snaps,
-            empty,
+            (
+                "snapshots-empty",
+                "No Knowledge Snapshots saved",
+                "Choose Capture Snapshot to save your current preferences.",
+                None,
+            ),
             "local-snapshots-virtual",
-            (h, 260.0),
+            (if narrow_320 { 110.0 } else { 76.0 }, 260.0),
             &scroll,
             cx,
             |_, s, _, _, cx| {
-                let sub = format!(
-                    "{} · sha256:{} · {}",
-                    s.created_at,
-                    mid(&s.sha256_short, 16),
-                    Fmt::bytes(s.bytes)
-                );
-                let ro = Btn::of(
-                    format!("snapshot-rollback-{}", s.id),
-                    "Read-only",
-                    Btn::Ghost,
-                    true,
-                    |_, _, _| {},
-                );
                 vrow_line(
                     format!("snapshot-row-{}", s.id),
                     format!("[{}] {}", s.kind, end(&s.label, 48)),
-                    sub,
-                    ro,
+                    format!(
+                        "{} · sha256:{} · {}",
+                        s.created_at,
+                        mid(&s.sha256_short, 16),
+                        Fmt::bytes(s.bytes)
+                    ),
+                    Btn::of(
+                        format!("snapshot-rollback-{}", s.id),
+                        "Read-only",
+                        Btn::Ghost,
+                        true,
+                        |_, _, _| {},
+                    ),
                     cx,
                 )
             },
         );
-        let sub = "Edit local notes and review project access and saved preferences.";
         let mut form = page_form(
             "local-memory-projects-surface",
             "Memory & Projects",
-            sub,
+            "Edit local notes and review project access and saved preferences.",
             None,
             Some(actions),
             cx,
         )
         .standalone(memory, cx);
         if ws.grants.is_empty() {
-            let msg = "Use Try sample above or grant a project folder in Chat Agent mode.";
             form = form.standalone(
                 EmptyState::new(
                     "projects-grants-empty",
                     "No project folders granted yet",
-                    msg,
+                    "Use Try sample above or grant a project folder in Chat Agent mode.",
                 )
                 .render(cx),
                 cx,
@@ -1014,6 +1047,7 @@ impl WorkspaceWindow {
         } else {
             for g in ws.grants {
                 let gid = g.id;
+                let group = Ui::group_box(format!("project-grant-{gid}"), cx);
                 let st = if g.revoked {
                     "Revoked"
                 } else if g.disposable_sample {
@@ -1021,14 +1055,13 @@ impl WorkspaceWindow {
                 } else {
                     "Active · Scoped folder"
                 };
-                let row_id = format!("project-grant-{gid}");
                 let revoke = (!g.revoked).then(|| {
-                    Btn::view(
+                    Btn::v_win(
                         format!("revoke-grant-{gid}"),
                         "Revoke access",
                         Btn::Danger,
                         blocked,
-                        move |this, cx| {
+                        move |this, _, cx| {
                             if this.local_action_generation(cx).is_some() {
                                 let _ = this.service.workspace_revoke_grant(&gid);
                                 cx.notify();
@@ -1037,29 +1070,36 @@ impl WorkspaceWindow {
                         cx,
                     )
                 });
-                let g_sub = format!(
-                    "{} · gen {} · excluded: {}",
-                    mid(&g.root_path.display().to_string(), 54),
-                    g.generation,
-                    g.excluded_patterns.join(", ")
-                );
                 let row = Row::sub(
                     format!("{} · {st}", g.name),
-                    g_sub,
+                    format!(
+                        "{} · gen {} · excluded: {}",
+                        mid(&g.root_path.display().to_string(), 54),
+                        g.generation,
+                        g.excluded_patterns.join(", ")
+                    ),
                     div().children(revoke),
                     cx,
                 );
-                form = form.standalone(Ui::group_box(row_id, cx).child(row), cx);
+                form = form.standalone(group.child(row), cx);
             }
         }
-        let s_title = format!(
-            "Knowledge Snapshots ({})",
-            plural(snap_count, "snapshot", "snapshots")
-        );
-        let s_sub = "Save up to 50 versions of your preferences. Saved snapshots are read-only.";
-        form.standalone(Ui::section_header(s_title, Some(s_sub.into()), cx), cx)
-            .standalone(snap_list, cx)
-            .finish_scroll(cx)
+        form.standalone(
+            Ui::section_header(
+                format!(
+                    "Knowledge Snapshots ({})",
+                    plural(snap_count, "snapshot", "snapshots")
+                ),
+                Some(
+                    "Save up to 50 versions of your preferences. Saved snapshots are read-only."
+                        .into(),
+                ),
+                cx,
+            ),
+            cx,
+        )
+        .standalone(snap_list, cx)
+        .finish_scroll(cx)
     }
 
     pub(crate) fn refresh_secrets_broker_snapshot_async(&self, cx: &mut Context<Self>) {
@@ -1166,106 +1206,101 @@ impl WorkspaceWindow {
         if !sess.locked && (!ui_ent.read(cx).secrets_broker_loaded || epoch_changed) {
             self.refresh_secrets_broker_snapshot_async(cx);
         }
-        let ui = ui_ent.read(cx);
-        let (busy, pqc_running) = (ui.secrets_broker_busy, ui.pqc_audit_running);
-        let (broker, cookbook_id) = (
-            ui.secrets_broker_snapshot.clone(),
-            ui.pqc_selected_cookbook.clone(),
-        );
-        let needs_hydrate = !sess.locked && !editor.read(cx).hydrated_once;
-        if needs_hydrate && let Some(ref snap) = broker {
-            editor.update(cx, |ed, cx| ed.hydrate(snap, window, cx));
+        if !sess.locked
+            && !editor.read(cx).hydrated_once
+            && let Some(snap) = ui_ent.read(cx).secrets_broker_snapshot.clone()
+        {
+            editor.update(cx, |ed, cx| ed.hydrate(&snap, window, cx));
         }
-        let ed = editor.read(cx).clone();
-        let b = broker.as_ref();
-        let running = !sess.locked && b.is_some_and(|s| s.is_running);
         let preview = self.is_any_break_ui_active(cx);
-        let dis = busy || preview || sess.locked;
+        let (pqc_running, cookbook_id, form) = {
+            let (ui, ed) = (ui_ent.read(cx), editor.read(cx));
+            let (busy, pqc_running) = (ui.secrets_broker_busy, ui.pqc_audit_running);
+            let b = ui.secrets_broker_snapshot.as_ref();
+            let running = !sess.locked && b.is_some_and(|s| s.is_running);
+            let dis = busy || preview || sess.locked;
+            let blocked_start = posture_block(
+                &sess,
+                sess.security_profile != SecurityProfile::LocalOnly,
+                [
+                    "Session is locked. Broker sockets are stopped and approvals revoked.",
+                    "Offline Session is enforced. Broker sockets remain stopped.",
+                    "Local only keeps Secrets & SSH Broker sockets stopped. \
+                     Switch to Anonymous cloud or Private cloud to start owner-only local sockets.",
+                ],
+            );
+            let (tog_act, tog_lbl) = if running {
+                (BrokerAction::Stop, "Stop Broker")
+            } else {
+                (BrokerAction::Start, "Start Broker")
+            };
+            let bui = BrokerUi {
+                ed: &editor,
+                dis,
+                cx,
+            };
+            let actions = ActionBar::new("secrets-broker-header-actions")
+                .secondary(bui.act(
+                    "secrets-broker-refresh",
+                    "Refresh",
+                    Btn::Ghost,
+                    busy || sess.locked,
+                    BrokerAction::Refresh,
+                ))
+                .danger(bui.act(
+                    "secrets-broker-revoke-all",
+                    "Revoke Approvals",
+                    Btn::Danger,
+                    busy || preview || !running,
+                    BrokerAction::RevokeAll,
+                ))
+                .primary(bui.act(
+                    "secrets-broker-toggle",
+                    Fmt::pick(busy, "Working…", tog_lbl),
+                    Btn::Primary,
+                    busy || preview || (!running && blocked_start.is_some()),
+                    tog_act,
+                ))
+                .render(cx)
+                .into_any_element();
+            let form = page_form(
+                "local-secrets-broker-page",
+                "Secrets & SSH Broker",
+                "Real owner-only local sockets (secrets.sock + agent.sock) with OS owner \
+                 presence approval, hostbound SSH verification, and post-quantum readiness checks.",
+                None,
+                Some(actions),
+                cx,
+            )
+            .when_some(blocked_start, |f, r| {
+                f.banner(
+                    Tone::Neutral,
+                    "Broker Stopped Under Current Security Posture",
+                    Some(r.into()),
+                    cx,
+                )
+            })
+            .when_some(b.and_then(|s| s.policy_error.as_deref()), |f, e| {
+                f.banner(
+                    Tone::ErrorRed,
+                    "Broker policy.json Invalid (All Requests Blocked)",
+                    Some(e.to_owned().into()),
+                    cx,
+                )
+            })
+            .when_some(b.and_then(|s| s.last_error.as_deref()), |f, e| {
+                f.banner(
+                    Tone::ErrorRed,
+                    "Broker Socket Error",
+                    Some(e.to_owned().into()),
+                    cx,
+                )
+            });
+            let form = render_broker_policy_sections(form, b, ed, (running, os), &bui);
+            let form = render_broker_remote_sections(form, b, ed, &sess, &bui);
+            (pqc_running, ui.pqc_selected_cookbook.clone(), form)
+        };
         let scan_dis = pqc_running || sess.locked || preview;
-        let blocked_start = posture_block(
-            &sess,
-            sess.security_profile != SecurityProfile::LocalOnly,
-            [
-                "Session is locked. Broker sockets are stopped and approvals revoked.",
-                "Offline Session is enforced. Broker sockets remain stopped.",
-                "Local only keeps Secrets & SSH Broker sockets stopped. \
-                 Switch to Anonymous cloud or Private cloud to start owner-only local sockets.",
-            ],
-        );
-        let (tog_act, tog_lbl) = if running {
-            (BrokerAction::Stop, "Stop Broker")
-        } else {
-            (BrokerAction::Start, "Start Broker")
-        };
-        let mut bui = BrokerUi {
-            ed: &editor,
-            dis,
-            cx,
-        };
-        let b_ref = bui.act(
-            "secrets-broker-refresh",
-            "Refresh",
-            Btn::Ghost,
-            busy || sess.locked,
-            BrokerAction::Refresh,
-        );
-        let b_rev = bui.act(
-            "secrets-broker-revoke-all",
-            "Revoke Approvals",
-            Btn::Danger,
-            busy || preview || !running,
-            BrokerAction::RevokeAll,
-        );
-        let b_tog = bui.act(
-            "secrets-broker-toggle",
-            Fmt::pick(busy, "Working…", tog_lbl),
-            Btn::Primary,
-            busy || preview || (!running && blocked_start.is_some()),
-            tog_act,
-        );
-        let actions = ActionBar::new("secrets-broker-header-actions")
-            .secondary(b_ref)
-            .danger(b_rev)
-            .primary(b_tog)
-            .render(bui.cx)
-            .into_any_element();
-        let sub = "Real owner-only local sockets (secrets.sock + agent.sock) with OS owner \
-                   presence approval, hostbound SSH verification, and post-quantum readiness checks.";
-        let form = page_form(
-            "local-secrets-broker-page",
-            "Secrets & SSH Broker",
-            sub,
-            None,
-            Some(actions),
-            bui.cx,
-        )
-        .when_some(blocked_start, |f, r| {
-            f.banner(
-                Tone::Neutral,
-                "Broker Stopped Under Current Security Posture",
-                Some(r.into()),
-                bui.cx,
-            )
-        })
-        .when_some(b.and_then(|s| s.policy_error.clone()), |f, e| {
-            f.banner(
-                Tone::ErrorRed,
-                "Broker policy.json Invalid (All Requests Blocked)",
-                Some(e.into()),
-                bui.cx,
-            )
-        })
-        .when_some(b.and_then(|s| s.last_error.clone()), |f, e| {
-            f.banner(
-                Tone::ErrorRed,
-                "Broker Socket Error",
-                Some(e.into()),
-                bui.cx,
-            )
-        });
-        let form = render_broker_policy_sections(form, b, &ed, (running, os), &mut bui);
-        let form = render_broker_remote_sections(form, b, &ed, &sess, &mut bui);
-        let cx = bui.cx;
         let scan_lbl = Fmt::pick(
             pqc_running,
             "Scanning…",
@@ -1343,36 +1378,20 @@ impl WorkspaceWindow {
             )
             .right(Btn::v_ghost("local-pack-rescan-disk", "Rescan Disk", Self::rescan_runtime_packs_on_disk, cx))
             .render(cx);
-        let hook = self
-            .mount_runtime_packs_lifecycle_hook(cx)
-            .into_any_element();
+        let hook = self.mount_runtime_packs_lifecycle_hook(cx).into_any_element();
         let mut form = FormPageBuilder::new("local-offline-packs-page")
             .gap(12.)
             .standalone(hook, cx);
         if let Some((lbl, url)) = ret_link {
-            let text = if url == "cloak://chat" {
-                format!("Opened from {lbl} · Pending review stays preserved")
-            } else {
-                format!("Opened from {lbl} · Return route: {url}")
-            };
-            let cb = cx.listener(move |this, _, w, cx| {
-                this.update_local_ui(cx, |st| st.return_deep_link = None);
-                let _ = this.service.workspace_refresh_execution_guest();
-                let _ = this.apply_deep_link(url, w, cx);
-            });
-            let btn = Btn::act(
+            let ret = self.render_return_banner(
+                Some("local-packs-return-bar"),
                 "local-packs-return-btn",
-                format!("← Return to {lbl}"),
-                Btn::Primary,
-                cb,
-            );
-            form = form.standalone(
-                PostureBanner::new(Tone::Neutral, text)
-                    .action(btn)
-                    .render(cx)
-                    .id("local-packs-return-bar"),
+                lbl,
+                url,
+                true,
                 cx,
             );
+            form = form.standalone(ret, cx);
         }
         form = form.standalone(hdr, cx);
         if let Some(msg) = pack_notice {
@@ -1547,31 +1566,13 @@ impl WorkspaceWindow {
         );
         let path_btn = path_inp.clone();
         let active_save = self.service.workspace_agent_snapshot().save_history_enabled;
-        let folder_in = div()
-            .w(px(300.))
-            .max_w_full()
-            .when_some(path_inp, |w, inp| {
-                w.child(Ui::flex_input(
-                    "legacy-chat-import-path-input",
-                    180.,
-                    &inp,
-                    false,
-                ))
-            });
-        let choice = self.local_choice_row(
-            "Legacy Store Format",
-            "Auto-detect chooses the format present in the folder (or current OS default).",
-            ("legacy-import-kind", KINDS, kind),
-            |st, k| st.legacy_import_kind = k,
-            cx,
-        );
         let def_dir = mid(&default_data_dir().display().to_string(), 62);
         let run_lbl = Fmt::pick(running, "Importing…", "Import Legacy Chats");
         let mut form = page_form(
             "local-archive-page",
             "Backup, Restore & Chat Import",
             "Back up files from approved folders or import chats from Cloak 0.11.x.",
-            Some((".cloaklibrary v1", Badge::LocalOnly)),
+            Some((".cloaklibrary v1".into(), Badge::LocalOnly)),
             None,
             cx,
         )
@@ -1583,14 +1584,34 @@ impl WorkspaceWindow {
              re-run). Never generates a replacement key over locked or unreadable stores.",
             cx,
         )
-        .row(choice)
-        .sub("Legacy 0.11.x Folder (Read-Only)", format!("Blank uses default OS path: {def_dir}"), folder_in, cx)
+        .row(self.local_choice_row(
+            "Legacy Store Format",
+            "Auto-detect chooses the format present in the folder (or current OS default).",
+            ("legacy-import-kind", KINDS, kind),
+            |st, k| st.legacy_import_kind = k,
+            cx,
+        ))
+        .when_some(path_inp, |f, inp| {
+            f.input(
+                "Legacy 0.11.x Folder (Read-Only)",
+                format!("Blank uses default OS path: {def_dir}"),
+                "legacy-chat-import-path-input",
+                &inp,
+                false,
+                cx,
+            )
+        })
         .view_action(
             "Import Legacy Encrypted Chat History",
             "Preserves message order, timestamps, roles, continued_from links, \
              attachments, and unsaved drafts. On first clean import, seeds your \
              new-chat saving default only if no local choice is saved yet.",
-            ("legacy-chat-import-run-btn", run_lbl, Btn::Primary, running || ro),
+            (
+                "legacy-chat-import-run-btn",
+                run_lbl,
+                Btn::Primary,
+                running || ro,
+            ),
             move |this, cx| this.trigger_legacy_chat_import(read_input_raw(&path_btn, cx), kind, cx),
             cx,
         )
@@ -1611,9 +1632,7 @@ impl WorkspaceWindow {
                 title,
                 sub,
                 (id, lbl, btn_kind, ro),
-                |this, cx| {
-                    this.navigate_local_page(LocalPage::Library, cx);
-                },
+                |this, cx| this.navigate_local_page(LocalPage::Library, cx),
                 cx,
             );
         }
@@ -1623,45 +1642,63 @@ impl WorkspaceWindow {
     pub(crate) fn render_local_access_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
         let port = self.host_readonly.read(cx).host.door_port;
-        let open_cb = cx.listener(|this, _, w, cx| {
-            let _ = this.open_settings_at(SettingsAnchor::RemoteHosts, w, cx);
-        });
-        let set_btn = Btn::act(
-            "local-access-open-remote-hosts",
-            "Open Settings",
-            Btn::Ghost,
-            open_cb,
-        );
-        let door_sub = format!(
-            "Always bound to 127.0.0.1:{port} (never 0.0.0.0) · Apps paused: {}. \
-             Use Settings -> Remote Hosts for encrypted tunnels.",
-            Fmt::pick(sess.apps_paused, "Yes", "No")
-        );
-        let off_lbl = Fmt::pick(
-            sess.offline_session_enforced,
-            "Turn Off Offline Session",
-            "Enable Strict Offline",
-        );
-        let sub = "Control loopback API binding, Strict Offline enforcement, and local folder permissions.";
-        page_form("local-access-page", "Local Access", sub, None, None, cx)
-            .bare_section("local-access-group", cx)
-            .sub("CloakDoor Loopback Listener", door_sub, Btn::pair(priv_pill("127.0.0.1 loopback-only", true, cx), set_btn), cx)
-            .view_action(
-                "Strict Offline Session",
-                "Blocks all external network egress across models, packs, websites, and cloud routes immediately.",
-                ("local-access-toggle-offline", off_lbl, Btn::Primary, sess.locked),
-                |this, cx| {
-                    if this.session.read(cx).locked || this.is_any_break_ui_active(cx) {
-                        return;
-                    }
-                    let next = !this.session.read(cx).offline_session_enforced;
-                    let _ = this.service.handle_lifecycle_event(LifecycleEvent::OfflineEnforced(next));
-                    this.refresh_all_stores(cx);
-                    cx.notify();
-                },
-                cx,
-            )
-            .finish_scroll(cx)
+        page_form(
+            "local-access-page",
+            "Local Access",
+            "Control loopback API binding, Strict Offline enforcement, and local folder permissions.",
+            None,
+            None,
+            cx,
+        )
+        .bare_section("local-access-group", cx)
+        .sub(
+            "CloakDoor Loopback Listener",
+            format!(
+                "Always bound to 127.0.0.1:{port} (never 0.0.0.0) · Apps paused: {}. \
+                 Use Settings -> Remote Hosts for encrypted tunnels.",
+                Fmt::pick(sess.apps_paused, "Yes", "No")
+            ),
+            Btn::pair(
+                priv_pill("127.0.0.1 loopback-only", true, cx),
+                Btn::v_win_act(
+                    "local-access-open-remote-hosts",
+                    "Open Settings",
+                    Btn::Ghost,
+                    |this, w, cx| {
+                        let _ = this.open_settings_at(SettingsAnchor::RemoteHosts, w, cx);
+                    },
+                    cx,
+                ),
+            ),
+            cx,
+        )
+        .view_action(
+            "Strict Offline Session",
+            "Blocks all external network egress across models, packs, websites, and cloud routes immediately.",
+            (
+                "local-access-toggle-offline",
+                Fmt::pick(
+                    sess.offline_session_enforced,
+                    "Turn Off Offline Session",
+                    "Enable Strict Offline",
+                ),
+                Btn::Primary,
+                sess.locked,
+            ),
+            |this, cx| {
+                if this.local_action_generation(cx).is_none() {
+                    return;
+                }
+                let next = !this.session.read(cx).offline_session_enforced;
+                let _ = this
+                    .service
+                    .handle_lifecycle_event(LifecycleEvent::OfflineEnforced(next));
+                this.refresh_all_stores(cx);
+                cx.notify();
+            },
+            cx,
+        )
+        .finish_scroll(cx)
     }
 
     pub(crate) fn render_local_overview_page(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1908,7 +1945,7 @@ fn render_broker_policy_sections(
     b: Option<&SecretsBrokerRuntimeSnapshot>,
     ed: &SecretsBrokerEditor,
     meta: (bool, &str),
-    ui: &mut BrokerUi<'_, '_>,
+    ui: &BrokerUi<'_, '_>,
 ) -> FormPageBuilder {
     const CACHE_TTLS: &[(u64, &str)] = &[
         (0, "Ask each time"),
@@ -1924,22 +1961,6 @@ fn render_broker_policy_sections(
         _ => "~/.1password/agent.sock",
     };
     let b_mid = |get: fn(&SecretsBrokerRuntimeSnapshot) -> &str, fb, n| mid(b.map_or(fb, get), n);
-    let s_sock = b_mid(
-        |s| &s.secrets_socket_path,
-        "<data_dir>/op-broker/secrets.sock",
-        48,
-    );
-    let a_sock = b_mid(
-        |s| &s.agent_socket_path,
-        "<data_dir>/op-broker/agent.sock",
-        48,
-    );
-    let up_sock = b_mid(|s| &s.upstream_agent_path, def_up, 48);
-    let kh_path = b_mid(
-        |s| &s.known_hosts_path,
-        "<data_dir>/op-broker/known_hosts",
-        52,
-    );
     let pid_badge = match b.and_then(|s| s.pid) {
         Some(pid) if running => format!("Running · PID {pid}"),
         _ => "Stopped".into(),
@@ -1948,9 +1969,6 @@ fn render_broker_policy_sections(
         b.is_some_and(|s| s.upstream_agent_available),
         b.and_then(|s| s.op_cli_path.as_deref()),
     );
-    let op_disp = op_path
-        .map(|p| mid(p, 36))
-        .unwrap_or_else(|| "Not detected".into());
     let up_lbl = match (up_avail, op_path.is_some()) {
         (true, true) => "Agent & op detected",
         (true, false) => "SSH Agent detected",
@@ -1969,133 +1987,137 @@ fn render_broker_policy_sections(
                 .into(),
         )
     } else {
-        let keys = plural(cfg_keys, "configured SSH key", "configured SSH keys");
         (
             Fmt::pick(git_only, "Git Signing Only: ON", "Git Signing Only: OFF"),
             format!(
-                "Applies to all {keys} in policy.json (blocks remote login and revokes active approvals on change)."
+                "Applies to all {} in policy.json (blocks remote login and revokes active approvals on change).",
+                plural(cfg_keys, "configured SSH key", "configured SSH keys")
             ),
         )
     };
     let approvals = b.map(|s| s.active_approvals.as_slice()).unwrap_or_default();
-    let audit_n = b.map_or(0, |s| s.recent_audit.len());
-    let dis = ui.dis;
-    let git_btn = ui.act(
-        "secrets-git-signing-only",
-        sign_lbl,
-        Btn::active_kind(git_only),
-        dis || cfg_keys == 0,
-        BrokerAction::GitSigningOnly(!git_only),
-    );
-    let ed_r = ui.ed.clone();
-    let reload_btn = Btn::view(
-        "secrets-policy-reload",
-        "Reload",
-        Btn::Ghost,
-        dis,
-        move |this, cx| {
-            ed_r.update(cx, |e, _| e.hydrated_once = false);
-            this.run_secrets_broker_action(BrokerAction::Refresh, cx);
-        },
-        ui.cx,
-    );
-    let ed_git_lbl = Fmt::pick(
-        ed.git_signing_only,
-        "Git Signing Only: ON",
-        "Git Signing Only: OFF",
-    );
-    let ed_git_btn = ui.ed_mut(
-        "secrets-editor-git-only",
-        ed_git_lbl,
-        Btn::active_kind(ed.git_signing_only),
-        dis,
-        |e| e.git_signing_only = !e.git_signing_only,
-    );
-    let save_btn = ui.ed_act(
-        "secrets-policy-save",
-        "Save Policy",
-        Btn::Primary,
-        dis,
-        |e, cx| BrokerAction::SavePolicy(e.policy_update(cx)),
-    );
-    let policy_bar = ActionBar::new("secrets-policy-actions")
-        .secondary(ed_git_btn)
-        .primary(save_btn);
-    let ttl_row = ui.choices(
-        "Secret cache TTL",
-        ("secrets-cache-ttl", CACHE_TTLS, ed.approval_cache_seconds),
-        |e, v| e.approval_cache_seconds = v,
-    );
-    let ssh_row = ui.choices(
-        "Max timed SSH approval",
-        ("secrets-ssh-max", SSH_MAX, ed.ssh_approval_max_minutes),
-        |e, v| e.ssh_approval_max_minutes = v,
-    );
-    let sock_sub = format!(
-        "Secrets socket: {s_sock} · SSH agent socket: {a_sock} · {} active timed {}",
-        approvals.len(),
-        Fmt::pick(approvals.len() == 1, "approval", "approvals")
-    );
-    let up_sub = format!(
-        "Agent ({}): {up_sock} · 1Password CLI: {op_disp}",
-        friendly_os_name(os)
-    );
-    let kh_sub = format!(
-        "Hostbound OpenSSH 8.9+ verification · {} pinned · {kh_path}",
-        plural(b.map_or(0, |s| s.known_hosts_count), "host", "hosts")
-    );
-    let audit_val = format!(
-        "{audit_n} audit {}",
-        Fmt::pick(audit_n == 1, "entry", "entries")
-    );
-    let ed_sub = "Configure allowed 1Password vaults, SSH key names, and approval TTLs. \
-                  Saving writes policy.json (0600) and revokes active approvals.";
-    let host_bar = Ui::padded(Ui::input_bar(
-        "secrets-host-label-bar",
-        Some(&ed.host_label),
-        reload_btn,
-    ));
-    let fields = [
-        flex_in("secrets-vaults-input", 180., &ed.vaults, dis),
-        flex_in("secrets-ssh-keys-input", 180., &ed.ssh_keys, dis),
-    ];
+    let (dis, ed_r) = (ui.dis, ui.ed.clone());
     let mut form = form
         .bare_section("secrets-broker-policy-group", ui.cx)
         .sub(
             "Broker Socket Lifecycle & Active Approvals",
-            sock_sub,
+            format!(
+                "Secrets socket: {} · SSH agent socket: {} · {} active timed {}",
+                b_mid(
+                    |s| &s.secrets_socket_path,
+                    "<data_dir>/op-broker/secrets.sock",
+                    48
+                ),
+                b_mid(
+                    |s| &s.agent_socket_path,
+                    "<data_dir>/op-broker/agent.sock",
+                    48
+                ),
+                approvals.len(),
+                Fmt::pick(approvals.len() == 1, "approval", "approvals")
+            ),
             priv_pill(&pid_badge, running, ui.cx),
             ui.cx,
         )
         .sub(
             "Upstream SSH Agent & 1Password CLI (op)",
-            up_sub,
+            format!(
+                "Agent ({}): {} · 1Password CLI: {}",
+                friendly_os_name(os),
+                b_mid(|s| &s.upstream_agent_path, def_up, 48),
+                op_path.map_or_else(|| "Not detected".into(), |p| mid(p, 36))
+            ),
             priv_pill(up_lbl, up_avail || op_path.is_some(), ui.cx),
             ui.cx,
         )
         .sub(
             "Git Signing Only Guard (policy.json)",
             sign_sub,
-            git_btn,
+            ui.act(
+                "secrets-git-signing-only",
+                sign_lbl,
+                Btn::active_kind(git_only),
+                dis || cfg_keys == 0,
+                BrokerAction::GitSigningOnly(!git_only),
+            ),
             ui.cx,
         )
         .kv(
             "Pinned known_hosts & Secret-Free Audit Log",
-            kh_sub,
-            audit_val,
+            format!(
+                "Hostbound OpenSSH 8.9+ verification · {} pinned · {}",
+                plural(b.map_or(0, |s| s.known_hosts_count), "host", "hosts"),
+                b_mid(
+                    |s| &s.known_hosts_path,
+                    "<data_dir>/op-broker/known_hosts",
+                    52
+                )
+            ),
+            plural(
+                b.map_or(0, |s| s.recent_audit.len()),
+                "audit entry",
+                "audit entries",
+            ),
             ui.cx,
         )
         .section_sub(
             "secrets-broker-policy-editor",
             "Policy Editor (policy.json)",
-            ed_sub,
+            "Configure allowed 1Password vaults, SSH key names, and approval TTLs. \
+             Saving writes policy.json (0600) and revokes active approvals.",
             ui.cx,
         )
-        .row(host_bar)
-        .field_strip(fields)
-        .row(ttl_row)
-        .row(ssh_row)
-        .action_bar(policy_bar, ui.cx);
+        .row(Ui::padded(Ui::input_bar(
+            "secrets-host-label-bar",
+            Some(&ed.host_label),
+            Btn::v_win(
+                "secrets-policy-reload",
+                "Reload",
+                Btn::Ghost,
+                dis,
+                move |this, _, cx| {
+                    ed_r.update(cx, |e, _| e.hydrated_once = false);
+                    this.run_secrets_broker_action(BrokerAction::Refresh, cx);
+                },
+                ui.cx,
+            ),
+        )))
+        .field_strip([
+            flex_in("secrets-vaults-input", 180., &ed.vaults, dis),
+            flex_in("secrets-ssh-keys-input", 180., &ed.ssh_keys, dis),
+        ])
+        .row(ui.choices(
+            "Secret cache TTL",
+            ("secrets-cache-ttl", CACHE_TTLS, ed.approval_cache_seconds),
+            |e, v| e.approval_cache_seconds = v,
+        ))
+        .row(ui.choices(
+            "Max timed SSH approval",
+            ("secrets-ssh-max", SSH_MAX, ed.ssh_approval_max_minutes),
+            |e, v| e.ssh_approval_max_minutes = v,
+        ))
+        .action_bar(
+            ActionBar::new("secrets-policy-actions")
+                .secondary(ui.ed_mut(
+                    "secrets-editor-git-only",
+                    Fmt::pick(
+                        ed.git_signing_only,
+                        "Git Signing Only: ON",
+                        "Git Signing Only: OFF",
+                    ),
+                    Btn::active_kind(ed.git_signing_only),
+                    dis,
+                    |e| e.git_signing_only = !e.git_signing_only,
+                ))
+                .primary(ui.ed_act(
+                    "secrets-policy-save",
+                    "Save Policy",
+                    Btn::Primary,
+                    dis,
+                    |e, cx| BrokerAction::SavePolicy(e.policy_update(cx)),
+                )),
+            ui.cx,
+        );
     if !approvals.is_empty() {
         form = form.section_sub(
             "secrets-broker-approvals-card",
@@ -2104,17 +2126,16 @@ fn render_broker_policy_sections(
             ui.cx,
         );
         for (ix, ap) in approvals.iter().enumerate() {
-            let btn = ui.act(
-                format!("secrets-revoke-approval-{ix}"),
-                "Revoke",
-                Btn::Danger,
-                dis,
-                BrokerAction::RevokeApproval(ap.id.clone()),
-            );
             form = form.sub(
                 format!("{} ({}s left)", ap.hosts.join(", "), ap.seconds_left),
                 format!("Keys: {} · {}", ap.keys.join(", "), ap.why),
-                btn,
+                ui.act(
+                    format!("secrets-revoke-approval-{ix}"),
+                    "Revoke",
+                    Btn::Danger,
+                    dis,
+                    BrokerAction::RevokeApproval(ap.id.clone()),
+                ),
                 ui.cx,
             );
         }
@@ -2127,7 +2148,7 @@ fn render_broker_remote_sections(
     b: Option<&SecretsBrokerRuntimeSnapshot>,
     ed: &SecretsBrokerEditor,
     sess: &AppSession,
-    ui: &mut BrokerUi<'_, '_>,
+    ui: &BrokerUi<'_, '_>,
 ) -> FormPageBuilder {
     let rem_blk = posture_block(
         sess,
@@ -2138,8 +2159,7 @@ fn render_broker_remote_sections(
             "Remote SSH setup and reverse tunnels require Private cloud in Settings -> General.",
         ],
     );
-    let dis = ui.dis;
-    let rem_dis = dis || rem_blk.is_some();
+    let (dis, rem_dis) = (ui.dis, ui.dis || rem_blk.is_some());
     let local_cli = b.is_some_and(|s| s.local_cli_installed);
     let t_state = b.map_or("stopped", |s| s.tunnel_state.as_str());
     let t_badge = match (t_state, b.and_then(|s| s.tunnel_host.as_deref())) {
@@ -2153,37 +2173,6 @@ fn render_broker_remote_sections(
         .map(|s| s.agent_instructions_snippet.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| cloak_core::secrets_broker::AGENT_INSTRUCTIONS_SNIPPET.into());
-    let b_cli = ui.act(
-        "secrets-install-local-cli",
-        Fmt::pick(local_cli, "Reinstall Local CLI", "Install Local CLI"),
-        Btn::Ghost,
-        dis,
-        BrokerAction::InstallLocalCli,
-    );
-    let b_copy = copy_btn(
-        "secrets-copy-agent-snippet",
-        "Copy Agent Instructions",
-        snippet.clone(),
-        "Copied op-broker agent instructions to clipboard.",
-        sess.locked,
-        ui.cx,
-    );
-    let b_snip = ui
-        .ed_mut(
-            "secrets-toggle-agent-snippet",
-            Fmt::pick(ed.show_agent_snippet, "Hide Snippet", "Show Snippet"),
-            Btn::active_kind(ed.show_agent_snippet),
-            false,
-            |e| e.show_agent_snippet = !e.show_agent_snippet,
-        )
-        .toggled(ed.show_agent_snippet);
-    let b_rcli = ui.ed_act(
-        "secrets-install-remote-cli",
-        "Install Remote CLI",
-        Btn::Ghost,
-        rem_dis,
-        |e, cx| BrokerAction::InstallRemoteCli(read_ed(&e.remote_host, cx)),
-    );
     let b_tun = if t_state != "stopped" {
         ui.act(
             "secrets-tunnel-stop",
@@ -2202,12 +2191,12 @@ fn render_broker_remote_sections(
         )
     };
     let ed_kh = ui.ed.clone();
-    let pin_btn = Btn::view(
+    let pin_btn = Btn::v_win(
         "secrets-known-host-pin",
         "Scan & Pin",
         Btn::Primary,
         dis,
-        move |this, cx| {
+        move |this, _, cx| {
             let e = ed_kh.read(cx);
             let (alias, address, port_s) = (
                 read_ed(&e.kh_alias, cx),
@@ -2239,39 +2228,47 @@ fn render_broker_remote_sections(
     );
     let known_hosts = b.map(|s| s.known_hosts.as_slice()).unwrap_or_default();
     let recent_audit = b.map(|s| s.recent_audit.as_slice()).unwrap_or_default();
-    let rem_sub = "Install op-remote + git-ssh-sign locally (~/.local/bin) or on a remote SSH \
-                   host, then forward broker sockets over a supervised reverse SSH (-R) tunnel.";
-    let cli_sub = Fmt::pick(
-        local_cli,
-        "Installed and linked to ~/.op-broker sockets.",
-        "Not installed yet. Install once so local coding agents can invoke op-remote.",
-    );
-    let tun_sub = b
-        .and_then(|s| s.tunnel_detail.clone())
-        .unwrap_or_else(|| "Forwards secrets.sock and agent.sock to <host>:~/.op-broker/.".into());
-    let kh_sub = "Pin ssh-ed25519 host keys so OpenSSH 8.9+ hostbound SSH requests verify the \
-                  exact destination host before prompting.";
-    let kh_fields = [
-        flex_in("secrets-kh-alias", 120., &ed.kh_alias, dis),
-        flex_in("secrets-kh-addr", 140., &ed.kh_addr, dis),
-        div()
-            .w(px(92.))
-            .flex_shrink_0()
-            .child(Ui::flex_input("secrets-kh-port", 60., &ed.kh_port, dis))
-            .into_any_element(),
-        pin_btn.into_any_element(),
-    ];
     let mut form = form
         .section_sub(
             "secrets-broker-remote-card",
             "Local CLI, Agent Snippet & Reverse SSH Tunnel",
-            rem_sub,
+            "Install op-remote + git-ssh-sign locally (~/.local/bin) or on a remote SSH \
+             host, then forward broker sockets over a supervised reverse SSH (-R) tunnel.",
             ui.cx,
         )
         .sub(
             "Local Agent CLI (~/.local/bin/op-remote & git-ssh-sign)",
-            cli_sub,
-            Ui::row_wrap().child(b_cli).child(b_copy).child(b_snip),
+            Fmt::pick(
+                local_cli,
+                "Installed and linked to ~/.op-broker sockets.",
+                "Not installed yet. Install once so local coding agents can invoke op-remote.",
+            ),
+            Ui::row_wrap()
+                .child(ui.act(
+                    "secrets-install-local-cli",
+                    Fmt::pick(local_cli, "Reinstall Local CLI", "Install Local CLI"),
+                    Btn::Ghost,
+                    dis,
+                    BrokerAction::InstallLocalCli,
+                ))
+                .child(copy_btn(
+                    "secrets-copy-agent-snippet",
+                    "Copy Agent Instructions",
+                    snippet.clone(),
+                    "Copied op-broker agent instructions to clipboard.",
+                    sess.locked,
+                    ui.cx,
+                ))
+                .child(
+                    ui.ed_mut(
+                        "secrets-toggle-agent-snippet",
+                        Fmt::pick(ed.show_agent_snippet, "Hide Snippet", "Show Snippet"),
+                        Btn::active_kind(ed.show_agent_snippet),
+                        false,
+                        |e| e.show_agent_snippet = !e.show_agent_snippet,
+                    )
+                    .toggled(ed.show_agent_snippet),
+                ),
             ui.cx,
         )
         .when(ed.show_agent_snippet, |f| {
@@ -2293,34 +2290,54 @@ fn render_broker_remote_sections(
         })
         .sub(
             "Reverse SSH Tunnel Status",
-            tun_sub,
+            b.and_then(|s| s.tunnel_detail.clone()).unwrap_or_else(|| {
+                "Forwards secrets.sock and agent.sock to <host>:~/.op-broker/.".into()
+            }),
             priv_pill(&t_badge, t_state == "running", ui.cx),
             ui.cx,
         )
         .row(Ui::padded(Ui::input_bar(
             "secrets-remote-host-bar",
             Some(&ed.remote_host),
-            Btn::pair(b_rcli, b_tun),
+            Btn::pair(
+                ui.ed_act(
+                    "secrets-install-remote-cli",
+                    "Install Remote CLI",
+                    Btn::Ghost,
+                    rem_dis,
+                    |e, cx| BrokerAction::InstallRemoteCli(read_ed(&e.remote_host, cx)),
+                ),
+                b_tun,
+            ),
         )))
         .section_sub(
             "secrets-broker-known-hosts-card",
             format!("Pinned SSH Hosts ({})", known_hosts.len()),
-            kh_sub,
+            "Pin ssh-ed25519 host keys so OpenSSH 8.9+ hostbound SSH requests verify the \
+             exact destination host before prompting.",
             ui.cx,
         )
-        .field_strip(kh_fields);
+        .field_strip([
+            flex_in("secrets-kh-alias", 120., &ed.kh_alias, dis),
+            flex_in("secrets-kh-addr", 140., &ed.kh_addr, dis),
+            div()
+                .w(px(92.))
+                .flex_shrink_0()
+                .child(Ui::flex_input("secrets-kh-port", 60., &ed.kh_port, dis))
+                .into_any_element(),
+            pin_btn.into_any_element(),
+        ]);
     for (ix, kh) in known_hosts.iter().enumerate() {
-        let btn = ui.act(
-            format!("secrets-remove-known-host-{ix}"),
-            "Remove",
-            Btn::Ghost,
-            dis,
-            BrokerAction::RemoveKnownHost(kh.alias.clone()),
-        );
         form = form.sub(
             format!("{} · {}", kh.alias, kh.key_type),
             kh.fingerprint.clone(),
-            btn,
+            ui.act(
+                format!("secrets-remove-known-host-{ix}"),
+                "Remove",
+                Btn::Ghost,
+                dis,
+                BrokerAction::RemoveKnownHost(kh.alias.clone()),
+            ),
             ui.cx,
         );
     }
@@ -2386,7 +2403,7 @@ fn render_inbox_row(
     selected_id: Option<&str>,
     locked: bool,
     read_only: bool,
-    cx: WinCx<'_, '_>,
+    cx: WinRef<'_, '_>,
 ) -> Stateful<Div> {
     use InboxMutation::{Delete, Promote, SetStatus};
     use PrivateInboxStatus::{Archived, Inbox, Triaged};
@@ -2399,61 +2416,67 @@ fn render_inbox_row(
     };
     let ops = [
         (
-            Some("handle"),
+            true,
+            "handle",
             Fmt::pick(item.status == "Inbox", "Mark Handled", "Reopen"),
             Btn::Ghost,
             false,
             SetStatus(next_st),
         ),
         (
-            (item.status != "Archived").then_some("archive"),
+            item.status != "Archived",
+            "archive",
             "Archive",
             Btn::Ghost,
             false,
             SetStatus(Archived),
         ),
         (
-            Some("promote"),
+            true,
+            "promote",
             Fmt::pick(item.promoted, "Promoted", "Promote"),
             Btn::Primary,
             item.promoted,
             Promote(safe_library_slug(&item.title)),
         ),
-        (Some("delete"), "Delete", Btn::Danger, false, Delete),
+        (true, "delete", "Delete", Btn::Danger, false, Delete),
     ];
     let id_open = id.clone();
-    let b_open = Btn::v_ghost(
-        format!("inbox-open-{id}"),
-        Fmt::pick(is_open, "Hide", "Open"),
-        move |this, cx| {
-            this.update_local_ui(cx, |s| toggle_opt(&mut s.inbox_selected_id, &id_open));
-        },
-        cx,
-    );
-    let b_copy = copy_btn(
-        format!("inbox-copy-{id}"),
-        "Copy",
-        item.content.clone(),
-        "Copied Private Inbox item to clipboard.",
-        locked,
-        cx,
-    );
-    let mut actions = Ui::row_wrap().gap_1().w_full().child(b_open).child(b_copy);
-    for (pre, lbl, kind, extra_dis, op) in ops {
-        if let Some(pre) = pre {
-            let row_id = id.clone();
-            let dis = read_only || !item.is_live || extra_dis;
-            let btn = Btn::view(
-                format!("inbox-{pre}-{id}"),
-                lbl,
-                kind,
-                dis,
-                move |this, cx| this.apply_inbox_mutation(&row_id, op.clone(), cx),
-                cx,
-            );
-            actions = actions.child(btn);
-        }
-    }
+    let actions = Ui::row_wrap()
+        .gap_1()
+        .w_full()
+        .child(Btn::v_win_act(
+            format!("inbox-open-{id}"),
+            Fmt::pick(is_open, "Hide", "Open"),
+            Btn::Ghost,
+            move |this, _, cx| {
+                this.update_local_ui(cx, |s| toggle_opt(&mut s.inbox_selected_id, &id_open));
+            },
+            cx,
+        ))
+        .child(copy_btn(
+            format!("inbox-copy-{id}"),
+            "Copy",
+            item.content.clone(),
+            "Copied Private Inbox item to clipboard.",
+            locked,
+            cx,
+        ))
+        .children(
+            ops.into_iter()
+                .filter(|(show, ..)| *show)
+                .map(|(_, pre, lbl, kind, extra_dis, op)| {
+                    let row_id = id.clone();
+                    Btn::v_win(
+                        format!("inbox-{pre}-{id}"),
+                        lbl,
+                        kind,
+                        read_only || !item.is_live || extra_dis,
+                        move |this, _, cx| this.apply_inbox_mutation(&row_id, op.clone(), cx),
+                        cx,
+                    )
+                }),
+        );
     let full_title = format!("{} · {}", collapse_ws(&item.title), item.status);
     let full_sub = format!(
         "{} · {} · {}",
@@ -2463,29 +2486,14 @@ fn render_inbox_row(
     );
     let row_id = format!("inbox-row-{id}");
     if narrow_320 {
-        let t_el = div()
-            .w_full()
-            .min_w_0()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .truncate()
-            .child(end(&full_title, 48));
-        let s_el = Ui::quiet(end(&full_sub, 84), cx)
-            .w_full()
-            .min_w_0()
-            .line_height(px(16.))
-            .max_h(px(32.))
-            .overflow_hidden();
-        return Ui::col()
+        return Row::new(end(&full_title, 48))
+            .subtitle(end(&full_sub, 84))
+            .stacked(true)
+            .trailing(actions)
+            .render(cx)
             .id(row_id)
-            .px_3()
-            .py_2()
-            .gap_1p5()
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(t_el)
-            .child(s_el)
-            .child(actions);
+            .border_color(cx.theme().border);
     }
     vrow_line(
         row_id,
@@ -2669,21 +2677,17 @@ fn render_pqc_report(
         ))
 }
 
-fn render_pqc_cookbook(cb: PqcCookbookEntry, locked: bool, cx: WinCx<'_, '_>) -> Stateful<Div> {
-    let sub = format!(
-        "Read-only guide · {} -> {}",
-        cb.problem_algorithm, cb.solution_algorithm
-    );
-    let close = Btn::v_ghost(
-        "local-pqc-cookbook-close",
-        "Close",
-        |this, cx| this.update_local_ui(cx, |s| s.pqc_selected_cookbook = None),
-        cx,
-    );
-    let mut card = Ui::titled_card(
+fn render_pqc_cookbook(cb: PqcCookbookEntry, locked: bool, cx: WinRef<'_, '_>) -> Stateful<Div> {
+    Ui::titled_card(
         "local-pqc-cookbook-card",
         cb.title,
-        Some(sub.into()),
+        Some(
+            format!(
+                "Read-only guide · {} -> {}",
+                cb.problem_algorithm, cb.solution_algorithm
+            )
+            .into(),
+        ),
         None,
         cx,
     )
@@ -2693,36 +2697,40 @@ fn render_pqc_cookbook(cb: PqcCookbookEntry, locked: bool, cx: WinCx<'_, '_>) ->
             .iter()
             .enumerate()
             .map(|(i, s)| Ui::quiet(format!("{}. {s}", i + 1), cx)),
-    );
-    if !cb.verify_command.is_empty() {
-        let copy = copy_btn(
+    )
+    .when(!cb.verify_command.is_empty(), |card| {
+        card.child(Ui::selectable_mono(
+            "local-pqc-cookbook-cmd",
+            cb.verify_command.clone(),
+            cx,
+        ))
+        .child(copy_btn(
             "local-pqc-cookbook-copy",
             "Copy Verify Command",
-            cb.verify_command.clone(),
+            cb.verify_command,
             "Copied verification command.",
             locked,
             cx,
-        );
-        card = card
-            .child(Ui::selectable_mono(
-                "local-pqc-cookbook-cmd",
-                cb.verify_command,
-                cx,
-            ))
-            .child(copy);
-    }
-    for n in cb.quiet_failures {
-        card = card.child(Ui::quiet(format!("Watch out: {n}"), cx));
-    }
-    for (i, url) in cb.sources.iter().enumerate() {
-        card = card.child(render_wrapped_url_row(
-            format!("local-pqc-source-{i}"),
-            "Source",
-            url,
-            cx,
-        ));
-    }
-    card.child(close)
+        ))
+    })
+    .children(
+        cb.quiet_failures
+            .into_iter()
+            .map(|n| Ui::quiet(format!("Watch out: {n}"), cx)),
+    )
+    .children(
+        cb.sources
+            .iter()
+            .enumerate()
+            .map(|(i, url)| render_wrapped_url_row(format!("local-pqc-source-{i}"), "Source", url, cx)),
+    )
+    .child(Btn::v_win_act(
+        "local-pqc-cookbook-close",
+        "Close",
+        Btn::Ghost,
+        |this, _, cx| this.update_local_ui(cx, |s| s.pqc_selected_cookbook = None),
+        cx,
+    ))
 }
 
 fn render_pqc_live_probe(

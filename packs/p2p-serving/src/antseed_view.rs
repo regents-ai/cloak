@@ -37,7 +37,6 @@ pub enum AntCmd {
     ConfirmRepair,
     LoadWallet,
     BrowseFree,
-    BackToNetwork,
     OpenLocalModels,
     OpenPrivateFunds,
     PickJoinFile,
@@ -110,10 +109,14 @@ pub struct AntseedViewInput<'a> {
     pub verifier_note: Option<&'a (bool, String)>,
     pub confirming_repair: Option<&'a str>,
     pub last_payout_code: Option<&'a str>,
-    pub has_join_input: bool,
-    pub has_payout_input: bool,
-    pub has_try_input: bool,
-    pub has_ants_input: bool,
+}
+
+impl AntseedViewInput<'_> {
+    pub fn buyer_verified_launch(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|r| r.buyer_owned && r.buyer_require_verifier)
+    }
 }
 
 fn note_row(rows: &mut ViewRows<AntCmd>, note: Option<&(bool, String)>) {
@@ -383,9 +386,7 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
             psum,
             ViewAction::ghost("antseed-colony-pick-join", "Import .command File…", dis || busy, AntCmd::PickJoinFile),
         );
-        if i.has_join_input {
-            r.slot(SLOT_COLONY_JOIN_INPUT);
-        }
+        r.slot(SLOT_COLONY_JOIN_INPUT);
         let bid = i.first_installed_model_id.unwrap_or("qwen3.5-9b");
         let cur_free = plan.map_or(0, |pl| pl.free_per_hour);
         let mut q_acts = vec![ViewAction::ghost(
@@ -468,9 +469,7 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
             ),
             format!("{settled} USDC"),
         );
-        if i.has_payout_input {
-            r.slot(SLOT_COLONY_PAYOUT_INPUT);
-        }
+        r.slot(SLOT_COLONY_PAYOUT_INPUT);
         if let Some(code) = i.last_payout_code {
             r.act(
                 "Signed Payout Link Code",
@@ -705,7 +704,7 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
             ),
         );
         let owned = rt.is_some_and(|x| x.buyer_owned);
-        let v_launch = rt.is_some_and(|x| x.buyer_owned && x.buyer_require_verifier);
+        let v_launch = i.buyer_verified_launch();
         let needs_v = req_v && !v_launch;
         let b_stat = if v_launch {
             "Managed buyer started with verification required.".into()
@@ -783,9 +782,7 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
             });
         }
         note_row(r, i.verifier_note);
-        if i.has_try_input {
-            r.slot(SLOT_TRY_ASK_INPUT);
-        }
+        r.slot(SLOT_TRY_ASK_INPUT);
         if let Some(out) = i.try_ask_outcome {
             match out {
                 AntseedTryAskOutcome::Answer { content, model, prompt_tokens, completion_tokens } => {
@@ -862,7 +859,7 @@ fn build_use_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool) 
         r.act(
             "Network",
             "Keep these filters and sort order.",
-            ViewAction::ghost("antseed-back-to-network", "← Back to Network", false, AntCmd::BackToNetwork),
+            ViewAction::ghost("antseed-back-to-network", "← Back to Network", false, AntCmd::Tab(AntseedSubTab::Network)),
         );
     });
 }
@@ -935,9 +932,7 @@ fn build_ants_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: bool)
                 format_usd_micros(i.ledger.settlement.settled_claimable_micro_usd)
             ),
         );
-        if i.has_ants_input {
-            r.slot(SLOT_ANTS_AMOUNT_BAR);
-        }
+        r.slot(SLOT_ANTS_AMOUNT_BAR);
         propose_row(
             r,
             "antseed-propose-stake",

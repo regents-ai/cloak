@@ -102,6 +102,7 @@ fn ui_sw(
     f: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Switch {
     Switch::new(id)
+        .accessibility_id(id)
         .accessibility_label(a11y)
         .checked(on)
         .disabled(dis)
@@ -414,11 +415,15 @@ impl WorkspaceWindow {
 
     fn finish_cloud_op(
         &mut self,
-        tone: NoticeTone,
-        msg: String,
+        ok_tone: NoticeTone,
+        res: Result<String, impl std::fmt::Display>,
         all: bool,
         cx: &mut Context<Self>,
     ) {
+        let (tone, msg) = match res {
+            Ok(msg) => (ok_tone, msg),
+            Err(e) => (NoticeTone::SecurityOrange, e.to_string()),
+        };
         self.apps_note(tone, msg, cx);
         if all {
             self.refresh_all_stores(cx);
@@ -428,32 +433,31 @@ impl WorkspaceWindow {
     }
 
     fn apply_cloud_allowance(&mut self, cap: Option<u64>, close: bool, cx: &mut Context<Self>) {
-        match self.service.cloud_routing_apply_allowance(cap) {
-            Ok(n) => {
-                let lbl = cap
-                    .map(|m| format!("{}/day", format_micro_usd(m)))
-                    .unwrap_or_else(|| "Standard Spend Guard".into());
-                let msg = if n > 0 {
-                    format!(
-                        "Applied {lbl} cap to {}.",
-                        Format::plural(n, "connected app", "connected apps")
-                    )
-                } else {
-                    format!("New apps will use {lbl} limits.")
-                };
-                if close {
-                    self.update_apps_ui(cx, |st| st.quick_connect_custom_cap_open = false);
-                }
-                self.finish_cloud_op(NoticeTone::LiveGreen, msg, false, cx);
+        let res = self.service.cloud_routing_apply_allowance(cap).map(|n| {
+            let lbl = cap
+                .map(|m| format!("{}/day", format_micro_usd(m)))
+                .unwrap_or_else(|| "Standard Spend Guard".into());
+            if close {
+                self.update_apps_ui(cx, |st| st.quick_connect_custom_cap_open = false);
             }
-            Err(e) => self.finish_cloud_op(NoticeTone::SecurityOrange, e.to_string(), false, cx),
-        }
+            if n > 0 {
+                format!(
+                    "Applied {lbl} cap to {}.",
+                    Format::plural(n, "connected app", "connected apps")
+                )
+            } else {
+                format!("New apps will use {lbl} limits.")
+            }
+        });
+        self.finish_cloud_op(NoticeTone::LiveGreen, res, false, cx);
     }
 
     fn toggle_cloud_master(&mut self, on: bool, route: DoorRoute, cx: &mut Context<Self>) {
-        match self.service.cloud_routing_set_enabled(on, Some(route)) {
-            Ok(n) => {
-                let msg = if n.enabled {
+        let res = self
+            .service
+            .cloud_routing_set_enabled(on, Some(route))
+            .map(|n| {
+                if n.enabled {
                     format!(
                         "Cloud routing ON ({} · {}).",
                         n.route_label,
@@ -461,11 +465,9 @@ impl WorkspaceWindow {
                     )
                 } else {
                     "Cloud routing OFF — coding agents routed to Local.".into()
-                };
-                self.finish_cloud_op(NoticeTone::LiveGreen, msg, true, cx);
-            }
-            Err(e) => self.finish_cloud_op(NoticeTone::SecurityOrange, e.to_string(), true, cx),
-        }
+                }
+            });
+        self.finish_cloud_op(NoticeTone::LiveGreen, res, true, cx);
     }
 
     fn toggle_incognito(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -982,19 +984,16 @@ impl WorkspaceWindow {
                     cloud_route_short_label(r),
                     Btn::active_kind(r == route),
                     !can_mut || stamp.offline,
-                    move |t, cx| match t.service.cloud_routing_select_route(r) {
-                        Ok(n) => t.finish_cloud_op(
-                            NoticeTone::InfoBlue,
-                            format!("Selected {} for coding agents.", n.route_label),
-                            true,
-                            cx,
-                        ),
-                        Err(e) => {
-                            t.finish_cloud_op(NoticeTone::SecurityOrange, e.to_string(), true, cx)
-                        }
+                    move |t, cx| {
+                        let res = t
+                            .service
+                            .cloud_routing_select_route(r)
+                            .map(|n| format!("Selected {} for coding agents.", n.route_label));
+                        t.finish_cloud_op(NoticeTone::InfoBlue, res, true, cx);
                     },
                     cx,
                 )
+                .aria_selected(r == route)
             }))
             .child(Btn::v_ghost(
                 "qc-toggle-all-providers-btn",
@@ -1019,20 +1018,22 @@ impl WorkspaceWindow {
         let next_tor = !cloud.token_tor;
         let allow_ctrl = UiSurface::row_wrap()
             .gap_1()
-            .child(Btn::view(
-                "qc-transport-toggle-btn",
-                Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
-                Btn::active_kind(cloud.token_tor),
-                !can_mut || !cloud.can_toggle_tor,
-                move |t, cx| {
-                    if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
-                        t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                    }
-                    t.refresh_all_stores(cx);
-                    t.sync_native_tray_state(cx);
-                },
-                cx,
-            ))
+            .child(
+                Btn::v_toggle(
+                    "qc-transport-toggle-btn",
+                    Format::pick(cloud.token_tor, "Mode: Tor", "Mode: Cloud Direct"),
+                    cloud.token_tor,
+                    move |t, cx| {
+                        if let Err(e) = t.service.cloud_routing_set_tor(next_tor) {
+                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+                        }
+                        t.refresh_all_stores(cx);
+                        t.sync_native_tray_state(cx);
+                    },
+                    cx,
+                )
+                .disabled(!can_mut || !cloud.can_toggle_tor),
+            )
             .children(CAP_PRESETS.iter().copied().map(|(c, l)| {
                 Btn::view(
                     format!("qc-cap-{l}"),
@@ -1043,18 +1044,20 @@ impl WorkspaceWindow {
                     cx,
                 )
             }))
-            .child(Btn::view(
-                "qc-custom-cap-toggle-btn",
-                "Custom…",
-                Btn::active_kind(ui.quick_connect_custom_cap_open),
-                !can_mut,
-                |t, cx| {
-                    t.update_apps_ui(cx, |st| {
-                        st.quick_connect_custom_cap_open = !st.quick_connect_custom_cap_open
-                    })
-                },
-                cx,
-            ))
+            .child(
+                Btn::v_toggle(
+                    "qc-custom-cap-toggle-btn",
+                    "Custom…",
+                    ui.quick_connect_custom_cap_open,
+                    |t, cx| {
+                        t.update_apps_ui(cx, |st| {
+                            st.quick_connect_custom_cap_open = !st.quick_connect_custom_cap_open
+                        })
+                    },
+                    cx,
+                )
+                .disabled(!can_mut),
+            )
             .child(Btn::v_win_act(
                 "qc-open-provider-settings-btn",
                 prov_lbl,
@@ -1064,15 +1067,11 @@ impl WorkspaceWindow {
                 },
                 cx,
             ));
-        let prov_row = v_flex()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .child(UiSurface::quiet(
-                "Cloud provider (works across Boundless & every cloud rail in Cloak):",
-                cx,
-            ))
-            .child(pills);
+        let prov_row = Row::new("Cloud provider")
+            .subtitle("Works across Boundless & every cloud rail in Cloak.")
+            .stacked(true)
+            .trailing(pills)
+            .render(cx);
         let allow_sub = format!(
             "{} · Toggle Tor/Cloud or set per-app daily caps anytime.",
             cloud.allowance_label
@@ -1330,7 +1329,7 @@ impl WorkspaceWindow {
                         } else {
                             tool.preflight_summary.clone()
                         };
-                        el.child(div().px_3().pb_2().child(UiSurface::quiet(s, cx)))
+                        el.child(UiSurface::padded(UiSurface::inset_text(s, true, cx)))
                     })
                     .into_any_element()
             })
@@ -1430,14 +1429,18 @@ impl WorkspaceWindow {
                 ("apps-firewall-demo-run", "Run 0-Network Demo", Btn::Primary, false),
                 |t, cx| t.update_apps_ui(cx, |st| st.firewall_demo = Some(run_secret_firewall_demo())), cx)
             .when_some(ui.firewall_demo.clone(), |b, d| {
-                let lines = [
-                    format!("Blocked kinds: {} · Bytes sent: {}", d.detected_secret_kinds.join(", "), d.bytes_sent),
-                    format!("Masked outbound: {}", Format::end_truncate(&d.masked_pii_output, 110)),
-                    format!("Restored locally (exact={}): {}", d.pii_roundtrip_exact, Format::end_truncate(&d.restored_pii_output, 110)),
-                ];
-                b.row(v_flex().id("apps-firewall-demo-result").px_3().py_2().gap_1()
-                    .child(UiSurface::heading_xs(d.summary))
-                    .children(lines.into_iter().map(|l| UiSurface::quiet(l, cx))))
+                let body = format!(
+                    "Blocked kinds: {} · Bytes sent: {}\nMasked outbound: {}\nRestored locally (exact={}): {}",
+                    d.detected_secret_kinds.join(", "),
+                    d.bytes_sent,
+                    Format::end_truncate(&d.masked_pii_output, 110),
+                    d.pii_roundtrip_exact,
+                    Format::end_truncate(&d.restored_pii_output, 110),
+                );
+                b.row(UiSurface::padded(
+                    PostureBanner::note(NoticeTone::LiveGreen, d.summary, body, cx)
+                        .id("apps-firewall-demo-result"),
+                ))
             })
     }
 }

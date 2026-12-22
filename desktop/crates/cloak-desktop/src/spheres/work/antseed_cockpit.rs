@@ -143,45 +143,39 @@ pub(crate) fn serving_posture_summary(
     serving_posture_summary_from_health(&hro.health, net, locked)
 }
 
-#[cfg(all(
-    feature = "pack-p2p-serving",
-    not(any(debug_assertions, feature = "fixture-pilot"))
-))]
-fn preview_colony_ledger(_: BreakUiMode) -> Option<AntseedColonyLedgerFile> {
-    None
-}
-
-#[cfg(all(
-    feature = "pack-p2p-serving",
-    any(debug_assertions, feature = "fixture-pilot")
-))]
+#[cfg(feature = "pack-p2p-serving")]
 fn preview_colony_ledger(mode: BreakUiMode) -> Option<AntseedColonyLedgerFile> {
-    if matches!(mode, BreakUiMode::Normal | BreakUiMode::Empty) {
-        return None;
+    #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+    {
+        if matches!(mode, BreakUiMode::Normal | BreakUiMode::Empty) {
+            return None;
+        }
+        cloak_pack_p2p_serving::antseed::preview_colony_ledger(mode == BreakUiMode::WorstCase)
     }
-    cloak_pack_p2p_serving::antseed::preview_colony_ledger(mode == BreakUiMode::WorstCase)
+    #[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+    {
+        let _ = mode;
+        None
+    }
 }
 
-#[cfg(all(
-    feature = "pack-p2p-serving",
-    not(any(debug_assertions, feature = "fixture-pilot"))
-))]
-fn preview_overview_heatmap(_: BreakUiMode) -> Option<WorkActivityHeatmapSnapshot> {
-    None
-}
-
-#[cfg(all(
-    feature = "pack-p2p-serving",
-    any(debug_assertions, feature = "fixture-pilot")
-))]
+#[cfg(feature = "pack-p2p-serving")]
 fn preview_overview_heatmap(mode: BreakUiMode) -> Option<WorkActivityHeatmapSnapshot> {
-    let tag = match mode {
-        BreakUiMode::Normal => 0,
-        BreakUiMode::Empty => 1,
-        BreakUiMode::One => 2,
-        _ => 3,
-    };
-    cloak_pack_p2p_serving::antseed::preview_overview_heatmap(tag)
+    #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
+    {
+        let tag = match mode {
+            BreakUiMode::Normal => 0,
+            BreakUiMode::Empty => 1,
+            BreakUiMode::One => 2,
+            _ => 3,
+        };
+        cloak_pack_p2p_serving::antseed::preview_overview_heatmap(tag)
+    }
+    #[cfg(not(any(debug_assertions, feature = "fixture-pilot")))]
+    {
+        let _ = mode;
+        None
+    }
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -314,7 +308,7 @@ impl WorkWorkbenchView {
         if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return;
         }
-        let (s, svc) = (self.session.read(cx).clone(), self.service.clone());
+        let svc = self.service.clone();
         self.local.antseed_cockpit.action_note = Some((true, format!("Running {}…", req.action)));
         self.spawn_slot(
             |c| &mut c.action_slot,
@@ -338,7 +332,7 @@ impl WorkWorkbenchView {
                     }
                     Err(e) => t.local.antseed_cockpit.action_note = Some((false, e)),
                 }
-                t.refresh_antseed_runtime_async(&s, true, false, cx);
+                let s = t.session.read(cx).clone();
                 t.refresh_antseed_cockpit_async(&s, true, cx);
             },
             cx,
@@ -347,8 +341,8 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn run_antseed_try_ask(&mut self, cx: &mut Cx) {
-        let s = self.session.read(cx).clone();
-        if !self.is_visible || s.locked || self.break_ui_mode(cx) != BreakUiMode::Normal {
+        let locked = self.session.read(cx).locked;
+        if !self.is_visible || locked || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return;
         }
         let prompt = read_inp(&self.local.antseed_cockpit.try_prompt_input, cx);
@@ -367,7 +361,7 @@ impl WorkWorkbenchView {
         self.local.antseed_cockpit.try_ask_outcome = None;
         self.spawn_slot(
             |c| &mut c.try_ask_slot,
-            (None, true, Some(s.locked)),
+            (None, true, Some(locked)),
             move || svc.antseed_try_ask(&model, &prompt, req_v),
             move |t, res, cx| match res {
                 Ok(out) => {
@@ -381,6 +375,7 @@ impl WorkWorkbenchView {
                 Err(detail) => {
                     t.local.antseed_cockpit.try_ask_outcome =
                         Some(AntseedTryAskOutcome::Failed { detail });
+                    let s = t.session.read(cx).clone();
                     t.refresh_antseed_runtime_async(&s, true, false, cx);
                 }
             },
@@ -389,33 +384,49 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
-    fn import_join(&mut self, raw: &str, name: Option<String>, s: &AppSession, cx: &mut Cx) {
-        match self.service.antseed_colony_import_join(raw) {
-            Ok(p) => {
-                let msg = name.map_or_else(
-                    || {
-                        format!(
-                            "Imported Colony join plan ({} · {}).",
-                            p.service,
-                            ColonyPlan::normalized_pool_url(&p.pool)
-                        )
-                    },
-                    |n| format!("Imported {n} (service: {}).", p.service),
-                );
+    fn apply_colony_plan_result(&mut self, res: Result<String, String>, cx: &mut Cx) {
+        match res {
+            Ok(msg) => {
                 self.local.antseed_cockpit.action_note = Some((true, msg));
-                self.refresh_antseed_runtime_async(s, true, false, cx);
+                let s = self.session.read(cx).clone();
+                self.refresh_antseed_runtime_async(&s, true, false, cx);
             }
             Err(e) => self.local.antseed_cockpit.action_note = Some((false, e)),
         }
         cx.notify();
     }
 
+    fn import_join(&mut self, raw: &str, name: Option<String>, cx: &mut Cx) {
+        let res = self.service.antseed_colony_import_join(raw).map(|p| {
+            name.map_or_else(
+                || {
+                    format!(
+                        "Imported Colony join plan ({} · {}).",
+                        p.service,
+                        ColonyPlan::normalized_pool_url(&p.pool)
+                    )
+                },
+                |n| format!("Imported {n} (service: {}).", p.service),
+            )
+        });
+        self.apply_colony_plan_result(res, cx);
+    }
+
     pub(crate) fn apply_colony_join_input(&mut self, cx: &mut Cx) {
-        let (raw, s) = (
-            read_inp(&self.local.antseed_cockpit.colony_join_input, cx),
-            self.session.read(cx).clone(),
+        let raw = read_inp(&self.local.antseed_cockpit.colony_join_input, cx);
+        self.import_join(&raw, None, cx);
+    }
+
+    fn sign_colony_payout(&mut self, cx: &mut Cx) {
+        let wallet = read_inp(&self.local.antseed_cockpit.payout_wallet_input, cx);
+        self.run_antseed_owner_action(
+            AntseedActionRequest {
+                action: "colony_link_payout".into(),
+                payout_wallet: Some(wallet),
+                ..Default::default()
+            },
+            cx,
         );
-        self.import_join(&raw, None, &s, cx);
     }
 
     pub(crate) fn pick_colony_join_file(&mut self, cx: &mut Cx) {
@@ -425,7 +436,6 @@ impl WorkWorkbenchView {
             multiple: false,
             prompt: Some("Select Antseed Colony Join (.command) file".into()),
         });
-        let s = self.session.read(cx).clone();
         cx.spawn(async move |weak, cx| {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
@@ -435,11 +445,8 @@ impl WorkWorkbenchView {
             };
             let res = read_colony_join_file(&path);
             _ = weak.update(cx, |t, cx| match res {
-                Ok((body, name)) => t.import_join(&body, Some(name), &s, cx),
-                Err(msg) => {
-                    t.local.antseed_cockpit.action_note = Some((false, msg));
-                    cx.notify();
-                }
+                Ok((body, name)) => t.import_join(&body, Some(name), cx),
+                Err(msg) => t.apply_colony_plan_result(Err(msg), cx),
             });
         })
         .detach();
@@ -450,7 +457,6 @@ impl WorkWorkbenchView {
         f: impl FnOnce(&mut ColonyPlan),
         cx: &mut Cx,
     ) {
-        let s = self.session.read(cx).clone();
         let mut plan = self
             .local
             .antseed_cockpit
@@ -459,15 +465,11 @@ impl WorkWorkbenchView {
             .map(|r| r.colony.plan.clone())
             .unwrap_or_default();
         f(&mut plan);
-        match self.service.antseed_colony_save_plan(plan) {
-            Ok(_) => {
-                self.local.antseed_cockpit.action_note =
-                    Some((true, "Updated Colony serving plan.".into()));
-                self.refresh_antseed_runtime_async(&s, true, false, cx);
-            }
-            Err(e) => self.local.antseed_cockpit.action_note = Some((false, e)),
-        }
-        cx.notify();
+        let res = self
+            .service
+            .antseed_colony_save_plan(plan)
+            .map(|_| "Updated Colony serving plan.".into());
+        self.apply_colony_plan_result(res, cx);
     }
 
     pub(crate) fn refresh_antseed_cockpit_async(
@@ -598,9 +600,6 @@ impl WorkWorkbenchView {
             AntCmd::ConfirmRepair => self.execute_antseed_verifier_repair(cx),
             AntCmd::LoadWallet => self.load_antseed_wallet_async(cx),
             AntCmd::BrowseFree => self.browse_free_antseed_offers(w, cx),
-            AntCmd::BackToNetwork => {
-                self.set_antseed_sub_tab(super::state::AntseedSubTab::Network, w, cx)
-            }
             AntCmd::OpenLocalModels => self.open_local_models_from_antseed(w, cx),
             AntCmd::OpenPrivateFunds => self.nav_to(
                 CloakDestination::PrivateFunds {
@@ -627,10 +626,10 @@ impl WorkWorkbenchView {
                 },
                 cx,
             ),
-            AntCmd::BuyerStart(req_v) => self.run_antseed_owner_action(
+            AntCmd::BuyerStart(require_verifier) => self.run_antseed_owner_action(
                 AntseedActionRequest {
                     action: "buyer_start".into(),
-                    require_verifier: req_v,
+                    require_verifier,
                     ..Default::default()
                 },
                 cx,
@@ -749,7 +748,7 @@ impl WorkWorkbenchView {
         let wks = ["3w ago", "2w ago", "Last wk", "This wk"];
         let grid = map.days.chunks(7).enumerate().map(|(w_ix, ch)| {
             let cells = ch.iter().enumerate().map(|(d_ix, d)| {
-                let (tip, tt) = (day_tip(d), day_tip(d));
+                let tip = day_tip(d);
                 div()
                     .id(format!("work-heatmap-day-{}", w_ix * 7 + d_ix))
                     .flex_1()
@@ -760,8 +759,8 @@ impl WorkWorkbenchView {
                     .border_1()
                     .border_color(cx.theme().border)
                     .role(Role::Status)
-                    .aria_label(tip)
-                    .tooltip(move |w, cx| Tooltip::new(tt.clone()).build(w, cx))
+                    .aria_label(tip.clone())
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .test_support()
             });
             h_flex()
@@ -927,14 +926,9 @@ impl WorkWorkbenchView {
         let rt = ck.runtime.loaded();
         let busy = ck.action_slot.is_active();
         let tbusy = ck.try_ask_slot.is_active();
-        let net = self.is_network_allowed(s);
-        let dis = !net || s.locked;
-        let v_launch = rt.is_some_and(|r| r.buyer_owned && r.buyer_require_verifier);
-        let needs_v = self.local.antseed_require_verifier && !v_launch;
-        let disabled = dis || self.refresh_busy || busy;
-        let blocks = build_antseed_cockpit_blocks(&AntseedViewInput {
+        let view_input = AntseedViewInput {
             locked: s.locked,
-            net_ok: net,
+            net_ok: self.is_network_allowed(s),
             net_profile: !s.offline_session_enforced
                 && s.security_profile != SecurityProfile::LocalOnly,
             is_macos: self.service.platform_capabilities().os == "macos",
@@ -989,17 +983,17 @@ impl WorkWorkbenchView {
             verifier_note: self.local.antseed_verifier_note.as_ref(),
             confirming_repair: self.local.antseed_confirming_repair.as_deref(),
             last_payout_code: ck.last_payout_code.as_deref(),
-            has_join_input: ck.colony_join_input.is_some(),
-            has_payout_input: ck.payout_wallet_input.is_some(),
-            has_try_input: ck.try_prompt_input.is_some(),
-            has_ants_input: ck.ants_amount_input.is_some(),
-        });
+        };
+        let dis = !view_input.net_ok || s.locked;
+        let disabled = dis || self.refresh_busy || busy;
+        let needs_v = view_input.require_verifier && !view_input.buyer_verified_launch();
+        let blocks = build_antseed_cockpit_blocks(&view_input);
         let join_inp = ck.colony_join_input.clone();
         let payout_inp = ck.payout_wallet_input.clone();
         let try_inp = ck.try_prompt_input.clone();
         let ants_inp = ck.ants_amount_input.clone();
-        let handoffs = self.render_handoffs(&hro, installed.len(), wpos, s.locked, cx);
-        let mut handoffs_opt = Some(handoffs);
+        let mut handoffs_opt =
+            Some(self.render_handoffs(&hro, installed.len(), wpos, s.locked, cx));
         render_view_blocks_with_slots(
             blocks,
             Self::exec_ant_cmd,
@@ -1018,22 +1012,13 @@ impl WorkWorkbenchView {
                         .into_any_element()
                 }),
                 SLOT_COLONY_PAYOUT_INPUT => payout_inp.as_ref().map(|inp| {
-                    let b = Btn::of(
+                    let b = Btn::view(
                         "antseed-colony-sign-payout",
                         "Sign Payout Link…",
                         Ghost,
                         dis || busy,
-                        cx.listener(|t, _, _, cx| {
-                            let w = read_inp(&t.local.antseed_cockpit.payout_wallet_input, cx);
-                            t.run_antseed_owner_action(
-                                AntseedActionRequest {
-                                    action: "colony_link_payout".into(),
-                                    payout_wallet: Some(w),
-                                    ..Default::default()
-                                },
-                                cx,
-                            );
-                        }),
+                        Self::sign_colony_payout,
+                        cx,
                     );
                     UiSurface::input_bar("antseed-colony-payout-input", Some(inp), b)
                         .into_any_element()

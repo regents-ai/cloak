@@ -37,9 +37,9 @@ use cloak_platform::chrome::{
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone, PageHeader,
-    Row, ThemeTokens, UiSurface, VirtualList,
+    PostureBanner, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
-use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex};
 use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
@@ -1007,27 +1007,20 @@ impl WorkspaceWindow {
     }
 }
 
-fn render_v3_drawer(cx: &App) -> Stateful<Div> {
+fn render_v3_drawer(cx: &App) -> Div {
     let head = format!(
         "ApprovalBindingV3 (schema v{APPROVAL_BINDING_SCHEMA_VERSION}) · Canonical RFC 8785 JCS Execution Revalidation"
     );
-    let ops = format!(
-        "Required V3 operation IDs ({}): {}",
+    let body = format!(
+        "Required V3 operation IDs ({}): {}\n\
+         Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, ModifySecurityPosture. \
+         Any epoch drift invalidates pending approvals automatically.",
         V3_REQUIRED_OPERATION_IDS.len(),
         Format::end_truncate(&V3_REQUIRED_OPERATION_IDS.join(", "), 150)
     );
-    let hard = concat!(
-        "Hard-blocked scopes: ReadFinancialInfo, ExternalPublication, ModifySecurityPosture. ",
-        "Any epoch drift invalidates pending approvals automatically."
-    );
-    v_flex()
-        .id("approval-binding-v3-drawer")
-        .px_3()
-        .py_2()
-        .gap_1()
-        .child(UiSurface::heading_xs(head))
-        .child(UiSurface::quiet(ops, cx))
-        .child(UiSurface::quiet(hard, cx))
+    UiSurface::padded(
+        PostureBanner::note(NoticeTone::InfoBlue, head, body, cx).id("approval-binding-v3-drawer"),
+    )
 }
 
 fn render_draft_preview(
@@ -1054,11 +1047,11 @@ fn render_draft_preview(
     )
     .bg(cx.theme().secondary)
     .child(UiSurface::quiet(prev.proposal.exact_effect, cx))
-    .child(
-        div()
-            .text_xs()
-            .child(Format::end_truncate(&prev.content, 480)),
-    )
+    .child(UiSurface::inset_text(
+        Format::end_truncate(&prev.content, 480),
+        false,
+        cx,
+    ))
 }
 
 fn v_btn(
@@ -1109,10 +1102,15 @@ fn render_proposal_row(
         .unwrap_or_else(|| "No spend".into());
     let sub = p.stale_reason.as_deref().unwrap_or(&p.exact_effect);
     let st_lbl = format!("{} · {cost}", proposal_status_label(p.status));
+    let st_tone = if p.status == PendingProposalStatus::Stale {
+        NoticeTone::SecurityOrange
+    } else {
+        NoticeTone::Neutral
+    };
     let mut right = h_flex()
         .gap_1()
         .items_center()
-        .child(UiSurface::quiet(st_lbl, cx).font_features(ThemeTokens::tabular_nums()));
+        .child(StatusPill::label(st_lbl, st_tone, cx).font_features(ThemeTokens::tabular_nums()));
     match entry.action.clone() {
         ProposalActionKind::Wallet => {
             if let Some(pid) = p.wallet_proposal_id.clone() {

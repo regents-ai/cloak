@@ -691,7 +691,7 @@ impl WorkWorkbenchView {
                 Self::edit_caps,
             ),
         ];
-        let mut bar = ActionBar::new("pearl-settings-bar")
+        let bar = ActionBar::new("pearl-settings-bar")
             .leading(res)
             .secondary(tor)
             .secondaries(acts.map(|(id, l, d, f)| {
@@ -705,13 +705,11 @@ impl WorkWorkbenchView {
                 .into_any_element()
             }));
         #[cfg(any(debug_assertions, feature = "fixture-pilot"))]
-        {
-            bar = bar.secondary(Btn::ghost(
-                "pearl-add",
-                "+$0.25 Durable Receipt",
-                cx.listener(|v, _, _, cx| v.record_pearl_preview_usage(250_000, cx)),
-            ));
-        }
+        let bar = bar.secondary(Btn::ghost(
+            "pearl-add",
+            "+$0.25 Durable Receipt",
+            cx.listener(|v, _, _, cx| v.record_pearl_preview_usage(250_000, cx)),
+        ));
         let ep = p.resolved_base_url().unwrap_or_else(|e| e.to_string());
         page = sel(
             page.standalone(MetricStrip::tuples(ms, cx), cx)

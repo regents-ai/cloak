@@ -637,7 +637,7 @@ mod linux_sys {
 
     macro_rules! dl_library {
         ($name:ident, $soname:expr, {
-            $($field:ident => $sym:expr : unsafe extern "C" fn($($arg:ty),*) $(-> $ret:ty)?;)+
+            $($field:ident => $sym:literal : unsafe extern "C" fn($($arg:ty),*) $(-> $ret:ty)?;)+
         }) => {
             struct $name {
                 dl: *mut std::ffi::c_void,
@@ -755,7 +755,6 @@ mod linux_hotkeys {
     }
 
     type XErrorHandler = unsafe extern "C" fn(*mut c_void, *mut XErrorEvent) -> c_int;
-    type X11Cmd = HotkeyCmd<(u64, u32)>;
 
     static LAST_X11_ERROR: AtomicI32 = AtomicI32::new(0);
 

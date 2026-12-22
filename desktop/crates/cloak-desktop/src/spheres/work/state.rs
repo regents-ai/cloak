@@ -28,9 +28,7 @@ use super::shell::app_shell::{
     spawn_blocking_guarded, text_or, vs,
 };
 #[cfg(feature = "pack-work-markets")]
-use super::taskmarket::{
-    TaskLookup, TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup,
-};
+use super::taskmarket::{TaskmarketAgentHandoff, brief_expects_video, extract_task_lookup};
 use crate::spheres::local::{LocalUiState, local_ui_entity};
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::default_struct;
@@ -71,22 +69,17 @@ use cloak_core::pearl::{PearlReceiptInput, PearlUsageReceipt, record_pearl_recei
 use cloak_core::poidh::PoidhFeedResult;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::poidh::{
-    PoidhCanonicalId, PoidhContractDescriptor, PoidhFeedFilter, PoidhLocalDraft, PoidhOpRecord,
-    PoidhPinningStatus, PoidhRpcPolicy, PoidhWalletStatus, evaluate_poidh_egress,
-    fetch_poidh_bounties_feed, poidh_pinning_status, poidh_v3_contract_registry,
-    poidh_wallet_status, validate_proof_url,
+    PoidhContractDescriptor, PoidhFeedFilter, PoidhLocalDraft, PoidhOpRecord, PoidhPinningStatus,
+    PoidhRpcPolicy, PoidhWalletStatus, evaluate_poidh_egress, fetch_poidh_bounties_feed,
+    poidh_pinning_status, poidh_v3_contract_registry, poidh_wallet_status,
 };
 use cloak_core::science::{LabFileEntry, LabRoleAssignment, ScienceWorkspaceSnapshot};
 use cloak_core::security_profile::SecurityProfile;
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_core::storage::write_owner_only_atomically;
-#[cfg(feature = "pack-work-markets")]
-use cloak_core::taskmarket::{
-    DirectApiAdapter, RichTaskSummary, TASKMARKET_NETWORKS, TaskFilter, TaskmarketAdapter,
-    TaskmarketDispatchCtx, TaskmarketDispatchError, create_isolated_workspace_in,
-    dispatch_taskmarket_action, parse_rich_task_detail_with_context, validate_taskmarket_path_id,
-};
 use cloak_core::taskmarket::{RichTaskDetail, TaskmarketController, task_link_target};
+#[cfg(feature = "pack-work-markets")]
+use cloak_core::taskmarket::{TASKMARKET_NETWORKS, create_isolated_workspace_in};
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 #[cfg(feature = "pack-p2p-serving")]
 pub(crate) use cloak_pack_p2p_serving::antseed::{
@@ -96,6 +89,14 @@ pub(crate) use cloak_pack_p2p_serving::antseed::{
 };
 #[cfg(all(test, feature = "pack-p2p-serving"))]
 use cloak_pack_p2p_serving::antseed::{filter_and_sort_antseed_offers, parse_antseed_offer};
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::catalog::MarketRowData;
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::poidh::validate_poidh_input_text;
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::taskmarket::{
+    TaskmarketFetchOp, TaskmarketFetchRawOutcome, execute_taskmarket_op as run_taskmarket_op,
+};
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap};
 use gpui_kit::component::{
@@ -140,18 +141,6 @@ pub(crate) struct PendingTaskDetailRetry {
 const FLAGGED_BRIEF: &str = "Refusing isolated draft launch for flagged/untrusted task brief.";
 
 #[cfg(feature = "pack-work-markets")]
-enum TaskmarketFetchOp {
-    RefreshAll(String),
-    Search(String),
-    Detail {
-        task_id: String,
-        link: String,
-        expected_chain_id: Option<u64>,
-    },
-    HighlightedOnly,
-}
-
-#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct TaskmarketFetchOutcome {
     query: String,
@@ -165,31 +154,46 @@ struct TaskmarketFetchOutcome {
     notice: Option<String>,
     error: Option<String>,
 }
+
+#[cfg(feature = "pack-work-markets")]
+fn tm_row(d: MarketRowData) -> WorkItemRow {
+    WorkItemRow {
+        id: d.id,
+        tab: WorkTabId::Taskmarket,
+        title: d.title,
+        subtitle: d.subtitle,
+        identifier: d.identifier,
+        facet: d.facet,
+        status_label: d.status_label,
+        amount_micro_usd: d.amount_micro_usd,
+        amount_display: d.amount_display,
+        chain_id: d.chain_id,
+        needs_reconcile: d.needs_reconcile,
+        flagged_untrusted: d.flagged_untrusted,
+        supports_isolated_draft: d.supports_isolated_draft,
+        proposal_operation_id: d.proposal_operation_id,
+        detail_notes: d.detail_notes,
+        public_brief: d.public_brief,
+    }
+}
+
 #[cfg(feature = "pack-work-markets")]
 impl TaskmarketFetchOutcome {
-    fn err(msg: String) -> Self {
+    fn from_raw(raw: TaskmarketFetchRawOutcome) -> Self {
         Self {
-            error: Some(msg),
-            ..Self::default()
+            query: raw.query,
+            rows: raw.rows.map(|rs| rs.into_iter().map(tm_row).collect()),
+            resolved_detail: raw.resolved_detail.map(tm_row),
+            resolved_raw: raw.resolved_raw,
+            is_direct_lookup: raw.is_direct_lookup,
+            tap_state: raw.tap_state,
+            highlighted: raw
+                .highlighted
+                .map(|rs| rs.into_iter().map(tm_row).collect()),
+            highlighted_partial_error: raw.highlighted_partial_error,
+            notice: raw.notice,
+            error: raw.error,
         }
-    }
-
-    fn detail(row: WorkItemRow, raw: RichTaskDetail, direct: bool) -> Self {
-        let id = &row.id;
-        let mut out = Self::default();
-        if row.flagged_untrusted {
-            out.error = Some(format!(
-                "Loaded {id}, but safety checks flagged prompt-injection or secret patterns. Agent handoff blocked."
-            ));
-        } else {
-            let label = raw.summary.reference_code.as_deref().unwrap_or(id);
-            out.notice = Some(format!("Loaded the full Taskmarket brief for {label}."));
-        }
-        out.is_direct_lookup = direct;
-        out.rows = direct.then(|| vec![row.clone()]);
-        out.resolved_raw = Some(raw);
-        out.resolved_detail = Some(row);
-        out
     }
 }
 
@@ -504,191 +508,6 @@ fn check_non_symlink_file(dir: &Path, relative: &str) -> Result<bool, String> {
 }
 
 #[cfg(feature = "pack-work-markets")]
-fn parse_tasks_val(val: &Value, src: &str) -> Vec<WorkItemRow> {
-    let tasks: Vec<RichTaskSummary> = val
-        .get("tasks")
-        .and_then(|tasks| serde::Deserialize::deserialize(tasks).ok())
-        .unwrap_or_default();
-    tasks
-        .iter()
-        .map(|s| WorkItemRow::from_taskmarket_summary(s, "", src))
-        .collect()
-}
-
-#[cfg(feature = "pack-work-markets")]
-async fn dispatch_tm(
-    ctrl: &mut TaskmarketController,
-    dir: &Path,
-    act: &str,
-    params: Value,
-) -> Result<Value, String> {
-    let ctx = TaskmarketDispatchCtx::default();
-    dispatch_taskmarket_action(ctrl, dir, act, params, &ctx)
-        .await
-        .map_err(|e| match e {
-            TaskmarketDispatchError::InvalidParams(m) => m,
-            TaskmarketDispatchError::Core(err) => err.to_string(),
-        })?
-        .ok_or_else(|| format!("Taskmarket action '{act}' returned no result."))
-}
-
-#[cfg(feature = "pack-work-markets")]
-pub(super) fn is_hex_id(id: &str) -> bool {
-    id.len() == 66
-        && (id.starts_with("0x") || id.starts_with("0X"))
-        && id[2..].bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-#[cfg(feature = "pack-work-markets")]
-pub(super) fn task_url(base: &str, id: &str) -> String {
-    let origin = TASKMARKET_NETWORKS.iter().find(|n| n.api_base_url == base);
-    format!("{}/tasks/{id}", origin.map_or("", |n| n.web_origin))
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn tm_read_adapter(
-    ctrl: &TaskmarketController,
-    link_base: Option<&str>,
-) -> Result<Box<dyn TaskmarketAdapter>, String> {
-    let Some(base) = link_base else {
-        return ctrl.build_adapter(0).map_err(|e| e.to_string());
-    };
-    let cfg = &ctrl.config;
-    let adapter = DirectApiAdapter::new_with_unix(
-        base,
-        cfg.security_profile,
-        cfg.tor_socks_port,
-        cfg.tor_socks_unix_path.as_deref(),
-        cfg.require_tor,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(Box::new(adapter))
-}
-
-#[cfg(feature = "pack-work-markets")]
-async fn fetch_tm_detail(
-    ctrl: &TaskmarketController,
-    id: &str,
-    link: Option<(&str, &str)>,
-) -> Result<(WorkItemRow, RichTaskDetail), String> {
-    // The shared dispatcher persists its event-feed snapshot. This view only needs a read.
-    let norm_id = if is_hex_id(id) {
-        id.to_ascii_lowercase()
-    } else {
-        id.to_owned()
-    };
-    let base = link.map(|(_, base)| base);
-    let raw = tm_read_adapter(ctrl, base)?
-        .get_task(&norm_id, ctrl.resolve_read_auth(None).as_ref())
-        .await
-        .map_err(|e| e.to_string())?;
-    if raw.is_null() {
-        return Err(format!("Task not found on Taskmarket for {id}."));
-    }
-    let mut detail = parse_rich_task_detail_with_context(
-        &raw,
-        chrono::Utc::now(),
-        ctrl.event_feed.unlocked_private_task_ids.contains(&norm_id),
-        ctrl.local_tap_state().0,
-    );
-    if is_hex_id(&detail.summary.id) {
-        detail.summary.id.make_ascii_lowercase();
-    }
-    if detail.summary.id != norm_id {
-        return Err(format!("Taskmarket returned a different task for {id}."));
-    }
-    if let Some((url, base)) = link {
-        detail.summary.settlement.web_url = if id == norm_id {
-            url.to_owned()
-        } else {
-            task_url(base, &norm_id)
-        };
-    }
-    let row = WorkItemRow::from_taskmarket_detail(&detail, base.unwrap_or("Taskmarket Detail"));
-    Ok((row, detail))
-}
-
-#[cfg(feature = "pack-work-markets")]
-async fn resolve_tm_lookup(
-    ctrl: &TaskmarketController,
-    lookup: &TaskLookup,
-) -> Result<(WorkItemRow, RichTaskDetail), String> {
-    match lookup {
-        TaskLookup::DirectId {
-            id,
-            link_base,
-            canonical_url,
-        } => fetch_tm_detail(ctrl, id, canonical_url.as_deref().zip(*link_base)).await,
-        TaskLookup::ReferenceCode { code, link_base } => {
-            let filter = TaskFilter {
-                chain_id: None,
-                q: Some(code.clone()),
-                limit: Some(10),
-                ..TaskFilter::default()
-            };
-            let raw = tm_read_adapter(ctrl, *link_base)?
-                .list_tasks(&filter, ctrl.resolve_read_auth(None).as_ref())
-                .await
-                .map_err(|e| e.to_string())?;
-            let id = raw
-                .get("tasks")
-                .and_then(Value::as_array)
-                .and_then(|tasks| {
-                    tasks.iter().find(|t| {
-                        t["referenceCode"]
-                            .as_str()
-                            .is_some_and(|r| r.eq_ignore_ascii_case(code))
-                    })
-                })
-                .and_then(|t| t["id"].as_str())
-                .ok_or_else(|| format!("No Taskmarket task found for {code}."))?;
-            let id = validate_taskmarket_path_id("taskId", id).map_err(|e| e.to_string())?;
-            let url = link_base.map(|base| task_url(base, id));
-            let (mut row, mut detail) =
-                fetch_tm_detail(ctrl, id, url.as_deref().zip(*link_base)).await?;
-            if detail
-                .summary
-                .reference_code
-                .as_ref()
-                .is_some_and(|r| !r.eq_ignore_ascii_case(code))
-            {
-                return Err(format!(
-                    "Taskmarket returned a different reference for {code}."
-                ));
-            }
-            if detail.summary.reference_code.is_none() {
-                detail.summary.reference_code = Some(code.clone());
-                row = WorkItemRow::from_taskmarket_detail(
-                    &detail,
-                    link_base.unwrap_or("Taskmarket Detail"),
-                );
-            }
-            Ok((row, detail))
-        }
-    }
-}
-
-#[cfg(feature = "pack-work-markets")]
-async fn fetch_tm_browse(
-    ctrl: &mut TaskmarketController,
-    dir: &Path,
-    q: &str,
-) -> Result<Vec<WorkItemRow>, String> {
-    let mut f = json!({ "limit": 50 });
-    if !q.trim().is_empty() {
-        f["q"] = json!(q.trim());
-    }
-    let val = dispatch_tm(
-        ctrl,
-        dir,
-        "browse_tasks",
-        json!({ "filter": f, "bypassCache": true }),
-    )
-    .await?;
-    Ok(parse_tasks_val(&val, "Taskmarket Search"))
-}
-
-#[cfg(feature = "pack-work-markets")]
 async fn execute_taskmarket_op(
     op: TaskmarketFetchOp,
     dir: PathBuf,
@@ -697,129 +516,9 @@ async fn execute_taskmarket_op(
     tor_unix: Option<String>,
     require_tor: bool,
 ) -> TaskmarketFetchOutcome {
-    let mut ctrl = match TaskmarketController::open_readonly(dir.clone()) {
-        Ok(c) => c,
-        Err(e) => return TaskmarketFetchOutcome::err(format!("Taskmarket unavailable: {e}")),
-    };
-    ctrl.config.security_profile = profile;
-    ctrl.config.require_tor = require_tor;
-    ctrl.config.tor_socks_port = tor_port;
-    ctrl.config.tor_socks_unix_path = tor_unix;
-    let refresh = matches!(op, TaskmarketFetchOp::RefreshAll(_));
-    let load_highlighted = refresh || matches!(op, TaskmarketFetchOp::HighlightedOnly);
-    let mut out = TaskmarketFetchOutcome::default();
-    match op {
-        TaskmarketFetchOp::Detail {
-            task_id,
-            link,
-            expected_chain_id,
-        } => {
-            let result = if let Some((base, id)) = task_link_target(&link) {
-                fetch_tm_detail(&ctrl, &id, Some((&link, base))).await
-            } else {
-                if let Some(cid) = expected_chain_id {
-                    ctrl.config.chain_id = cid;
-                }
-                fetch_tm_detail(&ctrl, &task_id, None).await
-            };
-            out = match result {
-                Ok((r, _))
-                    if r.id != task_id
-                        && !(is_hex_id(&task_id) && r.id.eq_ignore_ascii_case(&task_id)) =>
-                {
-                    TaskmarketFetchOutcome::err(format!(
-                        "Task detail mismatch: expected {task_id}, received {}.",
-                        r.id
-                    ))
-                }
-                Ok((r, _)) if expected_chain_id.is_some_and(|exp| r.chain_id != Some(exp)) => {
-                    let exp = expected_chain_id.unwrap_or(0);
-                    let got = r
-                        .chain_id
-                        .map_or_else(|| "none".into(), |c| format!("chain {c}"));
-                    TaskmarketFetchOutcome::err(format!(
-                        "Task network mismatch for {task_id}: expected chain {exp}, received {got}.",
-                    ))
-                }
-                Ok((row, raw)) => TaskmarketFetchOutcome::detail(row, raw, false),
-                Err(e) => TaskmarketFetchOutcome::err(format!(
-                    "Could not load full task brief for {task_id}: {e}"
-                )),
-            };
-        }
-        TaskmarketFetchOp::Search(query) | TaskmarketFetchOp::RefreshAll(query) => {
-            let lookup = extract_task_lookup(&query);
-            let result = if let Some(lookup) = &lookup {
-                resolve_tm_lookup(&ctrl, lookup)
-                    .await
-                    .map(|(row, raw)| TaskmarketFetchOutcome::detail(row, raw, true))
-            } else {
-                fetch_tm_browse(&mut ctrl, &dir, &query)
-                    .await
-                    .map(|rows| TaskmarketFetchOutcome {
-                        rows: Some(rows),
-                        ..Default::default()
-                    })
-            };
-            out = result.unwrap_or_else(|e| {
-                let action = if refresh {
-                    "Browse failed"
-                } else if lookup.is_some() {
-                    "Could not open Taskmarket task"
-                } else {
-                    "Could not search Taskmarket"
-                };
-                TaskmarketFetchOutcome::err(format!("{action}: {e}"))
-            });
-            if let Some(rows) = &out.rows
-                && lookup.is_none()
-            {
-                let n = Format::plural(rows.len(), "task", "tasks");
-                out.notice = Some(match (refresh, rows.is_empty()) {
-                    (true, true) => "Taskmarket synced: no open listings matched.".into(),
-                    (true, false) => format!("Taskmarket synced: {n} loaded."),
-                    (false, false) => format!("Loaded {n} from Taskmarket."),
-                    (false, true) if query.is_empty() => {
-                        "No live Taskmarket listings available right now.".into()
-                    }
-                    (false, true) => format!("No tasks matched \"{query}\"."),
-                });
-            }
-            out.query = query;
-        }
-        TaskmarketFetchOp::HighlightedOnly => {}
-    }
-    let configured_chain = ctrl.config.chain_id;
-    if let Some(chain) = out.resolved_detail.as_ref().and_then(|r| r.chain_id) {
-        ctrl.config.chain_id = chain;
-    }
-    out.tap_state = Some(ctrl.local_tap_state());
-    ctrl.config.chain_id = configured_chain;
-    if !load_highlighted {
-        return out;
-    }
-    match dispatch_tm(&mut ctrl, &dir, "highlighted_tasks", json!({})).await {
-        Ok(val) => {
-            let rows = parse_tasks_val(&val, "Highlighted Taskmarket");
-            if !refresh {
-                out.notice = Some(format!(
-                    "Loaded {} highlighted Taskmarket listing(s).",
-                    rows.len()
-                ));
-            }
-            out.highlighted = Some(rows);
-            out.highlighted_partial_error = vs(&val, &["error"]);
-        }
-        Err(e) => {
-            out.error = Some(match out.error {
-                Some(previous) => format!("{previous} · Highlighted failed: {e}"),
-                None if refresh => format!("Highlighted failed: {e}"),
-                None => format!("Could not load highlighted tasks: {e}"),
-            });
-            out.highlighted_partial_error = Some(e);
-        }
-    }
-    out
+    TaskmarketFetchOutcome::from_raw(
+        run_taskmarket_op(op, dir, profile, tor_port, tor_unix, require_tor).await,
+    )
 }
 
 fn preview_tempo_tasks(mode: BreakUiMode) -> BTreeSet<String> {
@@ -3453,52 +3152,15 @@ impl WorkWorkbenchView {
 
     #[cfg(feature = "pack-work-markets")]
     pub(crate) fn check_poidh_input(&mut self, cx: &mut Cx) {
-        let raw = self.filter_query.trim();
-        if raw.is_empty() {
-            return self.fail(
-                "Enter a https://poidh.xyz/<net>/bounty/<id> link or proof URL above.",
-                cx,
-            );
-        }
-        const HTTPS: &str = "https://poidh.xyz/";
-        const BARE: &str = "poidh.xyz/";
-        let low = raw.to_ascii_lowercase();
-        let is_link = [HTTPS, "http://poidh.xyz/", BARE]
-            .iter()
-            .any(|p| low.starts_with(p));
-        let parsed = if is_link {
-            let norm = if low.starts_with(HTTPS) {
-                format!("{HTTPS}{}", &raw[HTTPS.len()..])
-            } else if low.starts_with(BARE) {
-                format!("{HTTPS}{}", &raw[BARE.len()..])
-            } else {
-                raw.to_owned()
-            };
-            PoidhCanonicalId::parse_link(&norm).map(|id| {
-                let net = id.network.display_name();
-                format!(
-                    "Verified POIDH v3 link: {net} #{} (contract ID {}, {}).",
-                    id.number, id.contract_id, id.contract_address
-                )
-            })
-        } else {
-            validate_proof_url(raw).map(|r| {
-                let sep = pick(r.warnings.is_empty(), "", " ");
-                format!(
-                    "Proof URI valid ({}): {}{sep}{}",
-                    r.scheme,
-                    r.normalized_url,
-                    r.warnings.join(" ")
-                )
-            })
-        };
-        match parsed.map_err(|e| e.to_string()) {
+        match validate_poidh_input_text(&self.filter_query) {
             Ok(m) => {
                 self.local.poidh_note = Some((true, m.clone()));
                 self.succeed(m, cx);
             }
             Err(e) => {
-                self.local.poidh_note = Some((false, format!("Rejected: {e}")));
+                if !self.filter_query.trim().is_empty() {
+                    self.local.poidh_note = Some((false, format!("Rejected: {e}")));
+                }
                 self.fail(e, cx);
             }
         }

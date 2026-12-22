@@ -19,6 +19,10 @@ use cloak_desktop_service::domains::wallet_review::{
         seal_fence, strip_sha,
     },
 };
+use cloak_pack_private_crypto::seal::{
+    SealQuoteDisplayKind, count_recovery_words, find_convertible_position_pairs,
+    format_quote_ready, format_recipient_validation, is_incoming_payment,
+};
 use cloak_ui_kit::{
     Btn, CopySecretButton, FormPageBuilder, Format, MetricItem, NoticeTone, Row, SectionTabs,
     UiSurface, WindowStore,
@@ -30,7 +34,8 @@ use crate::spheres::shared_integration::{readout_row, wipe_opt_secret, wipe_secr
 use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
-use super::rail_panels::{RailPanel, funds_session_open};
+use super::rail_panels::RailPanel;
+use super::rail_panels::funds_session_open;
 use super::shell::indexed_strip;
 use super::state::{
     InputBinder, PrivateFundsUiState, copy_owned_secret_to_clipboard, ensure_rail_inputs,
@@ -218,11 +223,12 @@ async fn recv_pick<T, E>(
 fn quote_ready_sub(q: &SealBoundQuote) -> String {
     let qv = fmt_atomic(&q.quoted_out_atomic, q.out_decimals);
     let mv = fmt_atomic(&q.min_out_atomic, q.out_decimals);
-    match q.kind {
-        SealQuoteKind::Deposit => format!("Quote ready: {qv} → min {mv} shares (expires <120s)."),
-        SealQuoteKind::Convert => format!("Quote ready: min {mv} {} shares.", q.out_symbol),
-        SealQuoteKind::Withdraw => format!("Quote ready: {qv} {} (min {mv}).", q.out_symbol),
-    }
+    let kind = match q.kind {
+        SealQuoteKind::Deposit => SealQuoteDisplayKind::Deposit,
+        SealQuoteKind::Convert => SealQuoteDisplayKind::Convert,
+        SealQuoteKind::Withdraw => SealQuoteDisplayKind::Withdraw,
+    };
+    format_quote_ready(kind, &qv, &mv, &q.out_symbol)
 }
 
 impl WorkspaceWindow {
@@ -417,7 +423,11 @@ impl WorkspaceWindow {
         }))
     }
 
-    pub(super) fn panel_seal_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_seal_view(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         use {SealAction as A, SealJob as J};
         let (st, sess) = (panel.state, panel.session);
         let (sl, locked, busy) = (&st.seal, sess.locked, st.seal.active_job.is_some());
@@ -699,8 +709,7 @@ impl WorkspaceWindow {
                         }
                     }
                     for (ix, pm) in snap.payments.iter().take(8).enumerate() {
-                        let is_in = pm.direction.eq_ignore_ascii_case("incoming")
-                            || pm.direction.eq_ignore_ascii_case("received");
+                        let is_in = is_incoming_payment(&pm.direction);
                         rows.push(Row::sub(
                             format!("Pending Payment · {} ({})", pm.direction, pm.status),
                             format!(
@@ -787,18 +796,7 @@ impl WorkspaceWindow {
                     },
                     cx,
                 ));
-                let pairs: Vec<(usize, usize)> = positions
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, s)| {
-                        positions
-                            .iter()
-                            .position(|d| {
-                                d.token.eq_ignore_ascii_case(&s.token) && d.mode != s.mode
-                            })
-                            .map(|j| (i, j))
-                    })
-                    .collect();
+                let pairs = find_convertible_position_pairs(positions);
                 if let Some(&(si, di)) =
                     pairs.get(sl.convert_pair_idx.min(pairs.len().saturating_sub(1)))
                 {
@@ -931,17 +929,8 @@ impl WorkspaceWindow {
                         ("seal-send-recip", 260., S_RECIP),
                     ],
                 );
-                let val_sub = match &sl.recipient_validation {
-                    Some(Ok(a)) => format!(
-                        "Valid SPEC §4.13 address · {} (suite 0x{:02x})",
-                        a.fingerprint, a.suite
-                    ),
-                    Some(Err(e)) => format!("Invalid SEAL address: {e}"),
-                    None => format!(
-                        "Active position: {} · Paste a 1,758-char SEAL_… recipient address.",
-                        pos_label(pos)
-                    ),
-                };
+                let val_sub =
+                    format_recipient_validation(sl.recipient_validation.as_ref(), &pos_label(pos));
                 if let Some(m_bar) = send_mode_bar {
                     rows.push(Row::sub("Payment Mode & Address Check", val_sub, m_bar, cx));
                 }
@@ -1103,7 +1092,7 @@ impl WorkspaceWindow {
                     ));
                 }
                 fstrip(&mut rows, &[("seal-words-in", 280., S_WORDS)]);
-                let wc = sl.drafts[S_WORDS].split_whitespace().count();
+                let wc = count_recovery_words(&sl.drafts[S_WORDS]);
                 rows.push(self.seal_pair(
                     "Create or Restore 24-Word SEAL Account",
                     format!("24 words rebuild on-chain notes; encrypted backup restores memos & RFQ legs ({wc}/24 words entered)."),
@@ -1131,7 +1120,7 @@ impl WorkspaceWindow {
             "SEAL Audited Build",
             "Sepolia Testnet Preview — Mainnet Compile-Locked Off",
         );
-        let page = FormPageBuilder::new("seal-panel")
+        FormPageBuilder::new("seal-panel")
             .gap(12.)
             .standalone(packs_hook, cx)
             .standalone(mount, cx)
@@ -1145,7 +1134,6 @@ impl WorkspaceWindow {
             .metrics(metrics, cx)
             .bare_section("seal-core-group", cx)
             .rows(rows)
-            .finish(cx);
-        div().w_full().min_w_0().child(page)
+            .finish(cx)
     }
 }

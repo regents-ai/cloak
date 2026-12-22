@@ -1,20 +1,24 @@
 //! Unified Schema-Driven Private Funds Sphere (All 11 Rails Across 3 OSes).
 
+#[cfg(feature = "pack-private-crypto")]
 mod aztec;
 mod modals;
 mod models;
+#[cfg(feature = "pack-private-crypto")]
 mod monerium;
 mod rail_panels;
+#[cfg(feature = "pack-private-crypto")]
 mod seal;
 mod shell;
 mod state;
+#[cfg(feature = "pack-private-crypto")]
 mod tacit;
+#[cfg(feature = "pack-private-crypto")]
 mod zama;
 
 use std::path::Path;
 
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateClearSignRequest, PrivateFundsPostureDecision, PrivateFundsRailId,
 };
@@ -23,7 +27,7 @@ use cloak_desktop_service::{
 };
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{
-    BreakUiHarness, BreakUiMode, Format, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
+    BreakUiHarness, BreakUiMode, NoticeTone, PostureBanner, VaultWorkbench, WindowStore,
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -102,11 +106,25 @@ impl RailClearSignSpec {
 }
 
 impl PrivateFundsUiState {
+    fn monerium_snapshot(&self) -> Option<&cloak_desktop_service::MoneriumServiceSnapshot> {
+        #[cfg(feature = "pack-private-crypto")]
+        {
+            self.monerium.snapshot.as_ref()
+        }
+        #[cfg(not(feature = "pack-private-crypto"))]
+        {
+            None
+        }
+    }
+
     fn rail_read_posture(
         &self,
         svc: &DesktopService,
         rail: PrivateFundsRailId,
     ) -> PrivateFundsPostureDecision {
+        #[cfg(not(feature = "pack-private-crypto"))]
+        let (monerium_prod, monerium_opt_in) = (false, false);
+        #[cfg(feature = "pack-private-crypto")]
         let (monerium_prod, monerium_opt_in) = if rail == PrivateFundsRailId::Monerium {
             (
                 self.monerium.environment.is_production(),
@@ -130,6 +148,16 @@ impl PrivateFundsUiState {
 }
 
 impl WorkspaceWindow {
+    #[cfg(not(feature = "pack-private-crypto"))]
+    pub(crate) fn handle_monerium_oauth_deep_link(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_private_funds_sub_route(Some("monerium-sepa"), None, w, cx);
+        self.pf_update(cx, |s| s.set_error("This build doesn’t include Monerium."));
+    }
+
     pub(super) fn pf_update(
         &self,
         cx: &mut Context<Self>,
@@ -335,15 +363,14 @@ impl WorkspaceWindow {
                 f.apply_snapshot(s);
             }
             f.selected_rail = target.key().into();
-            f.deactivated_message = Some(format!(
-                "Previous rail deactivated and owned clipboard cleared on switch to {}.",
-                target.spec().short_label
-            ));
         });
     }
 
     pub(crate) fn teardown_private_funds_on_leave(&mut self, cx: &mut Context<Self>) {
         state::teardown_window_if_present(cx, &self.window_id);
+        if let Ok(snap) = self.service.snapshot() {
+            state::sync_window_stamp_if_present(cx, &self.window_id, &snap);
+        }
         self.evict_private_funds_qr_slot(cx);
         self.service
             .teardown_custody_sidecars("Left Private Funds surface");
@@ -377,41 +404,44 @@ impl WorkspaceWindow {
         let weak_ws = cx.weak_entity();
         let mount = WindowStore::mount_hook(move |window, cx| {
             ensure_window_eviction(&win_id, window, cx);
-            let (sync_rail, need_monerium_inputs, sync_monerium, sync_aztec, sync_zama, need_focus) =
-                with_window_state(cx, &win_id, |s| {
-                    (
-                        s.pending_input_sync.take(),
-                        s.active_rail == PrivateFundsRailId::Monerium
-                            && s.monerium.inputs.is_none(),
-                        s.monerium.pending_sync_inputs,
-                        s.aztec.pending_sync_inputs,
-                        s.zama.pending_sync_inputs,
-                        terms_accepted && std::mem::take(&mut s.pending_modal_focus),
-                    )
-                });
-            if sync_rail.is_some()
-                || need_monerium_inputs
-                || sync_monerium
-                || sync_aztec
-                || sync_zama
-                || need_focus
-            {
+            let (sync_rail, need_focus) = with_window_state(cx, &win_id, |s| {
+                (
+                    s.pending_input_sync.take(),
+                    terms_accepted && std::mem::take(&mut s.pending_modal_focus),
+                )
+            });
+            #[cfg(feature = "pack-private-crypto")]
+            let (new_mon, sync_mon, sync_aztec, sync_zama) = with_window_state(cx, &win_id, |s| {
+                (
+                    s.active_rail == PrivateFundsRailId::Monerium && s.monerium.inputs.is_none(),
+                    s.monerium.pending_sync_inputs,
+                    s.aztec.pending_sync_inputs,
+                    s.zama.pending_sync_inputs,
+                )
+            });
+            let needs_inputs = sync_rail.is_some() || need_focus;
+            #[cfg(feature = "pack-private-crypto")]
+            let needs_inputs = needs_inputs || new_mon || sync_mon || sync_aztec || sync_zama;
+            if needs_inputs {
                 let _ = weak_ws.update(cx, |_, cx| {
                     ensure_window_inputs(window, cx, &win_id);
                     if let Some(rail) = sync_rail {
                         sync_inputs_for_rail(window, cx, &win_id, rail);
                     }
-                    if need_monerium_inputs {
-                        monerium::ensure_monerium_inputs(window, cx, &win_id);
-                    }
-                    if need_monerium_inputs || sync_monerium {
-                        monerium::sync_monerium_inputs(window, cx, &win_id);
-                    }
-                    if sync_aztec {
-                        aztec::sync_aztec_inputs(window, cx, &win_id);
-                    }
-                    if sync_zama {
-                        zama::sync_zama_inputs(window, cx, &win_id);
+                    #[cfg(feature = "pack-private-crypto")]
+                    {
+                        if new_mon {
+                            monerium::ensure_monerium_inputs(window, cx, &win_id);
+                        }
+                        if new_mon || sync_mon {
+                            monerium::sync_monerium_inputs(window, cx, &win_id);
+                        }
+                        if sync_aztec {
+                            aztec::sync_aztec_inputs(window, cx, &win_id);
+                        }
+                        if sync_zama {
+                            zama::sync_zama_inputs(window, cx, &win_id);
+                        }
                     }
                 });
             }
@@ -444,11 +474,6 @@ impl WorkspaceWindow {
                 .into_any_element()
         });
         let notices = [
-            (
-                NoticeTone::Neutral,
-                "Lifecycle Teardown",
-                funds.deactivated_message.clone(),
-            ),
             (NoticeTone::InfoBlue, "Status", st.status_banner.clone()),
             (
                 NoticeTone::ErrorRed,
@@ -778,60 +803,13 @@ impl WorkspaceWindow {
         self.refresh_all_stores(cx);
         let (sess, win_id) = (self.session.read(cx).clone(), self.window_id.clone());
         let rail = with_window_state(cx, &win_id, |s| {
-            s.force_volatile_teardown(Some("Locked and wiped viewing keys, sensitive drafts, previews, and owned clipboard."), true);
+            s.force_volatile_teardown(Some("Locked. Private details cleared."), true);
             s.pending_input_sync = None;
             s.mark_session_synced(&sess);
             s.active_rail
         });
         sync_inputs_for_rail(window, cx, &win_id, rail);
         cx.notify();
-    }
-
-    fn verify_offline_pack_manifest(&self, pack_id: &str) -> bool {
-        let Some(manifest) = std::env::current_exe()
-            .ok()
-            .and_then(|e| locate_bundled_manifest(Some(&e)))
-        else {
-            return false;
-        };
-        let win = self.service.platform_capabilities().is_windows();
-        let required: &[&str] = match pack_id {
-            "anon_funds_ppv2" | "anon_funds_zama" => &[
-                Format::pick(win, "node.exe", "node"),
-                "worker/src/worker.mjs",
-            ],
-            "anon_funds_zcash" => &[Format::pick(
-                win,
-                "cloak-zcash-wallet.exe",
-                "cloak-zcash-wallet",
-            )],
-            "anon_funds_aztec" => &[Format::pick(
-                win,
-                "cloak-aztec-helper.exe",
-                "cloak-aztec-helper",
-            )],
-            "anon_funds_seal" => &[Format::pick(win, "seal.exe", "seal")],
-            _ => return false,
-        };
-        let dir = self.service.data_dir();
-        let mut bases = vec![
-            dir.join("runtime-packs").join(pack_id),
-            dir.join("packs").join(pack_id),
-        ];
-        if let Some(d) = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-        {
-            bases.extend([d.join("../Resources").join(pack_id), d.join(pack_id)]);
-        }
-        bases.iter().any(|base| {
-            required.iter().all(|rel| {
-                let p = base.join(rel);
-                cloak_desktop_service::domains::host_fs_ops::safe_regular_file_size(&p)
-                    .is_some_and(|len| len > 0)
-                    && verify_sidecar_against_manifest(&p, &manifest).is_ok()
-            })
-        })
     }
 
     pub(super) fn reconcile_private_rail_pending(

@@ -8,14 +8,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::Utc;
+use cloak_core::aztec::AztecNetwork as Net;
 use cloak_core::aztec::{
-    AZTEC_MAINNET_AUDITED, AztecActionState, AztecFiatCurrency as Fiat, AztecNetwork as Net,
-    AztecTargetAsset, AztecZkTlsAction, AztecZkTlsCreateRequest, AztecZkTlsScheme as Scheme,
-    AztecZkTlsStatus as ZkSt, ZERO_AZTEC_FINGERPRINT, ZkMoneyFundingAsset as FundAsset,
-    ZkMoneyFundingQuote, ZkMoneyHandleLookup, ZkMoneyInspectedLink, ZkMoneyProfile,
+    AZTEC_MAINNET_AUDITED, AztecFiatCurrency as Fiat, AztecTargetAsset, AztecZkTlsAction,
+    AztecZkTlsCreateRequest, AztecZkTlsScheme as Scheme, ZERO_AZTEC_FINGERPRINT,
+    ZkMoneyFundingAsset as FundAsset, ZkMoneyFundingQuote, ZkMoneyHandleLookup,
+    ZkMoneyInspectedLink, ZkMoneyProfile,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::{AztecSendRequest, AztecServiceSnapshot, DesktopService, ServiceError};
+use cloak_pack_private_crypto::aztec::{
+    action_graph_tone, blocked_action_summaries, classify_handoff_row, format_account_summary,
+    format_handle_lookup, format_inspected_link, format_oxide_summary, parse_dai_request_atomic,
+    parse_fiat_minor_cents, resolve_backup_filename, validate_backup_passphrase,
+    validate_send_draft,
+};
 use cloak_ui_kit::{
     ActionBar, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface,
@@ -29,10 +36,12 @@ use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
 use super::rail_panels::RailPanel;
+use super::rail_panels::map_pack_tone;
 use super::shell::{defer_pf, flex_in, open_inputs_row};
+use super::state::with_window_state;
 use super::state::{
     InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
-    wipe_indexed_secrets, with_window_state,
+    wipe_indexed_secrets,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -209,6 +218,7 @@ impl AztecUiState {
     pub(super) fn select_network(&mut self, net: Net) {
         if self.network != net && net.is_mainnet_allowed() {
             self.network = net;
+            self.clear_secrets();
             (self.snapshot, self.snapshot_loaded, self.busy_gen) = (None, false, None);
         }
     }
@@ -242,24 +252,6 @@ pub(super) fn sync_aztec_inputs(w: &mut Window, cx: &mut Context<WorkspaceWindow
             &s.aztec.drafts,
         )
     });
-}
-
-fn parse_minor_cents(raw: &str) -> Result<i64, String> {
-    let t = raw.trim();
-    let (w, f) = t.split_once('.').unwrap_or((t, "00"));
-    let ok = !w.is_empty()
-        && w.bytes().all(|b| b.is_ascii_digit())
-        && f.bytes().all(|b| b.is_ascii_digit())
-        && f.len() <= 2;
-    if !ok {
-        return Err("Enter a valid fiat amount with up to 2 decimal places (e.g. 50.00).".into());
-    }
-    let whole: i64 = w.parse().map_err(|_| "Amount out of range.")?;
-    let cents: i64 = format!("{f:0<2}").parse().map_err(|_| "Invalid cents.")?;
-    whole
-        .checked_mul(100)
-        .and_then(|v| v.checked_add(cents))
-        .ok_or_else(|| "Amount overflow.".into())
 }
 
 #[derive(Clone)]
@@ -341,8 +333,7 @@ impl WorkspaceWindow {
                 memo: (!memo.is_empty()).then_some(memo),
             }
         });
-        if req.recipient.is_empty() || req.amount_atomic.is_empty() {
-            let e = "Enter a recipient address (or resolved zk.money handle) and atomic amount.";
+        if let Err(e) = validate_send_draft(&req.recipient, &req.amount_atomic) {
             return self.pf_update(cx, |s| s.set_error(e));
         }
         let rec = Format::middle_truncate(&req.recipient, 22);
@@ -405,21 +396,17 @@ impl WorkspaceWindow {
                 std::mem::take(&mut s.aztec.drafts[A_BKP_PASS]),
             )
         });
-        if pass.len() < 12 {
+        if let Err(msg) = validate_backup_passphrase(&pass) {
             wipe_secret_string(&mut pass);
-            return self.pf_update(cx, |s| {
-                s.set_error("Backup passphrase must be at least 12 characters.")
-            });
+            return self.pf_update(cx, |s| s.set_error(msg));
         }
         let target = if PathBuf::from(&raw).is_absolute() {
             PathBuf::from(&raw)
         } else {
-            let name = if raw.is_empty() {
-                "aztec-wallet.cloakaztec"
-            } else {
-                &raw
-            };
-            self.service.data_dir().join("aztec").join(name)
+            self.service
+                .data_dir()
+                .join("aztec")
+                .join(resolve_backup_filename(&raw))
         };
         let work = move |svc: DesktopService| {
             let res = if restore {
@@ -460,7 +447,7 @@ impl WorkspaceWindow {
                 m,
             )
         });
-        let minor = match parse_minor_cents(&raw) {
+        let minor = match parse_fiat_minor_cents(&raw) {
             Ok(v) => v,
             Err(e) => return self.pf_update(cx, |s| s.set_error(e)),
         };
@@ -474,6 +461,9 @@ impl WorkspaceWindow {
             revolut_revtag: (!tag.is_empty()).then_some(tag),
             memo_tag: (!memo.is_empty()).then_some(memo),
         };
+        #[cfg(not(feature = "pack-regents-network"))]
+        let fp = ZERO_AZTEC_FINGERPRINT.to_owned();
+        #[cfg(feature = "pack-regents-network")]
         let fp = self
             .regents_view(cx)
             .read(cx)
@@ -607,11 +597,7 @@ impl WorkspaceWindow {
                         s.aztec.network,
                     )
                 });
-                let atomic = amt
-                    .trim()
-                    .parse::<u128>()
-                    .unwrap_or(0)
-                    .saturating_mul(10u128.pow(18));
+                let atomic = parse_dai_request_atomic(&amt);
                 self.pf_apply_result(
                     self.service
                         .aztec_encode_request_link(&tag, atomic, "DAI", 18, None, net),
@@ -682,11 +668,18 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn panel_aztec_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_aztec_view(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         use AztecCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let a = &st.aztec;
-        if !a.snapshot_loaded && a.busy_gen.is_none() {
+        let online_unlocked = !sess.locked
+            && !sess.offline_session_enforced
+            && sess.security_profile != SecurityProfile::LocalOnly;
+        if online_unlocked && !a.snapshot_loaded && a.busy_gen.is_none() {
             defer_pf(cx, |t, cx| t.aztec_refresh_snapshot(cx));
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
@@ -726,13 +719,11 @@ impl WorkspaceWindow {
         });
         let cx: &Context<Self> = cx;
         let snap = a.snapshot.as_ref();
-        let (busy, hidden, locked) = (a.busy_gen.is_some(), st.privacy_shield_hidden, sess.locked);
-        let tor_ok = !locked
-            && !sess.offline_session_enforced
-            && sess.security_profile != SecurityProfile::LocalOnly
-            && sess.tor_available;
+        let (busy, hidden) = (a.busy_gen.is_some(), st.privacy_shield_hidden);
+        let restricted = !online_unlocked;
+        let tor_ok = online_unlocked && sess.tor_available;
         let can_net = match a.network {
-            Net::Sandbox => !locked && !sess.offline_session_enforced,
+            Net::Sandbox => online_unlocked,
             Net::Testnet => tor_ok,
             Net::Mainnet => false,
         };
@@ -748,6 +739,16 @@ impl WorkspaceWindow {
         let pri = |id: &str, l, d, c| mk(id.into(), l, Btn::Primary, d, c);
         let act = |id: &str, l, d, c| mk(id.into(), l, Btn::Ghost, d, c);
         let open_row = |ttl, sub, id, l| open_inputs_row(ttl, sub, id, l, ensure_aztec_inputs, cx);
+        let open_gated_row = |ttl, sub, id, l, dis: bool| {
+            let cb = cx.listener(|t, _, w, cx| {
+                ensure_aztec_inputs(w, cx, &t.window_id);
+                cx.notify();
+            });
+            Row::sub(ttl, sub, Btn::of(id, l, Btn::Ghost, dis, cb), cx)
+        };
+        let gated_in = |id: &'static str, w: f32, inp: &Entity<InputState>, dis: bool| {
+            UiSurface::flex_input(id, w, inp, dis).into_any_element()
+        };
         let copy = |id: &'static str, l: &'static str, txt: String, m: &'static str| {
             let on =
                 move |t: &mut Self, cx: &mut Context<Self>| t.pf_update(cx, |s| s.set_status(m));
@@ -757,11 +758,7 @@ impl WorkspaceWindow {
         let mut top = vec![runtime_row];
         if let Some(s) = snap {
             let g = &s.action_graph;
-            let tone = match g.phase_tone.as_str() {
-                "positive" => NoticeTone::LiveGreen,
-                "warning" => NoticeTone::SecurityOrange,
-                _ => NoticeTone::InfoBlue,
-            };
+            let tone = map_pack_tone(action_graph_tone(&g.phase_tone));
             let ttl = format!("Next Step · {} — {}", g.phase_title, g.recommended_title);
             let body = format!("{} ({})", g.recommended_summary, g.recommended_cta);
             top.push(
@@ -770,13 +767,7 @@ impl WorkspaceWindow {
                     .render(cx)
                     .into_any_element(),
             );
-            let blocked: Vec<String> = g
-                .nodes
-                .iter()
-                .filter(|n| n.state == AztecActionState::Blocked)
-                .take(3)
-                .map(|n| format!("{}: {}", n.title, n.unblock_hint))
-                .collect();
+            let blocked = blocked_action_summaries(g, 3);
             if !blocked.is_empty() {
                 let ttl = "Guided Action Graph (Blocked Actions)";
                 top.push(readout_row(
@@ -808,22 +799,14 @@ impl WorkspaceWindow {
 
         let (sec_id, rows) = match a.tab {
             AztecWorkspaceTab::Overview => {
-                let sub = match snap.and_then(|s| s.account_address.as_deref()) {
-                    Some(addr) => {
-                        let ty = snap
-                            .and_then(|s| s.account_type.as_deref())
-                            .unwrap_or("schnorr");
-                        format!(
-                            "{} · {ty} · Block {}",
-                            mid(addr, 24),
-                            snap.map_or(0, |s| s.synced_block)
-                        )
-                    }
-                    None if has_w => "Encrypted SQLCipher Aztec wallet on disk (locked).".into(),
-                    None => "No Aztec account created yet on this network.".into(),
-                };
+                let sub = format_account_summary(
+                    snap.and_then(|s| s.account_address.as_deref()),
+                    snap.and_then(|s| s.account_type.as_deref()),
+                    snap.map_or(0, |s| s.synced_block),
+                    has_w,
+                );
                 let (c_dis, s_dis) = (
-                    busy || locked || !helper_ok || acct_open,
+                    busy || restricted || !helper_ok || acct_open,
                     busy || !can_net || !acct_open,
                 );
                 let c_l = pick(busy, "Working…", "Create Account");
@@ -860,58 +843,44 @@ impl WorkspaceWindow {
                     let sl = pick(busy, "Proving…", "Send Shielded (OS Presence)");
                     let sb = pri("aztec-send-submit", sl, s_dis || needs_rec, C::Send);
                     r.push(Row::field_strip([
-                        flex_in("aztec-send-recip", 210., &ins[A_RECIP]),
-                        flex_in("aztec-send-amt", 130., &ins[A_AMT]),
-                        flex_in("aztec-send-tok", 180., &ins[A_TOKEN]),
-                        flex_in("aztec-send-memo", 150., &ins[A_MEMO]),
+                        gated_in("aztec-send-recip", 210., &ins[A_RECIP], restricted),
+                        gated_in("aztec-send-amt", 130., &ins[A_AMT], restricted),
+                        gated_in("aztec-send-tok", 180., &ins[A_TOKEN], restricted),
+                        gated_in("aztec-send-memo", 150., &ins[A_MEMO], restricted),
                         sb.into_any_element(),
                     ]));
                     let exp = act(
                         "aztec-export-bkp",
                         "Export 0600 .cloakaztec",
-                        busy || locked || !acct_open,
+                        busy || restricted || !acct_open,
                         C::Backup(false),
                     );
                     let rst = act(
                         "aztec-restore-bkp",
                         "Restore .cloakaztec",
-                        busy || locked || !helper_ok,
+                        busy || restricted || !helper_ok,
                         C::Backup(true),
                     );
                     r.push(Row::field_strip([
-                        flex_in("aztec-bkp-path", 200., &ins[A_BKP_PATH]),
-                        flex_in("aztec-bkp-pass", 200., &ins[A_BKP_PASS]),
+                        gated_in("aztec-bkp-path", 200., &ins[A_BKP_PATH], restricted),
+                        gated_in("aztec-bkp-pass", 200., &ins[A_BKP_PASS], restricted),
                         Btn::pair(exp, rst).into_any_element(),
                     ]));
                 } else {
                     let s = "Initialize Aztec inputs to send notes or export/restore 0600 .cloakaztec backups.";
                     let ttl = "Send Shielded & Encrypted Backup";
-                    r.push(open_row(
+                    r.push(open_gated_row(
                         ttl,
                         s,
                         "aztec-init-inputs",
                         "Open Send & Backup Form",
+                        restricted,
                     ));
                 }
                 ("aztec-overview-group", r)
             }
             AztecWorkspaceTab::ZkMoney => {
-                let ox = match snap.and_then(|s| s.oxide.as_ref()) {
-                    Some(o) if o.pcr0_matches_on_chain => {
-                        let rv = o
-                            .portal_rollup_version
-                            .map_or_else(|| "?".into(), |v| v.to_string());
-                        format!(
-                            "Verified PCR0 {} · Rollup {rv}",
-                            mid(&o.on_chain_pcr0_hash_hex, 18)
-                        )
-                    }
-                    Some(o) => format!("PCR0 MISMATCH ({})", mid(&o.on_chain_pcr0_hash_hex, 18)),
-                    None => {
-                        "Not verified yet · Checks Ethereum L1 TeeRegistry & DAI Portal over Tor."
-                            .into()
-                    }
-                };
+                let ox = format_oxide_summary(snap.and_then(|s| s.oxide.as_ref()));
                 let ol = pick(busy, "Verifying…", "Verify Oxide PCR0");
                 let ob = pri("aztec-verify-oxide", ol, busy || !tor_ok, C::VerifyOxide);
                 let mut r = vec![Row::sub(
@@ -932,40 +901,7 @@ impl WorkspaceWindow {
                         rb.into_any_element(),
                     ]));
                     if let Some(ref lk) = a.handle_lookup {
-                        let (t, d) = match lk {
-                            ZkMoneyHandleLookup::Available {
-                                handle,
-                                name_hash_hex,
-                                ..
-                            } => (
-                                format!("{handle} — Available"),
-                                format!("ENS node {}", mid(name_hash_hex, 22)),
-                            ),
-                            ZkMoneyHandleLookup::ClaimedUnregistered {
-                                handle,
-                                l1_oxide_account,
-                                ..
-                            } => (
-                                format!("{handle} — Claimed (No L2 metadata)"),
-                                format!("L1 Oxide account {}", mid(l1_oxide_account, 22)),
-                            ),
-                            ZkMoneyHandleLookup::Resolved {
-                                handle,
-                                l2_address,
-                                rollup_version,
-                                is_current_rollup,
-                                ..
-                            } => {
-                                let yn = pick(*is_current_rollup, "Yes", "No");
-                                let l2 = mid(l2_address, 26);
-                                (
-                                    format!("{handle} — Resolved (Rollup {rollup_version})"),
-                                    format!(
-                                        "L2 {l2} · Current v6: {yn} (loaded into Send recipient)"
-                                    ),
-                                )
-                            }
-                        };
+                        let (t, d) = format_handle_lookup(lk);
                         r.push(readout_row("aztec-handle-res", t, d, "L1 Tor", cx));
                     }
                     let qb = act(
@@ -1009,22 +945,7 @@ impl WorkspaceWindow {
                         ib.into_any_element(),
                     ]));
                     if let Some(ref link) = a.inspected_link {
-                        let sum = match link {
-                            ZkMoneyInspectedLink::PaymentRequest(q) => {
-                                let sym = q.token_symbol.as_deref().unwrap_or("DAI");
-                                format!(
-                                    "Request v{} · To {} · {} atomic {sym} · Net {}",
-                                    q.format, q.requester_tag, q.amount_atomic, q.network_id
-                                )
-                            }
-                            ZkMoneyInspectedLink::Paylink(p) => {
-                                let v6 = pick(p.rollup_matches_v6, "Yes", "No");
-                                format!(
-                                    "Paylink ({}) · Chain {} · Rollup {} · v6 match: {v6}",
-                                    p.paylink_type, p.chain_id, p.rollup_version
-                                )
-                            }
-                        };
+                        let sum = format_inspected_link(link);
                         r.push(readout_row(
                             "aztec-inspected-link",
                             "Decoded zk.money Link",
@@ -1067,32 +988,33 @@ impl WorkspaceWindow {
                     let pb = pri(
                         "aztec-bridge-prep",
                         "Prepare L1→L2 Bridge Deposit",
-                        busy || !acct_open,
+                        busy || restricted || !acct_open,
                         C::PrepBridge,
                     );
                     r.push(Row::field_strip([
-                        flex_in("aztec-bridge-amt", 180., &ins[A_BRIDGE_AMT]),
+                        gated_in("aztec-bridge-amt", 180., &ins[A_BRIDGE_AMT], restricted),
                         pb.into_any_element(),
                     ]));
                     let ab = act(
                         "aztec-aw-grant",
                         "Grant AuthWit (1h)",
-                        busy || !acct_open,
+                        busy || restricted || !acct_open,
                         C::GrantAw,
                     );
                     r.push(Row::field_strip([
-                        flex_in("aztec-aw-caller", 200., &ins[A_AW_CALLER]),
-                        flex_in("aztec-aw-action", 160., &ins[A_AW_ACTION]),
+                        gated_in("aztec-aw-caller", 200., &ins[A_AW_CALLER], restricted),
+                        gated_in("aztec-aw-action", 160., &ins[A_AW_ACTION], restricted),
                         ab.into_any_element(),
                     ]));
                 } else {
                     let s = "Open inputs to prepare deterministic claimSecret deposits or manage AuthWits.";
                     let ttl = "L1↔L2 Bridge & Scoped AuthWits";
-                    r.push(open_row(
+                    r.push(open_gated_row(
                         ttl,
                         s,
                         "aztec-init-bridge",
                         "Open Bridge & AuthWit Forms",
+                        restricted,
                     ));
                 }
                 if let Some(s) = snap {
@@ -1143,9 +1065,9 @@ impl WorkspaceWindow {
                     r.push(Row::field_strip([
                         curr_bar.into_any_element(),
                         sc_bar.into_any_element(),
-                        flex_in("aztec-rev-amt", 110., &ins[A_REV_AMT]),
-                        flex_in("aztec-rev-tag", 150., &ins[A_REV_TAG]),
-                        flex_in("aztec-rev-memo", 140., &ins[A_REV_MEMO]),
+                        gated_in("aztec-rev-amt", 110., &ins[A_REV_AMT], !tor_ok),
+                        gated_in("aztec-rev-tag", 150., &ins[A_REV_TAG], !tor_ok),
+                        gated_in("aztec-rev-memo", 140., &ins[A_REV_MEMO], !tor_ok),
                     ]));
                     let cb = pri(
                         "aztec-rev-create",
@@ -1161,11 +1083,12 @@ impl WorkspaceWindow {
                 } else {
                     let s = "Open inputs to generate a banking-PII-scrubbed handoff QR for Regents Mobile.";
                     let ttl = "Create Revolut → zkTLS Handoff";
-                    r.push(open_row(
+                    r.push(open_gated_row(
                         ttl,
                         s,
                         "aztec-init-rev",
                         "Open Revolut Handoff Form",
+                        !tor_ok,
                     ));
                 }
                 if let Some((ref sid, ref url, ref qr)) = a.active_handoff_qr {
@@ -1181,50 +1104,33 @@ impl WorkspaceWindow {
                 let now_ts = Utc::now().timestamp();
                 if let Some(s) = snap {
                     for h in &s.handoffs {
-                        let eff = h.effective_status(now_ts);
-                        let on_net = h.network == a.network.wire_name();
-                        let pending = eff == ZkSt::ProvingAztecNote;
-                        let badge = if !on_net {
-                            format!("Switch to {} to continue.", h.network)
-                        } else if !acct_open && !eff.is_terminal() {
-                            "Open your Aztec account to continue.".into()
-                        } else if pending && h.can_claim() {
-                            "Deposit prepared. Claim it on Aztec to finish.".into()
-                        } else if pending {
-                            "Claim unconfirmed. Check the original deposit before taking further action.".into()
-                        } else if h.local_proof_verified {
-                            let ta = h
-                                .verified_trust_anchor
-                                .as_deref()
-                                .unwrap_or(h.zk_tls_scheme.display_label());
-                            format!("Cryptographically Verified · {ta}")
-                        } else {
-                            format!("{} · Awaiting verified proof", eff.display_label())
-                        };
-                        let dis = busy || !on_net || !can_net || !acct_open;
-                        let cid = h.claim_id.clone().filter(|_| h.can_claim());
-                        let can_ok = h.local_proof_verified && eff == ZkSt::AwaitingDesktopApproval;
-                        let pill = StatusPill::label(eff.display_label(), NoticeTone::InfoBlue, cx);
+                        let row = classify_handoff_row(h, a.network, acct_open, now_ts);
+                        let dis = busy || !row.on_network || !can_net || !acct_open;
+                        let pill = StatusPill::label(
+                            row.effective.display_label(),
+                            NoticeTone::InfoBlue,
+                            cx,
+                        );
                         let right = UiSurface::bar()
                             .child(pill)
-                            .when(pending, |b| {
+                            .when(row.pending_note, |b| {
                                 let id = format!("aztec-h-claim-{}", h.session_id);
-                                let l = pick(cid.is_some(), "Claim on L2", "Check status");
-                                b.child(pri(&id, l, dis, C::Claim(cid)))
+                                let l = pick(row.claim_id.is_some(), "Claim on L2", "Check status");
+                                b.child(pri(&id, l, dis, C::Claim(row.claim_id)))
                             })
-                            .when(can_ok, |b| {
+                            .when(row.can_approve, |b| {
                                 let id = format!("aztec-h-approve-{}", h.session_id);
                                 let c = C::Approve(h.session_id.clone());
                                 b.child(pri(&id, "Approve & Prepare", dis, c))
                             })
-                            .when(!pending && !eff.is_terminal(), |b| {
+                            .when(!row.pending_note && !row.effective.is_terminal(), |b| {
                                 let id = format!("aztec-h-decline-{}", h.session_id);
                                 let c = C::Decline(h.session_id.clone());
-                                b.child(act(&id, "Decline", busy || locked, c))
+                                b.child(act(&id, "Decline", busy || restricted, c))
                             });
                         let ttl =
                             format!("{} · {}", h.expected_amount_display, mid(&h.session_id, 14));
-                        r.push(Row::sub(ttl, badge, right, cx));
+                        r.push(Row::sub(ttl, row.badge, right, cx));
                     }
                 }
                 ("aztec-revolut-group", r)
@@ -1239,7 +1145,7 @@ impl WorkspaceWindow {
         let body = "Aztec UltraHonk uses BN254 — keep preview balances modest. Mainnet L2 \
                     signing stays locked off until audited; public L1 Olla is excluded from \
                     Private Funds.";
-        let page = FormPageBuilder::new("aztec-panel")
+        FormPageBuilder::new("aztec-panel")
             .gap(12.)
             .banner(NoticeTone::SecurityOrange, title, Some(body.into()), cx)
             .bare_section("aztec-runtime-group", cx)
@@ -1247,7 +1153,6 @@ impl WorkspaceWindow {
             .standalone(tab_bar, cx)
             .bare_section(sec_id, cx)
             .rows(rows)
-            .finish(cx);
-        div().w_full().min_w_0().child(page)
+            .finish(cx)
     }
 }

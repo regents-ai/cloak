@@ -19,6 +19,7 @@ use cloak_core::agents::{
 use cloak_core::app_platform::{
     DEFAULT_JOURNAL_MAX_BYTES, PendingProposalStatus, find_domain_for_tool, read_bounded_json,
 };
+use cloak_core::credentials::WalletSigningKey as ZeroizingSecret;
 use cloak_core::firewall_demo::SecretFirewallDemoResult;
 use cloak_core::hermes::{
     HERMES_MCP_END, HERMES_MCP_START, HermesCloudAuditReport, HermesWireOptions,
@@ -39,6 +40,7 @@ pub use cloak_desktop_service::reject_store_and_lock_symlink;
 use cloak_desktop_service::{
     DesktopService, ExternalMcpSnapshot, cloud_route_effective_for_tool, cloud_route_short_label,
 };
+use cloak_platform::HostOs;
 use cloak_platform::chrome::CloakDestination;
 use cloak_ui_kit::{Format, NoticeTone, PostureBanner, WindowStore};
 use gpui_kit::component::input::TextareaState;
@@ -47,7 +49,6 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -61,19 +62,6 @@ pub type CancelHandle = crate::state::AbortSlot;
 
 pub fn effective_door_port(p: u16) -> u16 {
     if p == 0 { DEFAULT_DOOR_PORT } else { p }
-}
-
-pub struct ZeroizingString(pub String);
-impl Deref for ZeroizingString {
-    type Target = str;
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-impl Drop for ZeroizingString {
-    fn drop(&mut self) {
-        wipe_secret_string(&mut self.0);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,16 +313,18 @@ pub struct CodingToolUiRow {
 
 impl CodingToolUiRow {
     pub fn subtitle(&self, worst_first: bool) -> String {
-        let raw = if worst_first {
-            "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/.local/share/claude-code-canary/bin/claude"
-        } else {
-            self.path.as_str()
-        };
-        let mut parts = vec![if self.detected || worst_first {
-            Format::middle_truncate(raw, 36)
+        const WORST_PATH: &str = concat!(
+            "/Users/alex.mercer/Engineering/monorepo-workspace-with-very-long-unbreakable-path/",
+            ".local/share/claude-code-canary/bin/claude",
+        );
+        let head = if worst_first {
+            Format::middle_truncate(WORST_PATH, 36)
+        } else if self.detected {
+            Format::middle_truncate(&self.path, 36)
         } else {
             self.path.clone()
-        }];
+        };
+        let mut parts = vec![head];
         for (on, tag) in [
             (self.wsl, "WSL2 (wire inside Linux)"),
             (self.primary_symlink_blocked, "Symlink refused"),
@@ -1274,81 +1264,90 @@ pub fn load_permission_grants_readonly(data_dir: &Path) -> (Vec<PermissionGrant>
     )
 }
 
-const TOOL_META: &[&str] = &[
-    concat!(
-        "claude-code|.claude/settings.json|.claude.json|set env.ANTHROPIC_BASE_URL={base}, ",
-        "ANTHROPIC_API_KEY (generated), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
-    ),
-    concat!(
-        "claude-desktop||Library/Application Support/Claude/claude_desktop_config.json|",
-        "add cloak-context MCP bridge in Claude Desktop + wire Code tab & env profile"
-    ),
-    "opencode|.config/opencode/opencode.json|SAME|add provider.cloak -> {base}/v1",
-    "goose|.config/goose/config.yaml|SAME|add managed block OPENAI_HOST={base}",
-    "codex|.codex/config.toml|SAME|add [model_providers.cloak] -> {base}/v1 + env profile",
-    "pi|.pi/agent/models.json|.pi/agent/mcp.json|add providers.cloak -> {base}/v1",
-    "omp|.omp/agent/models.yml|.omp/agent/mcp.json|add managed providers.cloak -> {base}/v1 in models.yml",
-    "t3-desktop|||write ~/.cloak/agents/t3-desktop.env (Anthropic + OpenAI loopback env)",
-    "prime-agent|.prime/agent/models.json|.prime/agent/mcp.json|add providers.cloak -> {base}/v1",
-    "fx|.fx/settings.json||add providers.cloak -> {base}/v1 + env profile",
-    "hermes||SAME|add managed providers.cloak -> {base}/v1 + provider plugin",
-    "antigravity||.gemini/config/mcp_config.json|",
-    "grok-build||.cursor/mcp.json|",
-    "cline||.cline/mcp_settings.json|",
-    "zed||.config/zed/settings.json|",
-    "continue||.continue/config.yaml|",
-];
-
-fn tool_meta(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    TOOL_META.iter().find_map(|row| {
-        let mut it = row.splitn(4, '|');
-        (it.next()? == id).then(|| {
-            (
-                it.next().unwrap_or(""),
-                it.next().unwrap_or(""),
-                it.next().unwrap_or(""),
-            )
-        })
-    })
+struct TargetInfo {
+    display: String,
+    symlink_blocked: bool,
+    action: &'static str,
 }
 
-pub fn tool_target_paths(
+struct WireEnv<'a> {
+    base: &'a str,
+    openai: &'a str,
+    home: &'a Path,
+    data_dir: &'a Path,
+    shell: TargetShell,
+}
+
+fn tool_target_paths(
     id: &str,
     home: &Path,
     shell: TargetShell,
     profile: &str,
 ) -> (PathBuf, PathBuf) {
-    let meta = tool_meta(id);
-    let primary = if id == "hermes" {
-        hermes_home_for_profile(home, Some(profile)).join("config.yaml")
-    } else if id == "goose" && matches!(shell, TargetShell::Windows) {
-        home.join("AppData/Roaming/Block/goose/config/config.yaml")
-    } else if let Some(rel) = meta.map(|m| m.0).filter(|s| !s.is_empty()) {
-        home.join(rel)
-    } else {
-        let ext = match shell {
-            TargetShell::Unix => "env",
-            TargetShell::Fish => "fish",
-            TargetShell::Windows => "ps1",
-        };
-        home.join(format!(".cloak/agents/{id}.{ext}"))
+    let primary = match id {
+        "hermes" => hermes_home_for_profile(home, Some(profile)).join("config.yaml"),
+        "goose" if matches!(shell, TargetShell::Windows) => {
+            home.join("AppData/Roaming/Block/goose/config/config.yaml")
+        }
+        "claude-code" => home.join(".claude/settings.json"),
+        "opencode" => home.join(".config/opencode/opencode.json"),
+        "goose" => home.join(".config/goose/config.yaml"),
+        "codex" => home.join(".codex/config.toml"),
+        "pi" => home.join(".pi/agent/models.json"),
+        "omp" => home.join(".omp/agent/models.yml"),
+        "prime-agent" => home.join(".prime/agent/models.json"),
+        "fx" => home.join(".fx/settings.json"),
+        _ => {
+            let ext = match shell {
+                TargetShell::Unix => "env",
+                TargetShell::Fish => "fish",
+                TargetShell::Windows => "ps1",
+            };
+            home.join(format!(".cloak/agents/{id}.{ext}"))
+        }
     };
-    let mcp = if id == "claude-desktop" {
-        match shell {
-            TargetShell::Windows => home.join("AppData/Roaming/Claude/claude_desktop_config.json"),
-            _ if cfg!(target_os = "macos") => {
-                home.join("Library/Application Support/Claude/claude_desktop_config.json")
+    let mcp = match id {
+        "claude-desktop" => home.join(match shell {
+            TargetShell::Windows => "AppData/Roaming/Claude/claude_desktop_config.json",
+            _ if HostOs::current() == HostOs::MacOs => {
+                "Library/Application Support/Claude/claude_desktop_config.json"
             }
-            _ => home.join(".config/Claude/claude_desktop_config.json"),
-        }
-    } else {
-        match meta.map(|m| m.1).unwrap_or("") {
-            "SAME" => primary.clone(),
-            "" => home.join(format!(".cloak/agents/{id}-mcp.json")),
-            rel => home.join(rel),
-        }
+            _ => ".config/Claude/claude_desktop_config.json",
+        }),
+        "opencode" | "goose" | "codex" | "hermes" => primary.clone(),
+        "claude-code" => home.join(".claude.json"),
+        "pi" => home.join(".pi/agent/mcp.json"),
+        "omp" => home.join(".omp/agent/mcp.json"),
+        "prime-agent" => home.join(".prime/agent/mcp.json"),
+        "antigravity" => home.join(".gemini/config/mcp_config.json"),
+        "grok-build" => home.join(".cursor/mcp.json"),
+        "cline" => home.join(".cline/mcp_settings.json"),
+        "zed" => home.join(".config/zed/settings.json"),
+        "continue" => home.join(".continue/config.yaml"),
+        _ => home.join(format!(".cloak/agents/{id}-mcp.json")),
     };
     (primary, mcp)
+}
+
+fn preflight_wire_hint(id: &str) -> &'static str {
+    match id {
+        "claude-code" => concat!(
+            "set env.ANTHROPIC_BASE_URL={base}, ",
+            "ANTHROPIC_API_KEY (generated), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+        ),
+        "claude-desktop" => {
+            "add cloak-context MCP bridge in Claude Desktop + wire Code tab & env profile"
+        }
+        "opencode" => "add provider.cloak -> {base}/v1",
+        "goose" => "add managed block OPENAI_HOST={base}",
+        "codex" => "add [model_providers.cloak] -> {base}/v1 + env profile",
+        "pi" | "prime-agent" => "add providers.cloak -> {base}/v1",
+        "omp" => "add managed providers.cloak -> {base}/v1 in models.yml",
+        "t3-desktop" => "write ~/.cloak/agents/t3-desktop.env (Anthropic + OpenAI loopback env)",
+        "fx" => "add providers.cloak -> {base}/v1 + env profile",
+        "hermes" => "add managed providers.cloak -> {base}/v1 + provider plugin",
+        _ => "write owner-only env profile targeting {base}/v1",
+    }
 }
 
 fn backup_file_name(id: &str, profile: &str, mcp: bool) -> String {
@@ -1361,49 +1360,39 @@ fn backup_file_name(id: &str, profile: &str, mcp: bool) -> String {
     }
 }
 
-fn effective_backup_dir(
-    data_dir: &Path,
-    home: &Path,
-    id: &str,
-    profile: &str,
-    mcp: bool,
-) -> PathBuf {
-    let (pref, leg, f) = (
-        data_dir.join("agent-backups"),
-        home.join(".cloak/agent-backups"),
-        backup_file_name(id, profile, mcp),
-    );
-    if !host_fs_ops::is_regular_non_symlink(&pref.join(&f))
-        && host_fs_ops::is_regular_non_symlink(&leg.join(&f))
+fn effective_backup_dir(data_dir: &Path, home: &Path, file: &str) -> PathBuf {
+    let preferred = data_dir.join("agent-backups");
+    let legacy = home.join(".cloak/agent-backups");
+    if !host_fs_ops::is_regular_non_symlink(&preferred.join(file))
+        && host_fs_ops::is_regular_non_symlink(&legacy.join(file))
     {
-        leg
+        legacy
     } else {
-        pref
+        preferred
     }
 }
 
 fn reject_tool_write_symlinks(
     id: &str,
-    home: &Path,
-    data_dir: &Path,
-    bdir: &Path,
-    shell: TargetShell,
+    env: &WireEnv<'_>,
+    backup_dir: &Path,
     profile: &str,
 ) -> Result<(), String> {
-    let (primary, mcp) = tool_target_paths(id, home, shell, profile);
+    let (home, data_dir) = (env.home, env.data_dir);
+    let (primary, mcp) = tool_target_paths(id, home, env.shell, profile);
     reject_store_and_lock_symlink(&data_dir.join("connected-apps.json"), "connected-apps.json")?;
     let mut paths = vec![
         data_dir.join("agent-backups"),
-        bdir.to_path_buf(),
-        bdir.join(backup_file_name(id, profile, false)),
-        bdir.join(backup_file_name(id, profile, true)),
+        backup_dir.to_path_buf(),
+        backup_dir.join(backup_file_name(id, profile, false)),
+        backup_dir.join(backup_file_name(id, profile, true)),
         primary,
         mcp,
     ];
     paths.extend(
         AGENT_ENV_EXTS
             .iter()
-            .map(|e| home.join(format!(".cloak/agents/{id}.{e}"))),
+            .map(|ext| home.join(format!(".cloak/agents/{id}.{ext}"))),
     );
     if home.join(".config/fish").is_dir() {
         paths.push(AgentAutoWirer::fish_conf_path(home));
@@ -1411,20 +1400,21 @@ fn reject_tool_write_symlinks(
     if id == "claude-desktop" {
         paths.extend([
             home.join(".claude/settings.json"),
-            bdir.join("claude-desktop-code.json"),
+            backup_dir.join("claude-desktop-code.json"),
         ]);
     }
     if id == "hermes" {
-        let p = hermes_home_for_profile(home, Some(profile)).join("plugins/model-providers/cloak");
+        let plugin_dir =
+            hermes_home_for_profile(home, Some(profile)).join("plugins/model-providers/cloak");
         paths.extend([
             home.join(".hermes/active_profile"),
-            p.clone(),
-            p.join("plugin.yaml"),
-            p.join("__init__.py"),
+            plugin_dir.clone(),
+            plugin_dir.join("plugin.yaml"),
+            plugin_dir.join("__init__.py"),
         ]);
     }
-    for p in paths {
-        storage::reject_symlink_path(&p).map_err(|e| format!("Refused symlink path: {e}"))?;
+    for path in paths {
+        storage::reject_symlink_path(&path).map_err(|e| format!("Refused symlink path: {e}"))?;
     }
     Ok(())
 }
@@ -1432,66 +1422,66 @@ fn reject_tool_write_symlinks(
 fn display_tilde(path: &Path, home: &Path) -> String {
     path.strip_prefix(home).map_or_else(
         |_| path.display().to_string(),
-        |r| format!("~/{}", r.display()),
+        |rel| format!("~/{}", rel.display()),
     )
 }
 
-fn inspect_target(path: &Path, home: &Path) -> (String, bool, &'static str) {
-    (
-        display_tilde(path, home),
-        storage::reject_symlink_path(path).is_err(),
-        Format::pick(
+fn inspect_target(path: &Path, home: &Path) -> TargetInfo {
+    TargetInfo {
+        display: display_tilde(path, home),
+        symlink_blocked: storage::reject_symlink_path(path).is_err(),
+        action: Format::pick(
             host_fs_ops::is_regular_non_symlink(path),
             "update",
             "create",
         ),
-    )
+    }
 }
 
 fn describe_preflight(
     id: &str,
-    (pd, ps, pa): &(String, bool, &'static str),
-    (md, ms, ma): &(String, bool, &'static str),
-    (wired, mcp_wired, backup): (bool, bool, bool),
+    primary: &TargetInfo,
+    mcp: &TargetInfo,
+    wired: bool,
+    mcp_wired: bool,
+    has_backup: bool,
     base: &str,
 ) -> String {
-    if *ps {
-        return format!("Target {pd} is a symlink (or traverses one) — writes will be refused.");
+    for (kind, info) in [("Target", primary), ("MCP target", mcp)] {
+        if info.symlink_blocked {
+            return format!(
+                "{kind} {} is a symlink (or traverses one) — writes will be refused.",
+                info.display
+            );
+        }
     }
-    if *ms {
-        return format!(
-            "MCP target {md} is a symlink (or traverses one) — writes will be refused."
-        );
-    }
-    let bk = Format::pick(backup, "backup present", "backup saved first");
+    let (pd, md) = (primary.display.as_str(), mcp.display.as_str());
+    let backup = Format::pick(has_backup, "backup present", "backup saved first");
     let wire = if wired {
-        format!("Unwire restores {pd} ({bk}) and removes the Cloak entry.")
+        format!("Unwire restores {pd} ({backup}) and removes the Cloak entry.")
     } else {
-        let tpl = tool_meta(id)
-            .map(|m| m.2)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("write owner-only env profile targeting {base}/v1");
-        format!(
-            "Wire will {pa} {pd}: {} ({bk}).",
-            tpl.replace("{base}", base)
-        )
+        let hint = preflight_wire_hint(id).replace("{base}", base);
+        format!("Wire will {} {pd}: {hint} ({backup}).", primary.action)
     };
-    let mcp = if mcp_wired {
+    let mcp_text = if mcp_wired {
         format!("MCP Off removes cloak-context from {md}.")
     } else {
-        format!("MCP On will {ma} {md} with cloak-context -> {base}/v1/context/mcp.")
+        format!(
+            "MCP On will {} {md} with cloak-context -> {base}/v1/context/mcp.",
+            mcp.action
+        )
     };
-    format!("{wire} {mcp}")
+    format!("{wire} {mcp_text}")
 }
 
-fn wired_tool_key(id: &str, profile: &str, home: &Path, fallback: bool) -> Option<ZeroizingString> {
+fn wired_tool_key(id: &str, profile: &str, home: &Path, fallback: bool) -> Option<ZeroizingSecret> {
     if id == "hermes" {
         wired_hermes_api_key_for_profile(Some(profile), home)
             .or_else(|| fallback.then(|| wired_hermes_api_key(home)).flatten())
     } else {
         AgentAutoWirer::wired_api_key(id, home)
     }
-    .map(ZeroizingString)
+    .map(ZeroizingSecret::new)
 }
 
 pub fn scan_installed_tools_blocking(
@@ -1502,11 +1492,9 @@ pub fn scan_installed_tools_blocking(
     req_profile: Option<&str>,
 ) -> ToolScanSnapshot {
     let base = format!("http://127.0.0.1:{door_port}");
-    let (openai, mcp_url, shell) = (
-        format!("{base}/v1"),
-        format!("{base}/v1/context/mcp"),
-        TargetShell::current(),
-    );
+    let openai = format!("{base}/v1");
+    let mcp_url = format!("{base}/v1/context/mcp");
+    let shell = TargetShell::current();
     let (apps, apps_error) = service.connected_app_rules();
     let mut found = LocalToolDetector::detect_installed(home, &base, &openai, None, true);
     found.extend(LocalToolDetector::detect_wsl_tools());
@@ -1538,29 +1526,39 @@ pub fn scan_installed_tools_blocking(
             let (pp, mp) = tool_target_paths(spec.id, home, shell, profile);
             let (primary, mcp) = (inspect_target(&pp, home), inspect_target(&mp, home));
             let hermes = chosen.filter(|_| spec.id == "hermes");
-            let can_read = !wsl && !primary.1;
+            let can_read = !wsl && !primary.symlink_blocked;
             let wired = can_read
                 && hermes.map_or_else(
                     || AgentAutoWirer::is_wired(spec.id, &base, &openai, home),
                     |p| p.provider_wired,
                 );
             let context_mcp_wired = !wsl
-                && !mcp.1
+                && !mcp.symlink_blocked
                 && hermes.map_or_else(
                     || AgentAutoWirer::is_context_mcp_wired(spec.id, &mcp_url, home),
                     |p| p.context_mcp_wired,
                 );
-            let backup = effective_backup_dir(data_dir, home, spec.id, profile, false)
-                .join(backup_file_name(spec.id, profile, false))
+            let backup_file = backup_file_name(spec.id, profile, false);
+            let backup = effective_backup_dir(data_dir, home, &backup_file)
+                .join(&backup_file)
                 .is_file();
             let key = can_read
                 .then(|| wired_tool_key(spec.id, profile, home, false))
                 .flatten();
             let matched = key
-                .as_deref()
-                .and_then(|k| apps.iter().find(|a| a.saved.matches_key(k)))
+                .as_ref()
+                .and_then(|k| apps.iter().find(|a| a.saved.matches_key(k.as_str())))
                 .or_else(|| apps.iter().find(|a| a.saved.name == spec.name));
             let pol = matched.and_then(|a| a.effective.as_ref());
+            let preflight_summary = describe_preflight(
+                spec.id,
+                &primary,
+                &mcp,
+                wired,
+                context_mcp_wired,
+                backup,
+                &base,
+            );
             CodingToolUiRow {
                 id: spec.id,
                 name: spec.name,
@@ -1579,15 +1577,9 @@ pub fn scan_installed_tools_blocking(
                 registration: matched.map(|a| (a.saved.id, a.revision)),
                 unsaved: matched.is_some_and(|a| pol != Some(&a.saved.policy)),
                 removed: matched.is_some_and(|a| a.effective.is_none()),
-                primary_config_path: primary.0.clone(),
-                primary_symlink_blocked: primary.1,
-                preflight_summary: describe_preflight(
-                    spec.id,
-                    &primary,
-                    &mcp,
-                    (wired, context_mcp_wired, backup),
-                    &base,
-                ),
+                primary_config_path: primary.display,
+                primary_symlink_blocked: primary.symlink_blocked,
+                preflight_summary,
             }
         })
         .collect();
@@ -1621,61 +1613,60 @@ pub enum ToolChange {
 }
 
 fn extract_bearer(header: &str) -> Option<String> {
-    let s = header.trim().trim_matches(['"', '\'']);
-    let tok = s
+    let trimmed = header.trim().trim_matches(['"', '\'']);
+    let token = trimmed
         .strip_prefix("Bearer ")
-        .or_else(|| s.strip_prefix("bearer "))?
+        .or_else(|| trimmed.strip_prefix("bearer "))?
         .trim();
-    (!tok.is_empty()).then(|| tok.to_owned())
+    (!token.is_empty()).then(|| token.to_owned())
 }
 
-fn wired_mcp_api_key(id: &str, profile: &str, home: &Path) -> Option<String> {
+fn wired_mcp_api_key(id: &str, profile: &str, env: &WireEnv<'_>) -> Option<ZeroizingSecret> {
     if id == "hermes" {
-        let cfg = hermes_home_for_profile(home, Some(profile)).join("config.yaml");
-        let text = String::from_utf8(
-            storage::read_bounded_regular_file_if_present(
-                &cfg,
-                DEFAULT_JOURNAL_MAX_BYTES,
-                "hermes",
-            )
-            .ok()??,
+        let cfg = hermes_home_for_profile(env.home, Some(profile)).join("config.yaml");
+        let raw = storage::read_bounded_regular_file_if_present(
+            &cfg,
+            DEFAULT_JOURNAL_MAX_BYTES,
+            "hermes",
         )
-        .ok()?;
+        .ok()??;
+        let text = ZeroizingSecret::new(String::from_utf8(raw).ok()?);
         let start = text.find(HERMES_MCP_START)?;
         let end = text[start..].find(HERMES_MCP_END)?;
         return text[start..start + end]
             .lines()
-            .find_map(|l| extract_bearer(l.trim().strip_prefix("Authorization:")?));
+            .find_map(|line| extract_bearer(line.trim().strip_prefix("Authorization:")?))
+            .map(ZeroizingSecret::new);
     }
-    let (_, mp) = tool_target_paths(id, home, TargetShell::current(), profile);
-    if mp.extension().and_then(|e| e.to_str()) != Some("json") {
+    let (_, mcp_path) = tool_target_paths(id, env.home, env.shell, profile);
+    if mcp_path.extension().and_then(|ext| ext.to_str()) != Some("json") {
         return None;
     }
-    let root = read_bounded_json::<Value>(&mp, DEFAULT_JOURNAL_MAX_BYTES).ok()??;
+    let root = read_bounded_json::<Value>(&mcp_path, DEFAULT_JOURNAL_MAX_BYTES).ok()??;
     let auth = root
         .get(Format::pick(id == "opencode", "mcp", "mcpServers"))?
         .get(AgentAutoWirer::CONTEXT_MCP_SERVER_NAME)?
         .get("headers")?
         .get("Authorization")?
         .as_str()?;
-    extract_bearer(auth)
+    extract_bearer(auth).map(ZeroizingSecret::new)
 }
 
 fn with_hint(summary: String, hint: Option<String>) -> String {
     match hint {
-        Some(h) if !h.trim().is_empty() => format!("{summary} {h}"),
+        Some(text) if !text.trim().is_empty() => format!("{summary} {text}"),
         _ => summary,
     }
 }
 
 fn wire_standard_tool(
     spec: &ToolSpec,
-    (base, openai, key): (&str, &str, &str),
-    (home, bdir, data_dir): (&Path, &Path, &Path),
-    shell: TargetShell,
+    env: &WireEnv<'_>,
+    key: &str,
+    backup_dir: &Path,
     with_prime: bool,
 ) -> Result<String, String> {
-    let det = LocalToolDetector::detect_installed(home, base, openai, None, true)
+    let detected = LocalToolDetector::detect_installed(env.home, env.base, env.openai, None, true)
         .into_iter()
         .find(|t| t.id == spec.id)
         .unwrap_or_else(|| DetectedCodingTool {
@@ -1686,7 +1677,8 @@ fn wire_standard_tool(
             wsl: false,
         });
     let prime = (with_prime && spec.id == "prime-agent").then(|| {
-        read_bounded_json::<CloakConfig>(&data_dir.join("config.json"), DEFAULT_JOURNAL_MAX_BYTES)
+        let cfg = env.data_dir.join("config.json");
+        read_bounded_json::<CloakConfig>(&cfg, DEFAULT_JOURNAL_MAX_BYTES)
             .ok()
             .flatten()
             .map_or_else(PrimeModelProfile::conservative_fallback, |c| {
@@ -1694,13 +1686,13 @@ fn wire_standard_tool(
             })
     });
     let out = AgentAutoWirer::wire_with_all_options(
-        &det,
-        base,
-        openai,
+        &detected,
+        env.base,
+        env.openai,
         key,
-        home,
-        Some(bdir),
-        shell,
+        env.home,
+        Some(backup_dir),
+        env.shell,
         None,
         prime.as_ref(),
     )
@@ -1746,53 +1738,63 @@ pub fn execute_tool_change(
 ) -> Result<String, String> {
     let spec = LocalToolDetector::spec_by_id(tool_id)
         .ok_or_else(|| format!("Unknown coding tool '{tool_id}'."))?;
-    let (shell, base) = (
-        TargetShell::current(),
-        format!("http://127.0.0.1:{door_port}"),
-    );
-    let (openai, mcp) = (format!("{base}/v1"), format!("{base}/v1/context/mcp"));
+    let base = format!("http://127.0.0.1:{door_port}");
+    let openai = format!("{base}/v1");
+    let mcp_url = format!("{base}/v1/context/mcp");
+    let shell = TargetShell::current();
     service.check_wiring_session(generation)?;
     let home_dir = storage::user_home_dir().ok_or("Home folder unavailable.")?;
-    let (home, dir) = (home_dir.as_path(), service.data_dir());
-    let (data_dir, is_hermes) = (dir.as_path(), spec.id == "hermes");
-    let backup_dir = |m: bool| -> Result<PathBuf, String> {
-        let bdir = effective_backup_dir(data_dir, home, spec.id, profile, m);
-        reject_tool_write_symlinks(spec.id, home, data_dir, &bdir, shell, profile)?;
-        Ok(bdir)
+    let data_dir_buf = service.data_dir();
+    let (home, data_dir) = (home_dir.as_path(), data_dir_buf.as_path());
+    let env = WireEnv {
+        base: &base,
+        openai: &openai,
+        home,
+        data_dir,
+        shell,
     };
-    let unwire = |bdir: &Path, m: bool| -> Result<bool, String> {
-        match (is_hermes, m) {
-            (true, false) => unwire_hermes(Some(profile), home, Some(bdir))
+    let is_hermes = spec.id == "hermes";
+    let backup_dir = |mcp: bool| -> Result<PathBuf, String> {
+        let file = backup_file_name(spec.id, profile, mcp);
+        let dir = effective_backup_dir(data_dir, home, &file);
+        reject_tool_write_symlinks(spec.id, &env, &dir, profile)?;
+        Ok(dir)
+    };
+    let unwire = |dir: &Path, mcp: bool| -> Result<bool, String> {
+        match (is_hermes, mcp) {
+            (true, false) => unwire_hermes(Some(profile), home, Some(dir))
                 .map_err(|e| format!("Could not unwire Hermes: {e}")),
-            (false, false) => AgentAutoWirer::unwire(spec.id, home, Some(bdir))
+            (false, false) => AgentAutoWirer::unwire(spec.id, home, Some(dir))
                 .map_err(|e| format!("Could not unwire {}: {e}", spec.name)),
-            (true, true) => unwire_hermes_context_mcp(Some(profile), home, Some(bdir))
+            (true, true) => unwire_hermes_context_mcp(Some(profile), home, Some(dir))
                 .map_err(|e| format!("Could not remove Hermes Context MCP: {e}")),
-            (false, true) => AgentAutoWirer::unwire_context_mcp(spec.id, home, Some(bdir))
+            (false, true) => AgentAutoWirer::unwire_context_mcp(spec.id, home, Some(dir))
                 .map_err(|e| format!("Could not remove Context MCP for {}: {e}", spec.name)),
         }
     };
-    let with_key = |bdir: &Path, m: bool, write: &dyn Fn(&str) -> Result<String, String>| {
+    let with_key = |dir: &Path, mcp: bool, write: &dyn Fn(&str) -> Result<String, String>| {
         let (apps, err) = service.connected_app_rules();
         if let Some(err) = err {
             return Err(err);
         }
         let existing = [
             wired_tool_key(spec.id, profile, home, true),
-            wired_mcp_api_key(spec.id, profile, home).map(ZeroizingString),
+            wired_mcp_api_key(spec.id, profile, &env),
         ]
         .into_iter()
         .flatten()
         .find(|k| {
             apps.iter()
-                .any(|a| a.effective.is_some() && a.saved.matches_key(k))
+                .any(|a| a.effective.is_some() && a.saved.matches_key(k.as_str()))
         });
         let minted = existing.is_none();
-        let key = existing.unwrap_or_else(|| ZeroizingString(generate_app_api_key()));
-        let summary = write(&key)?;
-        if minted && let Err(err) = service.register_connected_app(generation, spec.name, &key) {
-            let _ = unwire(bdir, m);
-            let what = if m {
+        let key = existing.unwrap_or_else(|| ZeroizingSecret::new(generate_app_api_key()));
+        let summary = write(key.as_str())?;
+        if minted
+            && let Err(err) = service.register_connected_app(generation, spec.name, key.as_str())
+        {
+            let _ = unwire(dir, mcp);
+            let what = if mcp {
                 "Context MCP change".into()
             } else {
                 format!("{} config change", spec.name)
@@ -1800,6 +1802,14 @@ pub fn execute_tool_change(
             return Err(format!("{err} (reverted {what})."));
         }
         Ok(summary)
+    };
+    let route_cloud = |id, rev, route, daily_cap| {
+        service.edit_connected_app(
+            generation,
+            id,
+            rev,
+            AppRuleEdit::RouteCloud { route, daily_cap },
+        )
     };
     match change {
         ToolChange::Rule(edit) => {
@@ -1811,35 +1821,19 @@ pub fn execute_tool_change(
             let (id, rev) = registration.ok_or_else(|| {
                 format!("Wire {} first before switching its cloud route.", spec.name)
             })?;
-            let target = cloud_route_effective_for_tool(spec.id, route);
-            service.edit_connected_app(
-                generation,
-                id,
-                rev,
-                AppRuleEdit::RouteCloud {
-                    route: target,
-                    daily_cap: None,
-                },
-            )?;
+            let effective = cloud_route_effective_for_tool(spec.id, route);
+            route_cloud(id, rev, effective, None)?;
             Ok(format!(
                 "Routed {} to {}.",
                 spec.name,
-                cloud_route_short_label(target)
+                cloud_route_short_label(effective)
             ))
         }
         ToolChange::WireCloud { route, daily_cap } => {
-            let (bdir, target) = (
-                backup_dir(false)?,
-                cloud_route_effective_for_tool(spec.id, route),
-            );
-            let sum = with_key(&bdir, false, &|k| {
-                wire_standard_tool(
-                    spec,
-                    (&base, &openai, k),
-                    (home, &bdir, data_dir),
-                    shell,
-                    false,
-                )
+            let dir = backup_dir(false)?;
+            let effective = cloud_route_effective_for_tool(spec.id, route);
+            let summary = with_key(&dir, false, &|key| {
+                wire_standard_tool(spec, &env, key, &dir, false)
             })?;
             let key = wired_tool_key(spec.id, profile, home, true);
             let (apps, err) = service.connected_app_rules();
@@ -1847,45 +1841,37 @@ pub fn execute_tool_change(
                 return Err(err);
             }
             let app = key
-                .as_deref()
+                .as_ref()
                 .and_then(|k| {
                     apps.iter()
-                        .find(|a| a.effective.is_some() && a.saved.matches_key(k))
+                        .find(|a| a.effective.is_some() && a.saved.matches_key(k.as_str()))
                 })
                 .or_else(|| {
                     apps.iter()
                         .find(|a| a.effective.is_some() && a.saved.name == spec.name)
                 });
             if let Some(app) = app {
-                service.edit_connected_app(
-                    generation,
-                    app.saved.id,
-                    app.revision,
-                    AppRuleEdit::RouteCloud {
-                        route: target,
-                        daily_cap,
-                    },
-                )?;
+                route_cloud(app.saved.id, app.revision, effective, daily_cap)?;
             }
             Ok(format!(
-                "Connected {} to {}. {sum}",
+                "Connected {} to {}. {summary}",
                 spec.name,
-                cloud_route_short_label(target)
+                cloud_route_short_label(effective)
             ))
         }
         ToolChange::Wire(false, _) => {
-            let bdir = backup_dir(false)?;
+            let dir = backup_dir(false)?;
             let shared = is_hermes
-                && wired_hermes_api_key_for_profile(Some(profile), home).is_some_and(|k| {
-                    let k = ZeroizingString(k);
-                    detect_hermes_installation(home, &openai, &mcp, None, false)
+                && wired_hermes_api_key_for_profile(Some(profile), home).is_some_and(|raw| {
+                    let current = ZeroizingSecret::new(raw);
+                    detect_hermes_installation(home, &openai, &mcp_url, None, false)
                         .profiles
                         .iter()
                         .filter(|p| p.name != profile)
                         .any(|p| {
                             wired_hermes_api_key_for_profile(Some(&p.name), home)
-                                .map(ZeroizingString)
-                                .is_some_and(|o| *o == *k)
+                                .map(ZeroizingSecret::new)
+                                .is_some_and(|other| other.as_str() == current.as_str())
                         })
                 });
             let removed = if !shared && let Some((id, rev)) = registration {
@@ -1896,13 +1882,14 @@ pub fn execute_tool_change(
             };
             let mut restored = false;
             if !is_hermes {
-                let mbdir = effective_backup_dir(data_dir, home, spec.id, profile, true);
-                if mbdir != bdir {
-                    reject_tool_write_symlinks(spec.id, home, data_dir, &mbdir, shell, profile)?;
-                    restored |= unwire(&mbdir, true)?;
+                let mcp_file = backup_file_name(spec.id, profile, true);
+                let mcp_dir = effective_backup_dir(data_dir, home, &mcp_file);
+                if mcp_dir != dir {
+                    reject_tool_write_symlinks(spec.id, &env, &mcp_dir, profile)?;
+                    restored |= unwire(&mcp_dir, true)?;
                 }
             }
-            restored |= unwire(&bdir, false)?;
+            restored |= unwire(&dir, false)?;
             Ok(if restored || removed {
                 format!(
                     "Unwired {} and restored previous configuration from backup.",
@@ -1913,56 +1900,56 @@ pub fn execute_tool_change(
             })
         }
         ToolChange::Wire(true, hermes_opts) => {
-            let bdir = backup_dir(false)?;
-            with_key(&bdir, false, &|k| {
-                if is_hermes {
-                    let opts = hermes_opts.clone().unwrap_or(HermesWireOptions {
-                        profile_name: Some(profile.to_owned()),
-                        ..Default::default()
-                    });
-                    let o = wire_hermes(
-                        &opts,
-                        &base,
-                        &openai,
-                        &mcp,
-                        k,
-                        home,
-                        Some(&bdir),
-                        shell,
-                        None,
-                    )
-                    .map_err(|e| format!("Could not wire Hermes: {e}"))?;
-                    Ok(with_hint(o.wire.summary, o.wire.launch_hint))
-                } else {
-                    wire_standard_tool(
-                        spec,
-                        (&base, &openai, k),
-                        (home, &bdir, data_dir),
-                        shell,
-                        true,
-                    )
+            let dir = backup_dir(false)?;
+            with_key(&dir, false, &|key| {
+                if !is_hermes {
+                    return wire_standard_tool(spec, &env, key, &dir, true);
                 }
+                let opts = hermes_opts.clone().unwrap_or(HermesWireOptions {
+                    profile_name: Some(profile.to_owned()),
+                    ..Default::default()
+                });
+                let out = wire_hermes(
+                    &opts,
+                    &base,
+                    &openai,
+                    &mcp_url,
+                    key,
+                    home,
+                    Some(&dir),
+                    shell,
+                    None,
+                )
+                .map_err(|e| format!("Could not wire Hermes: {e}"))?;
+                Ok(with_hint(out.wire.summary, out.wire.launch_hint))
             })
         }
         ToolChange::ContextMcp(enable) => {
-            let bdir = backup_dir(true)?;
+            let dir = backup_dir(true)?;
             if !enable {
                 let msg = Format::pick(
-                    unwire(&bdir, true)?,
+                    unwire(&dir, true)?,
                     "Removed Context MCP entry",
                     "No Context MCP entry found",
                 );
                 return Ok(format!("{msg} for {}.", spec.name));
             }
-            with_key(&bdir, true, &|k| {
+            with_key(&dir, true, &|key| {
                 if is_hermes {
-                    wire_hermes_context_mcp(Some(profile), &mcp, k, home, Some(&bdir))
+                    wire_hermes_context_mcp(Some(profile), &mcp_url, key, home, Some(&dir))
                         .map(|o| o.summary)
                         .map_err(|e| format!("Could not wire Hermes Context MCP: {e}"))
                 } else {
-                    AgentAutoWirer::wire_context_mcp(spec.id, spec.name, &mcp, k, home, Some(&bdir))
-                        .map(|o| o.summary)
-                        .map_err(|e| format!("Could not wire Context MCP for {}: {e}", spec.name))
+                    AgentAutoWirer::wire_context_mcp(
+                        spec.id,
+                        spec.name,
+                        &mcp_url,
+                        key,
+                        home,
+                        Some(&dir),
+                    )
+                    .map(|o| o.summary)
+                    .map_err(|e| format!("Could not wire Context MCP for {}: {e}", spec.name))
                 }
             })
         }
@@ -1978,35 +1965,28 @@ pub fn execute_batch_cloud_connect(
     port: u16,
 ) -> Result<String, String> {
     let _ = svc.cloud_routing_set_enabled(true, Some(route));
-    let (mut ok_n, mut errs) = (0usize, Vec::new());
-    for tid in tool_ids {
-        match execute_tool_change(
-            svc,
-            generation,
-            tid,
-            ToolChange::WireCloud {
-                route,
-                daily_cap: None,
-            },
-            None,
-            profile,
-            port,
-        ) {
-            Ok(_) => ok_n += 1,
-            Err(e) => errs.push(e),
+    let (mut connected, mut errors) = (0usize, Vec::new());
+    for tool_id in tool_ids {
+        let change = ToolChange::WireCloud {
+            route,
+            daily_cap: None,
+        };
+        match execute_tool_change(svc, generation, tool_id, change, None, profile, port) {
+            Ok(_) => connected += 1,
+            Err(err) => errors.push(err),
         }
     }
-    if errs.is_empty() {
+    if errors.is_empty() {
         Ok(format!(
             "Connected {} to {}.",
-            Format::plural(ok_n, "coding agent", "coding agents"),
+            Format::plural(connected, "coding agent", "coding agents"),
             cloud_route_short_label(route)
         ))
     } else {
         Err(format!(
-            "Connected {ok_n}; {} failed: {}",
-            errs.len(),
-            errs[0]
+            "Connected {connected}; {} failed: {}",
+            errors.len(),
+            errors[0]
         ))
     }
 }

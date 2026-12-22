@@ -1,0 +1,14 @@
+[package]
+name = "cloak-pack-private-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Optional Regents Cloak pack for Private Crypto adapters (Monerium, Aztec, Zama, SEAL, Tacit, Blackthorn)."
+
+[dependencies]
+chrono.workspace = true
+cloak-core.workspace = true
+cloak-pack-sdk.workspace = true
+serde_json.workspace = true

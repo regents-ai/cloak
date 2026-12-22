@@ -45,7 +45,7 @@ use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::domains::host_fs_ops::{
-    inspect_approved_folder_safe, open_owner_sqlite, with_immediate_tx,
+    inspect_approved_folder_safe, inspect_kv_cache_readonly, open_owner_sqlite, with_immediate_tx,
 };
 use crate::domains::model_share::{
     AdoptedLocalModelEntry, AdoptedSwarmModel, CommittedInstallRecord, available_volume_bytes,
@@ -85,6 +85,17 @@ struct SecretsBrokerSlot {
     broker: Arc<SecretsBroker>,
     tunnel: Arc<BrokerTunnelHandle>,
     last_error: Option<String>,
+}
+
+impl SecretsBrokerSlot {
+    fn snapshot(&self) -> SecretsBrokerRuntimeSnapshot {
+        snapshot_from_broker(
+            &self.broker,
+            self.tunnel.remote_host(),
+            self.tunnel.snapshot_state(),
+            self.last_error.clone(),
+        )
+    }
 }
 
 impl Drop for SecretsBrokerSlot {
@@ -193,28 +204,6 @@ fn read_requested_kv_sealed_readonly(data_dir: &Path) -> bool {
             .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("sealed"))
 }
 
-fn scan_kv_dir_readonly(kv_dir: &Path) -> (usize, u64) {
-    if reject_symlink_path(kv_dir).is_err() {
-        return (0, 0);
-    }
-    let Ok(rd) = fs::read_dir(kv_dir) else {
-        return (0, 0);
-    };
-    let (mut count, mut bytes) = (0usize, 0u64);
-    for ent in rd.flatten().take(4_096) {
-        let p = ent.path();
-        if p.extension().and_then(|e| e.to_str()) == Some("ekv")
-            && let Ok(meta) = fs::symlink_metadata(&p)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-        {
-            count += 1;
-            bytes = bytes.saturating_add(meta.len());
-        }
-    }
-    (count, bytes)
-}
-
 fn load_or_create_sealed_kv_key(data_dir: &Path) -> Result<[u8; 32], String> {
     let key_path = data_dir.join(KV_SEALED_KEY_FILE);
     reject_symlink_path(&key_path).map_err(|e| format!("Refusing unsafe KV key path: {e}"))?;
@@ -283,7 +272,11 @@ fn snapshot_from_kv_state(st: &KvCacheOwnerState, shred_in_flight: bool) -> KvCa
             )
         } else {
             let dir = EncryptedKvCache::default_dir(&st.data_dir);
-            let (count, bytes) = scan_kv_dir_readonly(&dir);
+            let (count, bytes) = if reject_symlink_path(&dir).is_ok() {
+                inspect_kv_cache_readonly(&st.data_dir)
+            } else {
+                (0, 0)
+            };
             (
                 dir.to_string_lossy().into_owned(),
                 st.active_mode,
@@ -722,15 +715,28 @@ fn broker_for_data_dir(data_dir: &Path, approver: ApproverFn) -> SecretsBroker {
     broker
 }
 
-fn broker_allowed(meta: &crate::ledger::ServiceMeta, require_remote: bool) -> bool {
-    let profile = wire_to_profile(&meta.security_profile);
-    !meta.locked
-        && !meta.offline_session_enforced
+fn broker_posture_allowed(
+    locked: bool,
+    profile: SecurityProfile,
+    offline_session_enforced: bool,
+    require_remote: bool,
+) -> bool {
+    !locked
+        && !offline_session_enforced
         && if require_remote {
             profile.allows_cloud_integrations()
         } else {
             profile != SecurityProfile::LocalOnly
         }
+}
+
+fn broker_allowed(meta: &crate::ledger::ServiceMeta, require_remote: bool) -> bool {
+    broker_posture_allowed(
+        meta.locked,
+        wire_to_profile(&meta.security_profile),
+        meta.offline_session_enforced,
+        require_remote,
+    )
 }
 
 fn spawn_broker_lifecycle_watchdog(
@@ -1085,18 +1091,8 @@ const RECIPES_INIT_SQL: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = 
      PRAGMA secure_delete = ON; \
      CREATE TABLE IF NOT EXISTS recipes (name TEXT PRIMARY KEY, document TEXT NOT NULL);";
 
-fn open_recipes_db(data_dir: &Path, writable: bool) -> Result<Option<Connection>, String> {
-    open_owner_sqlite(
-        &data_dir.join(RECIPES_DB_FILE),
-        writable,
-        RECIPES_INIT_SQL,
-        "recipes",
-    )
-}
-
 fn with_recipes_tx<T>(
     data_dir: &Path,
-    _action: &str,
     f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     with_immediate_tx(&data_dir.join(RECIPES_DB_FILE), RECIPES_INIT_SQL, |e| e, f)
@@ -1151,7 +1147,13 @@ fn parse_recipe_row(doc: &str) -> Result<DocumentRecipe, String> {
 
 pub fn list_document_recipes_readonly(data_dir: &Path) -> Result<Vec<DocumentRecipe>, String> {
     let mut recipes = vec![DocumentRecipe::built_in_renewal_review()];
-    let Some(db) = open_recipes_db(data_dir, false)? else {
+    let Some(db) = open_owner_sqlite(
+        &data_dir.join(RECIPES_DB_FILE),
+        false,
+        RECIPES_INIT_SQL,
+        "recipes",
+    )?
+    else {
         return Ok(recipes);
     };
     for (_, raw) in query_all_recipes(&db)? {
@@ -1178,7 +1180,7 @@ pub fn save_document_recipe(
     if replacing_folded.as_deref() == Some(BUILTIN_RENEWAL_RECIPE_ID) {
         return Err("The built-in Renewal Review recipe cannot be modified.".into());
     }
-    with_recipes_tx(data_dir, "save", |tx| {
+    with_recipes_tx(data_dir, |tx| {
         let existing_same = find_matching_recipe_db_keys(tx, &recipe.id)?;
         if replacing_folded.as_deref() != Some(recipe.id.as_str())
             && existing_same
@@ -1223,7 +1225,7 @@ pub fn delete_document_recipe(data_dir: &Path, id: &str) -> Result<bool, String>
     if target == BUILTIN_RENEWAL_RECIPE_ID {
         return Err("The built-in Renewal Review recipe cannot be deleted.".into());
     }
-    with_recipes_tx(data_dir, "delete", |tx| {
+    with_recipes_tx(data_dir, |tx| {
         let keys = find_matching_recipe_db_keys(tx, &target)?
             .into_iter()
             .map(|(k, _)| k);
@@ -2280,12 +2282,7 @@ impl DesktopService {
         let mut guard = lock_slot(&slot.secrets_broker);
         if let Some(live) = guard.as_mut() {
             action(live);
-            return snapshot_from_broker(
-                &live.broker,
-                live.tunnel.remote_host(),
-                live.tunnel.snapshot_state(),
-                live.last_error.clone(),
-            );
+            return live.snapshot();
         }
         let data_dir = self.data_dir();
         let stopped = broker_for_data_dir(&data_dir, Arc::new(|_, _| (false, "stopped".into())));
@@ -2323,12 +2320,7 @@ impl DesktopService {
         let live = guard.as_mut().expect("broker initialized");
         action(live)?;
         live.last_error = None;
-        Ok(snapshot_from_broker(
-            &live.broker,
-            live.tunnel.remote_host(),
-            live.tunnel.snapshot_state(),
-            None,
-        ))
+        Ok(live.snapshot())
     }
 
     fn check_broker_posture(&self, require_remote: bool, action: &str) -> Result<u64, String> {
@@ -2627,10 +2619,8 @@ impl DesktopService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> bool {
-        let stop_tunnel =
-            locked || offline_session_enforced || !profile.allows_cloud_integrations();
-        let stop_broker =
-            locked || offline_session_enforced || profile == SecurityProfile::LocalOnly;
+        let stop_tunnel = !broker_posture_allowed(locked, profile, offline_session_enforced, true);
+        let stop_broker = !broker_posture_allowed(locked, profile, offline_session_enforced, false);
         if !stop_tunnel && !stop_broker {
             return false;
         }

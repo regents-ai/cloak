@@ -129,7 +129,7 @@ fn validate_seed_words(raw: &str, expected_words: usize) -> Result<String, Servi
 }
 
 fn load_or_create_zcash_db_key_hex(data_dir: &Path) -> Result<String, ServiceError> {
-    crate::domains::wallet_review::confined_worker::load_or_create_sealed_32b_hex(
+    crate::domains::wallet_review::load_or_create_sealed_32b_hex(
         data_dir,
         "zcash",
         "zcash/db.key.sealed",

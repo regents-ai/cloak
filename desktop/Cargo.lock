@@ -1516,6 +1516,7 @@ dependencies = [
  "cloak-core",
  "cloak-desktop-service",
  "cloak-pack-p2p-serving",
+ "cloak-pack-private-crypto",
  "cloak-pack-regents-network",
  "cloak-pack-science-notebooks",
  "cloak-pack-sdk",
@@ -1543,6 +1544,10 @@ dependencies = [
  "cloak-core",
  "cloak-door",
  "cloak-model-share",
+ "cloak-pack-p2p-serving",
+ "cloak-pack-private-crypto",
+ "cloak-pack-sdk",
+ "cloak-pack-work-markets",
  "cloak-platform",
  "cloak-preferences",
  "cloak-win-sandbox",
@@ -1643,6 +1648,16 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "cloak-pack-private-crypto"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde_json",
 ]
 
 [[package]]

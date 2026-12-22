@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use cloak_core::bridge::BridgeAsset;
 use cloak_core::security_profile::SecurityProfile;
+use cloak_desktop_service::ServiceSnapshot;
 use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     AllRailsRuntimeStatus, AllocatedEphemeralRecipient, EnsResolutionResult, EphemeralVaultStatus,
     LeanPcsStatusSummary, LiveClearSignDispatchOutcome, LiveDefiState, LiveHardwareDevice,
@@ -385,6 +386,7 @@ impl<'a, 'b> InputBinder<'a, 'b> {
         self.field(ph, init, cap, true, on_change)
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(super) fn indexed<const N: usize>(
         &mut self,
         specs: &[(&'static str, usize, bool, &'static str); N],
@@ -434,12 +436,14 @@ pub(super) fn sync_input_pairs(
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) type IndexedInputsPick<'a, const N: usize> = (
     &'a mut bool,
     Option<&'a [Entity<InputState>; N]>,
     &'a [String; N],
 );
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) fn sync_indexed_inputs<const N: usize>(
     window: &mut Window,
     cx: &mut Context<WorkspaceWindow>,
@@ -457,6 +461,7 @@ pub(super) fn sync_indexed_inputs<const N: usize>(
     sync_input_pairs(window, cx, pairs.into_iter().flatten());
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) fn apply_indexed_draft<const N: usize>(
     specs: &[(&str, usize, bool, &str); N],
     drafts: &mut [String; N],
@@ -471,6 +476,7 @@ pub(super) fn apply_indexed_draft<const N: usize>(
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(super) fn wipe_indexed_secrets<const N: usize>(
     specs: &[(&str, usize, bool, &str); N],
     drafts: &mut [String; N],
@@ -609,6 +615,7 @@ default_struct! {
     #[derive(Clone)]
     pub struct PreviewRailsState {
         pub seal_backup_gate: SealBackupGate = SealBackupGate::NotExported,
+        #[cfg(feature = "pack-private-crypto")]
         pub aztec_pack_installed: bool,
         pub zama_wrapper_valid: bool,
         pub zama_wrapper_revoked: bool,
@@ -683,10 +690,15 @@ default_struct! {
         pub owned_clipboard_seq: u64,
         pub pending_clipboard_scrub: bool,
         pub ppv2: PoolState,
+        #[cfg(feature = "pack-private-crypto")]
         pub(super) tacit: super::tacit::TacitUiState,
+        #[cfg(feature = "pack-private-crypto")]
         pub(super) seal: super::seal::SealUiState,
+        #[cfg(feature = "pack-private-crypto")]
         pub(super) monerium: super::monerium::MoneriumUiState,
+        #[cfg(feature = "pack-private-crypto")]
         pub(super) aztec: super::aztec::AztecUiState,
+        #[cfg(feature = "pack-private-crypto")]
         pub(super) zama: super::zama::ZamaUiState,
         pub preview: PreviewRailsState,
         pub selected_item_id: Option<String>,
@@ -800,11 +812,14 @@ impl PrivateFundsUiState {
     }
 
     pub fn bump_generation(&mut self) -> u64 {
-        self.tacit.cancel_in_flight();
-        self.seal.cancel_in_flight();
-        self.monerium.cancel_in_flight();
-        self.aztec.cancel_in_flight();
-        self.zama.cancel_in_flight();
+        #[cfg(feature = "pack-private-crypto")]
+        {
+            self.tacit.cancel_in_flight();
+            self.seal.cancel_in_flight();
+            self.monerium.cancel_in_flight();
+            self.aztec.cancel_in_flight();
+            self.zama.cancel_in_flight();
+        }
         self.discard_pool_review();
         (self.tor_probe_gen, self.runtime.status_gen) = (None, None);
         self.wallet_views = WalletViews::default();
@@ -882,10 +897,13 @@ impl PrivateFundsUiState {
 
     pub fn clear_revealed_secrets(&mut self) {
         wipe_opt_secret(&mut self.preview.railgun_viewing_key_revealed);
-        self.seal.clear_secrets();
-        self.monerium.clear_secrets();
-        self.aztec.clear_secrets();
-        self.zama.clear_secrets();
+        #[cfg(feature = "pack-private-crypto")]
+        {
+            self.seal.clear_secrets();
+            self.monerium.clear_secrets();
+            self.aztec.clear_secrets();
+            self.zama.clear_secrets();
+        }
         self.clear_recovery_secrets();
     }
 
@@ -1036,7 +1054,7 @@ impl PrivateFundsUiState {
         }
     }
 
-    pub fn sync_with_session(&mut self, sess: &AppSession) {
+    pub(super) fn sync_with_session(&mut self, sess: &AppSession) {
         if self.active_modal != ActivePrivateModal::PrivacyAudit {
             (self.wallet_views.vaults, self.wallet_views.sweep) = (None, None);
             if matches!(
@@ -1073,41 +1091,71 @@ impl PrivateFundsUiState {
             sess.security_profile == SecurityProfile::LocalOnly || sess.offline_session_enforced;
         let was_restricted =
             self.sync.offline || self.sync.profile == Some(SecurityProfile::LocalOnly);
+        let became_locked = sess.locked && !self.sync.locked;
+        let became_unlocked = !initial && self.sync.locked && !sess.locked;
+        let profile_changed = !initial && self.sync.profile != Some(sess.security_profile);
         let binding_changed = !initial
             && (self.sync.service_generation, self.sync.policy_epoch)
                 != (sess.service_generation, sess.policy_epoch);
-        let became_locked = sess.locked && !self.sync.locked;
-        if (restricted && (initial || !was_restricted))
-            || became_locked
-            || binding_changed
-            || (!initial && self.sync.profile != Some(sess.security_profile))
-        {
+        let tor_dropped = !initial && self.sync.tor_available && !sess.tor_available;
+        if (restricted && (initial || !was_restricted)) || became_locked {
             let notice = if sess.offline_session_enforced {
-                Some("Offline Session enforced: rails and previews cleared.")
+                "Offline Session enforced: rails and previews cleared."
             } else if sess.security_profile == SecurityProfile::LocalOnly {
-                Some("Local only active: rails and previews cleared.")
-            } else if became_locked {
-                Some("Private Funds locked: viewing keys, previews, and approvals cleared.")
-            } else if binding_changed {
-                Some("Security posture or generation changed: prior approvals invalidated.")
+                "Local only active: rails and previews cleared."
             } else {
-                None
+                "Private Funds locked: viewing keys, previews, and approvals cleared."
             };
-            let disconnect = restricted || became_locked;
-            self.force_volatile_teardown(notice, disconnect);
-            if !disconnect {
-                self.flag_stale_plan(sess.service_generation, sess.policy_epoch);
+            self.force_volatile_teardown(Some(notice), true);
+        } else if became_unlocked {
+            self.cancel_pending_reviews();
+            (
+                self.cs.mutated_banner,
+                self.status_banner,
+                self.error_banner,
+            ) = (None, None, None);
+            #[cfg(feature = "pack-private-crypto")]
+            {
+                self.tacit.pool_mining_opt_in = false;
             }
-        } else if !initial && self.sync.tor_available && !sess.tor_available {
+            if restricted {
+                self.runtime.status_gen = None;
+                self.clear_sensitive_operations();
+                self.disconnect_rails();
+            } else {
+                self.runtime.status_loaded = false;
+                self.runtime.status_gen = None;
+                #[cfg(feature = "pack-private-crypto")]
+                if sess.security_profile != SecurityProfile::PrivateCloud {
+                    self.monerium.teardown(false);
+                    self.zama.teardown(false);
+                }
+            }
+        } else if binding_changed || profile_changed {
+            let notice =
+                binding_changed.then_some("Access changed. Review pending requests again.");
+            self.force_volatile_teardown(notice, false);
+            self.flag_stale_plan(sess.service_generation, sess.policy_epoch);
+        } else if tor_dropped {
             self.revoke_network_previews();
-            self.seal.cancel_network_only();
+            #[cfg(feature = "pack-private-crypto")]
+            {
+                self.seal.cancel_network_only();
+                self.tacit.teardown(false);
+                if self.monerium.snapshot.as_ref().is_none_or(|s| s.use_tor) {
+                    self.monerium.teardown(false);
+                }
+                if self.aztec.network == cloak_core::aztec::AztecNetwork::Testnet {
+                    self.aztec.teardown(false);
+                }
+            }
             if self.cs.plan.as_ref().is_some_and(|p| {
                 p.rail.spec().transport_policy == PrivateTransportPolicy::MandatoryTor
             }) {
                 self.cs.mutated_banner =
                     Some("Tor circuit dropped — acknowledgments cleared.".into());
             }
-            self.set_status("Tor circuit dropped: pending quotes paused.");
+            self.set_status("Tor disconnected. Quotes paused.");
         } else if restricted || sess.locked {
             self.runtime.status_gen = None;
             self.cancel_pending_reviews();
@@ -1123,24 +1171,12 @@ impl PrivateFundsUiState {
             self.clear_recovery_secrets();
             self.pending_clipboard_scrub |= self.owned_clipboard_digest.is_some();
         }
+        #[cfg(feature = "pack-private-crypto")]
         if sess.security_profile != SecurityProfile::PrivateCloud
             || sess.offline_session_enforced
             || !sess.tor_available
         {
             self.tacit.pool_mining_opt_in = false;
-            self.monerium.teardown(false);
-            if sess.security_profile != SecurityProfile::PrivateCloud
-                || sess.offline_session_enforced
-            {
-                self.zama.teardown(false);
-            }
-            if sess.offline_session_enforced
-                || sess.security_profile == SecurityProfile::LocalOnly
-                || (!sess.tor_available
-                    && self.aztec.network == cloak_core::aztec::AztecNetwork::Testnet)
-            {
-                self.aztec.teardown(false);
-            }
         }
         self.mark_session_synced(sess);
     }
@@ -1182,6 +1218,7 @@ impl PrivateFundsUiState {
     fn revoke_network_previews(&mut self) {
         self.bump_generation();
         self.clear_pool();
+        self.discard_quote();
         self.cancel_pending_reviews();
         (
             self.ppv2.ens_resolved,
@@ -1227,11 +1264,14 @@ impl PrivateFundsUiState {
 
     pub fn force_volatile_teardown(&mut self, notice: Option<&str>, hard_disconnect: bool) {
         self.revoke_network_previews();
-        self.tacit.teardown(hard_disconnect);
-        self.seal.teardown(hard_disconnect);
-        self.monerium.teardown(hard_disconnect);
-        self.aztec.teardown(hard_disconnect);
-        self.zama.teardown(hard_disconnect);
+        #[cfg(feature = "pack-private-crypto")]
+        {
+            self.tacit.teardown(hard_disconnect);
+            self.seal.teardown(hard_disconnect);
+            self.monerium.teardown(hard_disconnect);
+            self.aztec.teardown(hard_disconnect);
+            self.zama.teardown(hard_disconnect);
+        }
         self.clear_allowances();
         self.clear_activity();
         self.clear_sensitive_operations();
@@ -1265,8 +1305,6 @@ impl PrivateFundsUiState {
             ] {
                 s.clear();
             }
-        } else {
-            self.flag_stale_plan(self.sync.service_generation, self.sync.policy_epoch);
         }
         if let Some(msg) = notice {
             self.set_status(msg);
@@ -1419,6 +1457,23 @@ pub(crate) fn teardown_window_if_present(cx: &mut App, window_id: &str) {
         cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, cx| {
             if let Some(st) = reg.0.windows.get_mut(window_id) {
                 teardown_window(st, cx);
+            }
+        });
+    }
+}
+
+pub(crate) fn sync_window_stamp_if_present(cx: &mut App, window_id: &str, snap: &ServiceSnapshot) {
+    if cx.has_global::<PrivateFundsUiRegistry>() {
+        cx.update_global::<PrivateFundsUiRegistry, ()>(|reg, _| {
+            if let Some(st) = reg.0.windows.get_mut(window_id) {
+                st.sync = SessionSyncStamp {
+                    service_generation: snap.service_generation,
+                    policy_epoch: snap.policy_epoch,
+                    profile: Some(snap.security_profile),
+                    offline: snap.offline_session_enforced,
+                    locked: snap.locked,
+                    tor_available: snap.tor_available,
+                };
             }
         });
     }

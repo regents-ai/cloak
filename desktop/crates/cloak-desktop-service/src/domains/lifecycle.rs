@@ -594,30 +594,22 @@ impl DesktopService {
                     "Caller disconnect recorded.".into()
                 }
             }
-            LifecycleEvent::LeavePrivateFunds
-            | LifecycleEvent::RailChanged { .. }
-            | LifecycleEvent::WindowHidden
-            | LifecycleEvent::WindowMinimized
-            | LifecycleEvent::WindowClosed => {
+            LifecycleEvent::LeavePrivateFunds | LifecycleEvent::RailChanged { .. } => {
+                // A navigation change clears wallet state without locking unrelated work.
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
-                g.meta.locked = true;
                 g.invalidate_presence();
-                let _ = g.skycloak.emergency_stop_locked("lifecycle_lock");
-                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-                crate::domains::preferences::clear_all_chat_notes(&mut g);
-                let reason: String = match event {
-                    LifecycleEvent::LeavePrivateFunds => "Locked when leaving Private Funds".into(),
-                    LifecycleEvent::RailChanged { ref new_rail } => {
-                        format!("Locked after switching rail to {new_rail}")
-                    }
-                    _ => "Locked when window closed or hid".into(),
-                };
-                g.meta.lock_reason = Some(reason.clone());
-                g.save_lifecycle_meta()?;
+                g.pending_oauth_callbacks.remove("monerium");
+                custody_teardown_reason = Some("Private Funds view changed");
+                if clipboard_cleared {
+                    g.save_lifecycle_meta()?;
+                }
                 preserved_claimed = g.claimed_attempt_ids()?;
-                reason
+                "Private details cleared.".into()
             }
-            LifecycleEvent::PreparingForExit
+            LifecycleEvent::WindowHidden
+            | LifecycleEvent::WindowMinimized
+            | LifecycleEvent::WindowClosed
+            | LifecycleEvent::PreparingForExit
             | LifecycleEvent::SystemSleep
             | LifecycleEvent::ScreenSleep
             | LifecycleEvent::SessionLock
@@ -655,13 +647,23 @@ impl DesktopService {
                 g.abort_monerium_loopback();
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
                 let reason = match event {
-                    LifecycleEvent::PreparingForExit
+                    LifecycleEvent::WindowHidden
+                    | LifecycleEvent::WindowMinimized
+                    | LifecycleEvent::WindowClosed
+                    | LifecycleEvent::PreparingForExit
                     | LifecycleEvent::SystemSleep
                     | LifecycleEvent::ScreenSleep
                     | LifecycleEvent::SessionLock
                     | LifecycleEvent::UserSwitch
                     | LifecycleEvent::EmergencyLockdown => {
                         let (door_msg, custody_msg, lock_msg) = match event {
+                            LifecycleEvent::WindowHidden
+                            | LifecycleEvent::WindowMinimized
+                            | LifecycleEvent::WindowClosed => (
+                                "Unlock Cloak to resume Connected Apps.",
+                                "workspace hidden or closed",
+                                "Locked when the workspace closed or hid",
+                            ),
                             LifecycleEvent::PreparingForExit => (
                                 "Connected Apps stopped. Unlock Cloak to resume.",
                                 "application exit",
@@ -810,6 +812,7 @@ impl DesktopService {
                 let _ = self.voice_enforce_policy_teardown();
                 cloak_core::visa::stop();
                 self.stop_blackthorn_bridge();
+                #[cfg(feature = "pack-p2p-serving")]
                 self.antseed_enforce_policy_teardown(
                     "Stopped Antseed and Colony because security posture changed or Cloak locked.",
                 );

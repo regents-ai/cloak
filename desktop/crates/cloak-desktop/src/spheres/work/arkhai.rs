@@ -1,17 +1,13 @@
 //! Arkhai SCM v0.5.0 marketplace, dedicated wallet and owner-reviewed escrow.
 #[cfg(feature = "pack-work-markets")]
-use super::panels::{count_metric, panel_header, snapshot_prompt};
+use super::panels::{panel_header, snapshot_prompt};
 #[cfg(feature = "pack-work-markets")]
 use super::pick;
 use super::schema::WorkProposalDrawer;
 #[cfg(feature = "pack-work-markets")]
-use super::schema::{
-    ArkhaiSubTab, LiveLoadState, WorkItemRow, WorkTabId, arkhai_deal_operation,
-    arkhai_evidence_label, arkhai_stage_label, is_arkhai_deal_in_flight,
-    parse_canonical_arkhai_quote_line,
-};
+use super::schema::{LiveLoadState, WorkItemRow, WorkTabId, arkhai_stage_label};
 #[cfg(feature = "pack-work-markets")]
-use super::shell::app_shell::{WorkAsyncSlot, WorkPosture, choice_set, vs};
+use super::shell::app_shell::{WorkAsyncSlot, WorkPosture, render_view_blocks_with_slots};
 use super::state::{Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::default_struct;
@@ -24,8 +20,7 @@ use cloak_core::arkhai::identity::{ensure_identity, load_signer, rotate_identity
 use cloak_core::arkhai::registry::clear_live_orderbook_cache;
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::arkhai::{
-    ScmAgreementStage as Stage, ScmDomainKind as Dom, ScmOfferingMode as Off,
-    ScmSellerListingStatus as LSt, ScmSettlementMechanism as Mech, *,
+    ScmDomainKind as Dom, ScmOfferingMode as Off, ScmSettlementMechanism as Mech, *,
 };
 #[cfg(feature = "pack-work-markets")]
 use cloak_core::credentials::WalletSigningKey as ZeroizingString;
@@ -35,26 +30,25 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::vault::WalletKind;
 #[cfg(feature = "pack-work-markets")]
 use cloak_pack_work_markets::arkhai::{
-    AgreementActionRequest, ArkhaiNet as Net, BOUNTIES, CREDITS, DOMS, GPUS, HOURS, IN_USE_MSG,
-    MECHS, MODES, NETS, NegotiateRequest, OFFERINGS, SELL_DOMS, SELLER_ACTS, SHAPES, STOPS, Shape,
-    VRAMS, contact_map, deal_ttl, dl_past, gpu_ttl, in_use, net_err, nid, off_name, open_vault,
-    pub_url, read_wallet_addr, uid, verify_pin,
+    AgreementActionRequest, ArkhaiNet as Net, ArkhaiStageParams as StageP, DealReviewInput,
+    IN_USE_MSG, NegotiateDraftInput, Shape, build_live_deal_review_notes, build_negotiate_request,
+    build_seller_listing_input, contact_map, in_use, net_err, open_vault, pub_url,
+    read_wallet_addr, registry_pins, uid,
+};
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::arkhai_view::{
+    ArkhaiCmd, ArkhaiTab, ArkhaiViewInput, OrderbookView, SLOT_DETAIL_DEALS, SLOT_DETAIL_MARKET,
+    SLOT_DETAIL_SELL, SLOT_HW, SLOT_QUOTE, SLOT_REG, SLOT_SELL_URL, build_arkhai_blocks,
 };
 #[cfg(not(feature = "pack-work-markets"))]
-use cloak_ui_kit::EmptyState;
-use cloak_ui_kit::UiSurface;
+use cloak_ui_kit::{EmptyState, UiSurface};
 #[cfg(feature = "pack-work-markets")]
-use cloak_ui_kit::{
-    Btn, ConfirmSheet, Format, InputCap, MetricStrip, NoticeTone, PostureBanner, Row, SectionTabs,
-};
+use cloak_ui_kit::{Format, InputCap, Row};
 #[cfg(feature = "pack-work-markets")]
-use gpui_kit::component::{
-    button::Button,
-    input::{InputEvent, InputState},
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 #[cfg(feature = "pack-work-markets")]
-use serde_json::{Value, json};
+use serde_json::json;
 #[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
 #[cfg(feature = "pack-work-markets")]
@@ -78,47 +72,6 @@ const IN_PH: [&str; 5] = [
     "Fulfillment UID (0x…), payer account, or contact handle (JSON or key=value)",
     "Target HTTPS registry or storefront URL for publishing listings",
 ];
-
-#[cfg(feature = "pack-work-markets")]
-#[derive(Clone)]
-struct StageP {
-    reference: String,
-    gpu: ArkhaiGpu,
-    gpu_count: u32,
-    hours: u32,
-    hourly_vm_cents: u64,
-    fees_cents: u64,
-}
-
-#[cfg(feature = "pack-work-markets")]
-#[derive(Clone)]
-enum Cmd {
-    Refresh,
-    ReconcileTab,
-    ManageId(bool),
-    Balances,
-    CreateWallet,
-    AddReg,
-    FetchListings,
-    RemoveReg(String),
-    Negotiate(ScmCatalogEntry),
-    Stage(StageP),
-    StageSell,
-    Route,
-    Extract,
-    DealDrawer(String, &'static str),
-    DismissDeal(String),
-    VerifyHw(String),
-    SettleSim(String),
-    InspectPlan(AlkahestDeal),
-    ArmClear(bool),
-    SaveDoorKey(ScmAgreementRecord),
-    AgAct(ScmAgreementRecord, &'static str),
-    SellerAct(&'static str),
-    ManageListing(ScmSellerListingRecord, &'static str),
-    ApproveProp(AgentDealProposal),
-    RejectProp(String),
-}
 
 #[cfg(not(feature = "pack-work-markets"))]
 #[derive(Default)]
@@ -188,7 +141,7 @@ default_struct! {
         api_credit_quantity: u64 = 100,
         offering: Off = Off::Vm,
         sell_mechanisms: Vec<Mech> = vec![Mech::AlkahestV1],
-        sub_tab: ArkhaiSubTab = ArkhaiSubTab::Market,
+        sub_tab: ArkhaiTab = ArkhaiTab::Market,
         pub(super) snapshot: LiveLoadState<ArkhaiSnapshot> = LiveLoadState::NotLoaded,
         orderbook: LiveLoadState<LiveOrderbookSnapshot> = LiveLoadState::NotLoaded,
         domain_filter: Option<Dom>,
@@ -249,113 +202,71 @@ impl ArkhaiUiState {
 }
 
 #[cfg(feature = "pack-work-markets")]
-struct Rows {
-    items: Vec<AnyElement>,
-}
-
-#[cfg(feature = "pack-work-markets")]
-impl Rows {
-    fn new() -> Self {
-        Self { items: Vec::new() }
-    }
-
-    fn push(&mut self, el: impl IntoElement) {
-        self.items.push(el.into_any_element());
-    }
-
-    fn kv(
-        &mut self,
-        t: impl Into<SharedString>,
-        d: impl Into<SharedString>,
-        v: impl Into<SharedString>,
-        cx: &App,
-    ) {
-        self.items.push(Row::kv_sub(t, d, v, cx));
-    }
-
-    fn sub(
-        &mut self,
-        t: impl Into<SharedString>,
-        d: impl Into<SharedString>,
-        r: impl IntoElement,
-        cx: &App,
-    ) {
-        self.items.push(Row::sub(t, d, r, cx));
-    }
-
-    fn fld(&mut self, l: &'static str, id: &'static str, inp: &Entity<InputState>, cx: &App) {
-        self.items.push(Row::input(l, "", id, inp, false, cx));
-    }
-
-    fn sel(&mut self, id: impl Into<SharedString>, t: &'static str, v: String, cx: &App) {
-        self.items.push(Row::selectable(id, t, v, true, div(), cx));
-    }
-
-    fn finish(self, id: &'static str, cx: &App) -> AnyElement {
-        UiSurface::group_rows(id, self.items, cx).into_any_element()
-    }
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn ch<T: Copy + PartialEq + 'static>(
-    spec: (&'static str, &[(T, &'static str)], T),
-    set: fn(&mut ArkhaiUiState, T),
-    cx: &mut Cx,
-) -> Div {
-    SectionTabs::view_choices(
-        spec.0,
-        spec.1,
-        spec.2,
-        move |v: &mut WorkWorkbenchView, val, cx| {
-            set(&mut v.arkhai, val);
-            cx.notify();
-        },
-        cx,
-    )
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn btn(id: impl Into<ElementId>, l: &'static str, dis: bool, cmd: Cmd, cx: &mut Cx) -> Button {
-    Btn::view(
-        id,
-        l,
-        Btn::Ghost,
-        dis,
-        move |v: &mut WorkWorkbenchView, cx| v.exec(cmd.clone(), cx),
-        cx,
-    )
-}
-
-#[cfg(feature = "pack-work-markets")]
-fn pri(id: impl Into<ElementId>, l: &'static str, dis: bool, cmd: Cmd, cx: &mut Cx) -> Button {
-    Btn::v_primary(
-        id,
-        l,
-        dis,
-        move |v: &mut WorkWorkbenchView, cx| v.exec(cmd.clone(), cx),
-        cx,
-    )
-}
-
-#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
-    fn exec(&mut self, cmd: Cmd, cx: &mut Cx) {
-        use Cmd::*;
+    fn exec_arkhai_cmd(&mut self, cmd: ArkhaiCmd, _w: &mut Window, cx: &mut Cx) {
+        use ArkhaiCmd::*;
         match cmd {
+            SetTab(t) => self.set_tab(t, cx),
+            SetLive(live) => {
+                self.edit_j(cx, |j| j.update_config(None, Some(live), None, None));
+            }
+            SetNet(net) => {
+                self.edit_j(cx, |j| j.update_config(Some(net), None, None, None));
+            }
             Refresh => self.load_arkhai_snapshot(cx),
             ReconcileTab => self.batch_reconcile_active_tab(cx),
             ManageId(rot) => self.manage_id(rot, cx),
             Balances => self.check_balances(cx),
             CreateWallet => self.create_wallet(cx),
+            SetDomain(d) => {
+                self.arkhai.domain_filter = d;
+                cx.notify();
+            }
             AddReg => self.add_registry(cx),
             FetchListings => self.fetch_listings(cx),
             RemoveReg(url) => {
                 self.edit_j(cx, |j| j.remove_registry(&url));
                 self.arkhai.orderbook = LiveLoadState::NotLoaded;
             }
+            SetMech(m) => {
+                self.arkhai.mechanism = m;
+                cx.notify();
+            }
+            SetShape(s) => {
+                self.arkhai.shape = s;
+                cx.notify();
+            }
+            SetHours(h) => {
+                self.arkhai.router_hours = h;
+                self.arkhai.route = None;
+                cx.notify();
+            }
+            ToggleRecurring => {
+                self.arkhai.recurring = !self.arkhai.recurring;
+                cx.notify();
+            }
+            SetStop(s) => {
+                self.arkhai.stop_rule = s;
+                cx.notify();
+            }
+            SetCredits(q) => {
+                self.arkhai.api_credit_quantity = q;
+                cx.notify();
+            }
             Negotiate(e) => self.negotiate(&e, cx),
             Stage(p) => self.stage_deal(p, cx),
-            StageSell => self.stage_sell_deal(cx),
+            SetVram(v) => {
+                self.arkhai.router_vram_gb = v;
+                self.run_router(cx);
+            }
+            TogglePrivateWeights => {
+                self.arkhai.router_private_weights = !self.arkhai.router_private_weights;
+                self.run_router(cx);
+            }
+            ToggleDedicatedVm => {
+                self.arkhai.router_dedicated_vm = !self.arkhai.router_dedicated_vm;
+                self.run_router(cx);
+            }
             Route => self.run_router(cx),
             Extract => self.extract_quotes(cx),
             DealDrawer(id, op) => self.open_arkhai_deal_drawer(&id, op, cx),
@@ -367,9 +278,43 @@ impl WorkWorkbenchView {
                 self.edit_j(cx, |j| j.settle_or_reclaim(&id, "settle", Utc::now()));
             }
             InspectPlan(d) => self.inspect_plan(&d, cx),
-            ArmClear(on) => self.arm_clear(on, cx),
+            ArmClear(on) => {
+                self.arkhai.confirming_clear_deals = on;
+                cx.notify();
+            }
+            ConfirmClear => self.confirm_clear(cx),
             SaveDoorKey(ag) => self.save_door_key(ag, cx),
             AgAct(ag, op) => self.ag_act(ag, op, cx),
+            SetSellGpu(g) => {
+                self.arkhai.sell_gpu = g;
+                cx.notify();
+            }
+            SetSellHours(h) => {
+                self.arkhai.sell_hours = h;
+                cx.notify();
+            }
+            SetSellBounty(b) => {
+                self.arkhai.sell_bounty_cents = b;
+                cx.notify();
+            }
+            StageSell => self.stage_sell_deal(cx),
+            SetSellApi(api) => {
+                self.arkhai.offering = pick(api, Off::ApiCredits, Off::Vm);
+                cx.notify();
+            }
+            SetOffering(o) => {
+                self.arkhai.offering = o;
+                cx.notify();
+            }
+            ToggleSellMech(m) => {
+                let vs = &mut self.arkhai.sell_mechanisms;
+                if vs.contains(&m) {
+                    vs.retain(|k| *k != m);
+                } else {
+                    vs.push(m);
+                }
+                cx.notify();
+            }
             SellerAct(op) => self.seller_act(op, cx),
             ManageListing(l, op) => self.manage_listing(l, op, cx),
             ApproveProp(p) => {
@@ -529,7 +474,7 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn set_tab(&mut self, tab: ArkhaiSubTab, cx: &mut Cx) {
+    fn set_tab(&mut self, tab: ArkhaiTab, cx: &mut Cx) {
         if self.arkhai.sub_tab != tab {
             self.arkhai.clear_inputs();
             self.arkhai.contact_reveal = None;
@@ -585,29 +530,6 @@ impl WorkWorkbenchView {
             apply,
             cx,
         );
-    }
-
-    fn set_live(&mut self, live: bool, cx: &mut Cx) {
-        self.edit_j(cx, |j| j.update_config(None, Some(live), None, None));
-    }
-
-    fn set_net(&mut self, net: ArkhaiNetwork, cx: &mut Cx) {
-        self.edit_j(cx, |j| j.update_config(Some(net), None, None, None));
-    }
-
-    fn set_vram(&mut self, v: u32, cx: &mut Cx) {
-        self.arkhai.router_vram_gb = v;
-        self.run_router(cx);
-    }
-
-    fn toggle_pw(&mut self, cx: &mut Cx) {
-        self.arkhai.router_private_weights = !self.arkhai.router_private_weights;
-        self.run_router(cx);
-    }
-
-    fn toggle_vm(&mut self, cx: &mut Cx) {
-        self.arkhai.router_dedicated_vm = !self.arkhai.router_dedicated_vm;
-        self.run_router(cx);
     }
 
     fn add_registry(&mut self, cx: &mut Cx) {
@@ -809,7 +731,7 @@ impl WorkWorkbenchView {
             .edit_j(cx, |j| j.create_deal(req, Utc::now()))
             .is_some()
         {
-            self.set_tab(ArkhaiSubTab::Deals, cx);
+            self.set_tab(ArkhaiTab::Deals, cx);
             let m = pick(live, net.label(), "simulation");
             self.succeed(
                 format!("Deal staged for {m}. Review & Lock to continue."),
@@ -859,95 +781,27 @@ impl WorkWorkbenchView {
         if !deal.live_broadcast {
             return Ok(row);
         }
-        let now = Utc::now();
-        verify_pin(deal, "Escrow")?;
         let cfg = &self
             .arkhai
             .snapshot
             .loaded()
             .ok_or("Refresh Arkhai first.")?
             .config;
-        if !cfg.live_mode || cfg.network != deal.network {
-            return Err(format!(
-                "Select Live and {} for this deal.",
-                deal.network.label()
-            ));
-        }
-        let addr = self
-            .arkhai
-            .wallet_address
-            .as_deref()
-            .ok_or("Create the dedicated Arkhai wallet in Market first.")?;
-        let dig =
-            cloak_core::jcs::sha256_prefixed_jcs(deal).map_err(|_| "Cannot verify deal terms.")?;
-        let notes = &mut row.detail_notes;
-        notes.extend([
-            ("Signing wallet".into(), addr.into()),
-            ("Deal SHA-256".into(), dig),
-        ]);
-        let dl =
-            dl_past(&deal.terms.reclaim_deadline_utc, now).ok_or("Invalid reclaim deadline.")?;
-        if op == "arkhai.erc7730_arbitrate.v3" {
-            let arb = deal
-                .network
-                .arbiter_address(deal.arbiter_kind)
-                .ok_or("Unknown arbiter.")?;
-            let msg =
-                "Paste 0x fulfillment UID (32 bytes) in the input field above to release escrow.";
-            let ful = self
-                .arkhai
-                .pending_fulfillment_uid
-                .as_deref()
-                .and_then(uid)
-                .ok_or(msg)?;
-            let esc = deal
-                .escrow_uid
-                .as_deref()
-                .and_then(uid)
-                .ok_or("Reconcile to find the escrow UID.")?;
-            notes.extend([
-                ("Action".into(), "Approve & Release".into()),
-                ("Arbiter".into(), arb.into()),
-                ("Fulfillment UID".into(), ful.into()),
-                ("Escrow UID".into(), esc.into()),
-            ]);
-        } else {
-            let rec = op == "arkhai.erc7730_reclaim.v3";
-            if dl != rec {
-                return Err("Check the deadline and reconcile this deal first.".into());
-            }
-            let dir = self.data_dir().ok_or("Profile unavailable.")?;
-            let pos = arkhai_live_policy_snapshot(
-                &dir,
-                s.security_profile,
-                s.offline_session_enforced,
-                now,
-            )
-            .map_err(|_| "Refresh the current privacy settings.")?;
-            let act = pick(rec, "reclaim", "lock");
-            let prev = build_arkhai_clear_sign_preview(deal, act, Some(addr), &pos, now)
-                .map_err(|e| e.to_string())?;
-            for st in prev.steps {
-                notes.extend([
-                    (st.step_label, st.contract_address),
-                    ("Method".into(), st.method_signature),
-                    ("Selector".into(), st.selector_hex),
-                    ("Calldata SHA-256".into(), st.calldata_sha256),
-                ]);
-                notes.extend(st.fields.into_iter().map(|f| (f.label, f.value)));
-            }
-        }
-        // The shared drawer truncates each value at 44 characters.
-        for (lbl, val) in std::mem::take(notes) {
-            let mut ch = val.chars();
-            for i in 0.. {
-                let p: String = ch.by_ref().take(42).collect();
-                if p.is_empty() {
-                    break;
-                }
-                notes.push((pick(i == 0, lbl.clone(), "continued".into()), p));
-            }
-        }
+        let dir = self.data_dir();
+        let inp = DealReviewInput {
+            deal,
+            op,
+            live_mode: cfg.live_mode,
+            cfg_network: cfg.network,
+            wallet_address: self.arkhai.wallet_address.as_deref(),
+            pending_fulfillment_uid: self.arkhai.pending_fulfillment_uid.as_deref(),
+            data_dir: dir.as_deref(),
+            security_profile: s.security_profile,
+            offline_session_enforced: s.offline_session_enforced,
+            now: Utc::now(),
+        };
+        row.detail_notes =
+            build_live_deal_review_notes(&inp, std::mem::take(&mut row.detail_notes))?;
         Ok(row)
     }
 
@@ -1209,11 +1063,6 @@ impl WorkWorkbenchView {
         self.succeed(m, cx);
     }
 
-    fn arm_clear(&mut self, on: bool, cx: &mut Cx) {
-        self.arkhai.confirming_clear_deals = on;
-        cx.notify();
-    }
-
     fn confirm_clear(&mut self, cx: &mut Cx) {
         if !self.arkhai.confirming_clear_deals {
             return;
@@ -1237,111 +1086,37 @@ impl WorkWorkbenchView {
         self.arkhai
             .snapshot
             .loaded()
-            .and_then(|s| s.config.registries.iter().find(|r| r.url == url))
-            .map(|r| r.pinned_principals.clone())
+            .map(|s| registry_pins(s, url))
             .unwrap_or_default()
     }
 
     fn save_ag(&mut self, mut ag: ScmAgreementRecord, cx: &mut Cx) {
         ag.updated_at_utc = Utc::now().to_rfc3339();
         if self.edit_j(cx, |j| j.upsert_agreement(ag)).is_some() {
-            self.set_tab(ArkhaiSubTab::Deals, cx);
+            self.set_tab(ArkhaiTab::Deals, cx);
             self.succeed("Storefront agreement updated.", cx);
         }
     }
 
-    fn negotiate(&mut self, e: &ScmCatalogEntry, cx: &mut Cx) {
+    fn negotiate(&mut self, entry: &ScmCatalogEntry, cx: &mut Cx) {
         let a = &self.arkhai;
         let Some(snap) = a.snapshot.loaded() else {
             return;
         };
-        let raw = a.val(In::Detail);
-        let opts = serde_json::from_str::<Value>(raw).unwrap_or_default();
-        let fb = opts["storefront_url"].as_str().unwrap_or(raw);
-        let Some(url) = pub_url(e.storefront_url.as_deref().unwrap_or(fb)) else {
-            let m = "Paste the storefront HTTPS URL in the storefront field above.";
-            return self.fail(m, cx);
-        };
-        let mech = a.mechanism;
-        let net = snap.config.network;
-        if mech == Mech::AlkahestV1 && !net.live_escrow_supported() {
-            return self.fail("Select Ethereum or Base Sepolia for Alkahest.", cx);
-        }
-        let api = e.domain_kind == Dom::ApiCredits;
-        let qty = a.api_credit_quantity;
-        let shape = if api {
-            (None, None, None)
-        } else {
-            a.shape
-                .map(|(c, r, d)| (Some(c), Some(r), Some(d)))
-                .unwrap_or((e.vcpu_count, e.ram_gb, e.disk_gb))
-        };
-        let opt = vs(&opts, &["option_id"]).unwrap_or_else(|| mech.wire_id().into());
-        let payer = (mech == Mech::ArkhaiPaymentsV1)
-            .then(|| {
-                vs(&opts, &["payer_account"])
-                    .or_else(|| raw.strip_prefix("payer_account=").map(str::to_owned))
-                    .or_else(|| {
-                        (!raw.is_empty() && !raw.starts_with(['{', '[']) && !raw.contains("://"))
-                            .then(|| raw.to_owned())
-                    })
-            })
-            .flatten();
-        let reference = if api {
-            format!("{} · {qty} API credits", e.reference)
-        } else {
-            e.reference.clone()
-        };
-        let hrs = a.router_hours.min(e.max_hours.max(1));
-        let recur = !api && a.recurring && e.offering_mode == Off::Vm;
-        let mut ag = ScmAgreementRecord {
-            agreement_id: nid(),
-            request_id: nid(),
-            listing_id: e.listing_id.clone(),
-            reference,
-            storefront_url: url,
-            domain_kind: e.domain_kind,
-            mechanism: mech,
-            stage: Stage::Negotiating,
-            vcpu_count: shape.0,
-            ram_gb: shape.1,
-            disk_gb: shape.2,
-            duration_hours: hrs,
-            recurring_prepaid: recur,
+        let draft = NegotiateDraftInput {
+            entry,
+            snap,
+            raw_detail: a.val(In::Detail),
+            mechanism: a.mechanism,
+            shape: a.shape,
+            router_hours: a.router_hours,
+            recurring: a.recurring,
             stop_rule: a.stop_rule,
-            negotiation_id: None,
-            agreed_amount_display: None,
-            obligation_ref: None,
-            reservation_id: None,
-            api_base_url: None,
-            door_provider_id: None,
-            contact_redacted: false,
-            last_status_note: None,
-            updated_at_utc: Utc::now().to_rfc3339(),
+            api_credit_quantity: a.api_credit_quantity,
         };
-        if let Some(old) = snap.agreements.iter().find(|o| {
-            o.negotiation_id.is_none()
-                && o.domain_kind == ag.domain_kind
-                && o.listing_id == ag.listing_id
-                && o.storefront_url == ag.storefront_url
-                && o.mechanism == mech
-                && o.reference == ag.reference
-                && (api || o.duration_hours == hrs)
-                && o.recurring_prepaid == recur
-                && (api || o.stop_rule == ag.stop_rule)
-                && (o.vcpu_count, o.ram_gb, o.disk_gb) == shape
-        }) {
-            ag = old.clone();
-        }
-        let pins = self.pins(&ag.storefront_url);
-        let req = NegotiateRequest {
-            ag,
-            pins,
-            opt,
-            net,
-            opts,
-            payer,
-            api_credit_quantity: api.then_some(qty),
+        let req = match build_negotiate_request(&draft) {
+            Ok(r) => r,
+            Err(e) => return self.fail(e, cx),
         };
         let go = move |n: Net| n.negotiate_new(req);
         self.spawn_net("Requesting terms…", true, go, Self::save_ag, cx);
@@ -1441,919 +1216,132 @@ impl WorkWorkbenchView {
         let Some(snap) = a.snapshot.loaded() else {
             return;
         };
-        let url = pub_url(a.val(In::Sell));
-        if url.is_none() && (act != "draft" || !a.val(In::Sell).is_empty()) {
-            let m = "Enter a public HTTPS registry or storefront URL without a query.";
-            return self.fail(m, cx);
-        }
-        if a.sell_mechanisms.is_empty() {
-            return self.fail("Choose a settlement option.", cx);
-        }
-        let api = a.offering == Off::ApiCredits;
-        let gpu = a.sell_gpu.as_str();
-        let target_url = url.unwrap_or_default();
-        let mut l = snap
-            .seller_listings
-            .iter()
-            .find(|x| {
-                x.status == LSt::Draft
-                    && (x.target_url == target_url || x.target_url.is_empty())
-                    && x.offering_mode == a.offering
-                    && x.mechanisms == a.sell_mechanisms
-                    && (api || x.gpu_model.as_deref() == Some(gpu))
-            })
-            .cloned()
-            .unwrap_or_else(|| ScmSellerListingRecord {
-                local_id: nid(),
-                remote_listing_id: None,
-                request_id: nid(),
-                target_url: String::new(),
-                domain_kind: pick(api, Dom::ApiCredits, Dom::Compute),
-                offering_mode: a.offering,
-                title: if api {
-                    "API Credits".into()
-                } else {
-                    format!("{gpu} {}", off_name(a.offering))
-                },
-                gpu_model: (!api).then(|| gpu.to_owned()),
-                gpu_count: u32::from(!api),
-                hourly_cents: pick(api, 0, a.sell_gpu.reference_hourly_cents_per_gpu()),
-                mechanisms: a.sell_mechanisms.clone(),
-                status: LSt::Draft,
-                updated_at_utc: Utc::now().to_rfc3339(),
-            });
-        l.target_url = target_url;
-        if act == "draft" {
-            return self.save_listing(l, cx);
-        }
-        let raw = a.val(In::Detail);
-        let Ok(extra) = serde_json::from_str::<Value>(pick(raw.is_empty(), "{}", raw)) else {
-            return self.fail("Enter seller details as JSON or leave the field empty.", cx);
+        let built = build_seller_listing_input(
+            snap,
+            a.val(In::Sell),
+            a.val(In::Detail),
+            a.offering,
+            a.sell_gpu,
+            &a.sell_mechanisms,
+            act,
+        );
+        let input = match built {
+            Ok(v) => v,
+            Err(e) => return self.fail(e, cx),
         };
-        if !extra.is_object()
-            || extra
-                .get("settlement_options")
-                .is_some_and(|v| !v.is_array())
-        {
-            let m = "Use a JSON object with an optional settlement_options array.";
-            return self.fail(m, cx);
-        }
-        let pins = self.pins(&l.target_url);
+        let Some((extra, pins)) = input.publish else {
+            return self.save_listing(input.listing, cx);
+        };
         let reg = act == "publish";
-        let go = move |n: Net| n.publish(l, reg, extra, pins);
+        let go = move |n: Net| n.publish(input.listing, reg, extra, pins);
         self.spawn_net("Publishing listing…", true, go, Self::save_listing, cx);
     }
 
-    fn manage_listing(&mut self, mut l: ScmSellerListingRecord, act: &'static str, cx: &mut Cx) {
+    fn manage_listing(&mut self, l: ScmSellerListingRecord, act: &'static str, cx: &mut Cx) {
         let Some(id) = l.remote_listing_id.clone() else {
             return;
         };
         let pins = self.pins(&l.target_url);
-        let go = move |n: Net| async move {
-            let sg = n.signer()?;
-            let peer = n.peer(&l.target_url, &pins);
-            let res = mutate_storefront_listing(&sg, &peer, &id, act, n.tr()).await?;
-            if res["ok"] == false {
-                return Err(ArkhaiError::coded(
-                    "listing_unchanged",
-                    "Listing unchanged.",
-                ));
-            }
-            l.status = match act {
-                "pause" => LSt::Paused,
-                "resume" => LSt::Published,
-                _ => LSt::Closed,
-            };
-            Ok(l)
-        };
+        let go = move |n: Net| n.manage_listing(l, id, act, pins);
         self.spawn_net("Updating listing…", true, go, Self::save_listing, cx);
     }
-}
 
-#[cfg(feature = "pack-work-markets")]
-impl WorkWorkbenchView {
     pub(super) fn render_arkhai_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
-        use Cmd::*;
         let pos = self.arkhai_pos(s);
-        let top = panel_header("Arkhai SCM", pos.block_reason.unwrap_or(pos.summary), cx);
+        let subtitle = pos.block_reason.unwrap_or(pos.summary);
         let Some(snap) = self.arkhai.snapshot.loaded() else {
+            let top = panel_header("Arkhai SCM", subtitle, cx);
             let sub = "Read saved terms, wallet address and proposals without connecting.";
             let err = ("arkhai", "Could not read Arkhai records");
             let t = ("Local deals and listings", sub);
-            let ld = Self::load_arkhai_snapshot;
-            return snapshot_prompt(top, &self.arkhai.snapshot, err, t, (None, None), ld, cx);
+            return snapshot_prompt(
+                top,
+                &self.arkhai.snapshot,
+                err,
+                t,
+                (None, None),
+                Self::load_arkhai_snapshot,
+                cx,
+            );
         };
         if self.arkhai.inputs.is_empty() {
-            return top;
+            return panel_header("Arkhai SCM", subtitle, cx);
         }
-        let body = match self.arkhai.sub_tab {
-            ArkhaiSubTab::Market => self.market_tab(snap, s, cx),
-            ArkhaiSubTab::Deals => self.deals_tab(snap, s, cx),
-            ArkhaiSubTab::Sell => self.sell_tab(snap, s, cx),
-            ArkhaiSubTab::Agents => self.agents_tab(snap, s, cx),
+        let a = &self.arkhai;
+        let orderbook = match &a.orderbook {
+            LiveLoadState::NotLoaded => OrderbookView::NotLoaded,
+            LiveLoadState::Error { reason } => OrderbookView::Error(reason.as_str()),
+            LiveLoadState::Loaded(b) => OrderbookView::Loaded(b),
         };
-        let dis = s.locked || self.arkhai.net_slot.busy;
-        let tabs = choice_set(
-            "arkhai-subtab",
-            ArkhaiSubTab::ITEMS,
-            self.arkhai.sub_tab,
-            Self::set_tab,
-            cx,
-        );
-        let md = choice_set(
-            "arkhai-mode",
-            MODES,
-            snap.config.live_mode,
-            Self::set_live,
-            cx,
-        );
-        let rf = btn("arkhai-load-snapshot", "Refresh", false, Refresh, cx);
-        let rec = btn("arkhai-batch-reconcile", "Reconcile", dis, ReconcileTab, cx);
-        let bar = UiSurface::bar()
-            .gap_1p5()
-            .child(tabs)
-            .child(md)
-            .child(rf)
-            .child(rec);
-        let tr = format!("{} tracked", snap.deals.len());
-        let fl = format!(
-            "{} pending transactions",
-            snap.action_graph.in_flight_tx_count
-        );
-        let m = [
-            count_metric("Active Escrows", snap.active_deal_count, tr),
-            count_metric("Reclaimable", snap.reclaimable_deal_count, fl),
-            count_metric(
-                "Agent Proposals",
-                snap.pending_proposal_count,
-                "Awaiting review",
-            ),
+        let inp = ArkhaiViewInput {
+            locked: s.locked,
+            net_busy: a.net_slot.busy,
+            posture_subtitle: subtitle,
+            sub_tab: a.sub_tab,
+            snap,
+            orderbook,
+            wallet_address: a.wallet_address.as_deref(),
+            wallet_status: a.wallet_status.as_ref(),
+            wallet_error: a.wallet_error.as_deref(),
+            domain_filter: a.domain_filter,
+            mechanism: a.mechanism,
+            stop_rule: a.stop_rule,
+            shape: a.shape,
+            recurring: a.recurring,
+            api_credit_quantity: a.api_credit_quantity,
+            router_vram_gb: a.router_vram_gb,
+            router_hours: a.router_hours,
+            router_private_weights: a.router_private_weights,
+            router_dedicated_vm: a.router_dedicated_vm,
+            route: a.route.as_ref(),
+            extraction: a.extraction.as_ref(),
+            contact_reveal: a.contact_reveal.as_ref().map(|z| z.as_str()),
+            pending_api_token_ids: a.pending_api_tokens.keys().map(String::as_str).collect(),
+            confirming_clear_deals: a.confirming_clear_deals,
+            sell_gpu: a.sell_gpu,
+            sell_hours: a.sell_hours,
+            sell_bounty_cents: a.sell_bounty_cents,
+            offering: a.offering,
+            sell_mechanisms: &a.sell_mechanisms,
+            sell_url_val: a.val(In::Sell),
+        };
+        let blocks = build_arkhai_blocks(&inp);
+        let ins: [Entity<InputState>; 5] = [
+            a.inp(In::Reg).clone(),
+            a.inp(In::Quote).clone(),
+            a.inp(In::Hw).clone(),
+            a.inp(In::Detail).clone(),
+            a.inp(In::Sell).clone(),
         ];
-        let mn = pick(
-            snap.config.live_mode,
-            "Live escrow requires system confirmation.",
-            "Sim applies only to staged escrow.",
-        );
-        let note = format!("{mn} Storefront actions use the selected service.");
-        let nets = choice_set("arkhai-net", NETS, snap.config.network, Self::set_net, cx);
-        top.child(bar)
-            .child(nets)
-            .child(UiSurface::quiet(note, cx))
-            .child(body)
-            .child(MetricStrip::tuples(m, cx))
-    }
-
-    fn market_tab(&self, snap: &ArkhaiSnapshot, s: &AppSession, cx: &mut Cx) -> AnyElement {
-        use Cmd::*;
-        let a = &self.arkhai;
-        let busy = s.locked || a.net_slot.busy;
-        let blk = busy || !snap.posture.allowed;
-        let mut r = Rows::new();
-        let (sub, bid, blbl, rot) = match &snap.buyer_identity {
-            Some(id) => {
-                let p = Format::end_truncate(&id.principal, 34);
-                (
-                    format!("{p} · No chain wallet needed for SCM v0.5.0"),
-                    "arkhai-rotate-id",
-                    "Rotate ID",
-                    true,
-                )
-            }
-            None => {
-                let u = DEFAULT_ARKHAI_WEBAPP_LOGIN_URL;
-                (
-                    format!("Create an ID to negotiate or publish · {u}"),
-                    "arkhai-create-id",
-                    "Create Ed25519 ID",
-                    false,
-                )
-            }
-        };
-        let id_b = btn(bid, blbl, busy, ManageId(rot), cx);
-        r.sub("Marketplace Identity", sub, id_b, cx);
-        let wt = "Dedicated Arkhai Wallet";
-        if let Some(err) = &a.wallet_error {
-            r.kv(wt, err.clone(), "Unavailable", cx);
-        } else if let Some(addr) = &a.wallet_address {
-            let st = a.wallet_status.as_ref().map_or_else(
-                || snap.config.network.label().to_owned(),
-                |w| {
-                    let (e, u, al) = (
-                        &w.eth_balance_display,
-                        &w.usdc_balance_display,
-                        &w.usdc_allowance_display,
-                    );
-                    format!("Gas {e} · {u} · USDC allowance {al}")
-                },
-            );
-            r.sel("arkhai-address", wt, addr.clone(), cx);
-            let b = btn("arkhai-balances", "Check Balances", blk, Balances, cx);
-            r.sub("ETH and USDC", st, b, cx);
-        } else {
-            let b = btn(
-                "arkhai-wallet",
-                "Create Arkhai Wallet",
-                s.locked,
-                CreateWallet,
-                cx,
-            );
-            r.sub(wt, "Needed for live escrow.", b, cx);
-        }
-        r.fld("Registry URL", "arkhai-reg-in", a.inp(In::Reg), cx);
-        let regs = snap.config.effective_registries();
-        let book_s = match &a.orderbook {
-            LiveLoadState::NotLoaded if regs.is_empty() => DEFAULT_ARKHAI_REGISTRY_URL.into(),
-            LiveLoadState::NotLoaded => Format::plural(regs.len(), "registry", "registries"),
-            LiveLoadState::Error { reason } => format!("Orderbook error: {reason}"),
-            LiveLoadState::Loaded(b) => {
-                let cnt = b.catalog_entries.len().max(b.listings.len());
-                let n = Format::plural(cnt, "listing", "listings");
-                let src = Format::plural(b.descriptors.len().max(1), "registry", "registries");
-                let v = pick(b.protocol_version == 3, " · v3", "");
-                let di = Format::plural(b.dropped_injection_count, "injection", "injections");
-                let sc = Format::plural(b.scrubbed_secret_count, "secret", "secrets");
-                format!("{n} from {src}{v} (dropped {di}, scrubbed {sc}).")
-            }
-        };
-        let flt = a.domain_filter;
-        let strip = ch(("arkhai-domain", DOMS, flt), |a, d| a.domain_filter = d, cx);
-        let add = btn(
-            "arkhai-save-default-registry",
-            "Add Registry",
-            busy,
-            AddReg,
-            cx,
-        );
-        let live = pri(
-            "arkhai-fetch-listings",
-            "Fetch Live Listings",
-            blk,
-            FetchListings,
-            cx,
-        );
-        let ob_acts = UiSurface::row_wrap().child(strip).child(add).child(live);
-        r.sub("Live SCM Orderbook", book_s, ob_acts, cx);
-        for (rx, reg) in regs.iter().enumerate() {
-            let ttl = reg.label.as_ref().unwrap_or(&reg.url).clone();
-            let pin = pick(reg.pinned_principals.is_empty(), "unpinned", "v3 pinned");
-            let det = format!(
-                "{} · {pin}",
-                reg.schema_id.as_deref().unwrap_or("any domain")
-            );
-            let id = format!("arkhai-remove-reg-{rx}");
-            let b = btn(id, "Remove", busy, RemoveReg(reg.url.clone()), cx);
-            r.sub(ttl, det, b, cx);
-        }
-        self.push_market_opts(&mut r, cx);
-        if let Some(book) = a.orderbook.loaded() {
-            for e in &book.registry_errors {
-                r.kv("Registry", e.clone(), "Check URL", cx);
-            }
-            for (ix, e) in book.catalog_entries.iter().enumerate() {
-                if flt.is_some_and(|d| d != e.domain_kind) {
-                    continue;
-                }
-                let api = e.domain_kind == Dom::ApiCredits;
-                let ttl = if api {
-                    e.api_service_name
-                        .clone()
-                        .unwrap_or_else(|| e.reference.clone())
-                } else {
-                    let g = e
-                        .gpu_model
-                        .as_ref()
-                        .map_or_else(|| "CPU-only".into(), |m| format!("{} × {m}", e.gpu_count));
-                    format!("{} · {g}", e.reference)
-                };
-                let pr = e
-                    .asking_rate_display
-                    .clone()
-                    .or_else(|| {
-                        e.hourly_vm_cents
-                            .map(|v| format!("{}/h", format_usd_cents(v)))
-                    })
-                    .unwrap_or_else(|| "Ask for price".into());
-                let off = off_name(e.offering_mode);
-                let reg_s = e.region.as_deref().unwrap_or("global");
-                let ms = e.settlement_mechanisms.join(", ");
-                let su = e
-                    .storefront_url
-                    .as_deref()
-                    .unwrap_or("Enter a storefront URL above");
-                let det = format!("{off} · {reg_s} · {pr} · {ms} · {su}");
-                let mut acts = UiSurface::row_wrap();
-                if api || e.storefront_url.is_some() {
-                    let lbl = pick(api, "Buy Credits", "Negotiate");
-                    let dis = blk || snap.buyer_identity.is_none();
-                    let id = format!("arkhai-offer-{ix}");
-                    acts = acts.child(pri(id, lbl, dis, Negotiate(e.clone()), cx));
-                }
-                if !api
-                    && let (Some(gpu), Some(rate)) = (e.gpu_tier, e.hourly_vm_cents)
-                    && e.gpu_count > 0
-                {
-                    let p = StageP {
-                        reference: e.reference.clone(),
-                        gpu,
-                        gpu_count: e.gpu_count,
-                        hours: a.router_hours.min(e.max_hours.max(1)),
-                        hourly_vm_cents: rate,
-                        fees_cents: e.fees_cents,
-                    };
-                    let id = format!("arkhai-stage-listing-{ix}");
-                    acts = acts.child(btn(id, "Stage Deal", s.locked, Stage(p), cx));
-                }
-                r.sub(ttl, det, acts, cx);
-            }
-        }
-        let pw = a.router_private_weights;
-        let vm = a.router_dedicated_vm;
-        let vr = a.router_vram_gb;
-        let hr = a.router_hours;
-        let v_c = choice_set("arkhai-vram", VRAMS, vr, Self::set_vram, cx);
-        let t_pw = Btn::v_toggle(
-            "arkhai-router-private",
-            "Private Weights",
-            pw,
-            Self::toggle_pw,
-            cx,
-        );
-        let t_vm = Btn::v_toggle(
-            "arkhai-router-dedicated",
-            "Dedicated VM",
-            vm,
-            Self::toggle_vm,
-            cx,
-        );
-        let r_b = pri("arkhai-run-router", "Route Intent", false, Route, cx);
-        let r_acts = UiSurface::row_wrap()
-            .child(v_c)
-            .child(t_pw)
-            .child(t_vm)
-            .child(r_b);
-        let pws = pick(pw, "On", "Off");
-        let vms = pick(vm, "On", "Off");
-        let r_sub = format!("{vr} GB VRAM · {hr} h · Private weights: {pws} · Dedicated VM: {vms}");
-        let q_sub = a.extraction.as_ref().map_or_else(
-            || "Leave empty to try sample quotes. Quotes stay on this device.".into(),
-            |ex| {
-                let n = Format::plural(ex.rows.len(), "quote", "quotes");
-                let sc = Format::plural(ex.scrubbed_count, "secret", "secrets");
-                let inj = pick(ex.injection_flagged, "Flagged", "Clean");
-                format!("{n} extracted · {sc} scrubbed · injection: {inj}")
-            },
-        );
-        let ex_b = btn(
-            "arkhai-extract-quotes",
-            "Scrub & Extract",
-            false,
-            Extract,
-            cx,
-        );
-        r.sub("Compare compute options", r_sub, r_acts, cx);
-        r.fld("Compute quotes", "arkhai-quote-in", a.inp(In::Quote), cx);
-        r.sub("Compare quotes locally", q_sub, ex_b, cx);
-        if let Some(rec) = &a.route {
-            let t = format!("Recommended: {}", rec.headline);
-            let cnt = format!("{} rails", rec.rails.len());
-            r.kv(t, rec.rationale.clone(), cnt, cx);
-            for c in &rec.rails {
-                let d = c
-                    .block_reason
-                    .clone()
-                    .unwrap_or_else(|| format!("{} · {}", c.privacy_posture, c.summary));
-                let t = format!("{}{}", c.title, pick(c.recommended, " ★", ""));
-                r.kv(t, d, pick(c.eligible, "Eligible", "Blocked"), cx);
-            }
-        }
-        if let Some(ex) = &a.extraction {
-            let fb = hr.max(1);
-            for (ix, q) in ex.rows.iter().enumerate() {
-                let (gpu_count, hours, hourly_vm_cents, fees_cents) =
-                    parse_canonical_arkhai_quote_line(&q.canonical_line)
-                        .unwrap_or_else(|| (1, fb, (q.total_cents / u64::from(fb)).max(1), 0));
-                let p = StageP {
-                    reference: q.reference.clone(),
-                    gpu: q.gpu,
-                    gpu_count,
-                    hours,
-                    hourly_vm_cents,
-                    fees_cents,
-                };
-                let ttl = gpu_ttl(&p.reference, p.gpu_count, p.gpu);
-                let sub = Format::end_truncate(&q.canonical_line, 72);
-                let id = format!("arkhai-stage-quote-{ix}");
-                r.sub(ttl, sub, btn(id, "Stage Deal", s.locked, Stage(p), cx), cx);
-            }
-        }
-        for pin in &snap.contracts {
-            let ro = verify_arkhai_contract(pin.chain_id, &pin.address, false).is_ok();
-            let rw = verify_arkhai_contract(pin.chain_id, &pin.address, true).is_ok();
-            let b = pick(
-                ro && rw,
-                "Verified R/W",
-                pick(ro, "Verified RO", "Unpinned"),
-            );
-            let t = format!("{} (chain {})", pin.name, pin.chain_id);
-            let addr = Format::end_truncate(&pin.address, 44);
-            let d = format!("{addr} · {}", arkhai_evidence_label(pin.evidence_state));
-            r.kv(t, d, b, cx);
-        }
-        r.finish("arkhai-market-group", cx)
-    }
-
-    fn push_market_opts(&self, r: &mut Rows, cx: &mut Cx) {
-        let a = &self.arkhai;
-        let set_h = |a: &mut ArkhaiUiState, h| {
-            a.router_hours = h;
-            a.route = None;
-        };
-        let set_r = |v: &mut Self, cx: &mut Cx| {
-            v.arkhai.recurring = !v.arkhai.recurring;
-            cx.notify();
-        };
-        let s = ch(
-            ("arkhai-settlement", MECHS, a.mechanism),
-            |a, m| a.mechanism = m,
-            cx,
-        );
-        let sh = ch(("arkhai-shape", SHAPES, a.shape), |a, v| a.shape = v, cx);
-        let hr = ch(("arkhai-hours", HOURS, a.router_hours), set_h, cx);
-        let st = ch(
-            ("arkhai-stop", STOPS, a.stop_rule),
-            |a, v| a.stop_rule = v,
-            cx,
-        );
-        let tgl = Btn::v_toggle("arkhai-recurring", "Recurring VM", a.recurring, set_r, cx);
-        let qty = ch(
-            ("arkhai-quantity", CREDITS, a.api_credit_quantity),
-            |a, q| a.api_credit_quantity = q,
-            cx,
-        );
-        r.fld(
-            "Storefront URL or fiat payer account",
-            "arkhai-detail-in",
-            a.inp(In::Detail),
-            cx,
-        );
-        r.sub("Settlement", "Choose terms before negotiating.", s, cx);
-        r.sub("Compute", "vCPUs · RAM · disk", Btn::pair(sh, hr), cx);
-        r.sub(
-            "Prepaid VM",
-            "Choose when billing stops.",
-            Btn::pair(tgl, st),
-            cx,
-        );
-        r.sub("API credits", "Quantity to request", qty, cx);
-    }
-
-    fn deals_tab(&self, snap: &ArkhaiSnapshot, s: &AppSession, cx: &mut Cx) -> AnyElement {
-        use Cmd::*;
-        let a = &self.arkhai;
-        let mut r = Rows::new();
-        r.fld(
-            "Fulfillment UID, settlement escrow UID or contact details",
-            "arkhai-deal-detail-in",
-            a.inp(In::Detail),
-            cx,
-        );
-        r.fld("Hardware check", "arkhai-hw-in", a.inp(In::Hw), cx);
-        if let Some(rev) = &a.contact_reveal {
-            let b = PostureBanner::new(NoticeTone::InfoBlue, "Counterparty contact · session only")
-                .body(rev.as_str().to_owned())
-                .render(cx);
-            r.push(b);
-        }
-        if snap.deals.is_empty() {
-            let d = "Stage a deal from Market, Sell, or an Agent proposal to inspect ERC-7730 lock/reclaim.";
-            r.kv("No Arkhai Escrows Tracked", d, "0 deals", cx);
-        }
-        let now = Utc::now();
-        let lb = s.locked || a.net_slot.busy;
-        for (ix, deal) in snap.deals.iter().enumerate() {
-            let busy = lb || deal.needs_receipt() || deal.is_ended();
-            let off = deal.live_broadcast
-                && (!snap.posture.allowed
-                    || a.wallet_address.is_none()
-                    || !snap.config.live_mode
-                    || snap.config.network != deal.network);
-            let past = dl_past(&deal.terms.reclaim_deadline_utc, now);
-            let mut btns = UiSurface::row_wrap();
-            if let Some(op) = arkhai_deal_operation(deal) {
-                let (lbl, dis) = match op {
-                    "arkhai.erc7730_lock.v3" => ("Review & Lock", past != Some(false)),
-                    "arkhai.erc7730_reclaim.v3" => (
-                        "Review & Reclaim",
-                        deal.live_broadcast && past != Some(true),
+        render_view_blocks_with_slots(
+            blocks,
+            Self::exec_arkhai_cmd,
+            move |slot, cx| {
+                let (lbl, id, idx) = match slot {
+                    SLOT_REG => ("Registry URL", "arkhai-reg-in", In::Reg),
+                    SLOT_QUOTE => ("Compute quotes", "arkhai-quote-in", In::Quote),
+                    SLOT_HW => ("Hardware check", "arkhai-hw-in", In::Hw),
+                    SLOT_DETAIL_MARKET => (
+                        "Storefront URL or fiat payer account",
+                        "arkhai-detail-in",
+                        In::Detail,
                     ),
-                    _ => ("Release Escrow", false),
+                    SLOT_DETAIL_DEALS => (
+                        "Fulfillment UID, settlement escrow UID or contact details",
+                        "arkhai-deal-detail-in",
+                        In::Detail,
+                    ),
+                    SLOT_SELL_URL => ("Publish to", "arkhai-sell-url-in", In::Sell),
+                    SLOT_DETAIL_SELL => (
+                        "Optional capacity_source and settlement_options JSON",
+                        "arkhai-sell-detail-in",
+                        In::Detail,
+                    ),
+                    _ => return None,
                 };
-                let bid = format!("arkhai-deal-review-{ix}");
-                let cmd = DealDrawer(deal.deal_id.clone(), op);
-                btns = btns.child(pri(bid, lbl, busy || off || dis, cmd, cx));
-            }
-            let did = deal.deal_id.clone();
-            match deal.stage {
-                AlkahestStage::Demand
-                    if deal.approve_tx_hash.is_none()
-                        && deal.escrow_tx_hash.is_none()
-                        && deal.escrow_uid.is_none() =>
-                {
-                    let bid = format!("arkhai-deal-dismiss-{ix}");
-                    btns = btns.child(btn(bid, "Dismiss", busy, DismissDeal(did), cx));
-                }
-                AlkahestStage::EscrowLocked
-                | AlkahestStage::ArbiterCheck
-                | AlkahestStage::Disputed => {
-                    let bid = format!("arkhai-deal-hw-{ix}");
-                    let dis = busy || (deal.live_broadcast && deal.escrow_uid.is_none());
-                    btns = btns.child(pri(bid, "Verify Hardware", dis, VerifyHw(did), cx));
-                }
-                AlkahestStage::Fulfilled if !deal.live_broadcast => {
-                    let bid = format!("arkhai-deal-settle-{ix}");
-                    btns = btns.child(pri(bid, "Settle Sim", busy, SettleSim(did), cx));
-                }
-                _ => {}
-            }
-            let pid = format!("arkhai-deal-plan-{ix}");
-            btns = btns.child(btn(
-                pid,
-                "Node / Funding Plan",
-                false,
-                InspectPlan(deal.clone()),
-                cx,
-            ));
-            let out = match deal.settlement_outcome {
-                Some(AlkahestSettlementOutcome::ManualRequired) => " · Manual review (open)",
-                Some(AlkahestSettlementOutcome::Collected) => " · Collected (open)",
-                Some(AlkahestSettlementOutcome::Expired) => " · Ended: expired",
-                Some(AlkahestSettlementOutcome::Reclaimed) => " · Ended: reclaimed",
-                Some(AlkahestSettlementOutcome::Failed) => " · Ended: failed",
-                None => "",
-            };
-            let st = arkhai_stage_label(deal.stage);
-            let amt = format_usd_cents(deal.terms.total_cents);
-            let md = pick(deal.live_broadcast, "Live", "Sim");
-            let dl = Format::end_truncate(&deal.terms.reclaim_deadline_utc, 20);
-            let net_l = deal.network.label();
-            let mut sub = format!("{st} · {amt} ({md}) · {net_l} · deadline {dl}{out}");
-            if let Some(bs) = &deal.broadcast_status {
-                sub.push_str(&format!(" · {bs}"));
-            }
-            if deal.needs_receipt()
-                && let Some(h) = deal.latest_tx()
-            {
-                let lbl = pick(
-                    is_arkhai_deal_in_flight(deal),
-                    "Pending transaction",
-                    "Lock confirmed, waiting for escrow ID",
-                );
-                r.sel(format!("arkhai-pending-{ix}"), lbl, h.to_owned(), cx);
-            }
-            if off {
-                sub.push_str(
-                    " · Select Live, the matching network and an available Arkhai wallet.",
-                );
-            }
-            if let Some(u) = &deal.escrow_uid {
-                r.sel(format!("arkhai-uid-{ix}"), "Escrow UID", u.clone(), cx);
-            }
-            r.sub(deal_ttl(&deal.terms), sub, btns, cx);
-        }
-        for (ix, ag) in snap.agreements.iter().enumerate() {
-            r.push(self.ag_row(ix, ag, snap, cx));
-        }
-        let clr_dis = lb || in_use(snap) || (snap.deals.is_empty() && snap.proposals.is_empty());
-        if a.confirming_clear_deals {
-            let sub =
-                "Removes local deal and proposal history. This cannot undo a live transaction.";
-            let c1 = (
-                "arkhai-clear-deals-cancel",
-                "Cancel",
-                cx.listener(|t, _, _, cx| t.arm_clear(false, cx)),
-            );
-            let c2 = (
-                "arkhai-clear-deals-confirm",
-                "Confirm Clear",
-                Btn::Primary,
-                clr_dis,
-                cx.listener(|t, _, _, cx| t.confirm_clear(cx)),
-            );
-            let sh = ConfirmSheet::inline(
-                "arkhai-clear-deals-sheet",
-                NoticeTone::SecurityOrange,
-                "Confirm Clear Local Arkhai Journal",
-                Some(sub.into()),
-                c1,
-                c2,
-                cx,
-            );
-            r.push(sh);
-        } else {
-            let b = btn(
-                "arkhai-clear-deals-arm",
-                "Clear Local Deals",
-                clr_dis,
-                ArmClear(true),
-                cx,
-            );
-            r.sub("Clear Local Arkhai Journal", IN_USE_MSG, b, cx);
-        }
-        r.finish("arkhai-deals-group", cx)
-    }
-
-    fn ag_row(
-        &self,
-        ix: usize,
-        ag: &ScmAgreementRecord,
-        snap: &ArkhaiSnapshot,
-        cx: &mut Cx,
-    ) -> AnyElement {
-        let mut det = format!(
-            "{} · {:?} · {}",
-            ag.mechanism.label(),
-            ag.stage,
-            ag.storefront_url
-        );
-        if ag.domain_kind == Dom::Compute {
-            det.push_str(&format!(" · {} h", ag.duration_hours));
-            for (v, u) in [
-                (ag.vcpu_count, "vCPU"),
-                (ag.ram_gb, "GB RAM"),
-                (ag.disk_gb, "GB disk"),
-            ] {
-                if let Some(n) = v {
-                    det.push_str(&format!(" · {n} {u}"));
-                }
-            }
-            if ag.recurring_prepaid {
-                det.push_str(&format!(" · Prepaid · {:?}", ag.stop_rule));
-            }
-        }
-        for (k, id) in [
-            ("Obligation", &ag.obligation_ref),
-            ("Reservation", &ag.reservation_id),
-        ] {
-            if let Some(id) = id {
-                det.push_str(&format!(" · {k} {}", Format::end_truncate(id, 18)));
-            }
-        }
-        let notes = [
-            &ag.agreed_amount_display,
-            &ag.last_status_note,
-            &ag.api_base_url,
-            &ag.door_provider_id,
-        ];
-        for n in notes.into_iter().flatten() {
-            det.push_str(&format!(" · {n}"));
-        }
-        if ag.contact_redacted {
-            det.push_str(" · Contact deleted");
-        }
-        let mut acts = Vec::new();
-        if ag.negotiation_id.is_none() {
-            det.push_str(" · Retry the same offer in Market to recover the request.");
-        } else if ag.stage == Stage::Negotiating {
-            acts.extend([("accept", "Accept"), ("exit", "Exit")]);
-        } else if matches!(ag.stage, Stage::Accepted | Stage::Settling) {
-            acts.extend([("settle", "Settle"), ("recover", "Recover Status")]);
-        } else if ag.stage == Stage::Active {
-            acts.push(("recover", "Recover Status"));
-            if ag.recurring_prepaid {
-                acts.extend([("stop", "Stop VM"), ("lifecycle", "Lifecycle")]);
-            }
-        }
-        if ag.mechanism == Mech::ContactExchangeV1
-            && ag.obligation_ref.is_some()
-            && !ag.contact_redacted
-        {
-            acts.extend([
-                ("start", "Start Intro"),
-                ("read", "Read Contact"),
-                ("end", "End & Delete PII"),
-            ]);
-        }
-        if self
-            .arkhai
-            .pending_api_tokens
-            .contains_key(&ag.agreement_id)
-        {
-            acts.push(("save", "Save Key to Cloak Door"));
-        }
-        let btns = acts.into_iter().map(|(op, lbl)| {
-            let id = format!("arkhai-ag-{ix}-{op}");
-            let dis = self.arkhai.net_slot.busy
-                || (op != "save" && (!snap.posture.allowed || snap.buyer_identity.is_none()));
-            let cmd = if op == "save" {
-                Cmd::SaveDoorKey(ag.clone())
-            } else {
-                Cmd::AgAct(ag.clone(), op)
-            };
-            btn(id, lbl, dis, cmd, cx)
-        });
-        Row::sub(
-            ag.reference.clone(),
-            det,
-            UiSurface::row_wrap().children(btns),
+                Some(Row::input(lbl, "", id, &ins[idx as usize], false, cx))
+            },
             cx,
         )
-    }
-
-    fn sell_tab(&self, snap: &ArkhaiSnapshot, s: &AppSession, cx: &mut Cx) -> AnyElement {
-        let gpu = self.arkhai.sell_gpu;
-        let hrs = self.arkhai.sell_hours.max(1);
-        let rate = gpu.reference_hourly_cents_per_gpu();
-        let (tot, cap) = checked_escrow_total_cents(rate, u64::from(hrs), 0)
-            .map(|(t, b)| (t, be32_to_hex(&b)))
-            .unwrap_or((0, "0x0".into()));
-        let margin =
-            check_bounty_compute_margin("task-margin", self.arkhai.sell_bounty_cents.max(100), tot);
-        let (m_sub, m_val) = match margin {
-            Ok(m) => {
-                let tag = pick(m.within_safe_margin, "OK", "Over 60%");
-                (m.rationale, format!("{}% {tag}", m.compute_share_pct))
-            }
-            Err(e) => (e.to_string(), "Invalid".into()),
-        };
-        let gc = ch(("arkhai-sell-gpu", GPUS, gpu), |a, g| a.sell_gpu = g, cx);
-        let hc = ch(("arkhai-sell-hrs", HOURS, hrs), |a, h| a.sell_hours = h, cx);
-        let bc = ch(
-            ("arkhai-bounty", BOUNTIES, self.arkhai.sell_bounty_cents),
-            |a, b| a.sell_bounty_cents = b,
-            cx,
-        );
-        let gn = gpu.as_str();
-        let mv = gpu.expected_min_vram_gb();
-        let rn = format_usd_cents(rate);
-        let tn = format_usd_cents(tot);
-        let ch_s = Format::end_truncate(&cap, 22);
-        let calc = format!("1 × {gn} ({mv} GB min VRAM) · {rn}/h · {hrs} h = {tn} (cap {ch_s})");
-        let st_b = pri(
-            "arkhai-sell-stage",
-            "Stage Deal",
-            s.locked,
-            Cmd::StageSell,
-            cx,
-        );
-        let mut r = Rows::new();
-        r.sub("SCM Offer & Escrow Calculator", calc, Btn::pair(gc, hc), cx);
-        let m_right = Btn::pair(bc, UiSurface::quiet(m_val, cx));
-        r.sub(
-            "Bounty Compute Margin Guardrail (<= 60%)",
-            m_sub,
-            m_right,
-            cx,
-        );
-        r.sub(
-            "Stage Deal From Offer Terms",
-            "Review these terms in Deals before locking funds.",
-            st_b,
-            cx,
-        );
-        self.push_seller_rows(&mut r, snap, cx);
-        r.finish("arkhai-sell-group", cx)
-    }
-
-    fn push_seller_rows(&self, r: &mut Rows, snap: &ArkhaiSnapshot, cx: &mut Cx) {
-        let a = &self.arkhai;
-        let dom = ch(
-            (
-                "arkhai-sell-domain",
-                SELL_DOMS,
-                a.offering == Off::ApiCredits,
-            ),
-            |a, api| a.offering = pick(api, Off::ApiCredits, Off::Vm),
-            cx,
-        );
-        let md = ch(
-            ("arkhai-offering", OFFERINGS, a.offering),
-            |a, m| a.offering = m,
-            cx,
-        );
-        let mechs =
-            UiSurface::row_wrap().children(MECHS.iter().enumerate().map(|(ix, &(m, lbl))| {
-                let id = format!("arkhai-method-{ix}");
-                let on = a.sell_mechanisms.contains(&m);
-                let cb = move |v: &mut Self, cx: &mut Cx| {
-                    let vs = &mut v.arkhai.sell_mechanisms;
-                    if vs.contains(&m) {
-                        vs.retain(|k| *k != m);
-                    } else {
-                        vs.push(m);
-                    }
-                    cx.notify();
-                };
-                Btn::v_toggle(id, lbl, on, cb, cx)
-            }));
-        let unav = a.net_slot.busy || !snap.posture.allowed || snap.buyer_identity.is_none();
-        let hint = pick(
-            snap.buyer_identity.is_none(),
-            "Create your Ed25519 ID in Market to publish.",
-            "Use a public HTTPS URL and select at least one settlement method.",
-        );
-        let btns = UiSurface::row_wrap().children(SELLER_ACTS.map(|(op, lbl)| {
-            let dis = a.sell_mechanisms.is_empty()
-                || a.net_slot.busy
-                || (op != "draft" && (unav || pub_url(a.val(In::Sell)).is_none()));
-            btn(
-                format!("arkhai-seller-{op}"),
-                lbl,
-                dis,
-                Cmd::SellerAct(op),
-                cx,
-            )
-        }));
-        r.fld("Publish to", "arkhai-sell-url-in", a.inp(In::Sell), cx);
-        r.fld(
-            "Optional capacity_source and settlement_options JSON",
-            "arkhai-sell-detail-in",
-            a.inp(In::Detail),
-            cx,
-        );
-        r.sub(
-            "Listing",
-            "Select a domain and offering.",
-            Btn::pair(dom, md),
-            cx,
-        );
-        r.sub("Settlement", "Select all accepted methods.", mechs, cx);
-        r.sub("Publish listing", hint, btns, cx);
-        for (ix, l) in snap.seller_listings.iter().enumerate() {
-            let mut b =
-                UiSurface::row_wrap().child(UiSurface::quiet(format!("{:?}", l.status), cx));
-            if l.remote_listing_id.is_some() && matches!(l.status, LSt::Published | LSt::Paused) {
-                let tgl = pick(
-                    l.status == LSt::Paused,
-                    ("resume", "Resume"),
-                    ("pause", "Pause"),
-                );
-                for (op, lbl) in [tgl, ("close", "Close")] {
-                    let id = format!("arkhai-listing-{ix}-{op}");
-                    b = b.child(btn(id, lbl, unav, Cmd::ManageListing(l.clone(), op), cx));
-                }
-            }
-            r.sub(l.title.clone(), l.target_url.clone(), b, cx);
-        }
-    }
-
-    fn agents_tab(&self, snap: &ArkhaiSnapshot, s: &AppSession, cx: &mut Cx) -> AnyElement {
-        let tn = Format::plural(arkhai_mcp_tool_definitions().len(), "tool", "tools");
-        let call = snap.action_graph.available_agent_tools.join(", ");
-        let pend = format!("{} pending", snap.pending_proposal_count);
-        let mut r = Rows::new();
-        r.kv(
-            "Arkhai MCP Tools & Action Graph",
-            format!("{tn} defined · Callable: {call}"),
-            pend,
-            cx,
-        );
-        for blk in &snap.action_graph.blocked_agent_tools {
-            let t = format!("Blocked Tool · {}", blk.code);
-            let d = format!("{} Next: {}", blk.summary, blk.human_action);
-            r.kv(t, d, "Gated", cx);
-        }
-        if snap.proposals.is_empty() {
-            let d = "Agents can propose deals. You decide whether to stage them.";
-            r.kv("No Agent Deal Proposals", d, "0 proposals", cx);
-        }
-        for (ix, prop) in snap.proposals.iter().enumerate() {
-            let mcp = pick(prop.is_remote, "Remote MCP", "Local MCP");
-            let amt = format_usd_cents(prop.terms.total_cents);
-            let rat = Format::end_truncate(&prop.rationale, 48);
-            let dl = Format::end_truncate(&prop.terms.reclaim_deadline_utc, 20);
-            let sub = format!(
-                "From {} ({mcp}) · {amt} · {rat} · deadline {dl}",
-                prop.caller_label
-            );
-            let right = match prop.status {
-                ArkhaiProposalStatus::Approved => {
-                    UiSurface::quiet("Approved", cx).into_any_element()
-                }
-                ArkhaiProposalStatus::Rejected => {
-                    UiSurface::quiet("Rejected", cx).into_any_element()
-                }
-                ArkhaiProposalStatus::PendingOwnerApproval => {
-                    let rev_id = format!("arkhai-prop-review-{ix}");
-                    let rej_id = format!("arkhai-prop-reject-{ix}");
-                    let rev = pri(
-                        rev_id,
-                        "Review & Approve",
-                        s.locked,
-                        Cmd::ApproveProp(prop.clone()),
-                        cx,
-                    );
-                    let rej = btn(
-                        rej_id,
-                        "Reject",
-                        s.locked,
-                        Cmd::RejectProp(prop.proposal_id.clone()),
-                        cx,
-                    );
-                    Btn::pair(rev, rej).into_any_element()
-                }
-            };
-            r.sub(deal_ttl(&prop.terms), sub, right, cx);
-        }
-        r.finish("arkhai-agents-group", cx)
     }
 }

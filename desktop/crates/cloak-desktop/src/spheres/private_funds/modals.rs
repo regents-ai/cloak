@@ -17,9 +17,10 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 use cloak_desktop_service::{ActivityOutcome, DesktopService, PresenceEvidence, ServiceError};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder, Format, NoticeTone,
-    PageHeader, PostureBanner, Row, StatusPill, UiSurface, VirtualList, WindowStore,
+    PageHeader, PostureBanner, PrivacyBadgeTone, Row, StatusPill, UiSurface, VirtualList,
+    WindowStore,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::*;
 use wallet_clear_sign_core::parse_eip55_or_hex_address;
 
@@ -629,6 +630,51 @@ fn clear_sign_field_rows(
     rows
 }
 
+/// Shared layout for ERC-7730 clear-sign confirmation sheets across all Private Funds rails.
+pub(super) struct ClearSignConfirmLayout {
+    pub id: &'static str,
+    pub title: SharedString,
+    pub subtitle: Option<SharedString>,
+    pub close_id: &'static str,
+    pub posture: Option<(&'static str, PrivacyBadgeTone)>,
+    pub warning: Option<(NoticeTone, &'static str, Option<SharedString>)>,
+    pub top_banners: Vec<AnyElement>,
+    pub fields_id: &'static str,
+    pub fields: Vec<AnyElement>,
+    pub after_fields: Vec<AnyElement>,
+    pub checks: Vec<AnyElement>,
+    pub footer_banners: Vec<AnyElement>,
+}
+
+pub(super) fn render_clear_sign_confirm_sheet(
+    layout: ClearSignConfirmLayout,
+    bar: ActionBar,
+    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let mut sheet = ConfirmSheet::clear_sign(layout.id, layout.title, layout.close_id, close);
+    if let Some(sub) = layout.subtitle {
+        sheet = sheet.subtitle(sub);
+    }
+    if let Some((lbl, tone)) = layout.posture {
+        sheet = sheet.posture(lbl, tone);
+    }
+    if let Some((tone, title, body)) = layout.warning {
+        sheet = sheet.warning(tone, title, body);
+    }
+    sheet = sheet
+        .extras(layout.top_banners)
+        .extra(UiSurface::group_rows(layout.fields_id, layout.fields, cx))
+        .extras(layout.after_fields);
+    if !layout.checks.is_empty() {
+        sheet = sheet.extra(v_flex().gap_1p5().children(layout.checks));
+    }
+    sheet
+        .extras(layout.footer_banners)
+        .action_bar(bar, cx)
+        .render(cx)
+}
+
 impl WorkspaceWindow {
     pub(super) fn render_active_private_modal(
         &self,
@@ -892,20 +938,13 @@ impl WorkspaceWindow {
         } else {
             bar
         };
-        let mut sheet = ConfirmSheet::clear_sign(
-            "private-clear-sign-modal",
-            "ERC-7730 Clear-Sign Review",
-            "private-clear-sign-modal-close",
-            close,
-        )
-        .subtitle(
-            "Local calldata decoder, Safe v1.4.1 EIP-712 verifier, and ApprovalBindingV3 digest.",
-        );
+        let mut top_banners = Vec::new();
         if let Some(msg) = st.cs.mutated_banner.clone() {
-            sheet = sheet.extra(
+            top_banners.push(
                 PostureBanner::new(NoticeTone::ErrorRed, "Plan mutated — acks cleared")
                     .body(msg)
-                    .render(cx),
+                    .render(cx)
+                    .into_any_element(),
             );
         }
         if g.posture_blocked && !g.stale {
@@ -917,57 +956,82 @@ impl WorkspaceWindow {
             } else {
                 (g.posture.headline, g.posture.detail)
             };
-            sheet = sheet.extra(
+            top_banners.push(
                 PostureBanner::new(NoticeTone::SecurityOrange, t)
                     .body(d)
-                    .render(cx),
+                    .render(cx)
+                    .into_any_element(),
             );
         }
-        if plan.is_mainnet {
-            sheet = sheet.warning(
-                NoticeTone::SecurityOrange,
-                "Mainnet live funds guard",
-                Some("Explicit opt-in required per tx; pressing Enter never confirms.".into()),
-            );
-        }
+        let warning = plan.is_mainnet.then_some((
+            NoticeTone::SecurityOrange,
+            "Mainnet live funds guard",
+            Some("Explicit opt-in required per tx; pressing Enter never confirms.".into()),
+        ));
         let fields = clear_sign_field_rows(st, plan, preview, sidecar, cx);
         let bound = format!(
             "{} {}",
             plan.disclosure_note, plan.honest_execution_boundary
         );
-        sheet = sheet
-            .extra(UiSurface::group_rows("clear-sign-fields-group", fields, cx))
-            .extra(
-                PostureBanner::new(NoticeTone::Neutral, "Privacy & Execution Boundary")
-                    .body(bound)
-                    .render(cx),
-            );
-        for (id, lbl) in &plan.required_acks {
-            let aid = id.clone();
-            sheet = sheet.check(UiSurface::checkbox(
-                format!("pf-cs-ack-{id}"),
-                lbl.clone(),
-                st.cs.acks.contains(id),
-                blocked,
-                cx.listener(move |t, chk, _, cx| {
-                    t.pf_update(cx, |s| {
-                        if *chk {
-                            s.cs.acks.insert(aid.clone());
-                        } else {
-                            s.cs.acks.remove(&aid);
-                        }
-                    });
-                }),
-            ));
-        }
-        if let Some(out) = eff.or(st
-            .cs
-            .dry_run_confirmed
-            .then_some(ActivityOutcome::PreviewDryRun))
-        {
-            sheet = sheet.extra(clear_sign_outcome_banner(out, rec, cx));
-        }
-        sheet.action_bar(bar, cx).render(cx)
+        let after_fields = vec![
+            PostureBanner::new(NoticeTone::Neutral, "Privacy & Execution Boundary")
+                .body(bound)
+                .render(cx)
+                .into_any_element(),
+        ];
+        let checks = plan
+            .required_acks
+            .iter()
+            .map(|(id, lbl)| {
+                let aid = id.clone();
+                UiSurface::checkbox(
+                    format!("pf-cs-ack-{id}"),
+                    lbl.clone(),
+                    st.cs.acks.contains(id),
+                    blocked,
+                    cx.listener(move |t, chk, _, cx| {
+                        t.pf_update(cx, |s| {
+                            if *chk {
+                                s.cs.acks.insert(aid.clone());
+                            } else {
+                                s.cs.acks.remove(&aid);
+                            }
+                        });
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
+        let footer_banners = eff
+            .or(st
+                .cs
+                .dry_run_confirmed
+                .then_some(ActivityOutcome::PreviewDryRun))
+            .map(|out| clear_sign_outcome_banner(out, rec, cx).into_any_element())
+            .into_iter()
+            .collect();
+        render_clear_sign_confirm_sheet(
+            ClearSignConfirmLayout {
+                id: "private-clear-sign-modal",
+                title: "ERC-7730 Clear-Sign Review".into(),
+                subtitle: Some(
+                    "Local calldata decoder, Safe v1.4.1 EIP-712 verifier, and ApprovalBindingV3 digest."
+                        .into(),
+                ),
+                close_id: "private-clear-sign-modal-close",
+                posture: None,
+                warning,
+                top_banners,
+                fields_id: "clear-sign-fields-group",
+                fields,
+                after_fields,
+                checks,
+                footer_banners,
+            },
+            bar,
+            close,
+            cx,
+        )
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]

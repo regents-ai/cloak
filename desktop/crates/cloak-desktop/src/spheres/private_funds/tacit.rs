@@ -1,11 +1,16 @@
-use super::rail_panels::{RailPanel, funds_session_open};
+use super::rail_panels::RailPanel;
+use super::rail_panels::{funds_session_open, map_pack_tone};
 use super::*;
-use cloak_core::starfish::{self, QUANTUM_STATUS_NOTICE};
-use cloak_core::starfish_journal::{
-    self, StarfishJournalView, StarfishOpPhase, StarfishOpRecord, StarfishRecoveredNote,
-};
+use cloak_core::starfish;
+use cloak_core::starfish_journal::{StarfishJournalView, StarfishOpRecord, StarfishRecoveredNote};
 use cloak_core::starfish_live::{StarfishLiveSnapshot as Snapshot, *};
 use cloak_desktop_service::domains::wallet_review::read_starfish_archive_file;
+use cloak_pack_private_crypto::normalize_tor_endpoint as normalize_tor_proxy;
+use cloak_pack_private_crypto::tacit::{
+    active_verifiers_label, format_pq_coverage_summary, journal_summary_line,
+    note_valuation_summary, op_phase_label, recovery_advisory as pack_recovery_advisory,
+    vanity_is_better,
+};
 use cloak_ui_kit::{Btn, FormPageBuilder, Format, MetricItem, Row, UiSurface};
 use std::sync::Arc;
 
@@ -13,118 +18,12 @@ fn read_archive(path: &Path) -> anyhow::Result<String> {
     read_starfish_archive_file(path).map_err(anyhow::Error::msg)
 }
 
-fn normalize_tor_proxy(raw: &str) -> &str {
-    let s = raw.trim();
-    s.strip_prefix("unix://")
-        .or_else(|| s.strip_prefix("unix:"))
-        .unwrap_or(s)
-}
-
-fn note_valuation_summary(
-    note: &StarfishRecoveredNote,
-    view: Option<&StarfishJournalView>,
-) -> String {
-    if let Some(rows) = view
-        .and_then(|v| v.valuations_by_bookmark.get(&note.bookmark))
-        .filter(|r| !r.is_empty())
-    {
-        return rows
-            .iter()
-            .map(|r| {
-                format!(
-                    "≈ {} (share {} · {})",
-                    r.estimated_asset_formatted,
-                    r.live_share_price_formatted,
-                    r.live_yield_formatted
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-    }
-    note.totals
-        .iter()
-        .map(|(a, raw)| format!("{raw} {a} share units"))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn op_phase_label(phase: StarfishOpPhase) -> &'static str {
-    use StarfishOpPhase as P;
-    match phase {
-        P::Staged => "Staged (V3)",
-        P::AwaitingExecution => "Awaiting Execution",
-        P::Submitted => "Submitted",
-        P::Executed => "Executed",
-        P::Confirmed => "Confirmed",
-        P::Cancelled => "Cancelled",
-        P::Failed => "Failed",
-        P::StalePosture => "Stale Posture",
-    }
-}
-
-fn journal_summary_line(view: &StarfishJournalView, reconciled: Option<usize>) -> String {
-    let mut parts = vec![format!("{} saved", view.journal.notes.len())];
-    if view.active_op_count > 0 {
-        parts.push(format!("{} active ops", view.active_op_count));
-    } else if !view.journal.operations.is_empty() {
-        parts.push(format!("{} logged ops", view.journal.operations.len()));
-    }
-    if view.needs_reconcile_count > 0 {
-        parts.push(format!("{} to reconcile", view.needs_reconcile_count));
-    }
-    if let Some(n) = reconciled.filter(|&n| n > 0) {
-        parts.push(format!("reconciled {n}"));
-    }
-    if let Some(ep) = view.live_policy_epoch {
-        parts.push(format!("policy epoch {ep}"));
-    }
-    parts.join(" · ")
-}
-
 fn recovery_advisory(
     snap: Option<&Snapshot>,
     note_count: usize,
 ) -> (NoticeTone, &'static str, String) {
-    let (title, warn) = (
-        "STARFISH V2 Exodus & Successor Advisory",
-        NoticeTone::SecurityOrange,
-    );
-    let Some((s, adv)) = snap.and_then(|s| {
-        starfish_journal::build_recovery_advisory(Some(s), note_count).map(|a| (s, a))
-    }) else {
-        return (NoticeTone::InfoBlue, title, QUANTUM_STATUS_NOTICE.into());
-    };
-    if adv.ready_for_exodus {
-        (warn, "STARFISH V2 Escape Hatch Open", adv.next_step)
-    } else if s.retired {
-        (warn, "Successor Migration", adv.next_step)
-    } else if adv.pool_frozen {
-        (warn, "STARFISH V2 Paused", adv.next_step)
-    } else if adv.dropping_verifier.is_some() {
-        let left = s.drop_at_unix.saturating_sub(s.fetched_at_unix);
-        (
-            warn,
-            "Verifier Drop",
-            format!("7-day · {left}s left · {}", adv.next_step),
-        )
-    } else if !(s.ziren_active && s.sp1_active) {
-        (
-            warn,
-            "Reduced Verification",
-            "A proof verifier leg is inactive on-chain.".into(),
-        )
-    } else {
-        (
-            NoticeTone::InfoBlue,
-            title,
-            format!("Ziren WHIR + SP1 active · {}", adv.next_step),
-        )
-    }
-}
-
-fn vanity_is_better(cand: &VanityBatchResult, best: Option<&VanityBatchResult>) -> bool {
-    let key = |r: &VanityBatchResult| (r.leading_zero_bits, r.total_zero_bytes);
-    best.is_none_or(|b| key(cand) > key(b))
+    let (tone, title, body) = pack_recovery_advisory(snap, note_count);
+    (map_pack_tone(tone), title, body)
 }
 
 type Request = Option<(u64, Arc<str>)>;
@@ -379,8 +278,7 @@ impl WorkspaceWindow {
         let mut metrics = Vec::new();
         let mut pools = "Check pool balances and limits over Tor.".to_owned();
         if let Some(s) = snap {
-            let active = ["None", "Ziren", "SP1", "Ziren + SP1"]
-                [s.ziren_active as usize + 2 * s.sp1_active as usize];
+            let active = active_verifiers_label(s.ziren_active, s.sp1_active);
             metrics = vec![
                 MetricItem::new("Block Height", s.height.to_string())
                     .subtitle("STARFISH")
@@ -485,13 +383,7 @@ impl WorkspaceWindow {
             .as_ref()
             .filter(|r| r.account.eq_ignore_ascii_case(addr))
         {
-            pq = format!("{} / {} protected", r.protected_count, r.total_chains);
-            if r.contested_count > 0 {
-                pq += &format!(" · {} contested", r.contested_count);
-            }
-            for c in &r.chains {
-                pq += &format!("\n{}: {}", c.chain_name, c.status);
-            }
+            pq = format_pq_coverage_summary(r);
         }
         let pq_lbl = Format::pick(t.pq_req.is_some(), "Cancel", "Check via Tor");
         rows.push(Row::sub(

@@ -443,7 +443,7 @@ fn live_honest_rows(
         .map(|r| live_clear_sign_row(r, hidden))
         .collect();
     if rail == PrivateFundsRailId::Monerium
-        && let Some(ref snap) = st.monerium.snapshot
+        && let Some(snap) = st.monerium_snapshot()
     {
         let intents = &snap.journal.intents;
         rows.retain(|r| !intents.iter().any(|i| i.intent_id == r.id));

@@ -1,6 +1,7 @@
 //! Wallet proposal admission, mutation, exact-effect `ApprovalBindingV3` review,
 //! 7-step durable dispatch protocol, hold accounting, and crash reconciliation.
 
+#[cfg(feature = "pack-private-crypto")]
 pub(crate) mod confined_worker;
 pub mod custody_bridge;
 
@@ -126,6 +127,25 @@ impl ServiceInner {
                 })
     }
 
+    fn persist_attempt_with_positions(
+        &mut self,
+        att: &mut AttemptRecord,
+        positions: &[Position],
+        audit_kind: &str,
+        audit_msg: &str,
+    ) -> Result<u64, ServiceError> {
+        att.updated_at = Utc::now().to_rfc3339();
+        let ev = self
+            .ledger
+            .upsert_attempt_and_positions(att, positions, None, audit_kind, audit_msg)?;
+        if !positions.is_empty()
+            && let Ok(live_meta) = self.ledger.load_meta()
+        {
+            self.meta.accounting_revision = live_meta.accounting_revision;
+        }
+        Ok(ev.sequence)
+    }
+
     fn record_attempt_stage(
         &mut self,
         attempt_id: &str,
@@ -137,9 +157,7 @@ impl ServiceInner {
         let mut att = self.wallet_attempt(attempt_id)?;
         att.stage = stage.into();
         edit(&mut att);
-        att.updated_at = Utc::now().to_rfc3339();
-        self.ledger
-            .upsert_attempt_and_positions(&att, &[], None, audit_kind, audit_msg)?;
+        self.persist_attempt_with_positions(&mut att, &[], audit_kind, audit_msg)?;
         Ok(att)
     }
 
@@ -248,6 +266,14 @@ fn build_approval_binding(
     }
 }
 
+fn proposal_challenge_nonce(plan: &ReviewPlanV1) -> String {
+    format!("chal-{}-r{}", plan.proposal_id, plan.revision)
+}
+
+fn risk_ack_id(code: wallet_clear_sign_core::RiskCode) -> String {
+    format!("risk_{code:?}")
+}
+
 fn inbox_item(rec: &ProposalRecord) -> InboxProposalRef {
     project_for_inbox(&rec.plan, &rec.review_state, &rec.updated_at)
 }
@@ -266,65 +292,57 @@ fn pending_observations(refs: &[String], status: TxStatus, message: &str) -> Vec
         .collect()
 }
 
-pub(crate) enum WorkerFrameAction {
-    Done(Result<serde_json::Value, ServiceError>),
-    Reply(serde_json::Value),
-    Ignore,
-    TeardownErr(String),
+pub(crate) fn is_regular_non_symlink(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() > 0)
 }
 
-pub(crate) fn worker_reply_err(
-    kind: &str,
-    id: u64,
-    code: &str,
-    msg: impl Into<String>,
-) -> serde_json::Value {
-    serde_json::json!({ "type": kind, "id": id, "error": { "code": code, "message": msg.into() } })
-}
-
-pub(crate) fn run_confined_json_rpc(
-    child: &mut confined_worker::ConfinedStdioChild,
+pub(crate) fn load_or_create_sealed_32b_hex(
+    data_dir: &std::path::Path,
+    dir_name: &str,
+    rel_path: &str,
+    aad: &[u8],
     label: &str,
-    max_bytes: usize,
-    req: &serde_json::Value,
-    mut on_frame: impl FnMut(&serde_json::Value) -> WorkerFrameAction,
-) -> Result<serde_json::Value, (bool, ServiceError)> {
-    let req_bytes = serde_json::to_vec(req).map_err(|e| {
-        (
-            false,
-            worker_err(format!("Failed encoding {label} request: {e}")),
-        )
+) -> Result<String, ServiceError> {
+    use cloak_core::storage::{
+        SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
+        reject_symlink_path, write_owner_only_atomically,
+    };
+    use rand::RngCore;
+
+    make_owner_only_dir(&data_dir.join(dir_name)).map_err(|e| {
+        ServiceError::ExecutionBlocked(format!("Could not prepare {dir_name} dir: {e}"))
     })?;
-    child
-        .write_line(&req_bytes, label)
-        .map_err(|e| (true, worker_err(e)))?;
-    loop {
-        let raw = child
-            .read_line_bounded(max_bytes, label)
-            .map_err(|e| (true, worker_err(e)))?;
-        let frame: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| {
-            (
-                false,
-                worker_err(format!("{label} returned malformed JSON.")),
-            )
+    let path = data_dir.join(rel_path);
+    reject_symlink_path(&path)
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Unsafe {label} path: {e}")))?;
+    let store = SecretStore::new(data_dir);
+    if let Some(sealed) = read_bounded_regular_file_if_present(&path, 4096, label)
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not read {label}: {e}")))?
+    {
+        let mut plain = store.unprotect(&sealed, aad).map_err(|e| {
+            ServiceError::ExecutionBlocked(format!("Could not unseal {label}: {e}"))
         })?;
-        match on_frame(&frame) {
-            WorkerFrameAction::Done(res) => return res.map_err(|e| (false, e)),
-            WorkerFrameAction::TeardownErr(msg) => return Err((true, worker_err(msg))),
-            WorkerFrameAction::Ignore => continue,
-            WorkerFrameAction::Reply(val) => {
-                let bytes = serde_json::to_vec(&val).map_err(|e| {
-                    (
-                        false,
-                        worker_err(format!("Failed encoding {label} reply: {e}")),
-                    )
-                })?;
-                child
-                    .write_line(&bytes, label)
-                    .map_err(|e| (true, worker_err(e)))?;
-            }
+        if plain.len() != 32 {
+            plain.fill(0);
+            return Err(ServiceError::Worker(format!(
+                "Sealed {label} has invalid length."
+            )));
         }
+        let hex_key = hex::encode(&plain);
+        plain.fill(0);
+        return Ok(hex_key);
     }
+    let mut raw = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    let sealed = store
+        .protect(&raw, aad)
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not seal {label}: {e}")))?;
+    let hex_key = hex::encode(raw);
+    raw.fill(0);
+    write_owner_only_atomically(&path, &sealed)
+        .map_err(|e| ServiceError::ExecutionBlocked(format!("Could not persist {label}: {e}")))?;
+    Ok(hex_key)
 }
 
 impl DesktopService {
@@ -343,6 +361,7 @@ impl DesktopService {
         )
     }
 
+    #[cfg(feature = "pack-private-crypto")]
     pub(crate) fn verify_owner_presence(
         &self,
         presence: &PresenceEvidence,
@@ -390,7 +409,7 @@ impl DesktopService {
             revision: plan.revision,
             service_generation: plan.service_generation,
             review_state: "awaiting_review".into(),
-            challenge_nonce: format!("chal-{}-r{}", plan.proposal_id, plan.revision),
+            challenge_nonce: proposal_challenge_nonce(&plan),
             plan,
             plan_digest: plan_digest.clone(),
             prev_plan: None,
@@ -431,10 +450,7 @@ impl DesktopService {
         let mut g = self.wallet_lock();
         updated_plan.service_generation = g.meta.service_generation;
         let new_digest = updated_plan.canonical_digest_sha256()?;
-        let new_challenge = format!(
-            "chal-{}-r{}",
-            updated_plan.proposal_id, updated_plan.revision
-        );
+        let new_challenge = proposal_challenge_nonce(&updated_plan);
         let (rec, ev) = g.ledger.commit_mutate_proposal(
             proposal_id,
             &updated_plan,
@@ -485,8 +501,11 @@ impl DesktopService {
     }
 
     fn ensure_custody_ready_for_rail(&self, rail: RailKind) -> Result<(), ServiceError> {
-        if self.wallet_lock().fixture_mode {
-            return ensure_fixture_custody_ready_locked(&self.wallet_lock());
+        {
+            let g = self.wallet_lock();
+            if g.fixture_mode {
+                return ensure_fixture_custody_ready_locked(&g);
+            }
         }
         self.check_production_custody_ready_for_rail(rail)
     }
@@ -637,8 +656,9 @@ impl DesktopService {
             req.challenge_nonce.clone(),
             (presence.owner_principal_id, presence.device_id.clone(), now),
         );
-        let reval_err =
-            |e: Box<dyn std::fmt::Display>| ServiceError::ApprovalRevalidation(e.to_string());
+        fn reval_err(e: impl std::fmt::Display) -> ServiceError {
+            ServiceError::ApprovalRevalidation(e.to_string())
+        }
         verify_approval_binding_for_execution(
             &binding,
             &ExecutionRevalidationInput {
@@ -652,14 +672,10 @@ impl DesktopService {
                 now,
             },
         )
-        .map_err(|e| reval_err(Box::new(e)))?;
+        .map_err(reval_err)?;
 
-        let binding_jcs = String::from_utf8(
-            binding
-                .canonical_jcs_bytes()
-                .map_err(|e| reval_err(Box::new(e)))?,
-        )
-        .map_err(|e| reval_err(Box::new(e)))?;
+        let binding_jcs = String::from_utf8(binding.canonical_jcs_bytes().map_err(reval_err)?)
+            .map_err(reval_err)?;
         let (_, decision_sig_sha256) =
             decision_signing_payload(&binding_jcs, DecisionKind::Approved);
         let attempt_id = format!(
@@ -955,25 +971,15 @@ impl DesktopService {
         for binding in &att.held_positions {
             let _ = release_hold_exact(&mut positions, binding);
         }
-        att.stage = "failed".into();
         att.last_error = Some(reason.to_owned());
-        att.updated_at = Utc::now().to_rfc3339();
-        let ev = g.ledger.upsert_attempt_and_positions(
-            &att,
+        att.stage = "failed".into();
+        let seq = g.persist_attempt_with_positions(
+            &mut att,
             &positions,
-            None,
             "attempt_failed",
-            &format!(
-                "Custody sidecar failed attempt {} before broadcast.",
-                att.attempt_id
-            ),
+            &format!("Custody sidecar failed attempt {attempt_id} before broadcast."),
         )?;
-        if !positions.is_empty()
-            && let Ok(live_meta) = g.ledger.load_meta()
-        {
-            g.meta.accounting_revision = live_meta.accounting_revision;
-        }
-        g.notify_operation(ev.sequence, &att);
+        g.notify_operation(seq, &att);
         build_owner_projection_locked(&g, &rec)
     }
 
@@ -985,7 +991,6 @@ impl DesktopService {
     ) -> Result<OwnerReviewProjection, ServiceError> {
         let mut g = self.wallet_lock();
         let mut att = g.wallet_attempt(attempt_id)?;
-        att.stage = "outcome_unknown".into();
         att.last_error = Some(reason.to_owned());
         if route == CustodyRoute::Live
             && let Some(tx_hash) = custody_bridge::extract_tx_hash_from_text(reason)
@@ -1000,7 +1005,6 @@ impl DesktopService {
             att.tx_observations =
                 pending_observations(&att.expected_tx_refs, TxStatus::OutcomeUnknown, reason);
         }
-        att.updated_at = Utc::now().to_rfc3339();
         let mut positions = g.ledger.list_positions()?;
         for h in positions
             .iter_mut()
@@ -1014,23 +1018,15 @@ impl DesktopService {
         } else {
             "Dispatch reply lost"
         };
-        let ev = g.ledger.upsert_attempt_and_positions(
-            &att,
+        att.stage = "outcome_unknown".into();
+        let seq = g.persist_attempt_with_positions(
+            &mut att,
             &positions,
-            None,
             "dispatch_outcome_unknown",
-            &format!(
-                "{action} for {}; holds retained for reconciliation.",
-                att.attempt_id
-            ),
+            &format!("{action} for {attempt_id}; holds retained for reconciliation."),
         )?;
-        if !positions.is_empty()
-            && let Ok(live_meta) = g.ledger.load_meta()
-        {
-            g.meta.accounting_revision = live_meta.accounting_revision;
-        }
         if route == CustodyRoute::Live {
-            g.notify_operation(ev.sequence, &att);
+            g.notify_operation(seq, &att);
         }
         build_owner_projection_locked(&g, &g.wallet_proposal(&att.proposal_id)?)
     }
@@ -1235,29 +1231,19 @@ impl DesktopService {
             }
         }
 
-        att.stage = new_stage.into();
         att.tx_observations = merged;
-        att.updated_at = Utc::now().to_rfc3339();
         let touched: Vec<Position> = touched_indices
             .into_iter()
             .filter_map(|i| positions.get(i).cloned())
             .collect();
-        let ev = g.ledger.upsert_attempt_and_positions(
-            &att,
+        att.stage = new_stage.into();
+        let seq = g.persist_attempt_with_positions(
+            &mut att,
             &touched,
-            None,
             "attempt_reconciled",
-            &format!(
-                "Attempt {} reconciled to stage {}.",
-                att.attempt_id, att.stage
-            ),
+            &format!("Attempt {attempt_id} reconciled to stage {new_stage}."),
         )?;
-        if !touched.is_empty()
-            && let Ok(live_meta) = g.ledger.load_meta()
-        {
-            g.meta.accounting_revision = live_meta.accounting_revision;
-        }
-        g.notify_operation(ev.sequence, &att);
+        g.notify_operation(seq, &att);
         build_owner_projection_locked(&g, &rec)
     }
 
@@ -2027,7 +2013,7 @@ impl DesktopService {
             return 0;
         }
         let (locked, sgen) = {
-            let g = self.inner.lock().expect("service lock");
+            let g = self.wallet_lock();
             (g.meta.locked, g.meta.service_generation)
         };
         if locked {
@@ -2233,7 +2219,7 @@ fn parse_agent_wallet_proposal_row(
     for r in decoded.iter().flat_map(|d| &d.risks) {
         if r.requires_ack {
             acks.push(RequiredAcknowledgment {
-                ack_id: format!("risk_{:?}", r.code),
+                ack_id: risk_ack_id(r.code),
                 label: r.title.clone(),
                 risk_code: r.code,
             });
@@ -2357,7 +2343,8 @@ pub mod private_funds_policy {
         sha256_prefixed_jcs,
     };
 
-    use super::{blocked, build_approval_binding};
+    use super::seal_backend::{short_sha256, strip_sha};
+    use super::{blocked, build_approval_binding, risk_ack_id};
     use crate::domains::types::ServiceError;
 
     pub const PQAI_MAINNET_LOCKED: bool = true;
@@ -2842,17 +2829,7 @@ pub mod private_funds_policy {
         }
     }
 
-    pub fn format_grouped_u64(n: u64) -> String {
-        let s = n.to_string();
-        let mut out = String::with_capacity(s.len() + s.len() / 3);
-        for (i, ch) in s.chars().enumerate() {
-            if i > 0 && (s.len() - i).is_multiple_of(3) {
-                out.push(',');
-            }
-            out.push(ch);
-        }
-        out
-    }
+    pub use cloak_pack_sdk::path_safety::format_thousands as format_grouped_u64;
 
     pub fn format_zatoshis_exact(zatoshis: u64) -> String {
         format!(
@@ -2897,12 +2874,8 @@ pub mod private_funds_policy {
 
     impl SealBackupGate {
         pub fn verify_with_binary(bin_sha: &str, bkp_sha: &str) -> Result<Self, String> {
-            fn strip(s: &str) -> &str {
-                let t = s.trim();
-                t.strip_prefix("sha256:").unwrap_or(t)
-            }
             let ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
-            let (b, k) = (strip(bin_sha), strip(bkp_sha));
+            let (b, k) = (strip_sha(bin_sha), strip_sha(bkp_sha));
             if !ok(b) {
                 return Err("Verify pinned SEAL binary SHA-256 before verifying backups.".into());
             }
@@ -2910,8 +2883,8 @@ pub mod private_funds_policy {
                 return Err("Export a real encrypted 0600 SEAL backup archive first.".into());
             }
             Ok(Self::VerifiedByBinary {
-                backup_sha256_prefix: format!("sha256:{}…", &k[..12]),
-                binary_sha256_prefix: format!("sha256:{}…", &b[..12]),
+                backup_sha256_prefix: short_sha256(k),
+                binary_sha256_prefix: short_sha256(b),
             })
         }
     }
@@ -3180,7 +3153,7 @@ pub mod private_funds_policy {
                 dec.risks
                     .iter()
                     .filter(|r| r.requires_ack)
-                    .map(|r| (format!("risk_{:?}", r.code), r.title.clone())),
+                    .map(|r| (risk_ack_id(r.code), r.title.clone())),
             );
         }
         if required_acks.is_empty() {
@@ -3337,8 +3310,8 @@ pub mod seal_backend {
     use serde_json::Value;
     use wallet_clear_sign_core::{U256, format_exact_decimal};
 
-    use super::confined_worker::is_regular_non_symlink;
     use super::custody_bridge::probe_private_funds_tor_socks;
+    use super::is_regular_non_symlink;
     use super::private_funds_policy::SealBackupGate;
     use crate::domains::types::ServiceSnapshot;
     use crate::service::DesktopService;
@@ -3637,17 +3610,11 @@ pub mod seal_backend {
                         direct_final,
                         execute: true,
                         ..
-                    } => {
-                        let mode = if *direct_final {
-                            "final direct"
-                        } else {
-                            "7-day reclaimable"
-                        };
-                        Some(format!(
-                            "Prove and send {mode} SEAL payment in {}.",
-                            pos_lbl(position)
-                        ))
-                    }
+                    } => Some(format!(
+                        "Prove and send {} SEAL payment in {}.",
+                        payment_mode_label(*direct_final),
+                        pos_lbl(position)
+                    )),
                     A::PaymentClaim { .. } => {
                         Some("Prove and claim incoming SEAL payment on Sepolia.".into())
                     }
@@ -3701,6 +3668,16 @@ pub mod seal_backend {
     pub fn strip_sha(raw: &str) -> &str {
         let t = raw.trim();
         t.strip_prefix("sha256:").unwrap_or(t)
+    }
+    pub(super) fn short_sha256(hex: &str) -> String {
+        format!("sha256:{}…", &hex[..12.min(hex.len())])
+    }
+    fn payment_mode_label(direct_final: bool) -> &'static str {
+        if direct_final {
+            "final direct"
+        } else {
+            "7-day reclaimable"
+        }
     }
     pub fn host_ram_bytes() -> u64 {
         detect_system_memory_gib()
@@ -3859,12 +3836,12 @@ pub mod seal_backend {
         (sgen, epoch, is_net): (u64, u64, bool),
     ) -> Option<ServiceSnapshot> {
         svc.snapshot().ok().filter(|s| {
-            let open = !s.locked
-                && !s.offline_session_enforced
-                && s.security_profile != SecurityProfile::LocalOnly;
             !s.locked
                 && (s.service_generation, s.policy_epoch) == (sgen, epoch)
-                && (!is_net || (open && s.tor_available))
+                && (!is_net
+                    || (!s.offline_session_enforced
+                        && s.security_profile != SecurityProfile::LocalOnly
+                        && s.tor_available))
         })
     }
     fn mark_stale(dir: &Path, dep: &str, reason: &str) -> Option<SealRailDiskState> {
@@ -3936,8 +3913,8 @@ pub mod seal_backend {
                 .into(),
             ),
             SealAction::AccountExport { .. } => res.backup_receipt.map(|rec| {
-                let h = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
-                format!("Exported and verified 0600 backup ({} bytes, sha256:{h}…).", rec.bytes)
+                let sha = short_sha256(&rec.sha256_hex);
+                format!("Exported and verified 0600 backup ({} bytes, {sha}).", rec.bytes)
             }),
             SealAction::Consolidate { position, execute: false } => find_pos(position).map(|p| {
                 let n = res.data.pointer("/review/notes").and_then(Value::as_u64).unwrap_or(0);
@@ -3949,7 +3926,7 @@ pub mod seal_backend {
             SealAction::PaymentSend { position, direct_final, execute: false, .. } => {
                 find_pos(position).map(|p| {
                     let sh = fmt_atomic(&review_str(&res.data, "shares").unwrap_or_default(), p.decimals);
-                    let mode = if *direct_final { "final direct" } else { "7-day reclaimable" };
+                    let mode = payment_mode_label(*direct_final);
                     let s = format!("Dry-run OK: {sh} {} ({}, {mode}). No transaction broadcast.", p.symbol, pos_label(&p));
                     out.dry_run_summary = Some(s.clone());
                     s
@@ -4033,8 +4010,8 @@ pub mod seal_backend {
                 return Ok(Some(SealJobOutcome {
                     disk: Some(disk),
                     status_msg: Some(format!(
-                        "Pinned verified SEAL binary (sha256:{}…).",
-                        &v.sha256_hex[..12]
+                        "Pinned verified SEAL binary ({}).",
+                        short_sha256(&v.sha256_hex)
                     )),
                     binary: Some((v, SealBinarySource::LocalPin)),
                     ..Default::default()
@@ -4062,11 +4039,11 @@ pub mod seal_backend {
                     ));
                 }
                 let disk = record_backup(&dir, &dep, &rec, &bin.sha256_hex)?;
-                let h = &rec.sha256_hex[..12.min(rec.sha256_hex.len())];
+                let sha = short_sha256(&rec.sha256_hex);
                 return Ok(Some(SealJobOutcome {
                     disk: Some(disk),
                     status_msg: Some(format!(
-                        "Verified encrypted 0600 SEAL backup ({} bytes, sha256:{h}…).",
+                        "Verified encrypted 0600 SEAL backup ({} bytes, {sha}).",
                         rec.bytes
                     )),
                     ..Default::default()

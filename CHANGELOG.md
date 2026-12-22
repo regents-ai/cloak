@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Leaving Private clears sensitive details and lets you keep using Cloak. Lock still protects the entire app.
+- Yukon asks you to verify the submission you reviewed. Antseed keeps memory reserved until its worker stops.
+- The desktop can now run with or without the Private, Work, local sharing, notebook and Regents packs.
+
 - In Work on the GPUI desktop, Visa now opens the relevant connection setting, distinguishes a saved agent from card verification and marks incomplete task searches. Activity lets you check a submission before continuing it. Purchases remain off.
 
 - The README now walks through an offline document review and explains cloud sharing, wallet backups and how to verify the installer for your release.

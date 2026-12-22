@@ -143,6 +143,7 @@ impl DesktopContextBackend {
         }
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn taskmarket_gate_arc(&self) -> Arc<AsyncMutex<()>> {
         Arc::clone(&self.taskmarket_gate)
     }
@@ -332,6 +333,7 @@ impl DesktopContextBackend {
         sent && !locked
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn live_private_terms(&self) -> Vec<String> {
         <Self as ContextBackend>::private_terms(self)
     }
@@ -885,6 +887,7 @@ impl DesktopService {
         revoke_grant_in_center(&mut center, grant_id)
     }
 
+    #[cfg(feature = "pack-work-markets")]
     pub(crate) fn taskmarket_gate(&self) -> Arc<AsyncMutex<()>> {
         self.door_context_backend()
             .map(|b| b.taskmarket_gate_arc())

@@ -36,7 +36,7 @@ use cloak_desktop_service::domains::local_runtime::engines::{
 use cloak_desktop_service::domains::local_runtime::{
     ManagedProcessPollRef, canonicalize_loopback_to_numeric, server_base,
 };
-use cloak_desktop_service::{HealthProbeInfo, omlx_supports_v088};
+use cloak_desktop_service::HealthProbeInfo;
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, InputCap,
     NoticeTone, ProgressRow, Row, StatusPill, UiSurface,
@@ -59,6 +59,7 @@ const GIB: u64 = 1_073_741_824;
 #[derive(Default)]
 pub(crate) struct LocalEnginesInputs {
     pub custom_endpoint: Option<Entity<InputState>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     pub mlx_model_path: Option<Entity<InputState>>,
     pub muse_model_path: Option<Entity<InputState>>,
     pub lora_base_model: Option<Entity<InputState>>,
@@ -72,6 +73,7 @@ pub(crate) struct LocalEnginesInputs {
 
 #[derive(Clone, Copy)]
 enum EnginePath {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     Mlx,
     Muse,
     Dataset(bool),
@@ -79,6 +81,7 @@ enum EnginePath {
 
 impl LocalEnginesInputs {
     pub(crate) fn init(window: &mut Window, cx: &mut App) -> Self {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let mlx_model_path = mlx_backend::MlxBackendState::init_input(window, cx);
         let muse_model_path = muse_backend::MuseBackendState::init_input(window, cx);
         let mut inp = |ph: &'static str, init: &'static str, max: usize| {
@@ -96,6 +99,7 @@ impl LocalEnginesInputs {
                 "",
                 512,
             ),
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             mlx_model_path,
             muse_model_path,
             lora_base_model: inp(
@@ -950,6 +954,7 @@ impl WorkspaceWindow {
         let ent = local_ui_entity(&self.window_id, cx);
         let e = &ent.read(cx).engines;
         let (title, dirs, run, input) = match target {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             EnginePath::Mlx => (
                 "Choose Local MLX Model Folder",
                 true,
@@ -991,6 +996,7 @@ impl WorkspaceWindow {
                 .read_with(cx, |t, cx| t.engine_session_current(svc_gen, cx))
                 .unwrap_or(false)
                 && run.active(cx, |e| match target {
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     EnginePath::Mlx => !e.mlx.is_busy(),
                     EnginePath::Muse => !e.muse.is_busy(),
                     EnginePath::Dataset(_) => !e.lora_run.running,
@@ -1005,8 +1011,8 @@ impl WorkspaceWindow {
                 }
             });
             let _ = weak.update(cx, |t, cx| match target {
-                EnginePath::Mlx | EnginePath::Muse => cx.notify(),
                 EnginePath::Dataset(_) => t.inspect_lora_dataset_path(path, cx),
+                _ => cx.notify(),
             });
         })
         .detach();

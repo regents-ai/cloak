@@ -22,11 +22,12 @@ use cloak_platform::chrome::{
     RegentsSubRoute, SettingsSubRoute as SR, WorkSubRoute,
 };
 use cloak_platform::{
-    GlobalHotkeyScope, LoginItem, PlatformCapabilities, TrayStatus, evaluate_signed_updater_gate,
+    GlobalHotkeyScope, GlobalHotkeySpec, LoginItem, PlatformCapabilities, TrayStatus,
+    evaluate_signed_updater_gate,
 };
 use cloak_ui_kit::{
     ActionBar, BrandMark, BreakUiMode as BM, Btn, ConfirmSheet, EmptyState, Format, LucideIcon,
-    NoticeTone, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
+    NoticeTone, PageHeader, PostureBanner, Row, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -504,23 +505,18 @@ impl WorkspaceWindow {
                 bytes_done,
                 total_bytes,
             } => {
-                let prog = if *total_bytes > 0 {
-                    format!(
-                        "Downloading v{}… {} / {}",
-                        release.display_version(),
-                        Format::bytes(*bytes_done),
-                        Format::bytes(*total_bytes)
-                    )
-                } else {
-                    format!(
-                        "Downloading v{}… {}",
-                        release.display_version(),
-                        Format::bytes(*bytes_done)
-                    )
-                };
+                let mut progress = format!(
+                    "Downloading v{}… {}",
+                    release.display_version(),
+                    Format::bytes(*bytes_done)
+                );
+                if *total_bytes > 0 {
+                    progress.push_str(" / ");
+                    progress.push_str(&Format::bytes(*total_bytes));
+                }
                 (
                     "Downloading update…".into(),
-                    prog,
+                    progress,
                     cancel_spec("Update download cancelled."),
                 )
             }
@@ -577,38 +573,29 @@ impl WorkspaceWindow {
             .into_iter()
             .map(|(id, l, st, d, a)| p.b(id, l, st, d, a).into_any_element())
             .collect();
-        let summary = v_flex()
-            .min_w_0()
-            .flex_1()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .line_height(px(15.))
-                    .font_semibold()
-                    .child(title),
-            )
-            .child(
-                muted(10., format!("Installed: {}", id.display_version()), p.cx)
-                    .line_height(px(13.)),
-            )
-            .when(!line.is_empty(), |el| {
-                el.child(muted(10., line.clone(), p.cx).line_height(px(13.)))
-            });
-        let hero = hrow(10.)
-            .px(px(10.))
-            .py(px(12.))
-            .flex_wrap()
-            .child(BrandMark::squircle(
+        let sub = if line.is_empty() {
+            format!("Installed: {}", id.display_version())
+        } else {
+            format!("Installed: {}\n{line}", id.display_version())
+        };
+        let hero = PageHeader::new(title)
+            .compact()
+            .mark(BrandMark::squircle(
                 LucideIcon::Download,
                 0x8295a9,
                 0x415169,
                 38.,
             ))
-            .child(summary)
-            .when(!manual, |r| {
-                r.child(UiSurface::row_wrap().gap_1().children(ctrls))
-            });
+            .subtitle(sub)
+            .maybe_right((!manual).then(|| {
+                UiSurface::row_wrap()
+                    .gap_1()
+                    .children(ctrls)
+                    .into_any_element()
+            }))
+            .render(p.cx)
+            .px(px(10.))
+            .py(px(12.));
         let rel_link =
             Button::new("settings-release-page")
                 .ghost()
@@ -616,6 +603,7 @@ impl WorkspaceWindow {
                 .h_auto()
                 .px(px(10.))
                 .py(px(8.))
+                .accessibility_id("settings-release-page")
                 .accessibility_label("Cloak releases on GitHub")
                 .on_click(p.cx.listener(|t, _, w, cx| {
                     t.run_pri_act(PriAct::OpenUrl(RELEASES_PAGE_URL), w, cx)
@@ -982,12 +970,12 @@ impl WorkspaceWindow {
             );
         }
 
-        let tor_st = if !can_cloud {
-            "Off"
+        let (tor_st, tor_tone) = if !can_cloud {
+            ("Off", NoticeTone::Neutral)
         } else if door.cover_traffic.tor_available {
-            "Connected"
+            ("Connected", NoticeTone::LiveGreen)
         } else {
-            "Stopped"
+            ("Stopped", NoticeTone::SecurityOrange)
         };
         let tor_btn = can_cloud.then(|| {
             p.btn(
@@ -1000,7 +988,7 @@ impl WorkspaceWindow {
         let tor_ctrl = h_flex()
             .gap_2()
             .items_center()
-            .child(UiSurface::quiet(tor_st, p.cx))
+            .child(StatusPill::label(tor_st, tor_tone, p.cx))
             .children(tor_btn);
         p.sec("settings-group-tor", "", Some(A::Tor));
         p.info(
@@ -1295,19 +1283,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = hosts.len();
-        let max_chars = if narrow { 21 } else { 52 };
-        let addr_of = move |h: &RemoteHostEntry| {
-            let raw = h
-                .address
-                .split_once("://")
-                .map_or(h.address.as_str(), |(_, a)| a);
-            Format::middle_truncate(raw, if narrow { 30 } else { max_chars })
-        };
         if count == 0 {
-            return muted(14., "No matching hosts", cx)
-                .px(px(10.))
-                .py_2()
-                .into_any_element();
+            return EmptyState::padded_quiet("No matching hosts", cx);
         }
         if count > 25 || (narrow && count > 5) {
             let rh = (f32::from(cx.theme().font_size) * if narrow { 4.2 } else { 3.4 }).max(54.);
@@ -1318,21 +1295,7 @@ impl WorkspaceWindow {
                     range
                         .map(|ix| {
                             let h = &hosts[ix];
-                            let models = h
-                                .detected_models
-                                .map(|n| Format::plural(n, "model", "models"))
-                                .unwrap_or_else(|| "Unchecked".into());
-                            let blocked = !h.is_loopback() && !non_loopback_ok;
-                            let status = if blocked {
-                                Format::pick(offline, " · Offline", " · Blocked")
-                            } else {
-                                ""
-                            };
-                            let meta = format!("{} · {models}{status}", h.protocol.label());
-                            let mut detail = format!("{}\n{}\n{meta}", h.name, h.address);
-                            if blocked && !offline {
-                                detail.push_str("\nChoose All modes in General to connect.");
-                            }
+                            let info = host_row_summary(h, narrow, offline, non_loopback_ok);
                             let rm = live_removable.then(|| {
                                 this.remove_host_btn(
                                     format!("host-vremove-{}", h.id),
@@ -1344,18 +1307,19 @@ impl WorkspaceWindow {
                             let right = h_flex()
                                 .gap_2()
                                 .items_center()
-                                .child(UiSurface::quiet(meta, cx))
+                                .child(UiSurface::quiet(info.meta, cx))
                                 .children(rm);
+                            let tip = info.tooltip;
                             VirtualList::row(
                                 ("remote-host-vrow", ix),
                                 rh,
                                 cx.theme().border,
-                                Format::middle_truncate(&h.name, max_chars),
-                                Some(addr_of(h).into()),
+                                info.title,
+                                Some(info.addr.into()),
                                 right,
                                 cx,
                             )
-                            .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         })
                         .collect()
                 }),
@@ -1374,39 +1338,23 @@ impl WorkspaceWindow {
             .iter()
             .map(|h| {
                 let hid = h.id.clone();
-                let blocked = (!h.is_loopback() && !non_loopback_ok).then_some(Format::pick(
-                    offline,
-                    "Unavailable during an offline session.",
-                    "Choose All modes in General to connect to remote hosts.",
-                ));
-                let base = format!(
-                    "{} · {}{}",
-                    h.protocol.label(),
-                    addr_of(h),
-                    h.detected_models
-                        .map(|n| format!(" · {}", Format::plural(n, "model", "models")))
-                        .unwrap_or_default()
-                );
-                let sub = match blocked.map(str::to_owned).or_else(|| h.status_note.clone()) {
-                    Some(n) => format!("{base} — {n}"),
-                    None => base,
-                };
-                let detail = format!("{}\n{}", h.name, h.address);
+                let info = host_row_summary(h, narrow, offline, non_loopback_ok);
                 let rm = self.remove_host_btn(
                     format!("host-remove-{hid}"),
                     hid.clone(),
                     !live_removable,
                     cx,
                 );
+                let tip = info.tooltip;
                 div()
                     .id(format!("host-info-{hid}"))
                     .min_w_0()
                     .w_full()
                     .flex_shrink_0()
-                    .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx))
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .child(
-                        Row::new(Format::middle_truncate(&h.name, max_chars))
-                            .subtitle(sub)
+                        Row::new(info.title)
+                            .subtitle(info.subtitle)
                             .stacked(narrow)
                             .trailing(rm)
                             .render(cx),
@@ -1483,12 +1431,7 @@ impl WorkspaceWindow {
                 ))
                 .child(UiSurface::group_rows("settings-group-add-host", rows, cx))
                 .when_some(err, |d, m| {
-                    d.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(cx.theme().danger)
-                            .child(m),
-                    )
+                    d.child(PostureBanner::new(NoticeTone::ErrorRed, m).render(cx))
                 })
                 .into_any_element();
             let footer = ActionBar::new("settings-host-footer")
@@ -1638,16 +1581,21 @@ impl WorkspaceWindow {
 
     fn shortcut_rec_btn(
         &self,
-        (id, title): (&'static str, &'static str),
-        disp: Option<String>,
-        (active, dis): (bool, bool),
-        focus: FocusHandle,
+        id: &'static str,
+        title: &'static str,
+        shortcuts: &[GlobalHotkeySpec],
+        recording: Option<&str>,
+        dis: bool,
         cx: &mut Context<Self>,
     ) -> Button {
+        let active = recording == Some(id);
         let lbl = if active {
             "Press keys…".into()
         } else {
-            disp.unwrap_or_else(|| "Record Shortcut".into())
+            shortcuts
+                .iter()
+                .find(|x| x.action_id == id)
+                .map_or_else(|| "Record Shortcut".into(), |x| x.display_keys.clone())
         };
         self.s_btn(
             format!("shortcut-rec-{id}"),
@@ -1658,6 +1606,7 @@ impl WorkspaceWindow {
                     u.recording_shortcut_id = (!active).then(|| id.to_owned());
                     u.shortcut_error = None;
                 });
+                let focus = t.settings_entry(cx).0.focus_handle.clone();
                 w.focus(&focus, cx);
             },
             cx,
@@ -1676,12 +1625,11 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (st, prefs) = self.settings_entry(cx);
-        let (sections, shortcuts, recording, error, rec_focus) = (
+        let (sections, shortcuts, recording, error) = (
             st.sections.clone(),
             prefs.shortcuts.clone(),
             st.recording_shortcut_id.clone(),
             st.shortcut_error.clone(),
-            st.focus_handle.clone(),
         );
         let dis = self.session.read(cx).locked
             || self.is_any_break_ui_active(cx)
@@ -1719,14 +1667,8 @@ impl WorkspaceWindow {
             Some(A::Shortcuts),
         );
         for &(id, title, note) in &RECORDABLE_SHORTCUTS[..2] {
-            let sc = shortcuts.iter().find(|x| x.action_id == id);
-            let rec = self.shortcut_rec_btn(
-                (id, title),
-                sc.map(|x| x.display_keys.clone()),
-                (recording.as_deref() == Some(id), dis),
-                rec_focus.clone(),
-                p.cx,
-            );
+            let has_sc = shortcuts.iter().any(|x| x.action_id == id);
+            let rec = self.shortcut_rec_btn(id, title, &shortcuts, recording.as_deref(), dis, p.cx);
             let open = p
                 .btn(
                     format!("shortcut-open-{id}"),
@@ -1735,12 +1677,13 @@ impl WorkspaceWindow {
                     PriAct::OpenShortcut(id),
                 )
                 .accessibility_label(format!("Open {title}"));
-            let clear = (allow_clear && id == "quick_bar" && sc.is_some()).then(|| {
+            let clear = (allow_clear && id == "quick_bar" && has_sc).then(|| {
                 Button::new("shortcut-clear-quick_bar")
                     .ghost()
                     .xsmall()
                     .p_0()
                     .disabled(dis || recording.is_some())
+                    .accessibility_id("shortcut-clear-quick_bar")
                     .accessibility_label("Clear Shortcut")
                     .tooltip("Clear Shortcut")
                     .child(BrandMark::icon(LucideIcon::CircleX, 13.))
@@ -1757,7 +1700,7 @@ impl WorkspaceWindow {
                     .children(clear)
                     .child(open),
             );
-            if allow_clear && id == "quick_bar" && sc.is_none() {
+            if allow_clear && id == "quick_bar" && !has_sc {
                 let b1 = p.btn(
                     "shortcut-use-option-space",
                     "Use ⌥Space",
@@ -1770,23 +1713,13 @@ impl WorkspaceWindow {
                     dis || recording.is_some(),
                     PriAct::QuickBarPreset(true),
                 );
-                c = c.child(h_flex().flex_wrap().gap(px(6.)).child(b1).child(b2));
+                c = c.child(Btn::pair(b1, b2));
             }
             p.info(id, title, note, c);
         }
 
         let &(pid, ptitle, pnote) = &RECORDABLE_SHORTCUTS[2];
-        let psc = shortcuts
-            .iter()
-            .find(|x| x.action_id == pid)
-            .map(|x| x.display_keys.clone());
-        let pbtn = self.shortcut_rec_btn(
-            (pid, ptitle),
-            psc,
-            (recording.as_deref() == Some(pid), dis),
-            rec_focus,
-            p.cx,
-        );
+        let pbtn = self.shortcut_rec_btn(pid, ptitle, &shortcuts, recording.as_deref(), dis, p.cx);
         p.sec("settings-group-app-shortcuts", "App & Chat Shortcuts", None);
         p.keys(APP_SHORTCUT_TOP);
         p.info(pid, ptitle, pnote, pbtn);
@@ -1996,6 +1929,72 @@ impl WorkspaceWindow {
             cx,
         )
         .ghost()
+    }
+}
+
+struct HostRowSummary {
+    title: String,
+    addr: String,
+    meta: String,
+    subtitle: String,
+    tooltip: String,
+}
+
+fn host_row_summary(
+    h: &RemoteHostEntry,
+    narrow: bool,
+    offline: bool,
+    non_loopback_ok: bool,
+) -> HostRowSummary {
+    let max_chars = if narrow { 21 } else { 52 };
+    let raw = h
+        .address
+        .split_once("://")
+        .map_or(h.address.as_str(), |(_, a)| a);
+    let addr = Format::middle_truncate(raw, if narrow { 30 } else { max_chars });
+    let title = Format::middle_truncate(&h.name, max_chars);
+    let models = h
+        .detected_models
+        .map(|n| Format::plural(n, "model", "models"));
+    let blocked = !h.is_loopback() && !non_loopback_ok;
+    let status = if blocked {
+        Format::pick(offline, " · Offline", " · Blocked")
+    } else {
+        ""
+    };
+    let proto = h.protocol.label();
+    let meta = format!(
+        "{proto} · {}{status}",
+        models.as_deref().unwrap_or("Unchecked")
+    );
+    let base = match &models {
+        Some(m) => format!("{proto} · {addr} · {m}"),
+        None => format!("{proto} · {addr}"),
+    };
+    let note = blocked
+        .then(|| {
+            Format::pick(
+                offline,
+                "Unavailable during an offline session.",
+                "Choose All modes in General to connect to remote hosts.",
+            )
+            .to_owned()
+        })
+        .or_else(|| h.status_note.clone());
+    let subtitle = match note {
+        Some(n) => format!("{base} — {n}"),
+        None => base,
+    };
+    let mut tooltip = format!("{}\n{}\n{meta}", h.name, h.address);
+    if blocked && !offline {
+        tooltip.push_str("\nChoose All modes in General to connect.");
+    }
+    HostRowSummary {
+        title,
+        addr,
+        meta,
+        subtitle,
+        tooltip,
     }
 }
 

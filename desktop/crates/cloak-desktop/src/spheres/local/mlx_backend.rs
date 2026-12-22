@@ -18,6 +18,7 @@ mod imp {
         ManagedLocalProcessHandle, ManagedProcessPollRef, discover_loopback_model_id,
         probe_loopback_health,
     };
+    use cloak_desktop_service::omlx_supports_v088;
 
     const MLX_START_TIMEOUT: Duration = Duration::from_secs(90);
     const MLX_POLL_INTERVAL: Duration = Duration::from_millis(350);
@@ -624,15 +625,6 @@ mod imp {
     pub(crate) struct MlxBackendState;
 
     impl MlxBackendState {
-        pub(crate) fn init_input(_w: &mut Window, _cx: &mut App) -> Option<Entity<InputState>> {
-            None
-        }
-        pub(crate) fn runtime_gen(&self) -> u64 {
-            0
-        }
-        pub(crate) fn is_busy(&self) -> bool {
-            false
-        }
         pub(crate) fn needs_probe(&self) -> bool {
             false
         }

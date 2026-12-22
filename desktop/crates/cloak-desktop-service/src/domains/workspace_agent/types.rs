@@ -13,6 +13,7 @@ use super::{
     ConversationThread, WorkspaceAgentSnapshot, apply_approval_binding, compute_candidate_digest,
     short_now,
 };
+use cloak_pack_sdk::path_safety::format_thousands as format_grouped_u64;
 
 /// Active conversation mode sharing one composer and thread list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -343,18 +344,6 @@ pub fn format_compact_tokens(tokens: u64) -> String {
     } else {
         format_unit(1_000_000, 'M')
     }
-}
-
-fn format_grouped_u64(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (idx, ch) in s.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out.chars().rev().collect()
 }
 
 fn estimate_text_tokens(text: &str) -> u64 {

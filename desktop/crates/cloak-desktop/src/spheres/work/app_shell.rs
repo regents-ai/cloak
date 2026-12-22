@@ -8,11 +8,11 @@ use super::super::schema::WorkTabId;
 use super::super::state::WorkWorkbenchView;
 #[cfg(feature = "pack-work-markets")]
 use crate::state::CloakSphere;
+pub(crate) use crate::state::SessionPosture as WorkPosture;
 use crate::state::{AbortSlot, AppSession, CancelTask, GuardToken, spawn_guarded};
 #[cfg(feature = "pack-work-markets")]
 use crate::workspace::WorkspaceWindow;
-use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::{DesktopService, ServiceSnapshot};
+use cloak_desktop_service::DesktopService;
 #[cfg(feature = "pack-work-markets")]
 use cloak_ui_kit::InputCap;
 use cloak_ui_kit::{NoticeTone, PostureBanner};
@@ -25,75 +25,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct WorkPosture {
-    pub policy_epoch: u64,
-    pub service_generation: u64,
-    pub profile: SecurityProfile,
-    pub offline: bool,
-    pub tor_available: bool,
-    pub locked: bool,
-}
-
-impl WorkPosture {
-    pub(crate) fn from_session(s: &AppSession) -> Self {
-        Self {
-            policy_epoch: s.policy_epoch,
-            service_generation: s.service_generation,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
-
-    pub(crate) fn from_snapshot(s: &ServiceSnapshot) -> Self {
-        Self {
-            policy_epoch: s.policy_epoch,
-            service_generation: s.service_generation,
-            profile: s.security_profile,
-            offline: s.offline_session_enforced,
-            tor_available: s.tor_available,
-            locked: s.locked,
-        }
-    }
-
-    pub(crate) fn cloud_allowed(self) -> bool {
-        !self.offline && self.profile == SecurityProfile::PrivateCloud
-    }
-
-    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
-    pub(crate) fn is_online(self) -> bool {
-        !self.locked && self.cloud_allowed()
-    }
-
-    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
-    pub(crate) fn links_allowed(self) -> bool {
-        !self.locked && !self.offline && self.profile != SecurityProfile::LocalOnly
-    }
-
-    #[cfg(any(
-        feature = "pack-p2p-serving",
-        feature = "pack-work-markets",
-        feature = "pack-regents-network"
-    ))]
-    pub(crate) fn same_network_posture(self, other: Self) -> bool {
-        !self.locked
-            && self.policy_epoch == other.policy_epoch
-            && self.service_generation == other.service_generation
-            && self.profile == other.profile
-            && self.offline == other.offline
-    }
-
-    pub(crate) fn same_proposal_posture(self, other: Self) -> bool {
-        self.policy_epoch == other.policy_epoch
-            && self.service_generation == other.service_generation
-            && self.profile == other.profile
-            && self.offline == other.offline
-            && self.tor_available == other.tor_available
-    }
-}
 
 pub(crate) fn session_cloud_allowed(s: &AppSession) -> bool {
     WorkPosture::from_session(s).cloud_allowed()
@@ -348,11 +279,6 @@ pub(crate) fn choice_set<V: 'static, T: Copy + PartialEq + 'static>(
 }
 
 #[cfg(feature = "pack-work-markets")]
-pub(crate) fn nonblank(value: Option<&str>) -> Option<String> {
-    value.filter(|s| !s.trim().is_empty()).map(str::to_owned)
-}
-
-#[cfg(feature = "pack-work-markets")]
 pub(crate) fn read_trimmed_opt(input: &Option<Entity<InputState>>, cx: &App) -> String {
     input
         .as_ref()
@@ -383,7 +309,7 @@ pub(crate) fn capped_field<V: 'static>(
 #[cfg(feature = "pack-p2p-serving")]
 pub(crate) use cloak_pack_sdk::json_util::jf;
 #[cfg(feature = "pack-work-markets")]
-pub(crate) use cloak_pack_sdk::json_util::{arr, ju, vu};
+pub(crate) use cloak_pack_sdk::json_util::ju;
 pub(crate) use cloak_pack_sdk::json_util::{jb, js, obj, text_or, vs};
 
 // ── Universal Declarative Pack View-Model Renderer ──────────────────────────

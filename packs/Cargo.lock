@@ -740,6 +740,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-pack-private-crypto"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "cloak-pack-regents-network"
 version = "0.12.0"
 dependencies = [

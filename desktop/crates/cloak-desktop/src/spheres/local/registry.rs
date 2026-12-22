@@ -642,7 +642,7 @@ pub(crate) fn render_wrapped_url_row(
     id: impl Into<ElementId>,
     label: &str,
     url: &str,
-    cx: &mut Context<WorkspaceWindow>,
+    cx: &Context<WorkspaceWindow>,
 ) -> Div {
     let elem_key = format!("{}", id.into());
     let click_url = url.to_owned();

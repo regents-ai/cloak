@@ -253,35 +253,21 @@ impl ConversationThread {
     }
 
     pub(crate) fn remove_messages_from(&mut self, from_id: u64) {
-        let before = self.messages.len();
-        let mut v: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| m.id < from_id)
-            .cloned()
-            .collect();
-        if v.len() != before {
-            self.search_content_rev = self.search_content_rev.wrapping_add(1);
+        if self.messages.iter().any(|m| m.id >= from_id) {
+            self.edit_messages(true, |v| v.retain(|m| m.id < from_id));
         }
-        self.messages = Arc::from(std::mem::take(&mut v));
     }
 
     pub(crate) fn clear_streaming_flags(&mut self) {
         if !self.messages.iter().any(|m| m.streaming) {
             return;
         }
-        let v: Vec<_> = self
-            .messages
-            .iter()
-            .filter(|m| !(m.streaming && m.role == "assistant" && m.content.trim().is_empty()))
-            .cloned()
-            .map(|mut m| {
+        self.edit_messages(true, |v| {
+            v.retain(|m| !(m.streaming && m.role == "assistant" && m.content.trim().is_empty()));
+            for m in v {
                 m.streaming = false;
-                m
-            })
-            .collect();
-        self.messages = Arc::from(v);
-        self.search_content_rev = self.search_content_rev.wrapping_add(1);
+            }
+        });
     }
 
     pub(crate) fn clear_staged_review(&mut self) {
@@ -1874,14 +1860,13 @@ impl WorkspaceAgentState {
     }
 
     pub(crate) fn take_all_agent_sessions(&mut self) -> Vec<Arc<AgentService>> {
-        let drained: Vec<Arc<AgentService>> = std::mem::take(&mut self.agent_sessions)
+        std::mem::take(&mut self.agent_sessions)
             .into_values()
-            .map(|s| s.service)
-            .collect();
-        for svc in &drained {
-            svc.revoke_project_grant();
-        }
-        drained
+            .map(|s| {
+                s.service.revoke_project_grant();
+                s.service
+            })
+            .collect()
     }
 
     pub(crate) fn notify_agent_review_outcome(&mut self, thread_id: &str, note: String) {
@@ -1929,13 +1914,7 @@ impl WorkspaceAgentState {
             if hard_lock || route_disallowed {
                 let tid = arc_thread.id.clone();
                 affected_tids.push(tid.clone());
-                let has_live = cancels.contains_key(&tid) || guests.contains_key(&tid);
-                if let Some(guest) = guests.get(&tid) {
-                    guest.request_stop();
-                }
-                if let Some(cancel) = cancels.get(&tid) {
-                    cancel.request_stop();
-                }
+                let has_live = request_live_stop(cancels, guests, &tid);
                 let thread = Arc::make_mut(arc_thread);
                 thread.restore_cloud_draft();
                 thread.pending_mode_upgrade_prompt = None;
@@ -1960,11 +1939,11 @@ impl WorkspaceAgentState {
                 thread.cancel_pending_guest_check(true);
             }
         }
-        for tid in affected_tids {
-            if let Some(svc) = self.take_agent_session(&tid) {
-                displaced_sessions.push(svc);
-            }
-        }
+        displaced_sessions.extend(
+            affected_tids
+                .iter()
+                .filter_map(|tid| self.take_agent_session(tid)),
+        );
         displaced_sessions
     }
 
@@ -1973,11 +1952,7 @@ impl WorkspaceAgentState {
         self.cancel_all_guest_checks("preference_revoked");
         let (cancels, guests) = (&self.active_cancels, &self.active_guest_cancels);
         for arc_thread in &mut self.threads {
-            let has_live =
-                cancels.contains_key(&arc_thread.id) || guests.contains_key(&arc_thread.id);
-            if let Some(cancel) = cancels.get(&arc_thread.id) {
-                cancel.request_stop();
-            }
+            let has_live = request_live_stop(cancels, guests, &arc_thread.id);
             let thread = Arc::make_mut(arc_thread);
             let reviewing_cloud = thread.restore_cloud_draft();
             thread.halt_run_state(has_live, reviewing_cloud, false);
@@ -1995,6 +1970,16 @@ impl WorkspaceAgentState {
             }
         }
     }
+}
+
+fn request_live_stop(
+    cancels: &BTreeMap<String, ActiveRunCancel>,
+    guests: &BTreeMap<String, ActiveGuestCheck>,
+    tid: &str,
+) -> bool {
+    let has_guest = guests.get(tid).inspect(|g| g.request_stop()).is_some();
+    let has_stream = cancels.get(tid).inspect(|c| c.request_stop()).is_some();
+    has_guest || has_stream
 }
 
 fn short_id(prefix: &str, len: usize) -> String {
@@ -3681,7 +3666,7 @@ impl DesktopService {
         let chosen = g
             .workspace_agent
             .resolve_explicit_selection(route_id, model_id, model_name);
-        let mut new_contract = None;
+        let mut route_applied = false;
         if let Some(t) = g.workspace_agent.active_thread_mut() {
             let empty_local = route_id == "local" && t.has_unselected_local_lock();
             if empty_local || t.locked_route.is_none() {
@@ -3697,15 +3682,7 @@ impl DesktopService {
                     t.run_state = AgentRunState::Ready;
                 }
                 t.last_submission_rejected = None;
-                let contract_m = chosen
-                    .model_id
-                    .as_deref()
-                    .unwrap_or(chosen.display_name.as_str());
-                new_contract = Some(WorkerLaunchContract::for_project_agent(
-                    route_id,
-                    contract_m,
-                    t.mode == ChatMode::Agent && def.supports_tools,
-                ));
+                route_applied = true;
             } else if let Some(locked) = &t.locked_route {
                 let same_model = match (&locked.model_id, &chosen.model_id) {
                     (Some(lid), Some(cid)) => lid.eq_ignore_ascii_case(cid),
@@ -3734,10 +3711,10 @@ impl DesktopService {
             }
         }
         let mut displaced = None;
-        if let Some(c) = new_contract {
+        if route_applied {
             let active_id = g.workspace_agent.active_thread_id.clone();
             displaced = g.workspace_agent.take_agent_session(&active_id);
-            g.workspace_agent.worker_contract = c;
+            g.workspace_agent.sync_worker_contract_for_active();
             g.workspace_agent.bump_search_revision();
         }
         let snap = finish_ws_update(&mut g, None);
@@ -4105,7 +4082,7 @@ impl DesktopService {
         for arc_t in &mut wa.threads {
             if arc_t.project_grant_id.as_deref() == Some(grant_id) {
                 let tid = arc_t.id.clone();
-                let has_live = cancels.contains_key(&tid) || guests.contains_key(&tid);
+                let has_live = request_live_stop(cancels, guests, &tid);
                 let t = Arc::make_mut(arc_t);
                 t.halt_run_state(has_live, false, true);
                 affected.push(tid);
@@ -4119,9 +4096,6 @@ impl DesktopService {
         }
         let mut displaced = Vec::new();
         for tid in &affected {
-            if let Some(cancel) = wa.active_cancels.get(tid) {
-                cancel.request_stop();
-            }
             wa.cancel_guest_check_for_thread(tid, "grant_revoked");
             if let Some(svc) = wa.take_agent_session(tid) {
                 displaced.push(svc);
@@ -5038,17 +5012,27 @@ impl DesktopService {
                         ..Default::default()
                     },
                 );
+                let close_undispatched_job =
+                    |mut job: DurableJob, state: JobState| -> Result<(), ServiceError> {
+                        job.state = state;
+                        job.updated_at = Utc::now();
+                        let announcement = match state {
+                            JobState::Cancelled => "Agent job cancelled before dispatch.",
+                            JobState::Stopped => {
+                                job.stop_confirmed_at = Some(job.updated_at);
+                                "Agent job stopped before dispatch."
+                            }
+                            _ => "Agent job failed before dispatch.",
+                        };
+                        save_agent_job(&workspace_root, job).map_err(ServiceError::Runtime)?;
+                        self.emit_agent_home_updated(generation, announcement.into());
+                        Ok(())
+                    };
                 let mut g = self.lock_chat_writer(thread_id);
                 if !current(&g) {
                     drop(g);
-                    if let Ok(mut job) = saved {
-                        job.state = JobState::Cancelled;
-                        job.updated_at = Utc::now();
-                        save_agent_job(&workspace_root, job).map_err(ServiceError::Runtime)?;
-                        self.emit_agent_home_updated(
-                            generation,
-                            "Agent job cancelled before dispatch.".into(),
-                        );
+                    if let Ok(job) = saved {
+                        close_undispatched_job(job, JobState::Cancelled)?;
                     }
                     return Err(changed());
                 }
@@ -5058,7 +5042,7 @@ impl DesktopService {
                     .workspace_agent
                     .thread_mut_by_id(thread_id)
                     .expect("current thread");
-                let mut job = match saved {
+                let job = match saved {
                     Ok(job) => job,
                     Err(err) => {
                         t.retry_agent_job = Some((retry_key, job_id));
@@ -5077,16 +5061,7 @@ impl DesktopService {
                     Ok(turn) => turn,
                     Err((error, state)) => {
                         // The journal already owns this job. No worker will start to close it.
-                        job.state = state;
-                        job.updated_at = Utc::now();
-                        let announcement = if state == JobState::Stopped {
-                            job.stop_confirmed_at = Some(job.updated_at);
-                            "Agent job stopped before dispatch."
-                        } else {
-                            "Agent job failed before dispatch."
-                        };
-                        save_agent_job(&workspace_root, job).map_err(ServiceError::Runtime)?;
-                        self.emit_agent_home_updated(generation, announcement.into());
+                        close_undispatched_job(job, state)?;
                         return Err(error);
                     }
                 };
@@ -5874,8 +5849,8 @@ impl DesktopService {
             return finish_ws_update(&mut g, Some(active_id));
         };
         thread.check_plan_preview = Some(plan.summary());
+        thread.updated_at = short_now();
         let Some(patch) = thread.staged_patch.as_mut() else {
-            thread.updated_at = short_now();
             return finish_ws_update(&mut g, Some(active_id));
         };
         let session_id = match outcome {
@@ -5898,12 +5873,10 @@ impl DesktopService {
                         "Linux guest pack unavailable ({reason}); zero host-shell fallback used."
                     ),
                 );
-                thread.updated_at = short_now();
                 return finish_ws_update(&mut g, Some(active_id));
             }
             Err(err) => {
                 set_guest_check_failed(thread, current_digest, approved_cmd, err);
-                thread.updated_at = short_now();
                 return finish_ws_update(&mut g, Some(active_id));
             }
         };
@@ -5924,7 +5897,6 @@ impl DesktopService {
                 &current_digest[..12.min(current_digest.len())]
             ),
         );
-        thread.updated_at = short_now();
         let unavailable_setup_link = guest_probe.setup_link();
         g.workspace_agent.active_guest_cancels.insert(
             active_id.clone(),
@@ -6659,23 +6631,20 @@ impl DesktopService {
         if sessions.is_empty() {
             return;
         }
+        let clear_all = async move {
+            for svc in sessions {
+                let _ = svc.clear().await;
+            }
+        };
         if wait_exit && tokio::runtime::Handle::try_current().is_err() {
             let handle = self.runtime_bridge().handle();
             let _ = handle.block_on(tokio::time::timeout(
                 std::time::Duration::from_millis(1_500),
-                async move {
-                    for svc in sessions {
-                        let _ = svc.clear().await;
-                    }
-                },
+                clear_all,
             ));
             return;
         }
-        drop(self.runtime_bridge().spawn(async move {
-            for svc in sessions {
-                let _ = svc.clear().await;
-            }
-        }));
+        drop(self.runtime_bridge().spawn(clear_all));
     }
 }
 

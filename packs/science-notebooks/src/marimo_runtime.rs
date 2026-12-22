@@ -8,8 +8,8 @@
 use cloak_core::darkbloom_mcp::{LoopbackHttpError, LoopbackHttpLimits, loopback_http_request_raw};
 use cloak_core::notebooks::{
     MarimoExportFormat, MarimoServerLaunchSpec, NotebookDocument, NotebookLibrarySnapshot,
-    NotebookNetworkPolicy, NotebookRuntimeKind, NotebookService, NotebookTrustLevel,
-    PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION, trust_allows_runtime,
+    NotebookNetworkPolicy, NotebookRuntimeKind, NotebookService, NotebookTemplateKind,
+    NotebookTrustLevel, PINNED_MARIMO_VERSION, PINNED_PYTHON_VERSION, trust_allows_runtime,
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
@@ -20,14 +20,14 @@ use cloak_pack_sdk::path_safety::{
     end_truncate, is_regular_non_symlink, middle_truncate, reject_windows_reparse_points,
     wipe_secret_string,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1374,5 +1374,730 @@ pub fn interrupt_notebook_session(data_dir: &Path, doc_id: &str, generation: u64
         && let Ok(mut svc) = NotebookService::open_live(data_dir)
     {
         let _ = svc.interrupt(doc_id);
+    }
+}
+
+pub type NotebookSessionKey = (String, u64);
+
+#[derive(Default)]
+pub enum MarimoInstallPhase {
+    #[default]
+    Idle,
+    Installing {
+        stage: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl MarimoInstallPhase {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Installing { .. })
+    }
+}
+
+#[derive(Clone)]
+pub struct SessionMeta {
+    pub doc_id: String,
+    pub doc_title: String,
+    pub port: u16,
+    pub read_only: bool,
+    pub network_policy: NotebookNetworkPolicy,
+}
+
+impl SessionMeta {
+    pub fn for_doc(doc: &NotebookDocument, port: u16, read_only: bool) -> Self {
+        Self {
+            doc_id: doc.document_id.clone(),
+            doc_title: doc.title.clone(),
+            port,
+            read_only,
+            network_policy: doc.network_policy.clone(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub enum MarimoSessionPhase {
+    #[default]
+    Idle,
+    Starting {
+        meta: SessionMeta,
+        stage: String,
+    },
+    Running {
+        meta: SessionMeta,
+        pid: u32,
+        started_at: String,
+        binary_label: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+impl MarimoSessionPhase {
+    pub fn active_session(&self) -> Option<&SessionMeta> {
+        match self {
+            Self::Starting { meta, .. } | Self::Running { meta, .. } => Some(meta),
+            _ => None,
+        }
+    }
+
+    pub fn running_port_for(&self, doc_id: &str) -> Option<u16> {
+        match self {
+            Self::Running { meta, .. } if meta.doc_id == doc_id => Some(meta.port),
+            _ => None,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Running { .. })
+    }
+}
+
+pub struct CellDraft {
+    pub text: String,
+    pub saved_code: String,
+    pub base_revision: u64,
+}
+
+impl Drop for CellDraft {
+    fn drop(&mut self) {
+        wipe_secret_string(&mut self.text);
+        wipe_secret_string(&mut self.saved_code);
+    }
+}
+
+#[derive(Default)]
+pub struct SessionLogBuffer(VecDeque<String>);
+
+impl SessionLogBuffer {
+    pub fn push_line(&mut self, line: String) {
+        if self.0.len() >= MAX_SESSION_LOG_LINES {
+            self.0.pop_front();
+        }
+        self.0.push_back(line);
+    }
+
+    pub fn drain_from(&mut self, rx: &smol::channel::Receiver<String>) -> bool {
+        let mut any = false;
+        while let Ok(line) = rx.try_recv() {
+            self.push_line(line);
+            any = true;
+        }
+        any
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn tail_text(&self) -> String {
+        self.0
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn exit_failure(&self, when: &str, status: ExitStatus) -> MarimoSessionPhase {
+        let reason = match self.0.back().filter(|l| !l.is_empty()) {
+            Some(hint) => format!("marimo exited {when} ({status}): {hint}"),
+            None => format!("marimo exited {when} ({status})."),
+        };
+        MarimoSessionPhase::Failed { reason }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct NotebookPostureTracker {
+    pub last_service_gen: Option<u64>,
+    pub last_security_profile: Option<SecurityProfile>,
+    pub last_offline_enforced: bool,
+    pub last_preview_mode_tag: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NotebookPostureInput {
+    pub locked: bool,
+    pub service_generation: u64,
+    pub security_profile: SecurityProfile,
+    pub offline_session_enforced: bool,
+    pub tor_available: bool,
+    pub preview_mode_tag: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotebookPostureAction {
+    None,
+    WipeAll,
+    StopSessionPolicyChanged,
+    CancelInstall,
+}
+
+impl NotebookPostureTracker {
+    pub fn evaluate(
+        &mut self,
+        input: NotebookPostureInput,
+        has_runtime_state: bool,
+        active_policy: Option<&NotebookNetworkPolicy>,
+        install_busy: bool,
+    ) -> NotebookPostureAction {
+        let gen_bumped = self
+            .last_service_gen
+            .is_some_and(|g| g != input.service_generation);
+        let entered_restricted = (input.offline_session_enforced && !self.last_offline_enforced)
+            || (input.security_profile == SecurityProfile::LocalOnly
+                && self.last_security_profile != Some(SecurityProfile::LocalOnly));
+        let entered_preview =
+            input.preview_mode_tag != 0 && input.preview_mode_tag != self.last_preview_mode_tag;
+        let profile_changed = self.last_security_profile != Some(input.security_profile);
+        self.last_service_gen = Some(input.service_generation);
+        self.last_security_profile = Some(input.security_profile);
+        self.last_offline_enforced = input.offline_session_enforced;
+        self.last_preview_mode_tag = input.preview_mode_tag;
+
+        if input.locked || gen_bumped || input.preview_mode_tag != 0 {
+            return if entered_preview || has_runtime_state {
+                NotebookPostureAction::WipeAll
+            } else {
+                NotebookPostureAction::None
+            };
+        }
+        if let Some(policy) = active_policy
+            && (entered_restricted
+                || policy
+                    .validate_for_profile(input.security_profile, input.offline_session_enforced)
+                    .is_err())
+        {
+            return NotebookPostureAction::StopSessionPolicyChanged;
+        }
+        if entered_restricted
+            || profile_changed
+            || (install_busy
+                && input.security_profile.enforces_tor_and_cover()
+                && !input.tor_available)
+        {
+            return NotebookPostureAction::CancelInstall;
+        }
+        NotebookPostureAction::None
+    }
+}
+
+pub async fn wait_for_log_drain(
+    rx: &smol::channel::Receiver<String>,
+    cancel: Option<&AtomicBool>,
+    attempts: usize,
+) {
+    for _ in 0..attempts {
+        if rx.is_closed() || cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            break;
+        }
+        smol::Timer::after(Duration::from_millis(15)).await;
+    }
+}
+
+pub struct ManagedMarimoSessionConfig {
+    pub data_dir: PathBuf,
+    pub doc: NotebookDocument,
+    pub profile: SecurityProfile,
+    pub offline: bool,
+    pub read_only: bool,
+    pub generation: u64,
+    pub session_gen_atomic: Arc<AtomicU64>,
+    pub slots: Arc<MarimoSpawnSlots>,
+    pub tokio_handle: tokio::runtime::Handle,
+    pub logs: smol::channel::Sender<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BecomeRunningReply {
+    Running,
+    RejectedNeedsInterrupt,
+    #[default]
+    AlreadyCancelled,
+}
+
+pub enum MarimoLifecycleEvent {
+    Spawned {
+        meta: SessionMeta,
+        token: EphemeralSessionToken,
+        stage: String,
+        ack: smol::channel::Sender<bool>,
+    },
+    VerifyBeforeRecord {
+        network_policy: NotebookNetworkPolicy,
+        ack: smol::channel::Sender<bool>,
+    },
+    BecomeRunning {
+        meta: SessionMeta,
+        pid: u32,
+        started_at: String,
+        binary_label: String,
+        notice: String,
+        ack: smol::channel::Sender<BecomeRunningReply>,
+    },
+    ExitedBeforeReady {
+        status: ExitStatus,
+    },
+    Exited {
+        doc_title: String,
+        status: ExitStatus,
+        ack: smol::channel::Sender<bool>,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+async fn await_lifecycle_gate<T: Default>(
+    events: &smol::channel::Sender<MarimoLifecycleEvent>,
+    make_event: impl FnOnce(smol::channel::Sender<T>) -> MarimoLifecycleEvent,
+) -> T {
+    let (ack_tx, ack_rx) = smol::channel::bounded(1);
+    if events.send(make_event(ack_tx)).await.is_err() {
+        return T::default();
+    }
+    ack_rx.recv().await.unwrap_or_default()
+}
+
+fn abort_spawned_slots(slots: &MarimoSpawnSlots) {
+    let (child, job) = slots.take_for_shutdown();
+    terminate_child(child, job, false);
+}
+
+async fn interrupt_if_current(
+    handle: &tokio::runtime::Handle,
+    data_dir: &Path,
+    doc_id: &str,
+    session_gen_atomic: &Arc<AtomicU64>,
+    generation: u64,
+) {
+    if session_gen_atomic.load(Ordering::Acquire) != generation {
+        return;
+    }
+    let (dir, id, atom) = (
+        data_dir.to_path_buf(),
+        doc_id.to_owned(),
+        Arc::clone(session_gen_atomic),
+    );
+    let _ = handle
+        .spawn_blocking(move || {
+            if atom.load(Ordering::Acquire) == generation {
+                interrupt_notebook_session(&dir, &id, generation);
+            }
+        })
+        .await;
+}
+
+/// Pure non-GPUI managed `marimo` spawn, health-poll, journal-record, and exit-monitor loop.
+///
+/// The desktop shell confirms host posture & window state on each gated transition via `ack`.
+pub async fn run_managed_marimo_engine(
+    cfg: ManagedMarimoSessionConfig,
+    events: smol::channel::Sender<MarimoLifecycleEvent>,
+) {
+    let mut meta = SessionMeta::for_doc(&cfg.doc, 0, cfg.read_only);
+    let doc_id = cfg.doc.document_id.clone();
+    let spawned = {
+        let (dir, doc, slots, profile, offline, ro) = (
+            cfg.data_dir.clone(),
+            cfg.doc,
+            Arc::clone(&cfg.slots),
+            cfg.profile,
+            cfg.offline,
+            cfg.read_only,
+        );
+        cfg.tokio_handle
+            .spawn_blocking(move || {
+                spawn_managed_marimo_blocking(&dir, &doc, profile, offline, ro, &slots)
+            })
+            .await
+            .map_err(|e| format!("marimo spawn task failed: {e}"))
+            .and_then(|res| res)
+    };
+    let SpawnedMarimo {
+        stdout,
+        stderr,
+        port,
+        pid,
+        doc_title,
+        binary_label,
+        network_policy,
+        token,
+    } = match spawned {
+        Ok(s) => s,
+        Err(reason) => {
+            let _ = events.send(MarimoLifecycleEvent::Failed { reason }).await;
+            return;
+        }
+    };
+    meta.port = port;
+    meta.doc_title = doc_title.clone();
+    meta.network_policy = network_policy;
+    let pipe_token = token.clone_token();
+    let stage = format!("Waiting for http://127.0.0.1:{port}/health…");
+    let approved = await_lifecycle_gate(&events, |ack| MarimoLifecycleEvent::Spawned {
+        meta: meta.clone(),
+        token,
+        stage,
+        ack,
+    })
+    .await;
+    if !approved {
+        drop(pipe_token);
+        drop(stdout);
+        drop(stderr);
+        abort_spawned_slots(&cfg.slots);
+        return;
+    }
+    spawn_marimo_log_pipes(
+        stdout,
+        stderr,
+        Some(&pipe_token),
+        &cfg.slots.cancel,
+        cfg.logs,
+    );
+    drop(pipe_token);
+
+    let deadline = Instant::now() + MARIMO_START_TIMEOUT;
+    loop {
+        if cfg.slots.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            abort_spawned_slots(&cfg.slots);
+            let reason = format!(
+                "Timed out waiting for http://127.0.0.1:{port}/health after {} s.",
+                MARIMO_START_TIMEOUT.as_secs()
+            );
+            let _ = events.send(MarimoLifecycleEvent::Failed { reason }).await;
+            return;
+        }
+        let slots = Arc::clone(&cfg.slots);
+        let Ok((exited, healthy)) = cfg
+            .tokio_handle
+            .spawn_blocking(move || {
+                let exited = slots.poll_child_exit();
+                (
+                    exited,
+                    exited.is_none() && probe_loopback_marimo_ready(port),
+                )
+            })
+            .await
+        else {
+            return;
+        };
+        if cfg.slots.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(status) = exited {
+            let _ = events
+                .send(MarimoLifecycleEvent::ExitedBeforeReady { status })
+                .await;
+            return;
+        }
+        if healthy {
+            break;
+        }
+        smol::Timer::after(MARIMO_POLL_INTERVAL).await;
+    }
+
+    let ok_before_record =
+        await_lifecycle_gate(&events, |ack| MarimoLifecycleEvent::VerifyBeforeRecord {
+            network_policy: meta.network_policy.clone(),
+            ack,
+        })
+        .await;
+    if !ok_before_record {
+        abort_spawned_slots(&cfg.slots);
+        return;
+    }
+
+    {
+        let (dir, id, cancel, profile, offline, gen_id) = (
+            cfg.data_dir.clone(),
+            doc_id.clone(),
+            Arc::clone(&cfg.slots.cancel),
+            cfg.profile,
+            cfg.offline,
+            cfg.generation,
+        );
+        let _ = cfg
+            .tokio_handle
+            .spawn_blocking(move || {
+                record_notebook_session_started(&dir, &id, profile, offline, gen_id, &cancel);
+            })
+            .await;
+    }
+    if cfg.slots.cancel.load(Ordering::Acquire) {
+        return;
+    }
+
+    let started_at = now_utc_hms();
+    let notice = format!(
+        "http://127.0.0.1:{port}/ responded to the HTTP readiness check. \
+         The session token stays in memory."
+    );
+    let reply = await_lifecycle_gate(&events, |ack| MarimoLifecycleEvent::BecomeRunning {
+        meta: meta.clone(),
+        pid,
+        started_at,
+        binary_label,
+        notice,
+        ack,
+    })
+    .await;
+    match reply {
+        BecomeRunningReply::Running => {}
+        BecomeRunningReply::RejectedNeedsInterrupt => {
+            abort_spawned_slots(&cfg.slots);
+            interrupt_if_current(
+                &cfg.tokio_handle,
+                &cfg.data_dir,
+                &doc_id,
+                &cfg.session_gen_atomic,
+                cfg.generation,
+            )
+            .await;
+            return;
+        }
+        BecomeRunningReply::AlreadyCancelled => {
+            abort_spawned_slots(&cfg.slots);
+            return;
+        }
+    }
+
+    loop {
+        smol::Timer::after(MARIMO_MONITOR_INTERVAL).await;
+        if cfg.slots.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let slots = Arc::clone(&cfg.slots);
+        let Ok(exited) = cfg
+            .tokio_handle
+            .spawn_blocking(move || slots.poll_child_exit())
+            .await
+        else {
+            return;
+        };
+        if cfg.slots.cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(status) = exited {
+            let was_cancelled = cfg.slots.cancel.load(Ordering::Acquire);
+            let should_interrupt =
+                await_lifecycle_gate(&events, |ack| MarimoLifecycleEvent::Exited {
+                    doc_title: doc_title.clone(),
+                    status,
+                    ack,
+                })
+                .await;
+            if should_interrupt && !was_cancelled {
+                interrupt_if_current(
+                    &cfg.tokio_handle,
+                    &cfg.data_dir,
+                    &doc_id,
+                    &cfg.session_gen_atomic,
+                    cfg.generation,
+                )
+                .await;
+            }
+            return;
+        }
+    }
+}
+
+pub fn create_notebook_from_template_blocking(data_dir: &Path, slug: &str) -> NotebookMutation {
+    let kind = NotebookTemplateKind::parse(slug).unwrap_or(NotebookTemplateKind::BioEmu2Mlx);
+    let mut svc = NotebookService::open_live(data_dir).map_err(|e| e.to_string())?;
+    let doc = svc
+        .create_from_template(kind, None)
+        .map_err(|e| format!("Could not create notebook from template: {e}"))?;
+    let msg = format!(
+        "Created saved marimo notebook '{}' ({} · rev {}).",
+        doc.title, doc.document_id, doc.local_document_revision
+    );
+    Ok((svc.snapshot(), Some(doc.document_id), msg))
+}
+
+pub fn import_notebook_mutation(data_dir: &Path, path: &Path) -> NotebookMutation {
+    let (snap, doc) = import_local_notebook_file(data_dir, path)?;
+    let warn = if doc.conversion_warnings.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", doc.conversion_warnings.join("; "))
+    };
+    let msg = format!(
+        "Imported '{}' ({} · SourceOnly read-only preview){warn}.",
+        doc.title, doc.document_id
+    );
+    Ok((snap, Some(doc.document_id), msg))
+}
+
+pub fn update_notebook_runtime_blocking(
+    data_dir: &Path,
+    doc_id: &str,
+    expected_rev: u64,
+    rk: NotebookRuntimeKind,
+    trust: NotebookTrustLevel,
+    profile: SecurityProfile,
+    offline: bool,
+) -> NotebookMutation {
+    let mut svc = open_checked_notebook(data_dir, doc_id, expected_rev, "while updating")?;
+    let doc = svc
+        .set_trust_and_runtime(
+            doc_id,
+            trust,
+            rk,
+            NotebookNetworkPolicy::Off,
+            profile,
+            offline,
+        )
+        .map_err(|e| e.to_string())?;
+    let msg = format!(
+        "Updated '{}' runtime to {} ({}).",
+        doc.title,
+        runtime_kind_label(doc.runtime_kind),
+        notebook_trust_label(doc.trust_state)
+    );
+    Ok((svc.snapshot(), Some(doc_id.to_owned()), msg))
+}
+
+pub fn resolve_notebook_proposal_blocking(
+    data_dir: &Path,
+    doc_id: &str,
+    expected_rev: u64,
+    prop_id: Option<&str>,
+    commit: bool,
+) -> NotebookMutation {
+    let mut svc = open_checked_notebook(data_dir, doc_id, expected_rev, "before review completed")?;
+    let doc = match (prop_id, commit) {
+        (Some(pid), true) => svc.commit_cell_edits(doc_id, pid, false),
+        (Some(pid), false) => svc.dismiss_cell_edit(doc_id, pid),
+        (None, true) => svc.commit_all_cell_edits(doc_id),
+        (None, false) => svc.dismiss_all_cell_edits(doc_id),
+    }
+    .map_err(|e| e.to_string())?;
+    let verb = if commit { "Committed" } else { "Dismissed" };
+    let noun = if prop_id.is_some() {
+        "proposed cell edit"
+    } else {
+        "all pending cell edits"
+    };
+    let msg = format!(
+        "{verb} {noun} on '{}' (rev {}).",
+        doc.title, doc.local_document_revision
+    );
+    Ok((svc.snapshot(), Some(doc_id.to_owned()), msg))
+}
+
+pub fn export_notebook_mutation(
+    data_dir: &Path,
+    doc_id: &str,
+    expected_rev: u64,
+    format: MarimoExportFormat,
+) -> NotebookMutation {
+    let svc = open_checked_notebook(data_dir, doc_id, expected_rev, "before export")?;
+    let msg = export_checked_notebook(&svc, doc_id, format)?;
+    Ok((svc.snapshot(), Some(doc_id.to_owned()), msg))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStatusTone {
+    Neutral,
+    InfoBlue,
+    LiveGreen,
+    ErrorRed,
+}
+
+pub fn format_runtime_probe_summary(
+    fixture: bool,
+    is_normal: bool,
+    locked: bool,
+    probe_busy: bool,
+    probe_loaded: bool,
+    probe: &RuntimeProbeSnapshot,
+    blocked: Option<&str>,
+) -> String {
+    match (fixture, is_normal, locked, probe_busy, &probe.marimo_bin) {
+        (true, ..) => "Offline fixture mode — live binary & loopback port probing disabled.".into(),
+        (_, false, ..) => {
+            "BreakUI preview mode — live binary & loopback port probing disabled.".into()
+        }
+        (_, _, true, ..) => "Locked — unlock Cloak to check local marimo runtime.".into(),
+        (_, _, _, true, _) => "Checking Cloak packs, venv, and PATH off the UI thread…".into(),
+        (_, _, _, false, Some(bin)) => {
+            let ext = if probe.external_port_ready {
+                format!(" · HTTP response from 127.0.0.1:{}", probe.configured_port)
+            } else {
+                String::new()
+            };
+            format!(
+                "marimo found: {}{ext} (checked {})",
+                middle_truncate(&bin.display().to_string(), 58),
+                probe.checked_at_utc
+            )
+        }
+        (_, _, _, false, None) if probe_loaded => blocked.map(str::to_owned).unwrap_or_else(|| {
+            let tool = if probe.uv_bin.is_some() {
+                "uv"
+            } else {
+                "Python"
+            };
+            format!("Cloak will use {tool} to install marimo in an isolated environment.")
+        }),
+        _ => "Runtime check queued…".into(),
+    }
+}
+
+pub fn format_session_phase_summary(
+    phase: &MarimoSessionPhase,
+) -> (&'static str, SessionStatusTone, String) {
+    match phase {
+        MarimoSessionPhase::Idle => (
+            "Stopped",
+            SessionStatusTone::Neutral,
+            "No managed loopback session running. Select a saved Local Python notebook and \
+             click Start Session."
+                .to_owned(),
+        ),
+        MarimoSessionPhase::Starting { meta, stage } => (
+            "Starting…",
+            SessionStatusTone::InfoBlue,
+            format!(
+                "'{}' ({}) · {stage}",
+                meta.doc_title,
+                if meta.read_only { "Run" } else { "Edit" }
+            ),
+        ),
+        MarimoSessionPhase::Running {
+            meta,
+            pid,
+            started_at,
+            binary_label,
+        } => (
+            "Running",
+            SessionStatusTone::LiveGreen,
+            format!(
+                "'{}' · {} · http://127.0.0.1:{}/ · PID {pid} · started {started_at} · {binary_label}",
+                meta.doc_title,
+                if meta.read_only {
+                    "Run (read-only)"
+                } else {
+                    "Edit"
+                },
+                meta.port,
+            ),
+        ),
+        MarimoSessionPhase::Failed { reason } => {
+            ("Not Running", SessionStatusTone::ErrorRed, reason.clone())
+        }
     }
 }

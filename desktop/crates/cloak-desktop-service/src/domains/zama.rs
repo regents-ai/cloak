@@ -4,19 +4,26 @@
 //! EIP-1559 signing with fresh OS presence and `ApprovalBindingV3`, and Tor-routed RPC.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "pack-private-crypto")]
 use std::fs;
+#[cfg(feature = "pack-private-crypto")]
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "pack-private-crypto")]
 use chrono::Utc;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::TorSocksResolver;
-use cloak_core::integration_kit::{TypedStore, classify_tx_receipt_status, evm_selector, strip_0x};
+#[cfg(feature = "pack-private-crypto")]
+use cloak_core::integration_kit::{TypedStore, classify_tx_receipt_status, strip_0x};
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::taskmarket::{EvmSecp256k1Signer, PaymentSigner};
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::zama::{
-    ZamaAccessGrantRequest, ZamaApprovalIntent, ZamaBrokerHttpRequest, ZamaDeploymentSnapshot,
-    ZamaEgressDecision, ZamaEndpointRole, ZamaExecuteRequest, ZamaJournal, ZamaNetwork,
-    ZamaOperationKind, ZamaOperationPhase, ZamaOperationRecord, ZamaProposalStatus,
+    ZamaAccessGrantRequest, ZamaApprovalIntent, ZamaBrokerHttpRequest, ZamaEndpointRole,
+    ZamaExecuteRequest, ZamaOperationPhase, ZamaOperationRecord, ZamaProposalStatus,
     ZamaSignEip1559Request, ZamaSigningPosture, ZamaTokenObserverPolicy,
     ZamaUserDecryptSignRequest, advance_unwrap_to_ready_to_finish, complete_unwrap_finalization,
     encode_exact_erc20_approve_calldata, encode_zama_acl_delegate_calldata,
@@ -24,32 +31,58 @@ use cloak_core::zama::{
     execute_verified_zama_action, execute_zama_broker_http,
     journal::{reconcile_zama_interrupted_on_startup, record_zama_operation},
     load_zama_journal_read_only, manage_zama_access_grant, persist_verified_wrapper,
-    prepare_zama_approval_review, reconcile_zama_operation_receipt, reviewed_zama_deployment,
-    sign_zama_eip1559_tx, sign_zama_user_decrypt_eip712, update_zama_proposal_status,
-    validate_evm_address, zama_eth_rpc_call,
+    prepare_zama_approval_review, reconcile_zama_operation_receipt, sign_zama_eip1559_tx,
+    sign_zama_user_decrypt_eip712, update_zama_proposal_status, validate_evm_address,
+    zama_eth_rpc_call,
 };
+use cloak_core::zama::{
+    ZamaDeploymentSnapshot, ZamaEgressDecision, ZamaJournal, ZamaNetwork, ZamaOperationKind,
+    reviewed_zama_deployment,
+};
+#[cfg(feature = "pack-private-crypto")]
+use cloak_pack_private_crypto::zama::{
+    decode_observer_reply, decode_wrapper_registry_reply, encode_abi_addr_call,
+    extract_prepared_tx_fields, parse_endpoint_role, parse_rpc_hex_u128, zama_data_digest,
+    zama_key_file,
+};
+#[cfg(feature = "pack-private-crypto")]
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "pack-private-crypto")]
 use serde_json::{Value, json};
+#[cfg(feature = "pack-private-crypto")]
 use uuid::Uuid;
 
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::types::{PresenceEvidence, ServiceError};
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::confined_worker::{
-    ConfinedStdioChild, ConfinedWorkerSpec, is_regular_non_symlink, load_sealed_secret_string,
-    parse_broker_headers, seal_secret_string, spawn_confined_zero_net_worker,
+    ConfinedStdioChild, ConfinedWorkerSpec, WorkerFrameAction, load_sealed_secret_string,
+    parse_broker_headers, run_confined_json_rpc, seal_secret_string,
+    spawn_confined_zero_net_worker, worker_reply_err,
 };
+#[cfg(feature = "pack-private-crypto")]
 use crate::domains::wallet_review::custody_bridge::{ZeroizingText, probe_private_funds_tor_socks};
-use crate::domains::wallet_review::{WorkerFrameAction, run_confined_json_rpc, worker_reply_err};
+#[cfg(feature = "pack-private-crypto")]
+use crate::domains::wallet_review::is_regular_non_symlink;
 use crate::service::DesktopService;
 
+#[cfg(feature = "pack-private-crypto")]
 const ZAMA_WALLET_KEY_FILE: &str = "zama/wallet-key.enc";
+#[cfg(feature = "pack-private-crypto")]
 const ZAMA_WALLET_KEY_AAD: &[u8] = b"regents-cloak/zama-wallet-key/v1";
+#[cfg(feature = "pack-private-crypto")]
 const ZAMA_RELAYER_KEY_FILE: &str = "zama/relayer-key.enc";
+#[cfg(feature = "pack-private-crypto")]
 const ZAMA_RELAYER_KEY_AAD: &[u8] = b"regents-cloak/zama-relayer-key/v1";
+#[cfg(feature = "pack-private-crypto")]
 const ZAMA_WALLET_META_FILE: &str = "zama/wallet-meta.json";
+#[cfg(feature = "pack-private-crypto")]
 const MAX_WORKER_LINE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(feature = "pack-private-crypto")]
 const MAX_SUBCALLS_PER_OP: usize = 24;
 
+#[cfg(feature = "pack-private-crypto")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ZamaWalletMeta {
@@ -92,6 +125,7 @@ pub struct ZamaActionRequest {
     pub existing_op_id: Option<String>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 #[derive(Default)]
 pub(crate) struct ZamaRuntimeSlot {
     child: Option<ConfinedStdioChild>,
@@ -99,6 +133,7 @@ pub(crate) struct ZamaRuntimeSlot {
     volatile_balances: BTreeMap<(String, String), String>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl ZamaRuntimeSlot {
     pub(crate) fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self::default()))
@@ -120,12 +155,14 @@ impl ZamaRuntimeSlot {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl Drop for ZamaRuntimeSlot {
     fn drop(&mut self) {
         self.teardown();
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let node_name = if cfg!(windows) { "node.exe" } else { "node" };
     for sub in ["runtime-packs/anon_funds_zama", "packs/anon_funds_zama"] {
@@ -148,18 +185,19 @@ fn locate_zama_worker_pair(data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn zama_meta_store(data_dir: &Path) -> TypedStore<ZamaWalletMeta> {
     TypedStore::new(data_dir.join(ZAMA_WALLET_META_FILE))
 }
+
+#[cfg(feature = "pack-private-crypto")]
 fn load_zama_wallet_meta(data_dir: &Path) -> ZamaWalletMeta {
     zama_meta_store(data_dir)
         .load_read_only()
         .unwrap_or_default()
 }
-fn zama_key_file(address: &str) -> String {
-    format!("zama/wallet-{}.enc", address.to_ascii_lowercase())
-}
 
+#[cfg(feature = "pack-private-crypto")]
 fn saved_zama_signers(data_dir: &Path) -> Vec<String> {
     let mut addresses = Vec::new();
     if let Ok(files) = fs::read_dir(data_dir.join("zama")) {
@@ -179,6 +217,7 @@ fn saved_zama_signers(data_dir: &Path) -> Vec<String> {
     addresses
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn zama_selected_signer(data_dir: &Path, expected: &str) -> Result<String, ServiceError> {
     let meta = load_zama_wallet_meta(data_dir);
     if !meta.is_watch_only
@@ -192,6 +231,7 @@ fn zama_selected_signer(data_dir: &Path, expected: &str) -> Result<String, Servi
     ))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn load_zama_signer(
     data_dir: &Path,
     expected: Option<&str>,
@@ -222,56 +262,7 @@ fn load_zama_signer(
     Ok((address, key))
 }
 
-fn extract_prepared_zama_tx(
-    prep: &Value,
-    default_to: &str,
-    missing_err: &str,
-) -> Result<(String, String, String), ServiceError> {
-    let tx = prep.get("transaction").unwrap_or(&Value::Null);
-    let to = tx
-        .get("to")
-        .and_then(Value::as_str)
-        .unwrap_or(default_to)
-        .to_owned();
-    let data = tx
-        .get("data")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ServiceError::Worker(missing_err.to_owned()))?
-        .to_owned();
-    let digest = prep
-        .get("preparedTxDigest")
-        .and_then(Value::as_str)
-        .unwrap_or("sha256:0000000000000000000000000000000000000000000000000000000000000000")
-        .to_owned();
-    Ok((to, data, digest))
-}
-
-fn zama_data_digest(data: &str) -> String {
-    format!(
-        "sha256:{}",
-        cloak_core::trust_bundle::sha256_hex(data.as_bytes())
-    )
-}
-
-fn parse_rpc_hex_u128(val: &Value) -> Option<u128> {
-    let s = strip_0x(val.as_str()?);
-    if s.is_empty() {
-        Some(0)
-    } else {
-        u128::from_str_radix(s, 16).ok()
-    }
-}
-
-fn abi_addr_call(sig: &str, addr: &str) -> Result<String, ServiceError> {
-    let valid = validate_evm_address(addr, "address")
-        .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-    Ok(format!(
-        "0x{}{:0>64}",
-        hex::encode(evm_selector(sig)),
-        &valid[2..]
-    ))
-}
-
+#[cfg(feature = "pack-private-crypto")]
 struct ZamaLiveEnv {
     profile: SecurityProfile,
     offline: bool,
@@ -280,6 +271,7 @@ struct ZamaLiveEnv {
     egress: ZamaEgressDecision,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl ZamaLiveEnv {
     fn signing_posture(&self) -> ZamaSigningPosture<'_> {
         ZamaSigningPosture {
@@ -311,6 +303,7 @@ impl ZamaLiveEnv {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl DesktopService {
     fn zama_env_state(&self, network: ZamaNetwork) -> (PathBuf, bool, u64, u64, ZamaLiveEnv) {
         let dir = self.data_dir();
@@ -561,8 +554,7 @@ impl DesktopService {
                     pack_name: "anon_funds_zama",
                     executable: &node_bin,
                     extra_verified_files: &[&worker_script],
-                    args: vec![canon.to_string_lossy().to_string()],
-                    env: &[("NODE_OPTIONS", "--no-warnings")],
+                    args: vec!["--no-warnings".into(), canon.to_string_lossy().into_owned()],
                     writable_dir: None,
                     allow_macos_fork: false,
                     linux_empty_scratch_name: Some("cloak-zama-empty"),
@@ -600,27 +592,18 @@ impl DesktopService {
                             );
                         }
                         let role_str = frame.get("role").and_then(Value::as_str).unwrap_or("");
-                        let Some((role, pinned)) = (match role_str {
-                            "zama_chain_rpc" => Some((
-                                ZamaEndpointRole::ChainRpc,
-                                dep.default_chain_rpc_url.as_str(),
-                            )),
-                            "zama_fhe_rpc" => Some((
-                                ZamaEndpointRole::FheCoprocessorRpc,
-                                dep.default_fhe_rpc_url.as_str(),
-                            )),
-                            "zama_relayer" => Some((
-                                ZamaEndpointRole::RelayerApi,
-                                dep.default_relayer_url.as_str(),
-                            )),
-                            _ => None,
-                        }) else {
+                        let Some(role) = parse_endpoint_role(role_str) else {
                             return WorkerFrameAction::Reply(worker_reply_err(
                                 "broker_http_reply",
                                 id,
                                 "invalid_role",
                                 format!("Unknown role '{role_str}'"),
                             ));
+                        };
+                        let pinned = match role {
+                            ZamaEndpointRole::ChainRpc => dep.default_chain_rpc_url.as_str(),
+                            ZamaEndpointRole::FheCoprocessorRpc => dep.default_fhe_rpc_url.as_str(),
+                            ZamaEndpointRole::RelayerApi => dep.default_relayer_url.as_str(),
                         };
                         let headers = parse_broker_headers(frame);
                         let reply = match self.runtime_bridge().block_on(execute_zama_broker_http(
@@ -764,7 +747,7 @@ impl DesktopService {
             load_zama_wallet_meta(&dir),
         );
         let eth_call = |to: &str, sig: &str, arg: &str| -> Result<Vec<u8>, ServiceError> {
-            let data = abi_addr_call(sig, arg)?;
+            let data = encode_abi_addr_call(sig, arg).map_err(ServiceError::ExecutionBlocked)?;
             env.rpc(
                 self,
                 &tor,
@@ -779,16 +762,14 @@ impl DesktopService {
             "getConfidentialToken(address)",
             &asset.underlying_address,
         )?;
-        let wrapper_opt = (bytes.len() >= 32).then(|| format!("0x{}", hex::encode(&bytes[12..32])));
-        let is_valid = if bytes.len() >= 64 {
-            bytes[63] != 0
-        } else {
+        let (wrapper_opt, valid_inline) = decode_wrapper_registry_reply(&bytes);
+        let is_valid = valid_inline.unwrap_or_else(|| {
             wrapper_opt.as_deref().is_some_and(|w| {
                 eth_call(registry, "isValid(address)", w)
                     .ok()
                     .is_some_and(|b| b.last().copied().unwrap_or(0) != 0)
             })
-        };
+        });
         let block_num = env
             .rpc(self, &tor, rpc, "eth_blockNumber", json!([]))
             .ok()
@@ -804,20 +785,7 @@ impl DesktopService {
         let observer_policy = match (&wrapper_opt, &wallet_meta.wallet_address) {
             (Some(wrapper), Some(holder)) if is_valid => {
                 match eth_call(wrapper, "observer(address)", holder) {
-                    Ok(b) if b.len() >= 32 && b[12..32].iter().any(|&x| x != 0) => {
-                        Some(ZamaTokenObserverPolicy::Appointed {
-                            observer_address: format!("0x{}", hex::encode(&b[12..32])),
-                            checked_at_block: block_num,
-                            checked_at_rfc3339,
-                            holder_revocable: false,
-                        })
-                    }
-                    Ok(b) if b.len() >= 32 => Some(ZamaTokenObserverPolicy::NoneDetected {
-                        checked_at_block: block_num,
-                        checked_at_rfc3339,
-                        holder_revocable: false,
-                    }),
-                    Ok(_) => unknown_obs("Wrapper did not expose observer(address)."),
+                    Ok(b) => Some(decode_observer_reply(&b, block_num, checked_at_rfc3339)),
                     Err(_) => unknown_obs("Observer query unavailable on this wrapper deployment."),
                 }
             }
@@ -906,7 +874,7 @@ impl DesktopService {
         };
         let prep_worker = |op: &str, body: Value, err: &str| {
             let p = self.call_zama_worker_op(req.network, op, body)?;
-            extract_prepared_zama_tx(&p, &req.wrapper_address, err)
+            extract_prepared_tx_fields(&p, &req.wrapper_address, err).map_err(ServiceError::Worker)
         };
         let (target_to, calldata_hex, prepared_digest, approve_step) = match req.kind {
             ZamaOperationKind::GrantDecryption => local_tx(
@@ -1317,5 +1285,57 @@ impl DesktopService {
         update_zama_proposal_status(&self.data_dir(), proposal_id, ZamaProposalStatus::Dismissed)
             .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
         Ok(self.zama_snapshot(ZamaNetwork::Sepolia))
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+#[derive(Default)]
+pub(crate) struct ZamaRuntimeSlot;
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl ZamaRuntimeSlot {
+    pub(crate) fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self))
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl DesktopService {
+    pub fn reconcile_zama_on_startup(&self) {}
+
+    pub fn teardown_zama_runtime(&self, _reason: &str) {}
+
+    pub fn zama_snapshot(&self, network: ZamaNetwork) -> ZamaServiceSnapshot {
+        let (_, _, _, sgen, epoch) = self.wallet_posture_meta();
+        ZamaServiceSnapshot {
+            network,
+            wallet_address: None,
+            is_watch_only: false,
+            saved_signers: Vec::new(),
+            has_original_signer: false,
+            has_relayer_api_key: false,
+            worker_staged: false,
+            deployment: reviewed_zama_deployment(network),
+            egress: ZamaEgressDecision {
+                allowed: false,
+                use_tor: true,
+                code: "pack_unavailable".into(),
+                reason: Some(
+                    "Private Crypto pack is not installed in this build. Enable \
+                     `pack-private-crypto` to use Zama Confidential Tokens."
+                        .into(),
+                ),
+                identity_privacy_caveat: "Addresses and activity remain visible onchain.".into(),
+                telemetry_disabled: true,
+            },
+            journal: ZamaJournal::default(),
+            volatile_balances: BTreeMap::new(),
+            service_generation: sgen,
+            policy_epoch: epoch,
+        }
     }
 }

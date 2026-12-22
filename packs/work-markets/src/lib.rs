@@ -5,13 +5,20 @@
 //! v0.11 storage paths, Tor/Offline posture gating, and owner-presence approval boundaries.
 
 pub mod arkhai;
+pub mod arkhai_view;
 pub mod catalog;
 pub mod imd;
+pub mod imd_view;
 pub mod pearl;
 pub mod poidh;
+pub mod poidh_view;
 pub mod taskmarket;
+pub mod taskmarket_view;
+pub(crate) mod view_dsl;
 pub mod visa;
+pub mod visa_view;
 pub mod yukon;
+pub mod yukon_view;
 
 use cloak_core::yukon as core_yukon;
 use cloak_pack_sdk::{

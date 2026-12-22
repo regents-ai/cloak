@@ -3,15 +3,18 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
+use crate::colony::ColonyRuntimeSnapshot;
 use cloak_core::antseed_mcp::{
-    AntseedColonyLedgerFile, AntseedColonySessionRecord, AntseedOperationalHealthSnapshot,
-    AntseedVerifierStatus, WorkActivityHeatmapSnapshot, WorkHeatmapDay, dispatch_antseed_mcp_tool,
-    parse_verifier_mismatch_error,
+    AntseedCliDetection, AntseedColonyLedgerFile, AntseedColonySessionRecord,
+    AntseedOperationalHealthSnapshot, AntseedVerifierStatus, WorkActivityHeatmapSnapshot,
+    WorkHeatmapDay, dispatch_antseed_mcp_tool, parse_verifier_mismatch_error,
+    resolve_antseed_cli_and_node, write_antseed_runtime_health,
 };
 use cloak_core::app_platform::DomainMcpCallContext;
-use cloak_core::storage::read_bounded_regular_file_if_present;
+use cloak_core::storage::{read_bounded_regular_file_if_present, spawn_managed_child};
 use cloak_pack_sdk::json_util::{vb, vs, vu};
 use cloak_pack_sdk::path_safety::{format_thousands, format_usd_micros, plural};
 use serde_json::{Value, json};
@@ -204,18 +207,22 @@ pub fn serving_posture_summary_from_health(
     if !net {
         return ("Paused", "Blocked by Settings privacy posture".into());
     }
-    let fail =
-        h.buyer_state == "failed" || h.seller_state == "failed" || h.colony_phase == "failed";
-    let state = match antseed_activity(h) {
+    let fail = h.buyer_state == "failed"
+        || h.seller_state == "failed"
+        || matches!(h.colony_phase.as_str(), "failed" | "stop_unconfirmed");
+    let (buyer, seller, colony) = antseed_activity(h);
+    let state = match (colony, buyer, seller) {
         (true, true, _) => "Serving + Buyer",
-        (true, false, _) => "Serving (E2EE)",
+        (true, false, true) => "Serving + Seller",
+        (true, false, false) => "Serving (E2EE)",
         (false, true, true) => "Buyer + Seller",
         (false, true, false) => "Buyer Active",
         (false, false, true) => "Seller Active",
-        _ if h.colony_phase == "paused" => "Paused",
-        _ if fail => "Faulted",
-        _ if h.colony_plan_ready && h.local_model_count > 0 => "Prepared",
-        _ => "Stopped",
+        (false, false, false) if h.colony_phase == "stopping" => "Stopping",
+        (false, false, false) if h.colony_phase == "paused" => "Paused",
+        (false, false, false) if fail => "Faulted",
+        (false, false, false) if h.colony_plan_ready && h.local_model_count > 0 => "Prepared",
+        (false, false, false) => "Stopped",
     };
     (
         state,
@@ -703,4 +710,200 @@ pub fn preview_overview_heatmap(mode_tag: u8) -> Option<WorkActivityHeatmapSnaps
         ],
     };
     Some(heatmap_from_counts(pat))
+}
+
+pub const CLI_CMD_TIMEOUT_SECS: u64 = 15;
+
+pub fn antseed_cli_cmd(cli_path: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(cli_path);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+pub fn run_antseed_cli_bounded(
+    cli_path: &Path,
+    args: &[&str],
+    timeout_secs: u64,
+) -> Result<String, String> {
+    let mut child = spawn_managed_child(antseed_cli_cmd(cli_path, args))
+        .map_err(|e| format!("Failed to invoke `{}`: {e}", cli_path.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("Failed reading CLI output: {e}"))?;
+                let (stdout, stderr) = (
+                    String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+                    String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+                );
+                if out.status.success() {
+                    return Ok(if stdout.is_empty() { stderr } else { stdout });
+                }
+                let detail = if !stderr.is_empty() { stderr } else { stdout };
+                return Err(if detail.is_empty() {
+                    format!("`antseed {}` exited with {}", args.join(" "), out.status)
+                } else {
+                    detail.chars().take(300).collect()
+                });
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(60)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "`antseed {}` timed out after {timeout_secs}s.",
+                    args.join(" ")
+                ));
+            }
+        }
+    }
+}
+
+fn json_str_any(v: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| v.get(*k)).map(|v| {
+        v.as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| v.to_string())
+    })
+}
+
+pub fn format_buyer_deposit_summary(dep: &Value) -> String {
+    let (avail, auth) = (
+        json_str_any(dep, &["available", "balance"]),
+        dep.get("authorized").and_then(Value::as_bool),
+    );
+    match (avail, auth) {
+        (Some(a), Some(true)) => format!("Deposit {a} · Authorized"),
+        (Some(a), Some(false)) => format!("Deposit {a} · Not authorized yet"),
+        (Some(a), None) => format!("Deposit {a}"),
+        (None, Some(true)) => "Buyer deposit authorized".into(),
+        _ => "Deposit watcher reachable".into(),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AntseedWalletCliReadout {
+    pub cli_ready: bool,
+    pub wallet_address: Option<String>,
+    pub usdc_balance: Option<String>,
+    pub eth_gas_balance: Option<String>,
+    pub ants_summary: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn read_antseed_wallet_cli_status(home: &Path) -> AntseedWalletCliReadout {
+    let cli = resolve_antseed_cli_and_node(home);
+    let Some(cli_path) = cli.cli_path.as_deref().map(Path::new) else {
+        return AntseedWalletCliReadout {
+            error: Some(cli.install_hint),
+            ..Default::default()
+        };
+    };
+    let mut out = AntseedWalletCliReadout {
+        cli_ready: cli.cli_meets_minimum && cli.node_meets_minimum,
+        ..Default::default()
+    };
+    let cli_json = |args: &[&str]| {
+        run_antseed_cli_bounded(cli_path, args, 8)
+            .ok()
+            .and_then(|o| serde_json::from_str::<Value>(&o).ok())
+    };
+    if let Some(v) = cli_json(&["buyer", "identity", "list", "--json"]) {
+        out.wallet_address = v
+            .pointer("/0/address")
+            .or_else(|| v.pointer("/identities/0/address"))
+            .or_else(|| v.get("address"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    if let Some(v) = cli_json(&["buyer", "balance", "--json"]) {
+        out.usdc_balance = json_str_any(&v, &["usdc", "usdcFormatted", "balance"]);
+        out.eth_gas_balance = json_str_any(&v, &["eth", "ethFormatted"]);
+    }
+    if let Ok(raw) = run_antseed_cli_bounded(cli_path, &["ants", "status", "--json"], 8) {
+        out.ants_summary = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .map(|v| {
+                let s =
+                    json_str_any(&v, &["staked", "stakedFormatted"]).unwrap_or_else(|| "0".into());
+                let c = json_str_any(&v, &["claimable", "rewards"]).unwrap_or_else(|| "0".into());
+                format!("Staked: {s} ANTS · Claimable: {c}")
+            })
+            .or_else(|| Some(raw.chars().take(120).collect()));
+    }
+    out
+}
+
+pub fn build_and_write_antseed_runtime_health(
+    dir: &Path,
+    cli: &AntseedCliDetection,
+    os_name: &str,
+    buyer_state: &str,
+    seller_state: &str,
+    colony: &ColonyRuntimeSnapshot,
+    downloaded_cloak_model_count: u32,
+) {
+    let yield_state = if colony.phase == "sharing" || seller_state == "on" {
+        "active"
+    } else if colony.phase == "paused" {
+        "paused"
+    } else {
+        "inactive"
+    };
+    let health = AntseedOperationalHealthSnapshot {
+        tool_installed: cli.cli_installed && cli.cli_meets_minimum,
+        tool_version: cli.cli_version.clone(),
+        native_colony_ready: os_name == "macos",
+        buyer_state: buyer_state.to_owned(),
+        seller_state: seller_state.to_owned(),
+        colony_phase: colony.phase.clone(),
+        peer_count: None,
+        available_model_ids: Vec::new(),
+        local_model_count: u32::from(downloaded_cloak_model_count > 0),
+        downloaded_cloak_model_count,
+        colony_memory_lease_bytes: colony.memory_lease_bytes,
+        host_on_battery: colony.host_on_battery,
+        host_high_thermal: colony.host_high_thermal,
+        colony_plan_ready: colony.plan_ready,
+        external_colony_running: colony.external_colony_running,
+        colony_free_limit_needed: colony.free_limit_needed,
+        serving_yield_state: yield_state.into(),
+        active_device_reservation: colony.memory_lease_id.is_some(),
+        last_observed_at: Some(chrono::Utc::now().to_rfc3339()),
+    };
+    let _ = write_antseed_runtime_health(dir, &health);
+}
+
+pub fn resolve_antseed_cli_action_args(
+    action: &str,
+    amount_usdc: Option<&str>,
+) -> Result<Vec<String>, String> {
+    const CLI_ACTIONS: &[(&str, [&str; 2])] = &[
+        ("authorize_self", ["buyer", "authorize"]),
+        ("buyer_withdraw", ["buyer", "withdraw"]),
+        ("seller_register", ["seller", "register"]),
+        ("stake", ["ants", "stake"]),
+        ("extend", ["ants", "extend"]),
+        ("max_lock", ["ants", "max-lock"]),
+        ("claim_rewards", ["ants", "claim"]),
+        ("withdraw", ["ants", "withdraw"]),
+    ];
+    let (_, base) = CLI_ACTIONS
+        .iter()
+        .find(|(k, _)| *k == action)
+        .ok_or_else(|| format!("Unsupported Antseed execution action: {action}"))?;
+    let mut args: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+    if let Some(amt) = amount_usdc.map(str::trim).filter(|s| !s.is_empty()) {
+        if !amt.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return Err("Amount must be a plain decimal number.".into());
+        }
+        args.push("--amount".into());
+        args.push(amt.to_owned());
+    }
+    Ok(args)
 }

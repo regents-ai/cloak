@@ -12,17 +12,14 @@ use crate::spheres::local::registry::{
     direct_downloads_allowed, render_inline_mode_switch_bar, render_virtual_or_empty, vrow_line,
 };
 use crate::spheres::local::state::{
-    ActiveWebsiteImportHandle, LocalUiState, OpenedWebsiteView, SavedWebsiteRecord,
-    WebsiteImportPhase, WebsiteImportScope, WebsitePage, WebsitePreview, WebsiteSearchHit,
-    local_ui_entity,
+    ActiveWebsiteImportHandle, LocalUiState, OpenedWebsiteView, WebsiteImportPhase,
+    WebsiteImportScope, local_ui_entity,
 };
 use crate::workspace::WorkspaceWindow;
 use cloak_desktop_service::domains::local_runtime::websites::{
-    SavedWebsiteEntry, WebsitePageRecord, WebsitePreviewRecord, WebsiteSearchMatch,
-    load_saved_websites_readonly as svc_load_websites, parse_website_import_url,
-    read_saved_website_pages as svc_read_pages, remove_saved_website as svc_remove_website,
-    run_cloak_web_import as svc_run_import, save_website_snapshot as svc_save_snapshot,
-    search_saved_websites_offline as svc_search_websites,
+    SavedWebsiteEntry, WebsitePageRecord, WebsitePreviewRecord, load_saved_websites_readonly,
+    parse_website_import_url, read_saved_website_pages, remove_saved_website, run_cloak_web_import,
+    save_website_snapshot, search_saved_websites_offline,
 };
 use cloak_ui_kit::{
     BreakUiMode, Btn, Format, NoticeTone, PageHeader, PostureBanner, PrivacyBadgeTone, Row,
@@ -38,7 +35,7 @@ fn page_count_label(count: usize) -> String {
     Format::plural(count, "page", "pages")
 }
 
-fn website_record_meta(rec: &SavedWebsiteRecord) -> String {
+fn website_record_meta(rec: &SavedWebsiteEntry) -> String {
     let pages = page_count_label(rec.page_count);
     let status = match (rec.indexed, &rec.index_error) {
         (true, _) => "searchable".into(),
@@ -48,75 +45,8 @@ fn website_record_meta(rec: &SavedWebsiteRecord) -> String {
     format!("Saved offline · {pages} · {status}")
 }
 
-fn page_from_svc(p: WebsitePageRecord) -> WebsitePage {
-    WebsitePage {
-        url: p.url,
-        title: p.title,
-        text: p.text,
-    }
-}
-
-fn preview_to_svc(p: &WebsitePreview) -> WebsitePreviewRecord {
-    WebsitePreviewRecord {
-        pages: p
-            .pages
-            .iter()
-            .map(|pg| WebsitePageRecord {
-                url: pg.url.clone(),
-                title: pg.title.clone(),
-                text: pg.text.clone(),
-            })
-            .collect(),
-        warnings: p.warnings.clone(),
-    }
-}
-
-fn preview_from_svc(p: WebsitePreviewRecord) -> WebsitePreview {
-    WebsitePreview {
-        pages: p.pages.into_iter().map(page_from_svc).collect(),
-        warnings: p.warnings,
-    }
-}
-
-fn record_from_svc(r: SavedWebsiteEntry) -> SavedWebsiteRecord {
-    SavedWebsiteRecord {
-        id: r.id,
-        url: r.url,
-        title: r.title,
-        page_count: r.page_count,
-        saved_at: r.saved_at,
-        indexed: r.indexed,
-        rag_folder_id: r.rag_folder_id,
-        index_error: r.index_error,
-    }
-}
-
-fn record_to_svc(r: &SavedWebsiteRecord) -> SavedWebsiteEntry {
-    SavedWebsiteEntry {
-        id: r.id.clone(),
-        url: r.url.clone(),
-        title: r.title.clone(),
-        page_count: r.page_count,
-        saved_at: r.saved_at.clone(),
-        indexed: r.indexed,
-        rag_folder_id: r.rag_folder_id.clone(),
-        index_error: r.index_error.clone(),
-    }
-}
-
-fn hit_from_svc(h: WebsiteSearchMatch) -> WebsiteSearchHit {
-    WebsiteSearchHit {
-        record_id: h.record_id,
-        site_title: h.site_title,
-        site_url: h.site_url,
-        page_ix: h.page_ix,
-        citation: h.citation,
-        snippet: h.snippet,
-    }
-}
-
 enum SiteRowItem {
-    Live(SavedWebsiteRecord),
+    Live(SavedWebsiteEntry),
     Preview((String, String, String)),
 }
 
@@ -132,7 +62,7 @@ fn advance_generation(counter: &mut u64) -> u64 {
 }
 
 impl LocalUiState {
-    fn set_website_library(&mut self, records: Vec<SavedWebsiteRecord>, notice: Option<String>) {
+    fn set_website_library(&mut self, records: Vec<SavedWebsiteEntry>, notice: Option<String>) {
         self.website_library_loading = false;
         self.website_library_loaded = true;
         self.website_records = records;
@@ -152,7 +82,7 @@ impl LocalUiState {
         &mut self,
         url: String,
         scope: WebsiteImportScope,
-        preview: WebsitePreview,
+        preview: WebsitePreviewRecord,
     ) {
         let pages = page_count_label(preview.pages.len());
         self.website_import_phase = WebsiteImportPhase::Preview {
@@ -176,7 +106,7 @@ impl LocalUiState {
 
     fn apply_website_change(
         &mut self,
-        records: Vec<SavedWebsiteRecord>,
+        records: Vec<SavedWebsiteEntry>,
         removed: Option<&str>,
         notice: String,
     ) -> Option<String> {
@@ -236,14 +166,10 @@ impl WorkspaceWindow {
         (cancel, done)
     }
 
-    fn websites_locked(&self, cx: &App) -> bool {
-        self.session.read(cx).locked || !self.service.snapshot().is_ok_and(|s| !s.locked)
-    }
-
     fn sync_websites_readonly(&self, force: bool, cx: &mut Context<Self>) {
         let st = local_ui_entity(&self.window_id, cx).read(cx);
         if (!force && (st.website_library_loaded || st.website_library_loading))
-            || self.websites_locked(cx)
+            || self.local_unlocked_generation(cx).is_none()
         {
             return;
         }
@@ -251,10 +177,7 @@ impl WorkspaceWindow {
             true,
             |s| &mut s.website_load_gen,
             |s| s.website_library_loading = true,
-            |dir| {
-                let (recs, note) = svc_load_websites(&dir);
-                (recs.into_iter().map(record_from_svc).collect(), note)
-            },
+            |dir| load_saved_websites_readonly(&dir),
             |s, (records, notice), _| s.set_website_library(records, notice),
             cx,
         );
@@ -309,8 +232,7 @@ impl WorkspaceWindow {
             },
             move |dir| {
                 let _done = done;
-                svc_run_import(&dir, &url_bg, scope.cli_arg(), cancel)
-                    .map(|opt| opt.map(preview_from_svc))
+                run_cloak_web_import(&dir, &url_bg, scope.cli_arg(), cancel)
             },
             move |s, outcome, _| match outcome {
                 Ok(Some(preview)) => s.show_website_preview(trimmed, scope, preview),
@@ -337,7 +259,7 @@ impl WorkspaceWindow {
     }
 
     fn website_edit_blocked(&self, action: &str, cx: &mut Context<Self>) -> bool {
-        let blocked = self.websites_locked(cx) || self.is_any_break_ui_active(cx);
+        let blocked = self.local_action_generation(cx).is_none();
         if blocked {
             let notice = format!("Unlock Cloak and exit preview mode before {action}.");
             self.update_local_ui(cx, |s| s.status_notice = Some(notice));
@@ -373,15 +295,7 @@ impl WorkspaceWindow {
         self.spawn_local_bg_guarded(
             (|s| &mut s.website_save_gen, exp_gen),
             |sess| !sess.locked,
-            move |dir| {
-                let svc_preview = preview_to_svc(&preview);
-                svc_save_snapshot(&dir, &url, &svc_preview).map(|(rec, all)| {
-                    (
-                        record_from_svc(rec),
-                        all.into_iter().map(record_from_svc).collect(),
-                    )
-                })
-            },
+            move |dir| save_website_snapshot(&dir, &url, &preview),
             |s, saved, _| match saved {
                 Ok((rec, all)) => {
                     let lbl = Format::pick(
@@ -407,8 +321,8 @@ impl WorkspaceWindow {
         );
     }
 
-    fn open_saved_website(&self, rec: SavedWebsiteRecord, page_ix: usize, cx: &mut Context<Self>) {
-        if self.websites_locked(cx) {
+    fn open_saved_website(&self, rec: SavedWebsiteEntry, page_ix: usize, cx: &mut Context<Self>) {
+        if self.local_unlocked_generation(cx).is_none() {
             return;
         }
         let id = rec.id.clone();
@@ -416,10 +330,7 @@ impl WorkspaceWindow {
             true,
             |s| &mut s.website_open_gen,
             |_| {},
-            move |dir| {
-                svc_read_pages(&dir, &id)
-                    .map(|ps| ps.into_iter().map(page_from_svc).collect::<Vec<_>>())
-            },
+            move |dir| read_saved_website_pages(&dir, &id),
             move |s, loaded, _| match loaded {
                 Ok(_) if !s.website_records.iter().any(|r| r.id == rec.id) => {}
                 Ok(pages) => {
@@ -446,10 +357,7 @@ impl WorkspaceWindow {
         self.spawn_local_bg_guarded(
             (|s| &mut s.website_delete_gen, exp_gen),
             |sess| !sess.locked,
-            move |dir| {
-                svc_remove_website(&dir, &id_bg)
-                    .map(|all| all.into_iter().map(record_from_svc).collect())
-            },
+            move |dir| remove_saved_website(&dir, &id_bg),
             move |s, removed, _| match removed {
                 Ok(all) => s.apply_website_change(
                     all,
@@ -469,7 +377,7 @@ impl WorkspaceWindow {
     }
 
     fn launch_website_search(&self, query: String, cx: &mut Context<Self>) {
-        if self.websites_locked(cx) {
+        if self.local_unlocked_generation(cx).is_none() {
             return;
         }
         let trimmed = query.trim().to_owned();
@@ -489,11 +397,7 @@ impl WorkspaceWindow {
         self.spawn_local_bg_guarded(
             (|s| &mut s.website_search_gen, exp_gen),
             |sess| !sess.locked,
-            move |dir| {
-                let svc_recs: Vec<_> = records.iter().map(record_to_svc).collect();
-                svc_search_websites(&dir, &svc_recs, &trimmed)
-                    .map(|hits| hits.into_iter().map(hit_from_svc).collect())
-            },
+            move |dir| search_saved_websites_offline(&dir, &records, &trimmed),
             |s, res, _| {
                 s.website_searching = false;
                 match res {
@@ -511,12 +415,12 @@ impl WorkspaceWindow {
 
     fn ask_local_ai_about_website_page(
         &mut self,
-        page: &WebsitePage,
+        page: &WebsitePageRecord,
         question: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_any_break_ui_active(cx) || self.websites_locked(cx) {
+        if self.local_action_generation(cx).is_none() {
             return;
         }
         let ask = Format::pick(
@@ -535,7 +439,7 @@ impl WorkspaceWindow {
         }
     }
 
-    fn website_row_buttons(rec: &SavedWebsiteRecord, locked: bool, cx: &mut Context<Self>) -> Div {
+    fn website_row_buttons(rec: &SavedWebsiteEntry, locked: bool, cx: &mut Context<Self>) -> Div {
         let (ro, rid) = (rec.clone(), rec.id.clone());
         Btn::pair(
             Btn::view(
@@ -564,42 +468,40 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use WebsiteImportPhase as Phase;
-        let pending = {
-            let ui = local_ui_entity(&self.window_id, cx).read(cx);
-            match &ui.website_import_phase {
-                Phase::Idle => return None,
-                Phase::InProgress { handle } => {
-                    let msg = format!(
-                        "Running cloak-web ({}) for {}… Nothing is saved until you review and confirm.",
-                        handle.scope.label(),
-                        Format::middle_truncate(&handle.url, 64)
-                    );
-                    return Some(
-                        PostureBanner::new(NoticeTone::InfoBlue, "Capturing Website Preview")
-                            .body(msg)
-                            .render(cx)
-                            .into_any_element(),
-                    );
-                }
-                Phase::Preview { saving: true, .. } => {
-                    return Some(
-                        UiSurface::quiet("Saving and indexing the website…", cx).into_any_element(),
-                    );
-                }
-                Phase::Failed {
-                    url,
-                    scope,
-                    message,
-                } => Err((url.clone(), *scope, message.clone())),
-                Phase::Preview {
-                    url,
-                    scope,
-                    preview,
-                    ..
-                } => Ok((url.clone(), *scope, preview.clone())),
+        let pending = match &local_ui_entity(&self.window_id, cx)
+            .read(cx)
+            .website_import_phase
+        {
+            Phase::Idle => return None,
+            Phase::InProgress { handle } => {
+                let msg = format!(
+                    "Running cloak-web ({}) for {}… Nothing is saved until you review and confirm.",
+                    handle.scope.label(),
+                    Format::middle_truncate(&handle.url, 64)
+                );
+                return Some(
+                    PostureBanner::note(NoticeTone::InfoBlue, "Capturing Website Preview", msg, cx)
+                        .into_any_element(),
+                );
             }
+            Phase::Preview { saving: true, .. } => {
+                return Some(
+                    UiSurface::quiet("Saving and indexing the website…", cx).into_any_element(),
+                );
+            }
+            Phase::Failed {
+                url,
+                scope,
+                message,
+            } => Err((url.clone(), *scope, message.clone())),
+            Phase::Preview {
+                url,
+                scope,
+                preview,
+                ..
+            } => Ok((url.clone(), *scope, preview.clone())),
         };
-        let card = match pending {
+        Some(match pending {
             Err((retry_url, sc, msg)) => {
                 let acts = Btn::pair(
                     Btn::v_primary(
@@ -640,7 +542,6 @@ impl WorkspaceWindow {
                 } else {
                     format!(" Warnings: {}", preview.warnings.join(" "))
                 };
-                let (pages, scope) = (page_count_label(preview.pages.len()), scope.label());
                 let save_btn = Btn::v_primary(
                     "website-save-preview-btn",
                     "Save Snapshot",
@@ -648,25 +549,27 @@ impl WorkspaceWindow {
                     |t, cx| t.commit_website_preview(cx),
                     cx,
                 );
-                let discard_cb = ws_cb(
+                let discard = ws_cb(
                     |t, cx| t.update_local_ui(cx, LocalUiState::discard_website_preview),
                     cx,
                 );
                 ClampedPreviewCard::new(
                     "website-preview",
                     (
-                        format!("Preview Ready ({pages}) · {title}"),
-                        format!("Scope: {scope} · Review below and click Save Snapshot to persist & index.{warn}"),
+                        format!("Preview Ready ({}) · {title}", page_count_label(preview.pages.len())),
+                        format!(
+                            "Scope: {} · Review below and click Save Snapshot to persist & index.{warn}",
+                            scope.label()
+                        ),
                         url,
                         excerpt,
                     ),
-                    ("Discard Preview", "Discard", discard_cb),
+                    ("Discard Preview", "Discard", discard),
                 )
                 .primary(Some(save_btn))
                 .into_any_element()
             }
-        };
-        Some(card)
+        })
     }
 
     fn render_website_reader(&self, locked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -675,11 +578,15 @@ impl WorkspaceWindow {
         let q_in = ui.website_question_input.clone();
         let total = view.pages.len();
         let ix = view.selected_page_ix.min(total.saturating_sub(1));
-        let mut page = view.pages.get(ix).cloned().unwrap_or_else(|| WebsitePage {
-            title: view.record.title.clone(),
-            url: view.record.url.clone(),
-            text: String::new(),
-        });
+        let mut page = view
+            .pages
+            .get(ix)
+            .cloned()
+            .unwrap_or_else(|| WebsitePageRecord {
+                title: view.record.title.clone(),
+                url: view.record.url.clone(),
+                text: String::new(),
+            });
         if page.title.trim().is_empty() {
             page.title.clone_from(&view.record.title);
         }
@@ -688,13 +595,18 @@ impl WorkspaceWindow {
             website_record_meta(&view.record),
             view.record.saved_at
         );
-        let (position, limit) = if total > 1 {
-            (format!(" ({}/{total})", ix + 1), 44)
+        let heading = if total > 1 {
+            format!(
+                "Saved Snapshot ({}/{total}) · {}",
+                ix + 1,
+                Format::end_truncate(&view.record.title, 44)
+            )
         } else {
-            (String::new(), 48)
+            format!(
+                "Saved Snapshot · {}",
+                Format::end_truncate(&view.record.title, 48)
+            )
         };
-        let name = Format::end_truncate(&view.record.title, limit);
-        let heading = format!("Saved Snapshot{position} · {name}");
         let next_btn = (total > 1).then(|| {
             let next_ix = (ix + 1) % total;
             Btn::v_primary(
@@ -718,7 +630,7 @@ impl WorkspaceWindow {
             Btn::Ghost,
             locked,
             move |t, cx| {
-                if t.websites_locked(cx) {
+                if t.local_unlocked_generation(cx).is_none() {
                     return;
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
@@ -738,23 +650,26 @@ impl WorkspaceWindow {
         .primary(next_btn)
         .secondary(Some(copy_btn));
         let q_click = q_in.clone();
-        let ask = cx.listener(move |this, _, window, cx| {
-            let q = read_input_raw(&q_click, cx);
-            this.ask_local_ai_about_website_page(&page, q, window, cx);
-        });
-        let ask_btn = Btn::of(
+        let ask_btn = Btn::v_win(
             "website-ask-ai-btn",
             "Ask Local AI",
             Btn::Primary,
             locked,
-            ask,
+            move |this, window, cx| {
+                let q = read_input_raw(&q_click, cx);
+                this.ask_local_ai_about_website_page(&page, q, window, cx);
+            },
+            cx,
         );
-        let question = UiSurface::input_bar("website-ask-ai-input", q_in.as_ref(), ask_btn);
         Some(
             UiSurface::col()
                 .gap_1p5()
                 .child(reader)
-                .child(question)
+                .child(UiSurface::input_bar(
+                    "website-ask-ai-input",
+                    q_in.as_ref(),
+                    ask_btn,
+                ))
                 .into_any_element(),
         )
     }
@@ -779,9 +694,7 @@ impl WorkspaceWindow {
                 Format::end_truncate(q, 48)
             );
             return Some(
-                PostureBanner::new(NoticeTone::Neutral, "No Offline Website Matches")
-                    .body(msg)
-                    .render(cx)
+                PostureBanner::note(NoticeTone::Neutral, "No Offline Website Matches", msg, cx)
                     .into_any_element(),
             );
         }
@@ -818,7 +731,7 @@ impl WorkspaceWindow {
         narrow: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        if self.websites_locked(cx) {
+        if self.local_unlocked_generation(cx).is_none() {
             return UiSurface::scroll_pane("local-websites-page")
                 .child(UiSurface::quiet("Unlock Cloak to view saved websites.", cx));
         }
@@ -969,9 +882,7 @@ impl WorkspaceWindow {
                 ))
             })
             .children(store_note.map(|n| {
-                PostureBanner::new(NoticeTone::InfoBlue, "Website Library Notice")
-                    .body(n)
-                    .render(cx)
+                PostureBanner::note(NoticeTone::InfoBlue, "Website Library Notice", n, cx)
             }))
             .child(UiSurface::group_rows(
                 "websites-scope-group",

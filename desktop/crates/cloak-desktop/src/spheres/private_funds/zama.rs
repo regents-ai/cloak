@@ -7,12 +7,16 @@
 use chrono::Utc;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::zama::{
-    SEPOLIA_ACL_CONTRACT_ADDRESS, SEPOLIA_USDC_ADDRESS, SEPOLIA_WRAPPER_REGISTRY_ADDRESS,
-    ZAMA_MAINNET_AUDITED, ZamaAccessGrantRequest, ZamaNetwork, ZamaOperationKind as Op,
-    ZamaOperationPhase, ZamaProposalStatus, ZamaTokenObserverPolicy as ObsPol,
+    SEPOLIA_ACL_CONTRACT_ADDRESS, SEPOLIA_USDC_ADDRESS, ZAMA_MAINNET_AUDITED, ZamaNetwork,
+    ZamaOperationKind as Op, ZamaOperationPhase, ZamaProposalStatus,
     ZamaWrapperVerificationStatus as WrapSt,
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ZamaActionRequest, ZamaServiceSnapshot};
+use cloak_pack_private_crypto::zama::{
+    agent_balance_grant_request, clamp_agent_grant_hours, clamp_grant_hours,
+    format_access_grant_prompt, format_asset_action_target_and_prompt,
+    format_observer_access_summary, format_revoke_prompt, format_wrapper_status_subtitle,
+};
 use cloak_ui_kit::{
     ActionBar, Btn, EmptyState, FormPageBuilder, Format, NoticeTone, PostureBanner, Row,
     SectionTabs, StatusPill, UiSurface,
@@ -26,10 +30,11 @@ use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
 use super::rail_panels::RailPanel;
-use super::shell::{defer_pf, flex_in, indexed_strip, open_inputs_row};
+use super::shell::defer_pf;
+use super::state::with_window_state;
 use super::state::{
     InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
-    wipe_indexed_secrets, with_window_state,
+    wipe_indexed_secrets,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -206,27 +211,6 @@ fn zama_req(
     }
 }
 
-fn zama_agent_req(
-    action: &str,
-    wrap: Option<String>,
-    label: Option<String>,
-    gid: Option<String>,
-    exp: Option<i64>,
-) -> ZamaAccessGrantRequest {
-    ZamaAccessGrantRequest {
-        action: action.into(),
-        network: Some("sepolia".into()),
-        target_address: None,
-        wrapper_address: wrap,
-        label,
-        grant_id: gid,
-        expires_at_unix: exp,
-        allow_wildcard: false,
-        allow_unbounded_expiry: false,
-        broadcast_tx_hash: None,
-    }
-}
-
 impl WorkspaceWindow {
     fn z_snap(
         &self,
@@ -309,6 +293,19 @@ impl WorkspaceWindow {
 
     fn run_zama(&self, cmd: ZamaCmd, cx: &mut Context<Self>) {
         use ZamaCmd as C;
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        if live.locked
+            || live.offline_session_enforced
+            || live.security_profile != SecurityProfile::PrivateCloud
+        {
+            return self.pf_update(cx, |s| {
+                s.set_error(
+                    "Zama requires unlocked All modes (blocked in Local only, Offline, or Anonymous cloud).",
+                )
+            });
+        }
         let mid = Format::middle_truncate;
         match cmd {
             C::Verify => {
@@ -333,28 +330,7 @@ impl WorkspaceWindow {
                     let a = s.zama.drafts[Z_AMT].trim().to_owned();
                     (r, a)
                 });
-                let (tgt, msg) = match kind {
-                    Op::MakeConfidential => {
-                        let m = format!(
-                            "Make {amt} atomic Sepolia USDC confidential (exact approve + wrap)"
-                        );
-                        (holder, m)
-                    }
-                    Op::ConfidentialTransfer => {
-                        let s = mid(&rec, 20);
-                        (
-                            rec,
-                            format!("Send {amt} atomic cUSDC confidentially to {s}"),
-                        )
-                    }
-                    _ => {
-                        let t = if rec.is_empty() { holder } else { rec };
-                        let m = format!(
-                            "Convert {amt} atomic cUSDC to public USDC (transfer will be public)"
-                        );
-                        (t, m)
-                    }
-                };
+                let (tgt, msg) = format_asset_action_target_and_prompt(kind, &amt, &rec, &holder);
                 self.z_exec(msg, zama_req(kind, wrap, tgt, amt, None), cx);
             }
             C::Secret(idx) => {
@@ -401,37 +377,23 @@ impl WorkspaceWindow {
             }
             C::Access(kind, wrap) => {
                 let dec = kind == Op::GrantDecryption;
-                let cap = if dec { 24 * 90 } else { 24 * 30 };
                 let (tgt, hrs) = with_window_state(cx, &self.window_id, |s| {
-                    let h = s.zama.drafts[Z_HOURS].trim().parse::<u64>().unwrap_or(24);
-                    (s.zama.drafts[Z_TARGET].trim().to_owned(), h.clamp(1, cap))
+                    let h = clamp_grant_hours(&s.zama.drafts[Z_HOURS], dec);
+                    (s.zama.drafts[Z_TARGET].trim().to_owned(), h)
                 });
                 let exp = (Utc::now().timestamp().max(0) as u64).saturating_add(hrs * 3600);
-                let s = mid(&tgt, 18);
-                let msg = if dec {
-                    format!("Grant contract-scoped Zama ACL read access to {s} for {hrs}h")
-                } else {
-                    format!(
-                        "Grant time-limited ERC-7984 spend operator to {s} (no spending budget cap)"
-                    )
-                };
+                let msg = format_access_grant_prompt(kind, &tgt, hrs);
                 self.z_exec(msg, zama_req(kind, wrap, tgt, "0".into(), Some(exp)), cx);
             }
             C::Revoke(kind, wrap, tgt) => {
-                let s = mid(&tgt, 18);
-                let msg = if kind == Op::RevokeDecryption {
-                    format!("Revoke Zama ACL read delegation for {s}")
-                } else {
-                    format!("Revoke ERC-7984 operator {s}")
-                };
+                let msg = format_revoke_prompt(kind, &tgt);
                 self.z_exec(msg, zama_req(kind, wrap, tgt, "0".into(), None), cx);
             }
             C::GrantAgent(wrap) => {
                 let (lbl, hrs) = with_window_state(cx, &self.window_id, |s| {
-                    let h = s.zama.drafts[Z_HOURS].trim().parse::<i64>().unwrap_or(24);
                     (
                         s.zama.drafts[Z_LABEL].trim().to_owned(),
-                        h.clamp(1, 24 * 30),
+                        clamp_agent_grant_hours(&s.zama.drafts[Z_HOURS]),
                     )
                 });
                 let lbl = if lbl.is_empty() {
@@ -440,7 +402,13 @@ impl WorkspaceWindow {
                     lbl
                 };
                 let exp = Some(Utc::now().timestamp() + hrs * 3600);
-                let req = zama_agent_req("grant_agent_balance", Some(wrap), Some(lbl), None, exp);
+                let req = agent_balance_grant_request(
+                    "grant_agent_balance",
+                    Some(wrap),
+                    Some(lbl),
+                    None,
+                    exp,
+                );
                 let r = self.service.zama_manage_access_grant_local(req);
                 self.z_snap(
                     r,
@@ -449,7 +417,13 @@ impl WorkspaceWindow {
                 );
             }
             C::RevokeAgent(gid) => {
-                let req = zama_agent_req("revoke_agent_balance", None, None, Some(gid), None);
+                let req = agent_balance_grant_request(
+                    "revoke_agent_balance",
+                    None,
+                    None,
+                    Some(gid),
+                    None,
+                );
                 let r = self.service.zama_manage_access_grant_local(req);
                 self.z_snap(r, "Revoked agent balance disclosure grant.", cx);
             }
@@ -467,11 +441,18 @@ impl WorkspaceWindow {
         }
     }
 
-    pub(super) fn panel_zama_view(&self, panel: RailPanel<'_>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn panel_zama_view(
+        &self,
+        panel: RailPanel<'_>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         use ZamaCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let z = &st.zama;
-        if !z.snapshot_loaded && z.busy_gen.is_none() {
+        let policy_ok = !sess.locked
+            && !sess.offline_session_enforced
+            && sess.security_profile == SecurityProfile::PrivateCloud;
+        if policy_ok && !z.snapshot_loaded && z.busy_gen.is_none() {
             defer_pf(cx, |t, cx| t.zama_refresh_snapshot(cx));
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
@@ -481,11 +462,8 @@ impl WorkspaceWindow {
             SectionTabs::view_choices("zama-tab", ZamaWorkspaceTab::ALL, z.tab, set_tab, cx);
         let cx: &Context<Self> = cx;
         let snap = z.snapshot.as_ref();
-        let (busy, hidden, locked) = (z.busy_gen.is_some(), st.privacy_shield_hidden, sess.locked);
-        let allowed = snap.is_some_and(|s| s.egress.allowed)
-            && !locked
-            && !sess.offline_session_enforced
-            && sess.security_profile == SecurityProfile::PrivateCloud;
+        let (busy, hidden) = (z.busy_gen.is_some(), st.privacy_shield_hidden);
+        let allowed = policy_ok && snap.is_some_and(|s| s.egress.allowed);
         let wallet_addr = snap.and_then(|s| s.wallet_address.clone());
         let watch_only = snap.is_some_and(|s| s.is_watch_only);
         let can_sign = allowed && wallet_addr.is_some() && !watch_only && !busy;
@@ -501,7 +479,13 @@ impl WorkspaceWindow {
             .unwrap_or_default();
         let holder = wallet_addr.clone().unwrap_or_default();
         let (mid, pick) = (Format::middle_truncate, Format::pick);
-        let (dis, wdis) = (!can_sign || !wrap_ok, busy || locked);
+        let (dis, wdis) = (!can_sign || !wrap_ok, busy || !policy_ok);
+        let z_in = |id: &'static str, w: f32, inp: &Entity<InputState>| {
+            UiSurface::flex_input(id, w, inp, !policy_ok).into_any_element()
+        };
+        let z_strip = |ins: &[Entity<InputState>; 8], items: &[(&'static str, f32, usize)]| {
+            Row::field_strip(items.iter().map(|&(id, w, ix)| z_in(id, w, &ins[ix])))
+        };
         let mk = |id: String, l: &'static str, k: Btn, d: bool, cmd: C| {
             let cb = cx.listener(move |t, _, _, cx| t.run_zama(cmd.clone(), cx));
             Btn::of(id, l, k, d, cb)
@@ -517,27 +501,15 @@ impl WorkspaceWindow {
                 .render(cx)
                 .into_any_element()
         };
-        let open_row =
-            |ttl, sub: String, id, l| open_inputs_row(ttl, sub, id, l, ensure_zama_inputs, cx);
-
-        let wrap_sub = match verified {
-            Some(w) if w.verification_status == WrapSt::VerifiedValid => {
-                format!(
-                    "Verified Valid (isValid=true) · Wrapper {}",
-                    mid(&w.wrapper_address, 22)
-                )
-            }
-            Some(w) if w.verification_status == WrapSt::Revoked => {
-                format!(
-                    "REVOKED WRAPPER ({}) — All actions blocked",
-                    mid(&w.wrapper_address, 22)
-                )
-            }
-            _ => {
-                let r = mid(SEPOLIA_WRAPPER_REGISTRY_ADDRESS, 18);
-                format!("Unverified · Registry {r} · Telemetry OFF")
-            }
+        let open_row = |ttl, sub: String, id, l| {
+            let cb = cx.listener(|t, _, w, cx| {
+                ensure_zama_inputs(w, cx, &t.window_id);
+                cx.notify();
+            });
+            Row::sub(ttl, sub, Btn::of(id, l, Btn::Ghost, !policy_ok, cb), cx)
         };
+
+        let wrap_sub = format_wrapper_status_subtitle(verified);
         let flgs = (
             snap.is_some_and(|s| s.worker_staged),
             Btn::Ghost,
@@ -607,13 +579,12 @@ impl WorkspaceWindow {
                     cx,
                 ));
                 if let Some(ref ins) = z.inputs {
-                    r.push(indexed_strip(
+                    r.push(z_strip(
                         ins,
                         &[
                             ("zama-act-recip", 210., Z_RECIP),
                             ("zama-act-amt", 160., Z_AMT),
                         ],
-                        [],
                     ));
                     let aop = |k| C::Asset(k, wrap.clone(), holder.clone());
                     let b1 = act(
@@ -636,12 +607,12 @@ impl WorkspaceWindow {
                     );
                     r.push(bar3("zama-asset-actions", b1, b2, b3));
                     r.push(Row::field_strip([
-                        flex_in("zama-imp-pk", 180., &ins[Z_IMPORT]),
+                        z_in("zama-imp-pk", 180., &ins[Z_IMPORT]),
                         act("zama-import-btn", "Import Key", wdis, C::Secret(Z_IMPORT))
                             .into_any_element(),
-                        flex_in("zama-watch-addr", 160., &ins[Z_WATCH]),
+                        z_in("zama-watch-addr", 160., &ins[Z_WATCH]),
                         act("zama-watch-btn", "Watch-Only", wdis, C::Watch).into_any_element(),
-                        flex_in("zama-relayer-key", 160., &ins[Z_RELAYER]),
+                        z_in("zama-relayer-key", 160., &ins[Z_RELAYER]),
                         act(
                             "zama-save-relayer",
                             "Save Relayer Key",
@@ -696,18 +667,7 @@ impl WorkspaceWindow {
                 ("zama-assets-group", r)
             }
             ZamaWorkspaceTab::Access => {
-                let obs = match verified.map(|w| &w.observer_policy) {
-                    Some(ObsPol::Appointed { observer_address, checked_at_block, .. }) => format!(
-                        "Observer appointed by wrapper owner: {} (block {checked_at_block}). \
-                         Holders cannot revoke wrapper-owner observers.",
-                        mid(observer_address, 22)
-                    ),
-                    Some(ObsPol::NoneDetected { checked_at_block, .. }) => {
-                        format!("None detected at block {checked_at_block} (controlled by wrapper owner).")
-                    }
-                    Some(ObsPol::Unknown { reason, .. }) => format!("Unknown — {reason}"),
-                    None => "Unknown — run Verify Wrapper Onchain to inspect wrapper-owner observer policy.".into(),
-                };
+                let obs = format_observer_access_summary(verified);
                 let o_ttl = "3. Token-Level Observers (Wrapper-Owner Controlled)";
                 let mut r = vec![readout_row(
                     "zama-access-observers",
@@ -717,14 +677,13 @@ impl WorkspaceWindow {
                     cx,
                 )];
                 if let Some(ref ins) = z.inputs {
-                    r.push(indexed_strip(
+                    r.push(z_strip(
                         ins,
                         &[
                             ("zama-acc-target", 210., Z_TARGET),
                             ("zama-acc-label", 150., Z_LABEL),
                             ("zama-acc-hrs", 90., Z_HOURS),
                         ],
-                        [],
                     ));
                     let aop = |k| C::Access(k, wrap.clone());
                     let b1 = act(
@@ -873,7 +832,7 @@ impl WorkspaceWindow {
                       stay public on Sepolia. Switch to All modes (with Tor) to run live \
                       Zama operations.";
         let w_ttl = "Zama Sepolia Runtime Pack & Onchain Wrapper Verification";
-        let page = FormPageBuilder::new("zama-panel")
+        FormPageBuilder::new("zama-panel")
             .gap(12.)
             .banner(NoticeTone::SecurityOrange, title, Some(body.into()), cx)
             .bare_section("zama-lifecycle-group", cx)
@@ -887,7 +846,6 @@ impl WorkspaceWindow {
             .standalone(tab_bar, cx)
             .bare_section(sec_id, cx)
             .rows(rows)
-            .finish(cx);
-        div().w_full().min_w_0().child(page)
+            .finish(cx)
     }
 }

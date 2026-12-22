@@ -255,6 +255,76 @@ pub const LOCAL_WORK_INTEGRATIONS: &[LocalWorkIntegration] = {
     ]
 };
 
+/// The fields that invalidate in-flight work or a cached proposal across windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SessionPosture {
+    pub policy_epoch: u64,
+    pub service_generation: u64,
+    pub profile: SecurityProfile,
+    pub offline: bool,
+    pub tor_available: bool,
+    pub locked: bool,
+}
+
+impl SessionPosture {
+    pub(crate) fn from_session(s: &AppSession) -> Self {
+        Self {
+            policy_epoch: s.policy_epoch,
+            service_generation: s.service_generation,
+            profile: s.security_profile,
+            offline: s.offline_session_enforced,
+            tor_available: s.tor_available,
+            locked: s.locked,
+        }
+    }
+
+    pub(crate) fn from_snapshot(s: &ServiceSnapshot) -> Self {
+        Self {
+            policy_epoch: s.policy_epoch,
+            service_generation: s.service_generation,
+            profile: s.security_profile,
+            offline: s.offline_session_enforced,
+            tor_available: s.tor_available,
+            locked: s.locked,
+        }
+    }
+
+    pub(crate) fn cloud_allowed(self) -> bool {
+        !self.offline && self.profile == SecurityProfile::PrivateCloud
+    }
+
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+    pub(crate) fn is_online(self) -> bool {
+        !self.locked && self.cloud_allowed()
+    }
+
+    #[cfg(any(feature = "pack-work-markets", feature = "pack-p2p-serving"))]
+    pub(crate) fn links_allowed(self) -> bool {
+        !self.locked && !self.offline && self.profile != SecurityProfile::LocalOnly
+    }
+
+    #[cfg(any(
+        feature = "pack-p2p-serving",
+        feature = "pack-work-markets",
+        feature = "pack-regents-network"
+    ))]
+    pub(crate) fn same_network_posture(self, other: Self) -> bool {
+        !self.locked
+            && self.policy_epoch == other.policy_epoch
+            && self.service_generation == other.service_generation
+            && self.profile == other.profile
+            && self.offline == other.offline
+    }
+
+    pub(crate) fn same_proposal_posture(self, other: Self) -> bool {
+        self.policy_epoch == other.policy_epoch
+            && self.service_generation == other.service_generation
+            && self.profile == other.profile
+            && self.offline == other.offline
+            && self.tor_available == other.tor_available
+    }
+}
+
 /// App-lifetime session store (profile, policy epoch, generation, connectivity, locale).
 #[derive(Debug, Clone)]
 pub struct AppSession {
@@ -333,7 +403,6 @@ impl InboxStore {
 pub struct FundsStore {
     pub positions: Vec<Position>,
     pub selected_rail: String,
-    pub deactivated_message: Option<String>,
 }
 
 impl FundsStore {
@@ -341,7 +410,6 @@ impl FundsStore {
         Self {
             positions: snap.positions.clone(),
             selected_rail: "evm-fixture".into(),
-            deactivated_message: None,
         }
     }
 

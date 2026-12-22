@@ -7,8 +7,8 @@ use crate::spheres::local::content_tools::read_input_trimmed;
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::models_swarm::{
     PendingSwarmTarget, SeedSetting, SwarmDownloads, SwarmGen, SwarmUiState,
-    bind_swarm_window_lifecycle, catalog_notice, choice_strip, model_card, percent_u64,
-    remaining_seed_budget, swarm_ui_entity,
+    bind_swarm_window_lifecycle, catalog_notice, choice_strip, model_card, remaining_seed_budget,
+    swarm_ui_entity,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::registry::{
@@ -30,14 +30,19 @@ use cloak_desktop_service::domains::model_share::{
     CommittedInstallRecord, CrossSeedMatchedFile, DownloadTransportMode, LiveTransferStatus,
     ModelShareService, NostrFaceCatalogResponse, OPENFACE_TOR_ONION_MIRROR,
     OfflineSha256LookupResult, OpenFaceBrowseQuery, OpenFaceBrowseRow, PirateFaceHomeResponse,
-    RemoteLookupStatus, SeedingPolicyConfig, SeedingPolicyPreset, SwarmInspectResult,
-    SwarmPirateFaceStartInput, VerifiedServerlessPointer, is_active_transfer_phase,
-    sandbox_posture_short_label,
+    SeedingPolicyConfig, SeedingPolicyPreset, SwarmPirateFaceStartInput, VerifiedServerlessPointer,
+    is_active_transfer_phase, sandbox_posture_short_label,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_pack_p2p_serving::swarm::{
-    format_serverless_summary, format_swarm_catalog_row_meta, nostrface_format_hint,
-    nostrface_warnings, parse_include_patterns, swarm_warnings,
+    format_committed_install_sub, format_cross_seed_card, format_cross_seed_notice,
+    format_dedupe_card, format_dedupe_notice, format_hf_export_card, format_hf_export_notice,
+    format_inspect_summary, format_live_transfer_detail, format_nostrface_section_note,
+    format_ollama_export_card, format_p2p_confirm_body, format_packed_install_notice,
+    format_packed_install_summary, format_seeding_policy_limits,
+    format_seeding_policy_saved_notice, format_serverless_summary, format_sha256_empty_note,
+    format_swarm_catalog_row_meta, nostrface_format_hint, nostrface_warnings,
+    parse_include_patterns, swarm_mirror_description, swarm_transport_description, swarm_warnings,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{
@@ -147,38 +152,6 @@ fn tool_card(
             c.child(Input::new(&inp).id(input.0).w_full())
         })
         .child(controls)
-}
-
-#[cfg(feature = "pack-p2p-serving")]
-fn format_inspect_summary(insp: &SwarmInspectResult) -> String {
-    let opt = |h: &Option<String>, n| {
-        h.as_deref()
-            .map_or_else(|| "none".into(), |s| Format::middle_truncate(s, n))
-    };
-    match insp {
-        SwarmInspectResult::Magnet(m) => format!(
-            "Magnet · v1: {} · v2: {} · {} · {} tracker hint(s) · {}",
-            Format::middle_truncate(&m.infohash_v1, 20),
-            opt(&m.infohash_v2, 20),
-            Format::pick(m.is_hybrid_v2, "BEP-52 hybrid", "v1 only"),
-            m.tracker_hints.len(),
-            m.display_name.as_deref().unwrap_or("unnamed"),
-        ),
-        SwarmInspectResult::Torrent(t) => format!(
-            "Torrent '{}' · {} · {} · v1: {} · v2: {} · {} · {}",
-            Format::middle_truncate(&t.name, 40),
-            Format::plural(t.file_count, "file", "files"),
-            t.total_bytes_decimal,
-            Format::middle_truncate(&t.infohash_v1, 16),
-            opt(&t.infohash_v2, 16),
-            Format::pick(t.is_hybrid_v2, "BEP-52 hybrid", "v1"),
-            Format::pick(
-                t.pickle_warning_files.is_empty(),
-                "No pickle warnings",
-                "⚠ Pickle files detected"
-            ),
-        ),
-    }
 }
 
 #[cfg(feature = "pack-p2p-serving")]
@@ -429,13 +402,7 @@ impl WorkspaceWindow {
             move || share.save_seeding_policy(cfg),
             |s, res| match res {
                 Ok(saved) => {
-                    let msg = format!(
-                        "Saved seeding policy ({:?} · {} KiB/s · {} budget · {}h TTL).",
-                        saved.preset,
-                        (saved.upload_cap_bps / 1024) as u32,
-                        Format::bytes(saved.byte_budget),
-                        saved.ttl_hours
-                    );
+                    let msg = format_seeding_policy_saved_notice(&saved);
                     s.seeding_policy = Some(saved);
                     (Some(msg), false)
                 }
@@ -468,12 +435,7 @@ impl WorkspaceWindow {
             move || share.pack_local_dir_for_sharing(&src, &repo_id, &rev, &license),
             |s, res| match res {
                 Ok(inst) => {
-                    let msg = format!(
-                        "Packed {} ({} · {}) under Packing Standard v1.1 — ready in Committed Bundles.",
-                        inst.repo_id.as_deref().unwrap_or(&inst.install_id),
-                        Format::bytes(inst.total_bytes),
-                        Format::plural(inst.files.len(), "file", "files"),
-                    );
+                    let msg = format_packed_install_notice(&inst);
                     s.last_packed_install = Some(inst);
                     (Some(msg), true)
                 }
@@ -1019,13 +981,7 @@ impl WorkspaceWindow {
                 cx,
             )
             .sub(
-                format!(
-                    "Upload Cap: {}/s · Budget: {} · TTL: {}h · Storage Cap: {}",
-                    Format::bytes(cfg.upload_cap_bps),
-                    Format::bytes(cfg.byte_budget),
-                    cfg.ttl_hours,
-                    Format::bytes(cfg.storage_budget_bytes),
-                ),
+                format_seeding_policy_limits(cfg),
                 "Adjusting any limit switches to Custom until saved.",
                 step_bar,
                 cx,
@@ -1086,16 +1042,7 @@ impl WorkspaceWindow {
             cx,
         ))
         .when_some(sw.last_packed_install.as_ref(), |c, inst| {
-            c.child(UiSurface::quiet(
-                format!(
-                    "Last packed: {} · {} · {} · install {}",
-                    inst.repo_id.as_deref().unwrap_or(&inst.install_id),
-                    Format::bytes(inst.total_bytes),
-                    Format::plural(inst.files.len(), "file", "files"),
-                    Format::middle_truncate(&inst.install_id, 24),
-                ),
-                cx,
-            ))
+            c.child(UiSurface::quiet(format_packed_install_summary(inst), cx))
         })
     }
 
@@ -1164,16 +1111,8 @@ impl WorkspaceWindow {
         );
         if let Some(resp) = sw.last_sha_find.as_ref() {
             if resp.openface_hits.is_empty() && resp.pirateface_hits.is_empty() {
-                let note = match resp.pirateface_status {
-                    RemoteLookupStatus::Skipped => "Local snapshot only (PirateFace skipped).",
-                    RemoteLookupStatus::Ok => "Checked local snapshot and PirateFace.",
-                    RemoteLookupStatus::PolicyDenied => {
-                        "PirateFace query blocked by active security profile."
-                    }
-                    RemoteLookupStatus::Unavailable => "PirateFace lookup unavailable.",
-                };
                 sha_card = sha_card.child(UiSurface::quiet(
-                    format!("No provenance matches found. {note}"),
+                    format_sha256_empty_note(resp.pirateface_status),
                     cx,
                 ));
             } else {
@@ -1620,20 +1559,8 @@ impl WorkspaceWindow {
         );
         let (policy_hydrated, starting_seed) = (sw.policy_hydrated, sw.starting_seed.is_some());
         let via_tor_eff = anon_tor || u.swarm_via_tor || mirror == SwarmMirrorChoice::TorOnion;
-        let transport_sub = if !online_ok {
-            "Local only, Anonymous cloud and Offline session block HTTPS and P2P transfers."
-        } else if posture_p2p_allowed {
-            "8x HTTPS is the default. Confined P2P requires consent to share your IP address."
-        } else {
-            "8x HTTPS is available. Confined P2P requires OS worker confinement."
-        };
-        let mirror_sub = if via_tor_eff && !sw.tor_proxy_ready {
-            "Tor proxy is offline. Start Cloak's Tor service before using Tor or .onion mirrors (BitTorrent P2P never routes over Tor)."
-        } else if via_tor_eff {
-            "Catalog sync, Nostr relays, and mirror browsing route through Cloak's Tor SOCKS5 proxy. BitTorrent P2P stays off Tor."
-        } else {
-            "Select openface.co, EU Tor (.onion), or a custom HTTPS mirror for catalog and snapshot requests."
-        };
+        let transport_sub = swarm_transport_description(online_ok, posture_p2p_allowed);
+        let mirror_sub = swarm_mirror_description(via_tor_eff, sw.tor_proxy_ready);
         let mirror_controls = UiSurface::row_wrap()
             .gap_2()
             .child(choice_strip(
@@ -2069,23 +1996,10 @@ impl WorkspaceWindow {
             })
             .when_some(sw.last_dedupe_report.as_ref(), |el, d| {
                 let has_dups = d.dry_run && d.duplicate_files > 0 && !sw.is_busy(SwarmGen::Dedupe);
-                el.child(
-                    model_card(
-                        "swarm-dedupe-report-card",
-                        format!(
-                            "Weight Cache Dedupe · {} scanned · {} duplicate(s)",
-                            Format::thousands(d.files_scanned as u64),
-                            Format::thousands(d.duplicate_files as u64)
-                        ),
-                        format!(
-                            "Reclaimable: {} · Reclaimed: {} · {}",
-                            Format::bytes(d.reclaimable_bytes),
-                            Format::bytes(d.reclaimed_bytes),
-                            d.note
-                        ),
-                        cx,
-                    )
-                    .when(has_dups, |card| {
+                let (title, sub) = format_dedupe_card(d);
+                el.child(model_card("swarm-dedupe-report-card", title, sub, cx).when(
+                    has_dups,
+                    |card| {
                         card.child(
                             UiSurface::row_wrap()
                                 .gap_2()
@@ -2108,8 +2022,8 @@ impl WorkspaceWindow {
                                     ))
                                 }),
                         )
-                    }),
-                )
+                    },
+                ))
             })
             .when_some(sw.last_cross_seed_report.as_ref(), |el, cs| {
                 let ingestable = cs
@@ -2117,88 +2031,51 @@ impl WorkspaceWindow {
                     .iter()
                     .filter(|m| m.full_match && m.seeding_eligible && !m.already_installed)
                     .take(4);
+                let (title, sub) = format_cross_seed_card(cs);
                 el.child(
-                    model_card(
-                        "swarm-cross-seed-report-card",
-                        format!(
-                            "Local Cross-Seed Scan · {} repo match(es) · {} full",
-                            Format::thousands(cs.stats.matched_repos as u64),
-                            Format::thousands(cs.stats.full_repos as u64)
-                        ),
-                        format!(
-                            "Visited {} file(s) across {} cache dir(s); {} matched.",
-                            Format::thousands(cs.stats.files_visited as u64),
-                            cs.scanned_dirs.len(),
-                            Format::bytes(cs.stats.matched_bytes)
-                        ),
-                        cx,
-                    )
-                    .children(ingestable.enumerate().map(|(ix, m)| {
-                        let (v2, repo, files) = (
-                            m.infohash_v2.clone(),
-                            m.repo_id.clone(),
-                            m.matched_files.clone(),
-                        );
-                        Row::sub(
-                            Format::middle_truncate(&m.repo_id, name_limit),
-                            format!(
-                                "{} · {} · permissive license ready for isolated CoW ingest",
-                                Format::bytes(m.matched_bytes),
-                                m.license.as_deref().unwrap_or("License unspecified")
-                            ),
-                            Btn::of(
-                                format!("swarm-cross-seed-ingest-{ix}-{}", m.infohash_v2),
-                                "CoW Ingest",
-                                Btn::Primary,
-                                !cow_cross_seed || sw.is_busy(SwarmGen::CrossSeed),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.trigger_swarm_cross_seed_ingest(
-                                        repo.clone(),
-                                        v2.clone(),
-                                        files.clone(),
-                                        cx,
-                                    )
-                                }),
-                            ),
-                            cx,
-                        )
-                    })),
+                    model_card("swarm-cross-seed-report-card", title, sub, cx).children(
+                        ingestable.enumerate().map(|(ix, m)| {
+                            let (v2, repo, files) = (
+                                m.infohash_v2.clone(),
+                                m.repo_id.clone(),
+                                m.matched_files.clone(),
+                            );
+                            Row::sub(
+                                Format::middle_truncate(&m.repo_id, name_limit),
+                                format!(
+                                    "{} · {} · permissive license ready for isolated CoW ingest",
+                                    Format::bytes(m.matched_bytes),
+                                    m.license.as_deref().unwrap_or("License unspecified")
+                                ),
+                                Btn::of(
+                                    format!("swarm-cross-seed-ingest-{ix}-{}", m.infohash_v2),
+                                    "CoW Ingest",
+                                    Btn::Primary,
+                                    !cow_cross_seed || sw.is_busy(SwarmGen::CrossSeed),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.trigger_swarm_cross_seed_ingest(
+                                            repo.clone(),
+                                            v2.clone(),
+                                            files.clone(),
+                                            cx,
+                                        )
+                                    }),
+                                ),
+                                cx,
+                            )
+                        }),
+                    ),
                 )
             })
             .when_some(sw.last_hf_export.as_ref(), |el, hf| {
-                el.child(model_card(
-                    "swarm-hf-export-card",
-                    format!(
-                        "Exported to Hugging Face Cache · {}",
-                        Format::middle_truncate(&hf.repo_id, name_limit)
-                    ),
-                    format!(
-                        "{} ({}) · {} CoW clone(s), {} atomic copy(ies) · {}",
-                        Format::plural(hf.files_written, "file", "files"),
-                        Format::bytes(hf.total_bytes),
-                        hf.cow_clones,
-                        hf.atomic_copies,
-                        Format::middle_truncate(&hf.repo_cache_dir, name_limit)
-                    ),
-                    cx,
-                ))
+                let (title, sub) = format_hf_export_card(hf, name_limit);
+                el.child(model_card("swarm-hf-export-card", title, sub, cx))
             })
             .when_some(sw.last_ollama_export.as_ref(), |el, ol| {
                 let cmd = ol.command_hint.clone();
+                let (title, sub) = format_ollama_export_card(ol, name_limit);
                 el.child(
-                    model_card(
-                        "swarm-ollama-export-card",
-                        format!(
-                            "Prepared Ollama Modelfile · {}",
-                            Format::middle_truncate(&ol.model_name, name_limit)
-                        ),
-                        format!(
-                            "Isolated GGUF + owner-only Modelfile ready: {}",
-                            Format::middle_truncate(&ol.command_hint, name_limit)
-                        ),
-                        cx,
-                    )
-                    .child(Btn::act(
+                    model_card("swarm-ollama-export-card", title, sub, cx).child(Btn::act(
                         "swarm-ollama-copy-cmd",
                         "Copy ollama create command",
                         Btn::Ghost,
@@ -2383,22 +2260,7 @@ impl WorkspaceWindow {
                 svc.model_share_service()
                     .dedupe_local_weights(&[], apply_cow)
             },
-            move |r| {
-                if apply_cow {
-                    format!(
-                        "CoW dedupe finished: {} file(s) deduplicated, {} reclaimed.",
-                        r.files_deduped,
-                        Format::bytes(r.reclaimed_bytes)
-                    )
-                } else {
-                    format!(
-                        "Dedupe dry-run scanned {} file(s): {} duplicate(s), {} reclaimable.",
-                        Format::thousands(r.files_scanned as u64),
-                        Format::thousands(r.duplicate_files as u64),
-                        Format::bytes(r.reclaimable_bytes)
-                    )
-                }
-            },
+            move |r| format_dedupe_notice(r, apply_cow),
             cx,
         );
     }
@@ -2417,14 +2279,7 @@ impl WorkspaceWindow {
                 }
                 share.scan_cross_seed_dirs(&dirs).map_err(|e| e.to_string())
             },
-            |r| {
-                format!(
-                    "Cross-seed scan visited {} file(s): {} repo match(es) ({} full).",
-                    Format::thousands(r.stats.files_visited as u64),
-                    Format::thousands(r.stats.matched_repos as u64),
-                    Format::thousands(r.stats.full_repos as u64),
-                )
-            },
+            format_cross_seed_notice,
             cx,
         );
     }
@@ -2485,14 +2340,7 @@ impl WorkspaceWindow {
                 svc.model_share_service()
                     .export_install_to_hf_cache(&install_id, None, true)
             },
-            |r| {
-                format!(
-                    "Exported {} to Hugging Face cache ({}, {} CoW clones).",
-                    r.repo_id,
-                    Format::bytes(r.total_bytes),
-                    r.cow_clones
-                )
-            },
+            format_hf_export_notice,
             cx,
         );
     }
@@ -2559,11 +2407,6 @@ fn render_swarm_p2p_confirm_card(
     cx: &Context<WorkspaceWindow>,
 ) -> Stateful<Div> {
     let target_go = target.clone();
-    let filter_note = if include_patterns.is_empty() {
-        "Full archive".to_owned()
-    } else {
-        format!("Selective quant filter: {}", include_patterns.join(", "))
-    };
     model_card(
         "swarm-p2p-confirm-card",
         format!(
@@ -2571,15 +2414,7 @@ fn render_swarm_p2p_confirm_card(
             Format::middle_truncate(target.repo_id(), downloads.name_limit),
             target.source_label(),
         ),
-        format!(
-            concat!(
-                "Confined P2P downloads run with uploads disabled inside OS confinement, but ",
-                "still expose your IP address to public trackers and peers. Seeding remains OFF ",
-                "unless separately enabled. ({} · {}.)",
-            ),
-            filter_note,
-            Format::pick(allow_dht, "Mainline DHT: ON (opt-in)", "Mainline DHT: OFF"),
-        ),
+        format_p2p_confirm_body(include_patterns, allow_dht),
         cx,
     )
     .child(Btn::pair(
@@ -2879,19 +2714,7 @@ fn render_swarm_nostrface_section(
                 .into_any_element()
         })
         .collect();
-    let src = if nf.not_modified {
-        "Cache up to date"
-    } else if nf.from_cache {
-        "Offline cache"
-    } else {
-        "Live catalog"
-    };
-    let note = format!(
-        "{src} · {} · {} · {}",
-        Format::pick(nf.via_tor, "Tor", "Direct"),
-        Format::middle_truncate(&nf.api_base, downloads.name_limit),
-        Format::end_truncate(&nf.note, 120)
-    );
+    let note = format_nostrface_section_note(nf, downloads.name_limit);
     if rows.is_empty() {
         return div().child(
             EmptyState::new(
@@ -3044,32 +2867,8 @@ fn render_live_transfer_row(
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
     let active = is_active_transfer_phase(&tr.phase);
-    let (total, kind, phase) = (tr.total_bytes, &tr.kind, &tr.phase);
-    let pct = percent_u64(tr.downloaded_bytes, total);
-    let peers = Format::plural(tr.live_peers, "peer", "peers");
-    let detail = if let Some(err) = &tr.error {
-        format!(
-            "{kind} · {phase} · error: {}",
-            Format::end_truncate(err, 96)
-        )
-    } else if kind == "seed" {
-        format!(
-            "seed · {phase} · uploaded {} · {}/s up · {peers}",
-            Format::bytes(tr.uploaded_bytes),
-            Format::bytes(tr.upload_speed_bps)
-        )
-    } else {
-        let size = if total == 0 {
-            "unknown size".into()
-        } else {
-            format!("{} ({pct}%)", Format::bytes(total))
-        };
-        format!(
-            "{kind} · {phase} · {} / {size} · {}/s · {peers}",
-            Format::bytes(tr.downloaded_bytes),
-            Format::bytes(tr.download_speed_bps)
-        )
-    };
+    let (total, kind) = (tr.total_bytes, &tr.kind);
+    let (pct, detail) = format_live_transfer_detail(tr);
     let right = if active {
         let stop_id = tr.id.clone();
         let stopping = sw.is_busy(SwarmGen::Stop)
@@ -3129,18 +2928,7 @@ fn render_committed_install_row(
     cx: &Context<WorkspaceWindow>,
 ) -> Div {
     let title = inst.repo_id.as_deref().unwrap_or(&inst.install_id);
-    let sub = format!(
-        "{} · {} · {} · {}",
-        Format::bytes(inst.total_bytes),
-        Format::plural(inst.files.len(), "file", "files"),
-        Format::end_truncate(
-            inst.license_spdx
-                .as_deref()
-                .unwrap_or("license unspecified"),
-            name_limit
-        ),
-        seed_block.unwrap_or("Eligible for opt-in seeding (off by default)")
-    );
+    let sub = format_committed_install_sub(inst, seed_block, name_limit);
     let can_seed = seeding_allowed && seed_block.is_none();
     let (adopting, exporting) = (
         sw.running_adopt_id.as_deref() == Some(inst.install_id.as_str()),

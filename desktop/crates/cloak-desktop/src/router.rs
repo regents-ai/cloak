@@ -406,36 +406,13 @@ impl WorkspaceWindow {
         self.select_sphere_inner(target, true, window, cx);
     }
 
-    pub(crate) fn teardown_private_funds_lifecycle(
-        &mut self,
-        record_message: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if let Ok(ack) = self
+    pub(crate) fn teardown_private_funds_lifecycle(&mut self, cx: &mut Context<Self>) {
+        let _ = self
             .service
-            .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds)
-            && record_message
-        {
-            self.funds.update(cx, |f, cx| {
-                f.deactivated_message = Some(ack.message);
-                cx.notify();
-            });
-        }
+            .handle_lifecycle_event(LifecycleEvent::LeavePrivateFunds);
         self.active_review = None;
         self.teardown_private_funds_on_leave(cx);
         self.refresh_all_stores(cx);
-    }
-
-    fn leave_private_funds_if_active(
-        &mut self,
-        record_message: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.active_sphere != CloakSphere::PrivateFunds {
-            return false;
-        }
-        self.teardown_private_funds_lifecycle(record_message, cx);
-        true
     }
 
     fn apply_hard_lock_teardown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -460,13 +437,13 @@ impl WorkspaceWindow {
     ) {
         let prev = self.active_sphere;
         self.close_transient_popovers();
-        if target != CloakSphere::PrivateFunds
-            && self.leave_private_funds_if_active(true, cx)
-            && target == CloakSphere::Settings
+        if prev == CloakSphere::PrivateFunds && target != CloakSphere::PrivateFunds {
+            self.teardown_private_funds_lifecycle(cx);
+        }
+        if target == CloakSphere::Settings
             && self.session.read(cx).locked
             && !matches!(self.settings_presentation, Presentation::Inline)
         {
-            // Leaving Private Funds locks; defer Settings window until unlock completes.
             self.settings_presentation = Presentation::AfterUnlock;
         }
         if self.help_open {
@@ -660,8 +637,8 @@ impl WorkspaceWindow {
                     anchor: anchor.clone(),
                 };
                 RouterGlobal::record_destination(&self.window_id, norm, push_history, window, cx);
-                if self.leave_private_funds_if_active(false, cx) {
-                    return false;
+                if self.active_sphere == CloakSphere::PrivateFunds {
+                    self.teardown_private_funds_lifecycle(cx);
                 }
                 self.open_help_guide_at(resolved.as_deref(), anchor.clone(), window, cx);
                 return true;

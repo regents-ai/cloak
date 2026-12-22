@@ -3,16 +3,20 @@
 //! Keeps all OS-specific verification (`codesign`, `tar`, `plutil`, `pmset`, `sysctl`)
 //! inside `cloak-core` so the GPUI desktop shell stays 100% platform-agnostic.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+#[cfg(target_os = "macos")]
 use std::time::Duration;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::{fs, path::PathBuf, sync::atomic::Ordering};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::integration_kit::{DirectHttpOptions, IntegrationHttp, TypedStore};
-use crate::storage::reject_symlink_path;
+use crate::integration_kit::TypedStore;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use crate::{integration_kit::{DirectHttpOptions, IntegrationHttp}, storage::reject_symlink_path};
 
 pub const RELEASE_METADATA_URL: &str =
     "https://api.darkbloom.dev/v1/releases/latest?platform=macos-arm64";
@@ -45,6 +49,7 @@ pub struct HostPowerThermal {
     pub detail: Option<String>,
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReleaseRecord {

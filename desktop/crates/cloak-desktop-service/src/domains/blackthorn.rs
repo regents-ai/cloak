@@ -1,26 +1,45 @@
 //! Blackthorn loopback discovery and ownership of the local `blackthorn serve` process.
 
+#[cfg(feature = "pack-private-crypto")]
 use std::io::{self, Read};
+#[cfg(feature = "pack-private-crypto")]
 use std::path::Path;
+#[cfg(feature = "pack-private-crypto")]
 use std::process::{Child, ChildStderr, Command, Stdio};
+#[cfg(feature = "pack-private-crypto")]
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(feature = "pack-private-crypto")]
 use std::thread;
+#[cfg(feature = "pack-private-crypto")]
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "pack-private-crypto")]
 use chrono::Utc;
+use cloak_core::BlackthornCliInfo;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::blackthorn::blackthorn_state_path;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::credentials::WalletSigningKey;
-use cloak_core::diagnostics::redact_diagnostic_text;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::security_profile::SecurityProfile;
+#[cfg(feature = "pack-private-crypto")]
 use cloak_core::storage::{
     ProcessJobObject, SecretStore, reject_symlink_path, spawn_managed_child,
 };
-use cloak_core::{BlackthornCliInfo, BlackthornError, EncryptedCredentialStore};
+#[cfg(feature = "pack-private-crypto")]
+use cloak_core::{BlackthornError, EncryptedCredentialStore};
+#[cfg(feature = "pack-private-crypto")]
+use cloak_pack_private_crypto::blackthorn::{
+    format_bridge_exit_error, format_bridge_timeout_error, format_stderr_hint, unchecked_cli_info,
+};
 
 use crate::service::DesktopService;
 
+#[cfg(feature = "pack-private-crypto")]
 const CANCELLED: &str = "Blackthorn bridge start was cancelled due to a posture or session change.";
+#[cfg(feature = "pack-private-crypto")]
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(feature = "pack-private-crypto")]
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,10 +54,12 @@ pub struct BlackthornBridgeStatus {
     pub last_error: Option<String>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 pub(crate) struct ManagedBlackthornBridge {
     inner: Mutex<ManagedBridgeInner>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 #[derive(Default)]
 struct ManagedBridgeInner {
     child: Option<Child>,
@@ -52,6 +73,7 @@ struct ManagedBridgeInner {
     stderr_tail: Arc<Mutex<String>>,
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl ManagedBlackthornBridge {
     pub(crate) fn new_for_dir(data_dir: &Path) -> Self {
         let path = blackthorn_state_path(data_dir);
@@ -105,12 +127,14 @@ impl ManagedBlackthornBridge {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl Drop for ManagedBlackthornBridge {
     fn drop(&mut self) {
         self.stop();
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn terminate(child: Option<Child>, job: Option<ProcessJobObject>) {
     if let Some(job) = job {
         job.terminate_all();
@@ -121,6 +145,7 @@ fn terminate(child: Option<Child>, job: Option<ProcessJobObject>) {
     }
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn drain_stderr(mut pipe: ChildStderr, tail: Arc<Mutex<String>>) {
     let (mut bytes, mut used) = ([0; 4 * 1024], 0);
     while used < bytes.len() {
@@ -130,27 +155,19 @@ fn drain_stderr(mut pipe: ChildStderr, tail: Arc<Mutex<String>>) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return,
         }
-        let raw = String::from_utf8_lossy(&bytes[..used]);
-        let (trimmed, lower) = (raw.trim(), raw.trim().to_ascii_lowercase());
-        let mut hint = if ["login", "token", "unauthorized"]
-            .iter()
-            .any(|s| lower.contains(s))
-        {
-            "save your API key above or run `blackthorn login`.".into()
-        } else {
-            redact_diagnostic_text(trimmed)
-        };
-        hint.truncate(hint.floor_char_boundary(bytes.len()));
-        *tail.lock().unwrap_or_else(|e| e.into_inner()) = hint;
+        *tail.lock().unwrap_or_else(|e| e.into_inner()) =
+            format_stderr_hint(&bytes[..used], bytes.len());
     }
     let _ = io::copy(&mut pipe, &mut io::sink());
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn read_hint(tail: &Mutex<String>) -> Option<String> {
     let hint = tail.lock().unwrap_or_else(|e| e.into_inner());
     (!hint.is_empty()).then(|| hint.clone())
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn reap_if_exited(inner: &mut ManagedBridgeInner) {
     if inner
         .child
@@ -164,39 +181,19 @@ fn reap_if_exited(inner: &mut ManagedBridgeInner) {
     }
 }
 
-fn first_line(s: Option<&str>) -> Option<&str> {
-    s.and_then(|t| t.lines().next())
-}
-
+#[cfg(feature = "pack-private-crypto")]
 fn require_child(inner: &mut ManagedBridgeInner) -> Result<(), String> {
     reap_if_exited(inner);
     if inner.child.is_some() {
         return Ok(());
     }
     let hint = read_hint(&inner.stderr_tail).or_else(|| inner.last_error.clone());
-    let err = first_line(hint.as_deref()).map_or_else(
-        || "Blackthorn bridge exited before it was ready.".into(),
-        |line| format!("Blackthorn bridge exited: {line}"),
-    );
+    let err = format_bridge_exit_error(hint.as_deref());
     inner.last_error = Some(err.clone());
     Err(err)
 }
 
-fn unchecked_cli() -> BlackthornCliInfo {
-    BlackthornCliInfo {
-        installed: false,
-        path: None,
-        version: None,
-        supports_full_attestation: false,
-        platform_note: if cfg!(windows) {
-            "On Windows, run `blackthorn serve` inside WSL2."
-        } else {
-            "Arcium provides the Blackthorn CLI for macOS and Linux."
-        }
-        .into(),
-    }
-}
-
+#[cfg(feature = "pack-private-crypto")]
 fn saved_api_key(data_dir: &Path, fixture_mode: bool) -> Option<WalletSigningKey> {
     let cred_path = data_dir.join("credentials.enc");
     if fixture_mode || reject_symlink_path(&cred_path).is_err() || !cred_path.is_file() {
@@ -208,6 +205,7 @@ fn saved_api_key(data_dir: &Path, fixture_mode: bool) -> Option<WalletSigningKey
         .map(|k| WalletSigningKey::new(k.to_string()))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 fn spawn_bridge(
     cli_path: &str,
     port: u16,
@@ -238,6 +236,7 @@ fn spawn_bridge(
     Ok((child, job))
 }
 
+#[cfg(feature = "pack-private-crypto")]
 impl DesktopService {
     fn blackthorn_bridge(&self) -> Arc<ManagedBlackthornBridge> {
         Arc::clone(&self.lock_inner().blackthorn_bridge)
@@ -254,7 +253,10 @@ impl DesktopService {
             managed,
             port,
             pid: inner.child.as_ref().map(Child::id),
-            cli: inner.cli_cache.clone().unwrap_or_else(unchecked_cli),
+            cli: inner
+                .cli_cache
+                .clone()
+                .unwrap_or_else(|| unchecked_cli_info(cfg!(windows))),
             cli_checked: inner.cli_cache.is_some(),
             live_models: inner.live_models.clone(),
             last_error: inner.last_error.clone(),
@@ -449,10 +451,7 @@ impl DesktopService {
             }
             check_child()?;
             let hint = read_hint(&tail);
-            let extra = first_line(hint.as_deref()).map_or_else(String::new, |l| format!(" {l}"));
-            Err(format!(
-                "Blackthorn bridge did not respond within 10 seconds.{extra}"
-            ))
+            Err(format_bridge_timeout_error(hint.as_deref()))
         })();
         if let Err(error) = &result {
             bridge.stop_current(Some(my_gen), (error != CANCELLED).then(|| error.clone()))?;
@@ -463,4 +462,71 @@ impl DesktopService {
     pub fn stop_blackthorn_bridge(&self) {
         self.blackthorn_bridge().stop();
     }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+fn unavailable_blackthorn_cli() -> BlackthornCliInfo {
+    BlackthornCliInfo {
+        installed: false,
+        path: None,
+        version: None,
+        supports_full_attestation: false,
+        platform_note: "Private Crypto pack is not installed in this build. Enable \
+                        `pack-private-crypto` to manage the local Blackthorn bridge."
+            .into(),
+    }
+}
+
+#[cfg(not(feature = "pack-private-crypto"))]
+impl DesktopService {
+    pub fn blackthorn_bridge_status(&self) -> BlackthornBridgeStatus {
+        BlackthornBridgeStatus {
+            running: false,
+            managed: false,
+            port: self.door_route_settings().blackthorn_port,
+            pid: None,
+            cli: unavailable_blackthorn_cli(),
+            cli_checked: false,
+            live_models: Vec::new(),
+            last_error: Some("Private Crypto pack is not installed in this build.".into()),
+        }
+    }
+
+    pub fn blackthorn_live_models(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub fn refresh_blackthorn_cli_info_blocking(&self) -> BlackthornCliInfo {
+        unavailable_blackthorn_cli()
+    }
+
+    pub fn record_blackthorn_bridge_probe(
+        &self,
+        _port: u16,
+        _reachable: bool,
+        _models: Vec<String>,
+    ) {
+    }
+
+    pub fn sync_blackthorn_profile(&self, _port: u16, _via_tor: bool) -> Result<(), String> {
+        Err(
+            "Private Crypto pack is not installed in this build. Enable `pack-private-crypto` \
+             to configure Blackthorn."
+                .into(),
+        )
+    }
+
+    pub fn start_blackthorn_bridge_blocking(
+        &self,
+        _expected_generation: u64,
+        _expected_epoch: u64,
+    ) -> Result<BlackthornBridgeStatus, String> {
+        Err(
+            "Private Crypto pack is not installed in this build. Enable `pack-private-crypto` \
+             to start the Blackthorn bridge."
+                .into(),
+        )
+    }
+
+    pub fn stop_blackthorn_bridge(&self) {}
 }
