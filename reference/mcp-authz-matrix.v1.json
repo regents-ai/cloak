@@ -239,6 +239,14 @@
       "explicitRemoteAllowlist": [],
       "requiresProposalForMutations": true,
       "reviewedBy": "v0120-pack-peer-bridge"
+    },
+    {
+      "domainId": "subagent_delegate",
+      "prefixes": ["cloak_delegate"],
+      "remoteAllowedByDefault": false,
+      "explicitRemoteAllowlist": [],
+      "requiresProposalForMutations": false,
+      "reviewedBy": "v0120-astra-subagents-mcp"
     }
   ]
 }

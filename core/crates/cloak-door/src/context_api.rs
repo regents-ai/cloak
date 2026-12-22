@@ -7,8 +7,9 @@ use cloak_core::app_platform::mcp_tool_def;
 use cloak_core::{
     AiProfileCategory, AiProfileEntry, ContextPermissionScope, DomainMcpCallContext, ImdMcpContext,
     PermissionCheckOutcome, PermissionDuration, PoidhMcpContext, PrivacyShield, ProjectProfile,
-    SecurityProfile, all_domain_mcp_tool_definitions, dispatch_domain_mcp_tool_sync,
-    dispatch_imd_mcp_tool, dispatch_poidh_mcp_tool, domain_needs_private_corpus, storage,
+    RegentsMcpContext, SecurityProfile, all_domain_mcp_tool_definitions,
+    dispatch_domain_mcp_tool_sync, dispatch_imd_mcp_tool, dispatch_poidh_mcp_tool,
+    dispatch_regents_mcp_tool, domain_needs_private_corpus, storage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -603,8 +604,54 @@ async fn dispatch_mcp_tool_call(
             }).await?;
             Ok(val)
         }
+        n if n.starts_with("cloak_regents_") => {
+            validate_remote_mcp(n, is_remote, Some(eff_p), offline)?;
+            match n {
+                "cloak_regents_describe" | "cloak_regents_prepare" => {}
+                "cloak_regents_propose_action" => {
+                    auth(S::WriteDrafts).await?;
+                }
+                _ => {
+                    auth(S::ReadProjects).await?;
+                }
+            }
+            let live_offline = backend.offline_session_enforced()
+                || CONTEXT_CALL.try_with(|(state, id, rev)| rev.is_some() && state.app_local_only(*id)).unwrap_or(false);
+            let (live_rt_prof, live_tor_port, live_tor_unix) =
+                backend.taskmarket_runtime_context().unwrap_or((SecurityProfile::LocalOnly, None, None));
+            let live_eff_p = if live_offline { SecurityProfile::LocalOnly } else { live_rt_prof };
+            validate_remote_mcp(n, is_remote, Some(live_eff_p), live_offline)?;
+            let needs = domain_needs_private_corpus(n);
+            let (corpus, terms, tor_proxy) = (
+                if needs { collect_private_corpus(backend) } else { Vec::new() },
+                if needs { collect_project_private_terms(backend, true) } else { Vec::new() },
+                tor_proxy_url(live_tor_port, live_tor_unix),
+            );
+            let policy_epoch = cloak_core::agent_home::PolicyEpochStore::open(&data_dir)
+                .current(Utc::now()).ok().flatten().map_or(0, |s| s.policy_epoch);
+            let ctx = RegentsMcpContext {
+                data_dir: &data_dir,
+                caller_label: Some(app_name),
+                is_remote,
+                security_profile: live_eff_p,
+                offline_session_enforced: live_offline,
+                via_tor: live_eff_p.enforces_tor_and_cover() || backend.route_via_tor(),
+                tor_socks_proxy: tor_proxy.as_deref(),
+                private_terms: &terms,
+                private_corpus: &corpus,
+                policy_epoch,
+            };
+            check_context_request(app_id)?;
+            let value = dispatch_regents_mcp_tool(n, args, &ctx)
+                .await
+                .map_err(|e| mcp_err(e, StatusCode::BAD_REQUEST))?;
+            if n == "cloak_regents_propose_action" {
+                backend.on_agent_home_proposal();
+            }
+            Ok(value)
+        }
         n if cloak_core::find_domain_for_tool(n).is_some_and(|d| {
-            !matches!(d.domain_id, "taskmarket" | "imd" | "pearl" | "poidh" | "model_swarm" | "peer_bridge" | "agent_home")
+            !matches!(d.domain_id, "taskmarket" | "imd" | "pearl" | "poidh" | "model_swarm" | "peer_bridge" | "agent_home" | "regents")
         }) => {
             for &scope in domain_required_scopes(n, args, is_remote) { auth(scope).await?; }
             let needs = domain_needs_private_corpus(n);

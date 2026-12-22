@@ -396,9 +396,16 @@ async fn invoke_completion(
     app_id: Uuid,
     prepared: &PreparedDelegation,
 ) -> Result<(StatusCode, Vec<u8>), DoorFailure> {
-    // Lane 2 merge hook: when `DoorState::invoke_chat_completion_for_app` lands in `server.rs`,
-    // check `CONTEXT_CALL.try_with(Clone::clone)` for `(state, _, Some(_))` and invoke it directly
-    // before falling back to `backend.invoke_delegate_completion(...)`.
+    if let Ok((state, _, Some(_))) = CONTEXT_CALL.try_with(Clone::clone) {
+        return state
+            .invoke_chat_completion_for_app(
+                app_id,
+                prepared.route_header.as_deref(),
+                prepared.session_id.as_deref(),
+                prepared.request_body.clone(),
+            )
+            .await;
+    }
     backend
         .invoke_delegate_completion(
             app_id,

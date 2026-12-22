@@ -32935,6 +32935,29 @@
       "notes": []
     },
     {
+      "id": "mcp.domain.subagent_delegate",
+      "category": "mcp",
+      "source": "mcp",
+      "line": 1,
+      "origin": "live-5550b0eba",
+      "destinationOwner": "desktop/crates/cloak-desktop/src/spheres/apps.rs (WP-2E)",
+      "platforms": {
+        "macos": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "windows": {
+          "status": "unverified",
+          "evidence": null
+        },
+        "linux": {
+          "status": "unverified",
+          "evidence": null
+        }
+      },
+      "notes": []
+    },
+    {
       "id": "mcp.domain.tacit_starfish",
       "category": "mcp",
       "source": "mcp",

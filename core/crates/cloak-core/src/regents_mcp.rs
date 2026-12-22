@@ -714,9 +714,10 @@ fn handle_propose_action(a: McpArgs<'_>, ctx: &RegentsMcpContext<'_>) -> Result<
     }
     let action_kind = req_checked_str(a.0, "actionKind", "Field 'actionKind' is required.")?;
     if !REGENTS_ACTION_KINDS.contains(&action_kind) {
-        return Err(bad_req(
-            "Field 'actionKind' must be one of: post_question, submit_fix, fleet_update, experiment_submission, draft_launch, save_citation.",
-        ));
+        return Err(bad_req(concat!(
+            "Field 'actionKind' must be one of: post_question, submit_fix, ",
+            "fleet_update, experiment_submission, draft_launch, save_citation.",
+        )));
     }
     let raw_title = a
         .opt_str_raw("title")
