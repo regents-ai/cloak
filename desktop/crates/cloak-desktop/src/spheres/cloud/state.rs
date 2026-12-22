@@ -280,7 +280,7 @@ default_struct! {
     pub near_live_stage1_proof: Option<TurnNearProof>,
     pub near_selected_trace_idx: usize,
     pub near_exports: Option<super::traces::TraceList>,
-    pub near_traces_busy: bool,
+    pub near_traces_slot: AsyncSlot,
     pub venice_pays_with_key: bool = true,
     pub venice_all_tiers: bool,
     pub venice_topup_open: bool,
@@ -560,6 +560,7 @@ impl CloudUiState {
         self.vault_op.cancel();
         self.vault_scan.cancel();
         self.csv_export_op.cancel();
+        self.near_traces_slot.cancel();
         if let Some(slot) = self.pending_vault_passphrase.take()
             && let Ok(mut g) = slot.lock()
         {
@@ -570,6 +571,12 @@ impl CloudUiState {
         }
         self.provider_key_inputs.clear();
         self.provider_health.clear();
+        self.oauth_status.clear();
+        self.malibu_agent_route_note = None;
+        self.status_notice = None;
+        self.selected_item_id = None;
+        self.vault_panel_open = false;
+        self.near_selected_trace_idx = 0;
         self.pearl_custom_url_draft.clear();
         self.blackthorn_port_input = None;
         self.blackthorn_port_draft.clear();
@@ -695,6 +702,7 @@ impl CloudUiState {
         let clear = stamp.cloud_blocked();
         if clear || changed {
             self.abort_in_flight_network_ops();
+            self.near_traces_slot.cancel();
             self.clear_blackthorn_checks();
             self.near_exports = None;
         }
@@ -741,6 +749,13 @@ impl CloudUiState {
             slot.take_if(|n| stamp.invalidates(n.stamp));
         }
         stamp
+    }
+
+    pub fn on_break_ui_mode_changed(&mut self) {
+        self.abort_in_flight_network_ops();
+        self.csv_export_op.cancel();
+        self.near_traces_slot.cancel();
+        self.status_notice = None;
     }
 
     pub fn save_pearl_custom_url(

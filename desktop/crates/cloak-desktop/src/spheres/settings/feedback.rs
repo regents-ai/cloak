@@ -64,7 +64,12 @@ impl Draft {
             "Cloak-Feedback-{}",
             chrono::Utc::now().format("%Y%m%d-%H%M%S")
         ));
-        std::fs::create_dir(&dir)?;
+        cloak_core::storage::reject_symlink_path(&dir)?;
+        if dir.try_exists()? {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        }
+        cloak_core::storage::make_owner_only_dir(&dir)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let write = |name: &str, b: &[u8]| {
             cloak_core::storage::write_owner_only_atomically(&dir.join(name), b)
                 .map_err(|e| std::io::Error::other(e.to_string()))
@@ -124,16 +129,23 @@ fn latest_crash(home: &Path) -> std::io::Result<String> {
         return Ok(none.into());
     }
     let cutoff = SystemTime::now() - Duration::from_secs(7 * 86_400);
+    let scan =
+        cloak_desktop_service::domains::host_fs_ops::scan_project_files_bounded(&dir, &[], 512, 1);
+    if let Some(err) = scan.error {
+        return Err(std::io::Error::other(err));
+    }
     let mut latest = None;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let n = entry.file_name().to_string_lossy().to_ascii_lowercase();
+    for entry in scan.entries.into_iter().filter(|e| !e.is_dir) {
+        let n = entry.name.to_ascii_lowercase();
         if (n.starts_with("regentscloak") || n.starts_with("cloak-"))
             && (n.ends_with(".ips") || n.ends_with(".crash"))
         {
-            let t = entry.metadata()?.modified()?;
-            if t >= cutoff && latest.as_ref().is_none_or(|(last, _)| t > *last) {
-                latest = Some((t, entry.path()));
+            let p = dir.join(&entry.name);
+            if let Some((t, _)) = cloak_core::file_stamp(&p)
+                && t >= cutoff
+                && latest.as_ref().is_none_or(|(last, _)| t > *last)
+            {
+                latest = Some((t, p));
             }
         }
     }

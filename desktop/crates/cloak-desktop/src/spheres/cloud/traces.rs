@@ -8,13 +8,15 @@ use cloak_core::storage::{read_bounded_regular_file_if_present, reject_symlink_p
 use cloak_core::{
     CloakConfig, PrivacyShield, RedactionMap, make_owner_only_dir, write_owner_only_atomically,
 };
+use cloak_desktop_service::domains::host_fs_ops::{
+    remove_path_best_effort, scan_project_files_bounded,
+};
 use cloak_desktop_service::{ChatMode, ConversationThread, DesktopService};
 use cloak_ui_kit::{Btn, Format, UiSurface};
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -157,13 +159,20 @@ fn apply(service: &DesktopService, action: TraceAction, stamp: CloudPostureStamp
             if trace_file(&path).is_none() || !current() {
                 return Err(changed);
             }
-            fs::remove_file(path).map_err(|_| FOLDER_ERROR)?;
+            remove_path_best_effort(&path, false);
+            if path.try_exists().unwrap_or(true) {
+                return Err(FOLDER_ERROR);
+            }
         }
     }
     let mut files = BTreeMap::new();
     if dir.try_exists().map_err(|_| FOLDER_ERROR)? {
-        for entry in fs::read_dir(dir).map_err(|_| FOLDER_ERROR)? {
-            files.extend(trace_file(&entry.map_err(|_| FOLDER_ERROR)?.path()));
+        let scan = scan_project_files_bounded(&dir, &[], 512, 1);
+        if scan.error.is_some() {
+            return Err(FOLDER_ERROR);
+        }
+        for entry in scan.entries.into_iter().filter(|e| !e.is_dir) {
+            files.extend(trace_file(&dir.join(&entry.name)));
         }
     }
     Ok(files)
@@ -174,7 +183,14 @@ impl WorkspaceWindow {
         if self.live_cloud_stamp(cx) != Some(stamp) || self.is_any_break_ui_active(cx) {
             return;
         }
-        self.update_cloud_ui(cx, |ui| ui.near_traces_busy = true);
+        let op_gen = {
+            let ui = self.overview_ui_mut(cx);
+            if ui.near_traces_slot.busy {
+                return;
+            }
+            ui.near_traces_slot.begin()
+        };
+        cx.notify();
         let service = self.service.clone();
         let open = matches!(action, Folder);
         cx.spawn(async move |weak, cx| {
@@ -184,6 +200,10 @@ impl WorkspaceWindow {
             let _ = weak.update(cx, |this, cx| {
                 let live =
                     this.live_cloud_stamp(cx) == Some(stamp) && !this.is_any_break_ui_active(cx);
+                let finished = this.overview_ui_mut(cx).near_traces_slot.finish_if(op_gen);
+                if !finished {
+                    return;
+                }
                 if live && open && result.is_ok() {
                     let folder = this.service.data_dir().join("Traces");
                     if reject_symlink_path(&folder).is_ok() && folder.is_dir() {
@@ -193,7 +213,6 @@ impl WorkspaceWindow {
                     }
                 }
                 this.update_cloud_ui(cx, |ui| {
-                    ui.near_traces_busy = false;
                     ui.near_exports = live.then_some(result);
                 });
             });
@@ -207,12 +226,13 @@ impl WorkspaceWindow {
         stamp: CloudPostureStamp,
         cx: &mut Context<Self>,
     ) -> Div {
-        if ui.near_exports.is_none() && !ui.near_traces_busy {
+        let busy = ui.near_traces_slot.busy;
+        if ui.near_exports.is_none() && !busy {
             self.run_trace(Refresh, stamp, cx);
         }
         let button = |id: &str, label: &'static str, action: TraceAction, kind: Btn| -> Button {
             let id = format!("near-{id}");
-            Btn::of(id, label, kind, ui.near_traces_busy, cx.listener(move |this, _, window, cx| {
+            Btn::of(id, label, kind, busy, cx.listener(move |this, _, window, cx| {
                 let (title, detail) = match &action {
                     Export(chat) => {
                         let count = Format::plural(turns(chat).count(), "turn", "turns");

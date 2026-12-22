@@ -1,22 +1,22 @@
 //! Live Routing Map (`Apps -> Live Activity -> Routing`) driven strictly by Door's bounded
 //! metadata-only snapshot (`door_routing_map_snapshot`). Zero raw prompts or secrets ever leave Door.
 
+use super::super::break_ui::preview_routing_snapshot;
 use super::super::state::AppsPostureStamp;
 use crate::workspace::WorkspaceWindow;
-use chrono::{Duration, Utc};
-use cloak_core::security_profile::DoorRoute;
+use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::types::{
-    DoorRoutingEvent, DoorRoutingMapSnapshot, DoorRoutingOutcome, DoorTransportKind,
-    ProviderCooldownSnapshot, RoutingOutcomeKind, SPEND_LEDGER_RETENTION_CAP, SkippedRouteAttempt,
+    DoorRoutingEvent, DoorRoutingOutcome, DoorTransportKind, ProviderCooldownSnapshot,
+    RoutingOutcomeKind,
 };
 use cloak_ui_kit::{
     BrandMark, BreakUiMode, EmptyState, Format, LucideIcon, MetricItem, MetricStrip, NoticeTone,
-    PostureBanner, PrivacyBadgeTone, StatusPill, ThemeTokens, TierCooldown, UiSurface,
+    PostureBanner, PrivacyBadgeTone, StatusPill, ThemeTokens, TierCooldown, UiSurface, VirtualList,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use uuid::Uuid;
+use std::rc::Rc;
 
 pub(super) fn transport_badge(transport: DoorTransportKind) -> (&'static str, PrivacyBadgeTone) {
     match transport {
@@ -71,138 +71,12 @@ fn cooldown_pill_for_snap(c: &ProviderCooldownSnapshot, cx: &App) -> Option<Div>
     };
     Some(
         h_flex()
+            .flex_shrink_0()
             .gap_1()
             .items_center()
             .child(UiSurface::quiet(c.route.short_title(), cx))
             .child(tc.pill(cx)),
     )
-}
-
-fn preview_routing_snapshot(mode: BreakUiMode, stamp: AppsPostureStamp) -> DoorRoutingMapSnapshot {
-    let now = Utc::now();
-    let empty = DoorRoutingMapSnapshot {
-        events: Vec::new(),
-        blocked_events: Vec::new(),
-        active_cooldowns: Vec::new(),
-        default_route: DoorRoute::Local,
-        default_provider: "Local AI".into(),
-        default_transport: DoorTransportKind::Local,
-        security_profile: stamp.effective_profile,
-        offline_session_enforced: stamp.offline,
-        door_paused: false,
-        smart_auto_failover: true,
-        retained_count: 0,
-        retention_cap: SPEND_LEDGER_RETENTION_CAP,
-        generated_at: Some(now),
-        total_answered: 0,
-        total_blocked: 0,
-        total_fallback_hops: 0,
-        total_masked_details: 0,
-        total_restored_details: 0,
-    };
-    if matches!(mode, BreakUiMode::Empty | BreakUiMode::Normal) {
-        return empty;
-    }
-    let mk = |id, app: &str, req, sel, tr, masked, outcome| DoorRoutingEvent {
-        id,
-        timestamp: now - Duration::seconds(24),
-        app_id: None,
-        app_name: app.into(),
-        endpoint: "/v1/chat/completions".into(),
-        requested_route: req,
-        requested_provider: req.provider_name().into(),
-        selected_route: sel,
-        selected_provider: sel.provider_name().into(),
-        model: Some("qwen3-coder-30b".into()),
-        skipped_alternatives: if req != sel {
-            vec![SkippedRouteAttempt {
-                route: req,
-                provider_name: req.provider_name().into(),
-                reason: "Temporarily busy (45s cooldown)".into(),
-                error_code: Some("rate_limit_429".into()),
-            }]
-        } else {
-            Vec::new()
-        },
-        fallback_reason: (req != sel).then(|| "Primary model busy; routed to backup tier".into()),
-        transport: tr,
-        destination_host: Some(sel.destination_host().into()),
-        masked_count: masked,
-        restored_count: masked,
-        reworded_count: 0,
-        blocked_secret_kinds: if outcome == DoorRoutingOutcome::Blocked {
-            vec!["AWS Access Key".into()]
-        } else {
-            Vec::new()
-        },
-        prompt_tokens: Some(1_420),
-        cached_prompt_tokens: Some(980),
-        completion_tokens: Some(310),
-        duration_ms: 418,
-        status_code: if outcome == DoorRoutingOutcome::Blocked {
-            403
-        } else {
-            200
-        },
-        outcome,
-        error_code: (outcome == DoorRoutingOutcome::Blocked).then(|| "secret_blocked".into()),
-        summary: if outcome == DoorRoutingOutcome::Blocked {
-            "Blocked outbound secret before request left this computer.".into()
-        } else {
-            "Answered and restored masked personal details locally.".into()
-        },
-        blocked_action_hint: (outcome == DoorRoutingOutcome::Blocked)
-            .then(|| "Review Secret Firewall rules in Apps & Rules.".into()),
-    };
-    let e1 = mk(
-        Uuid::new_v4(),
-        "Claude Code",
-        DoorRoute::Venice,
-        DoorRoute::Near,
-        DoorTransportKind::Tor,
-        3,
-        DoorRoutingOutcome::Answered,
-    );
-    let e2 = mk(
-        Uuid::new_v4(),
-        "Codex",
-        DoorRoute::Local,
-        DoorRoute::Local,
-        DoorTransportKind::Local,
-        0,
-        DoorRoutingOutcome::Answered,
-    );
-    let b1 = mk(
-        Uuid::new_v4(),
-        "Cursor Agent",
-        DoorRoute::OpenRouter,
-        DoorRoute::OpenRouter,
-        DoorTransportKind::Direct,
-        0,
-        DoorRoutingOutcome::Blocked,
-    );
-    DoorRoutingMapSnapshot {
-        events: if mode == BreakUiMode::One {
-            vec![e1]
-        } else {
-            vec![e1, e2]
-        },
-        blocked_events: if mode == BreakUiMode::One {
-            Vec::new()
-        } else {
-            vec![b1]
-        },
-        default_route: DoorRoute::Near,
-        default_provider: "NEAR AI".into(),
-        default_transport: DoorTransportKind::Tor,
-        retained_count: 3,
-        total_answered: 2,
-        total_blocked: usize::from(mode != BreakUiMode::One),
-        total_fallback_hops: 1,
-        total_masked_details: 3,
-        total_restored_details: 3,
-        ..empty
-    }
 }
 
 impl WorkspaceWindow {
@@ -212,6 +86,15 @@ impl WorkspaceWindow {
         mode: BreakUiMode,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if stamp.locked && mode == BreakUiMode::Normal {
+            return PostureBanner::note(
+                NoticeTone::Neutral,
+                "Routing map hidden",
+                "Unlock Cloak to inspect live app routing, fallbacks, and cooldowns.",
+                cx,
+            )
+            .into_any_element();
+        }
         let snap = if mode != BreakUiMode::Normal {
             Some(preview_routing_snapshot(mode, stamp))
         } else {
@@ -219,12 +102,19 @@ impl WorkspaceWindow {
                 .door_routing_map_snapshot(stamp.service_generation)
                 .ok()
         };
-        let Some(snap) = snap else {
+        let Some(mut snap) = snap else {
             return PostureBanner::new(NoticeTone::Neutral, "Routing map unavailable")
                 .body("Unlock Cloak or wait for Cloak Door to finish starting.")
                 .render(cx)
                 .into_any_element();
         };
+        let cloud_hidden = mode == BreakUiMode::Normal
+            && (stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly);
+        if cloud_hidden {
+            snap.active_cooldowns.clear();
+            snap.events
+                .retain(|e| e.transport == DoorTransportKind::Local);
+        }
         let (def_tr_lbl, _) = transport_badge(snap.default_transport);
         let mode_note = if snap.offline_session_enforced {
             "Offline Session · Local only"
@@ -240,17 +130,22 @@ impl WorkspaceWindow {
                 MetricItem::new("Default Route", snap.default_provider.clone())
                     .subtitle(format!("{def_tr_lbl} · {mode_note}"))
                     .primary(),
-                MetricItem::new("Answered", snap.total_answered.to_string())
-                    .subtitle(format!("{} fallback hops", snap.total_fallback_hops)),
+                MetricItem::new("Answered", Format::thousands(snap.total_answered as u64))
+                    .subtitle(Format::plural(
+                        snap.total_fallback_hops,
+                        "fallback hop",
+                        "fallback hops",
+                    )),
                 MetricItem::new(
                     "Privacy Shield",
                     format!(
                         "{}/{}",
-                        snap.total_masked_details, snap.total_restored_details
+                        Format::thousands(snap.total_masked_details as u64),
+                        Format::thousands(snap.total_restored_details as u64)
                     ),
                 )
                 .subtitle("Masked / restored locally"),
-                MetricItem::new("Blocked", snap.total_blocked.to_string())
+                MetricItem::new("Blocked", Format::thousands(snap.total_blocked as u64))
                     .subtitle("Stopped before leaving device"),
             ],
             cx,
@@ -264,45 +159,56 @@ impl WorkspaceWindow {
                     title: &'static str,
                     badge: &'static str,
                     tone: PrivacyBadgeTone,
-                    items: Vec<&DoorRoutingEvent>,
+                    items: Vec<DoorRoutingEvent>,
                     cx: &mut Context<Self>|
          -> Option<Div> {
             if items.is_empty() {
                 return None;
             }
             let count = items.len();
-            let rows: Vec<AnyElement> = items
-                .into_iter()
-                .take(25)
-                .map(|ev| self.routing_flow_row(ev, false, cx))
-                .collect();
+            let shared = Rc::new(items);
+            let list = VirtualList::uniform(
+                id,
+                cx.entity(),
+                (count, 54.0, 270.0),
+                None,
+                move |this, ix, _, cx| this.routing_flow_row(&shared[ix], false, cx),
+                cx,
+            );
             Some(
                 UiSurface::col()
                     .gap_1p5()
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .child(UiSurface::heading_xs(format!("{title} ({count})")))
+                            .child(UiSurface::heading_xs(format!(
+                                "{title} ({})",
+                                Format::thousands(count as u64)
+                            )))
                             .child(StatusPill::privacy(badge, tone, cx)),
                     )
-                    .child(UiSurface::group_rows(id, rows, cx)),
+                    .child(list),
             )
         };
         let local_evs: Vec<_> = snap
             .events
             .iter()
             .filter(|e| e.transport == DoorTransportKind::Local)
+            .cloned()
             .collect();
         let tor_evs: Vec<_> = snap
             .events
             .iter()
             .filter(|e| e.transport == DoorTransportKind::Tor)
+            .cloned()
             .collect();
         let direct_evs: Vec<_> = snap
             .events
             .iter()
             .filter(|e| e.transport == DoorTransportKind::Direct)
+            .cloned()
             .collect();
         let mut lanes = UiSurface::col().gap_3();
         for item in [
@@ -347,13 +253,17 @@ impl WorkspaceWindow {
                 .render(cx),
             );
         }
+        let blocked_count = snap.blocked_events.len();
         let blocked_lane = (!snap.blocked_events.is_empty()).then(|| {
-            let rows: Vec<AnyElement> = snap
-                .blocked_events
-                .iter()
-                .take(25)
-                .map(|ev| self.routing_flow_row(ev, true, cx))
-                .collect();
+            let blocked_rc = Rc::new(snap.blocked_events);
+            let list = VirtualList::uniform(
+                "apps-routing-blocked-rows",
+                cx.entity(),
+                (blocked_count, 54.0, 270.0),
+                None,
+                move |this, ix, _, cx| this.routing_flow_row(&blocked_rc[ix], true, cx),
+                cx,
+            );
             UiSurface::col()
                 .id("apps-routing-lane-blocked")
                 .p_3()
@@ -364,28 +274,38 @@ impl WorkspaceWindow {
                 .child(
                     h_flex()
                         .justify_between()
+                        .flex_wrap()
                         .items_center()
+                        .gap_2()
                         .child(UiSurface::heading_xs(
                             "Blocked Lane — Stopped Before Leaving Device",
                         ))
                         .child(StatusPill::label(
-                            format!("{} blocked", snap.blocked_events.len()),
+                            format!("{} blocked", Format::thousands(blocked_count as u64)),
                             NoticeTone::ErrorRed,
                             cx,
                         )),
                 )
-                .child(UiSurface::group_rows("apps-routing-blocked-rows", rows, cx))
+                .child(list)
         });
         let scope = format!(
             "Bounded Door ring buffer: showing {} of {} retained events (cap: {}) · Click any row to open Privacy Inspector.",
-            snap.events.len() + snap.blocked_events.len(),
-            snap.retained_count,
-            snap.retention_cap
+            Format::thousands((snap.events.len() + blocked_count) as u64),
+            Format::thousands(snap.retained_count as u64),
+            Format::thousands(snap.retention_cap as u64)
         );
         UiSurface::scroll_pane("apps-routing-map-scroll")
             .child(
                 UiSurface::col()
                     .gap_3()
+                    .when(cloud_hidden, |col| {
+                        col.child(PostureBanner::note(
+                            NoticeTone::Neutral,
+                            "Local only / Offline Session active",
+                            "Cloud routes and provider cooldowns are hidden until you switch back to a cloud profile.",
+                            cx,
+                        ))
+                    })
                     .child(metrics)
                     .when(!cooldown_pills.is_empty(), |col| {
                         col.child(
@@ -437,27 +357,31 @@ impl WorkspaceWindow {
         } else if let Some(reason) = ev.fallback_reason.as_deref() {
             sub_parts.push(Format::end_truncate(reason, 48));
         }
-        let target_label = if blocked {
-            ev.requested_provider.clone()
-        } else {
-            ev.selected_provider.clone()
-        };
+        let target_label = Format::end_truncate(
+            if blocked {
+                &ev.requested_provider
+            } else {
+                &ev.selected_provider
+            },
+            28,
+        );
         let path_head = h_flex()
             .gap_1p5()
             .items_center()
             .min_w_0()
+            .overflow_hidden()
             .child(UiSurface::heading_xs(Format::end_truncate(
                 &ev.app_name,
                 24,
             )))
-            .child(BrandMark::icon(
+            .child(div().flex_shrink_0().child(BrandMark::icon(
                 if blocked {
                     LucideIcon::ShieldAlert
                 } else {
                     LucideIcon::ArrowRight
                 },
                 12.0,
-            ))
+            )))
             .child(UiSurface::heading_xs(target_label));
         let right = h_flex()
             .gap_1p5()
@@ -465,7 +389,7 @@ impl WorkspaceWindow {
             .flex_shrink_0()
             .when(ev.masked_count > 0 && !blocked, |r| {
                 r.child(StatusPill::label(
-                    format!("{} masked", ev.masked_count),
+                    format!("{} masked", Format::thousands(ev.masked_count as u64)),
                     NoticeTone::InfoBlue,
                     cx,
                 ))
@@ -475,7 +399,7 @@ impl WorkspaceWindow {
                 UiSurface::quiet(
                     format!(
                         "{} ms · {}",
-                        ev.duration_ms,
+                        Format::thousands(ev.duration_ms),
                         ev.timestamp.format("%H:%M:%S")
                     ),
                     cx,
@@ -485,11 +409,14 @@ impl WorkspaceWindow {
         h_flex()
             .id(format!("routing-flow-{id}"))
             .w_full()
+            .h(px(54.0))
             .justify_between()
             .items_center()
             .gap_2()
             .px_3()
-            .py_2()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .cursor_pointer()
             .role(Role::Button)
             .aria_label(format!(

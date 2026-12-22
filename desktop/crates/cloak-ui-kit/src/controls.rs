@@ -989,7 +989,7 @@ impl MetricStrip {
                     tokens.card_surface
                 };
                 v_flex()
-                    .flex_grow_min(130.)
+                    .flex_grow_min(156.)
                     .p_3()
                     .gap_0p5()
                     .card_chrome(ThemeTokens::RADIUS_CARD, bg, tokens.border_subtle)
@@ -1327,11 +1327,13 @@ impl StatusPill {
             NoticeTone::ErrorRed => t.danger,
         };
         h_flex()
+            .flex_shrink_0()
             .wrap_safe()
             .items_center()
             .gap(px(5.))
             .text_xs()
             .text_color(ink)
+            .whitespace_nowrap()
             .when(tone != NoticeTone::Neutral, |r| {
                 r.font_medium().child(Self::dot(tone, 6.0, cx))
             })

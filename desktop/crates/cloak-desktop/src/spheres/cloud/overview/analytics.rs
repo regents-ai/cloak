@@ -2,7 +2,10 @@
 //! separated Wallet vs. Account Credit rail balances, settled/pending/estimated/refunded
 //! analytics, bounded 200-receipt retention scope, and real formula-safe CSV export.
 
-use super::super::break_ui::{build_cloud_activity_events, build_rail_balances};
+use super::super::break_ui::{
+    build_cloud_activity_events, build_rail_balances, preview_activity_extras,
+    preview_provider_cooldown,
+};
 use super::super::schema::{CloudProviderKey, CloudProviderSchema};
 use super::super::state::{CloudPostureStamp, CloudUiState};
 use crate::spheres::shared_integration::{ensure, redacted_error};
@@ -12,7 +15,7 @@ use cloak_core::cloud_usage::{
     ActivityRangeFilter, CloudFundingKind, CloudUsageStatus, build_cloud_spend_analytics,
     format_cloud_activity_csv,
 };
-use cloak_core::security_profile::DoorRoute;
+use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::storage::{make_owner_only_dir, reject_symlink_path, write_owner_only_atomically};
 use cloak_desktop_service::domains::types::{
     CloudActivitySnapshot, CloudBalanceFreshness, CloudRailBalanceItem, CloudRailBalancesSnapshot,
@@ -129,24 +132,14 @@ pub(crate) fn resolve_provider_cooldown(
     if disabled {
         return TierCooldown::Disabled;
     }
+    if break_mode != BreakUiMode::Normal {
+        return preview_provider_cooldown(key, break_mode).unwrap_or(TierCooldown::Idle);
+    }
+    if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
+        return TierCooldown::Disabled;
+    }
     if via_tor && !stamp.tor_available {
         return TierCooldown::Degraded("Tor off".into());
-    }
-    if break_mode == BreakUiMode::WorstCase {
-        return match key {
-            CloudProviderKey::Venice => TierCooldown::Busy {
-                remaining: Format::countdown(45).into(),
-                detail: Some("qwen3-235b".into()),
-            },
-            CloudProviderKey::OpenRouter => TierCooldown::FundingRequired {
-                remaining: Some(Format::countdown(300).into()),
-            },
-            CloudProviderKey::Near => TierCooldown::Unavailable {
-                remaining: Some(Format::countdown(120).into()),
-            },
-            CloudProviderKey::Boundless => TierCooldown::Healthy,
-            _ => TierCooldown::Idle,
-        };
     }
     cooldown_for_routes(
         key.door_routes(),
@@ -162,11 +155,15 @@ pub(crate) fn resolve_detail_cooldown(
     cooldowns: &[ProviderCooldownSnapshot],
     break_mode: BreakUiMode,
 ) -> (TierCooldown, Vec<String>) {
+    let blocked = stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly;
     let disabled = !schema.platform_supported
         || (schema.key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
     let via_tor = ui.provider_uses_tor(schema.key, stamp.effective_profile);
     let active_route = schema.key.active_door_route(ui);
-    let pill = if disabled || (via_tor && !stamp.tor_available) || break_mode != BreakUiMode::Normal
+    let pill = if disabled
+        || break_mode != BreakUiMode::Normal
+        || blocked
+        || (via_tor && !stamp.tor_available)
     {
         resolve_provider_cooldown(
             schema.key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
@@ -178,6 +175,9 @@ pub(crate) fn resolve_detail_cooldown(
             provider_has_live_config(schema.key, ui),
         )
     };
+    if blocked && break_mode == BreakUiMode::Normal {
+        return (pill, Vec::new());
+    }
     let busy_models = cooldowns
         .iter()
         .find(|c| c.route == active_route)
@@ -256,24 +256,26 @@ pub(crate) fn preview_activity_snapshot(
             event: ev.clone(),
         })
         .collect();
+    let (pending_res, est_wallet, ref_ver, ref_cnt, corrupted, corr_reason) =
+        preview_activity_extras(mode);
     let retained_count = events.len();
     CloudActivitySnapshot {
         settled_wallet_micro_usd: analytics.wallet_stablecoins_micro_usd,
         settled_account_credits_micro_usd: analytics.account_credits_micro_usd,
         settled_diem_credits_micro_usd: analytics.diem_credits_micro_usd,
-        estimated_wallet_micro_usd: 0,
+        estimated_wallet_micro_usd: est_wallet,
         estimated_account_credits_micro_usd: 0,
-        pending_reserved_micro_usd: 0,
+        pending_reserved_micro_usd: pending_res,
         pending_ambiguous_micro_usd: 0,
-        pending_count: analytics.unresolved_turns,
-        refunded_verified_micro_usd: 0,
+        pending_count: analytics.unresolved_turns + usize::from(pending_res > 0),
+        refunded_verified_micro_usd: ref_ver,
         refunded_pending_micro_usd: 0,
-        refunded_count: 0,
+        refunded_count: ref_cnt,
         failed_or_released_count: 0,
         retained_count,
         retention_cap: SPEND_LEDGER_RETENTION_CAP,
-        ledger_corrupted: false,
-        ledger_corruption_reason: None,
+        ledger_corrupted: corrupted,
+        ledger_corruption_reason: corr_reason,
         analytics,
         events,
         rows,
@@ -299,7 +301,11 @@ fn rail_metric_item(ix: usize, r: &CloudRailBalanceItem) -> MetricItem {
         parts.push(r.note.clone());
     }
     let item = MetricItem::new(
-        format!("{} · {}", r.rail_name, r.asset_label),
+        format!(
+            "{} · {}",
+            Format::end_truncate(&r.rail_name, 30),
+            r.asset_label
+        ),
         r.amount_display.clone(),
     )
     .subtitle(Format::end_truncate(&parts.join(" · "), 64));
@@ -333,7 +339,6 @@ pub(crate) fn render_rail_balance_groups(
             &snap.wallet_rails,
             snap.wallet_total_micro_usd
                 .map(|t| format!("Total {}", Format::usd_micros(t))),
-            true,
         ),
         (
             "Provider Account Credits",
@@ -343,10 +348,9 @@ pub(crate) fn render_rail_balance_groups(
                     .map(|t| format!("Account credits {}", Format::usd_micros(t)))
                     .unwrap_or_else(|| "Separate from wallet rails".into()),
             ),
-            false,
         ),
     ];
-    for (heading, rails, right, tabular) in groups {
+    for (heading, rails, right) in groups {
         if rails.is_empty() {
             continue;
         }
@@ -355,15 +359,12 @@ pub(crate) fn render_rail_balance_groups(
                 h_flex()
                     .justify_between()
                     .items_center()
+                    .flex_wrap()
+                    .min_w_0()
                     .gap_2()
                     .child(UiSurface::heading_xs(heading))
                     .children(right.map(|t| {
-                        let q = UiSurface::quiet(t, cx);
-                        if tabular {
-                            q.font_features(ThemeTokens::tabular_nums())
-                        } else {
-                            q
-                        }
+                        UiSurface::quiet(t, cx).font_features(ThemeTokens::tabular_nums())
                     })),
             )
             .child(MetricStrip::render(
@@ -459,9 +460,9 @@ pub(crate) fn render_spend_breakdown_strip(snap: &CloudActivitySnapshot, cx: &Ap
 pub(crate) fn retention_scope_label(snap: &CloudActivitySnapshot) -> String {
     format!(
         "Showing {} of {} retained receipts (window cap: {})",
-        snap.events.len(),
-        snap.retained_count,
-        snap.retention_cap
+        Format::thousands(snap.events.len() as u64),
+        Format::thousands(snap.retained_count as u64),
+        Format::thousands(snap.retention_cap as u64)
     )
 }
 
@@ -514,6 +515,7 @@ pub(crate) fn render_cloud_receipt_row(
         CloudRefundStatus::None => None,
     };
     let right = h_flex()
+        .flex_shrink_0()
         .gap_1p5()
         .items_center()
         .child(StatusPill::label(funding_lbl, NoticeTone::Neutral, cx))
@@ -536,8 +538,8 @@ pub(crate) fn render_cloud_receipt_row(
         cx.theme().border,
         format!(
             "{} · {} · {}",
-            row.provider_name,
-            ev.rail_label,
+            Format::end_truncate(&row.provider_name, 24),
+            Format::end_truncate(&ev.rail_label, 24),
             Format::middle_truncate(&ev.model, 32)
         ),
         Some(sub_parts.join(" · ").into()),
@@ -548,6 +550,20 @@ pub(crate) fn render_cloud_receipt_row(
 }
 
 impl WorkspaceWindow {
+    pub(crate) fn door_cooldowns_for_posture(
+        &self,
+        stamp: CloudPostureStamp,
+        cx: &App,
+    ) -> Vec<ProviderCooldownSnapshot> {
+        if self.session.read(cx).locked
+            || stamp.offline
+            || stamp.effective_profile == SecurityProfile::LocalOnly
+        {
+            return Vec::new();
+        }
+        self.service.door_provider_cooldowns()
+    }
+
     pub(super) fn cloud_activity_snapshot_for_mode(
         &self,
         range: ActivityRangeFilter,
@@ -561,10 +577,28 @@ impl WorkspaceWindow {
 
     pub(super) fn cloud_rail_balances_for_mode(
         &self,
+        stamp: CloudPostureStamp,
         mode: BreakUiMode,
+        cx: &App,
     ) -> CloudRailBalancesSnapshot {
         if mode != BreakUiMode::Normal {
             return preview_rail_balances(mode);
+        }
+        let hidden_note = if self.session.read(cx).locked {
+            Some("Unlock Cloak to inspect live cloud rail balances.")
+        } else if stamp.offline || stamp.effective_profile == SecurityProfile::LocalOnly {
+            Some("Cloud rail balances are hidden while Local only or Offline Session is active.")
+        } else {
+            None
+        };
+        if let Some(note) = hidden_note {
+            return CloudRailBalancesSnapshot {
+                wallet_rails: Vec::new(),
+                account_credit_rails: Vec::new(),
+                wallet_total_micro_usd: None,
+                account_credits_total_micro_usd: None,
+                sync_note: Some(note.into()),
+            };
         }
         self.service.cloud_rail_balances()
     }
@@ -575,19 +609,22 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let break_mode = self.break_ui_mode(cx);
-        let snap = self.cloud_activity_snapshot_for_mode(range, break_mode);
-        if snap.events.is_empty() {
-            if let Some(live) = self.live_cloud_stamp(cx) {
-                self.update_cloud_ui(cx, |st| {
-                    st.set_notice("No cloud activity receipts to export in this range.", live);
-                });
-            }
+        if break_mode != BreakUiMode::Normal {
             return;
         }
         let Some(live) = self.live_cloud_stamp(cx) else {
             return;
         };
-        let generation = live.service_generation;
+        if self.overview_ui_mut(cx).csv_export_op.busy {
+            return;
+        }
+        let snap = self.cloud_activity_snapshot_for_mode(range, break_mode);
+        if snap.events.is_empty() {
+            return self.update_cloud_ui(cx, |st| {
+                st.set_notice("No cloud activity receipts to export in this range.", live);
+            });
+        }
+        let (generation, policy_epoch) = (live.service_generation, live.policy_epoch);
         let row_count = snap.events.len();
         let csv_bytes = format_cloud_activity_csv(&snap.events).into_bytes();
         let dir = self.service.data_dir().join("exports");
@@ -605,12 +642,15 @@ impl WorkspaceWindow {
         let suggested = format!("cloak-cloud-activity-{}.csv", Utc::now().format("%Y%m%d"));
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         let op_gen = self.overview_ui_mut(cx).csv_export_op.begin();
+        cx.notify();
         let svc = self.service.clone();
         cx.spawn(async move |weak, cx| {
             let selected = rx.await.ok().and_then(Result::ok).flatten();
             let Some(path) = selected else {
                 let _ = weak.update(cx, |this, cx| {
-                    this.overview_ui_mut(cx).csv_export_op.finish_if(op_gen);
+                    if this.overview_ui_mut(cx).csv_export_op.finish_if(op_gen) {
+                        cx.notify();
+                    }
                 });
                 return;
             };
@@ -618,8 +658,9 @@ impl WorkspaceWindow {
                 .background_executor()
                 .spawn(async move {
                     ensure!(
-                        svc.snapshot()
-                            .is_ok_and(|s| !s.locked && s.service_generation == generation),
+                        svc.snapshot().is_ok_and(|s| !s.locked
+                            && s.service_generation == generation
+                            && s.policy_epoch == policy_epoch),
                         "Export cancelled because the session changed."
                     );
                     reject_symlink_path(&path).map_err(redacted_error)?;
@@ -629,11 +670,16 @@ impl WorkspaceWindow {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 let live_now = this.live_cloud_stamp(cx);
+                let in_break = this.is_any_break_ui_active(cx);
                 let st = this.overview_ui_mut(cx);
                 if !st.csv_export_op.finish_if(op_gen) {
                     return;
                 }
-                if let Some(stamp) = live_now.filter(|s| s.service_generation == generation) {
+                if !in_break
+                    && let Some(stamp) = live_now.filter(|s| {
+                        s.service_generation == generation && s.policy_epoch == policy_epoch
+                    })
+                {
                     let msg = match res {
                         Ok(p) => format!(
                             "Exported {} to {} (15-column formula-safe CSV · zero prompts/keys).",
@@ -657,10 +703,13 @@ impl WorkspaceWindow {
         range: ActivityRangeFilter,
         cx: &mut Context<Self>,
     ) {
+        if self.is_any_break_ui_active(cx) {
+            return;
+        }
         let Some(live) = self.live_cloud_stamp(cx) else {
             return;
         };
-        let snap = self.cloud_activity_snapshot_for_mode(range, self.break_ui_mode(cx));
+        let snap = self.cloud_activity_snapshot_for_mode(range, BreakUiMode::Normal);
         if snap.events.is_empty() {
             return self.update_cloud_ui(cx, |st| {
                 st.set_notice("No cloud activity receipts to copy in this range.", live);

@@ -2312,7 +2312,7 @@ impl WorkspaceWindow {
                 schema.subtitle
             ),
         };
-        let cooldowns = self.service.door_provider_cooldowns();
+        let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
         let (cooldown_pill, busy_models) = super::overview::resolve_detail_cooldown(
             schema,
             ui,
@@ -2350,23 +2350,21 @@ impl WorkspaceWindow {
                     cx,
                 ))
             })
-            .when(self.break_ui_mode(cx) == BreakUiMode::WorstCase, |el| {
-                el.child(
-                    provider_error_card(10., cx)
-                        .py_2p5()
-                        .child(UiSurface::heading_xs(
-                            "Worst-Case Upstream Error & Long Model ID Stress Check",
-                        ))
-                        .child(UiSurface::selectable_text(
-                            "cloud-worst-error-diag",
-                            "HTTP 503 upstream_zdr_pool_exhausted: \
-                             organization/enterprise-eu-strict-zero-retention-confidential-\
-                             inference-v4-llama-405b-fp8-instruct-20261216-canary returned no \
-                             verified enclave host; stopped cleanly with zero silent failover.",
-                            cx,
-                        )),
-                )
-            })
+            .when_some(
+                super::break_ui::preview_detail_error_card(self.break_ui_mode(cx)),
+                |el, (title, body)| {
+                    el.child(
+                        provider_error_card(10., cx)
+                            .py_2p5()
+                            .child(UiSurface::heading_xs(title))
+                            .child(UiSurface::selectable_text(
+                                "cloud-worst-error-diag",
+                                body,
+                                cx,
+                            )),
+                    )
+                },
+            )
             .when_some(schema.platform_note.clone(), |el, note| {
                 let note = if schema.key == CloudProviderKey::Zkapi && schema.platform_supported {
                     "zkAPI requires a connected client and Tor on this device.".into()
