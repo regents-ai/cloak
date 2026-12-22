@@ -303,8 +303,12 @@ impl WorkspaceWindow {
         );
         self.pf_presence_op(
             prompt,
-            fence,
-            (|s| &mut s.zama.busy_gen, ui_gen, seq),
+            super::PresenceGate {
+                fence,
+                slot_of: |s| &mut s.zama.busy_gen,
+                ui_gen,
+                seq,
+            },
             |_, _| true,
             move |svc, pres| svc.zama_execute_action(&req, &sender, &pres),
             |t, res, cx| {

@@ -399,8 +399,12 @@ impl WorkspaceWindow {
         let fence = (live.service_generation, live.policy_epoch, tor);
         self.pf_presence_op(
             prompt,
-            fence,
-            (|s| &mut s.aztec.busy_gen, ui_gen, seq),
+            super::PresenceGate {
+                fence,
+                slot_of: |s| &mut s.aztec.busy_gen,
+                ui_gen,
+                seq,
+            },
             |_, _| true,
             exec,
             done,

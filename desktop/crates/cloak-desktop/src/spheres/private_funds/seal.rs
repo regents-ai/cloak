@@ -1206,15 +1206,17 @@ impl WorkspaceWindow {
 
     fn seal_quote(
         &self,
-        ttl: String,
-        hint: &'static str,
+        hdr: (String, &'static str),
         quote: Option<&SealBoundQuote>,
         q_sub: impl FnOnce(&SealBoundQuote) -> String,
-        q_btn: (&'static str, &'static str, bool),
-        e_btn: (&'static str, &'static str, bool),
+        btns: (
+            (&'static str, &'static str, bool),
+            (&'static str, &'static str, bool),
+        ),
         mk: impl Fn(Option<String>) -> SealJob,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ((ttl, hint), (q_btn, e_btn)) = (hdr, btns);
         let sub = quote.map_or_else(|| hint.into(), q_sub);
         let min = Some(quote.map_or_else(String::new, |q| q.min_out_atomic.clone()));
         let l = (q_btn.0, q_btn.1, q_btn.2, mk(None));
@@ -1293,7 +1295,7 @@ impl WorkspaceWindow {
             })
             .flatten();
         let own_qr_row = (sl.tab == SealTab::Overview)
-            .then(|| sl.own_seal_address.as_deref())
+            .then_some(sl.own_seal_address.as_deref())
             .flatten()
             .map(|own| {
                 let ttl = "Your Private SEAL Receive Address (SEAL_…)";
@@ -1598,7 +1600,7 @@ impl WorkspaceWindow {
                 );
                 let mk_dep = |m| J::Deposit(pos.clone(), amt_s.clone(), m);
                 let d_ttl = format!("1. Public Deposit → {}", pos_lbl(pos));
-                rows.push(self.seal_quote(d_ttl, dep_hint, dep_q, dep_fmt, dq, de, mk_dep, cx));
+                rows.push(self.seal_quote((d_ttl, dep_hint), dep_q, dep_fmt, (dq, de), mk_dep, cx));
                 let pairs: Vec<(usize, usize)> = positions
                     .iter()
                     .enumerate()
@@ -1657,7 +1659,7 @@ impl WorkspaceWindow {
                     );
                     let mk_c = |m| J::Convert(src_p.clone(), dst_p.clone(), c_s.clone(), m);
                     let c_ttl = format!("Convert {} → {}", pos_lbl(src_p), pos_lbl(dst_p));
-                    rows.push(self.seal_quote(c_ttl, c_hint, c_q, c_fmt, cq, ce, mk_c, cx));
+                    rows.push(self.seal_quote((c_ttl, c_hint), c_q, c_fmt, (cq, ce), mk_c, cx));
                 }
                 let wd_r = if sl.drafts[S_RECIP].trim().is_empty() {
                     Ok(None)
@@ -1695,7 +1697,7 @@ impl WorkspaceWindow {
                 );
                 let mk_w = |m| J::Withdraw(pos.clone(), amt_s.clone(), wd_rec.clone(), m);
                 let w_ttl = format!("3. Public Withdraw from {}", pos_lbl(pos));
-                rows.push(self.seal_quote(w_ttl, w_hint, wd_q, w_fmt, wq, we, mk_w, cx));
+                rows.push(self.seal_quote((w_ttl, w_hint), wd_q, w_fmt, (wq, we), mk_w, cx));
                 let cons_sub = sl.last_dry_run_summary.clone().unwrap_or_else(|| {
                     "Merges up to 8 smaller notes into one spendable note.".into()
                 });

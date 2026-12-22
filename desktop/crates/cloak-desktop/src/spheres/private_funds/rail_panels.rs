@@ -2976,8 +2976,12 @@ impl WorkspaceWindow {
             };
         self.pf_presence_op(
             prompt,
-            fence,
-            (slot, ui_gen, seq),
+            super::PresenceGate {
+                fence,
+                slot_of: slot,
+                ui_gen,
+                seq,
+            },
             |_, _| true,
             exec,
             done,

@@ -660,7 +660,19 @@ impl WorkspaceWindow {
                     defer_pf(cx, Self::refresh_private_rails_runtime_status);
                 }
             };
-        self.pf_presence_op(p, fnc, gate, |_, _| true, exec, done, cx);
+        self.pf_presence_op(
+            p,
+            super::PresenceGate {
+                fence: fnc,
+                slot_of: gate.0,
+                ui_gen: gate.1,
+                seq: gate.2,
+            },
+            |_, _| true,
+            exec,
+            done,
+            cx,
+        );
     }
 
     fn mon_presence_act(&self, act: MoneriumAct, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1179,15 +1191,14 @@ impl WorkspaceWindow {
                 &pres,
             ),
         };
-        let g = (
-            busy_slot as fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
-            ui_gen,
-            seq,
-        );
         self.pf_presence_op(
             prompt,
-            (sgen, epoch, tor),
-            g,
+            super::PresenceGate {
+                fence: (sgen, epoch, tor),
+                slot_of: busy_slot,
+                ui_gen,
+                seq,
+            },
             bef,
             ex,
             move |t, res, cx| {

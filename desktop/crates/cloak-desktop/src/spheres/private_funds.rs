@@ -42,6 +42,13 @@ use self::state::{
     with_window_state,
 };
 
+pub(super) struct PresenceGate {
+    pub fence: (u64, u64, bool),
+    pub slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+    pub ui_gen: u64,
+    pub seq: u64,
+}
+
 #[derive(Clone)]
 pub(super) struct RailClearSignSpec {
     pub rail: PrivateFundsRailId,
@@ -179,14 +186,18 @@ impl WorkspaceWindow {
     pub(super) fn pf_presence_op<T: Send + 'static>(
         &self,
         prompt: String,
-        fence: (u64, u64, bool),
-        gate: (fn(&mut PrivateFundsUiState) -> &mut Option<u64>, u64, u64),
+        gate: PresenceGate,
         before_exec: impl Fn(&mut PrivateFundsUiState, &ServiceSnapshot) -> bool + 'static,
         exec: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
         on_done: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let (slot_of, ui_gen, seq) = gate;
+        let PresenceGate {
+            fence,
+            slot_of,
+            ui_gen,
+            seq,
+        } = gate;
         let wid = self.window_id.clone();
         spawn_owner_presence_op(
             cx,
