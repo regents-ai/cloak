@@ -53,7 +53,9 @@ trap 'rm -f "$NM_TMP"' EXIT
 nm -gU --no-llvm-bc "$LIB_PATH" | grep -v '\.rcgu\.o:$' > "$NM_TMP"
 FORBIDDEN_RE='ShieldedWallet|RAILGUN|Railgun|ShieldedHardware|ShieldedMacUSB|PrivacyPools|PrivacyPoolV2|0xbow|LeanSphincs|LeanSPHINCS|lean_vm|FramesAccount|FramesEncoder|Eip8141|Eip8250|Eip8288|Daisugi|PqFrames|PqSigner|LeanPcs|Whir|PcsClaim|PrivacyRail'
 if [[ "$DEV_PRIVATE_FUNDS" != "1" ]]; then
-  FORBIDDEN_RE="${FORBIDDEN_RE}|Aztec|dev_private_funds|cloak_aztec_mainnet_audited|cloak_seal_helper|cloak_seal_mainnet_audited|cloak_zama_mainnet_audited|zama_mainnet_audited"
+  # Public Aztec Sandbox/Testnet zkTLS verifier (`aztec_zktls_verifier` / `dispatch_aztec`) ships in PROD
+  # (matching scripts/verify_prod_exclusion.py); optional runtime packs, provers, and mainnet unlocks stay forbidden.
+  FORBIDDEN_RE="${FORBIDDEN_RE}|cloak_aztec_helper|cloak-aztec-helper|barretenberg|aztec_pxe|aztec-pxe|aztec_labs|aztec_foundation|anon_funds_aztec|dev_private_funds|cloak_aztec_mainnet_audited|aztec_mainnet_audited|cloak_seal_helper|cloak_seal_mainnet_audited|cloak_zama_mainnet_audited|zama_mainnet_audited"
 fi
 if grep -Eiq "$FORBIDDEN_RE" "$NM_TMP"; then
   echo "error: forbidden dev-only symbol leaked into $LIB_PATH" >&2
