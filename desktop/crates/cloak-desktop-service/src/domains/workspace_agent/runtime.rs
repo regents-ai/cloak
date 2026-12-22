@@ -22,10 +22,13 @@ use cloak_agent_client::{
     SessionPhase, SourceExcerpt, StagedProposal, locate_agent_worker_binary,
 };
 use cloak_core::agent_home::{JobState, PolicySnapshot};
+use cloak_core::approval_contract::{
+    ApprovalBindingV3, ApprovalStage, ExecutionRevalidationInput,
+    verify_approval_binding_for_execution,
+};
 use cloak_core::attachments::{
     MUSE_INFERENCE_MAX_MEDIA_BYTES, encode_image_data_uri, encode_mp4_data_uri,
 };
-use cloak_core::boundless::{Approved, Envelope};
 use cloak_core::credentials::WalletSigningKey;
 use cloak_core::models::{
     CatalogModelSpec, default_models_dir, find_curated_model, inspect_adapter_on_disk,
@@ -65,18 +68,18 @@ use cloak_door::local_server::{
 };
 
 const BOUNDLESS_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash-0731";
+use cloak_door::providers::boundless::{BoundlessAgentHooks, BoundlessAgentRequest};
 use cloak_door::providers::{
     map_opengradient_error, parse_incognito_door_request, shared_opengradient_service,
     shared_opengradient_service_existing_tor,
 };
 use cloak_door::{
-    BoundlessX402Client, BoxFuture, CloudRouteSettings, CompatTransport, DEFAULT_NEAR_MODEL,
-    DEFAULT_PHALA_MODEL, DoorFailure, DoorServer, DoorState, LoopbackUpstreamAdapter,
-    ManagedLlamaConfig, ManagedLlamaRuntime, NearAttestationProof, NearResponseSignature,
-    NearRoute, NearSidecarClient, NearSigner, SenderSidecarClient, StreamEvent, SurplusClient,
-    UpstreamAdapter, VeniceClient, boundless_base_network, canonicalize_loopback_to_numeric,
-    compat_complete, compat_stream, discover_loopback_servers, fresh_64_hex_identity,
-    locate_llama_server, locate_near_sidecar, locate_sender_sidecar, normalize_boundless_x402_body,
+    BoxFuture, CloudRouteSettings, CompatTransport, DEFAULT_NEAR_MODEL, DEFAULT_PHALA_MODEL,
+    DoorFailure, DoorServer, DoorState, LoopbackUpstreamAdapter, ManagedLlamaConfig,
+    ManagedLlamaRuntime, NearAttestationProof, NearResponseSignature, NearRoute, NearSidecarClient,
+    NearSigner, SenderSidecarClient, StreamEvent, SurplusClient, UpstreamAdapter, VeniceClient,
+    canonicalize_loopback_to_numeric, compat_complete, compat_stream, discover_loopback_servers,
+    fresh_64_hex_identity, locate_llama_server, locate_near_sidecar, locate_sender_sidecar,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -96,6 +99,7 @@ use super::{
     WorkTraceStep, WorkTraceStepKind, WorkTraceSummary, WorkTraceVerdict, WorkspaceAgentState,
     WorkspaceMessage, build_unified_diff, restore_unsent_draft, sha256_hex, short_now,
 };
+use crate::ledger::{DurableOperationPatch, DurableOperationRecord, OperationLifecycleStage};
 use crate::runtime_bridge::RuntimeBridge;
 use crate::service::{
     DesktopService, ServiceInner, broadcast_workspace_update, build_policy_snapshot,
@@ -131,6 +135,10 @@ impl ActiveRunCancel {
         if !self.cancelled.swap(true, Ordering::AcqRel) {
             let _ = self.tx.send(true);
         }
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<bool> {
+        self.tx.subscribe()
     }
 
     pub(crate) async fn wait_cancelled(&self) {
@@ -822,7 +830,8 @@ fn persist_surplus_payment_guard(
                 .map_err(|e| io_err(format!("encode config.json: {e}")))?;
             write_owner_only_atomically(&cfg_path, &out).map_err(io_err)?;
             if guard.is_none() {
-                let _ = fs::remove_file(&sidecar);
+                remove_file_if_present(&sidecar)
+                    .map_err(|e| io_err(format!("remove surplus guard: {e}")))?;
             }
             return Ok(());
         }
@@ -842,13 +851,33 @@ fn persist_surplus_payment_guard(
                         == Some(exp)
                 });
                 if matches {
-                    let _ = fs::remove_file(&sidecar);
+                    remove_file_if_present(&sidecar)
+                        .map_err(|e| io_err(format!("remove surplus guard: {e}")))?;
                 }
             }
         }
         Ok(())
     })
     .map_err(|e| format!("Could not persist Surplus payment guard: {e}"))
+}
+
+fn remove_file_if_present(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn record_payment_persist_audit(service: &DesktopService, event_kind: &str, message: &str) {
+    let mut g = service.lock_inner();
+    let epoch = g.meta.policy_epoch;
+    if g.ledger
+        .record_audit("payment-persistence", epoch, event_kind, message)
+        .is_err()
+    {
+        eprintln!("cloak payment persistence audit error ({event_kind}): {message}");
+    }
 }
 
 fn with_readonly_credential_stores<T>(
@@ -2959,7 +2988,7 @@ impl PearlChatTurn {
         partial: bool,
         stopped: bool,
         summary: &str,
-    ) -> Option<u64> {
+    ) -> Result<Option<u64>, String> {
         let estimated_micro_usd = meta.usage.as_ref().and_then(|u| {
             estimate_pearl_turn_micro_usd(
                 &self.catalog_state,
@@ -2994,8 +3023,10 @@ impl PearlChatTurn {
         {
             receipt.endpoint_host = h;
         }
-        let _ = self.guard.settle_with_receipt(receipt);
-        estimated_micro_usd
+        self.guard
+            .settle_with_receipt(receipt)
+            .map_err(|e| format!("Could not persist Pearl spending receipt: {e}"))?;
+        Ok(estimated_micro_usd)
     }
 
     fn finish_error(
@@ -3005,10 +3036,9 @@ impl PearlChatTurn {
         partial: bool,
         cancelled: bool,
         summary: &str,
-    ) {
+    ) -> Result<(), String> {
         if !cancelled && !partial && code.is_some_and(is_pearl_pre_charge_code) {
-            self.release_pre_charge();
-            return;
+            return self.release_pre_charge();
         }
         let status = if cancelled {
             "client_stopped"
@@ -3017,11 +3047,15 @@ impl PearlChatTurn {
         } else {
             "failed"
         };
-        let _ = self.settle(meta, status, partial, cancelled, summary);
+        self.settle(meta, status, partial, cancelled, summary)
+            .map(|_| ())
     }
 
-    fn release_pre_charge(mut self) {
-        let _ = self.guard.release_pre_charge();
+    fn release_pre_charge(mut self) -> Result<(), String> {
+        self.guard
+            .release_pre_charge()
+            .map(|_| ())
+            .map_err(|e| format!("Could not release Pearl spending reservation: {e}"))
     }
 }
 
@@ -3425,29 +3459,35 @@ async fn execute_ask_async(
             {
                 Ok(Ok(rx)) => rx,
                 Err(failure) => {
-                    if let Some(p) = pearl_turn.take() {
-                        p.finish_error(
+                    if let Some(p) = pearl_turn.take()
+                        && let Err(persist_err) = p.finish_error(
                             &StreamDrainMeta::default(),
                             None,
                             false,
                             true,
                             "Chat stopped before stream start",
-                        );
+                        )
+                    {
+                        record_payment_persist_audit(service, "pearl_persist_failed", &persist_err);
                     }
                     return Err(failure);
                 }
                 Ok(Err(e)) => {
-                    if let Some(p) = pearl_turn.take() {
-                        p.finish_error(
+                    let mut message = e.message;
+                    if let Some(p) = pearl_turn.take()
+                        && let Err(persist_err) = p.finish_error(
                             &StreamDrainMeta::default(),
                             Some(e.code),
                             false,
                             false,
-                            &format!("Chat failed: {}", e.message),
-                        );
+                            &format!("Chat failed: {message}"),
+                        )
+                    {
+                        record_payment_persist_audit(service, "pearl_persist_failed", &persist_err);
+                        message = format!("{message} ({persist_err})");
                     }
                     return Err(AskFailure::request(
-                        e.message,
+                        message,
                         !is_pearl_pre_charge_code(e.code),
                     ));
                 }
@@ -3458,31 +3498,48 @@ async fn execute_ask_async(
                 {
                     Ok(result) => result,
                     Err(err) => {
-                        if let Some(p) = pearl_turn.take() {
-                            let summary = if err.cancelled {
-                                "Chat stream stopped"
-                            } else {
-                                "Chat stream failed"
-                            };
-                            p.finish_error(
-                                &err.meta,
-                                err.error_code.as_deref(),
-                                err.partial,
-                                err.cancelled,
-                                summary,
+                        if let Some(p) = pearl_turn.take()
+                            && let Err(persist_err) = {
+                                let summary = if err.cancelled {
+                                    "Chat stream stopped"
+                                } else {
+                                    "Chat stream failed"
+                                };
+                                p.finish_error(
+                                    &err.meta,
+                                    err.error_code.as_deref(),
+                                    err.partial,
+                                    err.cancelled,
+                                    summary,
+                                )
+                            }
+                        {
+                            record_payment_persist_audit(
+                                service,
+                                "pearl_persist_failed",
+                                &persist_err,
                             );
                         }
                         return Err(err.failure);
                     }
                 };
             if let Some(p) = pearl_turn.take() {
-                let est = p.settle(
+                let est = match p.settle(
                     &meta,
                     "completed",
                     false,
                     false,
                     &format!("Chat via Pearl {}", cloud.settings.pearl_residency.label()),
-                );
+                ) {
+                    Ok(est) => est,
+                    Err(persist_err) => {
+                        record_payment_persist_audit(service, "pearl_persist_failed", &persist_err);
+                        return Err(AskFailure::MidStream {
+                            partial: done.text,
+                            reason: persist_err,
+                        });
+                    }
+                };
                 if done.observed_cost_micros.is_none() {
                     done.observed_cost_micros = est;
                 }
@@ -3738,6 +3795,8 @@ async fn execute_ask_async(
             let wallet_ref = wallet.as_ref().map(|(a, k)| (a.as_str(), k));
             let signed_guard: Arc<Mutex<Option<SurplusPaymentGuard>>> = Arc::new(Mutex::new(None));
             let signed_settle = Arc::clone(&signed_guard);
+            let clear_guard_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let clear_guard_err_cb = Arc::clone(&clear_guard_err);
             let (dir_sign, dir_settle) = (data_dir.to_path_buf(), data_dir.to_path_buf());
             let handle = cancel
                 .until_stopped(surplus_client.chat_completions_stream(
@@ -3762,21 +3821,42 @@ async fn execute_ask_async(
                         Ok(())
                     },
                     move |ok| {
-                        if ok && let Some(exp) = signed_settle.lock().ok().and_then(|s| s.clone()) {
-                            let _ = persist_surplus_payment_guard(&dir_settle, None, Some(&exp));
+                        if ok
+                            && let Some(exp) = signed_settle.lock().ok().and_then(|s| s.clone())
+                            && let Err(err) =
+                                persist_surplus_payment_guard(&dir_settle, None, Some(&exp))
+                            && let Ok(mut slot) = clear_guard_err_cb.lock()
+                        {
+                            *slot = Some(err);
                         }
                     },
                 ))
                 .await?
                 .map_err(|e| {
+                    let mut msg = e.message;
                     if matches!(e.status.as_u16(), 400..=404 | 422 | 429)
                         && let Some(exp) = signed_guard.lock().ok().and_then(|s| s.clone())
+                        && let Err(persist_err) =
+                            persist_surplus_payment_guard(data_dir, None, Some(&exp))
                     {
-                        let _ = persist_surplus_payment_guard(data_dir, None, Some(&exp));
+                        record_payment_persist_audit(
+                            service,
+                            "surplus_guard_clear_failed",
+                            &persist_err,
+                        );
+                        msg = format!("{msg} ({persist_err})");
                     }
-                    AskFailure::interrupted(e.message)
+                    AskFailure::interrupted(msg)
                 })?;
-            drain_stream_events(target, handle.rx, cancel, "Surplus", false).await
+            let done = drain_stream_events(target, handle.rx, cancel, "Surplus", false).await?;
+            if let Some(persist_err) = clear_guard_err.lock().ok().and_then(|mut s| s.take()) {
+                record_payment_persist_audit(service, "surplus_guard_clear_failed", &persist_err);
+                return Err(AskFailure::MidStream {
+                    partial: done.text,
+                    reason: persist_err,
+                });
+            }
+            Ok(done)
         }
         CloudAskProvider::OrbioIncognito {
             profile,
@@ -4584,7 +4664,7 @@ pub(crate) struct BoundlessAgentPlan {
     pub(crate) sender_bin: Option<PathBuf>,
     pub(crate) data_dir: PathBuf,
     pub(crate) transport: String,
-    pub(crate) policy_revision: String,
+    pub(crate) policy_epoch: u64,
 }
 
 pub(crate) enum PreparedAgentUpstream {
@@ -4647,21 +4727,6 @@ fn build_compat_transport(
             ))
         }
         None => Ok((None, CompatTransport::direct()?)),
-    }
-}
-
-fn build_boundless_x402_client(
-    tor_proxy: Option<String>,
-) -> Result<(Option<TorSocksResolver>, BoundlessX402Client), DoorFailure> {
-    match tor_proxy {
-        Some(proxy) => {
-            let (resolver, client) = tor_http_client!(proxy);
-            Ok((
-                Some(resolver),
-                BoundlessX402Client::with_client(client, true),
-            ))
-        }
-        None => Ok((None, BoundlessX402Client::direct()?)),
     }
 }
 
@@ -4789,6 +4854,7 @@ struct BoundlessAgentUpstream {
     service: OffRuntimeServiceHandle,
     pass_id: Uuid,
     session_id: Option<Uuid>,
+    task_id: String,
     cancel: ActiveRunCancel,
     meta: Mutex<ObservedAgentMeta>,
 }
@@ -4799,6 +4865,7 @@ impl BoundlessAgentUpstream {
         service: OffRuntimeServiceHandle,
         pass_id: Uuid,
         session_id: Option<Uuid>,
+        task_id: String,
         cancel: ActiveRunCancel,
     ) -> Self {
         Self {
@@ -4806,6 +4873,7 @@ impl BoundlessAgentUpstream {
             service,
             pass_id,
             session_id,
+            task_id,
             cancel,
             meta: Mutex::new(ObservedAgentMeta::default()),
         }
@@ -4909,74 +4977,80 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                     )
                 }
                 BoundlessRailKind::BaseX402 => {
-                    let (payer, wallet_key) = self.plan.wallet.as_ref().ok_or_else(|| {
+                    let (payer, _) = self.plan.wallet.as_ref().ok_or_else(|| {
                         DoorFailure::payment_required(
                             "boundless_wallet_missing",
                             "Boundless Base wallet is missing.",
                         )
                     })?;
-                    let (_tor_guard, client) =
-                        build_boundless_x402_client(self.plan.tor_proxy.clone())?;
-                    let body_json = normalize_boundless_x402_body(
-                        &protected.data,
-                        &self.plan.model_id,
-                        false,
-                        4096,
-                        true,
-                    )?;
-                    let envelope = Envelope {
-                        attempt_id: Uuid::new_v4().to_string(),
-                        caller: "Cloak Nanocode".into(),
-                        model: self.plan.model_id.clone(),
-                        payer: payer.clone(),
-                        network: boundless_base_network().into(),
-                        transport: self.plan.transport.clone(),
-                        policy_revision: self.plan.policy_revision.clone(),
-                        cap_micro_usd: live_cap,
-                        agent: true,
-                    };
-                    let reviewed = client
-                        .request_quote(body_json, envelope, Uuid::new_v4().to_string(), live_cap)
-                        .await?;
-                    let gross = reviewed.approval.amount_micro_usd;
-                    self.service
-                        .get()
-                        .consume_boundless_session_budget(self.session_id, gross)
-                        .map_err(|msg| {
-                            DoorFailure::payment_required("boundless_budget_exceeded", msg)
-                        })?;
-                    let outcome = client
-                        .submit_signed(
-                            Approved {
-                                quote: reviewed.quote,
-                                approval: reviewed.approval,
-                            },
-                            wallet_key,
-                            false,
-                            |_| {},
+                    let door = self.service.get().door_spend_sink().ok_or_else(|| {
+                        DoorFailure::payment_required(
+                            "boundless_unavailable",
+                            "Boundless Base x402 requires the live CloakDoor payment ledger. \
+                             No payment was sent.",
                         )
+                    })?;
+                    ensure_boundless_startup_reconciled(self.service.get(), &door)?;
+                    sync_host_boundless_operations(self.service.get(), &door)?;
+
+                    let (live_policy, principal_id, device_id) = {
+                        let svc = self.service.get();
+                        let g = svc.lock_inner();
+                        let policy = build_policy_snapshot(&g.meta).map_err(|e| {
+                            DoorFailure::invalid(format!("Policy snapshot error: {e}"))
+                        })?;
+                        (policy, svc.owner_principal_id, svc.device_id.clone())
+                    };
+                    if live_policy.policy_epoch != self.plan.policy_epoch {
+                        return Err(DoorFailure::payment_required(
+                            "boundless_policy_changed",
+                            "Security posture changed since this Nanocode run started. \
+                             Start a new session.",
+                        ));
+                    }
+                    let req = BoundlessAgentRequest {
+                        raw_body: protected.data.clone(),
+                        model: self.plan.model_id.clone(),
+                        attempt_id: Uuid::new_v4().to_string(),
+                        task_id: self.task_id.clone(),
+                        expected_payer: payer.clone(),
+                        transport: self.plan.transport.clone(),
+                        cap_micro_usd: live_cap,
+                        policy_epoch: live_policy.policy_epoch,
+                        posture_hash: live_policy.posture_hash,
+                        approving_principal_id: principal_id,
+                        approving_device_id: device_id,
+                    };
+                    let hooks = NanocodeBoundlessHooks {
+                        service: self.service.clone(),
+                        pass_id: self.pass_id,
+                        session_id: self.session_id,
+                        task_id: self.task_id.clone(),
+                        cancel: self.cancel.clone(),
+                    };
+                    let outcome = door
+                        .boundless_agent_complete(req, self.cancel.subscribe(), &hooks)
                         .await?;
-                    let refund_micros = outcome.refund.as_ref().map_or(0, |r| r.amount_micro_usd);
-                    let net_micros = outcome.gross_micro_usd.saturating_sub(refund_micros);
+                    let status_label = if outcome.debit_finalized {
+                        "Verified"
+                    } else {
+                        "Pending verification"
+                    };
+                    let payment_tx = outcome
+                        .verified_debit_tx
+                        .clone()
+                        .or_else(|| outcome.reported_debit_tx.clone());
                     record_boundless_turn(
                         self.service.get(),
                         BoundlessRailKind::BaseX402,
                         "Nanocode",
                         self.plan.model_id.clone(),
-                        "Settled",
-                        Some((
-                            outcome.gross_micro_usd,
-                            refund_micros,
-                            outcome
-                                .payment_response
-                                .as_ref()
-                                .map(|r| r.transaction.clone()),
-                            outcome.refund.as_ref().and_then(|r| r.transaction.clone()),
-                        )),
+                        status_label,
+                        Some((outcome.gross_micro_usd, 0, payment_tx, None)),
                     );
                     (
                         outcome.body,
-                        Some(net_micros),
+                        outcome.debit_finalized.then_some(outcome.gross_micro_usd),
                         format!("Boundless Base x402 (Nanocode · 1h session){tor_tag}"),
                     )
                 }
@@ -5069,6 +5143,372 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
             });
             Ok(rx)
         })
+    }
+}
+
+fn ensure_boundless_startup_reconciled(
+    service: &DesktopService,
+    door: &DoorState,
+) -> Result<(), DoorFailure> {
+    let needs = {
+        let g = service.lock_inner();
+        g.ledger
+            .needs_startup_reconciliation()
+            .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?
+    };
+    if !needs {
+        return Ok(());
+    }
+    door.reconcile_boundless_startup()?;
+    let mut g = service.lock_inner();
+    g.ledger.reconcile_startup_operations().map_err(|e| {
+        DoorFailure::payment_required("host_ledger_reconcile_failed", e.to_string())
+    })?;
+    Ok(())
+}
+
+/// Syncs finalized `SpendLedger` payment/refund/expiry proofs into matching SQLite `HostLedger`
+/// `paid_operations` rows before admitting a new Nanocode Base x402 turn, and rejects retries
+/// while an interrupted/unreconciled Nanocode operation remains open.
+fn sync_host_boundless_operations(
+    service: &DesktopService,
+    door: &DoorState,
+) -> Result<(), DoorFailure> {
+    let receipts = door.all_spend_receipts();
+    let mut g = service.lock_inner();
+    let ops = g
+        .ledger
+        .list_operations()
+        .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?;
+    for op in ops {
+        if op.rail != "boundless_x402" || op.caller_id != "nanocode" || op.stage.is_terminal() {
+            continue;
+        }
+        let Some(receipt) = receipts
+            .iter()
+            .find(|r| r.id.to_string() == op.operation_id)
+        else {
+            continue;
+        };
+        if let Some(p) = &receipt.boundless {
+            if let Some(debit) = p.debit.as_ref().filter(|d| d.finalized) {
+                let refund_verified = p.refund.as_ref().is_some_and(|rf| rf.finalized);
+                let refund_micro = refund_verified
+                    .then(|| p.reported_refund.as_ref().map(|r| r.amount_micro_usd))
+                    .flatten();
+                let net = receipt
+                    .actual_charge_micro_usd
+                    .unwrap_or(receipt.authorized_max_micro_usd);
+                g.ledger
+                    .transition_operation_stage(
+                        &op.operation_id,
+                        &[
+                            OperationLifecycleStage::Reserved,
+                            OperationLifecycleStage::PossiblySent,
+                            OperationLifecycleStage::NeedsReconciliation,
+                        ],
+                        OperationLifecycleStage::Verified,
+                        DurableOperationPatch {
+                            settled_micro_usd: Some(net),
+                            refunded_micro_usd: refund_micro,
+                            inference_succeeded: Some(p.answered),
+                            payment_tx_hash: Some(debit.transaction.clone()),
+                            payment_verified: Some(true),
+                            refund_tx_hash: p.refund.as_ref().map(|rf| rf.transaction.clone()),
+                            refund_verified: Some(refund_verified),
+                            last_error: Some(None),
+                        },
+                        "paid_operation_verified",
+                        &format!("Synced finalized Base x402 debit for {}.", op.operation_id),
+                    )
+                    .map_err(|e| {
+                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
+                    })?;
+            } else if matches!(
+                receipt.status,
+                cloak_core::SpendReceiptStatus::Failed | cloak_core::SpendReceiptStatus::Released
+            ) {
+                g.ledger
+                    .transition_operation_stage(
+                        &op.operation_id,
+                        &[
+                            OperationLifecycleStage::Reserved,
+                            OperationLifecycleStage::PossiblySent,
+                            OperationLifecycleStage::NeedsReconciliation,
+                        ],
+                        OperationLifecycleStage::Cancelled,
+                        DurableOperationPatch {
+                            last_error: Some(Some("Unused after expiry or cancelled.".into())),
+                            ..Default::default()
+                        },
+                        "paid_operation_cancelled",
+                        &format!("Synced cancelled/expired Base x402 op {}.", op.operation_id),
+                    )
+                    .map_err(|e| {
+                        DoorFailure::payment_required("host_ledger_persist_failed", e.to_string())
+                    })?;
+            }
+        }
+    }
+    let remaining = g
+        .ledger
+        .list_operations()
+        .map_err(|e| DoorFailure::payment_required("host_ledger_read_failed", e.to_string()))?;
+    let blocked = remaining.iter().any(|op| {
+        op.rail == "boundless_x402"
+            && op.caller_id == "nanocode"
+            && (matches!(
+                op.stage,
+                OperationLifecycleStage::Reserved | OperationLifecycleStage::NeedsReconciliation
+            ) || (op.stage == OperationLifecycleStage::PossiblySent && !op.inference_succeeded))
+    });
+    if blocked {
+        return Err(DoorFailure::payment_required(
+            "boundless_payment_pending",
+            "Previous Nanocode Base x402 payment requires verification before retrying. \
+             See Boundless activity.",
+        ));
+    }
+    Ok(())
+}
+
+struct NanocodeBoundlessHooks {
+    service: OffRuntimeServiceHandle,
+    pass_id: Uuid,
+    session_id: Option<Uuid>,
+    task_id: String,
+    cancel: ActiveRunCancel,
+}
+
+impl NanocodeBoundlessHooks {
+    fn revalidate_live(
+        &self,
+        binding: &ApprovalBindingV3,
+        amount_micro_usd: u64,
+        commit_session_budget: bool,
+    ) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("Nanocode Boundless run was stopped.".into());
+        }
+        let svc = self.service.get();
+        let live_cap = svc.revalidate_boundless_agent_pass(self.pass_id)?;
+        if amount_micro_usd > live_cap {
+            return Err(format!(
+                "Quote ({}) exceeds remaining live Boundless limit ({}).",
+                cloak_core::spend_guard::format_micro_usd(amount_micro_usd),
+                cloak_core::spend_guard::format_micro_usd(live_cap),
+            ));
+        }
+        let live_policy = {
+            let g = svc.lock_inner();
+            build_policy_snapshot(&g.meta).map_err(|e| format!("Policy snapshot error: {e}"))?
+        };
+        verify_approval_binding_for_execution(
+            binding,
+            &ExecutionRevalidationInput {
+                live_policy: &live_policy,
+                expected_operation_kind: "boundless.base_x402.agent_turn",
+                expected_stage: ApprovalStage::ClaimOrFund,
+                expected_destination: &binding.destination,
+                live_artifact_or_args_sha256: &binding.artifact_or_args_sha256,
+                actual_cost_micro_usd: amount_micro_usd,
+                expected_currency: "USDC",
+                now: chrono::Utc::now(),
+            },
+        )
+        .map_err(|e| format!("Approval no longer matches live policy: {e}"))?;
+        if commit_session_budget {
+            svc.consume_boundless_session_budget(self.session_id, amount_micro_usd)?;
+        }
+        Ok(())
+    }
+}
+
+impl BoundlessAgentHooks for NanocodeBoundlessHooks {
+    fn revalidate_before_quote(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("Nanocode Boundless run was stopped.".into());
+        }
+        self.service
+            .get()
+            .revalidate_boundless_agent_pass(self.pass_id)
+            .map(|_| ())
+    }
+
+    fn revalidate_before_reserve(
+        &self,
+        binding: &ApprovalBindingV3,
+        amount_micro_usd: u64,
+    ) -> Result<(), String> {
+        self.revalidate_live(binding, amount_micro_usd, false)
+    }
+
+    fn on_reserved(
+        &self,
+        reservation_id: Uuid,
+        binding: &ApprovalBindingV3,
+        request_hash: &str,
+        amount_micro_usd: u64,
+    ) -> Result<(), String> {
+        let binding_json = serde_json::to_string(binding)
+            .map_err(|e| format!("Serialize approval binding: {e}"))?;
+        let approval_digest = binding
+            .canonical_sha256()
+            .map_err(|e| format!("Hash approval binding: {e}"))?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut g = self.service.get().lock_inner();
+        let rec = DurableOperationRecord {
+            operation_id: reservation_id.to_string(),
+            rail: "boundless_x402".into(),
+            caller_id: "nanocode".into(),
+            task_id: Some(self.task_id.clone()),
+            service_generation: g.meta.service_generation,
+            stage: OperationLifecycleStage::Reserved,
+            request_digest: request_hash.to_owned(),
+            approval_binding_json: Some(binding_json),
+            approval_digest: Some(approval_digest),
+            policy_epoch: binding.policy_epoch,
+            posture_hash: binding.posture_hash.clone(),
+            spend_reservation_id: Some(reservation_id.to_string()),
+            reserved_micro_usd: amount_micro_usd,
+            settled_micro_usd: None,
+            refunded_micro_usd: None,
+            inference_succeeded: false,
+            payment_tx_hash: None,
+            payment_verified: false,
+            refund_tx_hash: None,
+            refund_verified: false,
+            last_error: None,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        g.ledger
+            .commit_operation_reserved(&rec)
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist Boundless reservation: {e}"))
+    }
+
+    fn revalidate_before_sign(
+        &self,
+        binding: &ApprovalBindingV3,
+        amount_micro_usd: u64,
+    ) -> Result<(), String> {
+        self.revalidate_live(binding, amount_micro_usd, true)
+    }
+
+    fn on_possibly_sent(&self, reservation_id: Uuid) -> Result<(), String> {
+        let id = reservation_id.to_string();
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &id,
+                &[OperationLifecycleStage::Reserved],
+                OperationLifecycleStage::PossiblySent,
+                DurableOperationPatch::default(),
+                "paid_operation_possibly_sent",
+                &format!("Marked Boundless Base x402 op {id} PossiblySent before signing."),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist pre-dispatch state: {e}"))
+    }
+
+    fn on_cancelled(&self, reservation_id: Uuid, reason: &str) -> Result<(), String> {
+        let id = reservation_id.to_string();
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &id,
+                &[
+                    OperationLifecycleStage::Reserved,
+                    OperationLifecycleStage::PossiblySent,
+                ],
+                OperationLifecycleStage::Cancelled,
+                DurableOperationPatch {
+                    last_error: Some(Some(reason.to_owned())),
+                    ..Default::default()
+                },
+                "paid_operation_cancelled",
+                &format!("Cancelled Boundless Base x402 op {id} before wire send."),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist cancellation: {e}"))
+    }
+
+    fn on_needs_reconciliation(&self, reservation_id: Uuid, reason: &str) -> Result<(), String> {
+        let id = reservation_id.to_string();
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &id,
+                &[
+                    OperationLifecycleStage::Reserved,
+                    OperationLifecycleStage::PossiblySent,
+                    OperationLifecycleStage::NeedsReconciliation,
+                ],
+                OperationLifecycleStage::NeedsReconciliation,
+                DurableOperationPatch {
+                    last_error: Some(Some(reason.to_owned())),
+                    ..Default::default()
+                },
+                "paid_operation_needs_reconciliation",
+                &format!("Marked Boundless Base x402 op {id} NeedsReconciliation."),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist reconciliation marker: {e}"))
+    }
+
+    fn on_answered(
+        &self,
+        reservation_id: Uuid,
+        reported_debit_tx: Option<&str>,
+    ) -> Result<(), String> {
+        let id = reservation_id.to_string();
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &id,
+                &[OperationLifecycleStage::PossiblySent],
+                OperationLifecycleStage::PossiblySent,
+                DurableOperationPatch {
+                    inference_succeeded: Some(true),
+                    payment_tx_hash: reported_debit_tx.map(str::to_owned),
+                    ..Default::default()
+                },
+                "paid_operation_answered",
+                &format!("Recorded Boundless inference completion for {id} (payment pending verification)."),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist inference completion: {e}"))
+    }
+
+    fn on_verified_debit(
+        &self,
+        reservation_id: Uuid,
+        tx_hash: &str,
+        amount_micro_usd: u64,
+    ) -> Result<(), String> {
+        let id = reservation_id.to_string();
+        let mut g = self.service.get().lock_inner();
+        g.ledger
+            .transition_operation_stage(
+                &id,
+                &[
+                    OperationLifecycleStage::PossiblySent,
+                    OperationLifecycleStage::NeedsReconciliation,
+                ],
+                OperationLifecycleStage::Verified,
+                DurableOperationPatch {
+                    settled_micro_usd: Some(amount_micro_usd),
+                    payment_tx_hash: Some(tx_hash.to_owned()),
+                    payment_verified: Some(true),
+                    last_error: Some(None),
+                    ..Default::default()
+                },
+                "paid_operation_verified",
+                &format!("Verified finalized Base x402 debit for {id}."),
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Could not persist verified debit: {e}"))
     }
 }
 
@@ -5237,7 +5677,7 @@ pub(crate) fn prepare_agent_dispatch(
             sender_bin,
             data_dir: input.data_dir.to_path_buf(),
             transport,
-            policy_revision: format!("policy:epoch-{}", input.policy_epoch),
+            policy_epoch: input.policy_epoch,
         })),
     })
 }
@@ -5377,6 +5817,7 @@ async fn execute_agent_inner(
                 service.clone(),
                 pass_id,
                 session_id,
+                format!("{}:{}", task.thread_id, task.job_id),
                 task.cancel.clone(),
             ));
             let dyn_up = Arc::clone(&up) as Arc<dyn UpstreamAdapter>;

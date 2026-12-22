@@ -1,7 +1,76 @@
 //! The spending receipt is also the recovery record. It never contains the request body,
 //! a payment signature or a wallet key. Only the approved caller can initiate a payment.
 use super::*;
+use crate::approval_contract::{APPROVAL_BINDING_SCHEMA_VERSION, ApprovalBindingV3};
 use crate::boundless::{Approved, Refund, valid_hash};
+
+/// Unified durable operation lifecycle shared across `SpendLedger` and `HostLedger`:
+/// `Prepared -> Approved -> Reserved -> PossiblySent -> Verified` / `NeedsReconciliation` / `Cancelled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OperationLifecycleStage {
+    Prepared,
+    Approved,
+    Reserved,
+    PossiblySent,
+    Verified,
+    NeedsReconciliation,
+    Cancelled,
+}
+
+impl OperationLifecycleStage {
+    pub const fn blocks_retry(self) -> bool {
+        matches!(
+            self,
+            Self::Reserved | Self::PossiblySent | Self::NeedsReconciliation
+        )
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Verified | Self::Cancelled)
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Approved => "approved",
+            Self::Reserved => "reserved",
+            Self::PossiblySent => "possiblySent",
+            Self::Verified => "verified",
+            Self::NeedsReconciliation => "needsReconciliation",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn from_stage_str(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "prepared" => Some(Self::Prepared),
+            "approved" => Some(Self::Approved),
+            "reserved" => Some(Self::Reserved),
+            "possiblySent"
+            | "possibly_sent"
+            | "dispatch_claimed"
+            | "submitted"
+            | "broadcast"
+            | "awaiting_confirmation" => Some(Self::PossiblySent),
+            "verified" | "confirmed" => Some(Self::Verified),
+            "needsReconciliation" | "needs_reconciliation" | "outcome_unknown" => {
+                Some(Self::NeedsReconciliation)
+            }
+            "cancelled" | "canceled" | "declined" | "expired" | "grant_revoked"
+            | "reverted_with_fees" | "reverted" | "failed" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoundlessReservationContext {
+    pub caller_override: Option<String>,
+    pub task_id: Option<String>,
+    pub policy_epoch: Option<u64>,
+    pub approval_binding: Option<ApprovalBindingV3>,
+}
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppLimits {
@@ -38,11 +107,43 @@ pub struct BoundlessPayment {
     pub refund: Option<VerifiedTransfer>,
     #[serde(default)]
     pub needs_manual_tx: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_binding: Option<ApprovalBindingV3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle_stage: Option<OperationLifecycleStage>,
 }
 
 impl BoundlessPayment {
+    pub fn effective_lifecycle_stage(&self, status: SpendReceiptStatus) -> OperationLifecycleStage {
+        if self.debit.as_ref().is_some_and(|tx| tx.finalized)
+            || status == SpendReceiptStatus::Settled
+        {
+            return OperationLifecycleStage::Verified;
+        }
+        if matches!(
+            status,
+            SpendReceiptStatus::Failed | SpendReceiptStatus::Released
+        ) {
+            return OperationLifecycleStage::Cancelled;
+        }
+        if self.needs_manual_tx {
+            return OperationLifecycleStage::NeedsReconciliation;
+        }
+        self.lifecycle_stage
+            .unwrap_or(OperationLifecycleStage::PossiblySent)
+    }
+
     pub fn blocks_next_payment(&self) -> bool {
-        self.debit.is_none() || !self.answered
+        self.debit.is_none()
+            || !self.answered
+            || self.needs_manual_tx
+            || self.lifecycle_stage == Some(OperationLifecycleStage::NeedsReconciliation)
     }
 
     pub fn refund_pending(&self) -> bool {
@@ -67,6 +168,8 @@ impl BoundlessPayment {
 // Reports from the server are hints. Only a matching, finalized transfer or the finalized
 // unused authorization changes accounting. A timeout and a wallet balance prove neither.
 pub enum BoundlessProof {
+    MarkPossiblySent,
+    NeedsReconciliation,
     Answered,
     ReportedDebit(String),
     ReportedRefund(Refund),
@@ -96,6 +199,45 @@ impl SpendLedger {
         .map_err(|_| "Couldn’t open payment history.".to_owned())?
     }
 
+    /// Explicit startup-only reconciliation (reads such as `open_readonly`, `snapshot`, and
+    /// `all_receipts` remain strictly side-effect free). Promotes interrupted non-Boundless
+    /// reservations to `Ambiguous` and marks interrupted unverified Boundless attempts as
+    /// `NeedsReconciliation` so holds stay intact and automatic retries are blocked.
+    pub fn reconcile_startup(&mut self) -> Result<usize, String> {
+        self.try_with_locked_disk(|s| {
+            if s.is_corrupted() {
+                return Err("Payment history is unavailable.".to_owned());
+            }
+            let snapshot = s.snapshot_ram_state();
+            let mut promoted = 0usize;
+            let mut commit_entries = Vec::new();
+            for r in &mut s.receipts {
+                if r.boundless.is_none() && r.status == SpendReceiptStatus::Reserved {
+                    r.status = SpendReceiptStatus::Ambiguous;
+                    commit_entries.push((r.authorized_max_micro_usd, r.timestamp, r.app_id));
+                    promoted += 1;
+                } else if r.status == SpendReceiptStatus::Ambiguous
+                    && let Some(p) = r.boundless.as_mut()
+                    && p.debit.is_none()
+                    && !matches!(
+                        p.lifecycle_stage,
+                        Some(OperationLifecycleStage::NeedsReconciliation)
+                    )
+                {
+                    p.lifecycle_stage = Some(OperationLifecycleStage::NeedsReconciliation);
+                    promoted += 1;
+                }
+            }
+            if promoted == 0 {
+                return Ok(0);
+            }
+            for (amt, ts, app_id) in commit_entries {
+                s.record_committed_spend(amt, ts, app_id);
+            }
+            s.commit_or_rollback(snapshot).map(|()| promoted)
+        })
+    }
+
     /// Called only after review. Reserve the exact amount under the same lock as other
     /// apps. A crash from here on is recoverable by nonce, even before a response arrives.
     pub fn reserve_boundless(
@@ -106,13 +248,46 @@ impl SpendLedger {
         policy: &SpendPolicy,
         from_block: u64,
     ) -> Result<Uuid, String> {
+        self.reserve_boundless_with_context(
+            reviewed,
+            app,
+            limits,
+            policy,
+            from_block,
+            BoundlessReservationContext::default(),
+        )
+    }
+
+    /// Reserves an approved Boundless payment alongside its exact canonical request digest,
+    /// `ApprovalBindingV3`, task identity, and policy epoch atomically before signing/dispatch.
+    pub fn reserve_boundless_with_context(
+        &mut self,
+        reviewed: &Approved,
+        app: Option<Uuid>,
+        limits: AppLimits,
+        policy: &SpendPolicy,
+        from_block: u64,
+        ctx: BoundlessReservationContext,
+    ) -> Result<Uuid, String> {
         let q = &reviewed.quote;
         let envelope = &q.envelope;
         let approval = &reviewed.approval;
         let id = Uuid::parse_str(&q.reservation_id).map_err(|_| "Invalid payment reference.")?;
-        let caller = app.map_or_else(|| "chat".to_owned(), |id| id.to_string());
+        let caller = match (app, ctx.caller_override.as_deref()) {
+            (Some(app_id), _) => app_id.to_string(),
+            (None, Some(custom)) if !custom.trim().is_empty() => custom.trim().to_owned(),
+            (None, _) => "chat".to_owned(),
+        };
         if caller != envelope.caller || q.reserved_micro_usd != approval.amount_micro_usd {
             return Err("The payment request changed. Review it again.".into());
+        }
+        if let Some(binding) = &ctx.approval_binding
+            && (binding.schema_version != APPROVAL_BINDING_SCHEMA_VERSION
+                || binding.artifact_or_args_sha256 != q.request_hash
+                || binding.max_cost_micro_usd < approval.amount_micro_usd
+                || binding.challenge_nonce != approval.nonce)
+        {
+            return Err("Approval details do not match this Boundless payment.".into());
         }
         let chain = reviewed.chain_id()?;
         let key = crate::jcs::sha256_prefixed_jcs(&(
@@ -149,6 +324,11 @@ impl SpendLedger {
             debit: None,
             refund: None,
             needs_manual_tx: false,
+            request_hash: Some(q.request_hash.clone()),
+            approval_binding: ctx.approval_binding,
+            task_id: ctx.task_id,
+            policy_epoch: ctx.policy_epoch,
+            lifecycle_stage: Some(OperationLifecycleStage::Reserved),
         });
         self.payment_write(|s| {
             if s.receipts.iter().any(|r| {
@@ -186,6 +366,25 @@ impl SpendLedger {
                 return Ok(());
             }
             match proof {
+                BoundlessProof::MarkPossiblySent
+                    if r.status == SpendReceiptStatus::Ambiguous && p.debit.is_none() =>
+                {
+                    if matches!(
+                        p.lifecycle_stage,
+                        Some(
+                            OperationLifecycleStage::NeedsReconciliation
+                                | OperationLifecycleStage::Cancelled
+                        )
+                    ) {
+                        return Err("Payment requires reconciliation before retrying.".into());
+                    }
+                    p.lifecycle_stage = Some(OperationLifecycleStage::PossiblySent);
+                }
+                BoundlessProof::NeedsReconciliation
+                    if r.status == SpendReceiptStatus::Ambiguous && p.debit.is_none() =>
+                {
+                    p.lifecycle_stage = Some(OperationLifecycleStage::NeedsReconciliation);
+                }
                 BoundlessProof::Answered => p.answered = true,
                 BoundlessProof::ReportedDebit(tx) if valid_hash(&tx) && p.debit.is_none() => {
                     if p.reported_debit.as_ref().is_some_and(|old| old != &tx) {
@@ -218,6 +417,12 @@ impl SpendLedger {
                         r.status = SpendReceiptStatus::Settled;
                         r.actual_charge_micro_usd = Some(amount);
                         r.cost_source = Some(SpendCostSource::Reported);
+                        p.lifecycle_stage = Some(OperationLifecycleStage::Verified);
+                    } else if matches!(
+                        p.lifecycle_stage,
+                        None | Some(OperationLifecycleStage::Reserved)
+                    ) {
+                        p.lifecycle_stage = Some(OperationLifecycleStage::PossiblySent);
                     }
                     p.debit = Some(tx);
                     p.needs_manual_tx = false;
@@ -226,6 +431,7 @@ impl SpendLedger {
                     if r.status == SpendReceiptStatus::Ambiguous && p.debit.is_none() =>
                 {
                     p.needs_manual_tx = true;
+                    p.lifecycle_stage = Some(OperationLifecycleStage::NeedsReconciliation);
                 }
                 BoundlessProof::Refund(tx)
                     if tx.finalized
@@ -279,13 +485,27 @@ impl SpendLedger {
                         s.uncommit_spend(refund_amount, ts, app);
                     }
                 }
-                BoundlessProof::NotSigned | BoundlessProof::UnusedAfterExpiry
-                    if r.status == SpendReceiptStatus::Ambiguous =>
+                BoundlessProof::NotSigned
+                    if r.status == SpendReceiptStatus::Ambiguous
+                        && p.debit.is_none()
+                        && p.reported_debit.is_none()
+                        && !p.answered =>
                 {
                     let (ts, app) = (r.timestamp, r.app_id);
                     r.status = SpendReceiptStatus::Failed;
                     p.debit = None;
                     p.reported_refund = None;
+                    p.lifecycle_stage = Some(OperationLifecycleStage::Cancelled);
+                    s.uncommit_spend(amount, ts, app);
+                }
+                BoundlessProof::UnusedAfterExpiry
+                    if r.status == SpendReceiptStatus::Ambiguous && p.debit.is_none() =>
+                {
+                    let (ts, app) = (r.timestamp, r.app_id);
+                    r.status = SpendReceiptStatus::Failed;
+                    p.debit = None;
+                    p.reported_refund = None;
+                    p.lifecycle_stage = Some(OperationLifecycleStage::Cancelled);
                     s.uncommit_spend(amount, ts, app);
                 }
                 _ => return Ok(()),

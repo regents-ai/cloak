@@ -2,44 +2,123 @@ use super::*;
 use crate::provider_stream::IncrementalSseTranslator;
 
 pub(crate) fn uncertain() -> DoorFailure {
-    DoorFailure::bad_gateway("boundless_payment_pending", "Payment is being checked. See Boundless activity.")
+    DoorFailure::bad_gateway(
+        "boundless_payment_pending",
+        "Payment is being checked. See Boundless activity.",
+    )
 }
 const REFUND_TRAILER_WAIT: Duration = Duration::from_secs(15);
 
 pub(crate) struct PaidResponse {
-    state: DoorState, _sender: Arc<SenderSidecarClient>, session: watch::Receiver<()>,
-    id: Uuid, amount: u64, cap_micro_usd: u64, answer: VeniceAnswer,
+    state: DoorState,
+    _sender: Arc<SenderSidecarClient>,
+    session: watch::Receiver<()>,
+    id: Uuid,
+    amount: u64,
+    cap_micro_usd: u64,
+    answer: VeniceAnswer,
+    reported_debit_tx: Option<String>,
 }
 
 impl PaidResponse {
     pub(super) fn new(
-        state: DoorState, _sender: Arc<SenderSidecarClient>, id: Uuid,
-        cap_micro_usd: u64, answer: VeniceAnswer, session: watch::Receiver<()>,
+        state: DoorState,
+        _sender: Arc<SenderSidecarClient>,
+        id: Uuid,
+        cap_micro_usd: u64,
+        answer: VeniceAnswer,
+        session: watch::Receiver<()>,
     ) -> Result<Self, DoorFailure> {
-        let receipt = state.all_spend_receipts().into_iter().find(|r| r.id == id).ok_or_else(uncertain)?;
-        let (payment, amount) = (receipt.boundless.ok_or_else(uncertain)?, receipt.authorized_max_micro_usd);
-        if let Some(hdr) = answer.headers.get("payment-response")
-            && let Ok(rep) = protocol::response_capped(hdr, &payment.payer, SURPLUS_BASE_NETWORK, amount, cap_micro_usd)
+        let receipt = state
+            .all_spend_receipts()
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(uncertain)?;
+        let (payment, amount) = (
+            receipt.boundless.ok_or_else(uncertain)?,
+            receipt.authorized_max_micro_usd,
+        );
+        let mut reported_debit_tx = None;
+        if let Some(hdr) = answer
+            .headers
+            .get("payment-response")
+            .or_else(|| answer.headers.get("x-payment-response"))
+            && let Ok(rep) = protocol::response_capped(
+                hdr,
+                &payment.payer,
+                SURPLUS_BASE_NETWORK,
+                amount,
+                cap_micro_usd,
+            )
         {
-            state.record(id, BoundlessProof::ReportedDebit(rep.transaction)).map_err(|_| uncertain())?;
+            state
+                .record(id, BoundlessProof::ReportedDebit(rep.transaction.clone()))
+                .map_err(|_| uncertain())?;
+            reported_debit_tx = Some(rep.transaction);
         }
-        if answer.status != 200 { return Err(uncertain()); }
-        Ok(Self { state, _sender, session, id, amount, cap_micro_usd, answer })
+        if answer.status != 200 {
+            return Err(uncertain());
+        }
+        Ok(Self {
+            state,
+            _sender,
+            session,
+            id,
+            amount,
+            cap_micro_usd,
+            answer,
+            reported_debit_tx,
+        })
     }
-    pub(crate) async fn whole(mut self, model: &str) -> Result<Vec<u8>, DoorFailure> {
-        let bytes = race_session(&mut self.session, async { self.answer.whole().await.map_err(|_| uncertain()) }, uncertain()).await?;
+
+    pub(crate) fn reported_debit(&self) -> Option<&str> {
+        self.reported_debit_tx.as_deref()
+    }
+
+    pub(crate) async fn whole(self, model: &str) -> Result<Vec<u8>, DoorFailure> {
+        self.whole_for_mode(model, false).await
+    }
+
+    pub(crate) async fn whole_for_mode(
+        mut self,
+        model: &str,
+        allow_tool_calls: bool,
+    ) -> Result<Vec<u8>, DoorFailure> {
+        let bytes = race_session(
+            &mut self.session,
+            async { self.answer.whole().await.map_err(|_| uncertain()) },
+            uncertain(),
+        )
+        .await?;
         let json: Value = serde_json::from_slice(&bytes).map_err(|_| uncertain())?;
-        if json.get("error").is_some_and(|v| !v.is_null()) || json.get("model").is_some_and(|v| v != model)
-            || !json["choices"][0]["message"]["content"].is_string()
-        { return Err(uncertain()); }
-        self.state.record(self.id, BoundlessProof::Answered).map_err(|_| uncertain())?;
+        let msg = &json["choices"][0]["message"];
+        let has_content = msg["content"].is_string();
+        let has_tools = allow_tool_calls
+            && msg["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty());
+        if json.get("error").is_some_and(|v| !v.is_null())
+            || json.get("model").is_some_and(|v| v != model)
+            || (!has_content && !has_tools)
+        {
+            return Err(uncertain());
+        }
+        self.state
+            .record(self.id, BoundlessProof::Answered)
+            .map_err(|_| uncertain())?;
         Ok(bytes)
     }
-    pub(crate) fn stream(mut self, model: &str, map: Option<RedactionMap>) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
+    pub(crate) fn stream(
+        mut self,
+        model: &str,
+        map: Option<RedactionMap>,
+    ) -> Result<mpsc::Receiver<StreamEvent>, DoorFailure> {
         let (tx, rx) = mpsc::channel(32);
-        let mut tr = IncrementalSseTranslator::new(ROUTE.destination_host(), Some(model.into()), map);
+        let mut tr =
+            IncrementalSseTranslator::new(ROUTE.destination_host(), Some(model.into()), map);
         tokio::spawn(async move {
-            let (mut channel, mut line, mut total, mut trailer_deadline) = (Some(tx), Vec::new(), 0usize, None);
+            let (mut channel, mut line, mut total, mut trailer_deadline) =
+                (Some(tx), Vec::new(), 0usize, None);
             loop {
                 let chunk = tokio::select! {
                     biased;
@@ -52,39 +131,65 @@ impl PaidResponse {
                 };
                 let Ok(Some(bytes)) = chunk else { break };
                 total += bytes.len();
-                if total > 8 << 20 { break; }
+                if total > 8 << 20 {
+                    break;
+                }
                 for part in bytes.split_inclusive(|b| *b == b'\n') {
                     line.extend_from_slice(part);
                     if line.last() == Some(&b'\n') {
                         let done = self.refund_comment(&line) && trailer_deadline.is_some();
                         line.clear();
-                        if done { break; }
+                        if done {
+                            break;
+                        }
                     }
                 }
-                if line.len() > 1 << 20 { break; }
+                if line.len() > 1 << 20 {
+                    break;
+                }
                 let Some(tx) = &channel else { continue };
                 for mut ev in tr.push_bytes(&bytes) {
-                    if matches!(ev, StreamEvent::Completed { .. }) && self.state.record(self.id, BoundlessProof::Answered).is_err() {
+                    if matches!(ev, StreamEvent::Completed { .. })
+                        && self
+                            .state
+                            .record(self.id, BoundlessProof::Answered)
+                            .is_err()
+                    {
                         ev = crate::provider_stream::failure_to_stream_event(&uncertain());
                     }
-                    if tx.send(ev).await.is_err() && !tr.is_finished() { return; }
+                    if tx.send(ev).await.is_err() && !tr.is_finished() {
+                        return;
+                    }
                 }
                 if tr.is_finished() {
                     channel.take();
                     trailer_deadline = Some(tokio::time::Instant::now() + REFUND_TRAILER_WAIT);
                 }
             }
-            let _ = self.refund_comment(&line);
+            self.refund_comment(&line);
             self.state.changes.send_replace(());
-            if let Some(tx) = channel { for ev in tr.finish_eof() { let _ = tx.send(ev).await; } }
+            if let Some(tx) = channel {
+                for ev in tr.finish_eof() {
+                    if tx.send(ev).await.is_err() {
+                        break;
+                    }
+                }
+            }
         });
         Ok(rx)
     }
     fn refund_comment(&self, line: &[u8]) -> bool {
-        if line.starts_with(b": x402 ") && let Ok(line) = std::str::from_utf8(line)
+        if line.starts_with(b": x402 ")
+            && let Ok(line) = std::str::from_utf8(line)
             && let Ok(report) = protocol::refund_capped(line, self.amount, self.cap_micro_usd)
         {
-            if self.state.record(self.id, BoundlessProof::ReportedRefund(report)).is_err() { self.state.changes.send_replace(()); }
+            if self
+                .state
+                .record(self.id, BoundlessProof::ReportedRefund(report))
+                .is_err()
+            {
+                self.state.changes.send_replace(());
+            }
             return true;
         }
         false
