@@ -27,7 +27,7 @@ use cloak_door::{
 };
 use ort::{session::Session, value::Tensor};
 use rand::Rng;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -41,6 +41,9 @@ use tokio::sync::{oneshot, watch};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use crate::domains::host_fs_ops::{
+    is_non_symlink_executable, open_owner_sqlite, safe_regular_file_size, with_immediate_tx,
+};
 use crate::domains::workspace_agent::runtime::OffRuntimeServiceHandle;
 use crate::service::{DesktopService, ServiceInner, wire_to_profile};
 
@@ -756,7 +759,7 @@ fn remove_incomplete_download_files(root: &Path) -> std::io::Result<()> {
     };
     let all_present = SUPERTONIC_PINS
         .iter()
-        .all(|&(rel, bytes, _)| file_matches_size_no_symlink(root, rel, bytes));
+        .all(|&(rel, bytes, _)| safe_regular_file_size(&root.join(rel)) == Some(bytes));
     for (rel, _, _) in SUPERTONIC_PINS {
         let dest = root.join(rel);
         let part = with_suffix(&dest, ".part");
@@ -789,20 +792,13 @@ fn clean_voice_pack(root: &Path, pack: &PackRuntime, remove_pack: bool) -> Voice
     disk
 }
 
-fn file_matches_size_no_symlink(root: &Path, rel: &str, bytes: u64) -> bool {
-    let path = root.join(rel);
-    reject_symlink_path(&path).is_ok()
-        && fs::symlink_metadata(&path)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file() && m.len() == bytes)
-}
-
 fn scan_disk_state(root: &Path, loaded: bool) -> VoicePackState {
     if !root.exists() {
         return VoicePackState::NotInstalled;
     }
     let (mut downloaded, mut all_present, mut has_any) = (0u64, true, false);
     for (rel, bytes, _) in SUPERTONIC_PINS {
-        if file_matches_size_no_symlink(root, rel, bytes) {
+        if safe_regular_file_size(&root.join(rel)) == Some(bytes) {
             downloaded = downloaded.saturating_add(bytes);
             has_any = true;
             continue;
@@ -832,7 +828,7 @@ fn scan_disk_state(root: &Path, loaded: bool) -> VoicePackState {
 
 fn verify_supertonic_pins(root: &Path) -> bool {
     SUPERTONIC_PINS.iter().all(|&(rel, bytes, sha)| {
-        file_matches_size_no_symlink(root, rel, bytes)
+        safe_regular_file_size(&root.join(rel)) == Some(bytes)
             && sha256_file_hex(&root.join(rel)).is_ok_and(|hex| hex.eq_ignore_ascii_case(sha))
     })
 }
@@ -874,28 +870,8 @@ fn audio_player(os: &str) -> Option<(PathBuf, &'static str)> {
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    let is_reg = !meta.file_type().is_symlink() && meta.file_type().is_file();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        is_reg && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        is_reg
-    }
-}
-
 fn explicit_supertonic_override_bin() -> Option<PathBuf> {
-    cloak_core::env_override_binary("CLOAK_SUPERTONIC_BIN").filter(|p| is_executable_file(p))
-}
-
-fn is_non_symlink_executable(path: &Path) -> bool {
-    is_executable_file(path) && reject_symlink_path(path).is_ok()
+    cloak_core::env_override_binary("CLOAK_SUPERTONIC_BIN").filter(|p| is_non_symlink_executable(p))
 }
 
 fn verified_dictation_helper(data_dir: &Path, missing: &str) -> Result<PathBuf, String> {
@@ -1060,42 +1036,27 @@ fn run_command_bounded(
     ))
 }
 
+const VOICE_NOTES_INIT_SQL: &str = "PRAGMA secure_delete = ON;
+     CREATE TABLE IF NOT EXISTS voice_notes (
+         id TEXT PRIMARY KEY,
+         sealed BLOB NOT NULL
+     );";
+
 fn open_voice_notes_db(root: &Path, writable: bool) -> Result<Option<Connection>, String> {
-    let db_path = root.join(VOICE_NOTES_DB_FILE);
-    if !writable && !db_path.exists() {
-        return Ok(None);
-    }
-    reject_symlink_path(&db_path).map_err(|_| NOTES_UNREADABLE_MSG)?;
-    let db = if writable {
-        make_owner_only_dir(root).map_err(|_| NOTE_UNSAVED_MSG)?;
-        Connection::open(&db_path)
-    } else {
-        Connection::open_with_flags(
-            &db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-    }
-    .map_err(|_| NOTES_UNREADABLE_MSG)?;
-    db.busy_timeout(Duration::from_secs(5))
-        .map_err(|_| NOTES_UNREADABLE_MSG)?;
-    if writable {
-        db.execute_batch(
-            "PRAGMA secure_delete = ON;
-             CREATE TABLE IF NOT EXISTS voice_notes (
-                 id TEXT PRIMARY KEY,
-                 sealed BLOB NOT NULL
-             );",
-        )
-        .map_err(|_| NOTES_UNREADABLE_MSG)?;
-        let _ = set_owner_only_file_permissions(&db_path);
-        Ok(Some(db))
-    } else {
-        let has_table = db
-            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='voice_notes'")
-            .and_then(|mut s| s.exists([]))
-            .map_err(|_| NOTES_UNREADABLE_MSG)?;
-        Ok(has_table.then_some(db))
-    }
+    open_owner_sqlite(
+        &root.join(VOICE_NOTES_DB_FILE),
+        writable,
+        VOICE_NOTES_INIT_SQL,
+        "voice_notes",
+    )
+    .map_err(|_| {
+        if writable {
+            NOTE_UNSAVED_MSG
+        } else {
+            NOTES_UNREADABLE_MSG
+        }
+        .to_owned()
+    })
 }
 
 fn voice_note_aad(id: Uuid) -> String {
@@ -1139,13 +1100,12 @@ fn with_voice_tx<T>(
     err_msg: &'static str,
     f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut db = open_voice_notes_db(root, true)?.expect("writable voice notes db");
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| err_msg)?;
-    let out = f(&tx)?;
-    tx.commit().map_err(|_| err_msg)?;
-    Ok(out)
+    with_immediate_tx(
+        &root.join(VOICE_NOTES_DB_FILE),
+        VOICE_NOTES_INIT_SQL,
+        |_| err_msg.to_owned(),
+        f,
+    )
 }
 
 fn parse_voice_note_summary(response: &str) -> (String, Vec<String>) {
@@ -1637,10 +1597,9 @@ impl DesktopService {
             return Err("There is nothing to read aloud.".to_owned());
         }
         let mgr = self.voice_manager();
-        if !SUPERTONIC_PINS
-            .iter()
-            .all(|&(rel, bytes, _)| file_matches_size_no_symlink(&mgr.supertonic_root, rel, bytes))
-        {
+        if !SUPERTONIC_PINS.iter().all(|&(rel, bytes, _)| {
+            safe_regular_file_size(&mgr.supertonic_root.join(rel)) == Some(bytes)
+        }) {
             return self.playback_error(
                 "Download Supertonic 3 in Local -> Voice to use offline read-aloud.",
             );
@@ -3150,7 +3109,7 @@ fn run_cancellable_external_synthesis(
     spoken: &str,
 ) -> Result<bool, String> {
     reject_symlink_path(runtime_bin).map_err(|e| format!("Supertonic runtime rejected: {e}"))?;
-    if !is_executable_file(runtime_bin) {
+    if !is_non_symlink_executable(runtime_bin) {
         return Err("Supertonic runtime is missing or not a regular executable.".into());
     }
     cloak_core::verify_sidecar_before_spawn(runtime_bin)

@@ -1,10 +1,15 @@
 //! Shared read-only folder inspection, bounded project tree scanning, owner-only temp previews,
 //! and cross-platform symlink / reparse-point safety helpers for desktop UI and runtime domains.
 
-use cloak_core::storage::{create_new_owner_only_file, reject_symlink_path};
+use cloak_core::storage::{
+    create_new_owner_only_file, make_owner_only_dir, reject_symlink_path,
+    set_owner_only_file_permissions, write_owner_only_atomically,
+};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const NOISY_DIRS: &[&str] = &[
     ".git",
@@ -181,6 +186,105 @@ pub fn canonicalize_existing_dir(root: &Path) -> Option<PathBuf> {
     fs::canonicalize(root).ok().filter(|p| p.is_dir())
 }
 
+/// True when `a` and `b` resolve to the same canonical path (falling back to raw path equality).
+pub fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    norm(a) == norm(b)
+}
+
+/// Reads an optional file as raw bytes without creating or mutating anything on disk.
+pub fn read_file_bytes_optional(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok()
+}
+
+/// Reads an optional symlink-checked file as raw bytes.
+pub fn read_file_bytes_no_symlink(path: &Path) -> Option<Vec<u8>> {
+    reject_symlink_path(path).ok()?;
+    fs::read(path).ok()
+}
+
+/// Reads an optional UTF-8 text file without creating or mutating anything on disk.
+pub fn read_text_file_optional(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+/// Writes raw bytes to `path` (used by CLI smoke/probe output sinks in desktop shell).
+pub fn write_file_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::write(path, bytes)
+}
+
+/// Atomically writes an owner-only (`0600`) symlink-checked file inside `dir`.
+pub fn write_owner_only_atomic_in_dir(dir: &Path, filename: &str, bytes: &[u8]) -> bool {
+    let final_path = dir.join(filename);
+    if reject_symlink_path(&final_path).is_err() || make_owner_only_dir(dir).is_err() {
+        return false;
+    }
+    write_owner_only_atomically(&final_path, bytes).is_ok()
+}
+
+/// Opens a symlink-checked, owner-only SQLite database (`0600` on create, `busy_timeout = 5s`).
+/// When `writable` is false, returns `Ok(None)` if the file does not exist or lacks `required_table`.
+pub fn open_owner_sqlite(
+    db_path: &Path,
+    writable: bool,
+    init_sql: &str,
+    required_table: &str,
+) -> Result<Option<Connection>, String> {
+    if !writable && !db_path.exists() {
+        return Ok(None);
+    }
+    if writable && let Some(parent) = db_path.parent() {
+        make_owner_only_dir(parent)
+            .map_err(|e| format!("Could not prepare database folder: {e}"))?;
+    }
+    reject_symlink_path(db_path).map_err(|e| format!("Refusing unsafe database path: {e}"))?;
+    let db = if writable {
+        if !db_path.exists() {
+            let _ = create_new_owner_only_file(db_path);
+        }
+        Connection::open(db_path)
+    } else {
+        Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+    .map_err(|e| format!("Could not open database {}: {e}", db_path.display()))?;
+    db.busy_timeout(Duration::from_secs(5))
+        .map_err(|e| format!("Could not configure database timeout: {e}"))?;
+    if writable {
+        db.execute_batch(init_sql)
+            .map_err(|e| format!("Could not initialize database schema: {e}"))?;
+        let _ = set_owner_only_file_permissions(db_path);
+        return Ok(Some(db));
+    }
+    let has_table = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")
+        .and_then(|mut s| s.exists([required_table]))
+        .map_err(|e| format!("Could not inspect database schema: {e}"))?;
+    Ok(has_table.then_some(db))
+}
+
+/// Runs `f` inside an `IMMEDIATE` transaction on an owner-only SQLite database, mapping only
+/// SQLite open/begin/commit errors through `map_db_err` while preserving errors from `f`.
+pub fn with_immediate_tx<T>(
+    db_path: &Path,
+    init_sql: &str,
+    map_db_err: impl Fn(String) -> String,
+    f: impl FnOnce(&Transaction<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut db = open_owner_sqlite(db_path, true, init_sql, "")
+        .map_err(&map_db_err)?
+        .ok_or_else(|| map_db_err("SQLite database unavailable.".to_owned()))?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| map_db_err(format!("Could not begin database transaction: {e}")))?;
+    let out = f(&tx)?;
+    tx.commit()
+        .map_err(|e| map_db_err(format!("Could not commit database transaction: {e}")))?;
+    Ok(out)
+}
+
 /// Writes verified media bytes into an owner-only temporary directory for external preview.
 pub fn write_temp_media_preview(
     rel_path: &str,
@@ -199,6 +303,26 @@ pub fn write_temp_media_preview(
 pub fn is_regular_non_symlink(path: &Path) -> bool {
     reject_symlink_path(path).is_ok()
         && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// True iff `path` is a regular executable file with no symlink components.
+pub fn is_non_symlink_executable(path: &Path) -> bool {
+    if reject_symlink_path(path).is_err() {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let is_reg = !meta.file_type().is_symlink() && meta.file_type().is_file();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        is_reg && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        is_reg
+    }
 }
 
 /// Returns byte length of `path` only when it is a regular file with no symlink ancestors.

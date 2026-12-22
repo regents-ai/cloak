@@ -7,19 +7,17 @@
 //! - Restores by `display_uuid` when present, falling back cleanly when a monitor is unplugged.
 //! - Writes owner-only (`0o600` on Unix) atomically and handles Windows existing-target `rename`.
 
-use cloak_core::storage::reject_symlink_path;
+use cloak_desktop_service::domains::host_fs_ops::{
+    read_file_bytes_no_symlink, write_owner_only_atomic_in_dir,
+};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MACOS_TITLEBAR_CHROME_H: f32 = 32.0;
-
-static WINDOW_FRAME_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Parameterized geometry + storage filename specification for a persisted GPUI window.
 #[derive(Debug, Clone, Copy)]
@@ -143,10 +141,7 @@ pub fn load_clamped_window_bounds(
     cx: &App,
 ) -> (Option<DisplayId>, WindowBounds) {
     let path = data_dir.join(spec.filename);
-    if reject_symlink_path(&path).is_err() {
-        return default_window_bounds(spec, cx);
-    }
-    let Ok(raw) = fs::read(&path) else {
+    let Some(raw) = read_file_bytes_no_symlink(&path) else {
         return default_window_bounds(spec, cx);
     };
     let Ok(saved) = serde_json::from_slice::<PersistedWindowFrame>(&raw) else {
@@ -224,50 +219,10 @@ pub fn save_window_frame_atomic(
     if !frame.is_sane() {
         return false;
     }
-    let final_path = data_dir.join(spec.filename);
-    if reject_symlink_path(&final_path).is_err() {
-        return false;
-    }
     let Ok(json) = serde_json::to_vec_pretty(frame) else {
         return false;
     };
-    if fs::create_dir_all(data_dir).is_err() {
-        return false;
-    }
-    let seq = WINDOW_FRAME_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = data_dir.join(format!(
-        "{}.tmp.{}.{seq}",
-        spec.filename,
-        std::process::id()
-    ));
-    let mut opts = OpenOptions::new();
-    opts.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let write_ok = opts.open(&tmp_path).and_then(|mut f| {
-        f.write_all(&json)?;
-        f.sync_all()
-    });
-    if write_ok.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-    if fs::rename(&tmp_path, &final_path).is_err() {
-        let _ = fs::remove_file(&final_path);
-        if fs::rename(&tmp_path, &final_path).is_err() {
-            let _ = fs::remove_file(&tmp_path);
-            return false;
-        }
-    }
-    true
+    write_owner_only_atomic_in_dir(data_dir, spec.filename, &json)
 }
 
 pub fn persist_window_frame_if_changed(

@@ -2,10 +2,11 @@
 //! `similar::TextDiff` unified diffs/excerpts, `package.json` command inspection,
 //! unread named-file detection, and 3-OS zero-network confined worker spawn.
 
+use crate::domains::host_fs_ops::open_owner_sqlite;
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use chrono::Utc;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
@@ -331,51 +332,6 @@ impl ProjectRoot {
             }
         }
         verified_file(&dir, &name)
-    }
-
-    pub fn list_files(&self, limit: u64, max: usize) -> Result<Vec<String>, String> {
-        let root = self.root()?;
-        let cloned = root
-            .try_clone()
-            .map_err(|e| format!("Could not clone root capability: {e}"))?;
-        let mut stack = vec![(String::new(), cloned)];
-        let mut paths = Vec::new();
-        'walk: while let Some((prefix, dir)) = stack.pop() {
-            let Ok(entries) = dir.entries() else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let Ok(name) = entry.file_name().into_string() else {
-                    continue;
-                };
-                if !allowed_part(&name) {
-                    continue;
-                }
-                let rel = format!("{prefix}{name}");
-                if self.excluded.iter().any(|ex| alias(ex) == alias(&rel)) {
-                    continue;
-                }
-                let Ok(meta) = dir.symlink_metadata(&name) else {
-                    continue;
-                };
-                if meta.is_dir()
-                    && !meta.is_symlink()
-                    && let Ok(child) = dir.open_dir(&name)
-                    && child
-                        .dir_metadata()
-                        .is_ok_and(|o| dir_identity(&o) == dir_identity(&meta))
-                {
-                    stack.push((format!("{rel}/"), child));
-                } else if ordinary(&meta) && meta.len() <= limit {
-                    paths.push(rel);
-                    if paths.len() >= max {
-                        break 'walk;
-                    }
-                }
-            }
-        }
-        paths.sort();
-        Ok(paths)
     }
 
     pub fn preflight(&self, change: &FileChange) -> Result<(), String> {
@@ -893,26 +849,12 @@ impl CommitIntentStore {
     }
 
     fn open_conn(&self) -> Result<Connection, String> {
-        if let Some(parent) = self.db_path.parent() {
-            cloak_core::storage::make_owner_only_dir(parent)
-                .map_err(|e| format!("Could not prepare intent store directory: {e}"))?;
-        }
-        #[cfg(unix)]
-        if !self.db_path.exists() {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            let _ = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&self.db_path);
-        }
-        let conn = Connection::open(&self.db_path)
-            .map_err(|e| format!("Could not open commit intent database: {e}"))?;
-        conn.execute_batch(
+        open_owner_sqlite(
+            &self.db_path,
+            true,
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = FULL;
              PRAGMA secure_delete = ON;
-             PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS pending_project_commits (
                  operation_id TEXT PRIMARY KEY,
                  thread_id TEXT NOT NULL,
@@ -921,14 +863,9 @@ impl CommitIntentStore {
                  payload_json TEXT NOT NULL,
                  updated_at TEXT NOT NULL
              );",
-        )
-        .map_err(|e| format!("Could not initialize commit intent schema: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&self.db_path, std::fs::Permissions::from_mode(0o600));
-        }
-        Ok(conn)
+            "pending_project_commits",
+        )?
+        .ok_or_else(|| "Could not open commit intent database.".to_owned())
     }
 
     fn exec_intent(
@@ -1015,26 +952,18 @@ impl CommitIntentStore {
         #[cfg(test)]
         self.disk_list_queries
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if !self.db_path.exists() {
+        let Some(conn) = open_owner_sqlite(&self.db_path, false, "", "pending_project_commits")?
+        else {
             *self.lock_cache() = Some(BTreeMap::new());
             return Ok(Vec::new());
-        }
-        let conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("Could not open commit intent database read-only: {e}"))?;
-        let mut stmt = match conn.prepare(
-            "SELECT payload_json FROM pending_project_commits
-             WHERE status IN ('in_progress', 'uncertain')
-             ORDER BY updated_at ASC",
-        ) {
-            Ok(stmt) => stmt,
-            Err(rusqlite::Error::SqliteFailure(_, Some(msg))) if msg.contains("no such table") => {
-                return Ok(Vec::new());
-            }
-            Err(e) => return Err(format!("Could not query commit intents: {e}")),
         };
+        let mut stmt = conn
+            .prepare(
+                "SELECT payload_json FROM pending_project_commits
+                 WHERE status IN ('in_progress', 'uncertain')
+                 ORDER BY updated_at ASC",
+            )
+            .map_err(|e| format!("Could not query commit intents: {e}"))?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| format!("Could not read commit intent rows: {e}"))?;

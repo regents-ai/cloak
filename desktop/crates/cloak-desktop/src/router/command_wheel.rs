@@ -233,13 +233,12 @@ struct PersistedHiddenSpheres {
 }
 
 fn read_persisted_hidden_spheres(db_path: &Path) -> Option<BTreeSet<String>> {
-    let raw = std::fs::read_to_string(
-        db_path
+    let raw = cloak_desktop_service::domains::host_fs_ops::read_text_file_optional(
+        &db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("settings-prefs.json"),
-    )
-    .ok()?;
+    )?;
     serde_json::from_str::<PersistedHiddenSpheres>(&raw)
         .ok()
         .map(|f| f.hidden_spheres)

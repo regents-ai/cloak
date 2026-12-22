@@ -15,6 +15,7 @@ use chrono::Utc;
 use cloak_core::encrypted_kv_cache::{
     DEFAULT_KV_CACHE_MAX_BYTES, EncryptedKvCache, KvCacheKeyMode, ShredReport,
 };
+use cloak_core::integration_kit::TypedStore;
 use cloak_core::local_ai_wave2::{
     RepetitionGuardResult, apply_thinking_budget_to_request, detect_and_trim_repetition_loop,
     guard_completion_json_loops,
@@ -33,17 +34,19 @@ use cloak_core::secrets_broker::{
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::{
-    FileAccess, SecretStore, make_owner_only_dir, open_verified_regular_file,
-    read_bounded_regular_file_if_present, reject_symlink_path, remove_verified_file,
-    set_owner_only_file_permissions, write_owner_only_atomically,
+    FileAccess, SecretStore, open_verified_regular_file, read_bounded_regular_file_if_present,
+    reject_symlink_path, remove_verified_file, write_owner_only_atomically,
 };
 use cloak_platform::OwnerPresenceAuth;
 use rand::RngCore;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
+use crate::domains::host_fs_ops::{
+    inspect_approved_folder_safe, open_owner_sqlite, with_immediate_tx,
+};
 use crate::domains::model_share::{
     AdoptedLocalModelEntry, AdoptedSwarmModel, CommittedInstallRecord, available_volume_bytes,
     compute_imported_model_key, load_valid_adopted_local_models_readonly,
@@ -132,26 +135,6 @@ fn kv_slot_for_service(svc: &DesktopService) -> Arc<ServiceKvSlot> {
             secrets_broker: Mutex::new(None),
         })
     })
-}
-
-fn write_json_owner_only<T: Serialize>(
-    path: &Path,
-    value: &T,
-    max_bytes: Option<u64>,
-    label: &str,
-) -> Result<(), String> {
-    reject_symlink_path(path).map_err(|e| format!("Refusing unsafe {label} path: {e}"))?;
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|e| format!("Could not serialize {label}: {e}"))?;
-    if let Some(cap) = max_bytes
-        && bytes.len() as u64 > cap
-    {
-        return Err(format!(
-            "The {label} would exceed {} MiB. The file was left unchanged.",
-            cap >> 20
-        ));
-    }
-    write_owner_only_atomically(path, &bytes).map_err(|e| format!("Could not save {label}: {e}"))
 }
 
 // 1. Encrypted KV Cache Runtime Owner
@@ -373,10 +356,8 @@ impl Default for LocalInferencePolicy {
     }
 }
 
-fn load_inference_policy_readonly(data_dir: &Path) -> Result<LocalInferencePolicy, String> {
-    cloak_core::app_platform::read_bounded_json(&data_dir.join(INFERENCE_POLICY_FILE), 64 * 1024)
-        .map(|opt| opt.unwrap_or_default())
-        .map_err(|e| format!("Could not read local inference settings: {e}"))
+fn inference_policy_store(data_dir: &Path) -> TypedStore<LocalInferencePolicy> {
+    TypedStore::with_max_bytes(data_dir.join(INFERENCE_POLICY_FILE), 64 * 1024)
 }
 
 // 3. Persistent Ordinary User-Imported Local Model Pins
@@ -460,12 +441,12 @@ fn save_persisted_imported_models(
         version: 1,
         models: models.to_vec(),
     };
-    write_json_owner_only(
-        &data_dir.join(IMPORTED_MODELS_FILE),
-        &payload,
-        Some(MAX_IMPORTED_MODELS_BYTES),
-        "imported model list",
+    TypedStore::with_max_bytes(
+        data_dir.join(IMPORTED_MODELS_FILE),
+        MAX_IMPORTED_MODELS_BYTES,
     )
+    .save_atomic(&payload)
+    .map_err(|e| format!("Could not save imported model list: {e}"))
 }
 
 pub(crate) fn load_valid_persisted_imported_entries_readonly(
@@ -1100,83 +1081,25 @@ pub struct RecipeReadinessCheckItem {
     pub detail: String,
 }
 
-fn reject_reparse_points_in_service(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        let mut acc = PathBuf::new();
-        for comp in path.components() {
-            acc.push(comp.as_os_str());
-            if matches!(comp, std::path::Component::Normal(_))
-                && fs::symlink_metadata(&acc).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
-            {
-                return Err(
-                    "Approved folder contains a Windows reparse point and was skipped.".into(),
-                );
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = path;
-    Ok(())
-}
+const RECIPES_INIT_SQL: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; \
+     PRAGMA secure_delete = ON; \
+     CREATE TABLE IF NOT EXISTS recipes (name TEXT PRIMARY KEY, document TEXT NOT NULL);";
 
 fn open_recipes_db(data_dir: &Path, writable: bool) -> Result<Option<Connection>, String> {
-    let db_path = data_dir.join(RECIPES_DB_FILE);
-    if !writable && !db_path.exists() {
-        return Ok(None);
-    }
-    if writable {
-        make_owner_only_dir(data_dir).map_err(|e| format!("Could not create data dir: {e}"))?;
-    }
-    reject_symlink_path(&db_path).map_err(|e| format!("Refusing unsafe recipes database: {e}"))?;
-    let db = if writable {
-        let conn = Connection::open(&db_path)
-            .map_err(|e| format!("Could not open recipes.sqlite3 for writing: {e}"))?;
-        let _ = set_owner_only_file_permissions(&db_path);
-        conn
-    } else {
-        Connection::open_with_flags(
-            &db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|e| format!("Could not open recipes.sqlite3: {e}"))?
-    };
-    db.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| format!("Could not configure recipes.sqlite3 timeout: {e}"))?;
-    if writable {
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON; \
-             CREATE TABLE IF NOT EXISTS recipes (name TEXT PRIMARY KEY, document TEXT NOT NULL);",
-        )
-        .map_err(|e| format!("Could not initialize recipes.sqlite3 schema: {e}"))?;
-        return Ok(Some(db));
-    }
-    let has_table = db
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='recipes'",
-            [],
-            |_| Ok(true),
-        )
-        .optional()
-        .map_err(|e| format!("Could not inspect recipes.sqlite3 schema: {e}"))?
-        .unwrap_or(false);
-    Ok(has_table.then_some(db))
+    open_owner_sqlite(
+        &data_dir.join(RECIPES_DB_FILE),
+        writable,
+        RECIPES_INIT_SQL,
+        "recipes",
+    )
 }
 
 fn with_recipes_tx<T>(
     data_dir: &Path,
-    action: &str,
+    _action: &str,
     f: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut db = open_recipes_db(data_dir, true)?.expect("writable recipes db");
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| format!("Could not begin recipe {action} transaction: {e}"))?;
-    let out = f(&tx)?;
-    tx.commit()
-        .map_err(|e| format!("Could not commit recipe {action} transaction: {e}"))?;
-    Ok(out)
+    with_immediate_tx(&data_dir.join(RECIPES_DB_FILE), RECIPES_INIT_SQL, |e| e, f)
 }
 
 fn query_all_recipes(db: &Connection) -> Result<Vec<(String, String)>, String> {
@@ -1312,27 +1235,7 @@ pub fn run_document_recipe_on_folder(
     folder_root: &Path,
     recipe: &DocumentRecipe,
 ) -> Result<RecipeRunResult, String> {
-    if !folder_root.is_absolute() {
-        return Err("Approved collection path must be an absolute directory path.".into());
-    }
-    reject_symlink_path(folder_root)
-        .map_err(|_| "Approved folder contains a symbolic link or parent traversal.")?;
-    reject_reparse_points_in_service(folder_root)?;
-    let meta = fs::symlink_metadata(folder_root).map_err(|_| {
-        format!(
-            "Approved folder is unavailable ({}).",
-            folder_root.display()
-        )
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err("Approved folder is a symbolic link or not a regular directory.".into());
-    }
-    let canon = fs::canonicalize(folder_root).map_err(|_| {
-        format!(
-            "Could not resolve approved folder ({}).",
-            folder_root.display()
-        )
-    })?;
+    let canon = inspect_approved_folder_safe(folder_root)?;
     let mut index = LocalFolderRagIndex::in_memory()
         .map_err(|e: RagError| format!("Could not open local document index: {e}"))?;
     let summary = index
@@ -1962,7 +1865,7 @@ impl DesktopService {
         if let Some(policy) = cached.as_ref() {
             return policy.clone();
         }
-        let Ok(policy) = load_inference_policy_readonly(&self.data_dir()) else {
+        let Ok(policy) = inference_policy_store(&self.data_dir()).load_read_only() else {
             return LocalInferencePolicy::default();
         };
         *cached = Some(policy.clone());
@@ -1977,16 +1880,15 @@ impl DesktopService {
         let slot = kv_slot_for_service(self);
         let _lock = lock_slot(&slot.inference_policy_lock);
         self.require_unlocked_same_gen(expected_gen)?;
-        let data_dir = self.data_dir();
-        let mut next = load_inference_policy_readonly(&data_dir)?;
+        let store = inference_policy_store(&self.data_dir());
+        let mut next = store
+            .load_read_only()
+            .map_err(|e| format!("Could not read local inference settings: {e}"))?;
         mutate(&mut next);
         self.require_unlocked_same_gen(expected_gen)?;
-        write_json_owner_only(
-            &data_dir.join(INFERENCE_POLICY_FILE),
-            &next,
-            None,
-            "local inference policy",
-        )?;
+        store
+            .save_atomic(&next)
+            .map_err(|e| format!("Could not save local inference policy: {e}"))?;
         *lock_slot(&slot.inference_policy) = Some(next.clone());
         Ok(next)
     }

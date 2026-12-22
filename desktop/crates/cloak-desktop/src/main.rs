@@ -44,7 +44,7 @@ struct TempDirCleanup(Option<PathBuf>);
 impl Drop for TempDirCleanup {
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
-            let _ = std::fs::remove_dir_all(dir);
+            cloak_desktop_service::domains::host_fs_ops::remove_path_best_effort(&dir, true);
         }
     }
 }
@@ -773,14 +773,16 @@ fn parse_single_dev_letter(raw: &str) -> Option<char> {
 }
 
 fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    norm(a) == norm(b)
+    cloak_desktop_service::domains::host_fs_ops::paths_refer_to_same_dir(a, b)
 }
 
 fn detect_bundle_context(exe: Option<&Path>) -> BundleContext {
+    use cloak_desktop_service::domains::host_fs_ops::{
+        read_file_bytes_optional, read_text_file_optional,
+    };
     let mut bundle = BundleContext {
         manifest: locate_bundled_manifest(exe)
-            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|path| read_file_bytes_optional(&path))
             .and_then(|raw| serde_json::from_slice(&raw).ok())
             .unwrap_or_default(),
         ..Default::default()
@@ -801,7 +803,7 @@ fn detect_bundle_context(exe: Option<&Path>) -> BundleContext {
             .map(str::to_owned);
         let plist_path = contents.join("Info.plist");
         if plist_path.is_file() {
-            let xml = std::fs::read_to_string(&plist_path).unwrap_or_default();
+            let xml = read_text_file_optional(&plist_path).unwrap_or_default();
             let value = |key| plist_string_value(&xml, key);
             bundle.bundle_id = value("CFBundleIdentifier");
             bundle.display_name = value("CFBundleDisplayName").or_else(|| value("CFBundleName"));
@@ -1138,7 +1140,9 @@ fn write_json_output(target: &Path, report: &impl Serialize, label: &str) -> boo
     if target == Path::new("-") {
         println!("{json}");
         true
-    } else if let Err(err) = std::fs::write(target, json) {
+    } else if let Err(err) =
+        cloak_desktop_service::domains::host_fs_ops::write_file_bytes(target, json.as_bytes())
+    {
         eprintln!("cloak-desktop: failed writing {label} JSON: {err}");
         false
     } else {
@@ -1388,7 +1392,7 @@ fn main() {
                 cancel_active_update(None, cx);
                 teardown_native_tray(cx);
                 if let Some(dir) = cleanup_dir.as_ref() {
-                    let _ = std::fs::remove_dir_all(dir);
+                    cloak_desktop_service::domains::host_fs_ops::remove_path_best_effort(dir, true);
                 }
                 imports
             }
@@ -1485,7 +1489,10 @@ fn main() {
 
             if let Some(out_path) = activation_path {
                 let ready_path = out_path.with_extension("ready");
-                let _ = std::fs::write(&ready_path, format!("{owner_pid}\n"));
+                let _ = cloak_desktop_service::domains::host_fs_ops::write_file_bytes(
+                    &ready_path,
+                    format!("{owner_pid}\n").as_bytes(),
+                );
                 let handled = wait_for_probe(160, 50, || {
                     cx.update(|cx| {
                         let host = view_entity.read(cx).host_readonly_state(cx);
