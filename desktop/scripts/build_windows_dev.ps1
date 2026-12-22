@@ -160,23 +160,33 @@ try {
 
         $TorStatus = "skipped (local tor.exe not found)"
         $TorDirs = @(
+            $TorDir
             $env:CLOAK_TOR_DIR
             (Join-Path $Root "desktop\packaging\assets\tor")
             (Join-Path $Root "host\.build\tor")
         )
-        foreach ($TorDir in $TorDirs) {
-            if (-not $TorDir) { continue }
-            $TorSrc = Join-Path $TorDir "tor.exe"
+        foreach ($CandidateTorDir in $TorDirs) {
+            if ([string]::IsNullOrWhiteSpace($CandidateTorDir)) { continue }
+            $CandidateTorDir = $CandidateTorDir.Trim()
+            $TorSrc = Join-Path $CandidateTorDir "tor.exe"
             if (-not (Test-Path -LiteralPath $TorSrc -PathType Leaf)) {
-                $TorSrc = Join-Path $TorDir "tor-x86_64-pc-windows-msvc.exe"
+                $TorSrc = Join-Path $CandidateTorDir "tor-x86_64-pc-windows-msvc.exe"
             }
             if (-not (Test-Path -LiteralPath $TorSrc -PathType Leaf)) { continue }
 
             Copy-Item -LiteralPath $TorSrc -Destination (Join-Path $StageBins "tor.exe")
             foreach ($pattern in "libevent*.dll", "libssl*.dll", "libcrypto*.dll", "zlib1.dll", "libgcc_s_*.dll", "libwinpthread-*.dll") {
-                Get-ChildItem -LiteralPath $TorDir -File -Filter $pattern | Copy-Item -Destination $StageBins
+                Get-ChildItem -LiteralPath $CandidateTorDir -File -Filter $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+                    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageBins $_.Name)
+                }
             }
-            $TorStatus = "staged from $TorSrc -> binaries\tor.exe"
+            $StageTor = Join-Path $StageDir "tor"
+            New-Item -ItemType Directory -Force -Path $StageTor | Out-Null
+            Copy-Item -LiteralPath $TorSrc -Destination (Join-Path $StageTor "tor.exe")
+            Get-ChildItem -LiteralPath $CandidateTorDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageTor $_.Name)
+            }
+            $TorStatus = "staged from $TorSrc -> binaries\tor.exe, tor\tor.exe"
             break
         }
 
@@ -264,16 +274,6 @@ try {
                 } else {
                     Write-Warning "Optional cloak-wallet.exe build failed; continuing without bundled wallet sidecar."
                 }
-            }
-        }
-
-        $EffectiveTorDir = if ($TorDir -ne "") { $TorDir } else { $env:CLOAK_TOR_DIR }
-        if ($EffectiveTorDir -and (Test-Path -LiteralPath (Join-Path $EffectiveTorDir "tor.exe"))) {
-            $StageTor = Join-Path $StageDir "tor"
-            New-Item -ItemType Directory -Force -Path $StageTor | Out-Null
-            Copy-Item -LiteralPath (Join-Path $EffectiveTorDir "tor.exe") -Destination (Join-Path $StageTor "tor.exe")
-            Get-ChildItem -LiteralPath $EffectiveTorDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $StageTor $_.Name)
             }
         }
     }

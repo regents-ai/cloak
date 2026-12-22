@@ -69,6 +69,7 @@ impl Render for WorkWorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sess = self.session.read(cx).clone();
         self.sync_session_posture(&sess, cx);
+        self.sync_deep_link(cx);
         self.refresh_live_daemon_dots(&sess, false, false, cx);
         if self.active_tab == WorkTabId::Overview {
             self.refresh_overview_heatmap_async(&sess, false, cx);
@@ -76,7 +77,6 @@ impl Render for WorkWorkbenchView {
             self.refresh_antseed_cockpit_async(&sess, false, cx);
         }
         self.ensure_mounted(window, cx);
-        self.sync_deep_link(cx);
         let break_mode = self.break_ui_mode(cx);
         let spec = self.active_tab.spec();
         let blockers = self.active_blockers(&sess, cx);
@@ -92,6 +92,7 @@ impl Render for WorkWorkbenchView {
         let is_local_refresh = matches!(
             self.active_tab,
             WorkTabId::Darkbloom
+                | WorkTabId::Antseed
                 | WorkTabId::Arkhai
                 | WorkTabId::Bio
                 | WorkTabId::Pearl
@@ -99,10 +100,23 @@ impl Render for WorkWorkbenchView {
                 | WorkTabId::Imd
                 | WorkTabId::Malibu
         );
+        let live = break_mode == BreakUiMode::Normal;
+        let pack_on = match self.active_tab {
+            WorkTabId::Darkbloom | WorkTabId::Antseed => cfg!(feature = "pack-p2p-serving"),
+            WorkTabId::Taskmarket
+            | WorkTabId::Poidh
+            | WorkTabId::Arkhai
+            | WorkTabId::Yukon
+            | WorkTabId::Pearl
+            | WorkTabId::Imd
+            | WorkTabId::Visa => cfg!(feature = "pack-work-markets"),
+            WorkTabId::Bio => cfg!(feature = "pack-science-notebooks"),
+            WorkTabId::Overview | WorkTabId::Malibu => true,
+        };
         let is_db = self.active_tab == WorkTabId::Darkbloom;
+        let db_non_host = is_db && live && !is_apple_silicon_host(&caps);
         let busy = self.refresh_busy || (is_db && self.darkbloom.probe.busy);
-        let db_dis = is_db
-            && (sess.locked || !is_apple_silicon_host(&caps) || break_mode != BreakUiMode::Normal);
+        let db_dis = is_db && (sess.locked || !is_apple_silicon_host(&caps) || !live);
         let dis = busy
             || db_dis
             || (spec.requires_private_cloud_online
@@ -110,8 +124,36 @@ impl Render for WorkWorkbenchView {
                 && !self.is_network_allowed(&sess));
 
         // Full panels own their search, refresh and empty states.
-        let visa = self.active_tab == WorkTabId::Visa && break_mode == BreakUiMode::Normal;
-        let full_panel = visa || self.active_tab == WorkTabId::Imd;
+        let visa = self.active_tab == WorkTabId::Visa && live;
+        let yukon = self.active_tab == WorkTabId::Yukon && live;
+        let full_panel =
+            visa || yukon || self.active_tab == WorkTabId::Imd || db_non_host || (live && !pack_on);
+        let has_row_list =
+            !live || !matches!(self.active_tab, WorkTabId::Overview | WorkTabId::Antseed);
+        let has_filter = !self.filter_query.trim().is_empty() || self.active_facet != "All";
+        #[cfg(feature = "pack-p2p-serving")]
+        let antseed_net = self.active_tab == WorkTabId::Antseed
+            && self.antseed_nav().active_sub_tab == super::state::AntseedSubTab::Network;
+        #[cfg(not(feature = "pack-p2p-serving"))]
+        let antseed_net = false;
+        let show_search = !full_panel
+            && (!live
+                || match self.active_tab {
+                    WorkTabId::Overview | WorkTabId::Taskmarket | WorkTabId::Poidh => true,
+                    WorkTabId::Antseed => antseed_net,
+                    WorkTabId::Pearl => {
+                        total > 0 || has_filter || self.local.pearl.loaded().is_some()
+                    }
+                    _ => total > 0 || has_filter,
+                });
+        let show_facets = has_row_list
+            && (!live
+                || total > 0
+                || self.active_facet != "All"
+                || self.active_tab == WorkTabId::Taskmarket);
+        let show_empty_list = !live
+            || self.active_tab == WorkTabId::Taskmarket
+            || (has_row_list && total > 0 && has_filter);
         let r_btn = Btn::view(
             "work-refresh-btn",
             Format::pick(busy, "Refreshing...", "Refresh"),
@@ -139,7 +181,7 @@ impl Render for WorkWorkbenchView {
                 .children(self.detail_children(&sess, cx))
                 .into_any_element()
         } else {
-            self.render_split_body(filtered, compact, rem_scale, &sess, cx)
+            self.render_split_body(filtered, compact, rem_scale, show_empty_list, &sess, cx)
         };
         let tools = Format::pick(
             spec.mcp_tools_csv.is_empty(),
@@ -203,8 +245,8 @@ impl Render for WorkWorkbenchView {
             .notices(notices)
             .child(body)
             .footer(UiSurface::quiet(foot, cx));
-        if !full_panel {
-            wb = wb.toolbar(self.render_filter_bar(shown, total, compact, &sess, cx));
+        if show_search {
+            wb = wb.toolbar(self.render_filter_bar(shown, total, compact, show_facets, &sess, cx));
         }
         wb.render()
     }
@@ -228,10 +270,11 @@ impl WorkWorkbenchView {
         rows: Vec<WorkItemRow>,
         compact: bool,
         rem_scale: f32,
+        show_empty_list: bool,
         sess: &AppSession,
         cx: &mut Cx,
     ) -> AnyElement {
-        if compact && !(self.active_tab == WorkTabId::Overview && rows.is_empty()) {
+        if compact && (!rows.is_empty() || show_empty_list) {
             let list = self.render_virtualized_list(rows, true, 260.0 * rem_scale, rem_scale, cx);
             return v_flex()
                 .id("work-split-body-stacked")
@@ -243,8 +286,6 @@ impl WorkWorkbenchView {
                 .into_any_element();
         }
         if rows.is_empty() {
-            let empty = self.render_virtualized_list(Vec::new(), false, 0.0, rem_scale, cx);
-            let panel = self.render_domain_panel(sess, cx);
             let mut col = v_flex().id("work-split-body").w_full().min_w_0().gap_3();
             if let Some(d) = self.proposal_drawer.clone() {
                 col = col.child(self.render_proposal_drawer(&d, sess, cx));
@@ -252,6 +293,13 @@ impl WorkWorkbenchView {
             if let Some(r) = self.selected_row(cx) {
                 col = col.child(self.render_selected_row_detail(&r, cx));
             }
+            if !show_empty_list {
+                return col
+                    .child(self.render_domain_panel(sess, cx))
+                    .into_any_element();
+            }
+            let empty = self.render_virtualized_list(Vec::new(), false, 0.0, rem_scale, cx);
+            let panel = self.render_domain_panel(sess, cx);
             return if self.active_tab == WorkTabId::Taskmarket {
                 col.child(empty).child(panel)
             } else {
@@ -572,34 +620,13 @@ impl WorkWorkbenchView {
         shown: usize,
         total: usize,
         compact: bool,
+        show_facets: bool,
         sess: &AppSession,
         cx: &mut Cx,
     ) -> impl IntoElement {
         let spec = self.active_tab.spec();
         let is_tm = self.active_tab == WorkTabId::Taskmarket;
         let online = self.is_network_allowed(sess);
-        let plur = Format::plural(total, spec.item_nouns.0, spec.item_nouns.1);
-        let count = super::pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
-        let facets = h_flex()
-            .id("work-facet-strip")
-            .min_w_0()
-            .gap_1()
-            .when(compact, |r| SectionTabs::horizontal_scroll(r.w_full()))
-            .when(!compact, |r| r.flex_wrap())
-            .children(spec.facets_pipe.split('|').map(|f| {
-                let owned = f.to_owned();
-                let cb = cx.listener(move |this, _, _, cx| {
-                    this.active_facet = owned.clone();
-                    this.reset_scroll();
-                    cx.notify();
-                });
-                div().flex_shrink_0().child(Btn::choice(
-                    format!("work-facet-{}-{f}", spec.slug),
-                    f,
-                    self.active_facet == f,
-                    cb,
-                ))
-            }));
         UiSurface::bar()
             .id("work-filter-bar")
             .gap_1p5()
@@ -607,7 +634,7 @@ impl WorkWorkbenchView {
                 el.child(
                     Input::new(inp)
                         .id("work-inline-search")
-                        .cleanable(self.active_tab == WorkTabId::Overview || is_tm)
+                        .cleanable(true)
                         .flex_1()
                         .min_w(px(100.))
                         .max_w(px(260.)),
@@ -644,8 +671,32 @@ impl WorkWorkbenchView {
                 );
                 row.child(sb).child(tb)
             })
-            .child(facets)
-            .child(div().flex_shrink_0().child(UiSurface::quiet(count, cx)))
+            .when(show_facets, |row| {
+                let plur = Format::plural(total, spec.item_nouns.0, spec.item_nouns.1);
+                let count = super::pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
+                let facets = h_flex()
+                    .id("work-facet-strip")
+                    .min_w_0()
+                    .gap_1()
+                    .when(compact, |r| SectionTabs::horizontal_scroll(r.w_full()))
+                    .when(!compact, |r| r.flex_wrap())
+                    .children(spec.facets_pipe.split('|').map(|f| {
+                        let owned = f.to_owned();
+                        let cb = cx.listener(move |this, _, _, cx| {
+                            this.active_facet = owned.clone();
+                            this.reset_scroll();
+                            cx.notify();
+                        });
+                        div().flex_shrink_0().child(Btn::choice(
+                            format!("work-facet-{}-{f}", spec.slug),
+                            f,
+                            self.active_facet == f,
+                            cb,
+                        ))
+                    }));
+                row.child(facets)
+                    .child(div().flex_shrink_0().child(UiSurface::quiet(count, cx)))
+            })
     }
 
     fn render_virtualized_list(

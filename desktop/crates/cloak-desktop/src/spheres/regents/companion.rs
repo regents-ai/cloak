@@ -395,10 +395,10 @@ impl RegentsWorkbenchView {
                     it.package_sha256 = Some(dl.sha256.clone());
                 }
                 let sz = Format::plural(dl.size_bytes, "byte", "bytes");
-                let sha = &dl.sha256[..12.min(dl.sha256.len())];
+                let sha = Format::end_truncate(&dl.sha256, 13);
                 t.ok_note(
                     format!(
-                        "Downloaded & SHA-256 verified {} ({sz}, {sha}…) -> {}",
+                        "Downloaded & SHA-256 verified {} ({sz}, {sha}) -> {}",
                         dl.filename, dl.saved_path
                     ),
                     cx,
@@ -1599,11 +1599,11 @@ impl RegentsWorkbenchView {
             } else {
                 "Disabled"
             };
-            let spki = &p.spki_sha256_pin[..12.min(p.spki_sha256_pin.len())];
-            let ed = &p.ed25519_pubkey_hex[..12.min(p.ed25519_pubkey_hex.len())];
+            let spki = Format::end_truncate(&p.spki_sha256_pin, 13);
+            let ed = Format::end_truncate(&p.ed25519_pubkey_hex, 13);
             rows.push(Row::view_action(
                 format!("{} ({})", p.name, p.id),
-                format!("{} · spki:{spki}… · ed25519:{ed}… · {st}", p.base_url),
+                format!("{} · spki:{spki} · ed25519:{ed} · {st}", p.base_url),
                 (
                     format!("mesh-unpair-{pid}"),
                     "Remove",

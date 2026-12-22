@@ -7,11 +7,13 @@ use std::sync::Arc;
 use cloak_core::diagnostics::redact_diagnostic_text;
 use cloak_core::regents_account::PendingDeviceLink;
 use cloak_core::regents_work;
+use cloak_core::scrub_engine::ScrubEngine;
 use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_regents_tor_proxy;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
 use cloak_pack_regents_network::account::{
     RegentsLookupParams, load_readonly_account, run_regents_lookup,
 };
+use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
 use cloak_ui_kit::{BreakUiHarness, BreakUiMode, Format, InputCap, QrMatrix};
 use gpui_kit::component::{
     VirtualListScrollHandle,
@@ -59,7 +61,6 @@ pub(crate) struct RegentsFlags {
     pub drafts: BTreeMap<RegentsSlug, RegentsLocalDraft>,
     pub editing_draft: bool,
     pub ask_include_source: bool,
-    pub staged_ask_prompt: Option<String>,
     pub pending_external_url: Option<String>,
     pub regents_via_tor: bool,
     pub account_slot: AsyncSlot,
@@ -256,7 +257,6 @@ impl RegentsWorkbenchView {
         }
         self.st.editing_draft = false;
         self.st.pending_external_url = None;
-        self.st.staged_ask_prompt = None;
     }
 
     pub(crate) fn reset_scroll(&self) {
@@ -907,14 +907,84 @@ impl RegentsWorkbenchView {
         }
     }
 
-    pub(crate) fn open_ask_in_local_chat(&mut self, prompt: String, cx: &mut Context<Self>) {
-        if !self.session_allows_request(false) {
+    pub(crate) fn ask_local_chat_available(
+        &self,
+        sess: &AppSession,
+        mode: BreakUiMode,
+        prompt: &str,
+        cx: &App,
+    ) -> bool {
+        !sess.locked
+            && mode == BreakUiMode::Normal
+            && self.st.active_slug != RegentsSlug::Siwa
+            && !prompt.trim().is_empty()
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| !ws.read(cx).is_any_break_ui_active(cx))
+    }
+
+    pub(crate) fn open_ask_in_local_chat(
+        &mut self,
+        prompt: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.st.active_slug == RegentsSlug::Siwa {
             return;
         }
-        self.st.staged_ask_prompt = Some(prompt);
-        self.ok_note(
-            "Prompt staged for Local Chat (active Chat thread untouched).",
-            cx,
-        );
+        let Some(snap) = self.live_snapshot(cx) else {
+            return;
+        };
+        if snap.locked || self.session.read(cx).locked {
+            return self.fail("Unlock Cloak before opening Local Chat.", cx);
+        }
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return self.fail("Nothing to ask in Local Chat.", cx);
+        }
+        let scrubbed = ScrubEngine::scrub_text(trimmed, false, &[]).scrubbed;
+        let draft = Format::end_truncate(scrubbed.trim(), InputCap::LONG);
+        if draft.is_empty() {
+            return self.fail("Nothing to ask in Local Chat.", cx);
+        }
+        let Some(ws) = self.workspace.upgrade() else {
+            return self.fail("Main window is unavailable.", cx);
+        };
+        let slug = self.st.active_slug;
+        let title = slug.spec().display_title;
+        let thread_title = Format::end_truncate(&format!("Regents · {title}"), 64);
+        let route =
+            RegentsSubRoute::from_alias(slug.spec().slug_str).unwrap_or(RegentsSubRoute::Gallery);
+        let return_dest = match self.st.selected_result_id.as_deref() {
+            Some(id) if !id.is_empty() => CloakDestination::regents_item(route, id),
+            _ => CloakDestination::regents(route),
+        };
+        let res = ws.update(cx, |ws, cx| -> Result<(), &'static str> {
+            if ws.is_any_break_ui_active(cx) {
+                return Err("Exit preview mode first.");
+            }
+            ws.saved_work.update(cx, |e, cx| e.sync(w, cx));
+            let new_id = ws
+                .service
+                .workspace_open_local_draft(&thread_title, &draft)
+                .ok_or("Unlock Cloak to start a chat.")?;
+            ws.bind_chat_thread(&new_id, w, cx);
+            if !ws.navigate_destination(
+                CloakDestination::Chat {
+                    item_id: Some(new_id),
+                },
+                w,
+                cx,
+            ) {
+                return Err("Your draft is in Chat.");
+            }
+            ws.return_link = Some((thread_title, return_dest));
+            Ok(())
+        });
+        match res {
+            Ok(()) => self.ok_note(format!("Local draft ready for {title}."), cx),
+            Err(msg) => self.fail(msg, cx),
+        }
     }
 }

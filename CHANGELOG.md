@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Chat puts installed models first and lets you keep the current conversation when switching. Regents can open an isolated local draft. Coding agents have one list, and Work clears stale Antseed actions on return. Windows packaging respects the selected Tor folder.
 - Model Studio can inspect and import local GGUF files in Local Only. Chat remembers titles after interruption and formats completed replies, with code copying and confirmation before opening links.
 - Closing Settings or returning a chat to its main window now keeps the right editor and respects an unfinished quit.
 - Saved chats remember the selected model after an interrupted first answer. Viewing history no longer checks the keyring on every refresh.

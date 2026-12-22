@@ -6,15 +6,13 @@ use super::pick;
 #[cfg(feature = "pack-p2p-serving")]
 use super::schema::{LiveLoadState, WorkTabId};
 #[cfg(feature = "pack-p2p-serving")]
-use super::shell::app_shell::{
-    WorkAsyncSlot, render_view_blocks_with_slots, spawn_blocking_guarded,
-};
+use super::shell::app_shell::{WorkAsyncSlot, WorkPosture, render_view_blocks_with_slots};
 #[cfg(feature = "pack-p2p-serving")]
 use super::state::{AntseedHealthReadout, Cx, WorkWorkbenchView};
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::settings::SettingsAnchor;
 #[cfg(feature = "pack-p2p-serving")]
-use crate::state::AppSession;
+use crate::state::{AppSession, GuardToken};
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_core::antseed_mcp::{
     AntseedColonyLedgerFile, WorkActivityHeatmapSnapshot, read_antseed_colony_ledger_readonly,
@@ -65,7 +63,9 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 #[cfg(feature = "pack-p2p-serving")]
 use gpui_kit::*;
 #[cfg(feature = "pack-p2p-serving")]
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+#[cfg(feature = "pack-p2p-serving")]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "pack-p2p-serving")]
 use std::time::{Duration, Instant};
 
@@ -91,6 +91,8 @@ pub(crate) struct AntseedCockpitState {
     pub action_note: Option<(bool, String)>,
     pub last_payout_code: Option<String>,
     pub try_ask_slot: WorkAsyncSlot,
+    pub join_picker_slot: WorkAsyncSlot,
+    pub active_work_gen: u64,
     pub try_ask_outcome: Option<AntseedTryAskOutcome>,
     pub try_prompt_input: Option<Entity<InputState>>,
     pub colony_join_input: Option<Entity<InputState>>,
@@ -100,6 +102,17 @@ pub(crate) struct AntseedCockpitState {
 
 #[cfg(feature = "pack-p2p-serving")]
 impl AntseedCockpitState {
+    fn clear_running_action_note(&mut self) {
+        if !self.action_slot.is_active()
+            && self
+                .action_note
+                .as_ref()
+                .is_some_and(|(ok, m)| *ok && m.starts_with("Running "))
+        {
+            self.action_note = None;
+        }
+    }
+
     pub(crate) fn cancel_in_flight(&mut self) {
         for s in [
             &mut self.ledger_slot,
@@ -108,9 +121,11 @@ impl AntseedCockpitState {
             &mut self.wallet_slot,
             &mut self.action_slot,
             &mut self.try_ask_slot,
+            &mut self.join_picker_slot,
         ] {
             s.cancel();
         }
+        self.clear_running_action_note();
     }
 
     pub(crate) fn on_posture_down(&mut self, locked: bool) {
@@ -225,43 +240,97 @@ impl WorkWorkbenchView {
         }
     }
 
-    fn spawn_slot<T: Send + 'static>(
+    fn reconcile_antseed_work_gen(&mut self) {
+        let cur = self.fetch_token.generation;
+        if self.local.antseed_cockpit.active_work_gen != cur {
+            self.local.antseed_cockpit.cancel_in_flight();
+            self.local.antseed_cockpit.active_work_gen = cur;
+        }
+    }
+
+    fn begin_antseed_slot(
         &mut self,
         slot_fn: fn(&mut AntseedCockpitState) -> &mut WorkAsyncSlot,
         (ttl, force, locked): (Option<Instant>, bool, Option<bool>),
+        cx: &App,
+    ) -> Option<(u64, u64, GuardToken)> {
+        self.reconcile_antseed_work_gen();
+        if !self.is_visible || locked == Some(true) || self.break_ui_mode(cx) != BreakUiMode::Normal
+        {
+            return None;
+        }
+        let s = slot_fn(&mut self.local.antseed_cockpit);
+        if !force && (s.is_active() || ttl.is_some_and(|t| t.elapsed() < COCKPIT_TTL)) {
+            return None;
+        }
+        let (work_gen, gid) = (self.fetch_token.generation, s.cancel());
+        let initial = self.work_guard(gid, false, cx)?;
+        let live = self.service.snapshot().is_ok_and(|snap| {
+            WorkPosture::from_snapshot(&snap) == WorkPosture::from_session(self.session.read(cx))
+        });
+        live.then_some((work_gen, gid, initial))
+    }
+
+    fn finish_antseed_slot(
+        &mut self,
+        slot_fn: fn(&mut AntseedCockpitState) -> &mut WorkAsyncSlot,
+        (work_gen, gid, initial): (u64, u64, GuardToken),
+        cx: &mut Cx,
+    ) -> bool {
+        let slot = slot_fn(&mut self.local.antseed_cockpit);
+        if slot.gen_id != gid {
+            return false;
+        }
+        slot.finish();
+        let valid = self.fetch_token.generation == work_gen
+            && self.work_guard(gid, false, cx) == Some(initial)
+            && self.service.snapshot().is_ok_and(|snap| {
+                WorkPosture::from_snapshot(&snap)
+                    == WorkPosture::from_session(self.session.read(cx))
+            });
+        if !valid {
+            self.local.antseed_cockpit.clear_running_action_note();
+            cx.notify();
+        }
+        valid
+    }
+
+    fn spawn_slot<T: Send + 'static>(
+        &mut self,
+        slot_fn: fn(&mut AntseedCockpitState) -> &mut WorkAsyncSlot,
+        gate: (Option<Instant>, bool, Option<bool>),
         work: impl FnOnce() -> T + Send + 'static,
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
-        if !self.is_visible || locked == Some(true) || self.break_ui_mode(cx) != BreakUiMode::Normal
-        {
+        let Some(token) = self.begin_antseed_slot(slot_fn, gate, cx) else {
             return;
-        }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let join = self
+            .service
+            .runtime_bridge()
+            .handle()
+            .spawn_blocking(move || (!flag.load(Ordering::Acquire)).then(work));
+        let abort = join.abort_handle();
         let s = slot_fn(&mut self.local.antseed_cockpit);
-        if !force && (s.is_active() || ttl.is_some_and(|t| t.elapsed() < COCKPIT_TTL)) {
-            return;
-        }
-        let gid = s.cancel();
         s.busy = true;
-        let abort = s.abort.clone();
-        let ok = spawn_blocking_guarded(
-            self,
-            cx,
-            &self.service,
-            &abort,
-            move |t, cx| t.work_guard(gid, false, cx),
-            move |f| (!f.load(Ordering::Acquire)).then(work),
-            move |t, out, cx| {
-                slot_fn(&mut t.local.antseed_cockpit).finish();
-                if let Some(v) = out.flatten() {
-                    apply(t, v, cx);
+        s.abort.arm(move || {
+            cancel.store(true, Ordering::Release);
+            abort.abort();
+        });
+        s.task = Some(cx.spawn(async move |weak, cx| {
+            let out = join.await.ok().flatten();
+            let _ = weak.update(cx, |t, cx| {
+                if t.finish_antseed_slot(slot_fn, token, cx) {
+                    if let Some(v) = out {
+                        apply(t, v, cx);
+                    }
                     cx.notify();
                 }
-            },
-        );
-        if !ok {
-            slot_fn(&mut self.local.antseed_cockpit).finish();
-        }
+            });
+        }));
     }
 
     pub(crate) fn refresh_antseed_runtime_async(
@@ -306,11 +375,10 @@ impl WorkWorkbenchView {
         if !self.is_visible || self.break_ui_mode(cx) != BreakUiMode::Normal {
             return;
         }
-        let svc = self.service.clone();
-        self.local.antseed_cockpit.action_note = Some((true, format!("Running {}…", req.action)));
+        let (svc, note) = (self.service.clone(), format!("Running {}…", req.action));
         self.spawn_slot(
             |c| &mut c.action_slot,
-            (None, true, None),
+            (None, true, Some(self.session.read(cx).locked)),
             move || svc.antseed_execute_owner_action(req),
             move |t, res, cx| {
                 match res {
@@ -330,11 +398,15 @@ impl WorkWorkbenchView {
                     }
                     Err(e) => t.local.antseed_cockpit.action_note = Some((false, e)),
                 }
-                let s = t.session.read(cx).clone();
-                t.refresh_antseed_cockpit_async(&s, true, cx);
+                let live = t.session.read(cx).clone();
+                t.refresh_antseed_runtime_async(&live, true, false, cx);
+                t.refresh_antseed_cockpit_async(&live, true, cx);
             },
             cx,
         );
+        if self.local.antseed_cockpit.action_slot.busy {
+            self.local.antseed_cockpit.action_note = Some((true, note));
+        }
         cx.notify();
     }
 
@@ -373,8 +445,8 @@ impl WorkWorkbenchView {
                 Err(detail) => {
                     t.local.antseed_cockpit.try_ask_outcome =
                         Some(AntseedTryAskOutcome::Failed { detail });
-                    let s = t.session.read(cx).clone();
-                    t.refresh_antseed_runtime_async(&s, true, false, cx);
+                    let live = t.session.read(cx).clone();
+                    t.refresh_antseed_runtime_async(&live, true, false, cx);
                 }
             },
             cx,
@@ -428,26 +500,50 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn pick_colony_join_file(&mut self, cx: &mut Cx) {
+        if self.active_tab != WorkTabId::Antseed {
+            return;
+        }
+        let gate = (None, true, Some(self.session.read(cx).locked));
+        let Some(token) = self.begin_antseed_slot(|c| &mut c.join_picker_slot, gate, cx) else {
+            return;
+        };
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("Select Antseed Colony Join (.command) file".into()),
         });
-        cx.spawn(async move |weak, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let res = read_colony_join_file(&path);
-            _ = weak.update(cx, |t, cx| match res {
-                Ok((body, name)) => t.import_join(&body, Some(name), cx),
-                Err(msg) => t.apply_colony_plan_result(Err(msg), cx),
+        let slot = &mut self.local.antseed_cockpit.join_picker_slot;
+        slot.busy = true;
+        slot.task = Some(cx.spawn(async move |weak, cx| {
+            let picked = rx.await;
+            let _ = weak.update(cx, |t, cx| {
+                if !t.finish_antseed_slot(|c| &mut c.join_picker_slot, token, cx) {
+                    return;
+                }
+                let Ok(Ok(paths)) = picked else {
+                    let msg = "Could not open the file picker. Try again.".into();
+                    t.local.antseed_cockpit.action_note = Some((false, msg));
+                    return cx.notify();
+                };
+                if let Some(path) = paths.and_then(|p| p.into_iter().next()) {
+                    t.spawn_slot(
+                        |c| &mut c.join_picker_slot,
+                        (None, true, None),
+                        move || read_colony_join_file(&path),
+                        |t, res, cx| match res {
+                            Ok((body, name)) => {
+                                t.import_join(&body, Some(name), cx);
+                            }
+                            Err(msg) => t.local.antseed_cockpit.action_note = Some((false, msg)),
+                        },
+                        cx,
+                    );
+                }
+                cx.notify();
             });
-        })
-        .detach();
+        }));
+        cx.notify();
     }
 
     pub(crate) fn update_colony_plan_quick(
@@ -476,6 +572,7 @@ impl WorkWorkbenchView {
         force: bool,
         cx: &mut Cx,
     ) {
+        self.reconcile_antseed_work_gen();
         self.refresh_antseed_runtime_async(s, force, force, cx);
         let Some(dir) = self.data_dir() else { return };
         let at = self.local.antseed_cockpit.ledger_checked_at;
@@ -500,6 +597,7 @@ impl WorkWorkbenchView {
         force: bool,
         cx: &mut Cx,
     ) {
+        self.reconcile_antseed_work_gen();
         let Some(dir) = self.data_dir() else { return };
         let at = self.local.antseed_cockpit.heatmap_checked_at;
         self.spawn_slot(

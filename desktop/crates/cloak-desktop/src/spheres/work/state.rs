@@ -1016,6 +1016,16 @@ impl WorkWorkbenchView {
         if self.local.bio_refresh_pending && self.active_tab == WorkTabId::Bio {
             self.on_science_updated(cx);
         }
+        #[cfg(feature = "pack-science-notebooks")]
+        if self.active_tab == WorkTabId::Bio
+            && self.is_visible
+            && matches!(self.local.bio, LiveLoadState::NotLoaded)
+            && !self.local.bio_slot.busy
+            && !self.session.read(cx).locked
+            && self.break_ui_mode(cx) == BreakUiMode::Normal
+        {
+            self.load_bio_state(cx);
+        }
         #[cfg(feature = "pack-work-markets")]
         if self.active_tab == WorkTabId::Taskmarket {
             self.ensure_taskmarket_inputs(w, cx);
@@ -2412,7 +2422,7 @@ impl WorkWorkbenchView {
         }
         match self.active_tab {
             WorkTabId::Overview => self.refresh_overview_heatmap_async(&sess, true, cx),
-            WorkTabId::Antseed => self.refresh_antseed_cockpit_async(&sess, true, cx),
+            WorkTabId::Antseed => return self.refresh_antseed_cockpit_async(&sess, true, cx),
             WorkTabId::Darkbloom => return self.refresh_darkbloom_state(cx),
             WorkTabId::Arkhai => return self.load_arkhai_snapshot(cx),
             WorkTabId::Bio => return self.load_bio_state(cx),

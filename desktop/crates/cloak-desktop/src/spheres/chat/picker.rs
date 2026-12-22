@@ -97,35 +97,62 @@ fn local_badge(m: &LocalPickerModel) -> &'static str {
     }
 }
 
-fn local_opts(t: &ConversationThread, models: &[LocalPickerModel]) -> Vec<Opt> {
-    models
-        .iter()
-        .map(|m| {
-            let sel = t.selected_route_id == "local"
-                && (t.selected_model_id.as_deref().is_some_and(|s| {
-                    s.eq_ignore_ascii_case(&m.model_id)
-                        || (!m.imported
-                            && !m.manifest_name.is_empty()
-                            && s.eq_ignore_ascii_case(&m.manifest_name))
-                }) || (t.selected_model_id.is_none()
-                    && !t.selected_model.trim().is_empty()
-                    && t.selected_model == m.display_name));
-            Opt {
-                id: format!("pick-local-{}", m.model_id),
-                lbl: format!(
-                    "{} · {}",
-                    Format::end_truncate(&m.display_name, 34),
-                    local_badge(m)
-                ),
-                sel,
-                route: "local",
-                mid: m.model_id.clone(),
-                name: m.display_name.clone(),
-                cloud: false,
-                tip: None,
+fn local_options(
+    t: &ConversationThread,
+    models: &[LocalPickerModel],
+    ok: bool,
+    ctx: &ChatCtx,
+    cx: &App,
+) -> AnyElement {
+    let expanded = ctx.ui.read(cx).s.show_model_catalog;
+    let mut choices = Vec::new();
+    let mut hidden = 0;
+    for m in models {
+        let sel = t.selected_route_id == "local"
+            && (t.selected_model_id.as_deref().is_some_and(|s| {
+                s.eq_ignore_ascii_case(&m.model_id)
+                    || (!m.imported
+                        && !m.manifest_name.is_empty()
+                        && s.eq_ignore_ascii_case(&m.manifest_name))
+            }) || (t.selected_model_id.is_none()
+                && !t.selected_model.trim().is_empty()
+                && t.selected_model == m.display_name));
+        if !sel && !m.installed && !m.running {
+            hidden += 1;
+            if !expanded {
+                continue;
             }
+        }
+        choices.push(Opt {
+            id: format!("pick-local-{}", m.model_id),
+            lbl: format!(
+                "{} · {}",
+                Format::end_truncate(&m.display_name, 34),
+                local_badge(m)
+            ),
+            sel,
+            route: "local",
+            mid: m.model_id.clone(),
+            name: m.display_name.clone(),
+            cloud: false,
+            tip: Some(m.display_name.clone()),
+        });
+    }
+    opt_bar(choices, ok, ctx)
+        .id("chat-picker-live-local-models")
+        .when(hidden > 0, |bar| {
+            let label = if expanded {
+                "Show fewer".to_owned()
+            } else {
+                format!("Browse models ({hidden})")
+            };
+            bar.child(
+                ctx.act("chat-picker-catalog", label, Btn::Ghost, move |c, _, cx| {
+                    c.ui_set(cx, |ui| ui.s.show_model_catalog = !expanded);
+                }),
+            )
         })
-        .collect()
+        .into_any_element()
 }
 
 fn pearl_opts(t: &ConversationThread, vc: &ChatViewCtx<'_>) -> Option<Vec<Opt>> {
@@ -182,9 +209,7 @@ fn route_models_el(
     cx: &App,
 ) -> AnyElement {
     match r.route_id {
-        "local" => opt_bar(local_opts(t, &vc.ws.local_models), ok, ctx)
-            .id("chat-picker-live-local-models")
-            .into_any_element(),
+        "local" => local_options(t, &vc.ws.local_models, ok, ctx, cx),
         "blackthorn" => {
             let live = vc.service.blackthorn_live_models();
             if live.is_empty() {
@@ -455,11 +480,28 @@ pub(crate) fn render_route_lock_banner(
     let ctx = vc.ctx();
     let inp = vc.ui.read(cx).excerpt_input.clone();
     let mid = t.pending_route_switch_model_id.clone();
+    let switching = t.pending_route_switch.is_some();
+    let id = t.id.clone();
+    let field = inp.clone();
+    let dismiss = ctx.act(
+        "chat-route-stay",
+        if switching { "Stay here" } else { "Dismiss" },
+        Btn::Ghost,
+        move |c, w, cx| {
+            c.service.workspace_dismiss_route_change(&id);
+            field.update(cx, |s, cx| s.set_value("", w, cx));
+            c.notify(cx);
+        },
+    );
     let mut col = UiSurface::col().id("chat-route-lock-banner").child(banner(
         NoticeTone::SecurityOrange,
-        "First-turn route lock protects your history",
+        if switching {
+            "Switch models?"
+        } else {
+            "Model unavailable"
+        },
         Some(prompt.clone()),
-        None,
+        Some(dismiss.into_any_element()),
         cx,
     ));
     if let Some((next_r, next_m)) = t.pending_route_switch.clone() {
@@ -467,7 +509,7 @@ pub(crate) fn render_route_lock_banner(
         let prev = t.id.clone();
         let go = ctx.act(
             "chat-route-lock-new-chat",
-            format!("Start a new chat on {next_m}"),
+            "New chat",
             Btn::Primary,
             move |c, w, cx| {
                 c.saved_work.update(cx, |e, cx| e.sync(w, cx));

@@ -2,6 +2,7 @@
 //! coding-agent wirers, Per-App Spending Caps, Hermes migration & Remote MCP leases,
 //! Secret Firewall, and Neural PII.
 
+mod coding_agents;
 mod spending;
 
 use super::break_ui::preview_remote_leases;
@@ -26,7 +27,9 @@ use cloak_core::remote_mcp::{
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
 use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::storage;
-use cloak_desktop_service::domains::boundless_sessions::cloud_route_compatibility_for_app;
+use cloak_desktop_service::domains::boundless_sessions::{
+    CloudAgentRoutingSnapshot, cloud_route_compatibility_for_app,
+};
 use cloak_desktop_service::domains::door_gateway::connected_apps::AppRuleEdit;
 use cloak_desktop_service::{
     ALL_CLOUD_ROUTES, DesktopService, LifecycleEvent, TRAY_CYCLE_CLOUD_ROUTES,
@@ -44,15 +47,6 @@ use std::path::Path;
 use uuid::Uuid;
 
 const LEASE_TTL: &[(u32, &str)] = &[(15, "15m"), (60, "1h"), (240, "4h"), (480, "8h")];
-const PRIORITY_AGENTS: &[(&str, &str, &str)] = &[
-    ("claude-code", "Claude Code CLI", "~/.claude/settings.json"),
-    ("claude-desktop", "Claude Desktop", "Code tab + Cloak MCP"),
-    ("pi", "Pi", "~/.pi/agent/models.json"),
-    ("omp", "Oh My Pi (omp)", "~/.omp/agent/models.yml"),
-    ("t3-desktop", "T3 Desktop", "Claude/Codex drivers + env"),
-    ("codex", "ChatGPT / Codex", "~/.codex/config.toml"),
-    ("antigravity", "Antigravity", "MCP + env profile"),
-];
 const CAP_PRESETS: &[(Option<u64>, &str)] = &[
     (None, "Std"),
     (Some(1_000_000), "$1"),
@@ -192,6 +186,20 @@ impl WorkspaceWindow {
                 t.sync_native_tray_state(cx);
             },
         );
+    }
+
+    fn dispatch_cloud_tool_change(
+        &self,
+        tid: &'static str,
+        route: DoorRoute,
+        ch: ToolChange,
+        reg: Option<(Uuid, Uuid)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(e) = self.service.cloud_routing_set_enabled(true, Some(route)) {
+            self.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
+        }
+        self.dispatch_tool_change(tid, ch, reg, cx);
     }
 
     fn dispatch_tool_change(
@@ -556,14 +564,14 @@ impl WorkspaceWindow {
             |t, cx| t.trigger_tool_scan_async(true, cx),
             cx,
         );
-        let wirer_hdr = PageHeader::new(format!(
-            "Coding-Agent Wirers ({} supported · + WSL2)",
-            tools.len()
-        ))
-        .compact()
-        .subtitle("Reversible config & env-profile wiring with owner-only backups and Context MCP.")
-        .right(scan_btn)
-        .render(cx);
+        let wirer_hdr = PageHeader::new(format!("Coding Agents ({} supported)", tools.len()))
+            .compact()
+            .subtitle(
+                "Local and cloud wiring, Context MCP, and per-app rules with reversible backups.",
+            )
+            .right(scan_btn)
+            .render(cx);
+        let cloud = self.service.cloud_routing_snapshot();
         let share_card = self.render_connected_apps_share_card(cx).into_any_element();
         let backup = ledger_backup_row(self.service.clone(), can_mut, App::reveal_path, cx);
         let boundless = if can_mut {
@@ -577,6 +585,11 @@ impl WorkspaceWindow {
         } else {
             Vec::new()
         };
+        let (unconn, agent_rows) =
+            self.coding_agent_rows(ui, tools, &cloud, (stamp, can_mut, paused), cx);
+        let batch_route = cloud.selected_route;
+        let batch_lbl = cloud.route_label.clone();
+        let batch_dis = !can_mut || ui.slot(Slot::Wire).busy || cloud.blocked || stamp.offline;
         let mut page = FormPageBuilder::new("apps-rules-scroll")
             .gap(12.)
             .bare_section("apps-incognito-hero", cx)
@@ -597,26 +610,12 @@ impl WorkspaceWindow {
             })
             .section_sub(
                 "apps-quick-connect-cloud-card",
-                "Quick Connect · Coding Agents",
-                concat!(
-                    "Connect Claude Code, Claude Desktop, Pi, Oh My Pi, T3 Desktop, ChatGPT/Codex, ",
-                    "or Antigravity to Boundless or any cloud provider — toggleable from the top menu bar."
-                ),
+                "Cloud Routing",
+                "Route connected coding agents through Boundless or any cloud provider, with Tor and daily caps.",
                 cx,
             );
-        page = self.add_quick_connect(page, ui, tools, (stamp, can_mut), window, cx)
-            .standalone(backup, cx)
-            .standalone(share_card, cx)
-            .section_sub("apps-hermes-10x-card", "Hermes Agent · Migration & Remote MCP",
-                "Comment-preserving config.yaml wiring, $0 local auxiliary split, and bounded persistent remote leases.", cx);
         page = self
-            .add_hermes(
-                page,
-                ui,
-                (stamp, paused, port, mode == BreakUiMode::WorstCase, can_mut),
-                leases,
-                cx,
-            )
+            .add_quick_connect(page, ui, &cloud, (stamp, can_mut), window, cx)
             .standalone(wirer_hdr, cx)
             .when(!boundless.is_empty(), |b| {
                 b.bare_section("apps-boundless-task-sessions", cx)
@@ -628,14 +627,60 @@ impl WorkspaceWindow {
             )
             .bare_section("apps-14-wirers-group", cx)
             .empty_fallback("No coding tools detected on PATH yet.")
-            .rows(self.wirer_rows(ui, tools, can_mut, paused, cx));
+            .when(!unconn.is_empty(), |b| {
+                let act = (
+                    "qc-connect-all-btn",
+                    format!("Connect All {} Detected to {batch_lbl}", unconn.len()),
+                    Btn::Primary,
+                    batch_dis,
+                );
+                b.view_action(
+                    "One-click batch setup",
+                    format!("Wires detected coding agents to {batch_lbl} with reversible backups."),
+                    act,
+                    move |t, cx| {
+                        let ids = unconn.clone();
+                        t.run_wire_op(
+                            "connecting detected coding agents",
+                            None,
+                            true,
+                            move |s, g, p, port| {
+                                execute_batch_cloud_connect(&s, g, ids, batch_route, &p, port)
+                            },
+                            cx,
+                        );
+                    },
+                    cx,
+                )
+            })
+            .rows(agent_rows);
         page = self
             .add_per_app_spending(page, ui, tools, (stamp, can_mut), window, cx)
+            .standalone(backup, cx)
+            .standalone(share_card, cx)
+            .section_sub(
+                "apps-hermes-10x-card",
+                "Hermes Agent · Migration & Remote MCP",
+                "Comment-preserving config.yaml wiring, $0 local auxiliary split, and bounded persistent remote leases.",
+                cx,
+            );
+        page = self
+            .add_hermes(
+                page,
+                ui,
+                (stamp, paused, port, mode == BreakUiMode::WorstCase, can_mut),
+                leases,
+                cx,
+            )
             .when_some(store_notice(&ui.firewall_policy_error, normal, cx), |b, n| {
                 b.standalone(n, cx)
             })
-            .section_sub("apps-firewall-neural-group", "Secret Firewall & Neural PII",
-                "Automatic secret blocking and reversible local PII masking before requests leave this device.", cx);
+            .section_sub(
+                "apps-firewall-neural-group",
+                "Secret Firewall & Neural PII",
+                "Automatic secret blocking and reversible local PII masking before requests leave this device.",
+                cx,
+            );
         self.add_firewall(page, ui, stamp, can_mut, cx)
             .finish_scroll(cx)
     }
@@ -920,17 +965,12 @@ impl WorkspaceWindow {
         &self,
         mut b: FormPageBuilder,
         ui: &AppsUiState,
-        tools: &[CodingToolUiRow],
+        cloud: &CloudAgentRoutingSnapshot,
         (stamp, can_mut): (AppsPostureStamp, bool),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> FormPageBuilder {
-        let cloud = self.service.cloud_routing_snapshot();
-        let (route, r_lbl, w_busy) = (
-            cloud.selected_route,
-            cloud.route_label.clone(),
-            ui.slot(Slot::Wire).busy,
-        );
+        let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
         let status = if stamp.offline {
             "Offline Session active — cloud routing disabled".to_owned()
         } else if cloud.enabled {
@@ -1078,7 +1118,7 @@ impl WorkspaceWindow {
         );
         b = b
             .sub(format!("Cloud Routing · {r_lbl}"), status, hdr_ctrl, cx)
-            .when_some(spending::quick_connect_policy_banner(&cloud, cx), |b, n| {
+            .when_some(spending::quick_connect_policy_banner(cloud, cx), |b, n| {
                 b.row(n)
             })
             .row(prov_row)
@@ -1108,232 +1148,7 @@ impl WorkspaceWindow {
                 cx,
             );
         }
-        let mut unconn = Vec::new();
-        for &(tid, name, hint) in PRIORITY_AGENTS {
-            let row = tools.iter().find(|t| t.id == tid);
-            let (det, wired, reg) = (
-                row.is_some_and(|r| r.detected),
-                row.is_some_and(|r| r.wired),
-                row.and_then(|r| r.registration),
-            );
-            let compat = cloud_route_compatibility_for_app(tid, route);
-            let alt = compat.suggested_alternatives.first().copied();
-            let target = if compat.compatible {
-                cloud_route_effective_for_tool(tid, route)
-            } else {
-                alt.unwrap_or(route)
-            };
-            let t_lbl = cloud_route_short_label(target);
-            let matched = wired
-                && compat.compatible
-                && row.is_some_and(|r| {
-                    !r.per_app_local_only && !r.per_app_paused && r.configured_route == Some(target)
-                });
-            if det && !wired && compat.compatible {
-                unconn.push(tid);
-            }
-            let mut detail = row
-                .filter(|r| r.detected)
-                .map(|r| Format::middle_truncate(&r.path, 42))
-                .unwrap_or_else(|| hint.to_owned());
-            if let Some(reason) = compat.reason.as_deref() {
-                detail.push_str(&format!(" · {reason}"));
-            }
-            if let Some(cap) = row.and_then(|r| r.daily_limit_micro_usd) {
-                detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
-            }
-            let (pl, pt) = match (compat.compatible, matched, wired, det) {
-                (false, ..) => ("Incompatible", NoticeTone::SecurityOrange),
-                (true, true, ..) => (t_lbl, NoticeTone::LiveGreen),
-                (true, _, true, _) => ("Wired", NoticeTone::InfoBlue),
-                (true, _, _, true) => ("Detected", NoticeTone::Neutral),
-                _ => ("Not installed", NoticeTone::Neutral),
-            };
-            let act: AnyElement = if matched {
-                StatusPill::label("Connected", NoticeTone::LiveGreen, cx).into_any_element()
-            } else {
-                let (id, lbl, k, ch, chosen_route) = if wired {
-                    (
-                        format!("qc-switch-{tid}"),
-                        format!("Use {t_lbl}"),
-                        Btn::active_kind(compat.compatible),
-                        ToolChange::SwitchRoute { route: target },
-                        target,
-                    )
-                } else {
-                    let l = if !compat.compatible {
-                        format!("Connect via {t_lbl}")
-                    } else {
-                        Format::pick(
-                            ui.wire_tool == Some(tid),
-                            "Connecting…",
-                            Format::pick(det, "Connect", "Wire Config"),
-                        )
-                        .into()
-                    };
-                    (
-                        format!("qc-connect-{tid}"),
-                        l,
-                        Btn::active_kind(det && compat.compatible),
-                        ToolChange::WireCloud {
-                            route: target,
-                            daily_cap: None,
-                        },
-                        target,
-                    )
-                };
-                Btn::view(
-                    id,
-                    lbl,
-                    k,
-                    !can_mut || w_busy || cloud.blocked || (!compat.compatible && alt.is_none()),
-                    move |t, cx| {
-                        if let Err(e) = t
-                            .service
-                            .cloud_routing_set_enabled(true, Some(chosen_route))
-                        {
-                            t.apps_note(NoticeTone::SecurityOrange, e.to_string(), cx);
-                        }
-                        t.dispatch_tool_change(tid, ch.clone(), reg, cx);
-                    },
-                    cx,
-                )
-                .into_any_element()
-            };
-            b = b.sub(
-                name,
-                detail,
-                Btn::pair(StatusPill::label(pl, pt, cx), act).gap_2(),
-                cx,
-            );
-        }
-        if !unconn.is_empty() {
-            let act = (
-                "qc-connect-all-btn",
-                format!("Connect All {} Detected to {r_lbl}", unconn.len()),
-                Btn::Primary,
-                !can_mut || w_busy || cloud.blocked,
-            );
-            b = b.view_action("One-click batch setup",
-                "Wires all detected coding agents with reversible backups and pins them to the menu bar.", act,
-                move |t, cx| {
-                    let ids = unconn.clone();
-                    t.run_wire_op("connecting detected coding agents", None, true,
-                        move |s, g, p, port| execute_batch_cloud_connect(&s, g, ids, route, &p, port), cx);
-                }, cx);
-        }
         b
-    }
-
-    fn wirer_rows(
-        &self,
-        ui: &AppsUiState,
-        tools: &[CodingToolUiRow],
-        can_mut: bool,
-        paused: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mode = self.break_ui_mode(cx);
-        let vis = match mode {
-            BreakUiMode::Empty => &[][..],
-            BreakUiMode::One => &tools[..tools.len().min(1)],
-            _ => tools,
-        };
-        let (worst, w_busy) = (mode == BreakUiMode::WorstCase, ui.slot(Slot::Wire).busy);
-        vis.iter()
-            .enumerate()
-            .map(|(i, tool)| {
-                let (tid, reg) = (tool.id, tool.registration);
-                let (dis_w, exp) = (
-                    !can_mut || w_busy || tool.wsl,
-                    ui.expanded_tool_preflight == Some(tid),
-                );
-                let w_lbl = Format::pick(
-                    ui.wire_tool == Some(tid),
-                    "Working…",
-                    Format::pick(tool.wired, "Unwire", "Wire"),
-                );
-                let changes = [
-                    ("wire", w_lbl, ToolChange::Wire(!tool.wired, None)),
-                    (
-                        "mcp-wire",
-                        Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
-                        ToolChange::ContextMcp(!tool.context_mcp_wired),
-                    ),
-                    (
-                        "rule-local",
-                        Format::pick(tool.per_app_local_only, "Use Global Rule", "Local Only"),
-                        ToolChange::Rule(AppRuleEdit::LocalOnly(!tool.per_app_local_only)),
-                    ),
-                    (
-                        "rule-pause",
-                        Format::pick(tool.per_app_paused, "Resume", "Pause"),
-                        ToolChange::Rule(AppRuleEdit::Pause(!tool.per_app_paused)),
-                    ),
-                ];
-                let ctrl = UiSurface::row_wrap()
-                    .gap_1()
-                    .children(changes.into_iter().map(|(pfx, lbl, ch)| {
-                        let needs =
-                            matches!(ch, ToolChange::Rule(_)) && (reg.is_none() || tool.removed);
-                        let pg = paused && matches!(ch, ToolChange::Rule(AppRuleEdit::Pause(_)));
-                        Btn::view(
-                            format!("{pfx}-btn-{tid}"),
-                            lbl,
-                            Btn::Ghost,
-                            dis_w || needs || pg,
-                            move |t, cx| t.dispatch_tool_change(tid, ch.clone(), reg, cx),
-                            cx,
-                        )
-                        .when(pg, |b| {
-                            b.tooltip("Resume Connected Apps above before changing per-app pause.")
-                        })
-                    }))
-                    .when(tool.unsaved, |r| {
-                        r.child(Btn::v_primary(
-                            format!("app-save-retry-{tid}"),
-                            "Retry",
-                            dis_w,
-                            move |t, cx| {
-                                t.dispatch_tool_change(
-                                    tid,
-                                    ToolChange::Rule(AppRuleEdit::Retry),
-                                    reg,
-                                    cx,
-                                )
-                            },
-                            cx,
-                        ))
-                    })
-                    .child(Btn::v_ghost(
-                        format!("tool-preflight-btn-{tid}"),
-                        Format::pick(exp, "Hide Diff", "Diff"),
-                        move |t, cx| {
-                            t.update_apps_ui(cx, |st| {
-                                st.expanded_tool_preflight =
-                                    (st.expanded_tool_preflight != Some(tid)).then_some(tid)
-                            })
-                        },
-                        cx,
-                    ));
-                v_flex()
-                    .child(Row::sub(
-                        format!("{}{}", tool.name, Format::pick(tool.wired, " · Wired", "")),
-                        tool.subtitle(worst && i == 0),
-                        ctrl,
-                        cx,
-                    ))
-                    .when(exp, |el| {
-                        let s = if tool.preflight_summary.is_empty() {
-                            "Click Scan PATH (Read-Only) to inspect target config paths.".to_owned()
-                        } else {
-                            tool.preflight_summary.clone()
-                        };
-                        el.child(UiSurface::padded(UiSurface::inset_text(s, true, cx)))
-                    })
-                    .into_any_element()
-            })
-            .collect()
     }
 
     fn add_firewall(

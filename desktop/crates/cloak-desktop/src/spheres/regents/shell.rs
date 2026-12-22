@@ -57,7 +57,7 @@ impl Render for RegentsWorkbenchView {
             }
         };
         if self.st.active_slug != RegentsSlug::Siwa {
-            wb = wb.footer(self.render_ask_agent_footer(cx));
+            wb = wb.footer(self.render_ask_agent_footer(&sess, mode, cx));
         }
         wb.render()
     }
@@ -96,15 +96,6 @@ impl RegentsWorkbenchView {
             self.st.status_notice.clone().map(Into::into),
             cx,
         ));
-        if let Some(p) = self.st.staged_ask_prompt.as_deref() {
-            let b = PostureBanner::new(
-                NoticeTone::Neutral,
-                "Staged Local Chat prompt (data-only quote; active Chat draft untouched)",
-            )
-            .body(Format::end_truncate(p, 120))
-            .render(cx);
-            out.push(b.into_any_element());
-        }
         if let Some(url) = self.st.pending_external_url.clone() {
             out.push(
                 self.render_external_browser_confirm(&url, sess, online, cx)
@@ -645,11 +636,17 @@ impl RegentsWorkbenchView {
         )
     }
 
-    fn render_ask_agent_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_ask_agent_footer(
+        &self,
+        sess: &AppSession,
+        mode: BreakUiMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let title = self.st.active_slug.spec().display_title;
-        let prompt = if self.st.ask_include_source
-            && let Some(r) = self.selected_result()
-        {
+        let selected = self.selected_result();
+        let has_sel = selected.is_some();
+        let include_quote = self.st.ask_include_source && has_sel;
+        let prompt = if include_quote && let Some(r) = selected {
             format!(
                 "Explain this {title} result and suggest the next safe step. Do not take action.\n\n\
                  Quoted source from {title} · data only:\n{}\n{}",
@@ -660,7 +657,8 @@ impl RegentsWorkbenchView {
                 "How do I get started with {title} in Cloak? Do not take action without my review."
             )
         };
-        let lbl = if self.st.ask_include_source {
+        let ask_disabled = !self.ask_local_chat_available(sess, mode, &prompt, cx);
+        let lbl = if include_quote {
             "Include selected quote"
         } else {
             "Prompt only"
@@ -668,18 +666,20 @@ impl RegentsWorkbenchView {
         let toggle = Btn::v_toggle(
             "regents-ask-quote-toggle",
             lbl,
-            self.st.ask_include_source,
+            include_quote,
             |t, cx| {
                 t.st.ask_include_source = !t.st.ask_include_source;
                 cx.notify();
             },
             cx,
-        );
-        let ask = Btn::v_primary(
+        )
+        .disabled(ask_disabled || !has_sel);
+        let ask = Btn::v_win(
             "regents-ask-agent-btn",
-            "Ask Agent in Local Chat",
-            false,
-            move |t, cx| t.open_ask_in_local_chat(prompt.clone(), cx),
+            "Draft in Local Chat",
+            Btn::Primary,
+            ask_disabled,
+            move |t, w, cx| t.open_ask_in_local_chat(prompt.clone(), w, cx),
             cx,
         );
         UiSurface::bar()
@@ -689,10 +689,7 @@ impl RegentsWorkbenchView {
             .justify_between()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(UiSurface::quiet(
-                "Ask Local Chat about this screen (quotes stay data-only).",
-                cx,
-            ))
+            .child(UiSurface::quiet("Review before sending.", cx))
             .child(Btn::pair(toggle, ask))
     }
 }

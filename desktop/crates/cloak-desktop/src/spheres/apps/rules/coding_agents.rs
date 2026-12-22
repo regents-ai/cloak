@@ -1,0 +1,327 @@
+//! Coding agent connection rows, details and the per-tool actions they expose.
+
+use super::*;
+
+const PRIORITY_TOOL_IDS: &[&str] = &[
+    "claude-code",
+    "claude-desktop",
+    "pi",
+    "omp",
+    "t3-desktop",
+    "codex",
+    "antigravity",
+];
+fn tool_sort_key(tool: &CodingToolUiRow, orig_idx: usize) -> (u8, usize, usize) {
+    let bucket = if tool.wired {
+        0
+    } else if tool.detected {
+        1
+    } else {
+        2
+    };
+    let prio = PRIORITY_TOOL_IDS
+        .iter()
+        .position(|&id| id == tool.id)
+        .unwrap_or(PRIORITY_TOOL_IDS.len());
+    (bucket, prio, orig_idx)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolPrimary {
+    Wire,
+    CloudConnect,
+    SwitchRoute,
+    Resume,
+}
+
+impl WorkspaceWindow {
+    pub(super) fn coding_agent_rows(
+        &self,
+        ui: &AppsUiState,
+        tools: &[CodingToolUiRow],
+        cloud: &CloudAgentRoutingSnapshot,
+        (stamp, can_mut, paused): (AppsPostureStamp, bool, bool),
+        cx: &mut Context<Self>,
+    ) -> (Vec<&'static str>, Vec<AnyElement>) {
+        let mode = self.break_ui_mode(cx);
+        let mut ordered: Vec<&CodingToolUiRow> = if mode == BreakUiMode::Empty {
+            Vec::new()
+        } else {
+            let mut indexed: Vec<(usize, &CodingToolUiRow)> = tools.iter().enumerate().collect();
+            indexed.sort_by_key(|&(idx, tool)| tool_sort_key(tool, idx));
+            indexed.into_iter().map(|(_, tool)| tool).collect()
+        };
+        if mode == BreakUiMode::One {
+            ordered.truncate(1);
+        }
+        let (worst, route) = (mode == BreakUiMode::WorstCase, cloud.selected_route);
+        let unconn: Vec<&'static str> = ordered
+            .iter()
+            .filter(|t| {
+                t.detected
+                    && !t.wired
+                    && !t.wsl
+                    && t.id != "hermes"
+                    && cloud_route_compatibility_for_app(t.id, route).compatible
+            })
+            .map(|t| t.id)
+            .collect();
+        let rows = ordered
+            .into_iter()
+            .enumerate()
+            .map(|(i, tool)| {
+                self.coding_agent_row(
+                    ui,
+                    tool,
+                    cloud,
+                    (stamp, can_mut, paused, worst && i == 0),
+                    cx,
+                )
+            })
+            .collect();
+        (unconn, rows)
+    }
+
+    fn coding_agent_row(
+        &self,
+        ui: &AppsUiState,
+        tool: &CodingToolUiRow,
+        cloud: &CloudAgentRoutingSnapshot,
+        (stamp, can_mut, paused, worst_first): (AppsPostureStamp, bool, bool, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (tid, reg, route) = (tool.id, tool.registration, cloud.selected_route);
+        let (dis_w, exp) = (
+            !can_mut || ui.slot(Slot::Wire).busy || tool.wsl,
+            ui.expanded_tool_preflight == Some(tid),
+        );
+        let compat = cloud_route_compatibility_for_app(tid, route);
+        let alt = compat.suggested_alternatives.first().copied();
+        let target = if compat.compatible {
+            cloud_route_effective_for_tool(tid, route)
+        } else {
+            alt.unwrap_or(route)
+        };
+        let t_lbl = cloud_route_short_label(target);
+        let cloud_ready = tid != "hermes" && cloud.enabled && !cloud.blocked && !stamp.offline;
+        let cloud_matched = tool.wired
+            && compat.compatible
+            && !tool.per_app_local_only
+            && !tool.per_app_paused
+            && tool.configured_route == Some(target);
+        let (pill_lbl, pill_tone) = if tool.removed {
+            ("Removed", NoticeTone::SecurityOrange)
+        } else if tool.per_app_paused {
+            ("Paused", NoticeTone::SecurityOrange)
+        } else if tool.wired && tool.per_app_local_only {
+            ("Local only", NoticeTone::InfoBlue)
+        } else if tool.wired && cloud_ready && !compat.compatible {
+            ("Incompatible", NoticeTone::SecurityOrange)
+        } else if tool.wired && cloud_ready && cloud_matched {
+            (t_lbl, NoticeTone::LiveGreen)
+        } else if tool.wired {
+            match tool.configured_route.filter(|r| *r != DoorRoute::Local) {
+                Some(r) => (cloud_route_short_label(r), NoticeTone::InfoBlue),
+                None => ("Connected", NoticeTone::LiveGreen),
+            }
+        } else if tool.detected {
+            ("Detected", NoticeTone::Neutral)
+        } else {
+            ("Not installed", NoticeTone::Neutral)
+        };
+        let mut detail = tool.subtitle(worst_first);
+        if cloud_ready
+            && !compat.compatible
+            && let Some(reason) = compat.reason.as_deref()
+        {
+            detail.push_str(&format!(" · {reason}"));
+        }
+        if let Some(cap) = tool.daily_limit_micro_usd {
+            detail.push_str(&format!(" · {}/day cap", format_micro_usd(cap)));
+        }
+        let busy_this = ui.wire_tool == Some(tid);
+        let (primary_kind, p_id, p_lbl, p_kind, p_dis, p_cloud, p_ch) =
+            if !tool.wired && cloud_ready {
+                let lbl = if busy_this {
+                    "Connecting…".into()
+                } else if !compat.compatible {
+                    format!("Connect via {t_lbl}")
+                } else {
+                    Format::pick(tool.detected, "Connect", "Wire Config").into()
+                };
+                (
+                    ToolPrimary::CloudConnect,
+                    format!("qc-connect-{tid}"),
+                    lbl,
+                    Btn::active_kind(tool.detected && compat.compatible),
+                    dis_w || (!compat.compatible && alt.is_none()),
+                    Some(target),
+                    ToolChange::WireCloud {
+                        route: target,
+                        daily_cap: None,
+                    },
+                )
+            } else if !tool.wired {
+                let lbl = Format::pick(
+                    busy_this,
+                    "Working…",
+                    Format::pick(tool.detected, "Connect", "Wire Config"),
+                );
+                (
+                    ToolPrimary::Wire,
+                    format!("wire-btn-{tid}"),
+                    lbl.into(),
+                    Btn::active_kind(tool.detected),
+                    dis_w,
+                    None,
+                    ToolChange::Wire(true, None),
+                )
+            } else if tool.per_app_paused && !paused && reg.is_some() && !tool.removed {
+                (
+                    ToolPrimary::Resume,
+                    format!("rule-pause-btn-{tid}"),
+                    "Resume".into(),
+                    Btn::Primary,
+                    dis_w,
+                    None,
+                    ToolChange::Rule(AppRuleEdit::Pause(false)),
+                )
+            } else if cloud_ready && !cloud_matched && reg.is_some() && !tool.removed {
+                (
+                    ToolPrimary::SwitchRoute,
+                    format!("qc-switch-{tid}"),
+                    format!("Use {t_lbl}"),
+                    Btn::active_kind(compat.compatible),
+                    dis_w || (!compat.compatible && alt.is_none()),
+                    Some(target),
+                    ToolChange::SwitchRoute { route: target },
+                )
+            } else {
+                (
+                    ToolPrimary::Wire,
+                    format!("wire-btn-{tid}"),
+                    Format::pick(busy_this, "Working…", "Disconnect").into(),
+                    Btn::Ghost,
+                    dis_w,
+                    None,
+                    ToolChange::Wire(false, None),
+                )
+            };
+        let primary_btn = Btn::view(
+            p_id,
+            p_lbl,
+            p_kind,
+            p_dis,
+            move |t, cx| match p_cloud {
+                Some(r) => t.dispatch_cloud_tool_change(tid, r, p_ch.clone(), reg, cx),
+                None => t.dispatch_tool_change(tid, p_ch.clone(), reg, cx),
+            },
+            cx,
+        );
+        let ctrl = UiSurface::row_wrap()
+            .gap_1p5()
+            .child(StatusPill::label(pill_lbl, pill_tone, cx))
+            .child(primary_btn)
+            .when(tool.unsaved, |r| {
+                r.child(Btn::v_primary(
+                    format!("app-save-retry-{tid}"),
+                    "Retry",
+                    dis_w,
+                    move |t, cx| {
+                        t.dispatch_tool_change(tid, ToolChange::Rule(AppRuleEdit::Retry), reg, cx)
+                    },
+                    cx,
+                ))
+            })
+            .child(
+                Btn::v_ghost(
+                    format!("tool-preflight-btn-{tid}"),
+                    Format::pick(exp, "Less", "More"),
+                    move |t, cx| {
+                        t.update_apps_ui(cx, |st| {
+                            st.expanded_tool_preflight =
+                                (st.expanded_tool_preflight != Some(tid)).then_some(tid)
+                        })
+                    },
+                    cx,
+                )
+                .aria_expanded(exp),
+            );
+        v_flex()
+            .child(Row::sub(tool.name, detail, ctrl, cx))
+            .when(exp, |el| {
+                let needs_reg = reg.is_none() || tool.removed;
+                let secondary = [
+                    (primary_kind != ToolPrimary::Wire).then(|| {
+                        let lbl = Format::pick(
+                            busy_this,
+                            "Working…",
+                            Format::pick(tool.wired, "Disconnect", "Wire Local"),
+                        );
+                        (
+                            "wire",
+                            lbl,
+                            false,
+                            ToolChange::Wire(!tool.wired, None),
+                            None,
+                        )
+                    }),
+                    Some((
+                        "mcp-wire",
+                        Format::pick(tool.context_mcp_wired, "MCP On", "MCP Off"),
+                        false,
+                        ToolChange::ContextMcp(!tool.context_mcp_wired),
+                        None,
+                    )),
+                    Some((
+                        "rule-local",
+                        Format::pick(tool.per_app_local_only, "Use Global Rule", "Local Only"),
+                        needs_reg,
+                        ToolChange::Rule(AppRuleEdit::LocalOnly(!tool.per_app_local_only)),
+                        None,
+                    )),
+                    (primary_kind != ToolPrimary::Resume).then(|| {
+                        (
+                            "rule-pause",
+                            Format::pick(tool.per_app_paused, "Resume", "Pause"),
+                            needs_reg || paused,
+                            ToolChange::Rule(AppRuleEdit::Pause(!tool.per_app_paused)),
+                            paused.then_some(
+                                "Resume Connected Apps above before changing per-app pause.",
+                            ),
+                        )
+                    }),
+                ];
+                let more_bar =
+                    UiSurface::row_wrap()
+                        .gap_1()
+                        .children(secondary.into_iter().flatten().map(
+                            |(pfx, lbl, extra_dis, ch, tip)| {
+                                Btn::view(
+                                    format!("{pfx}-btn-{tid}"),
+                                    lbl,
+                                    Btn::Ghost,
+                                    dis_w || extra_dis,
+                                    move |t, cx| t.dispatch_tool_change(tid, ch.clone(), reg, cx),
+                                    cx,
+                                )
+                                .when_some(tip, |b, msg| b.tooltip(msg))
+                            },
+                        ));
+                let s = if tool.preflight_summary.is_empty() {
+                    "Click Scan PATH (Read-Only) to inspect target config paths.".to_owned()
+                } else {
+                    tool.preflight_summary.clone()
+                };
+                el.child(
+                    v_flex()
+                        .px_3()
+                        .pb_2p5()
+                        .gap_2()
+                        .child(more_bar)
+                        .child(UiSurface::inset_text(s, true, cx)),
+                )
+            })
+            .into_any_element()
+    }
+}

@@ -3117,7 +3117,7 @@ impl DesktopService {
         draft_text: &str,
     ) -> WorkspaceAgentSnapshot {
         let _ = refresh_local_models(&self.inner, false);
-        let mut g = self.lock_inner();
+        let g = self.lock_inner();
         if g.meta.locked {
             return g.workspace_agent.snapshot(g.meta.policy_epoch);
         }
@@ -3162,6 +3162,34 @@ impl DesktopService {
             ),
         );
 
+        self.activate_isolated_draft(g, t)
+    }
+
+    /// Open a quoted source for review without sending it or carrying over other conversations.
+    pub fn workspace_open_local_draft(&self, title: &str, draft: &str) -> Option<String> {
+        let g = self.lock_inner();
+        if g.meta.locked {
+            return None;
+        }
+        let mut t = local_locked_thread(
+            title,
+            ChatMode::Ask,
+            g.workspace_agent.default_saved(),
+            g.workspace_agent.resolve_default_local_model_choice(),
+            "Local only",
+        );
+        t.exclude_personal_context = true;
+        t.draft = draft.to_owned();
+        let id = t.id.clone();
+        self.activate_isolated_draft(g, t);
+        Some(id)
+    }
+
+    fn activate_isolated_draft<'a>(
+        &'a self,
+        mut g: ChatGuard<'a>,
+        t: ConversationThread,
+    ) -> WorkspaceAgentSnapshot {
         let insert_ix = g
             .workspace_agent
             .threads
@@ -3717,14 +3745,8 @@ impl DesktopService {
                     } else {
                         chosen.display_name.as_str()
                     };
-                    let locked_label = if locked.model_name.trim().is_empty() {
-                        "On this device"
-                    } else {
-                        locked.model_name.as_str()
-                    };
                     t.route_change_prompt = Some(format!(
-                        "This thread is locked to {locked_label} ({}). Start a new chat on {} without forwarding prior history.",
-                        locked.privacy_label, target_label
+                        "Start a new chat with {target_label}. Your history stays here."
                     ));
                     t.pending_route_switch = Some((route_id.to_owned(), target_label.to_owned()));
                     t.pending_route_switch_model_id = chosen.model_id.clone();
@@ -3749,6 +3771,18 @@ impl DesktopService {
         drop(g);
         self.dispose_opt_agent_session(displaced);
         snap
+    }
+
+    pub fn workspace_dismiss_route_change(&self, thread_id: &str) {
+        let mut g = self.lock_inner();
+        if let Some(t) = g
+            .workspace_agent
+            .active_thread_mut()
+            .filter(|t| t.id == thread_id)
+        {
+            t.clear_route_switch_prompt();
+            broadcast_workspace_update(&mut g, Some(thread_id.to_owned()));
+        }
     }
 
     /// Starts a fresh chat on a new route with ONLY an explicit user-reviewed excerpt (`PRD §4.1`).

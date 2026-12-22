@@ -555,6 +555,7 @@ impl ChatCtx {
         }
         self.ui_set(cx, |u| {
             u.s.picker_open = open;
+            u.s.show_model_catalog = false;
             u.s.compact_controls_open = false;
         });
     }
@@ -895,6 +896,7 @@ pub(crate) struct ChatSessionUi {
     pub folder_picker_open: bool,
     pub compact_controls_open: bool,
     pub picker_open: bool,
+    pub show_model_catalog: bool,
     pub show_model_import: bool,
     pub show_model_source: bool,
     pub model_import_gen: u64,
@@ -946,7 +948,7 @@ impl ChatUiState {
             search: SearchCache::default(),
             rename_input: inp("Rename conversation...", InputCap::NAME),
             folder_input: inp("Choose a project folder…", InputCap::PATH),
-            excerpt_input: inp("Optional reviewed excerpt for the new chat...", 8_192),
+            excerpt_input: inp("Include an excerpt (optional)", 1_200),
             model_import_input: inp("Choose a .gguf model file or MLX folder…", InputCap::PATH),
             boundless_cap_input: inp("Custom 1h USD (e.g. 15.00)", 32),
             sidebar_open: true,
