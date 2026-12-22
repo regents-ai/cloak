@@ -271,8 +271,8 @@ frontier_profiles! {
         | { context_window_tokens: 32_768, supports_vision: true,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low), apple_silicon_only: true };
     QWEN35_4B_GGUF_ID => "Qwen 3.5 4B (Fast + Vision)" | "qwen35"
-        | (8, 8) | (4.2, 3.1) | "llama.cpp (b13468)"
-        | { manifest_name: QWEN35_4B_VMLX_ID, context_window_tokens: 32_768, supports_vision: true,
+        | (8, 8) | (4.2, 3.41) | "llama.cpp (b13468 + libmtmd)"
+        | { context_window_tokens: 32_768, supports_vision: true,
             default_reasoning_effort: Some(ReasoningEffortLevel::Low) };
     QWEN38_FLASH_NEXT_2L_ID => "Qwen 3.8 Flash Next (64 GB+)" | "qwen38-flash-next"
         | (64, 64) | (48.0, 70.5) | "vmlx-swift (MLXVLM + MTP)"
@@ -481,6 +481,80 @@ pub fn recommend_for_hardware_tier(
         featured_frontier_ids,
         rationale,
     }
+}
+
+/// Single authoritative host-runnability check shared by Local Models catalog filtering and
+/// hardware recommendations.
+///
+/// Hides Apple-Silicon-only MLX / vMLX entries (including `qwen35-4b-vmlx`, `qwen38-27b-vmlx`,
+/// `qwen38-27b`, `qwen38-flash-next-*`, `nemotron-cascade-3-30b-mlx-4bit`, and MLX abliterated
+/// checkpoints) on Windows, Linux, and Intel macOS until a qualified GGUF variant exists.
+pub fn is_model_runnable_on_host(id: &str, engine: &str, is_apple_silicon: bool) -> bool {
+    if is_apple_silicon {
+        return true;
+    }
+    if frontier_model_by_id(id).is_some_and(|p| p.apple_silicon_only) {
+        return false;
+    }
+    let lower_id = id.to_ascii_lowercase();
+    if matches!(
+        lower_id.as_str(),
+        "qwen35-4b-vmlx" | "qwen38-27b" | "qwen38-27b-vmlx"
+    ) || lower_id.ends_with("-mlx")
+        || lower_id.ends_with("-vmlx")
+        || lower_id.contains("-mlx-")
+    {
+        return false;
+    }
+    let lower_engine = engine.to_ascii_lowercase();
+    let mlx_only_engine = (lower_engine.contains("vmlx") || lower_engine.contains("mlx"))
+        && !lower_engine.contains("llama.cpp")
+        && !lower_engine.contains("gguf");
+    !mlx_only_engine
+}
+
+/// Single authoritative priority list for selecting the default `recommended_for_host` catalog
+/// model, derived directly from [`recommend_for_hardware_tier`] so UI catalog badges and service
+/// thread selection never disagree.
+///
+/// Prefers non-opt-in (`min_ram_gib < 64`), tool-capable, host-runnable models from the active
+/// tier before falling back to lower tiers.
+pub fn catalog_recommendation_priority(ram_gib: u32, is_apple_silicon: bool) -> Vec<&'static str> {
+    let tier = recommend_for_hardware_tier(ram_gib, is_apple_silicon);
+    let mut order = Vec::with_capacity(8);
+    let mut push_unique = |id: &'static str| {
+        if !order.contains(&id)
+            && is_model_runnable_on_host(id, "", is_apple_silicon)
+            && frontier_model_by_id(id).is_none_or(|p| !p.apple_silicon_only || is_apple_silicon)
+        {
+            order.push(id);
+        }
+    };
+    let is_everyday_default = |id: &str| {
+        frontier_model_by_id(id).is_some_and(|p| {
+            p.supports_tools && p.supports_vision && p.min_ram_gib < 64 && p.min_ram_gib <= ram_gib
+        })
+    };
+    if is_everyday_default(tier.default_agent_model_id) {
+        push_unique(tier.default_agent_model_id);
+    }
+    for &id in tier.featured_frontier_ids {
+        if is_everyday_default(id) {
+            push_unique(id);
+        }
+    }
+    if ram_gib >= 32 {
+        push_unique(QWEN4_35B_UD_Q3_ID);
+    }
+    if ram_gib >= 16 {
+        push_unique(INKLING_ORA_26_ID);
+    }
+    if is_apple_silicon {
+        push_unique(QWEN35_4B_VMLX_ID);
+    }
+    push_unique(QWEN35_4B_GGUF_ID);
+    push_unique("qwen3-4b");
+    order
 }
 
 /// Resolves the best tool-capable model for Agent / Nanocode threads, guaranteeing that

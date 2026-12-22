@@ -1,0 +1,693 @@
+//! Phase 4B headless `cloakd` local IPC server for [`DesktopService`].
+//!
+//! Security boundaries:
+//! - Owner-only local transport: Unix domain socket (`0o700` dir, `0o600` atomic socket bind,
+//!   symlink rejection, `SO_PEERCRED` / `getpeereid` UID check on every connection) on macOS/Linux;
+//!   owner-DACL Named Pipe (`D:P(A;;GA;;;{sid})`, `reject_remote_clients(true)`) on Windows.
+//! - Disabled in `fixture-pilot` and external `--readonly-host-dir` sessions.
+//! - Bounded 64 KiB JSON-line frames (`version: 1`, `#[serde(deny_unknown_fields)]`), 5s I/O cap.
+//! - Zero raw prompts, zero API keys, zero private keys, and zero secret material over IPC.
+//! - Non-owning [`WeakDesktopService`] handle prevents `Arc` cycles so dropping `DesktopService`
+//!   triggers [`LocalIpcServer::drop`] and removes the socket cleanly.
+
+use crate::domains::types::{LifecycleEvent, ServiceError};
+use crate::service::{DesktopService, ServiceInner, wire_to_profile};
+use cloak_core::security_profile::SecurityProfile;
+use cloak_core::storage;
+use cloak_core::trust_bundle::sha256_hex;
+use cloak_platform::{OwnerPresenceAuth, PlatformCapabilities};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+pub const MAX_IPC_FRAME_BYTES: usize = 64 * 1024;
+pub const IPC_SOCKET_ENV: &str = "CLOAK_IPC_SOCKET";
+pub const IPC_ENDPOINT_FILE: &str = "cloakd.endpoint";
+const IPC_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Non-owning handle upgraded transiently per IPC request so the server task never keeps
+/// `ServiceInner` alive after the last `DesktopService` drops.
+#[derive(Clone)]
+pub(crate) struct WeakDesktopService {
+    pub(crate) inner: Weak<Mutex<ServiceInner>>,
+    pub(crate) dispatch_invalidation_gate: Arc<Mutex<()>>,
+    pub(crate) agent_home_gate: Arc<Mutex<()>>,
+    pub(crate) runtime_bridge: crate::runtime_bridge::RuntimeBridge,
+    pub(crate) platform_caps: PlatformCapabilities,
+    pub(crate) owner_presence_auth: Arc<dyn OwnerPresenceAuth>,
+    pub(crate) owner_principal_id: Uuid,
+    pub(crate) device_id: String,
+    pub(crate) aztec_runtime: Arc<Mutex<crate::domains::aztec::AztecRuntimeSlot>>,
+    pub(crate) zama_runtime: Arc<Mutex<crate::domains::zama::ZamaRuntimeSlot>>,
+}
+
+impl WeakDesktopService {
+    fn upgrade(&self) -> Option<DesktopService> {
+        let inner = self.inner.upgrade()?;
+        Some(DesktopService::from_ipc_parts(inner, self))
+    }
+}
+
+pub(crate) struct LocalIpcServer {
+    endpoint: String,
+    shutdown: Arc<Notify>,
+    task: JoinHandle<()>,
+    cleanup_paths: Vec<PathBuf>,
+}
+
+impl LocalIpcServer {
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub(crate) fn start(
+        data_dir: &Path,
+        handle: &tokio::runtime::Handle,
+        weak_svc: WeakDesktopService,
+    ) -> io::Result<Self> {
+        let shutdown = Arc::new(Notify::new());
+        let (endpoint, task, cleanup_paths) =
+            platform_ipc::start_listener(data_dir, handle, weak_svc, Arc::clone(&shutdown))?;
+        Ok(Self {
+            endpoint,
+            shutdown,
+            task,
+            cleanup_paths,
+        })
+    }
+}
+
+impl Drop for LocalIpcServer {
+    fn drop(&mut self) {
+        self.shutdown.notify_waiters();
+        self.task.abort();
+        for path in &self.cleanup_paths {
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && !meta.file_type().is_symlink()
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IpcRequest {
+    version: u32,
+    command: String,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
+    expected_policy_epoch: Option<u64>,
+    #[serde(default)]
+    expected_generation: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IpcResponse {
+    version: u32,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+}
+
+impl IpcResponse {
+    fn ok(data: Value) -> Self {
+        Self {
+            version: IPC_PROTOCOL_VERSION,
+            ok: true,
+            code: None,
+            error: None,
+            data: Some(data),
+        }
+    }
+
+    fn err(code: &'static str, error: impl Into<String>) -> Self {
+        Self {
+            version: IPC_PROTOCOL_VERSION,
+            ok: false,
+            code: Some(code),
+            error: Some(error.into()),
+            data: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IpcStatusPayload {
+    pid: u32,
+    locked: bool,
+    lock_reason: Option<String>,
+    security_profile: SecurityProfile,
+    apps_paused: bool,
+    offline_session_enforced: bool,
+    tor_available: bool,
+    service_generation: u64,
+    policy_epoch: u64,
+    accounting_revision: u64,
+    door_running: bool,
+    door_paused: bool,
+    door_port: Option<u16>,
+    configured_door_port: u16,
+    data_dir: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RedactedConnectedApp {
+    id: Uuid,
+    name: String,
+    added_at: String,
+    requests: u64,
+    last_used: Option<String>,
+    paused: bool,
+    local_only: bool,
+    route: Option<String>,
+    daily_limit_micro_usd: Option<u64>,
+    monthly_limit_micro_usd: Option<u64>,
+    per_request_limit_micro_usd: Option<u64>,
+    revision: Uuid,
+    pending_unwire: bool,
+    pending_sync: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointDescriptor {
+    version: u32,
+    pid: u32,
+    endpoint: String,
+}
+
+pub(crate) fn dir_fingerprint16(dir: &Path) -> String {
+    let canon = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    sha256_hex(canon.to_string_lossy().as_bytes())[..16].to_owned()
+}
+
+fn write_endpoint_descriptor(data_dir: &Path, endpoint: &str) -> io::Result<PathBuf> {
+    let path = data_dir.join(IPC_ENDPOINT_FILE);
+    let payload = serde_json::to_vec(&EndpointDescriptor {
+        version: IPC_PROTOCOL_VERSION,
+        pid: std::process::id(),
+        endpoint: endpoint.to_owned(),
+    })
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    storage::write_owner_only_atomically(&path, &payload)?;
+    Ok(path)
+}
+
+fn parse_security_profile(raw: &str) -> Option<SecurityProfile> {
+    let normalized = raw.trim().to_ascii_lowercase().replace(['-', '_'], "");
+    SecurityProfile::ALL
+        .into_iter()
+        .find(|p| p.as_str().to_ascii_lowercase() == normalized)
+}
+
+fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
+    let door = svc.door_gateway_snapshot();
+    let data_dir = svc.data_dir().display().to_string();
+    let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+    IpcStatusPayload {
+        pid: std::process::id(),
+        locked: g.meta.locked,
+        lock_reason: g.meta.lock_reason.clone(),
+        security_profile: wire_to_profile(&g.meta.security_profile),
+        apps_paused: g.meta.apps_paused,
+        offline_session_enforced: g.meta.offline_session_enforced,
+        tor_available: g.meta.tor_available,
+        service_generation: g.meta.service_generation,
+        policy_epoch: g.meta.policy_epoch,
+        accounting_revision: g.meta.accounting_revision,
+        door_running: door.running,
+        door_paused: door.paused,
+        door_port: door.bound_port,
+        configured_door_port: door.configured_port,
+        data_dir,
+    }
+}
+
+fn handle_request(weak_svc: &WeakDesktopService, raw_line: &str) -> IpcResponse {
+    let req: IpcRequest = match serde_json::from_str(raw_line) {
+        Ok(r) => r,
+        Err(_) => return IpcResponse::err("invalid_request", "Malformed IPC request."),
+    };
+    if req.version != IPC_PROTOCOL_VERSION {
+        return IpcResponse::err(
+            "unsupported_version",
+            format!("Unsupported IPC protocol version {}.", req.version),
+        );
+    }
+    let Some(svc) = weak_svc.upgrade() else {
+        return IpcResponse::err("shutting_down", "Cloak service is shutting down.");
+    };
+    dispatch_command(&svc, req)
+}
+
+fn dispatch_command(svc: &DesktopService, req: IpcRequest) -> IpcResponse {
+    match req.command.as_str() {
+        "status" => json_ok(build_status_payload(svc)),
+        "door_status" => json_ok(svc.door_gateway_snapshot()),
+        "spend_snapshot" => json_ok(svc.door_spend_snapshot()),
+        "connected_apps" => {
+            let (rows, load_error) = svc.connected_app_rules();
+            let apps: Vec<RedactedConnectedApp> = rows
+                .into_iter()
+                .map(|row| {
+                    let pending_unwire = row.effective.is_none();
+                    let pending_sync = row
+                        .effective
+                        .as_ref()
+                        .is_none_or(|eff| eff != &row.saved.policy);
+                    let pol = row.effective.as_ref().unwrap_or(&row.saved.policy);
+                    RedactedConnectedApp {
+                        id: row.saved.id,
+                        name: row.saved.name,
+                        added_at: row.saved.added_at.to_rfc3339(),
+                        requests: row.saved.requests,
+                        last_used: row.saved.last_used.map(|t| t.to_rfc3339()),
+                        paused: pol.is_paused,
+                        local_only: pol.local_only,
+                        route: pol.route.map(|r| r.as_str().to_owned()),
+                        daily_limit_micro_usd: pol.daily_limit_micro_usd,
+                        monthly_limit_micro_usd: pol.monthly_limit_micro_usd,
+                        per_request_limit_micro_usd: pol.per_request_limit_micro_usd,
+                        revision: row.revision,
+                        pending_unwire,
+                        pending_sync,
+                    }
+                })
+                .collect();
+            IpcResponse::ok(json!({ "apps": apps, "loadError": load_error }))
+        }
+        "provider_cooldowns" => json_ok(svc.door_provider_cooldowns()),
+        "routing_map" => {
+            let live_gen = svc
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .meta
+                .service_generation;
+            let expected = req.expected_generation.unwrap_or(live_gen);
+            match svc.door_routing_map_snapshot(expected) {
+                Ok(snap) => json_ok(snap),
+                Err(ServiceError::Locked(reason)) => IpcResponse::err("locked", reason),
+                Err(err) => IpcResponse::err("routing_map_error", err.to_string()),
+            }
+        }
+        "lock" => {
+            if let Err(resp) =
+                check_optional_guards(svc, req.expected_generation, req.expected_policy_epoch)
+            {
+                return resp;
+            }
+            match svc.handle_lifecycle_event(LifecycleEvent::SessionLock) {
+                Ok(_) => json_ok(build_status_payload(svc)),
+                Err(err) => IpcResponse::err("lock_failed", err.to_string()),
+            }
+        }
+        "set_security_profile" => handle_set_security_profile(svc, &req),
+        _ => IpcResponse::err("unknown_command", "Unknown IPC command."),
+    }
+}
+
+fn check_optional_guards(
+    svc: &DesktopService,
+    expected_gen: Option<u64>,
+    expected_epoch: Option<u64>,
+) -> Result<(), IpcResponse> {
+    let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(gen_val) = expected_gen
+        && g.meta.service_generation != gen_val
+    {
+        return Err(IpcResponse::err(
+            "stale_generation",
+            "Service generation changed. Refresh status and try again.",
+        ));
+    }
+    if let Some(epoch) = expected_epoch
+        && g.meta.policy_epoch != epoch
+    {
+        return Err(IpcResponse::err(
+            "stale_policy_epoch",
+            "Policy epoch changed. Refresh status and try again.",
+        ));
+    }
+    Ok(())
+}
+
+fn handle_set_security_profile(svc: &DesktopService, req: &IpcRequest) -> IpcResponse {
+    let Some(raw_profile) = req.profile.as_deref() else {
+        return IpcResponse::err("missing_profile", "Missing required 'profile' field.");
+    };
+    let Some(profile) = parse_security_profile(raw_profile) else {
+        return IpcResponse::err(
+            "invalid_profile",
+            "Expected profile: localOnly, anonCloud, or privateCloud.",
+        );
+    };
+    let (Some(expected_gen), Some(expected_epoch)) =
+        (req.expected_generation, req.expected_policy_epoch)
+    else {
+        return IpcResponse::err(
+            "missing_epoch_guard",
+            "set_security_profile requires expectedGeneration and expectedPolicyEpoch.",
+        );
+    };
+    {
+        let g = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.meta.locked {
+            return IpcResponse::err(
+                "locked",
+                "Unlock Cloak before changing the security profile.",
+            );
+        }
+        if g.meta.service_generation != expected_gen {
+            return IpcResponse::err(
+                "stale_generation",
+                "Service generation changed. Refresh status before updating profile.",
+            );
+        }
+        if g.meta.policy_epoch != expected_epoch {
+            return IpcResponse::err(
+                "stale_policy_epoch",
+                "Policy epoch changed. Refresh status before updating profile.",
+            );
+        }
+    }
+    match svc.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(profile)) {
+        Ok(_) => json_ok(build_status_payload(svc)),
+        Err(err) => IpcResponse::err("profile_change_failed", err.to_string()),
+    }
+}
+
+fn json_ok<T: Serialize>(value: T) -> IpcResponse {
+    match serde_json::to_value(value) {
+        Ok(v) => IpcResponse::ok(v),
+        Err(err) => IpcResponse::err("encode_error", err.to_string()),
+    }
+}
+
+async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    weak_svc: WeakDesktopService,
+) {
+    let _ = tokio::time::timeout(IPC_IO_TIMEOUT, async move {
+        let mut reader = BufReader::new(stream);
+        let mut line = Vec::new();
+        let read_res = (&mut reader)
+            .take((MAX_IPC_FRAME_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .await;
+        let response = match read_res {
+            Ok(0) => return,
+            Ok(n) if n > MAX_IPC_FRAME_BYTES => {
+                IpcResponse::err("frame_too_large", "IPC request exceeds 64 KiB limit.")
+            }
+            Ok(_) => match std::str::from_utf8(&line) {
+                Ok(text) => handle_request(&weak_svc, text.trim()),
+                Err(_) => IpcResponse::err("invalid_utf8", "IPC request must be valid UTF-8."),
+            },
+            Err(_) => return,
+        };
+        let Ok(mut out) = serde_json::to_vec(&response) else {
+            return;
+        };
+        if out.len() + 1 > MAX_IPC_FRAME_BYTES {
+            let fallback =
+                IpcResponse::err("response_too_large", "IPC response exceeded 64 KiB limit.");
+            let Ok(encoded) = serde_json::to_vec(&fallback) else {
+                return;
+            };
+            out = encoded;
+        }
+        out.push(b'\n');
+        let mut stream = reader.into_inner();
+        let _ = stream.write_all(&out).await;
+        let _ = stream.flush().await;
+    })
+    .await;
+}
+
+#[cfg(unix)]
+mod platform_ipc {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use tokio::net::UnixListener;
+
+    const MAX_DIRECT_SOCKET_BYTES: usize = 76;
+
+    fn socket_path(data_dir: &Path) -> (PathBuf, bool) {
+        if let Some(raw) = std::env::var_os(IPC_SOCKET_ENV).filter(|v| !v.is_empty()) {
+            return (PathBuf::from(raw), false);
+        }
+        let direct = data_dir.join("cloakd.sock");
+        if direct.as_os_str().len() <= MAX_DIRECT_SOCKET_BYTES {
+            return (direct, false);
+        }
+        let euid = unsafe { libc::geteuid() };
+        let path = std::env::temp_dir()
+            .join(format!("cloak-ipc-{euid}"))
+            .join(format!("d-{}.sock", dir_fingerprint16(data_dir)));
+        (path, true)
+    }
+
+    pub(super) fn start_listener(
+        data_dir: &Path,
+        handle: &tokio::runtime::Handle,
+        weak_svc: WeakDesktopService,
+        shutdown: Arc<Notify>,
+    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+        let (path, write_descriptor) = socket_path(data_dir);
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("invalid IPC socket path"))?;
+        storage::reject_symlink_path(parent)?;
+        storage::make_owner_only_dir(parent)?;
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing symlink at IPC socket path",
+                ));
+            }
+            if StdUnixStream::connect(&path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "another cloakd IPC server is already listening on this profile",
+                ));
+            }
+            let _ = fs::remove_file(&path);
+        }
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        let _ = fs::remove_file(&tmp);
+        let _enter = handle.enter();
+        let listener = UnixListener::bind(&tmp)?;
+        if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .and_then(|()| fs::rename(&tmp, &path))
+        {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+        let mut cleanup_paths = vec![path.clone()];
+        let endpoint = path.display().to_string();
+        if write_descriptor && let Ok(desc_path) = write_endpoint_descriptor(data_dir, &endpoint) {
+            cleanup_paths.push(desc_path);
+        }
+        let owner_uid = unsafe { libc::geteuid() };
+        let task = handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown.notified() => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { continue };
+                        let authorized = stream
+                            .peer_cred()
+                            .map(|cred| cred.uid() == owner_uid)
+                            .unwrap_or(false);
+                        if !authorized {
+                            continue;
+                        }
+                        tokio::spawn(serve_connection(stream, weak_svc.clone()));
+                    }
+                }
+            }
+        });
+        Ok((endpoint, task, cleanup_paths))
+    }
+}
+
+#[cfg(windows)]
+mod platform_ipc {
+    use super::*;
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use std::ptr;
+    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidA, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    fn win_ok(ok: i32) -> io::Result<()> {
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    fn current_user_sid() -> io::Result<String> {
+        unsafe {
+            let mut token: HANDLE = ptr::null_mut();
+            win_ok(OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY,
+                &mut token,
+            ))?;
+            let _guard = HandleGuard(token);
+            let mut needed = 0u32;
+            GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+            if needed == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+            win_ok(GetTokenInformation(
+                token,
+                TokenUser,
+                buf.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            ))?;
+            let sid: PSID = (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let mut text = ptr::null_mut();
+            win_ok(ConvertSidToStringSidA(sid, &mut text))?;
+            let sid_str = std::ffi::CStr::from_ptr(text.cast())
+                .to_string_lossy()
+                .into_owned();
+            LocalFree(text.cast());
+            Ok(sid_str)
+        }
+    }
+
+    fn create_pipe(name: &str, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
+        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        win_ok(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        })?;
+        let _owned = OwnerOnly(sd);
+        let mut attrs = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .create_with_security_attributes_raw(
+                    name,
+                    (&mut attrs as *mut SECURITY_ATTRIBUTES).cast::<c_void>(),
+                )
+        }
+    }
+
+    pub(super) fn start_listener(
+        data_dir: &Path,
+        handle: &tokio::runtime::Handle,
+        weak_svc: WeakDesktopService,
+        shutdown: Arc<Notify>,
+    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+        let sid = current_user_sid()?;
+        let name = format!(
+            r"\\.\pipe\sh.regents.cloak.desktop.daemon.{sid}.{}",
+            dir_fingerprint16(data_dir)
+        );
+        let _enter = handle.enter();
+        let mut waiting = create_pipe(&name, &sid, true)?;
+        let mut cleanup_paths = Vec::new();
+        if let Ok(desc_path) = write_endpoint_descriptor(data_dir, &name) {
+            cleanup_paths.push(desc_path);
+        }
+        let pipe_name = name.clone();
+        let task = handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = shutdown.notified() => break,
+                    conn = waiting.connect() => {
+                        let Ok(next) = create_pipe(&pipe_name, &sid, false) else { break };
+                        let inst = std::mem::replace(&mut waiting, next);
+                        if conn.is_ok() {
+                            tokio::spawn(serve_connection(inst, weak_svc.clone()));
+                        }
+                    }
+                }
+            }
+        });
+        Ok((name, task, cleanup_paths))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod platform_ipc {
+    use super::*;
+
+    pub(super) fn start_listener(
+        _: &Path,
+        _: &tokio::runtime::Handle,
+        _: WeakDesktopService,
+        _: Arc<Notify>,
+    ) -> io::Result<(String, JoinHandle<()>, Vec<PathBuf>)> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "local IPC is unsupported on this platform",
+        ))
+    }
+}

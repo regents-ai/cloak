@@ -8,11 +8,12 @@ use crate::runtime_packs::{
 };
 use cloak_core::models::{
     CatalogCategory, CatalogModelSpec, DEFAULT_HUGGINGFACE_BASE_URL, InstalledModelStatus,
-    NEMOTRON_CASCADE_3_MLX_4BIT, TESTED_LOCAL_MODELS_JSON, detect_gpu_backend,
-    detect_system_memory_gib, load_curated_catalog,
+    TESTED_LOCAL_MODELS_JSON, detect_gpu_backend, detect_system_memory_gib, find_curated_model,
+    load_curated_catalog,
 };
 use cloak_desktop_service::domains::frontier_local_models::{
-    SpeculativeDraftKind, frontier_model_by_id,
+    SpeculativeDraftKind, catalog_recommendation_priority, frontier_model_by_id,
+    is_model_runnable_on_host,
 };
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
     ExecutionBackendDescriptor, ExecutionHostBackendKind, current_host_has_execution_backend,
@@ -366,16 +367,22 @@ pub(crate) fn build_local_model_catalog(
     for raw in
         serde_json::from_str::<Vec<RawTestedModel>>(TESTED_LOCAL_MODELS_JSON).unwrap_or_default()
     {
-        if (is_orcarouter_abliterated_mlx(&raw.id) || raw.id == NEMOTRON_CASCADE_3_MLX_4BIT)
-            && !hw.is_apple_silicon()
-        {
+        if !is_model_runnable_on_host(&raw.id, &raw.engine, hw.is_apple_silicon()) {
             continue;
         }
         let manifest = raw.built_in_model_name.as_deref();
-        let curated = curated_by_manifest
+        let fallback_spec;
+        let curated = match curated_by_manifest
             .get(raw.id.as_str())
             .or_else(|| manifest.and_then(|n| curated_by_manifest.get(n)))
-            .copied();
+            .copied()
+        {
+            Some(spec) => Some(spec),
+            None => {
+                fallback_spec = manifest.and_then(|n| find_curated_model(n, None).ok());
+                fallback_spec.as_ref()
+            }
+        };
         seen_keys.insert(raw.id.clone());
         seen_keys.extend(raw.built_in_model_name.clone());
         seen_keys.extend(curated.map(|s| s.id.clone()));
@@ -415,7 +422,7 @@ pub(crate) fn build_local_model_catalog(
     for spec in &curated_list {
         if seen_keys.contains(&spec.id)
             || seen_keys.contains(&spec.manifest_name)
-            || (spec.id == NEMOTRON_CASCADE_3_MLX_4BIT && !hw.is_apple_silicon())
+            || !is_model_runnable_on_host(&spec.id, &spec.engine, hw.is_apple_silicon())
         {
             continue;
         }
@@ -455,15 +462,7 @@ pub(crate) fn build_local_model_catalog(
         entries.push(entry);
     }
 
-    let priority: &[&str] = match hw.ram_gib {
-        32.. => &[
-            "qwen4-35b-a3b-ud-q3",
-            "inkling-mini-ora-2.6bpw",
-            "qwen35-4b-vmlx",
-        ],
-        16..32 => &["inkling-mini-ora-2.6bpw", "qwen35-4b-vmlx"],
-        _ => &["qwen35-4b-vmlx", "qwen35-4b", "qwen3-4b"],
-    };
+    let priority = catalog_recommendation_priority(hw.ram_gib, hw.is_apple_silicon());
     if let Some(ix) = priority.iter().find_map(|&id| {
         entries
             .iter()

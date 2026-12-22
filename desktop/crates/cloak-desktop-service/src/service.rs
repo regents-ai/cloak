@@ -20,6 +20,7 @@ use wallet_clear_sign_core::{project_for_inbox, sha256_prefixed_jcs};
 
 use crate::domains::antseed::AntseedRuntimeSlot;
 use crate::domains::door_gateway::DoorGatewaySlot;
+use crate::domains::skycloak::SkycloakDomainState;
 pub use crate::domains::types::{
     ChatMessage, ChatReplayState, DEFAULT_EVENT_QUEUE_CAPACITY, DOOR_GATEWAY_POLICY_FILE,
     DOOR_GATEWAY_POLICY_VERSION, DispatchFaultInjector, DoorCoverSnapshot, DoorGatewayConfig,
@@ -28,7 +29,6 @@ pub use crate::domains::types::{
     MIN_DOOR_PORT, PresenceEvidence, ProverLeaseHandle, STREAM_CHUNKS, SaveAckScope, ServiceError,
     ServiceEvent, ServiceEventKind, ServiceSnapshot, TeardownAck, ThreadSaveAck,
 };
-use crate::domains::skycloak::SkycloakDomainState;
 use crate::domains::workspace_agent::WorkspaceAgentState;
 #[cfg(any(test, feature = "fixture-pilot"))]
 use crate::fake_worker::FakeCustodyWorker;
@@ -81,6 +81,7 @@ pub(crate) struct ServiceInner {
     pub(crate) blackthorn_bridge: Arc<crate::domains::blackthorn::ManagedBlackthornBridge>,
     pub(crate) antseed: AntseedRuntimeSlot,
     pub(crate) boundless: crate::domains::boundless_sessions::BoundlessRuntimeState,
+    pub(crate) local_ipc: Option<crate::ipc::LocalIpcServer>,
 }
 
 /// Shared UI-agnostic desktop application service.
@@ -281,6 +282,7 @@ impl DesktopService {
             ),
             antseed: AntseedRuntimeSlot::new(dir.to_path_buf()),
             boundless: Default::default(),
+            local_ipc: None,
         };
         let (owner_principal_id, device_id) = derive_owner_identity(dir);
         let svc = Self {
@@ -312,7 +314,68 @@ impl DesktopService {
             let _ = svc.attach_readonly_host_dir(host_dir)?;
             svc.sync_door_gateway_from_meta();
         }
+        let external_readonly = readonly_host_dir.is_some_and(|ro| {
+            let canon_dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let canon_ro = std::fs::canonicalize(ro).unwrap_or_else(|_| ro.to_path_buf());
+            canon_dir != canon_ro
+        });
+        if !fixture_mode && !external_readonly {
+            svc.start_local_ipc(dir);
+        }
         Ok(svc)
+    }
+
+    pub(crate) fn from_ipc_parts(
+        inner: Arc<Mutex<ServiceInner>>,
+        weak: &crate::ipc::WeakDesktopService,
+    ) -> Self {
+        Self {
+            inner,
+            dispatch_invalidation_gate: Arc::clone(&weak.dispatch_invalidation_gate),
+            agent_home_gate: Arc::clone(&weak.agent_home_gate),
+            runtime_bridge: weak.runtime_bridge.clone(),
+            platform_caps: weak.platform_caps.clone(),
+            owner_presence_auth: Arc::clone(&weak.owner_presence_auth),
+            owner_principal_id: weak.owner_principal_id,
+            device_id: weak.device_id.clone(),
+            aztec_runtime: Arc::clone(&weak.aztec_runtime),
+            zama_runtime: Arc::clone(&weak.zama_runtime),
+        }
+    }
+
+    fn start_local_ipc(&self, data_dir: &Path) {
+        let weak = crate::ipc::WeakDesktopService {
+            inner: Arc::downgrade(&self.inner),
+            dispatch_invalidation_gate: Arc::clone(&self.dispatch_invalidation_gate),
+            agent_home_gate: Arc::clone(&self.agent_home_gate),
+            runtime_bridge: self.runtime_bridge.clone(),
+            platform_caps: self.platform_caps.clone(),
+            owner_presence_auth: Arc::clone(&self.owner_presence_auth),
+            owner_principal_id: self.owner_principal_id,
+            device_id: self.device_id.clone(),
+            aztec_runtime: Arc::clone(&self.aztec_runtime),
+            zama_runtime: Arc::clone(&self.zama_runtime),
+        };
+        if let Ok(server) =
+            crate::ipc::LocalIpcServer::start(data_dir, &self.runtime_bridge.handle(), weak)
+        {
+            self.inner.lock().expect("service lock").local_ipc = Some(server);
+        }
+    }
+
+    /// Returns the active owner-only local IPC endpoint when running in production daemon mode.
+    pub fn local_ipc_endpoint(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("service lock")
+            .local_ipc
+            .as_ref()
+            .map(|srv| srv.endpoint().to_owned())
+    }
+
+    /// Explicitly stops the local IPC listener and removes its socket/descriptor files.
+    pub fn shutdown_local_ipc(&self) {
+        let _ = self.inner.lock().expect("service lock").local_ipc.take();
     }
 
     #[cfg(any(test, feature = "fixture-pilot"))]
