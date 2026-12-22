@@ -19,10 +19,9 @@ use crate::imd::eip712::{
     canonicalize_u256_decimal, checksum_addr, parse_u256_be, u256_checked_add, u256_is_zero,
     u256_to_decimal,
 };
-use crate::integration_kit::IntegrationHttp;
-use crate::storage::{
-    FailClosedJsonStore, SecretStore, StorageError, remove_file_if_exists, with_file_lock,
-};
+use crate::integration_kit::{IntegrationHttp, TYPED_STORE_MAX_BYTES, TypedStore};
+use crate::spend_guard::OperationLifecycleStage;
+use crate::storage::{SecretStore, StorageError, remove_file_if_exists};
 
 const IMD_BEARER_AAD: &[u8] = b"cloak-imd-bearer-v1";
 const JOURNAL_LABEL: &str = "IMD payment journal";
@@ -79,6 +78,17 @@ pub enum OrderPaymentTrack {
 }
 
 impl OrderPaymentTrack {
+    pub const fn lifecycle_stage(&self) -> OperationLifecycleStage {
+        match self {
+            Self::NotRequired => OperationLifecycleStage::Prepared,
+            Self::Quoted => OperationLifecycleStage::Reserved,
+            Self::SignedPending => OperationLifecycleStage::PossiblySent,
+            Self::Confirmed { .. } | Self::Refunded { .. } => OperationLifecycleStage::Verified,
+            Self::Uncertain { .. } => OperationLifecycleStage::NeedsReconciliation,
+            Self::Failed { .. } => OperationLifecycleStage::Cancelled,
+        }
+    }
+
     pub const fn is_terminal(&self) -> bool { matches!(self, Self::Confirmed { .. } | Self::Refunded { .. }) }
     pub const fn reserves_spend_cap(&self) -> bool { matches!(self, Self::Quoted | Self::SignedPending | Self::Uncertain { .. }) }
 }
@@ -233,6 +243,12 @@ pub struct ImdJournalEntry {
     pub updated_at: String,
 }
 
+impl ImdJournalEntry {
+    pub const fn lifecycle_stage(&self) -> OperationLifecycleStage {
+        self.payment_track.lifecycle_stage()
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImdJournalState {
@@ -312,25 +328,29 @@ fn sync_max_u256(hist: &mut BTreeMap<String, String>, key: &str, candidate: &str
     }
 }
 
+fn map_store_io(err: std::io::Error) -> ImdJournalError {
+    if err.kind() == std::io::ErrorKind::InvalidData {
+        ImdJournalError::CorruptedJournal(err.to_string())
+    } else {
+        ImdJournalError::Storage(err.to_string())
+    }
+}
+
 /// Fail-closed, file-locked durable journal at `<data_dir>/imd/journal.json`.
 pub struct ImdOperationJournal;
 
 impl ImdOperationJournal {
     pub fn journal_path(data_dir: &Path) -> PathBuf { data_dir.join("imd").join("journal.json") }
 
-    fn load_store(data_dir: &Path) -> Result<FailClosedJsonStore<ImdJournalState>, ImdJournalError> {
-        let store = FailClosedJsonStore::<ImdJournalState>::open(Self::journal_path(data_dir), JOURNAL_LABEL);
-        if let Some(err) = store.corruption_error() {
-            return Err(ImdJournalError::CorruptedJournal(err.to_string()));
-        }
-        Ok(store)
+    fn journal_store(data_dir: &Path) -> TypedStore<ImdJournalState> {
+        TypedStore::with_options(Self::journal_path(data_dir), TYPED_STORE_MAX_BYTES, JOURNAL_LABEL)
     }
 
-    fn with_store<R>(
+    fn mutate_state<R>(
         data_dir: &Path,
-        f: impl FnOnce(&mut FailClosedJsonStore<ImdJournalState>) -> Result<R, ImdJournalError>,
-    ) -> Result<R, ImdJournalError> {
-        with_file_lock::<R, ImdJournalError>(&Self::journal_path(data_dir), || f(&mut Self::load_store(data_dir)?))
+        f: impl FnOnce(&mut ImdJournalState) -> Result<(bool, R), ImdJournalError>,
+    ) -> Result<(ImdJournalState, R), ImdJournalError> {
+        Self::journal_store(data_dir).mutate_typed(f, map_store_io, map_store_io)
     }
 
     fn mutate_entry(
@@ -338,24 +358,62 @@ impl ImdOperationJournal {
         operation_id: &str,
         f: impl FnOnce(&mut ImdJournalState, usize) -> Result<(), ImdJournalError>,
     ) -> Result<ImdJournalEntry, ImdJournalError> {
-        Self::with_store(data_dir, |store| {
-            let mut inner_err = None;
-            let updated = store.try_mutate_and_persist(JOURNAL_LABEL, |state| {
-                let idx = state.entries.iter().position(|e| e.operation_id == operation_id)?;
-                if let Err(err) = f(state, idx) {
-                    inner_err = Some(err);
-                    return None;
-                }
-                state.entries[idx].updated_at = Utc::now().to_rfc3339();
-                Some(state.entries[idx].clone())
-            })?;
-            if let Some(err) = inner_err { return Err(err); }
-            updated.ok_or_else(|| ImdJournalError::OperationNotFound(operation_id.into()))
+        Self::mutate_state(data_dir, |state| {
+            let idx = state
+                .entries
+                .iter()
+                .position(|e| e.operation_id == operation_id)
+                .ok_or_else(|| ImdJournalError::OperationNotFound(operation_id.into()))?;
+            f(state, idx)?;
+            state.entries[idx].updated_at = Utc::now().to_rfc3339();
+            Ok((true, state.entries[idx].clone()))
         })
+        .map(|(_, entry)| entry)
     }
 
     pub fn load_state(data_dir: &Path) -> Result<ImdJournalState, ImdJournalError> {
-        Ok(Self::load_store(data_dir)?.data().clone())
+        Self::journal_store(data_dir).load_read_only().map_err(map_store_io)
+    }
+
+    fn expire_quoted_entry(e: &mut ImdJournalEntry, now_unix_secs: u64, now: &str) -> bool {
+        if !matches!(e.payment_track, OrderPaymentTrack::Quoted)
+            || e.review.expires_at == 0
+            || e.review.expires_at > now_unix_secs
+        {
+            return false;
+        }
+        e.payment_track = OrderPaymentTrack::Failed {
+            reason: "Quote expired before signing.".into(),
+        };
+        e.admission_track = OrderAdmissionTrack::Expired;
+        e.updated_at = now.to_owned();
+        true
+    }
+
+    /// Explicit startup-only crash recovery: transitions interrupted `SignedPending` payments
+    /// to `Uncertain` and expires stale never-signed `Quoted` entries without mutating during reads.
+    pub fn reconcile_startup(data_dir: &Path, now_unix_secs: u64) -> Result<usize, ImdJournalError> {
+        let (now, mut touched) = (Utc::now().to_rfc3339(), 0usize);
+        Self::journal_store(data_dir)
+            .read_or_reconcile(|state| {
+                touched = 0;
+                for e in &mut state.entries {
+                    if matches!(e.payment_track, OrderPaymentTrack::SignedPending) {
+                        e.payment_track = OrderPaymentTrack::Uncertain {
+                            reason: "Cloak closed while IMD payment was pending settlement. \
+                                     Reconcile before retrying."
+                                .into(),
+                        };
+                        e.updated_at = now.clone();
+                        touched += 1;
+                    } else if Self::expire_quoted_entry(e, now_unix_secs, &now) {
+                        touched += 1;
+                    }
+                }
+                touched > 0
+            })
+            .map_err(map_store_io)?;
+        Ok(touched)
     }
 
     /// Updates policy caps while preserving already-recorded cumulative spend per token.
@@ -368,42 +426,33 @@ impl ImdOperationJournal {
                 return Err(ImdPaymentError::InvalidUint256("per-request cap cannot exceed cumulative cap".into()).into());
             }
         }
-        Self::with_store(data_dir, |store| {
-            Ok(store.mutate_and_persist(JOURNAL_LABEL, |state| {
-                for (key, prev) in &state.policy.rules {
-                    let _ = sync_max_u256(&mut state.cumulative_spent_by_token, key, &prev.cumulative_spent_atomic);
+        Self::mutate_state(data_dir, |state| {
+            for (key, prev) in &state.policy.rules {
+                sync_max_u256(&mut state.cumulative_spent_by_token, key, &prev.cumulative_spent_atomic);
+            }
+            for (key, new_rule) in &mut policy.rules {
+                if let Some(higher) = sync_max_u256(&mut state.cumulative_spent_by_token, key, &new_rule.cumulative_spent_atomic) {
+                    new_rule.cumulative_spent_atomic = higher;
                 }
-                for (key, new_rule) in &mut policy.rules {
-                    if let Some(higher) = sync_max_u256(&mut state.cumulative_spent_by_token, key, &new_rule.cumulative_spent_atomic) {
-                        new_rule.cumulative_spent_atomic = higher;
-                    }
-                }
-                state.policy = policy;
-                state.clone()
-            })?)
+            }
+            state.policy = policy;
+            Ok((true, ()))
         })
+        .map(|(state, _)| state)
     }
 
     /// Releases never-signed `Quoted` entries whose quote deadline has elapsed.
     pub fn expire_stale_quoted_entries(data_dir: &Path, now_unix_secs: u64) -> Result<usize, ImdJournalError> {
-        Self::with_store(data_dir, |store| {
-            let expired = store.try_mutate_and_persist(JOURNAL_LABEL, |state| {
-                let (now, mut count) = (Utc::now().to_rfc3339(), 0usize);
-                for e in &mut state.entries {
-                    if matches!(e.payment_track, OrderPaymentTrack::Quoted)
-                        && e.review.expires_at > 0
-                        && e.review.expires_at <= now_unix_secs
-                    {
-                        e.payment_track = OrderPaymentTrack::Failed { reason: "Quote expired before signing.".into() };
-                        e.admission_track = OrderAdmissionTrack::Expired;
-                        e.updated_at = now.clone();
-                        count += 1;
-                    }
-                }
-                (count > 0).then_some(count)
-            })?;
-            Ok(expired.unwrap_or(0))
+        Self::mutate_state(data_dir, |state| {
+            let now = Utc::now().to_rfc3339();
+            let count = state
+                .entries
+                .iter_mut()
+                .map(|e| usize::from(Self::expire_quoted_entry(e, now_unix_secs, &now)))
+                .sum();
+            Ok((count > 0, count))
         })
+        .map(|(_, count)| count)
     }
 
     /// Blocks Permit2 allowance edits/revokes while any payment is `SignedPending` or `Uncertain`.
@@ -426,12 +475,12 @@ impl ImdOperationJournal {
         norm_review.pay_to = checksum_addr(&norm_review.pay_to)?;
         norm_review.amount_atomic = canonicalize_u256_decimal(&norm_review.amount_atomic)?;
         let nonce = canonicalize_u256_decimal(params.permit2_nonce)?;
-        Self::with_store(data_dir, |store| {
-            if store.data().entries.iter().any(|e| e.operation_id == op_id || e.request_key == req_key) {
+        Self::mutate_state(data_dir, |state| {
+            if state.entries.iter().any(|e| e.operation_id == op_id || e.request_key == req_key) {
                 return Err(ImdJournalError::DuplicateOperation(req_key.to_string()));
             }
-            let pending = store.data().pending_spend_for(norm_review.chain_id, &norm_review.token_address)?;
-            store.data().policy.check_spend_with_pending(
+            let pending = state.pending_spend_for(norm_review.chain_id, &norm_review.token_address)?;
+            state.policy.check_spend_with_pending(
                 norm_review.chain_id, &norm_review.token_address, &norm_review.pay_to,
                 &norm_review.amount_atomic, pending, params.mainnet_opt_in,
             )?;
@@ -445,11 +494,10 @@ impl ImdOperationJournal {
                 payment_track: OrderPaymentTrack::Quoted, admission_track: OrderAdmissionTrack::NotSubmitted,
                 created_at: now.clone(), updated_at: now,
             };
-            Ok(store.mutate_and_persist(JOURNAL_LABEL, |state| {
-                state.entries.insert(0, entry.clone());
-                entry
-            })?)
+            state.entries.insert(0, entry.clone());
+            Ok((true, entry))
         })
+        .map(|(_, entry)| entry)
     }
 
     pub fn mark_signed_pending(
@@ -586,65 +634,63 @@ impl ImdOperationJournal {
 
     /// Merges read-only order visibility from `GET /requests/paid-by/:address` after `.cloakvault` restore.
     pub fn merge_paid_by_index(data_dir: &Path, orders: &[PaidByIndexOrder]) -> Result<usize, ImdJournalError> {
-        Self::with_store(data_dir, |store| {
-            let changed = store.try_mutate_and_persist(JOURNAL_LABEL, |state| {
-                let (now, mut changed) = (Utc::now().to_rfc3339(), 0usize);
-                for ord in orders {
-                    let (Ok(payer), Ok(token), Ok(pay_to), Ok(amount)) = (
-                        checksum_addr(&ord.payer), checksum_addr(&ord.token_address),
-                        checksum_addr(&ord.pay_to), canonicalize_u256_decimal(&ord.amount_atomic),
-                    ) else { continue };
-                    let admission_track = match &ord.refused_reason {
-                        Some(reason) => OrderAdmissionTrack::RefusedAfterPayment {
-                            reason: reason.clone(),
-                            refund_status: ord
-                                .refund_status
-                                .clone()
-                                .unwrap_or_else(|| "Unknown (not verified on public index)".into()),
-                        },
-                        None => OrderAdmissionTrack::Accepted { job_id: ord.job_id, goal_id: ord.goal_id },
-                    };
-                    if let Some(idx) = state.entries.iter().position(|e| e.order_id.as_deref() == Some(ord.order_id.as_str())) {
-                        let e = &state.entries[idx];
-                        if !e.payment_track.is_terminal() && e.review.chain_id == ord.chain_id
-                            && e.review.payer.eq_ignore_ascii_case(&payer) && e.review.token_address.eq_ignore_ascii_case(&token)
-                        {
-                            if !e.spend_accounted {
-                                let _ = state.record_spent_and_track(ord.chain_id, &token, &amount);
-                                state.entries[idx].spend_accounted = true;
-                            }
-                            let e = &mut state.entries[idx];
-                            e.payment_track = OrderPaymentTrack::Confirmed {
-                                tx_hash: ord.tx_hash.clone(), amount_atomic: amount, payer,
-                            };
-                            e.admission_track = admission_track;
-                            e.updated_at = now.clone();
-                            changed += 1;
+        Self::mutate_state(data_dir, |state| {
+            let (now, mut changed) = (Utc::now().to_rfc3339(), 0usize);
+            for ord in orders {
+                let (Ok(payer), Ok(token), Ok(pay_to), Ok(amount)) = (
+                    checksum_addr(&ord.payer), checksum_addr(&ord.token_address),
+                    checksum_addr(&ord.pay_to), canonicalize_u256_decimal(&ord.amount_atomic),
+                ) else { continue };
+                let admission_track = match &ord.refused_reason {
+                    Some(reason) => OrderAdmissionTrack::RefusedAfterPayment {
+                        reason: reason.clone(),
+                        refund_status: ord
+                            .refund_status
+                            .clone()
+                            .unwrap_or_else(|| "Unknown (not verified on public index)".into()),
+                    },
+                    None => OrderAdmissionTrack::Accepted { job_id: ord.job_id, goal_id: ord.goal_id },
+                };
+                if let Some(idx) = state.entries.iter().position(|e| e.order_id.as_deref() == Some(ord.order_id.as_str())) {
+                    let e = &state.entries[idx];
+                    if !e.payment_track.is_terminal() && e.review.chain_id == ord.chain_id
+                        && e.review.payer.eq_ignore_ascii_case(&payer) && e.review.token_address.eq_ignore_ascii_case(&token)
+                    {
+                        if !e.spend_accounted {
+                            state.record_spent_and_track(ord.chain_id, &token, &amount)?;
+                            state.entries[idx].spend_accounted = true;
                         }
-                        continue;
+                        let e = &mut state.entries[idx];
+                        e.payment_track = OrderPaymentTrack::Confirmed {
+                            tx_hash: ord.tx_hash.clone(), amount_atomic: amount, payer,
+                        };
+                        e.admission_track = admission_track;
+                        e.updated_at = now.clone();
+                        changed += 1;
                     }
-                    state.entries.push(ImdJournalEntry {
-                        operation_id: format!("recovered:{}", ord.order_id),
-                        request_key: format!("recovered:{}", ord.order_id),
-                        order_id: Some(ord.order_id.clone()),
-                        bearer_secret_id: "recovered-read-only".into(),
-                        reviewed_payload_hash: String::new(),
-                        review: ReviewedPaymentInput {
-                            normalized_input_hash: String::new(), payer: payer.clone(),
-                            quote_id: String::new(), quote_hash: String::new(), action: "recovered".into(),
-                            chain_id: ord.chain_id, token_address: token, amount_atomic: amount.clone(), pay_to, expires_at: 0,
-                        },
-                        policy_version: "recovered".into(), permit2_nonce: "0".into(), deadline: 0,
-                        payment_hash: None, spend_accounted: true,
-                        payment_track: OrderPaymentTrack::Confirmed { tx_hash: ord.tx_hash.clone(), amount_atomic: amount, payer },
-                        admission_track, created_at: now.clone(), updated_at: now.clone(),
-                    });
-                    changed += 1;
+                    continue;
                 }
-                (changed > 0).then_some(changed)
-            })?;
-            Ok(changed.unwrap_or(0))
+                state.entries.push(ImdJournalEntry {
+                    operation_id: format!("recovered:{}", ord.order_id),
+                    request_key: format!("recovered:{}", ord.order_id),
+                    order_id: Some(ord.order_id.clone()),
+                    bearer_secret_id: "recovered-read-only".into(),
+                    reviewed_payload_hash: String::new(),
+                    review: ReviewedPaymentInput {
+                        normalized_input_hash: String::new(), payer: payer.clone(),
+                        quote_id: String::new(), quote_hash: String::new(), action: "recovered".into(),
+                        chain_id: ord.chain_id, token_address: token, amount_atomic: amount.clone(), pay_to, expires_at: 0,
+                    },
+                    policy_version: "recovered".into(), permit2_nonce: "0".into(), deadline: 0,
+                    payment_hash: None, spend_accounted: true,
+                    payment_track: OrderPaymentTrack::Confirmed { tx_hash: ord.tx_hash.clone(), amount_atomic: amount, payer },
+                    admission_track, created_at: now.clone(), updated_at: now.clone(),
+                });
+                changed += 1;
+            }
+            Ok((changed > 0, changed))
         })
+        .map(|(_, changed)| changed)
     }
 }
 

@@ -203,18 +203,35 @@ fn probe_monerium_tor(data_dir: &Path, tor_available: bool) -> Option<String> {
     probe_private_funds_tor_socks(data_dir).map(|raw| normalize_tor_endpoint(&raw))
 }
 
+fn monerium_use_tor(dir: &Path) -> bool {
+    load_monerium_config_read_only(dir).map_or(true, |c| c.use_tor)
+}
+
+fn verify_order_eoa_sig(intent: &MoneriumOrderIntent, sig_hex: &str) -> Result<(), ServiceError> {
+    if intent.account_kind == MoneriumAccountKind::SelfCustodyEoa {
+        verify_eoa_eip191_signature(
+            &intent.source_address,
+            &intent.preview.place_order_message,
+            sig_hex,
+        )
+        .map_err(map_monerium_err)?;
+    }
+    Ok(())
+}
+
 impl DesktopService {
     /// Test-only helper to point `MoneriumClient` at a local `http://127.0.0.1:<port>` mock API.
     #[cfg(test)]
     pub fn set_monerium_loopback_override_for_test(&self, base: Option<String>) {
-        let mut g = self.inner.lock().expect("service lock");
-        g.monerium_loopback_override = base;
+        self.inner
+            .lock()
+            .expect("service lock")
+            .monerium_loopback_override = base;
     }
 
     /// Explicit startup-only crash reconciliation for interrupted `Submitting` SEPA intents.
     pub(crate) fn reconcile_monerium_on_startup(&self) {
-        let dir = self.data_dir();
-        if reconcile_monerium_interrupted_on_startup(&dir, Utc::now()).is_err() {
+        if reconcile_monerium_interrupted_on_startup(&self.data_dir(), Utc::now()).is_err() {
             eprintln!("Cloak could not finish Monerium order recovery. Review the pending orders.");
         }
     }
@@ -224,53 +241,54 @@ impl DesktopService {
         &self,
         tor_endpoint: Option<&str>,
     ) -> RailRuntimeStatus {
-        let dir = self.data_dir();
-        let now = Utc::now();
-        let norm_tor = tor_endpoint.map(normalize_tor_endpoint);
-        let cfg = load_monerium_config_read_only(&dir).unwrap_or_default();
-        let sb_client =
-            MoneriumClient::new(dir.clone(), MoneriumEnvironment::Sandbox, norm_tor.clone());
-        let pr_client = MoneriumClient::new(
-            dir.clone(),
-            MoneriumEnvironment::Production,
-            norm_tor.clone(),
+        let (dir, now, norm_tor) = (
+            self.data_dir(),
+            Utc::now(),
+            tor_endpoint.map(normalize_tor_endpoint),
         );
-        let sb = sb_client.session_status(now);
-        let pr = pr_client.session_status(now);
+        let cfg = load_monerium_config_read_only(&dir).unwrap_or_default();
+        let sess_of = |e| MoneriumClient::new(dir.clone(), e, norm_tor.clone()).session_status(now);
+        let (sb, pr) = (
+            sess_of(MoneriumEnvironment::Sandbox),
+            sess_of(MoneriumEnvironment::Production),
+        );
         let (env, sess) = if pr.connected {
             (MoneriumEnvironment::Production, pr)
-        } else if sb.connected {
-            (MoneriumEnvironment::Sandbox, sb)
-        } else if cfg.client_id_for(MoneriumEnvironment::Production).is_some()
-            && cfg.client_id_for(MoneriumEnvironment::Sandbox).is_none()
+        } else if sb.connected
+            || cfg.client_id_for(MoneriumEnvironment::Production).is_none()
+            || cfg.client_id_for(MoneriumEnvironment::Sandbox).is_some()
         {
-            (MoneriumEnvironment::Production, pr)
-        } else {
             (MoneriumEnvironment::Sandbox, sb)
+        } else {
+            (MoneriumEnvironment::Production, pr)
+        };
+        let mk = |connection, detail: String, balance_summary| RailRuntimeStatus {
+            rail: PrivateFundsRailId::Monerium,
+            connection,
+            detail,
+            balance_summary,
         };
         let Ok(journal) = load_monerium_journal_read_only(&dir, env) else {
-            return RailRuntimeStatus {
-                rail: PrivateFundsRailId::Monerium,
-                connection: if sess.connected {
-                    RailConnectionState::ConnectedAwaitingSync
-                } else {
-                    RailConnectionState::NotConnected
-                },
-                detail: "Order history unavailable. Check storage and reopen Monerium.".into(),
-                balance_summary: None,
+            let conn = if sess.connected {
+                RailConnectionState::ConnectedAwaitingSync
+            } else {
+                RailConnectionState::NotConnected
             };
+            return mk(
+                conn,
+                "Order history unavailable. Check storage and reopen Monerium.".into(),
+                None,
+            );
         };
-        let total_cents: u64 = journal
+        let total_cents = journal
             .balances
             .iter()
             .fold(0u64, |acc, b| acc.saturating_add(b.amount_cents));
         let balance_summary = (sess.connected || total_cents > 0)
             .then(|| format!("{} EURe", format_eur_cents(total_cents)));
-        let has_client_id = !sess.client_id.trim().is_empty();
-        let has_tor = norm_tor.is_some();
-        let transport_ready = !cfg.use_tor || has_tor;
-        let (connection, detail) = if sess.connected && transport_ready {
-            let route_note = if cfg.use_tor {
+        let (dn, transport_ready) = (env.display_name(), !cfg.use_tor || norm_tor.is_some());
+        let (conn, detail) = if sess.connected && transport_ready {
+            let route = if cfg.use_tor {
                 "Private Funds Tor ready"
             } else {
                 "Direct HTTPS"
@@ -278,8 +296,7 @@ impl DesktopService {
             (
                 RailConnectionState::ConnectedSynced,
                 format!(
-                    "Connected ({}) · {} IBAN(s) · {route_note}.",
-                    env.display_name(),
+                    "Connected ({dn}) · {} IBAN(s) · {route}.",
                     journal.ibans.len()
                 ),
             )
@@ -287,25 +304,18 @@ impl DesktopService {
             (
                 RailConnectionState::ConnectedAwaitingSync,
                 format!(
-                    "Connected ({}) · Start Private Funds Tor to sync or submit SEPA orders.",
-                    env.display_name()
+                    "Connected ({dn}) · Start Private Funds Tor to sync or submit SEPA orders."
                 ),
             )
         } else if sess.has_pending_oauth {
             (
                 RailConnectionState::StagedDisconnected,
-                format!(
-                    "OAuth PKCE sign-in pending ({}) · Finish callback in browser.",
-                    env.display_name()
-                ),
+                format!("OAuth PKCE sign-in pending ({dn}) · Finish callback in browser."),
             )
-        } else if has_client_id {
+        } else if !sess.client_id.trim().is_empty() {
             (
                 RailConnectionState::StagedDisconnected,
-                format!(
-                    "{} OAuth client_id ready · Sign in to connect IBAN & EURe.",
-                    env.display_name()
-                ),
+                format!("{dn} OAuth client_id ready · Sign in to connect IBAN & EURe."),
             )
         } else {
             (
@@ -313,12 +323,7 @@ impl DesktopService {
                 "Configure your Monerium OAuth client_id to connect SEPA Instant <-> EURe.".into(),
             )
         };
-        RailRuntimeStatus {
-            rail: PrivateFundsRailId::Monerium,
-            connection,
-            detail,
-            balance_summary,
-        }
+        mk(conn, detail, balance_summary)
     }
 
     fn live_monerium_context(
@@ -330,32 +335,26 @@ impl DesktopService {
         if require_unlocked {
             g.require_wallet_unlocked()?;
         }
-        let profile = wire_to_profile(&g.meta.security_profile);
-        let offline = g.meta.offline_session_enforced;
         let tor_available = g.meta.tor_available;
-        let production_unlocked = production_unlocked_for(&g);
-        let service_generation = g.meta.service_generation;
-        let policy_epoch = g.meta.policy_epoch;
         #[cfg(test)]
         let loopback_override = g.monerium_loopback_override.clone();
-        drop(g);
-
-        let use_tor = load_monerium_config_read_only(&data_dir)
-            .map(|c| c.use_tor)
-            .unwrap_or(true);
-        let tor_proxy = probe_monerium_tor(&data_dir, tor_available);
-        Ok(LiveMoneriumContext {
-            data_dir,
-            profile,
-            offline,
-            use_tor,
-            production_unlocked,
-            service_generation,
-            policy_epoch,
-            tor_proxy,
+        let mut ctx = LiveMoneriumContext {
+            use_tor: false,
+            tor_proxy: None,
+            data_dir: PathBuf::new(),
+            profile: wire_to_profile(&g.meta.security_profile),
+            offline: g.meta.offline_session_enforced,
+            production_unlocked: production_unlocked_for(&g),
+            service_generation: g.meta.service_generation,
+            policy_epoch: g.meta.policy_epoch,
             #[cfg(test)]
             loopback_override,
-        })
+        };
+        drop(g);
+        ctx.use_tor = monerium_use_tor(&data_dir);
+        ctx.tor_proxy = probe_monerium_tor(&data_dir, tor_available);
+        ctx.data_dir = data_dir;
+        Ok(ctx)
     }
 
     fn check_monerium_fence(
@@ -364,17 +363,11 @@ impl DesktopService {
         expected_epoch: u64,
         require_network: bool,
     ) -> Result<(), ServiceError> {
-        let data_dir = self.data_dir();
-        let use_tor = load_monerium_config_read_only(&data_dir)
-            .map(|c| c.use_tor)
-            .unwrap_or(true);
-        let g = self.lock_inner();
-        Self::check_monerium_access_with_tor(
-            &g,
+        Self::check_monerium_access(
+            &self.lock_inner(),
             expected_gen,
             expected_epoch,
             require_network,
-            use_tor,
         )
     }
 
@@ -384,31 +377,8 @@ impl DesktopService {
         expected_epoch: u64,
         require_network: bool,
     ) -> Result<(), ServiceError> {
-        let dir = g
-            .db_path
-            .parent()
-            .unwrap_or(&g.workspace_agent.workspace_root);
-        let use_tor = load_monerium_config_read_only(dir)
-            .map(|c| c.use_tor)
-            .unwrap_or(true);
-        Self::check_monerium_access_with_tor(
-            g,
-            expected_gen,
-            expected_epoch,
-            require_network,
-            use_tor,
-        )
-    }
-
-    fn check_monerium_access_with_tor(
-        g: &ServiceInner,
-        expected_gen: u64,
-        expected_epoch: u64,
-        require_network: bool,
-        use_tor: bool,
-    ) -> Result<(), ServiceError> {
         g.require_wallet_unlocked()?;
-        if g.meta.service_generation != expected_gen || g.meta.policy_epoch != expected_epoch {
+        if (g.meta.service_generation, g.meta.policy_epoch) != (expected_gen, expected_epoch) {
             return Err(ServiceError::StaleRevisionOrGeneration {
                 expected_rev: expected_epoch,
                 got_rev: g.meta.policy_epoch,
@@ -417,8 +387,9 @@ impl DesktopService {
             });
         }
         if require_network {
-            let profile = wire_to_profile(&g.meta.security_profile);
-            if g.meta.offline_session_enforced || profile != SecurityProfile::PrivateCloud {
+            if g.meta.offline_session_enforced
+                || wire_to_profile(&g.meta.security_profile) != SecurityProfile::PrivateCloud
+            {
                 return Err(ServiceError::ExecutionBlocked(
                     "Monerium paused because Cloak posture changed.".into(),
                 ));
@@ -427,7 +398,11 @@ impl DesktopService {
             let allow_no_tor = g.monerium_loopback_override.is_some();
             #[cfg(not(test))]
             let allow_no_tor = false;
-            if !allow_no_tor && use_tor && !g.meta.tor_available {
+            let dir = g
+                .db_path
+                .parent()
+                .unwrap_or(&g.workspace_agent.workspace_root);
+            if !allow_no_tor && monerium_use_tor(dir) && !g.meta.tor_available {
                 return Err(ServiceError::ExecutionBlocked(
                     "Private Funds Tor became unavailable; Monerium request aborted.".into(),
                 ));
@@ -457,14 +432,11 @@ impl DesktopService {
         &self,
         presence: &PresenceEvidence,
     ) -> Result<(u64, u64), ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
-        g.require_wallet_unlocked()?;
-        if !g.is_presence_authorized(self.owner_principal_id, &self.device_id, presence, true) {
-            return Err(ServiceError::PresenceFailed(
-                "Fresh verified OS owner presence is required for this Monerium action.".into(),
-            ));
-        }
-        Ok((g.meta.service_generation, g.meta.policy_epoch))
+        self.verify_owner_presence(
+            presence,
+            "Fresh verified OS owner presence is required for this Monerium action.",
+        )
+        .map(|p| (p.service_generation, p.policy_epoch))
     }
 
     /// Strictly side-effect-free snapshot of Monerium config, session, journal, and daily cap.
@@ -472,22 +444,21 @@ impl DesktopService {
         &self,
         env: MoneriumEnvironment,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
-        let now = Utc::now();
-        let ctx = self.live_monerium_context(false)?;
+        let (now, ctx) = (Utc::now(), self.live_monerium_context(false)?);
         let (has_pending_oauth_callback, loopback_listening, last_oauth_error) = {
             let g = self.inner.lock().expect("service lock");
-            let cb = !g.meta.locked
-                && !g.meta.offline_session_enforced
-                && g.pending_oauth_callbacks.contains_key("monerium");
-            let listening = g
-                .monerium_loopback_task
-                .as_ref()
-                .is_some_and(|h| !h.is_finished());
-            (cb, listening, g.monerium_loopback_error.clone())
+            (
+                !g.meta.locked
+                    && !g.meta.offline_session_enforced
+                    && g.pending_oauth_callbacks.contains_key("monerium"),
+                g.monerium_loopback_task
+                    .as_ref()
+                    .is_some_and(|h| !h.is_finished()),
+                g.monerium_loopback_error.clone(),
+            )
         };
         let resolved_cid = resolved_monerium_client_id(&ctx.data_dir, env);
-        let client = ctx.build_client(env)?;
-        let session = client.session_status(now);
+        let session = ctx.build_client(env)?.session_status(now);
         let egress = evaluate_monerium_egress(
             ctx.profile,
             ctx.offline,
@@ -499,9 +470,9 @@ impl DesktopService {
         );
         let journal =
             load_monerium_journal_read_only(&ctx.data_dir, env).map_err(map_monerium_err)?;
-        let accounting =
-            load_monerium_accounting_read_only(&ctx.data_dir).map_err(map_monerium_err)?;
-        let daily_spend = accounting.summary_for(env, now);
+        let daily_spend = load_monerium_accounting_read_only(&ctx.data_dir)
+            .map_err(map_monerium_err)?
+            .summary_for(env, now);
         self.check_monerium_fence(ctx.service_generation, ctx.policy_epoch, false)?;
         Ok(MoneriumServiceSnapshot {
             environment: env,
@@ -535,16 +506,15 @@ impl DesktopService {
     fn monerium_presence_sync_op<T>(
         &self,
         env: MoneriumEnvironment,
-        sync_address: &str,
         presence: &PresenceEvidence,
-        call: impl FnOnce(&MoneriumClient, MoneriumCallPosture) -> Result<T, ServiceError>,
+        call: impl FnOnce(&MoneriumClient, MoneriumCallPosture) -> Result<(T, String), ServiceError>,
     ) -> Result<(T, MoneriumServiceSnapshot), ServiceError> {
         let (sgen, epoch) = self.verify_and_consume_monerium_presence(presence)?;
-        let ctx = self.live_monerium_context(true)?;
-        let client = ctx.build_client(env)?;
-        let out = call(&client, ctx.posture())?;
         self.check_monerium_fence(sgen, epoch, true)?;
-        let _ = self.monerium_sync(env, Some(sync_address), sgen, epoch);
+        let ctx = self.live_monerium_context(true)?;
+        let (out, sync_addr) = call(&ctx.build_client(env)?, ctx.posture())?;
+        self.check_monerium_fence(sgen, epoch, true)?;
+        let _ = self.monerium_sync(env, Some(&sync_addr), sgen, epoch);
         Ok((out, self.monerium_snapshot(env)?))
     }
 
@@ -561,8 +531,8 @@ impl DesktopService {
             g.monerium_prod_unlocked_fence
         };
         let (data_dir, _, _) = self.sync_monerium_policy_epoch()?;
-        let journal = load_monerium_journal_read_only(&data_dir, env).map_err(map_monerium_err)?;
-        let intent = journal
+        let intent = load_monerium_journal_read_only(&data_dir, env)
+            .map_err(map_monerium_err)?
             .intents
             .into_iter()
             .find(|i| i.intent_id == intent_id)
@@ -581,7 +551,6 @@ impl DesktopService {
         })
     }
 
-    /// Field-scoped update of the user-supplied per-environment Monerium OAuth `client_id`.
     pub fn monerium_save_client_id(
         &self,
         env: MoneriumEnvironment,
@@ -592,8 +561,6 @@ impl DesktopService {
         })
     }
 
-    /// Field-scoped update of Monerium's explicit Tor preference (`true` = require Private Funds
-    /// Tor; `false` = explicit direct HTTPS under All modes if Production WAF blocks Tor exits).
     pub fn monerium_set_use_tor(
         &self,
         env: MoneriumEnvironment,
@@ -604,12 +571,10 @@ impl DesktopService {
             g.require_wallet_unlocked()?;
             g.monerium_prod_unlocked_fence = None;
         }
-        let data_dir = self.data_dir();
-        let _ = save_monerium_use_tor(&data_dir, use_tor).map_err(map_monerium_err)?;
+        save_monerium_use_tor(&self.data_dir(), use_tor).map_err(map_monerium_err)?;
         self.monerium_snapshot(env)
     }
 
-    /// Unlocks Monerium Production (live EUR mainnet) for the current `(service_generation, policy_epoch)`.
     pub fn monerium_unlock_production(
         &self,
         presence: &PresenceEvidence,
@@ -656,14 +621,14 @@ impl DesktopService {
         self.monerium_snapshot(MoneriumEnvironment::Production)
     }
 
-    /// Immediately re-locks Monerium Production live EUR writes.
     pub fn monerium_lock_production(&self) -> Result<(), ServiceError> {
-        let mut g = self.inner.lock().expect("service lock");
-        g.monerium_prod_unlocked_fence = None;
+        self.inner
+            .lock()
+            .expect("service lock")
+            .monerium_prod_unlocked_fence = None;
         Ok(())
     }
 
-    /// Starts an OAuth 2.0 PKCE (S256) flow bound to `cloak://oauth/monerium/callback`.
     pub fn monerium_start_oauth(
         &self,
         env: MoneriumEnvironment,
@@ -673,9 +638,6 @@ impl DesktopService {
         self.monerium_start_oauth_with_redirect(env, client_id_override, prefill_email, false)
     }
 
-    /// Starts an OAuth 2.0 PKCE (S256) flow bound either to `cloak://oauth/monerium/callback`
-    /// (installed release app deep link) or pre-bound `http://127.0.0.1:47814/oauth/monerium/callback`
-    /// (cross-platform dev & unpacked binary loopback listener).
     pub fn monerium_start_oauth_with_redirect(
         &self,
         env: MoneriumEnvironment,
@@ -690,25 +652,19 @@ impl DesktopService {
             g.monerium_loopback_error = None;
         }
         if let Some(cid) = client_id_override.map(str::trim).filter(|s| !s.is_empty()) {
-            let _ =
-                save_monerium_client_id(&ctx.data_dir, env, Some(cid)).map_err(map_monerium_err)?;
+            save_monerium_client_id(&ctx.data_dir, env, Some(cid)).map_err(map_monerium_err)?;
         }
-        let redirect_uri = if use_loopback_redirect {
-            MONERIUM_LOOPBACK_REDIRECT_URI
+        let (redirect_uri, listener) = if use_loopback_redirect {
+            let l = self
+                .runtime_bridge()
+                .block_on(MoneriumClient::bind_loopback_callback())
+                .map_err(map_monerium_err)?;
+            (MONERIUM_LOOPBACK_REDIRECT_URI, Some(l))
         } else {
-            MONERIUM_CLOAK_REDIRECT_URI
+            (MONERIUM_CLOAK_REDIRECT_URI, None)
         };
-        let listener = if use_loopback_redirect {
-            Some(
-                self.runtime_bridge()
-                    .block_on(MoneriumClient::bind_loopback_callback())
-                    .map_err(map_monerium_err)?,
-            )
-        } else {
-            None
-        };
-        let client = ctx.build_client(env)?;
-        let started = client
+        let started = ctx
+            .build_client(env)?
             .start_pkce_oauth(
                 ctx.posture(),
                 &StartOAuthRequest {
@@ -721,44 +677,38 @@ impl DesktopService {
             )
             .map_err(map_monerium_err)?;
         if let Some(listener) = listener {
-            let inner = std::sync::Arc::clone(&self.inner);
-            let sgen = ctx.service_generation;
+            let (inner, sgen) = (std::sync::Arc::clone(&self.inner), ctx.service_generation);
             let handle = self.runtime_bridge().spawn(async move {
-                match MoneriumClient::await_loopback_callback(listener, StdDuration::from_secs(300))
-                    .await
-                {
-                    Ok((code, state)) => {
-                        if let Ok(mut g) = inner.lock() {
+                let res =
+                    MoneriumClient::await_loopback_callback(listener, StdDuration::from_secs(300))
+                        .await;
+                if let Ok(mut g) = inner.lock() {
+                    match res {
+                        Ok((code, state))
                             if !g.meta.locked
                                 && !g.meta.offline_session_enforced
-                                && g.meta.service_generation == sgen
-                            {
-                                g.pending_oauth_callbacks.insert(
-                                    "monerium".into(),
-                                    OAuthCallbackParams::from_loopback("monerium", code, state),
-                                );
-                                g.monerium_loopback_error = None;
-                            }
-                            g.monerium_loopback_task = None;
+                                && g.meta.service_generation == sgen =>
+                        {
+                            g.pending_oauth_callbacks.insert(
+                                "monerium".into(),
+                                OAuthCallbackParams::from_loopback("monerium", code, state),
+                            );
+                            g.monerium_loopback_error = None;
                         }
+                        Err(err) => g.monerium_loopback_error = Some(err.to_string()),
+                        Ok(_) => {}
                     }
-                    Err(err) => {
-                        if let Ok(mut g) = inner.lock() {
-                            g.monerium_loopback_error = Some(err.to_string());
-                            g.monerium_loopback_task = None;
-                        }
-                    }
+                    g.monerium_loopback_task = None;
                 }
             });
-            let mut g = self.inner.lock().expect("service lock");
-            g.monerium_loopback_task = Some(handle);
+            self.inner
+                .lock()
+                .expect("service lock")
+                .monerium_loopback_task = Some(handle);
         }
         Ok(started)
     }
 
-    /// Completes the PKCE OAuth exchange using the one-shot in-memory `cloak://oauth/monerium/callback`
-    /// handoff (or explicit fallback code/state), enforcing CSRF state match, mandatory Tor, and
-    /// generation/epoch fencing before and after network I/O.
     pub fn monerium_complete_oauth_callback(
         &self,
         env: MoneriumEnvironment,
@@ -787,24 +737,26 @@ impl DesktopService {
                         "Monerium OAuth returned error '{err}'{detail}"
                     )));
                 }
-                let code = cb.code().map(str::to_owned).ok_or_else(|| {
-                    ServiceError::ExecutionBlocked(
-                        "Monerium OAuth callback missing required authorization code.".into(),
-                    )
-                })?;
-                let state = cb.state().map(str::to_owned).ok_or_else(|| {
-                    ServiceError::ExecutionBlocked(
-                        "Monerium OAuth callback missing required CSRF state parameter.".into(),
-                    )
-                })?;
-                (code, state)
+                let need = |v: Option<&str>, msg: &str| {
+                    v.map(str::to_owned)
+                        .ok_or_else(|| ServiceError::ExecutionBlocked(msg.into()))
+                };
+                (
+                    need(
+                        cb.code(),
+                        "Monerium OAuth callback missing required authorization code.",
+                    )?,
+                    need(
+                        cb.state(),
+                        "Monerium OAuth callback missing required CSRF state parameter.",
+                    )?,
+                )
             }
         };
         let client = ctx.build_client(env)?;
-        let posture = ctx.posture();
         let connected = self
             .runtime_bridge()
-            .block_on(client.exchange_oauth_code(posture, &state, &code, Utc::now()))
+            .block_on(client.exchange_oauth_code(ctx.posture(), &state, &code, Utc::now()))
             .map_err(map_monerium_err)?;
         if let Err(stale) =
             self.check_monerium_fence(expected_service_generation, expected_policy_epoch, true)
@@ -815,7 +767,6 @@ impl DesktopService {
         self.monerium_snapshot(env)
     }
 
-    /// Removes sealed Monerium session & pending PKCE tokens locally (works offline).
     pub fn monerium_disconnect(
         &self,
         env: MoneriumEnvironment,
@@ -836,8 +787,6 @@ impl DesktopService {
         self.monerium_snapshot(env)
     }
 
-    /// Syncs `/auth/context`, `/ibans`, `/balances`, and `/orders` over mandatory Tor,
-    /// re-checking generation/epoch fence before persisting snapshot updates.
     pub fn monerium_sync(
         &self,
         env: MoneriumEnvironment,
@@ -869,7 +818,6 @@ impl DesktopService {
         self.monerium_snapshot(env)
     }
 
-    /// Builds a deterministic EIP-4361 SIWE + Monerium ownership proof challenge (never signs silently).
     pub fn monerium_build_siwe_challenge(
         &self,
         env: MoneriumEnvironment,
@@ -888,16 +836,18 @@ impl DesktopService {
         .map_err(map_monerium_err)
     }
 
-    /// Links a self-custody EVM or Safe address (`POST /addresses`) after explicit owner presence.
-    /// For `SelfCustodyEoa`, verifies the EIP-191 ownership signature locally before network I/O.
     pub fn monerium_link_address(
         &self,
         env: MoneriumEnvironment,
-        target: (&str, &str, MoneriumChain, MoneriumAccountKind),
+        (profile_id, address, chain, account_kind): (
+            &str,
+            &str,
+            MoneriumChain,
+            MoneriumAccountKind,
+        ),
         signature_hex: &str,
         presence: &PresenceEvidence,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
-        let (profile_id, address, chain, account_kind) = target;
         if profile_id.trim().is_empty() {
             return Err(ServiceError::ExecutionBlocked(
                 "Sync your Monerium profile first so a valid profile ID is available.".into(),
@@ -908,7 +858,7 @@ impl DesktopService {
                 .map_err(map_monerium_err)?;
         }
         Ok(self
-            .monerium_presence_sync_op(env, address, presence, |client, posture| {
+            .monerium_presence_sync_op(env, presence, |client, posture| {
                 self.runtime_bridge()
                     .block_on(client.link_address(
                         posture,
@@ -918,13 +868,12 @@ impl DesktopService {
                         signature_hex,
                         Utc::now(),
                     ))
-                    .map_err(map_monerium_err)
+                    .map_err(map_monerium_err)?;
+                Ok(((), address.to_owned()))
             })?
             .1)
     }
 
-    /// Signs Monerium's ownership proof inside `cloak-wallet` (zero key exposure) after fresh
-    /// verified OS owner presence and submits `POST /addresses`.
     pub fn monerium_sign_and_link_address(
         &self,
         env: MoneriumEnvironment,
@@ -938,39 +887,34 @@ impl DesktopService {
                 "Sync your Monerium profile first so a valid profile ID is available.".into(),
             ));
         }
-        let (sgen, epoch) = self.verify_and_consume_monerium_presence(presence)?;
-        let (signed_addr, signature_hex) = self.wallet_personal_sign_message(
-            MONERIUM_OWNERSHIP_MESSAGE,
-            Some(address),
-            "monerium_link_address",
-        )?;
-        verify_eoa_eip191_signature(&signed_addr, MONERIUM_OWNERSHIP_MESSAGE, &signature_hex)
-            .map_err(map_monerium_err)?;
-        self.check_monerium_fence(sgen, epoch, true)?;
-        let ctx = self.live_monerium_context(true)?;
-        let client = ctx.build_client(env)?;
-        let _ = self
-            .runtime_bridge()
-            .block_on(client.link_address(
-                ctx.posture(),
-                profile_id,
-                &signed_addr,
-                chain,
-                &signature_hex,
-                Utc::now(),
-            ))
-            .map_err(map_monerium_err)?;
-        self.check_monerium_fence(sgen, epoch, true)?;
-        let _ = self.monerium_sync(env, Some(&signed_addr), sgen, epoch);
-        self.monerium_snapshot(env)
+        Ok(self
+            .monerium_presence_sync_op(env, presence, |client, posture| {
+                let (signed_addr, sig) = self.wallet_personal_sign_message(
+                    MONERIUM_OWNERSHIP_MESSAGE,
+                    Some(address),
+                    "monerium_link_address",
+                )?;
+                verify_eoa_eip191_signature(&signed_addr, MONERIUM_OWNERSHIP_MESSAGE, &sig)
+                    .map_err(map_monerium_err)?;
+                self.runtime_bridge()
+                    .block_on(client.link_address(
+                        posture,
+                        profile_id,
+                        &signed_addr,
+                        chain,
+                        &sig,
+                        Utc::now(),
+                    ))
+                    .map_err(map_monerium_err)?;
+                Ok(((), signed_addr))
+            })?
+            .1)
     }
 
-    /// Builds Ledger/Trezor USB HID personal-message packets and/or verifies a hardware signature.
     pub fn monerium_hardware_sign_message(&self, req: Value) -> Result<Value, ServiceError> {
         self.wallet_hardware_sign_message(req)
     }
 
-    /// Provisions a dedicated SEPA Instant IBAN (`POST /ibans`) after explicit owner presence.
     pub fn monerium_provision_iban(
         &self,
         env: MoneriumEnvironment,
@@ -978,12 +922,13 @@ impl DesktopService {
         chain: MoneriumChain,
         presence: &PresenceEvidence,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
-        let (res, snap) =
-            self.monerium_presence_sync_op(env, address, presence, |client, posture| {
-                self.runtime_bridge()
-                    .block_on(client.provision_iban(posture, address, chain, Utc::now()))
-                    .map_err(map_monerium_err)
-            })?;
+        let (res, snap) = self.monerium_presence_sync_op(env, presence, |client, posture| {
+            let v = self
+                .runtime_bridge()
+                .block_on(client.provision_iban(posture, address, chain, Utc::now()))
+                .map_err(map_monerium_err)?;
+            Ok((v, address.to_owned()))
+        })?;
         if res
             .get("movedRequired")
             .and_then(Value::as_bool)
@@ -997,8 +942,6 @@ impl DesktopService {
         Ok(snap)
     }
 
-    /// Moves an existing dedicated SEPA IBAN (`PATCH /ibans/{iban}`) to another linked wallet
-    /// address or chain after explicit owner presence.
     pub fn monerium_move_iban(
         &self,
         env: MoneriumEnvironment,
@@ -1008,25 +951,21 @@ impl DesktopService {
         presence: &PresenceEvidence,
     ) -> Result<MoneriumServiceSnapshot, ServiceError> {
         Ok(self
-            .monerium_presence_sync_op(env, address, presence, |client, posture| {
+            .monerium_presence_sync_op(env, presence, |client, posture| {
                 self.runtime_bridge()
                     .block_on(client.move_iban(posture, iban, address, chain, Utc::now()))
-                    .map_err(map_monerium_err)
+                    .map_err(map_monerium_err)?;
+                Ok(((), address.to_owned()))
             })?
             .1)
     }
 
-    /// Phase 1: Prepares a deterministic ERC-7730 clear-sign preview + durable pre-broadcast
-    /// `MoneriumOrderIntent` bound to `ApprovalBindingV3` and live `PolicyEpochStore`.
     pub fn monerium_prepare_redeem_order(
         &self,
         req: &MoneriumPrepareOrderParams,
     ) -> Result<MoneriumPreparedOrder, ServiceError> {
         let (data_dir, _, _) = self.sync_monerium_policy_epoch()?;
         let amount_cents = parse_eur_to_cents(&req.amount_eur).map_err(map_monerium_err)?;
-        let use_tor = load_monerium_config_read_only(&data_dir)
-            .map(|c| c.use_tor)
-            .unwrap_or(true);
         prepare_monerium_redeem_order(
             &data_dir,
             &PrepareRedeemOrderInput {
@@ -1043,7 +982,7 @@ impl DesktopService {
                 source_draft_id: req.source_draft_id.as_deref(),
                 approving_principal_id: self.owner_principal_id,
                 approving_device_id: &self.device_id,
-                via_tor: use_tor,
+                via_tor: monerium_use_tor(&data_dir),
                 ttl_seconds: 300,
             },
             Utc::now(),
@@ -1051,8 +990,6 @@ impl DesktopService {
         .map_err(map_monerium_err)
     }
 
-    /// Phase 2 (Native Cloak Wallet EOA Signing): Verifies fresh owner presence FIRST, signs
-    /// `placeOrderMessage` inside `cloak-wallet` (zero key exposure), then executes the order.
     pub fn monerium_sign_and_execute_redeem_order(
         &self,
         env: MoneriumEnvironment,
@@ -1062,32 +999,27 @@ impl DesktopService {
         expected_policy_epoch: u64,
         presence: &PresenceEvidence,
     ) -> Result<MoneriumExecutionResult, ServiceError> {
-        let PreparedMoneriumIntent {
-            data_dir,
-            original_unlock,
-            intent: intent_preview,
-        } = self.monerium_load_prepared_intent(
+        let p = self.monerium_load_prepared_intent(
             env,
             intent_id,
             expected_service_generation,
             expected_policy_epoch,
         )?;
-        if intent_preview.account_kind != MoneriumAccountKind::SelfCustodyEoa {
+        if p.intent.account_kind != MoneriumAccountKind::SelfCustodyEoa {
             return Err(ServiceError::ExecutionBlocked(
-                "One-click Cloak Wallet signing applies to Self-Custody EOA orders; Safe v1.4.1 requires EIP-1271 signatures."
-                    .into(),
+                "One-click Cloak Wallet signing applies to Self-Custody EOA orders; Safe v1.4.1 requires EIP-1271 signatures.".into(),
             ));
         }
-        let _ = self.verify_and_consume_monerium_presence(presence)?;
+        self.verify_and_consume_monerium_presence(presence)?;
         let (_, signature_hex) = self.wallet_personal_sign_message(
-            &intent_preview.preview.place_order_message,
-            Some(&intent_preview.source_address),
+            &p.intent.preview.place_order_message,
+            Some(&p.intent.source_address),
             "monerium_sepa_redeem",
         )?;
         self.execute_redeem_order_after_presence(
-            &intent_preview,
-            &data_dir,
-            original_unlock,
+            &p.intent,
+            &p.data_dir,
+            p.original_unlock,
             &MoneriumExecuteOrderParams {
                 environment: env,
                 intent_id: intent_id.to_owned(),
@@ -1099,35 +1031,20 @@ impl DesktopService {
         )
     }
 
-    /// Phase 2: Revalidates owner presence, EOA EIP-191 signature (when EOA), `PolicyEpochStore`,
-    /// `ApprovalBindingV3`, Tor/direct posture, Production opt-in, durable daily EUR cap, and
-    /// anti-double-send journal before submitting `POST /orders`.
     pub fn monerium_execute_redeem_order(
         &self,
         req: &MoneriumExecuteOrderParams,
         presence: &PresenceEvidence,
     ) -> Result<MoneriumExecutionResult, ServiceError> {
-        let PreparedMoneriumIntent {
-            data_dir,
-            original_unlock,
-            intent: intent_preview,
-        } = self.monerium_load_prepared_intent(
+        let p = self.monerium_load_prepared_intent(
             req.environment,
             &req.intent_id,
             req.expected_service_generation,
             req.expected_policy_epoch,
         )?;
-        if intent_preview.account_kind == MoneriumAccountKind::SelfCustodyEoa {
-            verify_eoa_eip191_signature(
-                &intent_preview.source_address,
-                &intent_preview.preview.place_order_message,
-                &req.signature_hex,
-            )
-            .map_err(map_monerium_err)?;
-        }
-
+        verify_order_eoa_sig(&p.intent, &req.signature_hex)?;
         self.verify_and_consume_monerium_presence(presence)?;
-        self.execute_redeem_order_after_presence(&intent_preview, &data_dir, original_unlock, req)
+        self.execute_redeem_order_after_presence(&p.intent, &p.data_dir, p.original_unlock, req)
     }
 
     fn execute_redeem_order_after_presence(
@@ -1137,14 +1054,7 @@ impl DesktopService {
         original_unlock: Option<(u64, u64, uuid::Uuid)>,
         req: &MoneriumExecuteOrderParams,
     ) -> Result<MoneriumExecutionResult, ServiceError> {
-        if intent_preview.account_kind == MoneriumAccountKind::SelfCustodyEoa {
-            verify_eoa_eip191_signature(
-                &intent_preview.source_address,
-                &intent_preview.preview.place_order_message,
-                &req.signature_hex,
-            )
-            .map_err(map_monerium_err)?;
-        }
+        verify_order_eoa_sig(intent_preview, &req.signature_hex)?;
         let ctx = self.live_monerium_context(true)?;
         let client = ctx.build_client(req.environment)?;
         let connection = client.connection_revision();
@@ -1159,30 +1069,32 @@ impl DesktopService {
             risk_acknowledged: req.risk_acknowledged,
             owner_verified: true,
         };
-        let check_access = |g: &ServiceInner| {
-            Self::check_monerium_access(
-                g,
-                req.expected_service_generation,
-                req.expected_policy_epoch,
-                true,
-            )?;
-            if req.environment.is_production()
-                && (g.monerium_prod_unlocked_fence != original_unlock
-                    || !production_unlocked_for(g))
-            {
-                return Err(map_monerium_err(MoneriumError::ProductionOptInRequired));
-            }
-            Ok(())
-        };
         let current_access = || {
             client
-                .with_current_connection(connection, || Ok(check_access(&self.lock_inner())))
+                .with_current_connection(connection, || {
+                    let g = self.lock_inner();
+                    let res = Self::check_monerium_access(
+                        &g,
+                        req.expected_service_generation,
+                        req.expected_policy_epoch,
+                        true,
+                    )
+                    .and_then(|()| {
+                        if req.environment.is_production()
+                            && (g.monerium_prod_unlocked_fence != original_unlock
+                                || !production_unlocked_for(&g))
+                        {
+                            return Err(map_monerium_err(MoneriumError::ProductionOptInRequired));
+                        }
+                        Ok(())
+                    });
+                    Ok(res)
+                })
                 .map_err(map_monerium_err)?
         };
         current_access()?;
         let reserved = reserve_verified_monerium_execution(data_dir, &input, Utc::now())
             .map_err(map_monerium_err)?;
-
         // A session refresh can fail with an HTTP status of its own. It is never an order response.
         let submission = self
             .runtime_bridge()
@@ -1203,7 +1115,7 @@ impl DesktopService {
                 Utc::now(),
             ));
         let before_send_error = |cause, cleanup: Result<MoneriumOrderIntent, MoneriumError>| {
-            if cleanup.is_ok_and(|intent| intent.release_confirmed) {
+            if cleanup.is_ok_and(|i| i.release_confirmed) {
                 cause
             } else {
                 ServiceError::ExecutionBlocked(format!(
@@ -1213,7 +1125,7 @@ impl DesktopService {
         };
         let send = match submission
             .map_err(map_monerium_err)
-            .and_then(|send| current_access().map(|()| send))
+            .and_then(|s| current_access().map(|()| s))
         {
             Ok(send) => send,
             Err(error) => {
@@ -1230,7 +1142,7 @@ impl DesktopService {
         // gives this caller no authority to send or release the hold.
         claim_verified_monerium_execution(data_dir, &input, Utc::now())
             .map_err(map_monerium_err)?;
-        let result = self.runtime_bridge().block_on(async {
+        let result = match self.runtime_bridge().block_on(async {
             current_access()?;
             if !reserved.can_submit_at(Utc::now()) {
                 return Err(ServiceError::ExecutionBlocked(
@@ -1238,8 +1150,7 @@ impl DesktopService {
                 ));
             }
             Ok(send.await)
-        });
-        let result = match result {
+        }) {
             Ok(response) => response,
             Err(error) => {
                 // Only the winning caller knows the send future was never polled.
@@ -1273,17 +1184,13 @@ impl DesktopService {
             ),
         };
         let intent = finalize_monerium_execution(
-            data_dir,
-            req.environment,
-            &req.intent_id,
-            order,
-            uncertain,
-            refusal.as_deref(),
-            Utc::now(),
+            data_dir, req.environment, &req.intent_id, order, uncertain, refusal.as_deref(), Utc::now(),
         )
-        .map_err(|_| ServiceError::Runtime(
-            "The order result could not be saved. Reopen Monerium to check this order before doing anything else.".into(),
-        ))?;
+        .map_err(|_| {
+            ServiceError::Runtime(
+                "The order result could not be saved. Reopen Monerium to check this order before doing anything else.".into(),
+            )
+        })?;
         self.check_monerium_fence(
             req.expected_service_generation,
             req.expected_policy_epoch,
@@ -1302,13 +1209,13 @@ impl DesktopService {
                 ));
             }
         }
-        let submitted_order = result.map_err(map_monerium_err)?;
+        let order = result.map_err(map_monerium_err)?;
         let daily_spend = load_monerium_accounting_read_only(data_dir)
             .map_err(map_monerium_err)?
             .summary_for(req.environment, Utc::now());
         Ok(MoneriumExecutionResult {
             intent,
-            order: submitted_order,
+            order,
             daily_spend,
         })
     }
@@ -1336,19 +1243,23 @@ impl DesktopService {
             MoneriumEnvironment::Sandbox,
             MoneriumEnvironment::Production,
         ] {
-            let journal = load_monerium_journal_read_only(&dir, env).map_err(map_monerium_err)?;
-            orders.extend(journal.intents.into_iter().filter(|order| {
-                !matches!(
-                    order.phase,
-                    MoneriumOrderPhase::Prepared | MoneriumOrderPhase::Cancelled
-                )
-            }));
+            orders.extend(
+                load_monerium_journal_read_only(&dir, env)
+                    .map_err(map_monerium_err)?
+                    .intents
+                    .into_iter()
+                    .filter(|o| {
+                        !matches!(
+                            o.phase,
+                            MoneriumOrderPhase::Prepared | MoneriumOrderPhase::Cancelled
+                        )
+                    }),
+            );
         }
         self.check_monerium_fence(generation, epoch, false)?;
         Ok(orders)
     }
 
-    /// Dismisses a pending MCP agent SEPA order draft.
     pub fn monerium_dismiss_draft(
         &self,
         env: MoneriumEnvironment,
@@ -1359,7 +1270,6 @@ impl DesktopService {
         })
     }
 
-    /// Clears displayed order receipts while preserving durable daily EUR accounting & active intents.
     pub fn monerium_clear_display_history(
         &self,
         env: MoneriumEnvironment,
@@ -1369,7 +1279,6 @@ impl DesktopService {
         })
     }
 
-    /// Updates the durable daily EUR spend cap (raising the cap requires fresh owner presence).
     pub fn monerium_update_daily_limit(
         &self,
         env: MoneriumEnvironment,
@@ -1386,12 +1295,14 @@ impl DesktopService {
                     "Raising the daily EUR cap requires fresh verified OS owner presence.".into(),
                 )
             })?;
-            let _ = self.verify_and_consume_monerium_presence(ev)?;
+            self.verify_and_consume_monerium_presence(ev)?;
         } else {
-            let g = self.inner.lock().expect("service lock");
-            g.require_wallet_unlocked()?;
+            self.inner
+                .lock()
+                .expect("service lock")
+                .require_wallet_unlocked()?;
         }
-        let _ = update_monerium_daily_limit(&data_dir, env, new_limit_cents, Utc::now())
+        update_monerium_daily_limit(&data_dir, env, new_limit_cents, Utc::now())
             .map_err(map_monerium_err)?;
         self.monerium_snapshot(env)
     }

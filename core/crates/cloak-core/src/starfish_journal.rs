@@ -20,6 +20,7 @@ use crate::integration_kit::{
 };
 use crate::jcs::sha256_prefixed_jcs;
 use crate::security_profile::SecurityProfile;
+use crate::spend_guard::OperationLifecycleStage;
 use crate::starfish::{StarfishArchiveReport, has_forbidden_control_or_bidi, verify_archive};
 use crate::starfish_live::{StarfishLiveSnapshot, eip55_checksum, parse_address_strict};
 
@@ -112,6 +113,18 @@ pub enum StarfishOpPhase {
 }
 
 impl StarfishOpPhase {
+    pub const fn lifecycle_stage(self) -> OperationLifecycleStage {
+        match self {
+            Self::Staged => OperationLifecycleStage::Approved,
+            Self::AwaitingExecution => OperationLifecycleStage::Reserved,
+            Self::Submitted | Self::Executed => OperationLifecycleStage::PossiblySent,
+            Self::Confirmed => OperationLifecycleStage::Verified,
+            Self::Cancelled | Self::Failed | Self::StalePosture => {
+                OperationLifecycleStage::Cancelled
+            }
+        }
+    }
+
     pub const fn is_in_flight(self) -> bool { matches!(self, Self::Staged | Self::AwaitingExecution | Self::Submitted) }
     pub const fn can_resolve_to(self, target: Self) -> bool {
         matches!(
@@ -186,6 +199,17 @@ pub struct StarfishOpRecord {
     pub error_message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl StarfishOpRecord {
+    pub const fn lifecycle_stage(&self) -> OperationLifecycleStage {
+        let stage = self.phase.lifecycle_stage();
+        if self.needs_reconcile_on_reopen && !stage.is_terminal() {
+            OperationLifecycleStage::NeedsReconciliation
+        } else {
+            stage
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

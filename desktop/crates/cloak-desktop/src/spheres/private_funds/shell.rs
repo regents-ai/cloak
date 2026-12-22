@@ -1,22 +1,24 @@
 //! ONE shared schema-driven `PrivateRailShell` powered by `shared_integration` & `cloak-ui-kit`.
 
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::tor::locate_tor_binary;
-use cloak_desktop_service::domains::wallet_review::custody_bridge::probe_private_funds_tor_socks;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     PrivateFundsPostureDecision, PrivateFundsRailId, PrivateTransportPolicy,
 };
-use cloak_desktop_service::{LifecycleEvent, ServiceSnapshot};
+use cloak_desktop_service::{
+    DesktopService, LifecycleEvent, PresenceEvidence, ServiceError, ServiceSnapshot,
+};
 use cloak_ui_kit::{
     BrandLogo, BrandMark, Btn, EmptyState, FormPageBuilder, Format, LucideIcon, NavRow, NoticeTone,
-    PageHeader, PrivacyBadgeTone, SearchInput, SectionTabs, SidebarShell, StatusPill, ThemeTokens,
-    UiSurface, VirtualList,
+    PageHeader, PrivacyBadgeTone, Row, SearchInput, SectionTabs, SidebarShell, StatusPill,
+    ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    input::InputState,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -35,21 +37,22 @@ use super::state::{
 };
 
 pub(super) fn private_rail_mark(rail: PrivateFundsRailId, size_px: f32, cx: &App) -> AnyElement {
-    let dark = cx.theme().is_dark();
-    use PrivateFundsRailId as R;
+    use {BrandLogo as L, LucideIcon as I, PrivateFundsRailId as R};
+    let logo = |l| BrandMark::logo(l, size_px, cx.theme().is_dark());
+    let icon = |i| BrandMark::icon(i, size_px).into_any_element();
     match rail {
-        R::Overview => BrandMark::icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
-        R::PrivacyPoolsV2 => BrandMark::logo(BrandLogo::PrivacyPools, size_px, dark),
-        R::Railgun => BrandMark::logo(BrandLogo::Railgun, size_px, dark),
-        R::Zcash => BrandMark::logo(BrandLogo::Zcash, size_px, dark),
-        R::PqaiEthereum => BrandMark::icon(LucideIcon::Atom, size_px).into_any_element(),
-        R::Tacit => BrandMark::logo(BrandLogo::Tacit, size_px, dark),
-        R::Seal => BrandMark::logo(BrandLogo::Seal, size_px, dark),
-        R::Aztec => BrandMark::logo(BrandLogo::Aztec, size_px, dark),
-        R::Zama => BrandMark::icon(LucideIcon::FileLock, size_px).into_any_element(),
-        R::Monerium => BrandMark::icon(LucideIcon::Landmark, size_px).into_any_element(),
-        R::GnosisVpn => BrandMark::icon(LucideIcon::ShieldCheck, size_px).into_any_element(),
-        R::NativeSignerDefi => BrandMark::icon(LucideIcon::KeyRound, size_px).into_any_element(),
+        R::Overview => icon(I::LayoutGrid),
+        R::PrivacyPoolsV2 => logo(L::PrivacyPools),
+        R::Railgun => logo(L::Railgun),
+        R::Zcash => logo(L::Zcash),
+        R::PqaiEthereum => icon(I::Atom),
+        R::Tacit => logo(L::Tacit),
+        R::Seal => logo(L::Seal),
+        R::Aztec => logo(L::Aztec),
+        R::Zama => icon(I::FileLock),
+        R::Monerium => icon(I::Landmark),
+        R::GnosisVpn => icon(I::ShieldCheck),
+        R::NativeSignerDefi => icon(I::KeyRound),
     }
 }
 
@@ -119,7 +122,120 @@ const TERMS_ROWS: [(&str, &str, &str); 3] = [
     ),
 ];
 
+pub(super) fn defer_pf(
+    cx: &mut Context<WorkspaceWindow>,
+    f: impl FnOnce(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>) + 'static,
+) {
+    let weak = cx.weak_entity();
+    cx.defer(move |cx| {
+        let _ = weak.update(cx, f);
+    });
+}
+
+pub(super) fn flex_in(id: &'static str, w: f32, state: &Entity<InputState>) -> AnyElement {
+    UiSurface::flex_input(id, w, state, false).into_any_element()
+}
+
+pub(super) fn indexed_strip<const N: usize>(
+    ins: &[Entity<InputState>; N],
+    items: &[(&'static str, f32, usize)],
+    tail: impl IntoIterator<Item = AnyElement>,
+) -> AnyElement {
+    Row::field_strip(
+        items
+            .iter()
+            .map(|&(id, w, ix)| flex_in(id, w, &ins[ix]))
+            .chain(tail),
+    )
+}
+
+pub(super) fn open_inputs_row(
+    ttl: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    id: &'static str,
+    lbl: &'static str,
+    ensure: fn(&mut Window, &mut Context<WorkspaceWindow>, &str),
+    cx: &Context<WorkspaceWindow>,
+) -> AnyElement {
+    let cb = cx.listener(move |t, _, w, cx| {
+        ensure(w, cx, &t.window_id);
+        cx.notify();
+    });
+    Row::sub(ttl, sub, Btn::ghost(id, lbl, cb), cx)
+}
+
 impl WorkspaceWindow {
+    pub(super) fn pf_apply_result<T>(
+        &self,
+        res: Result<T, ServiceError>,
+        ok: impl FnOnce(&mut PrivateFundsUiState, T) -> String,
+        cx: &mut Context<Self>,
+    ) {
+        self.pf_update(cx, |s| match res {
+            Ok(v) => {
+                let m = ok(s, v);
+                s.set_status(m);
+            }
+            Err(e) => s.set_error(e.to_string()),
+        });
+    }
+
+    pub(super) fn pf_rail_result_bg<T: Send + 'static>(
+        &self,
+        tor: bool,
+        slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+        refresh_rails: bool,
+        work: impl FnOnce(DesktopService) -> Result<T, ServiceError> + Send + 'static,
+        ok: impl FnOnce(&mut PrivateFundsUiState, T) -> String + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let done = move |t: &mut Self, res, cx: &mut Context<Self>| {
+            t.pf_apply_result(res, ok, cx);
+            if refresh_rails {
+                t.refresh_private_rails_runtime_status(cx);
+            }
+        };
+        self.pf_rail_bg(tor, slot_of, work, done, cx);
+    }
+
+    pub(super) fn pf_rail_presence<T: Send + 'static>(
+        &self,
+        prompt: String,
+        tor: bool,
+        slot_of: fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
+        exec: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(live) = self.service.snapshot() else {
+            return;
+        };
+        let Some((ui_gen, seq)) = with_window_state(cx, &self.window_id, |s| {
+            if slot_of(s).is_some() {
+                return None;
+            }
+            let seq = s.next_async_seq();
+            *slot_of(s) = Some(seq);
+            Some((s.ui_generation, seq))
+        }) else {
+            return;
+        };
+        cx.notify();
+        self.pf_presence_op(
+            prompt,
+            super::PresenceGate {
+                fence: (live.service_generation, live.policy_epoch, tor),
+                slot_of,
+                ui_gen,
+                seq,
+            },
+            |_, _| true,
+            exec,
+            done,
+            cx,
+        );
+    }
+
     fn clear_rail_secrets(&self, reason: &str, cx: &mut Context<Self>) {
         scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
         self.service.teardown_custody_sidecars(reason);
@@ -268,11 +384,9 @@ impl WorkspaceWindow {
             .into_any_element()
         };
         let top_rows = vec![mk_row(PrivateFundsRailId::Overview, cx)];
-        let rail_rows: Vec<AnyElement> = PrivateFundsRailId::ALL
+        let rail_rows: Vec<AnyElement> = PrivateFundsRailId::RAILS_ONLY
             .iter()
-            .copied()
-            .filter(|&r| r != PrivateFundsRailId::Overview)
-            .map(|r| mk_row(r, cx))
+            .map(|&r| mk_row(r, cx))
             .collect();
         SidebarShell::new("private-rail-sidebar")
             .width(204.0)
@@ -289,48 +403,33 @@ impl WorkspaceWindow {
         show_sidebar: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        use PrivacyBadgeTone as Tone;
-        use PrivateTransportPolicy as Policy;
+        use {PrivacyBadgeTone as T, PrivateTransportPolicy as P};
         let (pill_text, pill_tone) = if sess.offline_session_enforced {
-            ("Offline Session", Tone::LocalOnly)
+            ("Offline Session", T::LocalOnly)
         } else if sess.security_profile == SecurityProfile::LocalOnly {
-            ("Local Only · Teardown", Tone::LocalOnly)
+            ("Local Only · Teardown", T::LocalOnly)
         } else if sess.locked {
-            ("Locked", Tone::Caution)
+            ("Locked", T::Caution)
         } else {
+            let all_modes = sess.security_profile == SecurityProfile::PrivateCloud;
             match st.active_rail.spec().transport_policy {
-                Policy::MandatoryTor if sess.tor_available => {
-                    ("Private Funds Tor", Tone::AnonymousTor)
+                P::MandatoryTor if sess.tor_available => ("Private Funds Tor", T::AnonymousTor),
+                P::MandatoryTor => ("Tor Required", T::Caution),
+                P::HoprMixnetIndependent if all_modes => ("HOPR Mixnet", T::PrivateCloud),
+                P::HoprMixnetIndependent => ("All Modes Required", T::Caution),
+                P::AllModesOnly if st.active_rail == PrivateFundsRailId::Monerium => {
+                    if !all_modes {
+                        ("All Modes Required", T::Caution)
+                    } else if st.monerium.snapshot.as_ref().is_some_and(|s| !s.use_tor) {
+                        ("Direct HTTPS", T::PrivateCloud)
+                    } else if sess.tor_available {
+                        ("Private Funds Tor", T::AnonymousTor)
+                    } else {
+                        ("Tor Required", T::Caution)
+                    }
                 }
-                Policy::MandatoryTor => ("Tor Required", Tone::Caution),
-                Policy::HoprMixnetIndependent
-                    if sess.security_profile == SecurityProfile::PrivateCloud =>
-                {
-                    ("HOPR Mixnet", Tone::PrivateCloud)
-                }
-                Policy::HoprMixnetIndependent => ("All Modes Required", Tone::Caution),
-                Policy::AllModesOnly
-                    if st.active_rail == PrivateFundsRailId::Monerium
-                        && sess.security_profile != SecurityProfile::PrivateCloud =>
-                {
-                    ("All Modes Required", Tone::Caution)
-                }
-                Policy::AllModesOnly
-                    if st.active_rail == PrivateFundsRailId::Monerium
-                        && st.monerium.snapshot.as_ref().is_some_and(|s| !s.use_tor) =>
-                {
-                    ("Direct HTTPS", Tone::PrivateCloud)
-                }
-                Policy::AllModesOnly
-                    if st.active_rail == PrivateFundsRailId::Monerium && sess.tor_available =>
-                {
-                    ("Private Funds Tor", Tone::AnonymousTor)
-                }
-                Policy::AllModesOnly if st.active_rail == PrivateFundsRailId::Monerium => {
-                    ("Tor Required", Tone::Caution)
-                }
-                Policy::AllModesOnly => ("All Modes Policy", Tone::PrivateCloud),
-                Policy::OfflineDevnetPreview => ("Offline Devnet", Tone::Neutral),
+                P::AllModesOnly => ("All Modes Policy", T::PrivateCloud),
+                P::OfflineDevnetPreview => ("Offline Devnet", T::Neutral),
             }
         };
         let restricted = sess.locked
@@ -348,19 +447,15 @@ impl WorkspaceWindow {
             cx.defer(move |cx| scrub_owned_clipboard_if_matching(cx, &wid, None, &svc));
         }
         if !st.runtime.status_loaded && st.runtime.status_gen.is_none() && !restricted {
-            let scheduled = with_window_state(cx, &self.window_id, |s| {
-                if s.runtime.status_loaded || s.runtime.status_gen.is_some() {
-                    return false;
+            let go = with_window_state(cx, &self.window_id, |s| {
+                let need = !s.runtime.status_loaded && s.runtime.status_gen.is_none();
+                if need {
+                    s.runtime.status_gen = Some(s.next_async_seq());
                 }
-                s.runtime.status_gen = Some(s.next_async_seq());
-                true
+                need
             });
-            if scheduled {
-                let weak = cx.weak_entity();
-                cx.defer(move |cx| {
-                    let _ =
-                        weak.update(cx, |this, cx| this.refresh_private_rails_runtime_status(cx));
-                });
+            if go {
+                defer_pf(cx, |this, cx| this.refresh_private_rails_runtime_status(cx));
             }
         }
         let (sidebar_open, active) = (!st.sidebar_hidden, st.active_rail);
@@ -383,14 +478,15 @@ impl WorkspaceWindow {
             .gap_2()
             .child(toggle)
             .when(active != PrivateFundsRailId::Overview, |row| {
-                let back = rail_nav_button(
-                    "private-back-overview",
-                    LucideIcon::ChevronLeft,
-                    "Overview",
-                    "Return to Private Funds Overview",
+                row.child(
+                    rail_nav_button(
+                        "private-back-overview",
+                        LucideIcon::ChevronLeft,
+                        "Overview",
+                        "Return to Private Funds Overview",
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.return_to_overview(w, cx))),
                 )
-                .on_click(cx.listener(|this, _, w, cx| this.return_to_overview(w, cx)));
-                row.child(back)
             })
             .child(
                 h_flex()
@@ -422,26 +518,13 @@ impl WorkspaceWindow {
             },
             cx,
         );
-        let lock = Btn::act(
-            "private-lock-wipe",
-            "Lock & Wipe",
-            Btn::Danger,
-            cx.listener(|this, _, w, cx| {
-                this.evict_private_funds_qr_slot(cx);
-                this.clear_rail_secrets("Private Funds Lock & Wipe", cx);
-                this.lock_and_wipe_private_funds(w, cx);
-            }),
-        );
-        let tour = Btn::act(
-            "private-open-boundless-tour",
-            "Base & Tempo Tour",
-            Btn::Ghost,
-            cx.listener(|this, _, w, cx| {
-                this.open_boundless_tour_dialog(w, cx);
-            }),
-        );
         let actions = UiSurface::row_wrap()
-            .child(tour)
+            .child(Btn::act(
+                "private-open-boundless-tour",
+                "Base & Tempo Tour",
+                Btn::Ghost,
+                cx.listener(|t, _, w, cx| t.open_boundless_tour_dialog(w, cx)),
+            ))
             .child(shield)
             .children(modals.map(|(id, label, modal)| {
                 Btn::act(
@@ -461,7 +544,16 @@ impl WorkspaceWindow {
                     }),
                 )
             }))
-            .child(lock);
+            .child(Btn::act(
+                "private-lock-wipe",
+                "Lock & Wipe",
+                Btn::Danger,
+                cx.listener(|this, _, w, cx| {
+                    this.evict_private_funds_qr_slot(cx);
+                    this.clear_rail_secrets("Private Funds Lock & Wipe", cx);
+                    this.lock_and_wipe_private_funds(w, cx);
+                }),
+            ));
         UiSurface::col()
             .id("private-shared-toolbar")
             .child(UiSurface::bar().justify_between().child(nav).child(actions))
@@ -476,8 +568,8 @@ impl WorkspaceWindow {
                     "private-compact",
                     &items,
                     active,
-                    move |rail, w, cx| {
-                        let _ = weak.update(cx, |this, cx| this.select_private_rail(rail, w, cx));
+                    move |r, w, cx| {
+                        let _ = weak.update(cx, |this, cx| this.select_private_rail(r, w, cx));
                     },
                 ))
             })
@@ -529,12 +621,7 @@ impl WorkspaceWindow {
             cx,
             &self.service,
             (sgen, epoch, false),
-            |svc| {
-                (
-                    probe_private_funds_tor_socks(&svc.data_dir()),
-                    locate_tor_binary().is_some(),
-                )
-            },
+            |svc| svc.probe_private_funds_tor_readiness(),
             move |this, (endpoint, tor_bin_found), _live_ok, cx| {
                 let valid = with_window_state(cx, &this.window_id, |s| {
                     s.tor_probe_gen.take_if(|g| *g == probe_gen).is_some()
@@ -669,16 +756,7 @@ impl WorkspaceWindow {
                 Some(inp) => SearchInput::field("pf-row-filter-input", &inp.filter, None, cx)
                     .w(px(196.))
                     .into_any_element(),
-                None => Btn::act(
-                    "pf-init-filter",
-                    "Filter…",
-                    Btn::Ghost,
-                    cx.listener(|this, _, w, cx| {
-                        ensure_window_inputs(w, cx, &this.window_id);
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
+                None => self.edit_inputs("pf-init-filter", "Filter…", cx),
             };
             UiSurface::row_wrap()
                 .child(field)

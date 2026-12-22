@@ -11,6 +11,7 @@ use cloak_desktop_service::domains::wallet_review::custody_bridge::{
     LiveDefiPlanResult, LiveDefiState, LiveSafeState, PrivacyPoolsReadiness, PrivateQuoteRequest,
     RailConnectionState, RailgunArtifactStatus, RailgunWalletSnapshot, ZeroizingText,
 };
+use cloak_desktop_service::domains::wallet_review::locate_and_verify_sidecar_binary;
 use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
     HEGOTA_DEVNET_CHAIN_ID, PQAI_MAINNET_LOCKED, PrivateFundsPostureDecision,
     PrivateFundsRailId as Rail, SealBackupGate, evaluate_safe_zodiac_policy, format_zatoshis_exact,
@@ -48,9 +49,9 @@ use super::shell::{private_rail_mark, private_rail_pin_key};
 use super::state::{
     ActivePrivateModal as Modal, LocalDefiModule, NativeSignerSubTab, OverviewTab,
     PrivateFundsUiState as PfState, SAFE_ZODIAC_CAP_MICRO_USD, SharedInputs, WalletRead,
-    copy_owned_secret_to_clipboard, ensure_window_inputs, is_known_mainnet,
-    locate_and_verify_sidecar_binary, parse_nonzero_evm_addr, parse_positive_decimal_units,
-    parse_positive_micro_usd, scrub_owned_clipboard_if_matching, with_window_state,
+    copy_owned_secret_to_clipboard, ensure_window_inputs, is_known_mainnet, parse_nonzero_evm_addr,
+    parse_positive_decimal_units, parse_positive_micro_usd, scrub_owned_clipboard_if_matching,
+    with_window_state,
 };
 
 #[derive(Clone, Copy)]
@@ -85,14 +86,8 @@ type TorBgSlots = (
     fn(&mut PfState) -> &mut Option<u64>,
     fn(&mut PfState) -> &mut Option<String>,
 );
-type ReadSpec = (
-    &'static str,
-    &'static str,
-    &'static str,
-    WalletRead,
-    Btn,
-    bool,
-);
+type ReadLabels = (&'static str, &'static str, &'static str);
+type ReadMeta = (WalletRead, Btn, bool);
 
 const OVERVIEW_IDS: [&str; 4] = [
     "private-rail-filter",
@@ -769,32 +764,34 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
 
     fn view_btn<T: Send + 'static>(
         &mut self,
-        s: ReadSpec,
+        (id, busy_l, idle_l): ReadLabels,
+        (kind, style, dis): ReadMeta,
         run: impl Fn(&DesktopService) -> Result<T, ServiceError> + Clone + Send + 'static,
         app: impl Fn(&mut PfState, T) + Clone + 'static,
     ) -> Button {
-        let lbl = pick(reading(self.p.state, s.3), s.1, s.2);
+        let lbl = pick(reading(self.p.state, kind), busy_l, idle_l);
         let cb = move |t: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>| {
-            t.load_wallet_view(s.3, run.clone(), app.clone(), cx);
+            t.load_wallet_view(kind, run.clone(), app.clone(), cx);
         };
-        Btn::view(s.0, lbl, s.4, s.5, cb, self.cx)
+        Btn::view(id, lbl, style, dis, cb, self.cx)
     }
 
     fn pool_btn<T: Send + 'static>(
         &mut self,
-        s: ReadSpec,
+        (id, busy_l, idle_l): ReadLabels,
+        (kind, style, dis): ReadMeta,
         sid: Option<Uuid>,
         run: impl Fn(&DesktopService, Uuid) -> Result<T, ServiceError> + Clone + Send + 'static,
         app: impl Fn(&mut PfState, T) + Clone + 'static,
     ) -> Button {
-        let lbl = pick(reading(self.p.state, s.3), s.1, s.2);
+        let lbl = pick(reading(self.p.state, kind), busy_l, idle_l);
         let cb = move |t: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>| {
             if let Some(sid) = sid {
                 let (run, app) = (run.clone(), app.clone());
-                t.load_wallet_view(s.3, move |svc| run(svc, sid), app, cx);
+                t.load_wallet_view(kind, move |svc| run(svc, sid), app, cx);
             }
         };
-        Btn::view(s.0, lbl, s.4, s.5, cb, self.cx)
+        Btn::view(id, lbl, style, dis, cb, self.cx)
     }
 
     fn ens_btn(&mut self) -> Button {
@@ -1418,14 +1415,6 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             if ready.is_none_or(|r| !r.artifacts_ready) {
                 let dis =
                     !net || !ctx.conn || ctx.busy || ready.is_some_and(|r| !r.worker_available);
-                let sp = (
-                    "ppv2-prewarm",
-                    "Prewarming…",
-                    "Prewarm Circuits",
-                    WalletRead::Prewarm,
-                    Btn::Primary,
-                    dis,
-                );
                 let run = move |s: &DesktopService, sid| s.prewarm_privacy_pool(cid, sid);
                 let app = |s: &mut PfState, r: PrivacyPoolsReadiness| {
                     let done = r.artifacts_ready;
@@ -1434,23 +1423,27 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                         s.set_status("Privacy Pools v2 circuits verified and cached over Tor.");
                     }
                 };
-                presets = presets.child(self.pool_btn(sp, ctx.session, run, app));
+                presets = presets.child(self.pool_btn(
+                    ("ppv2-prewarm", "Prewarming…", "Prewarm Circuits"),
+                    (WalletRead::Prewarm, Btn::Primary, dis),
+                    ctx.session,
+                    run,
+                    app,
+                ));
             }
             let dis = !net || !ctx.conn || st.privacy_shield_hidden || ctx.busy;
-            let sp = (
-                "ppv2-sync",
-                "Syncing…",
-                "Sync pool",
-                WalletRead::Pool,
-                Btn::Ghost,
-                dis,
-            );
             let run = move |s: &DesktopService, sid| s.sync_privacy_pool(cid, sid);
             let app = |s: &mut PfState, (stats, r)| {
                 s.wallet_views.pool = Some(stats);
                 s.apply_pool_readiness(r);
             };
-            presets = presets.child(self.pool_btn(sp, ctx.session, run, app));
+            presets = presets.child(self.pool_btn(
+                ("ppv2-sync", "Syncing…", "Sync pool"),
+                (WalletRead::Pool, Btn::Ghost, dis),
+                ctx.session,
+                run,
+                app,
+            ));
         }
         let vals = if asset == "ETH" {
             ["0.05", "0.1", "0.5", "1"]
@@ -1505,14 +1498,6 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 .into(),
         };
         let a_dis = !net || !ctx.conn || !live || ctx.busy;
-        let a_sp = (
-            "ppv2-alloc-ephemeral",
-            "Allocating…",
-            "New One-Time Address",
-            WalletRead::EphemeralAlloc,
-            Btn::Ghost,
-            a_dis,
-        );
         let a_run = move |s: &DesktopService| {
             let lbl = format!("PPv2 {chain} Work/Cloud Bridge");
             s.allocate_ephemeral_recipient(cid, "privacy_pools_bridge", &lbl)
@@ -1524,7 +1509,16 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             ));
             s.ppv2.allocated_ephemeral = Some(ep);
         };
-        let alloc_btn = self.view_btn(a_sp, a_run, a_app);
+        let alloc_btn = self.view_btn(
+            (
+                "ppv2-alloc-ephemeral",
+                "Allocating…",
+                "New One-Time Address",
+            ),
+            (WalletRead::EphemeralAlloc, Btn::Ghost, a_dis),
+            a_run,
+            a_app,
+        );
         let f_cb = |t: &mut WorkspaceWindow, cx: &mut Context<WorkspaceWindow>| {
             t.pf_update(cx, |s| {
                 s.active_rail = Rail::Overview;
@@ -1712,14 +1706,6 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             None => "Prewarm Groth16 circuit artifacts over Tor before proving.".into(),
         };
         let sy_dis = !net || !ctx.conn || !live || st.privacy_shield_hidden || ctx.busy;
-        let sy_sp = (
-            "railgun-sync-btn",
-            "Syncing…",
-            "Sync Pool",
-            WalletRead::RailgunSync,
-            Btn::Primary,
-            sy_dis,
-        );
         let run_sy = move |s: &DesktopService, sid| s.sync_railgun_pool(cid, sid);
         let app_sy = move |s: &mut PfState, snap: RailgunWalletSnapshot| {
             s.set_status(format!(
@@ -1728,16 +1714,14 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             ));
             s.preview.railgun_snapshot = Some(snap);
         };
-        let sync_btn = self.pool_btn(sy_sp, ctx.session, run_sy, app_sy);
-        let pw_dis = !net || !ctx.conn || !live || ctx.busy;
-        let pw_sp = (
-            "railgun-prewarm-btn",
-            "Prewarming…",
-            "Prewarm Artifacts",
-            WalletRead::RailgunPrewarm,
-            Btn::Ghost,
-            pw_dis,
+        let sync_btn = self.pool_btn(
+            ("railgun-sync-btn", "Syncing…", "Sync Pool"),
+            (WalletRead::RailgunSync, Btn::Primary, sy_dis),
+            ctx.session,
+            run_sy,
+            app_sy,
         );
+        let pw_dis = !net || !ctx.conn || !live || ctx.busy;
         let run_pw = move |s: &DesktopService, sid| s.prewarm_railgun_artifacts(cid, sid);
         let app_pw = |s: &mut PfState, art: RailgunArtifactStatus| {
             let ok = "RAILGUN proving artifacts verified and cached over Tor.";
@@ -1745,7 +1729,13 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             s.set_status(pick(art.ready, ok, miss));
             s.preview.railgun_artifacts = Some(art);
         };
-        let pw_btn = self.pool_btn(pw_sp, ctx.session, run_pw, app_pw);
+        let pw_btn = self.pool_btn(
+            ("railgun-prewarm-btn", "Prewarming…", "Prewarm Artifacts"),
+            (WalletRead::RailgunPrewarm, Btn::Ghost, pw_dis),
+            ctx.session,
+            run_pw,
+            app_pw,
+        );
         let tx_hint = if !net {
             p.policy.headline.clone()
         } else if live && !ctx.conn {
@@ -1989,19 +1979,16 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                     || !st.wallet_sidecar_ready()
                     || st.wallet_views.pending.is_some()
                     || !self.live();
-                let sp = (
-                    "pqai-check-leanpcs",
-                    "Checking…",
-                    "Check leanPCS Status",
-                    WalletRead::LeanPcsStatus,
-                    Btn::Ghost,
-                    dis,
-                );
                 let app = |s: &mut PfState, lp: LeanPcsStatusSummary| {
                     s.set_status(lp.note.clone());
                     s.preview.lean_pcs_status = Some(lp);
                 };
-                let btn = self.view_btn(sp, |s| s.lean_pcs_status(None), app);
+                let btn = self.view_btn(
+                    ("pqai-check-leanpcs", "Checking…", "Check leanPCS Status"),
+                    (WalletRead::LeanPcsStatus, Btn::Ghost, dis),
+                    |s| s.lean_pcs_status(None),
+                    app,
+                );
                 let def = "Query cloak-wallet read-only leanPCS posture (non-ZK lab status).";
                 let sub = st
                     .preview
@@ -2935,56 +2922,47 @@ impl WorkspaceWindow {
     }
 
     fn reveal_railgun_viewing_key_live(&mut self, cx: &mut Context<Self>) {
-        let Ok(live) = self.service.snapshot() else {
-            return;
-        };
-        if !funds_session_open(&live) {
+        if !self
+            .service
+            .snapshot()
+            .is_ok_and(|s| funds_session_open(&s))
+        {
             return;
         }
-        let req = with_window_state(cx, &self.window_id, |s| {
+        let Some(hide) = with_window_state(cx, &self.window_id, |s| {
             if s.preview.railgun_viewing_key_revealed.is_some() {
                 wipe_opt_secret(&mut s.preview.railgun_viewing_key_revealed);
                 s.set_status("RAILGUN viewing key hidden and wiped from RAM.");
+                return Some(true);
+            }
+            if s.preview.railgun_vk_busy_gen.is_some() {
                 return None;
             }
-            let seq = s.next_async_seq();
-            s.preview.railgun_vk_busy_gen = Some(seq);
             s.set_status("Confirm your identity to reveal the RAILGUN 0zk viewing key…");
-            Some((s.ui_generation, seq))
-        });
-        let Some((ui_gen, seq)) = req else {
+            Some(false)
+        }) else {
+            return;
+        };
+        if hide {
             scrub_owned_clipboard_if_matching(cx, &self.window_id, None, &self.service);
             return cx.notify();
-        };
-        cx.notify();
-        let prompt = "Confirm it is you to export your RAILGUN 0zk viewing key.".into();
-        let fence = (live.service_generation, live.policy_epoch, false);
-        let slot: fn(&mut PfState) -> &mut Option<u64> = |s| &mut s.preview.railgun_vk_busy_gen;
-        let exec =
-            |svc: DesktopService, p| svc.reveal_railgun_viewing_key(&p).map(ZeroizingText::new);
-        let done =
-            |t: &mut Self, res: Result<ZeroizingText, ServiceError>, cx: &mut Context<Self>| {
-                t.pf_update(cx, |s| match res {
-                Ok(mut vk) => {
-                    let m =
-                        "RAILGUN viewing key revealed in volatile RAM (wipes on hide/lock/switch).";
-                    s.preview.railgun_viewing_key_revealed = Some(vk.take());
-                    s.set_status(m);
-                }
-                Err(e) => s.set_error(e.to_string()),
-            });
-            };
-        self.pf_presence_op(
-            prompt,
-            super::PresenceGate {
-                fence,
-                slot_of: slot,
-                ui_gen,
-                seq,
+        }
+        self.pf_rail_presence(
+            "Confirm it is you to export your RAILGUN 0zk viewing key.".into(),
+            false,
+            |s| &mut s.preview.railgun_vk_busy_gen,
+            |svc, p| svc.reveal_railgun_viewing_key(&p).map(ZeroizingText::new),
+            |t, res, cx| {
+                t.pf_apply_result(
+                    res,
+                    |s, mut vk| {
+                        s.preview.railgun_viewing_key_revealed = Some(vk.take());
+                        "RAILGUN viewing key revealed in volatile RAM (wipes on hide/lock/switch)."
+                            .into()
+                    },
+                    cx,
+                );
             },
-            |_, _| true,
-            exec,
-            done,
             cx,
         );
     }

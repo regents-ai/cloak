@@ -30,6 +30,7 @@ use crate::spheres::shared_integration::{
 
 use super::models::{mask_if_shielded, sanitize_untrusted};
 use super::rail_panels::RailPanel;
+use super::shell::{defer_pf, flex_in};
 use super::state::{InputBinder, ensure_rail_inputs, replace_secret, sync_input_pairs};
 use super::*;
 
@@ -153,12 +154,16 @@ impl MoneriumUiState {
         if hard {
             (self.open_intent_id, self.snapshot, self.active_draft_id) = (None, None, None);
             self.orders = OrderSnapshot::Pending;
-            self.recipient_name_draft.clear();
-            self.recipient_country_draft.clear();
-            self.recipient_iban_draft.clear();
-            self.eur_amount_draft.clear();
-            self.memo_draft.clear();
-            self.daily_cap_draft.clear();
+            for d in [
+                &mut self.recipient_name_draft,
+                &mut self.recipient_country_draft,
+                &mut self.recipient_iban_draft,
+                &mut self.eur_amount_draft,
+                &mut self.memo_draft,
+                &mut self.daily_cap_draft,
+            ] {
+                d.clear();
+            }
             self.pending_sync_inputs = true;
         }
     }
@@ -482,20 +487,6 @@ fn active_wallet_matches(m: &MoneriumUiState) -> bool {
         })
 }
 
-fn flex_in(id: &'static str, w: f32, state: &Entity<InputState>) -> AnyElement {
-    UiSurface::flex_input(id, w, state, false).into_any_element()
-}
-
-fn defer_pf(
-    cx: &mut Context<WorkspaceWindow>,
-    f: impl FnOnce(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>) + 'static,
-) {
-    let weak = cx.weak_entity();
-    cx.defer(move |cx| {
-        let _ = weak.update(cx, f);
-    });
-}
-
 fn mon_posture_banner(t_ok: bool, use_tor: bool, detail: &str) -> (Tone, &'static str, String) {
     if !t_ok {
         let t = Format::pick(
@@ -619,31 +610,16 @@ impl WorkspaceWindow {
         exec: impl FnOnce(Svc, Pres) -> Result<MonSnap, ServiceError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Ok(live) = self.service.snapshot() else {
-            return;
-        };
-        let Some((ui_gen, seq)) = self.pf_mut(cx, |s| {
-            if s.monerium.busy_gen.is_some() {
-                return None;
-            }
-            let seq = s.next_async_seq();
-            s.monerium.busy_gen = Some(seq);
-            Some((s.ui_generation, seq))
-        }) else {
-            return;
-        };
         let (p, status, req_tor, fl) = meta;
-        cx.notify();
-        let fnc = (live.service_generation, live.policy_epoch, req_tor);
-        let gate = (
-            busy_slot as fn(&mut PrivateFundsUiState) -> &mut Option<u64>,
-            ui_gen,
-            seq,
-        );
-        let done =
-            move |t: &mut Self, res: Result<MonSnap, ServiceError>, cx: &mut Context<Self>| {
-                t.pf_update(cx, |s| match res {
-                    Ok(snap) => {
+        self.pf_rail_presence(
+            p,
+            req_tor,
+            busy_slot,
+            exec,
+            move |t, res, cx| {
+                t.pf_apply_result(
+                    res,
+                    |s, snap| {
                         if fl & 2 != 0 {
                             s.monerium.pending_siwe = None;
                         }
@@ -652,25 +628,14 @@ impl WorkspaceWindow {
                             s.monerium.pending_sync_inputs = true;
                         }
                         s.monerium.apply_snapshot(snap);
-                        s.set_status(status);
-                    }
-                    Err(e) => s.set_error(e.to_string()),
-                });
+                        status
+                    },
+                    cx,
+                );
                 if fl & 1 != 0 {
                     defer_pf(cx, Self::refresh_private_rails_runtime_status);
                 }
-            };
-        self.pf_presence_op(
-            p,
-            super::PresenceGate {
-                fence: fnc,
-                slot_of: gate.0,
-                ui_gen: gate.1,
-                seq: gate.2,
             },
-            |_, _| true,
-            exec,
-            done,
             cx,
         );
     }
@@ -1852,30 +1817,39 @@ impl WorkspaceWindow {
                 .render(cx)
                 .into_any_element()
         });
+        let ack_rows: [(bool, usize, &'static str, &'static str); 3] = [
+            (
+                true,
+                0,
+                "monerium-ack-verified",
+                "I verified the exact recipient name, IBAN, chain, and EUR amount.",
+            ),
+            (
+                prev.requires_risk_ack,
+                1,
+                "monerium-ack-risk",
+                "I acknowledge the first-time IBAN / large-transfer SEPA irreversibility risks.",
+            ),
+            (
+                prev.requires_production_opt_in,
+                2,
+                "monerium-ack-prod",
+                "I explicitly confirm sending real live EUR on Production mainnet.",
+            ),
+        ];
         let ack_vals = [m.review_verified_ack, m.review_risk_ack, m.review_prod_ack];
-        let ack = |k: usize, id: &'static str, lbl: &'static str| {
-            let cb = cx.listener(move |t, c, _, cx| {
-                t.pf_update(cx, |s| match k {
-                    0 => s.monerium.review_verified_ack = *c,
-                    1 => s.monerium.review_risk_ack = *c,
-                    _ => s.monerium.review_prod_ack = *c,
-                })
-            });
-            UiSurface::checkbox(id, lbl, ack_vals[k], busy, cb)
-        };
-        let l_ver = "I verified the exact recipient name, IBAN, chain, and EUR amount.";
-        let l_rsk =
-            "I acknowledge the first-time IBAN / large-transfer SEPA irreversibility risks.";
-        let l_prd = "I explicitly confirm sending real live EUR on Production mainnet.";
-        let mut checks = v_flex()
+        let checks = v_flex()
             .gap_1p5()
-            .child(ack(0, "monerium-ack-verified", l_ver));
-        if prev.requires_risk_ack {
-            checks = checks.child(ack(1, "monerium-ack-risk", l_rsk));
-        }
-        if prev.requires_production_opt_in {
-            checks = checks.child(ack(2, "monerium-ack-prod", l_prd));
-        }
+            .children(ack_rows.into_iter().filter(|a| a.0).map(|(_, k, id, lbl)| {
+                let cb = cx.listener(move |t, c, _, cx| {
+                    t.pf_update(cx, |s| match k {
+                        0 => s.monerium.review_verified_ack = *c,
+                        1 => s.monerium.review_risk_ack = *c,
+                        _ => s.monerium.review_prod_ack = *c,
+                    })
+                });
+                UiSurface::checkbox(id, lbl, ack_vals[k], busy, cb)
+            }));
         let ready = can_submit_live
             && !busy
             && m.review_acks_satisfied(self.session.read(cx).policy_epoch)

@@ -15,9 +15,7 @@ use cloak_core::aztec::{
     ZkMoneyFundingQuote, ZkMoneyHandleLookup, ZkMoneyInspectedLink, ZkMoneyProfile,
 };
 use cloak_core::security_profile::SecurityProfile;
-use cloak_desktop_service::{
-    AztecSendRequest, AztecServiceSnapshot, DesktopService, PresenceEvidence, ServiceError,
-};
+use cloak_desktop_service::{AztecSendRequest, AztecServiceSnapshot, DesktopService, ServiceError};
 use cloak_ui_kit::{
     ActionBar, Btn, CopySecretButton, EmptyState, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface,
@@ -31,9 +29,10 @@ use crate::workspace::WorkspaceWindow;
 
 use super::models::mask_if_shielded;
 use super::rail_panels::RailPanel;
+use super::shell::{defer_pf, flex_in, open_inputs_row};
 use super::state::{
-    InputBinder, PrivateFundsUiState, ensure_rail_inputs, replace_secret, sync_input_pairs,
-    with_window_state,
+    InputBinder, PrivateFundsUiState, apply_indexed_draft, ensure_rail_inputs, sync_indexed_inputs,
+    wipe_indexed_secrets, with_window_state,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -124,34 +123,9 @@ const AZTEC_SPECS: [(&str, usize, bool, &str); 17] = [
     ("Optional short memo tag…", 64, false, ""),
 ];
 
-fn set_a<const I: usize>(s: &mut PrivateFundsUiState, v: String) {
-    let (_, cap, secret, _) = AZTEC_SPECS[I];
-    if secret {
-        replace_secret(&mut s.aztec.drafts[I], v, cap);
-    } else {
-        s.aztec.drafts[I] = v;
-    }
+fn on_aztec_edit(s: &mut PrivateFundsUiState, idx: usize, v: String) {
+    apply_indexed_draft(&AZTEC_SPECS, &mut s.aztec.drafts, idx, v);
 }
-
-const AZTEC_SETTERS: [fn(&mut PrivateFundsUiState, String); 17] = [
-    set_a::<0>,
-    set_a::<1>,
-    set_a::<2>,
-    set_a::<3>,
-    set_a::<4>,
-    set_a::<5>,
-    set_a::<6>,
-    set_a::<7>,
-    set_a::<8>,
-    set_a::<9>,
-    set_a::<10>,
-    set_a::<11>,
-    set_a::<12>,
-    set_a::<13>,
-    set_a::<14>,
-    set_a::<15>,
-    set_a::<16>,
-];
 
 #[derive(Clone)]
 pub(super) struct AztecUiState {
@@ -208,10 +182,11 @@ impl AztecUiState {
     }
 
     pub(super) fn clear_secrets(&mut self) {
-        if !self.drafts[A_BKP_PASS].is_empty() {
-            wipe_secret_string(&mut self.drafts[A_BKP_PASS]);
-            self.pending_sync_inputs = true;
-        }
+        wipe_indexed_secrets(
+            &AZTEC_SPECS,
+            &mut self.drafts,
+            &mut self.pending_sync_inputs,
+        );
         self.active_handoff_qr = None;
     }
 
@@ -245,10 +220,7 @@ impl AztecUiState {
     }
 
     fn create_inputs(&mut self, mut b: InputBinder<'_, '_>) -> Vec<Subscription> {
-        self.inputs = Some(std::array::from_fn(|i| {
-            let (ph, cap, secret, _) = AZTEC_SPECS[i];
-            b.field(ph, &self.drafts[i], cap, secret, AZTEC_SETTERS[i])
-        }));
+        self.inputs = Some(b.indexed(&AZTEC_SPECS, &self.drafts, on_aztec_edit));
         b.finish()
     }
 }
@@ -263,13 +235,13 @@ pub(super) fn ensure_aztec_inputs(w: &mut Window, cx: &mut Context<WorkspaceWind
 }
 
 pub(super) fn sync_aztec_inputs(w: &mut Window, cx: &mut Context<WorkspaceWindow>, wid: &str) {
-    let pairs = with_window_state(cx, wid, |s| {
-        s.aztec.pending_sync_inputs = false;
-        let ins = s.aztec.inputs.as_ref()?;
-        let out = std::array::from_fn::<_, 17, _>(|i| (ins[i].clone(), s.aztec.drafts[i].clone()));
-        Some(out)
+    sync_indexed_inputs(w, cx, wid, |s| {
+        (
+            &mut s.aztec.pending_sync_inputs,
+            s.aztec.inputs.as_ref(),
+            &s.aztec.drafts,
+        )
     });
-    sync_input_pairs(w, cx, pairs.into_iter().flatten());
 }
 
 fn parse_minor_cents(raw: &str) -> Result<i64, String> {
@@ -314,21 +286,6 @@ enum AztecCmd {
 }
 
 impl WorkspaceWindow {
-    fn az_apply<T>(
-        &self,
-        res: Result<T, ServiceError>,
-        ok: impl FnOnce(&mut PrivateFundsUiState, T) -> String,
-        cx: &mut Context<Self>,
-    ) {
-        self.pf_update(cx, |s| match res {
-            Ok(v) => {
-                let m = ok(s, v);
-                s.set_status(m);
-            }
-            Err(e) => s.set_error(e.to_string()),
-        });
-    }
-
     fn az_bg<T: Send + 'static>(
         &self,
         tor: bool,
@@ -336,17 +293,18 @@ impl WorkspaceWindow {
         ok: impl FnOnce(&mut PrivateFundsUiState, T) -> String + 'static,
         cx: &mut Context<Self>,
     ) {
-        let done = move |t: &mut Self, res, cx: &mut Context<Self>| t.az_apply(res, ok, cx);
-        self.pf_rail_bg(tor, |s| &mut s.aztec.busy_gen, work, done, cx);
+        self.pf_rail_result_bg(tor, |s| &mut s.aztec.busy_gen, false, work, ok, cx);
     }
 
     fn aztec_refresh_snapshot(&self, cx: &mut Context<Self>) {
         let net = with_window_state(cx, &self.window_id, |s| s.aztec.network);
-        let run = move |svc: DesktopService| svc.aztec_snapshot(net);
-        let done = |t: &mut Self, snap, cx: &mut Context<Self>| {
-            t.pf_update(cx, |s| s.aztec.apply_snapshot(snap));
-        };
-        self.pf_rail_bg(false, |s| &mut s.aztec.busy_gen, run, done, cx);
+        self.pf_rail_bg(
+            false,
+            |s| &mut s.aztec.busy_gen,
+            move |svc| svc.aztec_snapshot(net),
+            |t, snap, cx| t.pf_update(cx, |s| s.aztec.apply_snapshot(snap)),
+            cx,
+        );
     }
 
     fn az_snap(
@@ -359,55 +317,15 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let net = with_window_state(cx, &self.window_id, |s| s.aztec.network);
-        let run = move |svc| work(svc, net);
-        let done = move |t: &mut Self, res, cx: &mut Context<Self>| {
-            t.az_apply(
-                res,
-                |s, snap| {
-                    s.aztec.apply_snapshot(snap);
-                    msg.into()
-                },
-                cx,
-            );
-            t.refresh_private_rails_runtime_status(cx);
-        };
-        self.pf_rail_bg(
+        self.pf_rail_result_bg(
             tor && net == Net::Testnet,
             |s| &mut s.aztec.busy_gen,
-            run,
-            done,
-            cx,
-        );
-    }
-
-    fn az_presence<T: Send + 'static>(
-        &self,
-        prompt: String,
-        tor: bool,
-        exec: impl FnOnce(DesktopService, PresenceEvidence) -> Result<T, ServiceError> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(live) = self.service.snapshot() else {
-            return;
-        };
-        let (ui_gen, seq) = with_window_state(cx, &self.window_id, |s| {
-            let seq = s.next_async_seq();
-            s.aztec.busy_gen = Some(seq);
-            (s.ui_generation, seq)
-        });
-        let fence = (live.service_generation, live.policy_epoch, tor);
-        self.pf_presence_op(
-            prompt,
-            super::PresenceGate {
-                fence,
-                slot_of: |s| &mut s.aztec.busy_gen,
-                ui_gen,
-                seq,
+            true,
+            move |svc| work(svc, net),
+            move |s, snap| {
+                s.aztec.apply_snapshot(snap);
+                msg.into()
             },
-            |_, _| true,
-            exec,
-            done,
             cx,
         );
     }
@@ -435,7 +353,7 @@ impl WorkspaceWindow {
         let tor = req.network == Net::Testnet;
         let exec = move |svc: DesktopService, pres| svc.aztec_send_shielded(&req, &pres);
         let done = |t: &mut Self, res, cx: &mut Context<Self>| {
-            t.az_apply(
+            t.pf_apply_result(
                 res,
                 |s, snap| {
                     s.aztec.drafts[A_AMT].clear();
@@ -447,7 +365,7 @@ impl WorkspaceWindow {
                 cx,
             );
         };
-        self.az_presence(prompt, tor, exec, done, cx);
+        self.pf_rail_presence(prompt, tor, |s| &mut s.aztec.busy_gen, exec, done, cx);
     }
 
     fn az_approve(&self, sid: String, cx: &mut Context<Self>) {
@@ -456,12 +374,13 @@ impl WorkspaceWindow {
         let prompt = format!(
             "Approve the Revolut handoff {p} and prepare its Aztec deposit for a separate claim"
         );
-        self.az_presence(
+        self.pf_rail_presence(
             prompt,
             tor,
+            |s| &mut s.aztec.busy_gen,
             move |svc, pres| svc.aztec_approve_and_settle_handoff(&sid, &pres),
             |t, res, cx| {
-                t.az_apply(
+                t.pf_apply_result(
                     res,
                     |_, done| {
                         let ok = "Deposit prepared. Claim it on Aztec to finish.";
@@ -565,7 +484,7 @@ impl WorkspaceWindow {
             .unwrap_or_else(|| ZERO_AZTEC_FINGERPRINT.to_owned());
         let res = self.service.aztec_create_handoff(&req, &fp);
         let ok = res.is_ok();
-        self.az_apply(
+        self.pf_apply_result(
             res,
             |s, sess| {
                 let url = sess.qr_url.clone().unwrap_or_default();
@@ -659,22 +578,26 @@ impl WorkspaceWindow {
                 let (ast, raw) = with_window_state(cx, &self.window_id, |s| {
                     (s.aztec.funding_asset, s.aztec.drafts[A_FUND_AMT].clone())
                 });
-                let r = self.service.aztec_quote_zkmoney_funding(ast, &raw);
-                let ok = |s: &mut PrivateFundsUiState, q| {
-                    s.aztec.funding_quote = Some(q);
-                    "Computed Oxide private DAI funding quote.".into()
-                };
-                self.az_apply(r, ok, cx);
+                self.pf_apply_result(
+                    self.service.aztec_quote_zkmoney_funding(ast, &raw),
+                    |s, q| {
+                        s.aztec.funding_quote = Some(q);
+                        "Computed Oxide private DAI funding quote.".into()
+                    },
+                    cx,
+                );
             }
             C::InspectLink => {
                 let raw =
                     with_window_state(cx, &self.window_id, |s| s.aztec.drafts[A_LINK_URL].clone());
-                let r = self.service.aztec_inspect_zkmoney_link(&raw);
-                let ok = |s: &mut PrivateFundsUiState, l| {
-                    s.aztec.inspected_link = Some(l);
-                    "Decoded zk.money CBOR link offline.".into()
-                };
-                self.az_apply(r, ok, cx);
+                self.pf_apply_result(
+                    self.service.aztec_inspect_zkmoney_link(&raw),
+                    |s, l| {
+                        s.aztec.inspected_link = Some(l);
+                        "Decoded zk.money CBOR link offline.".into()
+                    },
+                    cx,
+                );
             }
             C::GenReq => {
                 let (tag, amt, net) = with_window_state(cx, &self.window_id, |s| {
@@ -689,14 +612,15 @@ impl WorkspaceWindow {
                     .parse::<u128>()
                     .unwrap_or(0)
                     .saturating_mul(10u128.pow(18));
-                let r = self
-                    .service
-                    .aztec_encode_request_link(&tag, atomic, "DAI", 18, None, net);
-                let ok = |s: &mut PrivateFundsUiState, u| {
-                    s.aztec.generated_request_link = Some(u);
-                    "Encoded zk.money v3 request link.".into()
-                };
-                self.az_apply(r, ok, cx);
+                self.pf_apply_result(
+                    self.service
+                        .aztec_encode_request_link(&tag, atomic, "DAI", 18, None, net),
+                    |s, u| {
+                        s.aztec.generated_request_link = Some(u);
+                        "Encoded zk.money v3 request link.".into()
+                    },
+                    cx,
+                );
             }
             C::PrepBridge => {
                 let amt = with_window_state(cx, &self.window_id, |s| {
@@ -750,7 +674,7 @@ impl WorkspaceWindow {
             C::Decline(sid) => {
                 let res = self.service.aztec_decline_handoff(&sid);
                 let ok = res.is_ok();
-                self.az_apply(res, |_, _| "Declined Revolut handoff.".into(), cx);
+                self.pf_apply_result(res, |_, _| "Declined Revolut handoff.".into(), cx);
                 if ok {
                     self.aztec_refresh_snapshot(cx);
                 }
@@ -763,10 +687,7 @@ impl WorkspaceWindow {
         let (st, sess) = (panel.state, panel.session);
         let a = &st.aztec;
         if !a.snapshot_loaded && a.busy_gen.is_none() {
-            let weak = cx.weak_entity();
-            cx.defer(move |cx| {
-                let _ = weak.update(cx, |t, cx| t.aztec_refresh_snapshot(cx));
-            });
+            defer_pf(cx, |t, cx| t.aztec_refresh_snapshot(cx));
         }
         let runtime_row = self.rail_runtime_status_row(st, cx);
         let set_tab =
@@ -826,16 +747,7 @@ impl WorkspaceWindow {
         };
         let pri = |id: &str, l, d, c| mk(id.into(), l, Btn::Primary, d, c);
         let act = |id: &str, l, d, c| mk(id.into(), l, Btn::Ghost, d, c);
-        let inp = |id: &'static str, w: f32, s: &Entity<InputState>| {
-            UiSurface::flex_input(id, w, s, false).into_any_element()
-        };
-        let open_row = |ttl, sub, id: &'static str, l: &'static str| {
-            let cb = cx.listener(|t, _, w, cx| {
-                ensure_aztec_inputs(w, cx, &t.window_id);
-                cx.notify();
-            });
-            Row::sub(ttl, sub, Btn::ghost(id, l, cb), cx)
-        };
+        let open_row = |ttl, sub, id, l| open_inputs_row(ttl, sub, id, l, ensure_aztec_inputs, cx);
         let copy = |id: &'static str, l: &'static str, txt: String, m: &'static str| {
             let on =
                 move |t: &mut Self, cx: &mut Context<Self>| t.pf_update(cx, |s| s.set_status(m));
@@ -948,10 +860,10 @@ impl WorkspaceWindow {
                     let sl = pick(busy, "Proving…", "Send Shielded (OS Presence)");
                     let sb = pri("aztec-send-submit", sl, s_dis || needs_rec, C::Send);
                     r.push(Row::field_strip([
-                        inp("aztec-send-recip", 210., &ins[A_RECIP]),
-                        inp("aztec-send-amt", 130., &ins[A_AMT]),
-                        inp("aztec-send-tok", 180., &ins[A_TOKEN]),
-                        inp("aztec-send-memo", 150., &ins[A_MEMO]),
+                        flex_in("aztec-send-recip", 210., &ins[A_RECIP]),
+                        flex_in("aztec-send-amt", 130., &ins[A_AMT]),
+                        flex_in("aztec-send-tok", 180., &ins[A_TOKEN]),
+                        flex_in("aztec-send-memo", 150., &ins[A_MEMO]),
                         sb.into_any_element(),
                     ]));
                     let exp = act(
@@ -967,8 +879,8 @@ impl WorkspaceWindow {
                         C::Backup(true),
                     );
                     r.push(Row::field_strip([
-                        inp("aztec-bkp-path", 200., &ins[A_BKP_PATH]),
-                        inp("aztec-bkp-pass", 200., &ins[A_BKP_PASS]),
+                        flex_in("aztec-bkp-path", 200., &ins[A_BKP_PATH]),
+                        flex_in("aztec-bkp-pass", 200., &ins[A_BKP_PASS]),
                         Btn::pair(exp, rst).into_any_element(),
                     ]));
                 } else {
@@ -1015,8 +927,10 @@ impl WorkspaceWindow {
                         busy || !tor_ok,
                         C::ResolveHandle,
                     );
-                    let h_in = inp("aztec-handle-q", 220., &ins[A_HANDLE]);
-                    r.push(Row::field_strip([h_in, rb.into_any_element()]));
+                    r.push(Row::field_strip([
+                        flex_in("aztec-handle-q", 220., &ins[A_HANDLE]),
+                        rb.into_any_element(),
+                    ]));
                     if let Some(ref lk) = a.handle_lookup {
                         let (t, d) = match lk {
                             ZkMoneyHandleLookup::Available {
@@ -1060,10 +974,9 @@ impl WorkspaceWindow {
                         false,
                         C::QuoteFund,
                     );
-                    let f_in = inp("aztec-fund-amt", 130., &ins[A_FUND_AMT]);
                     r.push(Row::field_strip([
                         ast_bar.into_any_element(),
-                        f_in,
+                        flex_in("aztec-fund-amt", 130., &ins[A_FUND_AMT]),
                         qb.into_any_element(),
                     ]));
                     if let Some(ref q) = a.funding_quote {
@@ -1091,8 +1004,10 @@ impl WorkspaceWindow {
                         false,
                         C::InspectLink,
                     );
-                    let l_in = inp("aztec-link-url", 260., &ins[A_LINK_URL]);
-                    r.push(Row::field_strip([l_in, ib.into_any_element()]));
+                    r.push(Row::field_strip([
+                        flex_in("aztec-link-url", 260., &ins[A_LINK_URL]),
+                        ib.into_any_element(),
+                    ]));
                     if let Some(ref link) = a.inspected_link {
                         let sum = match link {
                             ZkMoneyInspectedLink::PaymentRequest(q) => {
@@ -1119,9 +1034,11 @@ impl WorkspaceWindow {
                         ));
                     }
                     let gb = act("aztec-gen-req", "Generate Request Link", false, C::GenReq);
-                    let rt_in = inp("aztec-req-tag", 150., &ins[A_REQ_TAG]);
-                    let ra_in = inp("aztec-req-amt", 110., &ins[A_REQ_AMT]);
-                    r.push(Row::field_strip([rt_in, ra_in, gb.into_any_element()]));
+                    r.push(Row::field_strip([
+                        flex_in("aztec-req-tag", 150., &ins[A_REQ_TAG]),
+                        flex_in("aztec-req-amt", 110., &ins[A_REQ_AMT]),
+                        gb.into_any_element(),
+                    ]));
                     if let Some(ref url) = a.generated_request_link {
                         let m = "Copied zk.money request link.";
                         let cb = copy("aztec-copy-req-link", "Copy Link", url.clone(), m);
@@ -1153,17 +1070,21 @@ impl WorkspaceWindow {
                         busy || !acct_open,
                         C::PrepBridge,
                     );
-                    let b_in = inp("aztec-bridge-amt", 180., &ins[A_BRIDGE_AMT]);
-                    r.push(Row::field_strip([b_in, pb.into_any_element()]));
+                    r.push(Row::field_strip([
+                        flex_in("aztec-bridge-amt", 180., &ins[A_BRIDGE_AMT]),
+                        pb.into_any_element(),
+                    ]));
                     let ab = act(
                         "aztec-aw-grant",
                         "Grant AuthWit (1h)",
                         busy || !acct_open,
                         C::GrantAw,
                     );
-                    let c_in = inp("aztec-aw-caller", 200., &ins[A_AW_CALLER]);
-                    let a_in = inp("aztec-aw-action", 160., &ins[A_AW_ACTION]);
-                    r.push(Row::field_strip([c_in, a_in, ab.into_any_element()]));
+                    r.push(Row::field_strip([
+                        flex_in("aztec-aw-caller", 200., &ins[A_AW_CALLER]),
+                        flex_in("aztec-aw-action", 160., &ins[A_AW_ACTION]),
+                        ab.into_any_element(),
+                    ]));
                 } else {
                     let s = "Open inputs to prepare deterministic claimSecret deposits or manage AuthWits.";
                     let ttl = "L1↔L2 Bridge & Scoped AuthWits";
@@ -1222,9 +1143,9 @@ impl WorkspaceWindow {
                     r.push(Row::field_strip([
                         curr_bar.into_any_element(),
                         sc_bar.into_any_element(),
-                        inp("aztec-rev-amt", 110., &ins[A_REV_AMT]),
-                        inp("aztec-rev-tag", 150., &ins[A_REV_TAG]),
-                        inp("aztec-rev-memo", 140., &ins[A_REV_MEMO]),
+                        flex_in("aztec-rev-amt", 110., &ins[A_REV_AMT]),
+                        flex_in("aztec-rev-tag", 150., &ins[A_REV_TAG]),
+                        flex_in("aztec-rev-memo", 140., &ins[A_REV_MEMO]),
                     ]));
                     let cb = pri(
                         "aztec-rev-create",
