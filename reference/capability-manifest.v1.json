@@ -486,7 +486,7 @@
           "app/Sources/CloakChat/LocalServerDiscovery.swift",
           "app/Sources/CloakChat/SecurityProfile.swift"
         ],
-        "liveFilesSha256": "sha256:ebde33ec1f3d80d8783e03be4dfc7e31dd0cbcc8ba8c653c00483d2ae59f8622",
+        "liveFilesSha256": "sha256:95c25184e35e7dce45bf74a470e23c35d14164836ae490afc94f2f8ffaafa9c5",
         "platforms": {}
       },
       "releasedArtifactAvailability": {
