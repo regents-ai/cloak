@@ -1730,34 +1730,27 @@ impl DoorGatewayRuntime {
             shutdown_server(prev).await;
         }
 
-        if !want_running {
+        if !want_running
+            || already_bound_same
+            || !(MIN_DOOR_PORT..=MAX_DOOR_PORT).contains(&target_port)
+        {
             let mut st = lock_unpoison(&self.state);
             if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = false;
-                st.bound_port = None;
-                if !st.can_run() {
+                if !want_running {
+                    st.running = false;
+                    st.bound_port = None;
+                    if !st.can_run() {
+                        st.bind_error = None;
+                    }
+                } else if already_bound_same {
+                    st.running = true;
+                    st.bound_port = Some(target_port);
                     st.bind_error = None;
+                } else {
+                    st.running = false;
+                    st.bound_port = None;
+                    st.bind_error = Some(invalid_port_message());
                 }
-            }
-            return;
-        }
-
-        if already_bound_same {
-            let mut st = lock_unpoison(&self.state);
-            if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = true;
-                st.bound_port = Some(target_port);
-                st.bind_error = None;
-            }
-            return;
-        }
-
-        if !(MIN_DOOR_PORT..=MAX_DOOR_PORT).contains(&target_port) {
-            let mut st = lock_unpoison(&self.state);
-            if self.server_gen.load(Ordering::SeqCst) == target_gen {
-                st.running = false;
-                st.bound_port = None;
-                st.bind_error = Some(invalid_port_message());
             }
             return;
         }
@@ -2698,6 +2691,7 @@ impl DesktopService {
                     ..Default::default()
                 });
             });
+            crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
             if cfg == DoorGatewayConfig::default() {
                 rt.generation.fetch_add(1, Ordering::SeqCst);
                 rt.notify_ui();
@@ -2756,20 +2750,6 @@ impl DesktopService {
             return self.door_gateway_snapshot();
         }
 
-        if cfg.spend_guard_enabled.is_some() || cfg.daily_cap_micro_usd.is_some() {
-            rt.door_state.update_config(|c| {
-                if let Some(on) = cfg.spend_guard_enabled {
-                    c.spend_policy.enabled = on;
-                    c.firewall_snapshot.spend_guard_enabled = on;
-                }
-                if let Some(cap) = cfg.daily_cap_micro_usd {
-                    c.spend_policy.daily_limit_micro_usd = cap;
-                }
-            });
-            let mut g = self.lock_inner();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-        }
-
         if cfg.enabled == Some(false) || desired_rewrite_mode == Some(FirewallRewriteMode::Off) {
             rt.stop_rewriter_worker();
         }
@@ -2784,12 +2764,7 @@ impl DesktopService {
         self.door_gateway_snapshot()
     }
 
-    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
-    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
-        let rt = self.door_rt();
-        rt.door_state.update_config(|c| {
-            c.default_route = route;
-        });
+    fn finish_route_config_change(&self, rt: &Arc<DoorGatewayRuntime>) -> DoorGatewaySnapshot {
         rt.refresh_probes();
         rt.sync_door_config_and_readiness();
         rt.reconcile_managed_tor_async();
@@ -2797,22 +2772,21 @@ impl DesktopService {
         self.door_gateway_snapshot()
     }
 
+    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
+    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
+        let rt = self.door_rt();
+        rt.door_state.update_config(|c| c.default_route = route);
+        self.finish_route_config_change(&rt)
+    }
+
     /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)
     /// and reconciles managed Tor + invalidates active Boundless sessions on transport change.
     pub fn door_gateway_set_token_tor(&self, enabled: bool) -> DoorGatewaySnapshot {
         let rt = self.door_rt();
-        rt.door_state.update_config(|c| {
-            c.firewall_snapshot.token_tor = enabled;
-        });
-        {
-            let mut g = self.lock_inner();
-            crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-        }
-        rt.refresh_probes();
-        rt.sync_door_config_and_readiness();
-        rt.reconcile_managed_tor_async();
-        rt.notify_ui();
-        self.door_gateway_snapshot()
+        rt.door_state
+            .update_config(|c| c.firewall_snapshot.token_tor = enabled);
+        crate::domains::boundless_sessions::invalidate_boundless_in(&mut self.lock_inner());
+        self.finish_route_config_change(&rt)
     }
 
     /// Updates Privacy Shield firewall toggles and performs a field-scoped atomic merge into

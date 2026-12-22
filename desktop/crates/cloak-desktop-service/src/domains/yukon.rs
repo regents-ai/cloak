@@ -157,14 +157,14 @@ pub enum YukonFetchEvent {
 pub struct ActiveYukonFetch {
     pub generation: u64,
     pub request_id: String,
-    abort: Option<Box<dyn FnOnce() + Send>>,
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 impl ActiveYukonFetch {
     pub fn cancel(&mut self) {
         cancel_request(&self.request_id);
-        if let Some(abort_fn) = self.abort.take() {
-            abort_fn();
+        if let Some(handle) = self.abort.take() {
+            handle.abort();
         }
     }
 
@@ -231,43 +231,36 @@ fn ops_present(data_dir: &Path) -> Result<bool, YukonError> {
 }
 
 fn regular_file_present(path: &Path, code: &'static str, label: &str) -> Result<bool, YukonError> {
-    let inspect = |path: &Path, item: &str| match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta.file_type())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(YukonError::new(
-            code,
-            format!("Could not inspect Yukon {item}: {e}"),
-        )),
-    };
-    if let Some(parent) = path.parent() {
-        let Some(kind) = inspect(parent, &format!("directory for {label}"))? else {
-            return Ok(false);
+    let check = |target: &Path, expect_dir: bool, item: &str| -> Result<bool, YukonError> {
+        let kind = match fs::symlink_metadata(target) {
+            Ok(meta) => meta.file_type(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                return Err(YukonError::new(
+                    code,
+                    format!("Could not inspect Yukon {item}: {e}"),
+                ));
+            }
         };
-        if kind.is_symlink() || !kind.is_dir() {
+        let valid = if expect_dir {
+            kind.is_dir()
+        } else {
+            kind.is_file()
+        };
+        if kind.is_symlink() || !valid || reject_symlink_path(target).is_err() {
             return Err(YukonError::new(
                 code,
-                format!("Yukon data directory for {label} cannot be a symlink."),
+                format!("Yukon {item} must not be or contain a symlink."),
             ));
         }
-        reject_symlink_path(parent).map_err(|_| {
-            YukonError::new(
-                code,
-                format!("Yukon data directory for {label} cannot contain a symlink."),
-            )
-        })?;
-    }
-    let Some(kind) = inspect(path, label)? else {
-        return Ok(false);
+        Ok(true)
     };
-    if kind.is_symlink() || !kind.is_file() {
-        return Err(YukonError::new(
-            code,
-            format!("Yukon {label} path must be a regular file (symlinks refused)."),
-        ));
+    if let Some(parent) = path.parent()
+        && !check(parent, true, &format!("directory for {label}"))?
+    {
+        return Ok(false);
     }
-    reject_symlink_path(path)
-        .map_err(|_| YukonError::new(code, format!("Yukon {label} path cannot be a symlink.")))?;
-    Ok(true)
+    check(path, false, label)
 }
 
 fn load_cache_readonly(data_dir: &Path) -> Result<YukonOfflineCache, YukonError> {
@@ -535,20 +528,24 @@ pub fn start_yukon_fetch_with_base_in(
         };
         let _ = tx.send(ev).await;
     });
-    let abort_handle = join.abort_handle();
     Ok((
         ActiveYukonFetch {
             generation,
             request_id: id,
-            abort: Some(Box::new(move || abort_handle.abort())),
+            abort: Some(join.abort_handle()),
         },
         rx,
     ))
 }
 
 impl DesktopService {
-    fn require_yukon_unlocked(&self, action: &str) -> Result<(), YukonError> {
-        self.yukon_posture(Some(action)).map(|_| ())
+    fn with_yukon_unlocked<T>(
+        &self,
+        action: &str,
+        f: impl FnOnce(&Path) -> Result<T, YukonError>,
+    ) -> Result<T, YukonError> {
+        self.yukon_posture(Some(action))?;
+        f(&self.data_dir())
     }
 
     // Capture lock, profile, offline state and epoch under the same service lock.
@@ -583,13 +580,15 @@ impl DesktopService {
     }
 
     pub fn yukon_save_offline_cache(&self, cache: &YukonOfflineCache) -> Result<(), YukonError> {
-        self.require_yukon_unlocked("saving Yukon offline cache")?;
-        save_offline_cache_in(&self.data_dir(), cache)
+        self.with_yukon_unlocked("saving Yukon offline cache", |d| {
+            save_offline_cache_in(d, cache)
+        })
     }
 
     pub fn yukon_clear_offline_data(&self, clear_ledger: bool) -> Result<usize, YukonError> {
-        self.require_yukon_unlocked("clearing Yukon offline data")?;
-        clear_offline_data_in(&self.data_dir(), clear_ledger)
+        self.with_yukon_unlocked("clearing Yukon offline data", |d| {
+            clear_offline_data_in(d, clear_ledger)
+        })
     }
 
     pub fn yukon_start_fetch(
@@ -619,27 +618,22 @@ impl DesktopService {
         tor_socks_proxy: Option<String>,
     ) -> Result<(ActiveYukonFetch, smol::channel::Receiver<YukonFetchEvent>), YukonError> {
         let (profile, offline, _) = self.yukon_posture(Some("fetching live Yukon data"))?;
-        start_yukon_fetch_with_base_in(
-            self.runtime_bridge(),
-            YukonFetchConfig {
-                api_base,
-                guidance_url,
-                profile,
-                offline,
-                via_tor,
-                tor_socks_proxy,
-            },
-            generation,
-            kind,
-        )
+        let cfg = YukonFetchConfig {
+            api_base,
+            guidance_url,
+            profile,
+            offline,
+            via_tor,
+            tor_socks_proxy,
+        };
+        start_yukon_fetch_with_base_in(self.runtime_bridge(), cfg, generation, kind)
     }
 
     pub fn yukon_inspect_checkout(
         &self,
         req: YukonCheckoutInspectRequest,
     ) -> Result<YukonCheckoutInspectReply, YukonError> {
-        self.require_yukon_unlocked("inspecting a Yukon checkout")?;
-        inspect_checkout(req)
+        self.with_yukon_unlocked("inspecting a Yukon checkout", |_| inspect_checkout(req))
     }
 
     fn extend_yukon_private_terms(&self, terms: &mut Vec<String>) {
@@ -652,10 +646,11 @@ impl DesktopService {
         let data_dir = self.data_dir();
         let ro_dir = self.with_inner(|g| g.readonly_host_dir.clone());
         for dir in std::iter::once(data_dir).chain(ro_dir) {
-            let cfg_path = dir.join("config.json");
-            let Ok(Some(bytes)) =
-                read_bounded_regular_file_if_present(&cfg_path, 2 * 1024 * 1024, "config.json")
-            else {
+            let Ok(Some(bytes)) = read_bounded_regular_file_if_present(
+                &dir.join("config.json"),
+                2 * 1024 * 1024,
+                "config.json",
+            ) else {
                 continue;
             };
             let Ok(cfg) = serde_json::from_slice::<PartialPrivateWordsConfig>(&bytes) else {
@@ -673,9 +668,10 @@ impl DesktopService {
         &self,
         mut req: YukonPreflightRequest,
     ) -> Result<YukonPreflightReply, YukonError> {
-        self.require_yukon_unlocked("running a Yukon preflight scan")?;
-        self.extend_yukon_private_terms(&mut req.private_terms);
-        preflight_scan(req)
+        self.with_yukon_unlocked("running a Yukon preflight scan", |_| {
+            self.extend_yukon_private_terms(&mut req.private_terms);
+            preflight_scan(req)
+        })
     }
 
     pub fn yukon_list_shared_ledger(
@@ -689,13 +685,15 @@ impl DesktopService {
         &self,
         entry: YukonLedgerEntry,
     ) -> Result<YukonLedgerEntry, YukonError> {
-        self.require_yukon_unlocked("updating the Yukon ledger")?;
-        upsert_shared_ledger(&self.data_dir(), entry)
+        self.with_yukon_unlocked("updating the Yukon ledger", |d| {
+            upsert_shared_ledger(d, entry)
+        })
     }
 
     pub fn yukon_delete_shared_ledger(&self, entry_id: Uuid) -> Result<bool, YukonError> {
-        self.require_yukon_unlocked("deleting a Yukon ledger entry")?;
-        delete_shared_ledger(&self.data_dir(), entry_id)
+        self.with_yukon_unlocked("deleting a Yukon ledger entry", |d| {
+            delete_shared_ledger(d, entry_id)
+        })
     }
 
     pub fn yukon_list_ops(
@@ -710,8 +708,9 @@ impl DesktopService {
         req: YukonStageCandidateInput,
         proposed_by: Option<String>,
     ) -> Result<YukonSubmissionOp, YukonError> {
-        self.require_yukon_unlocked("staging a Yukon candidate")?;
-        stage_candidate(&self.data_dir(), req, proposed_by)
+        self.with_yukon_unlocked("staging a Yukon candidate", |d| {
+            stage_candidate(d, req, proposed_by)
+        })
     }
 
     pub fn yukon_propose_submission(
@@ -720,10 +719,11 @@ impl DesktopService {
         private_terms: &[String],
         proposed_by: Option<String>,
     ) -> Result<YukonSubmissionOp, YukonError> {
-        self.require_yukon_unlocked("proposing a Yukon submission")?;
-        let mut merged = private_terms.to_vec();
-        self.extend_yukon_private_terms(&mut merged);
-        propose_submission(&self.data_dir(), req, &merged, &[], proposed_by)
+        self.with_yukon_unlocked("proposing a Yukon submission", |d| {
+            let mut merged = private_terms.to_vec();
+            self.extend_yukon_private_terms(&mut merged);
+            propose_submission(d, req, &merged, &[], proposed_by)
+        })
     }
 
     pub fn yukon_approve_proposal(
@@ -768,13 +768,15 @@ impl DesktopService {
         receipts: &[YukonReceipt],
         solver_account_id: Option<Uuid>,
     ) -> Result<YukonSubmissionOp, YukonError> {
-        self.require_yukon_unlocked("reconciling a Yukon submission")?;
-        reconcile_submission(&self.data_dir(), op_id, receipts, solver_account_id)
+        self.with_yukon_unlocked("reconciling a Yukon submission", |d| {
+            reconcile_submission(d, op_id, receipts, solver_account_id)
+        })
     }
 
     pub fn yukon_withdraw_proposal(&self, op_id: Uuid) -> Result<YukonSubmissionOp, YukonError> {
-        self.require_yukon_unlocked("withdrawing a Yukon proposal")?;
-        withdraw_proposal(&self.data_dir(), op_id)
+        self.with_yukon_unlocked("withdrawing a Yukon proposal", |d| {
+            withdraw_proposal(d, op_id)
+        })
     }
 
     pub fn yukon_resolve_needs_attention(
@@ -783,13 +785,9 @@ impl DesktopService {
         remote_submission_id: Option<Uuid>,
         resolution_note: &str,
     ) -> Result<YukonSubmissionOp, YukonError> {
-        self.require_yukon_unlocked("resolving a Yukon submission")?;
-        resolve_needs_attention(
-            &self.data_dir(),
-            op_id,
-            remote_submission_id,
-            resolution_note,
-        )
+        self.with_yukon_unlocked("resolving a Yukon submission", |d| {
+            resolve_needs_attention(d, op_id, remote_submission_id, resolution_note)
+        })
     }
 
     pub fn yukon_verify_trace_policy(

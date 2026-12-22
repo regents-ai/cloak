@@ -459,6 +459,29 @@ impl ModelShareService {
         })
     }
 
+    fn auto_tor(url: Option<&str>, profile: SecurityProfile, offline: bool) -> bool {
+        mirror_url_is_tor_onion(url) || (profile == SecurityProfile::AnonCloud && !offline)
+    }
+
+    fn catalog_ctx<'a>(
+        &'a self,
+        url: Option<&str>,
+        via_tor: bool,
+        offline_only: bool,
+        profile: SecurityProfile,
+        offline: bool,
+    ) -> Result<(ControlPlaneContext<'a>, bool), OpenFaceError> {
+        let tor_routed = !offline_only && (via_tor || mirror_url_is_tor_onion(url));
+        let ctx = catalog_context_with_tor(
+            profile,
+            offline,
+            offline_only,
+            self.tor_socks_proxy.as_deref(),
+            tor_routed,
+        )?;
+        Ok((ctx, tor_routed))
+    }
+
     pub async fn sync_offline_snapshot(
         &self,
         mirror_url: Option<&str>,
@@ -467,8 +490,7 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<SnapshotSyncResult, OpenFaceError> {
-        let via_tor = mirror_url_is_tor_onion(mirror_url)
-            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        let via_tor = Self::auto_tor(mirror_url, profile, offline_session_enforced);
         self.sync_offline_snapshot_with_tor(
             mirror_url,
             force_refresh,
@@ -489,27 +511,15 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<SnapshotSyncResult, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(mirror_url);
-        let eff_mirror = if tor_routed && mirror_url.is_none() {
-            Some(OPENFACE_TOR_ONION_MIRROR)
-        } else {
-            mirror_url
-        };
-        let context = catalog_context_with_tor(
+        let (ctx, tor_routed) = self.catalog_ctx(
+            mirror_url,
+            via_tor,
+            offline_only,
             profile,
             offline_session_enforced,
-            offline_only,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
         )?;
-        sync_openface_snapshot(
-            &self.data_dir,
-            eff_mirror,
-            force_refresh,
-            offline_only,
-            context,
-        )
-        .await
+        let eff_mirror = mirror_url.or(tor_routed.then_some(OPENFACE_TOR_ONION_MIRROR));
+        sync_openface_snapshot(&self.data_dir, eff_mirror, force_refresh, offline_only, ctx).await
     }
 
     pub async fn browse_openface_live(
@@ -519,23 +529,22 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<OpenFaceBrowseResponse, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(query.mirror_url.as_deref());
+        let (ctx, tor_routed) = self.catalog_ctx(
+            query.mirror_url.as_deref(),
+            via_tor,
+            false,
+            profile,
+            offline_session_enforced,
+        )?;
         if tor_routed && query.mirror_url.is_none() {
             query.mirror_url = Some(OPENFACE_TOR_ONION_MIRROR.into());
         }
-        let context = catalog_context_with_tor(
-            profile,
-            offline_session_enforced,
-            false,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
-        )?;
         fetch_openface_browse_with_options(
             &query,
-            context.profile,
-            context.offline_session_enforced,
-            context.tor_socks_proxy,
-            context.via_tor,
+            ctx.profile,
+            ctx.offline_session_enforced,
+            ctx.tor_socks_proxy,
+            ctx.via_tor,
         )
         .await
     }
@@ -548,20 +557,15 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<OpenFaceEndangeredResponse, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(mirror_url);
-        let eff_mirror = if tor_routed && mirror_url.is_none() {
-            Some(OPENFACE_TOR_ONION_MIRROR)
-        } else {
-            mirror_url
-        };
-        let context = catalog_context_with_tor(
+        let (ctx, tor_routed) = self.catalog_ctx(
+            mirror_url,
+            via_tor,
+            false,
             profile,
             offline_session_enforced,
-            false,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
         )?;
-        fetch_openface_endangered_slim(eff_mirror, limit, context).await
+        let eff_mirror = mirror_url.or(tor_routed.then_some(OPENFACE_TOR_ONION_MIRROR));
+        fetch_openface_endangered_slim(eff_mirror, limit, ctx).await
     }
 
     pub async fn fetch_pirateface_home(
@@ -570,8 +574,7 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceHomeResponse, OpenFaceError> {
-        let via_tor = mirror_url_is_tor_onion(api_base)
-            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        let via_tor = Self::auto_tor(api_base, profile, offline_session_enforced);
         self.fetch_pirateface_home_with_tor(api_base, via_tor, profile, offline_session_enforced)
             .await
     }
@@ -583,15 +586,9 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceHomeResponse, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
-        let context = catalog_context_with_tor(
-            profile,
-            offline_session_enforced,
-            false,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
-        )?;
-        fetch_pirateface_home(Some(&self.data_dir), api_base, context).await
+        let (ctx, _) =
+            self.catalog_ctx(api_base, via_tor, false, profile, offline_session_enforced)?;
+        fetch_pirateface_home(Some(&self.data_dir), api_base, ctx).await
     }
 
     pub fn load_cached_nostrface_catalog(&self) -> Option<NostrFaceCatalogResponse> {
@@ -634,9 +631,7 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let via_tor = !offline_only
-            && (mirror_url_is_tor_onion(api_base)
-                || (profile == SecurityProfile::AnonCloud && !offline_session_enforced));
+        let via_tor = !offline_only && Self::auto_tor(api_base, profile, offline_session_enforced);
         self.sync_nostrface_catalog_with_tor(
             api_base,
             force_refresh,
@@ -657,7 +652,13 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let tor_routed = !offline_only && (via_tor || mirror_url_is_tor_onion(api_base));
+        let (ctx, tor_routed) = self.catalog_ctx(
+            api_base,
+            via_tor,
+            offline_only,
+            profile,
+            offline_session_enforced,
+        )?;
         if !tor_routed
             && !offline_only
             && api_base.is_some()
@@ -665,19 +666,12 @@ impl ModelShareService {
         {
             validate_nostrface_api_url_with_tor(api_base, false)?;
         }
-        let context = catalog_context_with_tor(
-            profile,
-            offline_session_enforced,
-            offline_only,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
-        )?;
         cloak_model_share::sync_nostrface_catalog(
             Some(&self.data_dir),
             api_base,
             force_refresh,
             offline_only,
-            context,
+            ctx,
         )
         .await
     }
@@ -689,7 +683,7 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let via_tor = profile == SecurityProfile::AnonCloud && !offline_session_enforced;
+        let via_tor = Self::auto_tor(None, profile, offline_session_enforced);
         self.fetch_nostrface_from_relays_with_tor(
             relays,
             limit,
@@ -708,18 +702,13 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<NostrFaceCatalogResponse, OpenFaceError> {
-        let context = catalog_context_with_tor(
-            profile,
-            offline_session_enforced,
-            false,
-            self.tor_socks_proxy.as_deref(),
-            via_tor || (profile == SecurityProfile::AnonCloud && !offline_session_enforced),
-        )?;
+        let tor = via_tor || Self::auto_tor(None, profile, offline_session_enforced);
+        let (ctx, _) = self.catalog_ctx(None, tor, false, profile, offline_session_enforced)?;
         cloak_model_share::fetch_nostrface_catalog_from_relays(
             Some(&self.data_dir),
             relays,
             limit,
-            context,
+            ctx,
         )
         .await
     }
@@ -732,8 +721,7 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceRepoLookup, OpenFaceError> {
-        let via_tor = mirror_url_is_tor_onion(api_base)
-            || (profile == SecurityProfile::AnonCloud && !offline_session_enforced);
+        let via_tor = Self::auto_tor(api_base, profile, offline_session_enforced);
         self.lookup_pirateface_repo_with_tor(
             api_base,
             repo_id,
@@ -754,15 +742,9 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<PirateFaceRepoLookup, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(api_base);
-        let context = catalog_context_with_tor(
-            profile,
-            offline_session_enforced,
-            false,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
-        )?;
-        lookup_pirateface_repo(Some(&self.data_dir), api_base, repo_id, quant, context).await
+        let (ctx, _) =
+            self.catalog_ctx(api_base, via_tor, false, profile, offline_session_enforced)?;
+        lookup_pirateface_repo(Some(&self.data_dir), api_base, repo_id, quant, ctx).await
     }
 
     pub async fn find_sha256_provenance(
@@ -774,20 +756,19 @@ impl ModelShareService {
         profile: SecurityProfile,
         offline_session_enforced: bool,
     ) -> Result<Sha256ProvenanceResponse, OpenFaceError> {
-        let tor_routed = via_tor || mirror_url_is_tor_onion(pirateface_api_base);
-        let context = catalog_context_with_tor(
+        let (ctx, _) = self.catalog_ctx(
+            pirateface_api_base,
+            via_tor,
+            !include_pirateface,
             profile,
             offline_session_enforced,
-            !include_pirateface,
-            self.tor_socks_proxy.as_deref(),
-            tor_routed,
         )?;
         find_sha256_provenance(
             &self.data_dir,
             sha256_hex,
             include_pirateface,
             pirateface_api_base,
-            context,
+            ctx,
         )
         .await
     }

@@ -132,171 +132,23 @@ const EFFORT_STANDARD: &[ReasoningEffortLevel] = &[
     ReasoningEffortLevel::High,
 ];
 
-const FRONTIER_PROFILES: &[FrontierModelProfile] = &[
+const fn base_profile(
+    id: &'static str,
+    display_name: &'static str,
+    family: &'static str,
+    ram: (u32, u32),
+    mem: (f64, f64),
+    engine_label: &'static str,
+) -> FrontierModelProfile {
     FrontierModelProfile {
-        id: MUSE_GLIMMER_15_Q4_XL,
-        manifest_name: MUSE_GLIMMER_15_Q4_XL,
-        display_name: "Muse Glimmer 1.5 30B (1M Context · Vision · DFlash 2)",
-        family: "muse-glimmer-1.5",
-        min_ram_gib: GLIMMER_Q4_MIN_RAM_GIB,
-        recommended_ram_gib: 32,
-        working_memory_gib: 20.5,
-        download_gb: 17.35,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        // Kept false until Cloak's local tool-call harness verifies Muse recipient tool rounds.
-        supports_tools: false,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_GLIMMER,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + libmtmd + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MUSE_GLIMMER_15,
-        manifest_name: MUSE_GLIMMER_15,
-        display_name: "Muse Glimmer 1.5 30B (Meta INT4 · Vision · DFlash 2)",
-        family: "muse-glimmer-1.5",
-        min_ram_gib: 24,
-        recommended_ram_gib: 32,
-        working_memory_gib: 19.5,
-        download_gb: 17.35,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: false,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_GLIMMER,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + libmtmd + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MUSE_GLIMMER_15_COMPACT,
-        manifest_name: MUSE_GLIMMER_15_COMPACT,
-        display_name: "Muse Glimmer 1.5 30B Compact (Text · IQ2_XXS)",
-        family: "muse-glimmer-1.5",
-        min_ram_gib: 16,
-        recommended_ram_gib: 16,
-        working_memory_gib: 12.0,
-        download_gb: 8.92,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 16_384,
-        supports_tools: false,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_GLIMMER,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4-0"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
-        manifest_name: MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
-        display_name: "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)",
-        family: "muse-glimmer-1.5",
-        min_ram_gib: 24,
-        recommended_ram_gib: 24,
-        working_memory_gib: 18.0,
-        download_gb: 15.22,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: false,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_GLIMMER,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
-        manifest_name: MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
-        display_name: "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)",
-        family: "muse-glimmer-1.5",
-        min_ram_gib: 16,
-        recommended_ram_gib: 16,
-        working_memory_gib: 12.5,
-        download_gb: 9.80,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 16_384,
-        supports_tools: false,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_GLIMMER,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MISTRAL_5_NEMOCHONK_MXFP4,
-        manifest_name: MISTRAL_5_NEMOCHONK_MXFP4,
-        display_name: "Mistral 5 NemoChonk-Nano 95B-A7B (MXFP4 · Vision · 1M)",
-        family: "mistral-5-nemochonk",
-        min_ram_gib: NEMOCHONK_MIN_RAM_GIB,
-        recommended_ram_gib: 96,
-        working_memory_gib: 60.0,
-        download_gb: 55.21,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_NEMOCHONK,
-        default_reasoning_effort: Some(ReasoningEffortLevel::High),
-        dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
-        speculative_kind: SpeculativeDraftKind::NativeMtp,
-        engine_label: "llama.cpp (b13468 + libmtmd + MTP)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: MISTRAL_5_NEMOCHONK_UD_Q4,
-        manifest_name: MISTRAL_5_NEMOCHONK_UD_Q4,
-        display_name: "Mistral 5 NemoChonk-Nano 95B-A7B (Unsloth UD-Q4_K_XL · Vision)",
-        family: "mistral-5-nemochonk",
-        min_ram_gib: NEMOCHONK_MIN_RAM_GIB,
-        recommended_ram_gib: 96,
-        working_memory_gib: 61.5,
-        download_gb: 56.72,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_NEMOCHONK,
-        default_reasoning_effort: Some(ReasoningEffortLevel::High),
-        dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
-        speculative_kind: SpeculativeDraftKind::NativeMtp,
-        engine_label: "llama.cpp (b13468 + libmtmd + MTP)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: NEMOTRON_CASCADE_3_Q5_0,
-        manifest_name: NEMOTRON_CASCADE_3_Q5_0,
-        display_name: "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)",
-        family: "nemotron-cascade-3",
-        min_ram_gib: NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB,
-        recommended_ram_gib: 32,
-        working_memory_gib: 23.5,
-        download_gb: 21.82,
+        id,
+        manifest_name: id,
+        display_name,
+        family,
+        min_ram_gib: ram.0,
+        recommended_ram_gib: ram.1,
+        working_memory_gib: mem.0,
+        download_gb: mem.1,
         context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
         default_local_context_tokens: 32_768,
         supports_tools: true,
@@ -306,325 +158,169 @@ const FRONTIER_PROFILES: &[FrontierModelProfile] = &[
         default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
         dflash2_draft_id: None,
         speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
-        min_engine_build: Some(12_858),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: NEMOTRON_CASCADE_3_IQ4_NL,
-        manifest_name: NEMOTRON_CASCADE_3_IQ4_NL,
-        display_name: "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)",
-        family: "nemotron-cascade-3",
-        min_ram_gib: NEMOTRON_CASCADE_3_MIN_RAM_GIB,
-        recommended_ram_gib: 24,
-        working_memory_gib: 20.5,
-        download_gb: 18.53,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
-        min_engine_build: Some(12_858),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: NEMOTRON_CASCADE_3_Q5_0_XL,
-        manifest_name: NEMOTRON_CASCADE_3_Q5_0_XL,
-        display_name: "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)",
-        family: "nemotron-cascade-3",
-        min_ram_gib: NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB,
-        recommended_ram_gib: 48,
-        working_memory_gib: 27.0,
-        download_gb: 24.41,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::High),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "llama.cpp (b13468 · nemotron_h_moe)",
-        min_engine_build: Some(12_858),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: NEMOTRON_CASCADE_3_MLX_4BIT,
-        manifest_name: NEMOTRON_CASCADE_3_MLX_4BIT,
-        display_name: "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)",
-        family: "nemotron-cascade-3",
-        min_ram_gib: NEMOTRON_CASCADE_3_MIN_RAM_GIB,
-        recommended_ram_gib: 24,
-        working_memory_gib: 18.5,
-        download_gb: 17.79,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: false,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "vmlx-swift (nemotron_h)",
-        min_engine_build: None,
-        apple_silicon_only: true,
-    },
-    FrontierModelProfile {
-        id: QWEN4_35B_UD_Q3_ID,
-        manifest_name: QWEN4_35B_UD_Q3_ID,
-        display_name: "Qwen4 35B-A3B (Vision · MoE · DFlash 2)",
-        family: "qwen4",
-        min_ram_gib: 32,
-        recommended_ram_gib: 32,
-        working_memory_gib: 21.5,
-        download_gb: 31.78,
-        context_window_tokens: CONTEXT_WINDOW_1M_TOKENS,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: Some("qwen4-35b-a3b-dflash2-gguf"),
-        speculative_kind: SpeculativeDraftKind::DFlash2,
-        engine_label: "llama.cpp (b13468 + libmtmd + DFlash 2)",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: INKLING_ORA_26_ID,
-        manifest_name: INKLING_ORA_26_ID,
-        display_name: "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)",
-        family: "inkling-2-mini",
-        min_ram_gib: 16,
-        recommended_ram_gib: 16,
-        working_memory_gib: 10.2,
-        download_gb: 9.09,
-        context_window_tokens: 19_456,
-        default_local_context_tokens: 19_456,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "llama.cpp (b13468 + libmtmd)",
+        engine_label,
         min_engine_build: None,
         apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: QWEN35_4B_VMLX_ID,
-        manifest_name: QWEN35_4B_VMLX_ID,
-        display_name: "Qwen 3.5 4B (Fast + Vision)",
-        family: "qwen35",
-        min_ram_gib: 8,
-        recommended_ram_gib: 8,
-        working_memory_gib: 5.0,
-        download_gb: 3.1,
-        context_window_tokens: 32_768,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "vmlx-swift (MLXVLM)",
-        min_engine_build: None,
-        apple_silicon_only: true,
-    },
-    FrontierModelProfile {
-        id: QWEN35_4B_GGUF_ID,
-        manifest_name: QWEN35_4B_VMLX_ID,
-        display_name: "Qwen 3.5 4B (Fast + Vision)",
-        family: "qwen35",
-        min_ram_gib: 8,
-        recommended_ram_gib: 8,
-        working_memory_gib: 4.2,
-        download_gb: 3.1,
-        context_window_tokens: 32_768,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Low),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::None,
-        engine_label: "llama.cpp (b13468)",
-        min_engine_build: None,
-        apple_silicon_only: false,
-    },
-    FrontierModelProfile {
-        id: QWEN38_FLASH_NEXT_2L_ID,
-        manifest_name: QWEN38_FLASH_NEXT_2L_ID,
-        display_name: "Qwen 3.8 Flash Next (64 GB+)",
-        family: "qwen38-flash-next",
-        min_ram_gib: 64,
-        recommended_ram_gib: 64,
-        working_memory_gib: 48.0,
-        download_gb: 70.5,
-        context_window_tokens: 32_768,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::NativeMtp,
-        engine_label: "vmlx-swift (MLXVLM + MTP)",
-        min_engine_build: None,
-        apple_silicon_only: true,
-    },
-    FrontierModelProfile {
-        id: QWEN38_FLASH_NEXT_4M_ID,
-        manifest_name: QWEN38_FLASH_NEXT_4M_ID,
-        display_name: "Qwen 3.8 Flash Next 4M (128 GB+)",
-        family: "qwen38-flash-next",
-        min_ram_gib: 128,
-        recommended_ram_gib: 128,
-        working_memory_gib: 73.0,
-        download_gb: 103.5,
-        context_window_tokens: 32_768,
-        default_local_context_tokens: 32_768,
-        supports_tools: true,
-        supports_vision: true,
-        supports_reasoning_effort: true,
-        reasoning_effort_levels: EFFORT_STANDARD,
-        default_reasoning_effort: Some(ReasoningEffortLevel::Medium),
-        dflash2_draft_id: None,
-        speculative_kind: SpeculativeDraftKind::NativeMtp,
-        engine_label: "vmlx-swift (MLXVLM + MTP)",
-        min_engine_build: None,
-        apple_silicon_only: true,
-    },
-];
+    }
+}
 
-const DFLASH2_PAIRINGS: &[DFlash2DraftPairing] = &[
-    DFlash2DraftPairing {
-        target_model_id: QWEN4_35B_UD_Q3_ID,
-        draft_id: "qwen4-35b-a3b-dflash2-gguf",
-        repo: "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
-        revision: "66d7eb473e4a26ce6331e7cf78a2551b439e341a",
-        file_path: "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf",
-        size_bytes: 240_356_608,
-        sha256: "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        // 256-expert top-8 MoE peaks at n_max=3..4 before routed expert fanout increases verify cost.
-        recommended_draft_n_max: 4,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: QWEN4_35B_UD_Q3_ID,
-        draft_id: "qwen4-35b-a3b-dflash2",
-        repo: "incoai/Qwen4-35B-A3B-DFlash2",
-        revision: "c5a9152602aa9af9165e518f1df3aa09688217fe",
-        file_path: "model.safetensors",
-        size_bytes: 790_326_328,
-        sha256: "9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 4,
-        runtime_engine: "vmlx-swift / nano",
-        min_engine_build: None,
-    },
-    DFlash2DraftPairing {
-        target_model_id: MUSE_GLIMMER_15_Q4_XL,
-        draft_id: "muse-glimmer-1.5-30b-dflash2-q4",
-        repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF",
-        revision: "ed6648bec6218743a833b54606b4ab8a6fce0d87",
-        file_path: "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
-        size_bytes: 1_883_987_232,
-        sha256: "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 7,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: MUSE_GLIMMER_15,
-        draft_id: "muse-glimmer-1.5-30b-dflash2",
-        repo: "meta-models/Muse-Glimmer-1.5-30B-GGUF",
-        revision: "916bf4e6737f6e99751310a7d4c569f21da516aa",
-        file_path: "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
-        size_bytes: 1_883_980_192,
-        sha256: "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 7,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: MUSE_GLIMMER_15_COMPACT,
-        draft_id: "muse-glimmer-1.5-30b-dflash2-q4-0",
-        repo: "bartowski/Muse-Glimmer-1.5-30B-GGUF",
-        revision: "3c3ccdaf7ac7a143554f67852ad2979e7ceb3733",
-        file_path: "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf",
-        size_bytes: 1_587_678_304,
-        sha256: "5cf6f2d53bdd1eace90a5d783cf4d597b702c6ed36b175543420a13d5a2f9935",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 7,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: MUSE_GLIMMER_15_UNCENSORED_IQ4_XS,
-        draft_id: "muse-glimmer-1.5-30b-uncensored-dflash2-q4-0",
-        repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
-        revision: "f20fac75066605b274f66f86defa22bc4533fe5f",
-        file_path: "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf",
-        size_bytes: 1_573_620_736,
-        sha256: "ade49be1cfe1eb9c697431ebd0c86533529207ce19bebc8b98d1ecabe755611a",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 7,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2,
-        draft_id: "muse-glimmer-1.5-30b-uncensored-dflash2-q4-0",
-        repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF",
-        revision: "f20fac75066605b274f66f86defa22bc4533fe5f",
-        file_path: "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf",
-        size_bytes: 1_573_620_736,
-        sha256: "ade49be1cfe1eb9c697431ebd0c86533529207ce19bebc8b98d1ecabe755611a",
-        spec_type: "draft-dflash2",
-        block_size: 8,
-        recommended_draft_n_max: 7,
-        runtime_engine: "llama.cpp",
-        min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD),
-    },
-    DFlash2DraftPairing {
-        target_model_id: MISTRAL_5_NEMOCHONK_MXFP4,
-        draft_id: "nemochonk-nano-95b-dflash2",
-        repo: "TensorFold/NemoChonk-Nano-95B-A7B-DFlash2",
-        revision: "58774b4a72a121a0ed1dfdb33de1504649b11a3f",
-        file_path: "model.safetensors",
-        size_bytes: 1_843_449_008,
-        sha256: "7c0a4ac72bc969c3dcef2f78ad68e23997580f71423c361c5f7cb50af8c071e1",
-        spec_type: "draft-dflash2",
-        block_size: 16,
-        recommended_draft_n_max: 6,
-        runtime_engine: "vmlx-swift / nano",
-        min_engine_build: None,
-    },
-];
+macro_rules! frontier_profiles {
+    ($(
+        $id:expr => $name:literal | $fam:literal | ($min_r:expr, $rec_r:expr)
+            | ($work_g:expr, $dl_g:expr) | $eng:literal
+            $(| { $($f:ident: $v:expr),* $(,)? })?;
+    )*) => {
+        const FRONTIER_PROFILES: &[FrontierModelProfile] = &[$(
+            FrontierModelProfile {
+                $($($f: $v,)*)?
+                ..base_profile($id, $name, $fam, ($min_r, $rec_r), ($work_g, $dl_g), $eng)
+            },
+        )*];
+    };
+}
+
+macro_rules! dflash2_pairings {
+    ($(
+        $target:expr => $draft:literal | $repo:literal | $rev:literal | $file:literal
+            | $sz:literal | $sha:literal | ($blk:expr, $nmax:expr) | $eng:literal | $minb:expr;
+    )*) => {
+        const DFLASH2_PAIRINGS: &[DFlash2DraftPairing] = &[$(
+            DFlash2DraftPairing {
+                target_model_id: $target,
+                draft_id: $draft,
+                repo: $repo,
+                revision: $rev,
+                file_path: $file,
+                size_bytes: $sz,
+                sha256: $sha,
+                spec_type: "draft-dflash2",
+                block_size: $blk,
+                recommended_draft_n_max: $nmax,
+                runtime_engine: $eng,
+                min_engine_build: $minb,
+            },
+        )*];
+    };
+}
+
+frontier_profiles! {
+    // Muse Glimmer keeps supports_tools=false until local tool-call harness verifies Muse rounds.
+    MUSE_GLIMMER_15_Q4_XL => "Muse Glimmer 1.5 30B (1M Context · Vision · DFlash 2)" | "muse-glimmer-1.5"
+        | (GLIMMER_Q4_MIN_RAM_GIB, 32) | (20.5, 17.35) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
+        | { supports_tools: false, supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15 => "Muse Glimmer 1.5 30B (Meta INT4 · Vision · DFlash 2)" | "muse-glimmer-1.5"
+        | (24, 32) | (19.5, 17.35) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
+        | { supports_tools: false, supports_vision: true, reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15_COMPACT => "Muse Glimmer 1.5 30B Compact (Text · IQ2_XXS)" | "muse-glimmer-1.5"
+        | (16, 16) | (12.0, 8.92) | "llama.cpp (b13468 + DFlash 2)"
+        | { default_local_context_tokens: 16_384, supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-dflash2-q4-0"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15_UNCENSORED_IQ4_XS => "Muse Glimmer 1.5 30B Uncensored (IQ4_XS · DFlash 2)" | "muse-glimmer-1.5"
+        | (24, 24) | (18.0, 15.22) | "llama.cpp (b13468 + DFlash 2)"
+        | { supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2 => "Muse Glimmer 1.5 30B Uncensored Compact (16 GB · Text-Only · RCO IQ2_XXS_RL)"
+        | "muse-glimmer-1.5" | (16, 16) | (12.5, 9.80) | "llama.cpp (b13468 + DFlash 2)"
+        | { default_local_context_tokens: 16_384, supports_tools: false, reasoning_effort_levels: EFFORT_GLIMMER,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low),
+            dflash2_draft_id: Some("muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MISTRAL_5_NEMOCHONK_MXFP4 => "Mistral 5 NemoChonk-Nano 95B-A7B (MXFP4 · Vision · 1M)" | "mistral-5-nemochonk"
+        | (NEMOCHONK_MIN_RAM_GIB, 96) | (60.0, 55.21) | "llama.cpp (b13468 + libmtmd + MTP)"
+        | { supports_vision: true, reasoning_effort_levels: EFFORT_NEMOCHONK,
+            default_reasoning_effort: Some(ReasoningEffortLevel::High),
+            dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
+            speculative_kind: SpeculativeDraftKind::NativeMtp, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    MISTRAL_5_NEMOCHONK_UD_Q4 => "Mistral 5 NemoChonk-Nano 95B-A7B (Unsloth UD-Q4_K_XL · Vision)"
+        | "mistral-5-nemochonk" | (NEMOCHONK_MIN_RAM_GIB, 96) | (61.5, 56.72) | "llama.cpp (b13468 + libmtmd + MTP)"
+        | { supports_vision: true, reasoning_effort_levels: EFFORT_NEMOCHONK,
+            default_reasoning_effort: Some(ReasoningEffortLevel::High),
+            dflash2_draft_id: Some("nemochonk-nano-95b-dflash2"),
+            speculative_kind: SpeculativeDraftKind::NativeMtp, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    NEMOTRON_CASCADE_3_Q5_0 => "Nemotron Cascade 3 30B-A3B (Coding · Q5_0 · 1M)" | "nemotron-cascade-3"
+        | (NEMOTRON_CASCADE_3_Q5_MIN_RAM_GIB, 32) | (23.5, 21.82) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | { min_engine_build: Some(12_858) };
+    NEMOTRON_CASCADE_3_IQ4_NL => "Nemotron Cascade 3 30B-A3B (24 GB · IQ4_NL · 1M)" | "nemotron-cascade-3"
+        | (NEMOTRON_CASCADE_3_MIN_RAM_GIB, 24) | (20.5, 18.53) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | { min_engine_build: Some(12_858) };
+    NEMOTRON_CASCADE_3_Q5_0_XL => "Nemotron Cascade 3 30B-A3B (Max Fidelity · Q5_0_XL · 1M)" | "nemotron-cascade-3"
+        | (NEMOTRON_CASCADE_3_XL_MIN_RAM_GIB, 48) | (27.0, 24.41) | "llama.cpp (b13468 · nemotron_h_moe)"
+        | { default_reasoning_effort: Some(ReasoningEffortLevel::High), min_engine_build: Some(12_858) };
+    NEMOTRON_CASCADE_3_MLX_4BIT => "Nemotron Cascade 3 30B-A3B (Apple Silicon · MLX 4-bit)" | "nemotron-cascade-3"
+        | (NEMOTRON_CASCADE_3_MIN_RAM_GIB, 24) | (18.5, 17.79) | "vmlx-swift (nemotron_h)"
+        | { apple_silicon_only: true };
+    QWEN4_35B_UD_Q3_ID => "Qwen4 35B-A3B (Vision · MoE · DFlash 2)" | "qwen4"
+        | (32, 32) | (21.5, 31.78) | "llama.cpp (b13468 + libmtmd + DFlash 2)"
+        | { supports_vision: true, dflash2_draft_id: Some("qwen4-35b-a3b-dflash2-gguf"),
+            speculative_kind: SpeculativeDraftKind::DFlash2, min_engine_build: Some(MIN_FRONTIER_LLAMA_BUILD) };
+    INKLING_ORA_26_ID => "Inkling 2 Mini (Compact + Vision · Ora 2.6bpw)" | "inkling-2-mini"
+        | (16, 16) | (10.2, 9.09) | "llama.cpp (b13468 + libmtmd)"
+        | { context_window_tokens: 19_456, default_local_context_tokens: 19_456, supports_vision: true };
+    QWEN35_4B_VMLX_ID => "Qwen 3.5 4B (Fast + Vision)" | "qwen35"
+        | (8, 8) | (5.0, 3.1) | "vmlx-swift (MLXVLM)"
+        | { context_window_tokens: 32_768, supports_vision: true,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low), apple_silicon_only: true };
+    QWEN35_4B_GGUF_ID => "Qwen 3.5 4B (Fast + Vision)" | "qwen35"
+        | (8, 8) | (4.2, 3.1) | "llama.cpp (b13468)"
+        | { manifest_name: QWEN35_4B_VMLX_ID, context_window_tokens: 32_768, supports_vision: true,
+            default_reasoning_effort: Some(ReasoningEffortLevel::Low) };
+    QWEN38_FLASH_NEXT_2L_ID => "Qwen 3.8 Flash Next (64 GB+)" | "qwen38-flash-next"
+        | (64, 64) | (48.0, 70.5) | "vmlx-swift (MLXVLM + MTP)"
+        | { context_window_tokens: 32_768, supports_vision: true,
+            speculative_kind: SpeculativeDraftKind::NativeMtp, apple_silicon_only: true };
+    QWEN38_FLASH_NEXT_4M_ID => "Qwen 3.8 Flash Next 4M (128 GB+)" | "qwen38-flash-next"
+        | (128, 128) | (73.0, 103.5) | "vmlx-swift (MLXVLM + MTP)"
+        | { context_window_tokens: 32_768, supports_vision: true,
+            speculative_kind: SpeculativeDraftKind::NativeMtp, apple_silicon_only: true };
+}
+
+dflash2_pairings! {
+    // 256-expert top-8 MoE peaks at n_max=3..4 before routed expert fanout increases verify cost.
+    QWEN4_35B_UD_Q3_ID => "qwen4-35b-a3b-dflash2-gguf" | "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF"
+        | "66d7eb473e4a26ce6331e7cf78a2551b439e341a" | "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+        | 240_356_608 | "a03cca1d7211e663fd032689fe8c128c7d7e8cb47f19632747875fa75cee0cac"
+        | (8, 4) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    QWEN4_35B_UD_Q3_ID => "qwen4-35b-a3b-dflash2" | "incoai/Qwen4-35B-A3B-DFlash2"
+        | "c5a9152602aa9af9165e518f1df3aa09688217fe" | "model.safetensors"
+        | 790_326_328 | "9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1"
+        | (8, 4) | "vmlx-swift / nano" | None;
+    MUSE_GLIMMER_15_Q4_XL => "muse-glimmer-1.5-30b-dflash2-q4" | "unsloth/Muse-Glimmer-1.5-30B-GGUF"
+        | "ed6648bec6218743a833b54606b4ab8a6fce0d87" | "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+        | 1_883_987_232 | "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9"
+        | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MUSE_GLIMMER_15 => "muse-glimmer-1.5-30b-dflash2" | "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+        | "916bf4e6737f6e99751310a7d4c569f21da516aa" | "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        | 1_883_980_192 | "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2"
+        | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MUSE_GLIMMER_15_COMPACT => "muse-glimmer-1.5-30b-dflash2-q4-0" | "bartowski/Muse-Glimmer-1.5-30B-GGUF"
+        | "3c3ccdaf7ac7a143554f67852ad2979e7ceb3733" | "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
+        | 1_587_678_304 | "5cf6f2d53bdd1eace90a5d783cf4d597b702c6ed36b175543420a13d5a2f9935"
+        | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MUSE_GLIMMER_15_UNCENSORED_IQ4_XS => "muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"
+        | "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+        | "f20fac75066605b274f66f86defa22bc4533fe5f" | "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
+        | 1_573_620_736 | "ade49be1cfe1eb9c697431ebd0c86533529207ce19bebc8b98d1ecabe755611a"
+        | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MUSE_GLIMMER_15_UNCENSORED_RCO_IQ2 => "muse-glimmer-1.5-30b-uncensored-dflash2-q4-0"
+        | "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF"
+        | "f20fac75066605b274f66f86defa22bc4533fe5f" | "dflash-Muse-Glimmer-1.5-30B-Q4_0.gguf"
+        | 1_573_620_736 | "ade49be1cfe1eb9c697431ebd0c86533529207ce19bebc8b98d1ecabe755611a"
+        | (8, 7) | "llama.cpp" | Some(MIN_FRONTIER_LLAMA_BUILD);
+    MISTRAL_5_NEMOCHONK_MXFP4 => "nemochonk-nano-95b-dflash2" | "TensorFold/NemoChonk-Nano-95B-A7B-DFlash2"
+        | "58774b4a72a121a0ed1dfdb33de1504649b11a3f" | "model.safetensors"
+        | 1_843_449_008 | "7c0a4ac72bc969c3dcef2f78ad68e23997580f71423c361c5f7cb50af8c071e1"
+        | (16, 6) | "vmlx-swift / nano" | None;
+}
 
 pub fn frontier_model_catalog() -> &'static [FrontierModelProfile] {
     FRONTIER_PROFILES
@@ -666,9 +362,16 @@ pub fn recommend_for_hardware_tier(
     ram_gib: u32,
     is_apple_silicon: bool,
 ) -> HardwareTierRecommendation {
-    match ram_gib {
-        96.. => {
-            let featured: &'static [&'static str] = if is_apple_silicon {
+    let (default_chat_model_id, default_agent_model_id, featured_frontier_ids, rationale): (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static str,
+    ) = match ram_gib {
+        96.. => (
+            MISTRAL_5_NEMOCHONK_MXFP4,
+            MISTRAL_5_NEMOCHONK_MXFP4,
+            if is_apple_silicon {
                 &[
                     MISTRAL_5_NEMOCHONK_MXFP4,
                     NEMOTRON_CASCADE_3_Q5_0_XL,
@@ -684,25 +387,18 @@ pub fn recommend_for_hardware_tier(
                     MUSE_GLIMMER_15_Q4_XL,
                     QWEN4_35B_UD_Q3_ID,
                 ]
-            };
-            HardwareTierRecommendation {
-                ram_gib,
-                is_apple_silicon,
-                default_chat_model_id: MISTRAL_5_NEMOCHONK_MXFP4,
-                default_agent_model_id: MISTRAL_5_NEMOCHONK_MXFP4,
-                featured_frontier_ids: featured,
-                rationale: "96 GB+ unlocks Mistral 5 NemoChonk-Nano 95B-A7B MXFP4 (1M context, \
-                            vision, tools, MTP) alongside Nemotron Cascade 3 30B-A3B Q5_0_XL, \
-                            Muse Glimmer 1.5, and Qwen4.",
-            }
-        }
-        64..96 => {
-            let agent = if is_apple_silicon {
+            },
+            "96 GB+ unlocks Mistral 5 NemoChonk-Nano 95B-A7B MXFP4 (1M context, vision, tools, \
+             MTP) alongside Nemotron Cascade 3 30B-A3B Q5_0_XL, Muse Glimmer 1.5, and Qwen4.",
+        ),
+        64..96 => (
+            MUSE_GLIMMER_15_Q4_XL,
+            if is_apple_silicon {
                 QWEN38_FLASH_NEXT_2L_ID
             } else {
                 QWEN4_35B_UD_Q3_ID
-            };
-            let featured: &'static [&'static str] = if is_apple_silicon {
+            },
+            if is_apple_silicon {
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
                     NEMOTRON_CASCADE_3_Q5_0_XL,
@@ -717,20 +413,14 @@ pub fn recommend_for_hardware_tier(
                     QWEN4_35B_UD_Q3_ID,
                     MISTRAL_5_NEMOCHONK_MXFP4,
                 ]
-            };
-            HardwareTierRecommendation {
-                ram_gib,
-                is_apple_silicon,
-                default_chat_model_id: MUSE_GLIMMER_15_Q4_XL,
-                default_agent_model_id: agent,
-                featured_frontier_ids: featured,
-                rationale: "64 GB runs Muse Glimmer 1.5 UD-Q4_K_XL, Nemotron Cascade 3 30B-A3B \
-                            Q5_0_XL (85.3 TB2.1), and Qwen4-35B comfortably and unlocks opt-in \
-                            Mistral 5 NemoChonk-Nano 95B MXFP4.",
-            }
-        }
-        32..64 => {
-            let featured: &'static [&'static str] = if is_apple_silicon {
+            },
+            "64 GB runs Muse Glimmer 1.5 UD-Q4_K_XL, Nemotron Cascade 3 30B-A3B Q5_0_XL \
+             (85.3 TB2.1), and Qwen4-35B comfortably and unlocks opt-in Mistral 5 NemoChonk-Nano 95B MXFP4.",
+        ),
+        32..64 => (
+            MUSE_GLIMMER_15_Q4_XL,
+            QWEN4_35B_UD_Q3_ID,
+            if is_apple_silicon {
                 &[
                     MUSE_GLIMMER_15_Q4_XL,
                     NEMOTRON_CASCADE_3_Q5_0,
@@ -745,64 +435,51 @@ pub fn recommend_for_hardware_tier(
                     QWEN4_35B_UD_Q3_ID,
                     MUSE_GLIMMER_15,
                 ]
-            };
-            HardwareTierRecommendation {
-                ram_gib,
-                is_apple_silicon,
-                default_chat_model_id: MUSE_GLIMMER_15_Q4_XL,
-                default_agent_model_id: QWEN4_35B_UD_Q3_ID,
-                featured_frontier_ids: featured,
-                rationale: "32-48 GB recommends Muse Glimmer 1.5 30B (UD-Q4_K_XL) for vision chat \
-                            and features Nemotron Cascade 3 30B-A3B (85.3 TB2.1, 3B active, 1M) \
-                            alongside Qwen4 35B for coding and tool-calling threads.",
-            }
-        }
-        16..32 => {
-            let featured: &'static [&'static str] = if ram_gib >= 24 && is_apple_silicon {
-                &[
+            },
+            "32-48 GB recommends Muse Glimmer 1.5 30B (UD-Q4_K_XL) for vision chat and features \
+             Nemotron Cascade 3 30B-A3B (85.3 TB2.1, 3B active, 1M) alongside Qwen4 35B for coding and tool-calling threads.",
+        ),
+        16..32 => (
+            INKLING_ORA_26_ID,
+            INKLING_ORA_26_ID,
+            match (ram_gib >= 24, is_apple_silicon) {
+                (true, true) => &[
                     INKLING_ORA_26_ID,
                     NEMOTRON_CASCADE_3_MLX_4BIT,
                     NEMOTRON_CASCADE_3_IQ4_NL,
                     MUSE_GLIMMER_15_COMPACT,
-                ]
-            } else if ram_gib >= 24 {
-                &[
+                ],
+                (true, false) => &[
                     INKLING_ORA_26_ID,
                     NEMOTRON_CASCADE_3_IQ4_NL,
                     MUSE_GLIMMER_15_COMPACT,
-                ]
-            } else {
-                &[INKLING_ORA_26_ID, MUSE_GLIMMER_15_COMPACT]
-            };
-            HardwareTierRecommendation {
-                ram_gib,
-                is_apple_silicon,
-                default_chat_model_id: INKLING_ORA_26_ID,
-                default_agent_model_id: INKLING_ORA_26_ID,
-                featured_frontier_ids: featured,
-                rationale: "16-24 GB preserves tool+vision Inkling 2 Mini Ora 2.6bpw as default; \
-                            24 GB systems also unlock Nemotron Cascade 3 30B-A3B (IQ4_NL / MLX).",
-            }
-        }
+                ],
+                (false, _) => &[INKLING_ORA_26_ID, MUSE_GLIMMER_15_COMPACT],
+            },
+            "16-24 GB preserves tool+vision Inkling 2 Mini Ora 2.6bpw as default; \
+             24 GB systems also unlock Nemotron Cascade 3 30B-A3B (IQ4_NL / MLX).",
+        ),
         _ => {
-            let pick = if is_apple_silicon {
-                QWEN35_4B_VMLX_ID
+            let (pick, featured): (&'static str, &'static [&'static str]) = if is_apple_silicon {
+                (QWEN35_4B_VMLX_ID, &[QWEN35_4B_VMLX_ID])
             } else {
-                QWEN35_4B_GGUF_ID
+                (QWEN35_4B_GGUF_ID, &[QWEN35_4B_GGUF_ID])
             };
-            HardwareTierRecommendation {
-                ram_gib,
-                is_apple_silicon,
-                default_chat_model_id: pick,
-                default_agent_model_id: pick,
-                featured_frontier_ids: if is_apple_silicon {
-                    &[QWEN35_4B_VMLX_ID]
-                } else {
-                    &[QWEN35_4B_GGUF_ID]
-                },
-                rationale: "Under 16 GB uses compact tool+vision Qwen 3.5 4B to protect memory headroom.",
-            }
+            (
+                pick,
+                pick,
+                featured,
+                "Under 16 GB uses compact tool+vision Qwen 3.5 4B to protect memory headroom.",
+            )
         }
+    };
+    HardwareTierRecommendation {
+        ram_gib,
+        is_apple_silicon,
+        default_chat_model_id,
+        default_agent_model_id,
+        featured_frontier_ids,
+        rationale,
     }
 }
 

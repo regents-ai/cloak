@@ -428,6 +428,19 @@ impl DesktopService {
         }
     }
 
+    fn release_colony_lease_cb(&self) -> impl Fn(u64) + Send + Sync + 'static {
+        let inner = Arc::downgrade(&self.inner);
+        move |lid| {
+            if let Some(arc) = inner.upgrade()
+                && let Ok(g) = arc.lock()
+            {
+                let _ = g
+                    .governor
+                    .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
+            }
+        }
+    }
+
     /// Unconditional teardown called on `LocalOnly`, `AnonCloud`, `OfflineSession`, lock, sleep,
     /// or exit. Stops owned buyer/seller and drain-stops Colony before releasing its memory lease.
     pub fn antseed_enforce_policy_teardown(&self, reason: &str) {
@@ -446,14 +459,12 @@ impl DesktopService {
         let rt = self.runtime_bridge().handle();
         let snap = colony.snapshot(false);
         if snap.memory_lease_id.is_some() || !matches!(snap.phase.as_str(), "idle" | "stopped") {
-            let inner = Arc::clone(&self.inner);
-            let _ = colony.stop_and_confirm(&rt, reason, snap.memory_lease_id, move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                }
-            });
+            let _ = colony.stop_and_confirm(
+                &rt,
+                reason,
+                snap.memory_lease_id,
+                self.release_colony_lease_cb(),
+            );
         }
         let _ = self.antseed_sync_runtime_health(false);
     }
@@ -463,18 +474,11 @@ impl DesktopService {
     pub fn antseed_preempt_colony_for_foreground(&self, expected_lease_id: u64) -> bool {
         let (_, colony) = self.antseed_slot();
         let rt = self.runtime_bridge().handle();
-        let inner = Arc::clone(&self.inner);
         let ok = colony.stop_and_confirm(
             &rt,
             "Paused Colony serving so foreground local AI can use unified memory.",
             Some(expected_lease_id),
-            move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                }
-            },
+            self.release_colony_lease_cb(),
         );
         let _ = self.antseed_sync_runtime_health(false);
         ok
@@ -713,37 +717,22 @@ impl DesktopService {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
         }
+        let val_str = |v: &Value, keys: &[&str]| -> Option<String> {
+            keys.iter().find_map(|k| v.get(*k)).map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string())
+            })
+        };
         if let Ok(out) = run_antseed_cli_bounded(cli_path, &["buyer", "balance", "--json"], 8)
             && let Ok(val) = serde_json::from_str::<Value>(&out)
         {
-            snap.usdc_balance = val
-                .get("usdc")
-                .or_else(|| val.get("usdcFormatted"))
-                .or_else(|| val.get("balance"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| Some(v.to_string()))
-                });
-            snap.eth_gas_balance =
-                val.get("eth")
-                    .or_else(|| val.get("ethFormatted"))
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(str::to_owned)
-                            .or_else(|| Some(v.to_string()))
-                    });
+            snap.usdc_balance = val_str(&val, &["usdc", "usdcFormatted", "balance"]);
+            snap.eth_gas_balance = val_str(&val, &["eth", "ethFormatted"]);
         }
         let rt = self.runtime_bridge().handle();
         if let Some(dep) = rt.block_on(fetch_buyer_deposit_status(Duration::from_secs(3))) {
-            let avail = dep
-                .get("available")
-                .or_else(|| dep.get("balance"))
-                .and_then(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .or_else(|| Some(v.to_string()))
-                });
+            let avail = val_str(&dep, &["available", "balance"]);
             let auth = dep.get("authorized").and_then(Value::as_bool);
             snap.deposit_summary = Some(match (avail, auth) {
                 (Some(a), Some(true)) => format!("Deposit {a} · Authorized"),
@@ -801,70 +790,55 @@ impl DesktopService {
         });
 
         // Stopping or pausing is always permitted cleanly without blocking on posture.
-        if act == "buyer_stop" {
-            let (sup, _) = self.antseed_slot();
-            let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut b) = s.buyer.take() {
-                b.stop_gracefully();
-            }
-            s.buyer_state = "off".into();
-            drop(s);
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Stopped owned Antseed buyer.".into(),
-                ..Default::default()
-            });
-        }
-        if act == "seller_stop" {
-            let (sup, _) = self.antseed_slot();
-            let mut s = sup.lock().expect("antseed sup lock");
-            if let Some(mut sel) = s.seller.take() {
-                sel.stop_gracefully();
-            }
-            s.seller_state = "off".into();
-            drop(s);
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Stopped owned Antseed seller.".into(),
-                ..Default::default()
-            });
-        }
-        if act == "colony_stop" {
-            let (_, colony) = self.antseed_slot();
-            let rt = self.runtime_bridge().handle();
-            let inner = Arc::clone(&self.inner);
-            let ok = colony.stop_and_confirm(&rt, "Stopped by owner.", None, move |lid| {
-                if let Ok(g) = inner.lock() {
-                    let _ = g
-                        .governor
-                        .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
+        let outcome = |summary: String| AntseedActionOutcome {
+            action: act.into(),
+            summary,
+            ..Default::default()
+        };
+        match act {
+            "buyer_stop" | "seller_stop" => {
+                let (sup, _) = self.antseed_slot();
+                let mut guard = sup.lock().expect("antseed sup lock");
+                let s = &mut *guard;
+                let (slot, state_slot, label) = if act == "buyer_stop" {
+                    (&mut s.buyer, &mut s.buyer_state, "buyer")
+                } else {
+                    (&mut s.seller, &mut s.seller_state, "seller")
+                };
+                if let Some(mut p) = slot.take() {
+                    p.stop_gracefully();
                 }
-            });
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: if ok {
+                *state_slot = "off".into();
+                drop(guard);
+                let _ = self.antseed_sync_runtime_health(false);
+                return Ok(outcome(format!("Stopped owned Antseed {label}.")));
+            }
+            "colony_stop" => {
+                let (_, colony) = self.antseed_slot();
+                let rt = self.runtime_bridge().handle();
+                let ok = colony.stop_and_confirm(
+                    &rt,
+                    "Stopped by owner.",
+                    None,
+                    self.release_colony_lease_cb(),
+                );
+                let _ = self.antseed_sync_runtime_health(false);
+                return Ok(outcome(if ok {
                     "Stopped Antseed Colony worker and released MemoryGovernor lease.".into()
                 } else {
                     "Colony stop unconfirmed; memory lease retained until worker exits.".into()
-                },
-                ..Default::default()
-            });
-        }
-        if act == "colony_pause" {
-            let (_, colony) = self.antseed_slot();
-            let _ = colony.pause()?;
-            if let Some(ref pid) = req.proposal_id {
-                let _ = mark_antseed_proposal_status(&data_dir, pid, "approved");
+                }));
             }
-            let _ = self.antseed_sync_runtime_health(false);
-            return Ok(AntseedActionOutcome {
-                action: act.into(),
-                summary: "Paused Antseed Colony serving.".into(),
-                ..Default::default()
-            });
+            "colony_pause" => {
+                let (_, colony) = self.antseed_slot();
+                let _ = colony.pause()?;
+                if let Some(ref pid) = req.proposal_id {
+                    let _ = mark_antseed_proposal_status(&data_dir, pid, "approved");
+                }
+                let _ = self.antseed_sync_runtime_health(false);
+                return Ok(outcome("Paused Antseed Colony serving.".into()));
+            }
+            _ => {}
         }
 
         // All start, signing, and value-moving actions require OS owner presence + ApprovalBindingV3.
@@ -881,19 +855,23 @@ impl DesktopService {
             &args_val,
         )?;
 
+        let require_cli = || -> Result<PathBuf, String> {
+            let cli = resolve_antseed_cli_and_node(&home);
+            let path = cli
+                .cli_path
+                .as_deref()
+                .map(PathBuf::from)
+                .ok_or_else(|| cli.install_hint.clone())?;
+            if !cli.node_meets_minimum || !cli.cli_meets_minimum {
+                return Err(cli.install_hint);
+            }
+            Ok(path)
+        };
         let result: Result<AntseedActionOutcome, String> = match act {
             "buyer_start" => (|| {
-                let cli = resolve_antseed_cli_and_node(&home);
-                let cli_path = cli
-                    .cli_path
-                    .as_deref()
-                    .map(Path::new)
-                    .ok_or_else(|| cli.install_hint.clone())?;
-                if !cli.node_meets_minimum || !cli.cli_meets_minimum {
-                    return Err(cli.install_hint);
-                }
+                let cli_path = require_cli()?;
                 if req.require_verifier {
-                    let ver = inspect_antseed_verifier_drift(Some(cli_path), &home);
+                    let ver = inspect_antseed_verifier_drift(Some(&cli_path), &home);
                     if ver.status != "aligned" {
                         return Err(ver.detail.unwrap_or_else(|| {
                             "Prepare the pinned @antseed/antseed-verifier before starting with --require-verifier.".into()
@@ -901,50 +879,34 @@ impl DesktopService {
                     }
                 }
                 let (sup, _) = self.antseed_slot();
-                let mut s = sup.lock().expect("antseed sup lock");
-                s.start_buyer(cli_path, req.require_verifier)?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: if req.require_verifier {
-                        "Started Antseed buyer with --require-verifier on 127.0.0.1:8377.".into()
-                    } else {
-                        "Started Antseed buyer on 127.0.0.1:8377.".into()
-                    },
-                    ..Default::default()
-                })
+                sup.lock()
+                    .expect("antseed sup lock")
+                    .start_buyer(&cli_path, req.require_verifier)?;
+                Ok(outcome(if req.require_verifier {
+                    "Started Antseed buyer with --require-verifier on 127.0.0.1:8377.".into()
+                } else {
+                    "Started Antseed buyer on 127.0.0.1:8377.".into()
+                }))
             })(),
             "seller_start" => (|| {
-                let cli = resolve_antseed_cli_and_node(&home);
-                let cli_path = cli
-                    .cli_path
-                    .as_deref()
-                    .map(Path::new)
-                    .ok_or_else(|| cli.install_hint.clone())?;
-                if !cli.node_meets_minimum || !cli.cli_meets_minimum {
-                    return Err(cli.install_hint);
-                }
+                let cli_path = require_cli()?;
                 let (sup, _) = self.antseed_slot();
                 let mut s = sup.lock().expect("antseed sup lock");
                 if let Some(mut old) = s.seller.take() {
                     old.stop_gracefully();
                 }
-                let logs = Arc::clone(&s.logs);
-                let proc = spawn_antseed_process(cli_path, &["seller", "start"], logs)?;
+                let proc =
+                    spawn_antseed_process(&cli_path, &["seller", "start"], Arc::clone(&s.logs))?;
                 s.seller = Some(proc);
                 s.seller_state = "on".into();
                 s.last_error = None;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: "Started Antseed direct P2P seller.".into(),
-                    ..Default::default()
-                })
+                Ok(outcome("Started Antseed direct P2P seller.".into()))
             })(),
             "colony_start_paid" | "colony_start" => (|| {
                 let (_, colony) = self.antseed_slot();
                 let rt = self.runtime_bridge().handle();
                 let os = self.platform_capabilities().os;
                 let inner_acq = Arc::clone(&self.inner);
-                let inner_rel = Arc::downgrade(&self.inner);
                 let snap = colony.start(
                     &rt,
                     os,
@@ -964,33 +926,20 @@ impl DesktopService {
                                 format!("MemoryGovernor denied Colony serving lease: {}", d.reason)
                             })
                     },
-                    move |lid| {
-                        if let Some(arc) = inner_rel.upgrade()
-                            && let Ok(g) = arc.lock()
-                        {
-                            let _ = g
-                                .governor
-                                .release_work_lease_with_token(WorkLeaseKind::Antseed, Some(lid));
-                        }
-                    },
+                    self.release_colony_lease_cb(),
                 )?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: format!(
-                        "Started built-in Colony worker ({}) with MemoryGovernor work lease.",
-                        snap.plan.service
-                    ),
-                    ..Default::default()
-                })
+                Ok(outcome(format!(
+                    "Started built-in Colony worker ({}) with MemoryGovernor work lease.",
+                    snap.plan.service
+                )))
             })(),
             "colony_resume" => (|| {
                 let (_, colony) = self.antseed_slot();
                 let snap = colony.resume()?;
-                Ok(AntseedActionOutcome {
-                    action: act.into(),
-                    summary: format!("Resumed built-in Colony worker ({}).", snap.plan.service),
-                    ..Default::default()
-                })
+                Ok(outcome(format!(
+                    "Resumed built-in Colony worker ({}).",
+                    snap.plan.service
+                )))
             })(),
             "colony_link_payout" => (|| {
                 let wallet = req

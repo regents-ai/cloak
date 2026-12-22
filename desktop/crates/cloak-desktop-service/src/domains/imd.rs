@@ -770,25 +770,30 @@ impl LiveImdContext {
         Ok(net)
     }
 
-    fn paid_transport(&self) -> Result<ReqwestImdPaidTransport, ServiceError> {
-        let policy = &self.policy_input;
-        Ok(ReqwestImdPaidTransport::new(
-            policy.via_tor,
-            policy.tor_socks_proxy.clone(),
-        )?)
+    fn allowed_paid_transport(
+        &self,
+    ) -> Result<(ImdNetworkPolicy, ReqwestImdPaidTransport), ServiceError> {
+        let net = self.allowed_policy()?;
+        let p = &self.policy_input;
+        let transport = ReqwestImdPaidTransport::new(p.via_tor, p.tor_socks_proxy.clone())?;
+        Ok((net, transport))
     }
 
     fn rpc_transport(
         &self,
         rpc_url: Option<&str>,
     ) -> Result<ReqwestImdEvmRpcTransport, ServiceError> {
-        let policy = &self.policy_input;
+        let p = &self.policy_input;
         Ok(ReqwestImdEvmRpcTransport::new(
             IMD_MAINNET_CHAIN_ID,
             rpc_url,
-            policy.via_tor,
-            policy.tor_socks_proxy.clone(),
+            p.via_tor,
+            p.tor_socks_proxy.clone(),
         )?)
+    }
+
+    fn secret_store(&self) -> SecretStore {
+        SecretStore::new(&self.data_dir)
     }
 
     fn payer(&self, store: &SecretStore) -> Result<String, ServiceError> {
@@ -1051,7 +1056,7 @@ impl DesktopService {
         let ctx = self.live_imd_context(false, true)?;
         Ok(ImdWalletCustody::create_dedicated_wallet(
             &ctx.data_dir,
-            &SecretStore::new(&ctx.data_dir),
+            &ctx.secret_store(),
         )?)
     }
 
@@ -1082,7 +1087,7 @@ impl DesktopService {
     ) -> Result<ImdOnChainWalletStatus, ServiceError> {
         let ctx = self.live_imd_context(via_tor, true)?;
         let net = ctx.allowed_policy()?;
-        let payer = ctx.payer(&SecretStore::new(&ctx.data_dir))?;
+        let payer = ctx.payer(&ctx.secret_store())?;
         let rpc = ctx.rpc_transport(rpc_url_override.as_deref())?;
         Ok(
             fetch_mainnet_imd_status(&rpc, &payer, &net, self.live_imd_network_policy(via_tor))
@@ -1106,7 +1111,7 @@ impl DesktopService {
         let rpc = ctx.rpc_transport(input.rpc_url_override.as_deref())?;
         let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
         let _ = ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs);
-        let key = ctx.signing_key(&SecretStore::new(&ctx.data_dir), &input.expected_payer)?;
+        let key = ctx.signing_key(&ctx.secret_store(), &input.expected_payer)?;
         let params = ImdPermit2ApproveParams {
             chain_id: IMD_MAINNET_CHAIN_ID,
             token_address: IMD_MAINNET_TOKEN.into(),
@@ -1125,9 +1130,8 @@ impl DesktopService {
         input: ImdPreflightInput,
     ) -> Result<ImdRemotePreflightResult, ServiceError> {
         let ctx = self.live_imd_context(input.via_tor, true)?;
-        let net = ctx.allowed_policy()?;
+        let (net, transport) = ctx.allowed_paid_transport()?;
         let (terms, corpus) = ctx.private_context(&input.brief, input.public_source_url.as_deref());
-        let transport = ctx.paid_transport()?;
         let params = PreflightCheckParams {
             output_kind: &input.output_kind,
             brief: &input.brief,
@@ -1155,10 +1159,9 @@ impl DesktopService {
         let ctx = self.live_imd_context(input.via_tor, true)?;
         let now_secs = u64::try_from(Utc::now().timestamp()).unwrap_or(0);
         ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs)?;
-        let store = SecretStore::new(&ctx.data_dir);
+        let store = ctx.secret_store();
         let payer = ctx.payer(&store)?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
+        let (net, transport) = ctx.allowed_paid_transport()?;
         let params = QuoteRequestParams {
             output_kind: &input.output_kind,
             brief: &input.brief,
@@ -1199,10 +1202,9 @@ impl DesktopService {
         }
         let ctx = self.live_imd_context(input.via_tor, true)?;
         ImdOperationJournal::expire_stale_quoted_entries(&ctx.data_dir, now_secs)?;
-        let net = ctx.allowed_policy()?;
-        let store = SecretStore::new(&ctx.data_dir);
+        let (net, http) = ctx.allowed_paid_transport()?;
+        let store = ctx.secret_store();
         let key = ctx.signing_key(&store, &input.prepared.review.payer)?;
-        let http = ctx.paid_transport()?;
         let rpc = ctx.rpc_transport(input.rpc_url_override.as_deref())?;
         let submit = ApprovedSubmitContext {
             data_dir: &ctx.data_dir,
@@ -1239,11 +1241,10 @@ impl DesktopService {
         via_tor: bool,
     ) -> Result<ImdOrderStatusSummary, ServiceError> {
         let ctx = self.live_imd_context(via_tor, true)?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
+        let (net, transport) = ctx.allowed_paid_transport()?;
         let entry = ImdPaidController::reconcile_operation_remote(
             &ctx.data_dir,
-            &SecretStore::new(&ctx.data_dir),
+            &ctx.secret_store(),
             &transport,
             operation_id,
             &net,
@@ -1256,9 +1257,8 @@ impl DesktopService {
 
     pub async fn imd_recover_orders_by_payer(&self, via_tor: bool) -> Result<usize, ServiceError> {
         let ctx = self.live_imd_context(via_tor, true)?;
-        let payer = ctx.payer(&SecretStore::new(&ctx.data_dir))?;
-        let net = ctx.allowed_policy()?;
-        let transport = ctx.paid_transport()?;
+        let payer = ctx.payer(&ctx.secret_store())?;
+        let (net, transport) = ctx.allowed_paid_transport()?;
         Ok(ImdPaidController::recover_orders_by_payer_remote(
             &ctx.data_dir,
             &transport,

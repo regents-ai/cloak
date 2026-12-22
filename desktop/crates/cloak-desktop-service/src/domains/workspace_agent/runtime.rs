@@ -47,7 +47,6 @@ use cloak_core::provider_registry::{
     ProviderAuthType, ProviderDefinition, ProviderRegistry, TorSupportPolicy,
 };
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
-use cloak_core::spend_guard::format_micro_usd;
 use cloak_core::state::CloakConfig;
 use cloak_core::storage::{
     SecretStore, read_bounded_regular_file_if_present, reject_symlink_path, with_file_lock,
@@ -1704,12 +1703,6 @@ pub(crate) enum CloudAskProvider {
         profile: SecurityProfile,
         auth: OpenGradientAskAuth,
     },
-    BoundlessX402 {
-        payer_address: String,
-        wallet_key: WalletSigningKey,
-        transport: String,
-        policy_revision: String,
-    },
     BoundlessTempo {
         payer_address: String,
         wallet_key: WalletSigningKey,
@@ -1982,25 +1975,6 @@ fn prepare_cloud_provider(
                 sender_bin: sender_bin("Surplus")?,
             })
         }
-        DoorRoute::BoundlessX402 => {
-            let (payer_address, wallet_key) =
-                lookup_wallet(WalletKind::Tempo)?.ok_or_else(|| {
-                    preserved_dash(
-                        "Boundless (Base x402) requires a Boundless EVM wallet funded with Base \
-                         USDC. Set one up in Cloud → Boundless before sending",
-                    )
-                })?;
-            Ok(CloudAskProvider::BoundlessX402 {
-                payer_address,
-                wallet_key,
-                transport: if wants_tor {
-                    "tor".into()
-                } else {
-                    "direct".into()
-                },
-                policy_revision: "gpui-policy-v1".into(),
-            })
-        }
         DoorRoute::Tempo if wants_tor => Err(concat!(
             "Boundless (Tempo) requires the Sealed VM sender transport to manage its paid ",
             "channel over Tor. Start the Sealed VM or turn off Tor for cloud providers in ",
@@ -2034,6 +2008,46 @@ fn prepare_cloud_provider(
             provider_def.display_name
         ))),
     }
+}
+
+fn resolve_cloud_tor_settings(
+    cfg: &CloakConfig,
+    door_route: DoorRoute,
+    provider_def: &ProviderDefinition,
+    canonical_id: &str,
+    profile: SecurityProfile,
+    dirs: (&Path, Option<&Path>),
+    tor_available: bool,
+) -> Result<(CloudRouteSettings, bool, Option<String>), String> {
+    let (workspace_root, readonly_host_dir) = dirs;
+    let mut settings = CloudRouteSettings::from_config(cfg);
+    settings.security_profile = profile;
+    let wants_tor = route_wants_tor(
+        door_route,
+        provider_def,
+        route_by_id(canonical_id),
+        profile,
+        &settings,
+    );
+    let tor_proxy = if wants_tor {
+        Some(
+            crate::domains::door_gateway::discover_live_tor_proxy(
+                workspace_root,
+                readonly_host_dir,
+                tor_available,
+            )
+            .ok_or_else(|| {
+                tor_unavailable_error(
+                    &provider_def.display_name,
+                    provider_def.tor_support == TorSupportPolicy::Required,
+                    tor_available,
+                )
+            })?,
+        )
+    } else {
+        None
+    };
+    Ok((settings, wants_tor, tor_proxy))
 }
 
 pub(crate) fn prepare_ask_dispatch(
@@ -2120,32 +2134,15 @@ pub(crate) fn prepare_ask_dispatch(
     }
     check_profile_allows_provider(provider_def, input.profile, input.offline)?;
 
-    let mut settings = CloudRouteSettings::from_config(&cfg);
-    settings.security_profile = input.profile;
-    let wants_tor = route_wants_tor(
+    let (settings, wants_tor, tor_proxy) = resolve_cloud_tor_settings(
+        &cfg,
         door_route,
         provider_def,
-        route_by_id(canonical_id),
+        canonical_id,
         input.profile,
-        &settings,
-    );
-    let tor_proxy = if wants_tor {
-        let proxy = crate::domains::door_gateway::discover_live_tor_proxy(
-            input.workspace_root,
-            input.readonly_host_dir,
-            input.tor_available,
-        )
-        .ok_or_else(|| {
-            tor_unavailable_error(
-                &provider_def.display_name,
-                provider_def.tor_support == TorSupportPolicy::Required,
-                input.tor_available,
-            )
-        })?;
-        Some(proxy)
-    } else {
-        None
-    };
+        (input.workspace_root, input.readonly_host_dir),
+        input.tor_available,
+    )?;
 
     if door_route == DoorRoute::Chutes && settings.chutes_e2ee_enabled {
         return Err(preserved_dash(
@@ -2683,6 +2680,36 @@ async fn start_local_model(
     Ok((url, st.model_name.unwrap_or(auto.display_name)))
 }
 
+fn match_discovered_loopback(
+    found: &[cloak_door::local_server::DiscoveredLocalServer],
+    requested_display: &str,
+    wire_model: &str,
+) -> Option<(String, String)> {
+    if let Some(pair) = found.iter().find_map(|srv| {
+        srv.models
+            .iter()
+            .find(|m| models_match(requested_display, wire_model, m))
+            .map(|m| (srv.base_url.clone(), m.clone()))
+    }) {
+        return Some(pair);
+    }
+    // oMLX 0.8.8+ resolves per-request LoRA suffixes (`base_model:adapter`) against one resident
+    // base model without reloading weights; preserve the exact `:adapter` wire ID when matched.
+    let (base_id, adapter) = wire_model.split_once(':')?;
+    if base_id.trim().is_empty() || adapter.trim().is_empty() {
+        return None;
+    }
+    found
+        .iter()
+        .find_map(|srv| {
+            let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
+                && omlx_supports_v088(srv.server_version.as_deref());
+            (is_omlx_088 && srv.models.iter().any(|m| models_match(base_id, base_id, m)))
+                .then(|| srv.base_url.clone())
+        })
+        .map(|url| (url, wire_model.to_owned()))
+}
+
 async fn discover_matching_builtin_loopback(
     disc: &LocalLoopbackDiscover,
     wire_model: &str,
@@ -2694,25 +2721,8 @@ async fn discover_matching_builtin_loopback(
         () = cancel.wait_cancelled() => return Err("Stopped.".into()),
         list = discover_loopback_servers_with_custom(Duration::from_millis(800), &custom) => list,
     };
-    if let Some(pair) = found.iter().find_map(|srv| {
-        srv.models
-            .iter()
-            .find(|m| models_match(&disc.display_name, wire_model, m))
-            .map(|m| (srv.base_url.clone(), m.clone()))
-    }) {
+    if let Some(pair) = match_discovered_loopback(&found, &disc.display_name, wire_model) {
         return Ok(pair);
-    }
-    if let Some((base_id, adapter)) = wire_model.split_once(':')
-        && !base_id.trim().is_empty()
-        && !adapter.trim().is_empty()
-        && let Some(url) = found.iter().find_map(|srv| {
-            let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
-                && omlx_supports_v088(srv.server_version.as_deref());
-            (is_omlx_088 && srv.models.iter().any(|m| models_match(base_id, base_id, m)))
-                .then(|| srv.base_url.clone())
-        })
-    {
-        return Ok((url, wire_model.to_owned()));
     }
     let fallback_hint = if disc.fallback_gguf_names.is_empty() {
         String::new()
@@ -2746,27 +2756,8 @@ async fn discover_matching_external_loopback(
         )
         .into());
     }
-    if let Some(pair) = found.iter().find_map(|srv| {
-        srv.models
-            .iter()
-            .find(|m| models_match(requested_display, wire_model, m))
-            .map(|m| (srv.base_url.clone(), m.clone()))
-    }) {
+    if let Some(pair) = match_discovered_loopback(&found, requested_display, wire_model) {
         return Ok(pair);
-    }
-    // oMLX 0.8.8+ resolves per-request LoRA suffixes (`base_model:adapter`) against one resident
-    // base model without reloading weights; preserve the exact `:adapter` wire ID when matched.
-    if let Some((base_id, adapter)) = wire_model.split_once(':')
-        && !base_id.trim().is_empty()
-        && !adapter.trim().is_empty()
-        && let Some(url) = found.iter().find_map(|srv| {
-            let is_omlx_088 = srv.kind.eq_ignore_ascii_case("oMLX")
-                && omlx_supports_v088(srv.server_version.as_deref());
-            (is_omlx_088 && srv.models.iter().any(|m| models_match(base_id, base_id, m)))
-                .then(|| srv.base_url.clone())
-        })
-    {
-        return Ok((url, wire_model.to_owned()));
     }
     let listing = found
         .iter()
@@ -3375,7 +3366,6 @@ async fn execute_ask_async(
             ..
         } => "OpenGradient Verified send",
         CloudAskProvider::Boundless => "Boundless send",
-        CloudAskProvider::BoundlessX402 { .. } => "Boundless Base x402 send",
         CloudAskProvider::BoundlessTempo { .. } => "Boundless Tempo send",
     };
     log_mask_if_any(target, cloud.masked_count, mask_label);
@@ -3413,30 +3403,8 @@ async fn execute_ask_async(
                 }
             };
             // Keep `TorSocksResolver` (and any `UnixTorBridge`) alive until streaming completes.
-            let (_tor_guard, transport) = match tor_proxy {
-                Some(proxy) => {
-                    let resolver = TorSocksResolver::new(Some(proxy));
-                    let client = resolver.build_http_client(
-                        true,
-                        Duration::from_secs(180),
-                        None,
-                        "Managed Tor SOCKS5 proxy is not active.",
-                        AskFailure::preserved,
-                        |m| AskFailure::preserved(format!("Tor HTTP client error: {m}")),
-                    )?;
-                    (
-                        Some(resolver),
-                        CompatTransport::Direct {
-                            client,
-                            allow_test_loopback: false,
-                        },
-                    )
-                }
-                None => (
-                    None,
-                    CompatTransport::direct().map_err(|e| AskFailure::NotSent(e.message))?,
-                ),
-            };
+            let (_tor_guard, transport) =
+                build_compat_transport(tor_proxy).map_err(|e| AskFailure::preserved(e.message))?;
             let route_note = if via_tor { " via Tor" } else { "" };
             activity(format!("Streaming from {}{route_note}...", cloud.model_id));
             let mut pearl_turn = if door_route == DoorRoute::Pearl {
@@ -3756,7 +3724,6 @@ async fn execute_ask_async(
         }
         CloudAskProvider::Boundless => {
             let sink = spend_sink()?;
-            log_mask_if_any(target, cloud.masked_count, "Boundless send");
             activity("Review Boundless request".into());
             let request = format!("{}:{}", target.thread_id, target.asst_msg_id);
             let rx = cancel
@@ -3950,157 +3917,6 @@ async fn execute_ask_async(
             .map_err(|e| AskFailure::interrupted(map_opengradient_error(e).message))?;
             cloud.opengradient_reply(res, via_tor, private)
         }
-        CloudAskProvider::BoundlessX402 {
-            payer_address,
-            wallet_key,
-            transport,
-            policy_revision,
-        } => {
-            let (session_id, cap_micro_usd) = service
-                .check_boundless_ask_session(
-                    BoundlessRailKind::BaseX402,
-                    &cloud.model_id,
-                    &transport,
-                    Some(&payer_address),
-                )
-                .map_err(AskFailure::preserved)?;
-            let via_tor = tor_proxy.is_some();
-            let (_tor_guard, client) = build_boundless_x402_client(tor_proxy)
-                .map_err(|e| AskFailure::preserved(e.message))?;
-            let body_json = normalize_boundless_x402_body(
-                &cloud.masked_body,
-                &cloud.model_id,
-                true,
-                4096,
-                false,
-            )
-            .map_err(|e| AskFailure::preserved(e.message))?;
-            let envelope = Envelope {
-                attempt_id: Uuid::new_v4().to_string(),
-                caller: "Cloak Chat".into(),
-                model: cloud.model_id.clone(),
-                payer: payer_address.clone(),
-                network: boundless_base_network().into(),
-                transport: transport.clone(),
-                policy_revision,
-                cap_micro_usd,
-                agent: false,
-            };
-            activity(format!(
-                "Quoting Boundless Base x402 ({}{})...",
-                cloud.model_id,
-                if via_tor { " via Tor" } else { "" }
-            ));
-            let reviewed = cancel
-                .until_stopped(client.request_quote(
-                    body_json,
-                    envelope,
-                    Uuid::new_v4().to_string(),
-                    cap_micro_usd,
-                ))
-                .await?
-                .map_err(|e| AskFailure::preserved(e.message))?;
-            let gross = reviewed.approval.amount_micro_usd;
-            service
-                .consume_boundless_session_budget(session_id, gross)
-                .map_err(AskFailure::preserved)?;
-
-            let unscrubber = Arc::new(Mutex::new(StreamingUnscrubber::new(cloud.redaction_map)));
-            let streamed = Arc::new(Mutex::new(String::new()));
-            let (s_cb, u_cb, t_cb, c_cb) = (
-                Arc::clone(&streamed),
-                Arc::clone(&unscrubber),
-                target.clone(),
-                Arc::clone(&cancel.cancelled),
-            );
-            activity(format!(
-                "Streaming from Boundless Base x402 ({})...",
-                cloud.model_id
-            ));
-            let outcome = cancel
-                .until_stopped(client.submit_signed(
-                    Approved {
-                        quote: reviewed.quote,
-                        approval: reviewed.approval,
-                    },
-                    &wallet_key,
-                    true,
-                    move |delta| {
-                        if c_cb.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let clean = u_cb
-                            .lock()
-                            .map(|mut u| u.push(delta))
-                            .unwrap_or_else(|_| delta.to_owned());
-                        if !clean.is_empty() {
-                            if let Ok(mut buf) = s_cb.lock() {
-                                buf.push_str(&clean);
-                            }
-                            append_stream_delta(&t_cb, &clean);
-                        }
-                    },
-                ))
-                .await?
-                .map_err(|e| {
-                    AskFailure::stream(
-                        streamed.lock().map(|s| s.clone()).unwrap_or_default(),
-                        e.message,
-                    )
-                })?;
-            let tail = unscrubber
-                .lock()
-                .map(|mut u| u.finish())
-                .unwrap_or_default();
-            if !tail.is_empty() {
-                append_stream_delta(target, &tail);
-            }
-            let mut text = streamed.lock().map(|s| s.clone()).unwrap_or(outcome.text);
-            text.push_str(&tail);
-            if text.trim().is_empty() {
-                return Err(AskFailure::preserved(
-                    "Boundless Base x402 returned an empty reply.",
-                ));
-            }
-            let refund_micros = outcome.refund.as_ref().map_or(0, |r| r.amount_micro_usd);
-            let net_micros = outcome.gross_micro_usd.saturating_sub(refund_micros);
-            service.record_boundless_receipt(BoundlessReceiptEntry {
-                id: Uuid::new_v4(),
-                timestamp_unix: chrono::Utc::now().timestamp(),
-                rail: BoundlessRailKind::BaseX402,
-                caller: "Chat".into(),
-                model: cloud.model_id.clone(),
-                gross_micro_usd: outcome.gross_micro_usd,
-                refund_micro_usd: refund_micros,
-                net_micro_usd: net_micros,
-                payment_tx: outcome
-                    .payment_response
-                    .as_ref()
-                    .map(|r| r.transaction.clone()),
-                refund_tx: outcome.refund.as_ref().and_then(|r| r.transaction.clone()),
-                status: if refund_micros > 0 {
-                    "Settled (refunded)".into()
-                } else {
-                    "Settled".into()
-                },
-            });
-            let mut note = format!("Base x402 paid {}", format_micro_usd(net_micros));
-            if refund_micros > 0 {
-                note.push_str(&format!(" ({} refunded)", format_micro_usd(refund_micros)));
-            }
-            if via_tor {
-                note.push_str(" · Tor");
-            }
-            let mut completion = AskCompletion::cloud(
-                text,
-                Some(cloud.model_id),
-                None,
-                "api.inference.boundless.network",
-                Some(note),
-            );
-            completion.observed_cost_micros = Some(net_micros);
-            Ok(completion)
-        }
         CloudAskProvider::BoundlessTempo {
             payer_address,
             wallet_key,
@@ -4115,33 +3931,20 @@ async fn execute_ask_async(
                     Some(&payer_address),
                 )
                 .map_err(AskFailure::preserved)?;
-            let tempo_gate = service.door_tempo_gate();
-            let _tempo_lock = tempo_gate.lock().await;
-            let deposit_path = data_dir.join("tempo-deposit.json");
-            let deposit = load_tempo_deposit_file(&deposit_path).map_err(AskFailure::preserved)?;
-            let sender =
-                spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel).await?;
-            let non_stream_body =
-                force_non_stream_json(&cloud.masked_body).map_err(AskFailure::preserved)?;
             activity(format!(
                 "Paying Boundless Tempo MPP ({})...",
                 cloud.model_id
             ));
-            let dep_write = deposit_path.clone();
-            let raw_bytes = cancel
-                .until_stopped(sender.boundless_chat_completion(
-                    &wallet_key,
-                    deposit,
-                    &non_stream_body,
-                    &fresh_64_hex_identity(),
-                    false,
-                    move |new_state| {
-                        write_owner_only_atomically(&dep_write, new_state)
-                            .map_err(|e| e.to_string())
-                    },
-                ))
-                .await?
-                .map_err(|e| AskFailure::preserved(e.message))?;
+            let raw_bytes = run_boundless_tempo_turn(
+                service,
+                data_dir,
+                &wallet_key,
+                sender_bin,
+                &cloud.masked_body,
+                cancel,
+            )
+            .await
+            .map_err(|e| AskFailure::preserved(e.message))?;
             let parsed: Value = serde_json::from_slice(&raw_bytes).map_err(|_| {
                 AskFailure::preserved("Boundless (Tempo) returned unreadable JSON.")
             })?;
@@ -4153,19 +3956,14 @@ async fn execute_ask_async(
             let text = cloud.restored_text("Boundless (Tempo)", raw)?;
             let obs_model = reply_model(&parsed);
             let obs_usage = parsed.get("usage").map(reply_usage);
-            service.record_boundless_receipt(BoundlessReceiptEntry {
-                id: Uuid::new_v4(),
-                timestamp_unix: chrono::Utc::now().timestamp(),
-                rail: BoundlessRailKind::Tempo,
-                caller: "Chat".into(),
-                model: obs_model.clone().unwrap_or(req_model),
-                gross_micro_usd: 0,
-                refund_micro_usd: 0,
-                net_micro_usd: 0,
-                payment_tx: None,
-                refund_tx: None,
-                status: "Tempo channel settled".into(),
-            });
+            record_boundless_turn(
+                service,
+                BoundlessRailKind::Tempo,
+                "Chat",
+                obs_model.clone().unwrap_or(req_model),
+                "Tempo channel settled",
+                None,
+            );
             Ok(AskCompletion::cloud(
                 text,
                 obs_model,
@@ -4500,6 +4298,22 @@ fn build_honest_receipt(r: ReceiptBuildInput<'_>) -> TurnReceipt {
     }
 }
 
+fn trace_step(
+    kind: WorkTraceStepKind,
+    tool_name: impl Into<String>,
+    summary: impl Into<String>,
+    verdict: WorkTraceVerdict,
+) -> WorkTraceStep {
+    WorkTraceStep {
+        kind,
+        tool_name: tool_name.into(),
+        summary: summary.into(),
+        elapsed_ms: 0,
+        verdict,
+        redaction_count: 0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn commit_ask_result(
     target: &StreamTarget,
@@ -4530,55 +4344,49 @@ fn commit_ask_result(
         Ok(done) => {
             let mut steps = Vec::new();
             for filename in t.sent_attachment_names(user_msg.id) {
-                steps.push(WorkTraceStep {
-                    kind: WorkTraceStepKind::Nanocode,
-                    tool_name: "read_attachment".into(),
-                    summary: filename,
-                    elapsed_ms: 0,
-                    verdict: WorkTraceVerdict::Allowed,
-                    redaction_count: 0,
-                });
+                steps.push(trace_step(
+                    WorkTraceStepKind::Nanocode,
+                    "read_attachment",
+                    filename,
+                    WorkTraceVerdict::Allowed,
+                ));
             }
             if masked_count > 0 {
-                steps.push(WorkTraceStep {
-                    kind: WorkTraceStepKind::Route,
-                    tool_name: "privacy_shield".into(),
-                    summary: format!("Scrubbed {masked_count} sensitive item(s) before send"),
-                    elapsed_ms: 0,
-                    verdict: WorkTraceVerdict::Masked,
-                    redaction_count: masked_count,
-                });
+                let mut s = trace_step(
+                    WorkTraceStepKind::Route,
+                    "privacy_shield",
+                    format!("Scrubbed {masked_count} sensitive item(s) before send"),
+                    WorkTraceVerdict::Masked,
+                );
+                s.redaction_count = masked_count;
+                steps.push(s);
             }
             if let Some(existing) = t.work_traces.get(&target.asst_msg_id) {
                 steps.extend(existing.steps.iter().cloned());
             }
             if let Some(note) = &done.repetition_guard_note {
-                steps.push(WorkTraceStep {
-                    kind: WorkTraceStepKind::Decode,
-                    tool_name: "repetition_guard".into(),
-                    summary: note.clone(),
-                    elapsed_ms: 0,
-                    verdict: WorkTraceVerdict::Masked,
-                    redaction_count: 0,
-                });
+                steps.push(trace_step(
+                    WorkTraceStepKind::Decode,
+                    "repetition_guard",
+                    note.clone(),
+                    WorkTraceVerdict::Masked,
+                ));
             }
             let work_trace = (!steps.is_empty()).then(|| {
-                steps.push(WorkTraceStep {
-                    kind: WorkTraceStepKind::Decode,
-                    tool_name: if done.is_local {
+                let mut model_step = trace_step(
+                    WorkTraceStepKind::Decode,
+                    if done.is_local {
                         "local_model"
                     } else {
                         "cloud_model"
-                    }
-                    .into(),
-                    summary: done
-                        .observed_model
+                    },
+                    done.observed_model
                         .clone()
                         .unwrap_or_else(|| requested_model.to_owned()),
-                    elapsed_ms,
-                    verdict: WorkTraceVerdict::Allowed,
-                    redaction_count: 0,
-                });
+                    WorkTraceVerdict::Allowed,
+                );
+                model_step.elapsed_ms = elapsed_ms;
+                steps.push(model_step);
                 WorkTraceSummary { elapsed_ms, steps }
             });
             let receipt = build_honest_receipt(ReceiptBuildInput {
@@ -4686,6 +4494,31 @@ struct ObservedAgentMeta {
     verification_override: Option<String>,
 }
 
+impl ObservedAgentMeta {
+    fn record_json(&mut self, raw: &[u8]) {
+        let Ok(v) = serde_json::from_slice::<Value>(raw) else {
+            return;
+        };
+        if let Some(model) = reply_model(&v) {
+            self.observed_model = Some(model);
+        }
+        if let Some(u) = v.get("usage").and_then(Value::as_object) {
+            for (slot, k, alias) in [
+                (&mut self.input_tokens, "prompt_tokens", "input_tokens"),
+                (
+                    &mut self.output_tokens,
+                    "completion_tokens",
+                    "output_tokens",
+                ),
+            ] {
+                if let Some(n) = u.get(k).or_else(|| u.get(alias)).and_then(Value::as_u64) {
+                    *slot = Some(slot.unwrap_or(0).saturating_add(n));
+                }
+            }
+        }
+    }
+}
+
 /// Wraps `LoopbackUpstreamAdapter` inside `DoorServer` so we observe the raw upstream model ID
 /// and real usage BEFORE `ResponsesBridge` synthesizes zeros for omitted usage or echoes the
 /// requested model ID.
@@ -4707,25 +4540,6 @@ impl ObservingLocalUpstream {
             service,
             reasoning_effort,
             meta: Mutex::new(ObservedAgentMeta::default()),
-        }
-    }
-
-    fn record_completion_json(&self, raw: &[u8]) {
-        let Ok(v) = serde_json::from_slice::<Value>(raw) else {
-            return;
-        };
-        let Ok(mut m) = self.meta.lock() else { return };
-        if let Some(model) = reply_model(&v) {
-            m.observed_model = Some(model);
-        }
-        if let Some(u) = v.get("usage").and_then(Value::as_object) {
-            let accumulate = |count: &mut Option<u64>, key: &str, alias: &str| {
-                if let Some(n) = u.get(key).or_else(|| u.get(alias)).and_then(Value::as_u64) {
-                    *count = Some(count.unwrap_or(0).saturating_add(n));
-                }
-            };
-            accumulate(&mut m.input_tokens, "prompt_tokens", "input_tokens");
-            accumulate(&mut m.output_tokens, "completion_tokens", "output_tokens");
         }
     }
 
@@ -4753,7 +4567,9 @@ impl UpstreamAdapter for ObservingLocalUpstream {
             let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
             self.meta.lock().expect("agent metadata").request_started = true;
             let bytes = self.inner.complete(route, body, identity).await?;
-            self.record_completion_json(&bytes);
+            if let Ok(mut m) = self.meta.lock() {
+                m.record_json(&bytes);
+            }
             Ok(bytes)
         })
     }
@@ -4776,6 +4592,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct BoundlessAgentPlan {
     pub(crate) rail: BoundlessRailKind,
     pub(crate) model_id: String,
@@ -4820,20 +4637,45 @@ pub(crate) struct AgentPrepareInput<'a> {
     pub live_local_models: &'a [ResolvedLocalModel],
 }
 
+macro_rules! tor_http_client {
+    ($proxy:expr) => {{
+        let resolver = TorSocksResolver::new(Some($proxy));
+        let client = resolver.build_http_client(
+            true,
+            Duration::from_secs(180),
+            None,
+            "Managed Tor SOCKS5 proxy is not active.",
+            DoorFailure::security_profile_blocked,
+            |m| DoorFailure::invalid(format!("Tor HTTP client error: {m}")),
+        )?;
+        (resolver, client)
+    }};
+}
+
+fn build_compat_transport(
+    tor_proxy: Option<String>,
+) -> Result<(Option<TorSocksResolver>, CompatTransport), DoorFailure> {
+    match tor_proxy {
+        Some(proxy) => {
+            let (resolver, client) = tor_http_client!(proxy);
+            Ok((
+                Some(resolver),
+                CompatTransport::Direct {
+                    client,
+                    allow_test_loopback: false,
+                },
+            ))
+        }
+        None => Ok((None, CompatTransport::direct()?)),
+    }
+}
+
 fn build_boundless_x402_client(
     tor_proxy: Option<String>,
 ) -> Result<(Option<TorSocksResolver>, BoundlessX402Client), DoorFailure> {
     match tor_proxy {
         Some(proxy) => {
-            let resolver = TorSocksResolver::new(Some(proxy));
-            let client = resolver.build_http_client(
-                true,
-                Duration::from_secs(180),
-                None,
-                "Managed Tor SOCKS5 proxy is not active.",
-                DoorFailure::security_profile_blocked,
-                |m| DoorFailure::invalid(format!("Tor HTTP client error: {m}")),
-            )?;
+            let (resolver, client) = tor_http_client!(proxy);
             Ok((
                 Some(resolver),
                 BoundlessX402Client::with_client(client, true),
@@ -4841,6 +4683,67 @@ fn build_boundless_x402_client(
         }
         None => Ok((None, BoundlessX402Client::direct()?)),
     }
+}
+
+fn record_boundless_turn(
+    service: &DesktopService,
+    rail: BoundlessRailKind,
+    caller: &str,
+    model: String,
+    status: &str,
+    settlement: Option<(u64, u64, Option<String>, Option<String>)>,
+) {
+    let (gross_micro_usd, refund_micro_usd, payment_tx, refund_tx) =
+        settlement.unwrap_or((0, 0, None, None));
+    service.record_boundless_receipt(BoundlessReceiptEntry {
+        id: Uuid::new_v4(),
+        timestamp_unix: chrono::Utc::now().timestamp(),
+        rail,
+        caller: caller.into(),
+        model,
+        gross_micro_usd,
+        refund_micro_usd,
+        net_micro_usd: gross_micro_usd.saturating_sub(refund_micro_usd),
+        payment_tx,
+        refund_tx,
+        status: status.into(),
+    });
+}
+
+async fn run_boundless_tempo_turn(
+    service: &DesktopService,
+    data_dir: &Path,
+    wallet_key: &WalletSigningKey,
+    sender_bin: PathBuf,
+    masked_body: &[u8],
+    cancel: &ActiveRunCancel,
+) -> Result<Vec<u8>, DoorFailure> {
+    let tempo_gate = service.door_tempo_gate();
+    let _tempo_lock = tempo_gate.lock().await;
+    let deposit_path = data_dir.join("tempo-deposit.json");
+    let deposit = load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
+    let sender = spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel)
+        .await
+        .map_err(|e| match e {
+            AskFailure::NotSent(m)
+            | AskFailure::MidStream { reason: m, .. }
+            | AskFailure::StopUnconfirmed(m) => DoorFailure::invalid(m),
+        })?;
+    let body = force_non_stream_json(masked_body).map_err(DoorFailure::invalid)?;
+    let dep_write = deposit_path.clone();
+    cancel
+        .until_stopped(sender.boundless_chat_completion(
+            wallet_key,
+            deposit,
+            &body,
+            &fresh_64_hex_identity(),
+            false,
+            move |new_state| {
+                write_owner_only_atomically(&dep_write, new_state).map_err(|e| e.to_string())
+            },
+        ))
+        .await
+        .map_err(|_| DoorFailure::cancelled("Stopped."))?
 }
 
 fn load_tempo_deposit_file(path: &Path) -> Result<Option<Value>, String> {
@@ -4945,20 +4848,7 @@ impl BoundlessAgentUpstream {
             m.cost_micros = Some(m.cost_micros.unwrap_or(0).saturating_add(c));
         }
         m.verification_override = Some(verification);
-        if let Ok(v) = serde_json::from_slice::<Value>(raw_reply) {
-            if let Some(model) = reply_model(&v) {
-                m.observed_model = Some(model);
-            }
-            if let Some(u) = v.get("usage").and_then(Value::as_object) {
-                let acc = |slot: &mut Option<u64>, k: &str, alias: &str| {
-                    if let Some(n) = u.get(k).or_else(|| u.get(alias)).and_then(Value::as_u64) {
-                        *slot = Some(slot.unwrap_or(0).saturating_add(n));
-                    }
-                };
-                acc(&mut m.input_tokens, "prompt_tokens", "input_tokens");
-                acc(&mut m.output_tokens, "completion_tokens", "output_tokens");
-            }
-        }
+        m.record_json(raw_reply);
     }
 
     fn take_meta(&self) -> ObservedAgentMeta {
@@ -5016,27 +4906,8 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                             "Boundless API key is missing.",
                         )
                     })?;
-                    let (_tor_guard, transport) = match &self.plan.tor_proxy {
-                        Some(proxy) => {
-                            let resolver = TorSocksResolver::new(Some(proxy.clone()));
-                            let client = resolver.build_http_client(
-                                true,
-                                Duration::from_secs(180),
-                                None,
-                                "Managed Tor SOCKS5 proxy is not active.",
-                                DoorFailure::security_profile_blocked,
-                                |m| DoorFailure::invalid(format!("Tor HTTP client error: {m}")),
-                            )?;
-                            (
-                                Some(resolver),
-                                CompatTransport::Direct {
-                                    client,
-                                    allow_test_loopback: false,
-                                },
-                            )
-                        }
-                        None => (None, CompatTransport::direct()?),
-                    };
+                    let (_tor_guard, transport) =
+                        build_compat_transport(self.plan.tor_proxy.clone())?;
                     let body =
                         force_non_stream_json(&protected.data).map_err(DoorFailure::invalid)?;
                     let bytes = compat_complete(
@@ -5047,21 +4918,14 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                         transport,
                     )
                     .await?;
-                    self.service
-                        .get()
-                        .record_boundless_receipt(BoundlessReceiptEntry {
-                            id: Uuid::new_v4(),
-                            timestamp_unix: chrono::Utc::now().timestamp(),
-                            rail: BoundlessRailKind::ApiKey,
-                            caller: "Nanocode".into(),
-                            model: self.plan.model_id.clone(),
-                            gross_micro_usd: 0,
-                            refund_micro_usd: 0,
-                            net_micro_usd: 0,
-                            payment_tx: None,
-                            refund_tx: None,
-                            status: "API key turn".into(),
-                        });
+                    record_boundless_turn(
+                        self.service.get(),
+                        BoundlessRailKind::ApiKey,
+                        "Nanocode",
+                        self.plan.model_id.clone(),
+                        "API key turn",
+                        None,
+                    );
                     (
                         bytes,
                         None,
@@ -5118,24 +4982,22 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                         .await?;
                     let refund_micros = outcome.refund.as_ref().map_or(0, |r| r.amount_micro_usd);
                     let net_micros = outcome.gross_micro_usd.saturating_sub(refund_micros);
-                    self.service
-                        .get()
-                        .record_boundless_receipt(BoundlessReceiptEntry {
-                            id: Uuid::new_v4(),
-                            timestamp_unix: chrono::Utc::now().timestamp(),
-                            rail: BoundlessRailKind::BaseX402,
-                            caller: "Nanocode".into(),
-                            model: self.plan.model_id.clone(),
-                            gross_micro_usd: outcome.gross_micro_usd,
-                            refund_micro_usd: refund_micros,
-                            net_micro_usd: net_micros,
-                            payment_tx: outcome
+                    record_boundless_turn(
+                        self.service.get(),
+                        BoundlessRailKind::BaseX402,
+                        "Nanocode",
+                        self.plan.model_id.clone(),
+                        "Settled",
+                        Some((
+                            outcome.gross_micro_usd,
+                            refund_micros,
+                            outcome
                                 .payment_response
                                 .as_ref()
                                 .map(|r| r.transaction.clone()),
-                            refund_tx: outcome.refund.as_ref().and_then(|r| r.transaction.clone()),
-                            status: "Settled".into(),
-                        });
+                            outcome.refund.as_ref().and_then(|r| r.transaction.clone()),
+                        )),
+                    );
                     (
                         outcome.body,
                         Some(net_micros),
@@ -5152,53 +5014,23 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                     let sender_bin = self.plan.sender_bin.clone().ok_or_else(|| {
                         DoorFailure::invalid("Boundless Tempo requires `cloak-sender`.")
                     })?;
-                    let tempo_gate = self.service.get().door_tempo_gate();
-                    let _tempo_lock = tempo_gate.lock().await;
-                    let deposit_path = self.plan.data_dir.join("tempo-deposit.json");
-                    let deposit =
-                        load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
-                    let sender = spawn_sender_cancellable(
+                    let bytes = run_boundless_tempo_turn(
+                        self.service.get(),
+                        &self.plan.data_dir,
+                        wallet_key,
                         sender_bin,
-                        self.plan.data_dir.clone(),
+                        &protected.data,
                         &self.cancel,
                     )
-                    .await
-                    .map_err(|e| match e {
-                        AskFailure::NotSent(m)
-                        | AskFailure::MidStream { reason: m, .. }
-                        | AskFailure::StopUnconfirmed(m) => DoorFailure::invalid(m),
-                    })?;
-                    let body =
-                        force_non_stream_json(&protected.data).map_err(DoorFailure::invalid)?;
-                    let dep_write = deposit_path.clone();
-                    let bytes = sender
-                        .boundless_chat_completion(
-                            wallet_key,
-                            deposit,
-                            &body,
-                            &fresh_64_hex_identity(),
-                            false,
-                            move |new_state| {
-                                write_owner_only_atomically(&dep_write, new_state)
-                                    .map_err(|e| e.to_string())
-                            },
-                        )
-                        .await?;
-                    self.service
-                        .get()
-                        .record_boundless_receipt(BoundlessReceiptEntry {
-                            id: Uuid::new_v4(),
-                            timestamp_unix: chrono::Utc::now().timestamp(),
-                            rail: BoundlessRailKind::Tempo,
-                            caller: "Nanocode".into(),
-                            model: self.plan.model_id.clone(),
-                            gross_micro_usd: 0,
-                            refund_micro_usd: 0,
-                            net_micro_usd: 0,
-                            payment_tx: None,
-                            refund_tx: None,
-                            status: "Tempo channel settled".into(),
-                        });
+                    .await?;
+                    record_boundless_turn(
+                        self.service.get(),
+                        BoundlessRailKind::Tempo,
+                        "Nanocode",
+                        self.plan.model_id.clone(),
+                        "Tempo channel settled",
+                        None,
+                    );
                     (
                         bytes,
                         None,
@@ -5336,15 +5168,15 @@ pub(crate) fn prepare_agent_dispatch(
         })?;
     check_profile_allows_provider(provider_def, input.profile, input.offline)?;
 
-    let mut settings = CloudRouteSettings::from_config(&cfg);
-    settings.security_profile = input.profile;
-    let wants_tor = route_wants_tor(
+    let (settings, wants_tor, tor_proxy) = resolve_cloud_tor_settings(
+        &cfg,
         rail.door_route(),
         provider_def,
-        route_by_id(canonical_id),
+        canonical_id,
         input.profile,
-        &settings,
-    );
+        (input.workspace_root, input.readonly_host_dir),
+        input.tor_available,
+    )?;
     if rail == BoundlessRailKind::Tempo && wants_tor {
         return Err(concat!(
             "Boundless (Tempo) over Tor requires the Sealed VM sender transport. ",
@@ -5353,24 +5185,6 @@ pub(crate) fn prepare_agent_dispatch(
         )
         .into());
     }
-    let tor_proxy = if wants_tor {
-        Some(
-            crate::domains::door_gateway::discover_live_tor_proxy(
-                input.workspace_root,
-                input.readonly_host_dir,
-                input.tor_available,
-            )
-            .ok_or_else(|| {
-                tor_unavailable_error(
-                    &provider_def.display_name,
-                    provider_def.tor_support == TorSupportPolicy::Required,
-                    input.tor_available,
-                )
-            })?,
-        )
-    } else {
-        None
-    };
 
     let model_id = if wire_model.trim().is_empty() || wire_model == "cloak-local" {
         BOUNDLESS_DEFAULT_MODEL.to_owned()
@@ -5581,21 +5395,8 @@ async fn execute_agent_inner(
                 plan.rail.short_label()
             );
             let model = plan.model_id.clone();
-            let cloned_plan = BoundlessAgentPlan {
-                rail: plan.rail,
-                model_id: plan.model_id.clone(),
-                tor_proxy: plan.tor_proxy.clone(),
-                settings: plan.settings.clone(),
-                privacy_policy: plan.privacy_policy.clone(),
-                api_key: plan.api_key.clone(),
-                wallet: plan.wallet.clone(),
-                sender_bin: plan.sender_bin.clone(),
-                data_dir: plan.data_dir.clone(),
-                transport: plan.transport.clone(),
-                policy_revision: plan.policy_revision.clone(),
-            };
             let up = Arc::new(BoundlessAgentUpstream::new(
-                cloned_plan,
+                (**plan).clone(),
                 service.clone(),
                 pass_id,
                 session_id,
@@ -6078,40 +5879,38 @@ fn commit_agent_success(
     };
     let mut trace_steps: Vec<WorkTraceStep> = turn_sources_read
         .iter()
-        .map(|path| WorkTraceStep {
-            kind: WorkTraceStepKind::Nanocode,
-            tool_name: "read_file".into(),
-            summary: path.clone(),
-            elapsed_ms: 0,
-            verdict: WorkTraceVerdict::Allowed,
-            redaction_count: 0,
+        .map(|path| {
+            trace_step(
+                WorkTraceStepKind::Nanocode,
+                "read_file",
+                path.clone(),
+                WorkTraceVerdict::Allowed,
+            )
         })
         .collect();
     if let Some(timings) = &snap.last_timings
         && (timings.model_calls > 0 || timings.tool_calls > 0)
     {
-        trace_steps.push(WorkTraceStep {
-            kind: WorkTraceStepKind::Nanocode,
-            tool_name: "local_agent_loop".into(),
-            summary: format!(
+        let mut s = trace_step(
+            WorkTraceStepKind::Nanocode,
+            "local_agent_loop",
+            format!(
                 "{} model call(s) · {} tool call(s)",
                 timings.model_calls, timings.tool_calls
             ),
-            elapsed_ms: timings.total_ms,
-            verdict: WorkTraceVerdict::Allowed,
-            redaction_count: 0,
-        });
+            WorkTraceVerdict::Allowed,
+        );
+        s.elapsed_ms = timings.total_ms;
+        trace_steps.push(s);
     }
     let reply_text = match guarded {
         Some(rep) if rep.loop_detected => {
-            trace_steps.push(WorkTraceStep {
-                kind: WorkTraceStepKind::Decode,
-                tool_name: "repetition_guard".into(),
-                summary: format!("Trimmed {} repeated token(s)", rep.trimmed_tokens),
-                elapsed_ms: 0,
-                verdict: WorkTraceVerdict::Masked,
-                redaction_count: 0,
-            });
+            trace_steps.push(trace_step(
+                WorkTraceStepKind::Decode,
+                "repetition_guard",
+                format!("Trimmed {} repeated token(s)", rep.trimmed_tokens),
+                WorkTraceVerdict::Masked,
+            ));
             apply_guarded_repetition(
                 t,
                 &rep.cleaned_text,
@@ -6136,17 +5935,15 @@ fn commit_agent_success(
         );
     }
     let next_state = if let Some(prop) = &snap.staged_proposal {
-        trace_steps.push(WorkTraceStep {
-            kind: WorkTraceStepKind::Nanocode,
-            tool_name: "propose_patch".into(),
-            summary: format!(
+        trace_steps.push(trace_step(
+            WorkTraceStepKind::Nanocode,
+            "propose_patch",
+            format!(
                 "{} (+{} / -{})",
                 prop.relative_path, prop.added_lines, prop.removed_lines
             ),
-            elapsed_ms: 0,
-            verdict: WorkTraceVerdict::Staged,
-            redaction_count: 0,
-        });
+            WorkTraceVerdict::Staged,
+        ));
         t.staged_patch = Some(proposal_to_staged_patch(
             prop,
             &task.grant,
@@ -6173,24 +5970,20 @@ fn commit_agent_success(
             CompletionVerdict::IncompleteNeedsEvidence => WorkTraceVerdict::Staged,
             CompletionVerdict::BlockedByUncertainCall => WorkTraceVerdict::Blocked,
         };
-        trace_steps.push(WorkTraceStep {
-            kind: WorkTraceStepKind::Skycloak,
-            tool_name: "completion_assessor".into(),
-            summary: assessment.summary.clone(),
-            elapsed_ms: 0,
+        trace_steps.push(trace_step(
+            WorkTraceStepKind::Skycloak,
+            "completion_assessor",
+            assessment.summary.clone(),
             verdict,
-            redaction_count: 0,
-        });
+        ));
     }
     for uc in &snap.uncertain_calls {
-        trace_steps.push(WorkTraceStep {
-            kind: WorkTraceStepKind::Skycloak,
-            tool_name: format!("uncertain_call:{}", uc.tool_name),
-            summary: format!("{} ({})", uc.interrupted_reason, uc.uncertain_call_id),
-            elapsed_ms: 0,
-            verdict: WorkTraceVerdict::Blocked,
-            redaction_count: 0,
-        });
+        trace_steps.push(trace_step(
+            WorkTraceStepKind::Skycloak,
+            format!("uncertain_call:{}", uc.tool_name),
+            format!("{} ({})", uc.interrupted_reason, uc.uncertain_call_id),
+            WorkTraceVerdict::Blocked,
+        ));
     }
     let elapsed_ms = snap
         .last_timings
@@ -6199,17 +5992,17 @@ fn commit_agent_success(
         .filter(|&ms| ms > 0)
         .unwrap_or(wall_elapsed_ms);
     if obs.masked_total > 0 {
-        trace_steps.push(WorkTraceStep {
-            kind: WorkTraceStepKind::Route,
-            tool_name: "privacy_shield".into(),
-            summary: format!(
+        let mut s = trace_step(
+            WorkTraceStepKind::Route,
+            "privacy_shield",
+            format!(
                 "Masked {} sensitive item(s) before cloud dispatch",
                 obs.masked_total
             ),
-            elapsed_ms: 0,
-            verdict: WorkTraceVerdict::Masked,
-            redaction_count: obs.masked_total,
-        });
+            WorkTraceVerdict::Masked,
+        );
+        s.redaction_count = obs.masked_total;
+        trace_steps.push(s);
     }
     let work_trace = (!trace_steps.is_empty()).then_some(WorkTraceSummary {
         elapsed_ms,

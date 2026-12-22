@@ -54,14 +54,14 @@ pub struct ActiveBenchmarkHandle {
     pub suite: BenchSuiteKind,
     pub endpoint: String,
     cancel: Arc<AtomicBool>,
-    abort: Option<Box<dyn FnOnce() + Send>>,
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 impl ActiveBenchmarkHandle {
     pub fn request_cancel(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(abort_fn) = self.abort.take() {
-            abort_fn();
+        if let Some(handle) = self.abort.take() {
+            handle.abort();
         }
     }
 
@@ -81,13 +81,13 @@ impl Drop for ActiveBenchmarkHandle {
 pub struct ActiveBenchmarkSubmitHandle {
     pub generation: u64,
     pub payload_sha256: String,
-    abort: Option<Box<dyn FnOnce() + Send>>,
+    abort: Option<tokio::task::AbortHandle>,
 }
 
 impl ActiveBenchmarkSubmitHandle {
     pub fn cancel_and_abort(&mut self) {
-        if let Some(abort_fn) = self.abort.take() {
-            abort_fn();
+        if let Some(handle) = self.abort.take() {
+            handle.abort();
         }
     }
 
@@ -116,30 +116,20 @@ pub struct BenchmarkSubmitPreview {
     pub bytes_to_send: usize,
 }
 
-fn current_desktop_channel() -> &'static str {
-    #[cfg(target_os = "macos")]
-    {
-        "desktop-macos"
-    }
-    #[cfg(target_os = "windows")]
-    {
-        "desktop-windows"
-    }
-    #[cfg(target_os = "linux")]
-    {
-        "desktop-linux"
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    {
-        "desktop-unix"
-    }
-}
+const DESKTOP_CHANNEL: &str = if cfg!(target_os = "macos") {
+    "desktop-macos"
+} else if cfg!(target_os = "windows") {
+    "desktop-windows"
+} else if cfg!(target_os = "linux") {
+    "desktop-linux"
+} else {
+    "desktop-unix"
+};
 
 fn desktop_bench_user_agent() -> String {
     format!(
-        "Regents-Cloak-Desktop/{} ({})",
+        "Regents-Cloak-Desktop/{} ({DESKTOP_CHANNEL})",
         env!("CARGO_PKG_VERSION"),
-        current_desktop_channel()
     )
 }
 
@@ -232,7 +222,7 @@ pub fn start_benchmark_run_in(
             req.runtime_engine.trim().to_owned()
         },
         api_key: req.api_key.clone(),
-        cloak_channel: current_desktop_channel().into(),
+        cloak_channel: DESKTOP_CHANNEL.into(),
         key_path: Some(signing_key_path(&data_dir)),
         save_bench_dir: None,
         ..BenchRunConfig::default()
@@ -257,14 +247,13 @@ pub fn start_benchmark_run_in(
         let _ = tx.send(outcome).await;
     });
 
-    let abort_handle = join.abort_handle();
     Ok((
         ActiveBenchmarkHandle {
             generation,
             suite: req.suite,
             endpoint,
             cancel,
-            abort: Some(Box::new(move || abort_handle.abort())),
+            abort: Some(join.abort_handle()),
         },
         rx,
     ))
@@ -312,12 +301,11 @@ pub fn submit_receipt_in(
         let _ = tx.send(res).await;
     });
 
-    let abort_handle = join.abort_handle();
     Ok((
         ActiveBenchmarkSubmitHandle {
             generation,
             payload_sha256: payload_sha256.to_owned(),
-            abort: Some(Box::new(move || abort_handle.abort())),
+            abort: Some(join.abort_handle()),
         },
         rx,
     ))
