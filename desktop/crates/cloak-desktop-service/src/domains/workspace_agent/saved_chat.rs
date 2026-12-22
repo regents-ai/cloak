@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::gate_store::HostGateStore;
+use super::gate_store::{GateSessionRetention, HostGateStore};
 use super::project_commit::{ProjectCommit, ReviewState};
 use super::{
     AgentRunState, ChatAttachment, ChatGuard, ChatMode, ConversationThread, GateRecordKind,
@@ -487,7 +487,8 @@ pub(crate) struct SavedChatThreadMeta {
     pub pending_waiting_sends: BTreeMap<u64, PendingWaitingSend>,
     pub not_sent_run_gens: BTreeSet<u64>,
     pub in_flight_draft: Option<String>,
-    pub pending_retention_unsaved: bool,
+    /// A failed user request. The saved flag still describes the last successful write.
+    pub pending_retention: Option<GateSessionRetention>,
 }
 
 impl SavedChatThreadMeta {
@@ -743,7 +744,7 @@ fn effective_save_error(thread: &ConversationThread) -> Option<String> {
 }
 
 fn thread_has_pending_save(thread: &ConversationThread, paranoid: bool) -> bool {
-    thread.save.pending_retention_unsaved
+    thread.save.pending_retention.is_some()
         || (thread.saved
             && !paranoid
             && (thread.save.latest_snapshot_seq > thread.save.acked_snapshot_seq
@@ -1216,7 +1217,7 @@ impl WorkspaceAgentState {
                 t.estimated_cost_micros = saved.estimated_cost_micros;
                 t.attachments = saved.attachments;
                 t.draft = saved.draft;
-                if t.saved && !saved.save.pending_retention_unsaved {
+                if t.saved && saved.save.pending_retention.is_none() {
                     t.persistence_error = saved.persistence_error;
                 }
                 t.pending_mode_upgrade_prompt = None;
@@ -1467,7 +1468,7 @@ impl Sidecar {
         let recovery_error = g.workspace_agent.gate_store.draft_error(id);
         let scope = scope_for_thread(g, g.workspace_agent.thread_by_id(id)?);
         let t = g.workspace_agent.thread_mut_by_id(id)?;
-        if t.save.pending_retention_unsaved {
+        if t.save.pending_retention.is_some() {
             return None;
         }
         if !t.saved || paranoid {
@@ -1503,7 +1504,7 @@ impl Sidecar {
             || wa.gate_store.is_tombstoned(id)
             || !wa.thread_by_id(id).is_some_and(|t| {
                 t.saved
-                    && !t.save.pending_retention_unsaved
+                    && t.save.pending_retention.is_none()
                     && t.save.latest_snapshot_seq == m.latest_snapshot_seq
                     && t.save.content_rev == m.content_rev
                     && t.save.draft_rev == m.draft_rev
@@ -1628,9 +1629,7 @@ impl DesktopService {
         g = self.apply_thread_saved(g, id, false);
         let scope = scope_for_thread(&g, g.workspace_agent.thread_by_id(id).unwrap());
         let t = g.workspace_agent.thread_mut_by_id(id).unwrap();
-        let error = t.persistence_error.clone();
-        t.save.pending_retention_unsaved = error.is_some();
-        t.save.last_save_error = error.clone();
+        let error = t.save.last_save_error.clone();
         if bump {
             t.save.content_rev = t.save.content_rev.saturating_add(1);
         }
@@ -1647,8 +1646,13 @@ impl DesktopService {
     fn retry_chat<'a>(&'a self, mut g: ChatGuard<'a>, id: &str) -> ChatGuard<'a> {
         let wa = &g.workspace_agent;
         let t = wa.thread_by_id(id).unwrap();
-        if t.save.pending_retention_unsaved {
-            return self.unsave(g, id, false);
+        match t.save.pending_retention {
+            Some(GateSessionRetention::UnsavedRamOnly) => return self.unsave(g, id, false),
+            Some(GateSessionRetention::SavedEncrypted) => {
+                g = self.apply_thread_saved(g, id, true);
+                return self.save_sidecar(g, id);
+            }
+            None => {}
         }
         if t.saved
             && !wa.paranoid_mode
@@ -2395,7 +2399,7 @@ impl DesktopService {
         build_thread_view_locked(&g, thread_id)
     }
 
-    /// Retries persisting `thread_id`'s pending disk operation: a failed retention-off removal,
+    /// Retries a failed change to encrypted retention,
     /// a failed `.gatestore.sealed` transcript write (only when idle), and/or the `.draft.sealed`
     /// sidecar write. Sidecar-only failures never append duplicate transcript snapshots.
     pub fn chat_retry_save(&self, thread_id: &str) -> Option<SavedThreadView> {
@@ -2413,8 +2417,7 @@ impl DesktopService {
         build_thread_view_locked(&g, thread_id)
     }
 
-    /// Returns all threads currently holding pending/errored durable saves (including
-    /// `pending_retention_unsaved` even when `!saved`). Strictly read-only.
+    /// Lists outstanding writes, including failed requests to start or stop saving a chat.
     pub fn chat_pending_save_targets(&self) -> Vec<FlushSaveTarget> {
         let g = self.lock_inner();
         pending_save_targets_locked(&g)
@@ -2469,7 +2472,7 @@ impl DesktopService {
             let latest = s.latest_snapshot_seq;
             let err = effective_save_error(t);
             let ok = err.is_none()
-                && !s.pending_retention_unsaved
+                && s.pending_retention.is_none()
                 && (!t.saved
                     || g.workspace_agent.paranoid_mode
                     || acked >= target.target_snapshot_seq.max(latest));
@@ -4462,7 +4465,7 @@ mod saved_chat_rev1_1_tests {
             g.meta.locked = false;
             if let Some(t) = g.workspace_agent.thread_mut_by_id(&tid) {
                 t.saved = false;
-                t.save.pending_retention_unsaved = true;
+                t.save.pending_retention = Some(GateSessionRetention::UnsavedRamOnly);
             }
         }
         assert!(

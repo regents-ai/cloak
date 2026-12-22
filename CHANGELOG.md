@@ -4,6 +4,8 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Retry save now remembers a failed request to start saving a chat. You can retry without resending the question.
+
 - Fixed a crash when the first local answer finished. Chat now groups tools, model details and conversation actions in menus.
 - Browse Cloud providers offline and find larger icons in Private, Work and Regents. Settings search now matches Color and Colour.
 - Fixed Windows tray initialization and corrected the Tor status shown to local clients.

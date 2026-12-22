@@ -1701,9 +1701,9 @@ impl WorkspaceAgentState {
         blob_refs: Vec<String>,
     ) {
         if self.paranoid_mode
-            || self
-                .thread_by_id(thread_id)
-                .is_some_and(|t| t.save.pending_retention_unsaved)
+            || self.thread_by_id(thread_id).is_some_and(|t| {
+                t.save.pending_retention == Some(GateSessionRetention::UnsavedRamOnly)
+            })
         {
             return;
         }
@@ -3495,22 +3495,23 @@ impl DesktopService {
         let wa = &mut g.workspace_agent;
         wa.gate_store.commit_writer(io);
         // An interrupted removal must not let a racing completion recreate either file.
-        let pending = !saved && result.is_err();
+        let pending = result.is_err().then(|| retention_for(saved));
         if !saved {
             if result.is_ok() {
                 wa.gate_store.clear_draft_error(id);
             }
             if let Some(original) = wa.before_paranoid.get_mut(id) {
                 let original = Arc::make_mut(original);
-                original.save.pending_retention_unsaved = pending;
+                original.save.pending_retention = pending;
                 original.save.last_save_error = result.as_ref().err().map(ToString::to_string);
             }
         }
-        if pending {
+        if pending == Some(GateSessionRetention::UnsavedRamOnly) {
             wa.chat_writes.get_mut(id).unwrap().event = None;
         }
         let t = wa.thread_mut_by_id(id).unwrap();
-        t.save.pending_retention_unsaved = pending;
+        t.save.pending_retention = pending;
+        t.save.last_save_error = result.as_ref().err().map(ToString::to_string);
         t.updated_at = short_now();
         match result {
             Ok(()) => {
