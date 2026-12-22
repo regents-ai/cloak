@@ -114,6 +114,16 @@ pub(super) fn format_download_progress_notice(name: &str, prog: &ModelDownloadPr
     }
 }
 
+pub(super) fn active_download_phase_label(dl: &ActiveDownloadView) -> &'static str {
+    if dl.cancelling {
+        return "Cancelling";
+    }
+    match &dl.last_progress {
+        None => "Connecting",
+        Some(prog) => describe_model_progress(prog).1,
+    }
+}
+
 pub(super) fn active_download_line(dl: &ActiveDownloadView) -> (Option<u64>, String) {
     if let Some(prog) = &dl.last_progress {
         let (pct, label, detail, file) = describe_model_progress(prog);

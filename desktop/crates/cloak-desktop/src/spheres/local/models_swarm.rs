@@ -10,9 +10,10 @@ use crate::spheres::local::content_tools::read_input_trimmed;
 use crate::spheres::local::model_download::{
     ActiveDownloadView, ActiveModelDownload, ModelDownloadEvent, ModelDownloadOutcome,
     ModelDownloadRequest, ModelDownloadStartError, active_download_line,
-    active_download_short_status, adapter_catalog_spec, delete_curated_model_on_disk,
-    format_download_progress_notice, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
-    scan_local_models_dir_readonly, spawn_model_download, validate_model_download_request,
+    active_download_phase_label, active_download_short_status, adapter_catalog_spec,
+    delete_curated_model_on_disk, format_download_progress_notice, pinned_unfiltered_lora_rows,
+    resolve_downloadable_model_spec, scan_local_models_dir_readonly, spawn_model_download,
+    validate_model_download_request,
 };
 #[cfg(feature = "pack-p2p-serving")]
 use crate::spheres::local::registry::LocalPage;
@@ -56,7 +57,8 @@ use cloak_desktop_service::{
 use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState, Format, MeterCard, NoticeTone,
-    PageHeader, PostureBanner, PrivacyBadgeTone, Row, SectionTabs, StatusPill, UiSurface,
+    PageHeader, PostureBanner, PrivacyBadgeTone, Row, SectionTabs, StatusPill, TransferRingCard,
+    UiSurface,
 };
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::InputState, v_flex};
@@ -739,9 +741,6 @@ impl WorkspaceWindow {
         });
         let recommended = all_models.iter().find(|m| m.recommended_for_host);
         let models_dir = self.local_models_dir();
-        let cross_tab_dl = active_dl
-            .as_ref()
-            .filter(|_| !recommended.is_some_and(is_dl) && !cat_models.iter().any(is_dl));
         let installed_count = all_models.iter().filter(|m| m.installed).count();
         let (mode_label, posture_tone) = download_mode(profile, offline);
         let posture_label = if online_ok {
@@ -825,7 +824,7 @@ impl WorkspaceWindow {
         });
         let rec_card = recommended
             .map(|rec| render_recommended_model_card(rec, ram, active_dl.as_ref(), policy, cx));
-        let cross_card = cross_tab_dl.map(|dl| {
+        let cross_card = active_dl.as_ref().map(|dl| {
             let cancel = Btn::of(
                 "models-cross-tab-cancel",
                 Format::pick(dl.cancelling, "Cancelling…", "Cancel"),
@@ -834,18 +833,33 @@ impl WorkspaceWindow {
                 cx.listener(|t, _, _, cx| t.cancel_active_model_download(cx)),
             );
             let title = active_dl_name.clone().unwrap_or_else(|| dl.spec_id.clone());
-            UiSurface::card("models-cross-tab-download", cx)
-                .gap_1()
-                .child(Row::custom(title, None, cancel, cx))
-                .child(render_active_download_progress(dl, cx))
-                .when_some(active_dl_url, |c, url| {
-                    c.child(render_wrapped_url_row(
-                        "models-cross-tab-source",
-                        "Download source",
-                        &url,
-                        cx,
-                    ))
-                })
+            let (pct, status_line) = active_download_line(dl);
+            let files_str = Format::plural(dl.total_files, "file", "files");
+            let subtitle = if dl.total_bytes > 0 {
+                format!("{files_str} · {}", Format::bytes(dl.total_bytes))
+            } else {
+                files_str
+            };
+            TransferRingCard::new(
+                "models-cross-tab-download",
+                title,
+                subtitle,
+                pct.map(|p| p as f32 / 100.0),
+            )
+            .center_sub(active_download_phase_label(dl))
+            .completed(false)
+            .paused(dl.cancelling)
+            .header_action(cancel)
+            .footer_left(status_line)
+            .render(cx)
+            .when_some(active_dl_url, |c, url| {
+                c.child(render_wrapped_url_row(
+                    "models-cross-tab-source",
+                    "Download source",
+                    &url,
+                    cx,
+                ))
+            })
         });
         let cat_body: AnyElement = if cat_models.is_empty() {
             EmptyState::new(

@@ -872,8 +872,17 @@ fn extract_openrouter_error(status: u16, body: &[u8]) -> String {
     match status {
         401 => "OpenRouter rejected the Management Key (HTTP 401). Check your account-level Management Key.".into(),
         403 => raw_msg
-            .map(|m| format!("HTTP 403: {m} — Account-level Management Key with Billing (Read & Write) is required; workspace keys cannot buy credits."))
-            .unwrap_or_else(|| "HTTP 403: Account-level Management Key with Billing (Read & Write) is required; workspace keys cannot buy credits.".into()),
+            .map(|m| {
+                format!(
+                    "HTTP 403: {m} — Account-level Management Key with Billing (Read & Write) is \
+                     required; workspace keys cannot buy credits."
+                )
+            })
+            .unwrap_or_else(|| {
+                "HTTP 403: Account-level Management Key with Billing (Read & Write) is required; \
+                 workspace keys cannot buy credits."
+                    .into()
+            }),
         404 => "OpenRouter reported this purchase or account credit purchasing is unavailable (HTTP 404).".into(),
         409 => raw_msg
             .map(|m| format!("HTTP 409 Conflict: {m}"))
@@ -1299,7 +1308,10 @@ pub fn apply_poll_data_to_record(
         "processing" => {
             if elapsed_secs >= OPENROUTER_PROCESSING_SUPPORT_SECS {
                 rec.phase = OpenRouterPurchasePhase::NeedsSupport;
-                rec.status_message = "Still processing after 30 minutes. Stop retrying and contact OpenRouter Support with the Purchase ID and Tempo tx hash.".into();
+                rec.status_message =
+                    "Still processing after 30 minutes. Stop retrying and contact \
+                                      OpenRouter Support with the Purchase ID and Tempo tx hash."
+                        .into();
             } else {
                 rec.phase = OpenRouterPurchasePhase::Processing;
                 rec.status_message =
@@ -1309,7 +1321,10 @@ pub fn apply_poll_data_to_record(
         _ => {
             if elapsed_secs >= OPENROUTER_AWAITING_SUPPORT_SECS {
                 rec.phase = OpenRouterPurchasePhase::NeedsSupport;
-                rec.status_message = "Still awaiting payment after 10 minutes. Do not pay again — check your Tempo wallet and contact OpenRouter Support with the Purchase ID.".into();
+                rec.status_message = "Still awaiting payment after 10 minutes. Do not pay again — \
+                                      check your Tempo wallet and contact OpenRouter Support with \
+                                      the Purchase ID."
+                    .into();
             } else {
                 rec.phase = OpenRouterPurchasePhase::AwaitingPayment;
                 rec.status_message =

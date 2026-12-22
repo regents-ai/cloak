@@ -29,6 +29,7 @@ A concise 1-page reference for humans and coding agents. `cloak-ui-kit` has **ze
 | `Row` | Declarative row builder (`kv`, `kv_sub`, `custom`, `sub`, `action`, `view_action`, `switch`, `view_switch`, `check`, `selectable`, `input`, `input_action`, `textarea`, `secret_input`, `copy_value`, `detail_badge`, `field_strip`). |
 | `ToggleRow` | Compact toggle row (leading icon/brand mark + label + sublabel + `Switch` with default label, `accessibility_id`, & `.a11y(...)`). |
 | `ProgressRow` | GPU-painted progress ring (`0..=1`, `NaN`/`Inf`-safe) + title/subtitle + right-aligned tabular percent/score. |
+| `LuminousProgressRing` / `TransferRingCard` | GPU-animated comet progress ring (`motion.rs`) on `gpui_kit::base::motion::spring` + `AnimationExt`: cobalt sweep + bloom, halftone dot-matrix comet plume, indeterminate mode, spring `100% → ✓` completion morph, `reduce_motion` & zero-cost idle. |
 | `MetricStrip` / `MetricItem` | Responsive KPI strip with tabular numerals, truncation safety, and `.primary()` emphasis. |
 | `MeterCard` | Compact telemetry card: `MeterCard::linear` (Spend Guard / VRAM), `MeterCard::histogram` (24-bin), `MeterCard::bar`. |
 | `VirtualList` | Framed virtualized list (`fixed`, `flex`, `uniform`, `uniform_or_empty`, `row`, `selectable_row`, `or_empty`). |
