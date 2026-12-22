@@ -17,9 +17,9 @@ use cloak_core::external_mcp::{
     ExternalMcpPolicyDecision, ExternalMcpPolicyMode, ExternalMcpPosture,
     ExternalMcpPostureDecision, ExternalMcpSecretMap, ExternalMcpServerConfig, ExternalMcpToolInfo,
     ExternalMcpTraceStep, ExternalMcpTransport, PopularMcpTemplate, evaluate_external_mcp_posture,
-    format_external_mcp_tool_name, load_external_mcp_configs_readonly,
+    format_external_mcp_tool_name, import_external_mcp_servers, load_external_mcp_configs_readonly,
     load_external_mcp_secrets_readonly, mutate_external_mcp_configs, parse_external_mcp_tool_name,
-    parse_mcp_json_import, popular_mcp_catalog, remove_external_mcp_secrets, sanitize_server_id,
+    popular_mcp_catalog, remove_external_mcp_secrets, sanitize_server_id,
     save_external_mcp_secrets, validate_server_config_for_save,
 };
 use serde::{Deserialize, Serialize};
@@ -262,7 +262,7 @@ impl DesktopService {
         SERVICE_EXTERNAL_MCP_SLOTS.get_or_init(self, |dir| Arc::new(ExternalMcpRuntime::new(dir)))
     }
 
-    fn external_mcp_posture(&self) -> (ExternalMcpPosture, bool) {
+    pub fn external_mcp_posture(&self) -> (ExternalMcpPosture, bool) {
         Self::mcp_posture(&self.lock_inner())
     }
 
@@ -468,42 +468,45 @@ impl DesktopService {
         Ok(self.external_mcp_snapshot())
     }
 
-    /// Losslessly imports servers from standard `{"mcpServers": { ... }}` `mcp.json`.
+    /// Import into the current session without replacing existing server identities.
     pub fn external_mcp_import_mcp_json(
         &self,
         raw_json: &str,
     ) -> Result<(usize, ExternalMcpSnapshot), ServiceError> {
-        let (posture, _) = self.external_mcp_posture();
-        ensure_unlocked_for_edit(posture)?;
-        let entries = parse_mcp_json_import(raw_json)
-            .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-        let data_dir = self.data_dir();
-        let count = entries.len();
-        for entry in &entries {
-            if !entry.secrets.is_empty() {
-                save_external_mcp_secrets(&data_dir, &entry.config.id, &entry.secrets)
-                    .map_err(|e| ServiceError::Runtime(e.to_string()))?;
+        let (generation, epoch) = {
+            let g = self.lock_inner();
+            (g.meta.service_generation, g.meta.policy_epoch)
+        };
+        self.external_mcp_import_for_session(raw_json, generation, epoch, None)
+    }
+
+    pub fn external_mcp_import_for_session(
+        &self,
+        raw_json: &str,
+        generation: u64,
+        policy_epoch: u64,
+        selected: Option<&BTreeSet<String>>,
+    ) -> Result<(usize, ExternalMcpSnapshot), ServiceError> {
+        {
+            let g = self.lock_inner();
+            ensure_unlocked_for_edit(Self::mcp_posture(&g).0)?;
+            if g.fixture_mode || g.readonly_host_dir.is_some() {
+                return Err(ServiceError::ExecutionBlocked(
+                    "MCP servers are read-only here.".into(),
+                ));
+            }
+            if (g.meta.service_generation, g.meta.policy_epoch) != (generation, policy_epoch) {
+                return Err(ServiceError::ExecutionBlocked(
+                    "Review the current session before importing.".into(),
+                ));
             }
         }
-        let ids: Vec<String> = entries.iter().map(|e| e.config.id.clone()).collect();
-        mutate_external_mcp_configs(&data_dir, |list| {
-            for entry in entries {
-                if let Some(existing) = list.iter_mut().find(|s| s.id == entry.config.id) {
-                    existing.name = entry.config.name;
-                    existing.transport = entry.config.transport;
-                    existing.enabled = entry.config.enabled;
-                    existing.requires_network = entry.config.requires_network;
-                    existing.updated_at = entry.config.updated_at;
-                } else {
-                    list.push(entry.config);
-                }
-            }
-            Ok((true, ()))
-        })
-        .map_err(|e| ServiceError::Runtime(e.to_string()))?;
-        for id in &ids {
-            self.teardown_single_server_sync(id, false);
-        }
+        let count =
+            import_external_mcp_servers(&self.data_dir(), raw_json, selected).map_err(|_| {
+                ServiceError::Runtime(
+                    "Could not import these servers. Check names and storage.".into(),
+                )
+            })?;
         self.notify_workspace_updated(None);
         Ok((count, self.external_mcp_snapshot()))
     }

@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- MCP imports preview connection type and protected fields, skip existing server names, and keep previous tools, access and credentials separate.
 - Connected Apps shows shared spending separately from each app. Presets fill a draft before applying daily caps, and local or paused apps keep their own limits.
 - Local Models and Settings now share live progress for model downloads, cache reuse, partial files and verification. Cancelling also interrupts large file checks.
 - Work keeps unfinished Arkhai forms when changing tabs. Regents keeps drafts with the correct app, and leaving a tab cancels obsolete reads without forgetting submitted work.

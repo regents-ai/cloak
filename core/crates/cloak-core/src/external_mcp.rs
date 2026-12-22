@@ -632,12 +632,19 @@ pub fn parse_mcp_json_import(raw_json: &str) -> Result<Vec<ExternalMcpImportedEn
     }
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
     let mut imported = Vec::with_capacity(servers_obj.len());
+    let mut names = BTreeSet::new();
     for (raw_name, entry) in servers_obj {
         let obj = entry.as_object().ok_or_else(|| cfg_err(format!("Server entry '{raw_name}' must be a JSON object.")))?;
         let (p, id, mut secrets) = (JsonParams(entry), sanitize_server_id(raw_name)?, ExternalMcpSecretMap::default());
+        if !names.insert(id.clone()) {
+            return Err(cfg_err("Use distinct names for all imported servers."));
+        }
         let (transport, requires_network) = if let Some(url) = p.opt_str("url") {
             let is_loopback = validate_external_mcp_url(url)?;
             let header_keys = collect_str_entries(obj, "headers", &mut secrets.headers, |_| Ok(()))?;
+            for value in secrets.headers.values() {
+                HeaderValue::from_str(value.trim()).map_err(|_| cfg_err("Invalid HTTP header value."))?;
+            }
             (ExternalMcpTransport::StreamableHttp { url: url.to_owned(), header_keys }, !is_loopback)
         } else if let Some(cmd) = p.opt_str("command") {
             let env_keys = collect_str_entries(obj, "env", &mut secrets.env, |ek| {
@@ -733,6 +740,50 @@ fn mutate_sealed_secrets(
                 .map_err(|e| ExternalMcpError::Storage(e.to_string()))?;
         }
         Ok(())
+    })
+}
+
+/// Add only new server identities. Validate the entire batch under the config
+/// lock before touching the sealed store, including a repeat from another window.
+pub fn import_external_mcp_servers(
+    data_dir: &Path,
+    raw_json: &str,
+    selected: Option<&BTreeSet<String>>,
+) -> Result<usize, ExternalMcpError> {
+    let mut entries = parse_mcp_json_import(raw_json)?;
+    if let Some(selected) = selected {
+        entries.retain(|entry| selected.contains(&entry.config.id));
+        if entries.is_empty() || entries.len() != selected.len() {
+            return Err(cfg_err("The server selection changed."));
+        }
+    }
+    mutate_external_mcp_configs(data_dir, |configs| {
+        let count = entries.len();
+        if configs.len() + count > EXTERNAL_MCP_MAX_SERVERS {
+            return Err(cfg_err("Too many MCP servers."));
+        }
+        let ids: BTreeSet<_> = configs.iter().map(|c| c.id.as_str()).collect();
+        for entry in &entries {
+            if ids.contains(entry.config.id.as_str()) {
+                return Err(cfg_err("Server name already in use. Rename it before importing."));
+            }
+        }
+        let with_keys = entries.iter().any(|e| !e.secrets.is_empty());
+        mutate_sealed_secrets(data_dir, with_keys, |all| {
+            let mut changed = false;
+            for entry in &entries {
+                let id = &entry.config.id;
+                if entry.secrets.is_empty() {
+                    changed |= all.remove(id).is_some();
+                } else {
+                    all.insert(id.clone(), entry.secrets.clone());
+                    changed = true;
+                }
+            }
+            changed
+        })?;
+        configs.extend(entries.into_iter().map(|entry| entry.config));
+        Ok((true, count))
     })
 }
 

@@ -1,5 +1,7 @@
 //! Connected Apps -> External MCP Hub: connected servers, Popular MCPs catalog, and manual setup.
 
+mod import;
+
 use std::collections::BTreeMap;
 
 use super::state::{AppsPostureStamp, AppsUiState, Slot};
@@ -19,12 +21,7 @@ use cloak_ui_kit::{
     UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::{
-    Disableable as _, h_flex,
-    input::{InputState, Textarea, TextareaState},
-    switch::Switch,
-    v_flex,
-};
+use gpui_kit::component::{Disableable as _, h_flex, input::InputState, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -42,12 +39,6 @@ const CAPS: [usize; 6] = [
     InputCap::NAME,
     InputCap::PATH,
 ];
-const MCP_JSON_HINT: &str = r#"{
-  "mcpServers": {
-    "zotero": { "command": "uvx", "args": ["zotero-mcp"] },
-    "obsidian": { "command": "npx", "args": ["-y", "mcp-obsidian", "/path/to/vault"] }
-  }
-}"#;
 
 type McpBgResult = Result<(ExternalMcpSnapshot, Option<(NoticeTone, String)>), String>;
 
@@ -159,24 +150,22 @@ impl WorkspaceWindow {
         let svc = self.service.clone();
         spawn_bg_apply(
             cx,
-            move || (work(&svc), svc.external_mcp_snapshot()),
-            move |t, (res, fb), cx| {
+            move || match work(&svc) {
+                Ok(result) => result,
+                Err(message) => (
+                    svc.external_mcp_snapshot(),
+                    Some((NoticeTone::SecurityOrange, message)),
+                ),
+            },
+            move |t, (snapshot, note), cx| {
                 let cur = t.apps_session_current(g, cx);
                 t.update_apps_ui(cx, |st| {
                     if !st.slot_mut(Slot::McpAction).finish(seq) || !cur {
                         return;
                     }
-                    match res {
-                        Ok((snap, note)) => {
-                            st.external_mcp = snap;
-                            if let Some((tone, msg)) = note {
-                                st.set_notice(tone, msg);
-                            }
-                        }
-                        Err(e) => {
-                            st.external_mcp = fb;
-                            st.set_notice(NoticeTone::SecurityOrange, e);
-                        }
+                    st.external_mcp = snapshot;
+                    if let Some((tone, message)) = note {
+                        st.set_notice(tone, message);
                     }
                 });
             },
@@ -399,45 +388,6 @@ impl WorkspaceWindow {
         });
     }
 
-    fn open_mcp_import(&self, w: &mut Window, cx: &mut Context<Self>) {
-        self.clear_mcp_overlays(w, cx);
-        let ta = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .soft_wrap(true)
-                .rows(7)
-                .placeholder(MCP_JSON_HINT)
-        });
-        self.update_apps_ui(cx, |st| {
-            st.mcp_import_textarea = Some(ta);
-            st.mcp_import_open = true;
-        });
-    }
-
-    fn submit_mcp_import(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(ta) = self
-            .apps_ui(cx)
-            .and_then(|st| st.mcp_import_textarea.clone())
-        else {
-            return;
-        };
-        let raw = ta.read(cx).value().to_string();
-        self.clear_mcp_overlays(w, cx);
-        self.run_mcp(
-            false,
-            move |svc| {
-                let (n, s) = svc
-                    .external_mcp_import_mcp_json(&raw)
-                    .map_err(|e| e.to_string())?;
-                let msg = format!(
-                    "Imported {} from mcp.json (Read-Only default, secrets sealed).",
-                    Format::plural(n, "MCP server", "MCP servers")
-                );
-                Ok((s, Some((NoticeTone::LiveGreen, msg))))
-            },
-            cx,
-        );
-    }
-
     fn submit_mcp_setup_draft(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.apps_ui(cx).and_then(|st| st.mcp_setup_draft.clone()) else {
             return;
@@ -629,7 +579,7 @@ impl WorkspaceWindow {
                 "Import mcp.json",
                 Btn::Ghost,
                 locked,
-                |t, w, cx| t.open_mcp_import(w, cx),
+                |t, w, cx| import::open_modal(t, w, cx),
                 cx,
             ),
         );
@@ -645,7 +595,7 @@ impl WorkspaceWindow {
                     .map(|d| self.render_mcp_setup_modal(d, busy, window, cx)),
             )
             .when(ui.mcp_import_open, |el| {
-                el.child(self.render_mcp_import_modal(ui, busy, window, cx))
+                el.child(import::render_review(self, ui, stamp, busy, window, cx))
             })
             .children(cfg.map(|s| self.render_mcp_config_sheet(s, locked, busy, window, cx)))
             .child(self.render_connected_servers(snap, locked, busy, cx))
@@ -1100,60 +1050,6 @@ impl WorkspaceWindow {
             cx,
         )
         .child(ConfirmSheet::clamped_scroll("mcp-setup-scroll", window).child(form))
-        .child(bar)
-    }
-
-    fn render_mcp_import_modal(
-        &self,
-        ui: &AppsUiState,
-        busy: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let bar = ActionBar::new("mcp-import-actions")
-            .bordered_top(true)
-            .primary(Btn::v_win(
-                "mcp-import-submit",
-                "Import Servers",
-                Btn::Primary,
-                busy,
-                |t, w, cx| t.submit_mcp_import(w, cx),
-                cx,
-            ))
-            .secondary(Btn::v_win_act(
-                "mcp-import-cancel",
-                "Cancel",
-                Btn::Ghost,
-                |t, w, cx| t.clear_mcp_overlays(w, cx),
-                cx,
-            ))
-            .render(cx);
-        let body = ConfirmSheet::clamped_scroll("mcp-import-scroll", window)
-            .gap_2()
-            .children(ui.mcp_import_textarea.as_ref().map(|ta| {
-                div().id("mcp-import-textarea").w_full().child(
-                    Textarea::new(ta)
-                        .aria_label("Import mcp.json")
-                        .w_full()
-                        .h(px(160.)),
-                )
-            }))
-            .child(UiSurface::quiet(
-                concat!(
-                    "Imported servers default to Read-Only and route remote HTTPS endpoints ",
-                    "through Cloak's Tor/offline posture gates."
-                ),
-                cx,
-            ));
-        ConfirmSheet::modal(
-            "mcp-hub-import-modal",
-            "Import mcp.json",
-            Some("Paste a standard {\"mcpServers\": { ... }} JSON block. Secrets are sealed automatically.".into()),
-            "mcp-import-close",
-            cx.listener(|t, _, w, cx| t.clear_mcp_overlays(w, cx)),
-            cx,
-        )
-        .child(body)
         .child(bar)
     }
 }
