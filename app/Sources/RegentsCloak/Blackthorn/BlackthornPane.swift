@@ -25,8 +25,15 @@ struct BlackthornPane: View {
 
     private static let portalURL = URL(string: "https://www.arcium.com/blackthorn/portal")!
     private static let docsURL = URL(string: "https://docs.arcium.com/blackthorn")!
+    private static let cvmDocsURL = URL(string: "https://docs.arcium.com/blackthorn/cvm-mode")!
     private static let transparencyURL = URL(string: "https://github.com/arcium-hq/blackthorn-transparency")!
     private static let cliSourceURL = URL(string: "https://bin.arcium.com/download/blackthorn/latest")!
+    private static let defaultCvmModel = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+    private static let defaultSealedModel = "qwen4-35b-a3b-bllm"
+
+    private var isDirectCvm: Bool {
+        settings.blackthornConnectionMode != "localBridge"
+    }
 
     private var torRunning: Bool {
         supervisor.phase == .running && supervisor.torSocket != nil
@@ -65,19 +72,27 @@ struct BlackthornPane: View {
     private var selectedModelID: String {
         let saved = settings.compatChatModels[PayProvider.blackthorn.rawValue] ?? store.snapshot?.state.config.selectedModelId
         let id = saved?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return id.isEmpty ? PayProvider.blackthorn.defaultModelID : id
+        return id.isEmpty ? (isDirectCvm ? Self.defaultCvmModel : Self.defaultSealedModel) : id
     }
 
     private var liveModelIDs: [String] {
-        guard let snapshot = store.snapshot, snapshot.bridge?.running != false else { return [] }
-        let models = (snapshot.bridge?.liveModels ?? []) + snapshot.state.lastBridgeModels
+        guard let snapshot = store.snapshot else { return [] }
+        let models: [String]
+        if isDirectCvm {
+            models = snapshot.state.lastCvmModels ?? []
+        } else {
+            guard snapshot.bridge?.running != false else { return [] }
+            models = (snapshot.bridge?.liveModels ?? []) + snapshot.state.lastBridgeModels
+        }
         var seen = Set<String>()
         return models.filter { seen.insert($0).inserted }
     }
 
     private var allModelIDs: [String] {
         var ids = liveModelIDs
-        if ids.isEmpty { ids = [PayProvider.blackthorn.defaultModelID] }
+        if ids.isEmpty {
+            ids = isDirectCvm ? [Self.defaultCvmModel] : [Self.defaultSealedModel, Self.defaultCvmModel]
+        }
         if !ids.contains(selectedModelID) { ids.append(selectedModelID) }
         return ids
     }
@@ -101,11 +116,35 @@ struct BlackthornPane: View {
             if settings.blackthornTor && !torRunning {
                 Section {
                     InlineStartTorBanner(
-                        message: "Start Tor to check Blackthorn’s policy and signatures or download the CLI.",
+                        message: isDirectCvm
+                            ? "Start Tor to route Blackthorn Direct CVM requests and attestation checks over Tor."
+                            : "Start Tor to check Blackthorn’s policy and signatures or download the CLI.",
                         supervisor: supervisor,
                         settings: settings
                     )
                 }
+            }
+
+            Section {
+                Picker("Connection Mode", selection: Binding(
+                    get: { settings.blackthornConnectionMode },
+                    set: { next in Task { await store.saveConfig(settings: settings, torRunning: torRunning, connectionMode: next) } }
+                )) {
+                    Text("Direct CVM API").tag("directCvm")
+                    Text("Local CLI Bridge").tag("localBridge")
+                }
+                .pickerStyle(.segmented)
+                .disabled(store.busyOp != nil)
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(isDirectCvm
+                        ? "Calls bt-api.arcium.com/v1 directly (no CLI) for DeepSeek V4.1 Flash 1214 in Intel TDX + Blackwell B300 CVM."
+                        : "Routes via local blackthorn serve (127.0.0.1:\(settings.blackthornPort)) for Sealed GPU-only MPC (no CPU TEE).")
+                    Button("CVM Mode Docs ↗") { pendingExternalURL = Self.cvmDocsURL }
+                        .buttonStyle(.link)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             Section {
@@ -119,7 +158,11 @@ struct BlackthornPane: View {
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Use a key saved in macOS Keychain or sign in with Blackthorn in Terminal.")
+                    Text(
+                        isDirectCvm
+                            ? "Required for Direct CVM API (bt-api.arcium.com/v1). Uses your Arcium Blackthorn portal key."
+                            : "Use a key saved in macOS Keychain or sign in with Blackthorn in Terminal."
+                    )
                     if let bridge = store.snapshot?.bridge, bridge.managed && bridge.running {
                         Text("Changing the key stops the bridge. Start it again to use the new sign-in.")
                     }
@@ -133,8 +176,10 @@ struct BlackthornPane: View {
             }
 
             modelAndBridgeSection
-            attestationSection
-            terminalSetupSection
+            if !isDirectCvm {
+                attestationSection
+                terminalSetupSection
+            }
             limitsAndReceiptsSection
         }
         .textSelection(.enabled)
@@ -168,7 +213,7 @@ struct BlackthornPane: View {
 
     private var modelAndBridgeSection: some View {
         let live = Set(liveModelIDs)
-        return Section("Model & Local Sealing Bridge") {
+        return Section(isDirectCvm ? "Model & Direct CVM API" : "Model & Local Sealing Bridge") {
             SettingsMenuRow(
                 "Model",
                 value: live.contains(selectedModelID) ? "\(selectedModelID) (Live)" : selectedModelID,
@@ -184,7 +229,9 @@ struct BlackthornPane: View {
                         }
                     }
                 ),
-                note: "Test the local bridge to refresh the list of live models.",
+                note: isDirectCvm
+                    ? "Check Direct CVM below to refresh live CVM models from bt-api.arcium.com."
+                    : "Test the local bridge to refresh the list of live models.",
                 enabled: store.busyOp == nil
             ) {
                 ForEach(allModelIDs, id: \.self) { id in
@@ -192,8 +239,12 @@ struct BlackthornPane: View {
                 }
             }
 
-            cliRow
-            bridgeRow
+            if isDirectCvm {
+                directCvmRow
+            } else {
+                cliRow
+                bridgeRow
+            }
 
             if !networkAllowed {
                 Text("Blackthorn needs Private Cloud with Offline Session turned off.")
@@ -215,6 +266,41 @@ struct BlackthornPane: View {
                         .controlSize(.small)
                 }
                 .font(.caption)
+            }
+        }
+    }
+
+    private var directCvmRow: some View {
+        let cvm = store.snapshot?.state.lastCvmAttestation
+        return VStack(alignment: .leading, spacing: 6) {
+            Row(
+                "Direct CVM Endpoint",
+                note: "https://bt-api.arcium.com/v1 · Checks live CVM models and gateway SEV-SNP attestation nonce."
+            ) {
+                HStack(spacing: 8) {
+                    if let cvm {
+                        CalmStatusLabel(cvm.nonceMatched ? "Gateway Ready" : "Check Failed", cvm.nonceMatched ? .ready : .attention)
+                    }
+                    Button(store.busyOp == "cvm" ? "Checking…" : "Check Direct CVM") {
+                        Task { await store.probeDirectCvm(settings: settings, torSocket: supervisor.torSocket) }
+                    }
+                    .buttonStyle(.cloakProminent)
+                    .controlSize(.small)
+                    .disabled(remoteActionsDisabled)
+                }
+            }
+            if let cvm {
+                LabeledContent("Gateway TEE") {
+                    Text(verbatim: [cvm.platform, cvm.product].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+                }
+                LabeledContent("Gateway TLS SPKI SHA-256") {
+                    Text(verbatim: shortHash(cvm.tlsSpkiSha256)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                if !cvm.cvmModels.isEmpty {
+                    LabeledContent("Live CVM Models") {
+                        Text(verbatim: cvm.cvmModels.joined(separator: ", ")).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -485,8 +571,12 @@ struct BlackthornPane: View {
                     )
                 ) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Use Tor for Blackthorn checks and downloads")
-                        Text("Remote policy checks, Sigstore checks and CLI downloads use Tor. Cloak skips local CLI hardware checks.")
+                        Text(isDirectCvm ? "Route Direct CVM and checks over Tor" : "Use Tor for Blackthorn checks and downloads")
+                        Text(
+                            isDirectCvm
+                                ? "Routes Direct CVM inference and gateway attestation checks through Cloak’s Tor circuit."
+                                : "Remote policy checks, Sigstore checks and CLI downloads use Tor. Cloak skips local CLI hardware checks."
+                        )
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -611,6 +701,9 @@ struct BlackthornPane: View {
     private func syncDrafts(force: Bool) {
         guard force || !draftsDirty else { return }
         if let cfg = store.snapshot?.state.config {
+            if settings.blackthornConnectionMode != cfg.effectiveMode {
+                settings.blackthornConnectionMode = cfg.effectiveMode
+            }
             portDraft = String(cfg.bridgePort)
             let dollars = Decimal(cfg.dailySpendCapMicroUsd) / Decimal(1_000_000)
             dailyCapDraft = NSDecimalNumber(decimal: dollars).stringValue

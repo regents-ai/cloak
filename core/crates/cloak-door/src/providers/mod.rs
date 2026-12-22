@@ -101,7 +101,10 @@ impl CompatProviderHooks {
             }
             DoorRoute::OrbioGateway => Self::OrbioGateway(OrbioGatewayHooks),
             DoorRoute::Pearl => Self::Pearl(PearlHooks { residency: s.pearl_residency, custom_base_url: s.pearl_custom_base_url.clone() }),
-            DoorRoute::Blackthorn => Self::Blackthorn(BlackthornHooks { bridge_port: s.blackthorn_port }),
+            DoorRoute::Blackthorn => Self::Blackthorn(BlackthornHooks {
+                bridge_port: s.blackthorn_port,
+                connection_mode: s.blackthorn_connection_mode,
+            }),
             DoorRoute::Gray => Self::Gray(GrayHooks {
                 routing_mode: s.gray_routing_mode,
                 trusted_hosts: s.gray_trusted_hosts,

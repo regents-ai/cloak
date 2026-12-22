@@ -422,6 +422,8 @@ pub struct CloakConfig {
     pub pearl_custom_base_url: Option<String>,
     #[serde(default)]
     pub pearl_tor: bool,
+    #[serde(default)]
+    pub blackthorn_connection_mode: crate::blackthorn::BlackthornConnectionMode,
     #[serde(default = "default_blackthorn_port")]
     pub blackthorn_port: u16,
     #[serde(default)]
@@ -608,6 +610,7 @@ impl Default for CloakConfig {
             pearl_residency: crate::pearl::PearlResidency::Global,
             pearl_custom_base_url: None,
             pearl_tor: false,
+            blackthorn_connection_mode: crate::blackthorn::BlackthornConnectionMode::DirectCvm,
             blackthorn_port: default_blackthorn_port(),
             blackthorn_tor: false,
             blackthorn_require_attestation: true,

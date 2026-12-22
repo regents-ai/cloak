@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use cloak_core::{
-    BlackthornMcpDispatchContext, DoorRoute, blackthorn_active_spend_summary,
+    BlackthornConnectionMode, BlackthornMcpDispatchContext, DoorRoute,
+    apply_blackthorn_connection_mode, blackthorn_active_spend_summary,
     clear_blackthorn_receipts_preserving_spend, evaluate_blackthorn_readiness,
     fetch_and_verify_blackthorn_attestation, known_blackthorn_models, load_blackthorn_state,
-    mutate_blackthorn_state, probe_blackthorn_bridge, validate_blackthorn_port,
+    mutate_blackthorn_state, probe_blackthorn_bridge, probe_blackthorn_direct_cvm,
+    record_blackthorn_cvm_probe, validate_blackthorn_port,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, State, WebviewWindow};
@@ -133,6 +135,12 @@ pub async fn blackthorn_action(
             .map_err(AppError::from)
         }
         "save_config" => {
+            let mode_opt = match p.get("connectionMode").and_then(Value::as_str) {
+                Some(raw) => Some(BlackthornConnectionMode::parse(raw).ok_or_else(|| {
+                    AppError::InvalidInput("Unknown Blackthorn connectionMode.".into())
+                })?),
+                None => None,
+            };
             let port_opt = parse_optional_port(&p)?;
             let model_opt = p
                 .get("selectedModelId")
@@ -146,10 +154,13 @@ pub async fn blackthorn_action(
             let per_req_cap_opt =
                 parse_optional_u64_field(&p, "perRequestCapMicroUsd", "Per-request spend cap")?;
 
-            let mut port_changed = false;
+            let mut stop_bridge = false;
             let next = mutate_blackthorn_state(&runtime.data_dir, |st| {
+                if let Some(mode) = mode_opt {
+                    stop_bridge |= apply_blackthorn_connection_mode(st, mode, model_opt.is_some());
+                }
                 if let Some(port) = port_opt.filter(|&port| port != st.config.bridge_port) {
-                    port_changed = true;
+                    stop_bridge = true;
                     st.config.bridge_port = port;
                     st.last_bridge_models.clear();
                     st.last_bridge_checked_at = None;
@@ -172,11 +183,12 @@ pub async fn blackthorn_action(
                 Ok(())
             })
             .map_err(|e| AppError::Runtime(e.to_string()))?;
-            if port_changed {
+            if stop_bridge {
                 cloak_core::stop_managed_blackthorn_bridge();
             }
 
             let _ = crate::update_cfg_and_emit(&app, &runtime, |c| {
+                c.blackthorn_connection_mode = next.config.connection_mode;
                 c.blackthorn_port = next.config.bridge_port;
                 c.blackthorn_tor = next.config.via_tor_attestation;
                 c.blackthorn_require_attestation = next.config.require_verified_attestation;
@@ -187,6 +199,31 @@ pub async fn blackthorn_action(
                 .door_state
                 .invalidate_models_cache(Some(DoorRoute::Blackthorn));
             Ok(json!({ "state": next }))
+        }
+        "probe_cvm_direct" => {
+            let cur = load_blackthorn_state(&runtime.data_dir);
+            let via_tor =
+                resolve_blackthorn_via_tor(cfg.blackthorn_tor, cur.config.via_tor_attestation, &p)?;
+            let proxy = tor_socks_proxy_url(&runtime);
+            let summary = probe_blackthorn_direct_cvm(profile, offline, via_tor, proxy.as_deref())
+                .await
+                .map_err(|e| AppError::Runtime(e.to_string()))?;
+            let post_cfg = runtime.door_state.config();
+            let post_tor = post_cfg.blackthorn_tor
+                || load_blackthorn_state(&runtime.data_dir)
+                    .config
+                    .via_tor_attestation;
+            if post_cfg.effective_security_profile() != cloak_core::SecurityProfile::PrivateCloud
+                || post_cfg.offline_session_enforced
+                || (post_tor && !via_tor)
+            {
+                return Err(AppError::SecurityProfileBlocked(
+                    "Blackthorn Direct CVM check cancelled after posture changed.".into(),
+                ));
+            }
+            record_blackthorn_cvm_probe(&runtime.data_dir, summary.clone())
+                .map_err(|e| AppError::Runtime(e.to_string()))?;
+            Ok(json!({ "cvmAttestation": summary }))
         }
         "install_cli" => {
             cloak_core::enforce_blackthorn_network_allowed(profile, offline)

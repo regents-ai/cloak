@@ -107,7 +107,11 @@ extension Chat {
                 "\(tokenRoute) · Surplus Intelligence · " + (conversation.surplus ?? surplusMode.newChat).privacySummary
             case .phala: "\(tokenRoute) · hardware-checked Phala gateway"
             case .blackthorn:
-                "Localhost bridge (127.0.0.1:\(settings.blackthornPort)) · GPU-only CC + 3-party MPC"
+                if settings.blackthornConnectionMode == "localBridge" {
+                    "Localhost bridge (127.0.0.1:\(settings.blackthornPort)) · GPU-only CC + 3-party MPC"
+                } else {
+                    "\(settings.blackthornTor ? "Tor" : "Direct HTTPS") · Arcium Blackthorn CVM (Intel TDX + Blackwell B300)"
+                }
             case .gray:
                 "\(settings.grayViaTor ? "Tor" : "Direct HTTPS") · MegaETH Gray.ai (Intel TDX gateway)"
             case .boundless:
@@ -144,7 +148,9 @@ extension Chat {
             case .blackthorn:
                 CloudSpendingSummary(
                     method: "Arcium Blackthorn API key",
-                    detail: "Billed to your Blackthorn account via local E2EE bridge (127.0.0.1:\(settings.blackthornPort))."
+                    detail: settings.blackthornConnectionMode == "localBridge"
+                        ? "Billed to your Blackthorn account via local E2EE bridge (127.0.0.1:\(settings.blackthornPort))."
+                        : "Billed to your Blackthorn account via Direct CVM API (bt-api.arcium.com)."
                 )
             case .gray:
                 CloudSpendingSummary(

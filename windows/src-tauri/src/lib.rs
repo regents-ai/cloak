@@ -772,7 +772,11 @@ impl CloakRuntime {
         let cfg = self.door_state.config();
         let (profile, sw) = (cfg.effective_security_profile(), &cfg.firewall_snapshot);
         let ok = |r: DoorRoute| profile.allows_route(r) && match r {
-            DoorRoute::Local | DoorRoute::Antseed | DoorRoute::Blackthorn => true,
+            DoorRoute::Local | DoorRoute::Antseed => true,
+            DoorRoute::Blackthorn => {
+                cfg.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::LocalBridge
+                    || !cfg.blackthorn_tor
+            }
             DoorRoute::Near => !sw.near_tor,
             DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => !cfg.orbio_tor,
@@ -2400,7 +2404,11 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
         turn_id: request.turn_id.to_string(), sent_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         route: request.route, model: request.model.clone(), destination: request.route.destination_host().into(),
         via_tor: match request.route {
-            DoorRoute::Local | DoorRoute::Antseed | DoorRoute::Blackthorn => false,
+            DoorRoute::Local | DoorRoute::Antseed => false,
+            DoorRoute::Blackthorn => {
+                cfg.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm
+                    && cfg.blackthorn_tor
+            }
             DoorRoute::Near => fw.near_tor,
             DoorRoute::Zkapi => true,
             DoorRoute::PrimeInference => cfg.prime_tor,
@@ -2490,11 +2498,12 @@ async fn resolve_compat_route_auth(
         return Ok((false, Some(String::new())));
     }
     if route == DoorRoute::Blackthorn {
-        let saved = lock_state(&rt.credentials)
-            .ok()
-            .and_then(|c| c.provider_api_key("blackthorn").map(str::to_string))
-            .unwrap_or_default();
-        return Ok((false, Some(saved)));
+        let key = lock_state(&rt.credentials)?.provider_api_key("blackthorn").map(str::to_string);
+        return if cfg.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm {
+            Ok((cfg.blackthorn_tor, key))
+        } else {
+            Ok((false, Some(key.unwrap_or_default())))
+        };
     }
     let via_tor = match route {
         DoorRoute::PrimeInference => cfg.prime_tor,
@@ -4271,6 +4280,8 @@ async fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) ->
         openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
         prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
         gray_tor: cfg.gray_via_tor, gray_trusted_hosts: cfg.gray_trusted_hosts,
+        blackthorn_direct_cvm: cfg.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm,
+        blackthorn_tor: cfg.blackthorn_tor,
     };
     Ok(serde_json::to_value(cloak_core::ProviderRegistry::bundled().evaluate_taxonomy(&ctx)).unwrap_or_else(|_| json!({})))
 }

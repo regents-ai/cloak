@@ -1131,6 +1131,8 @@ pub struct CloudRouteSettings {
     pub pearl_residency: cloak_core::PearlResidency,
     pub pearl_custom_base_url: Option<String>,
     pub pearl_tor: bool,
+    #[serde(default)]
+    pub blackthorn_connection_mode: cloak_core::BlackthornConnectionMode,
     pub blackthorn_port: u16,
     pub blackthorn_tor: bool,
     pub blackthorn_require_attestation: bool,
@@ -1151,6 +1153,7 @@ impl Default for CloudRouteSettings {
             openrouter_attribution: false, malibu_attribution: false, engy_require_zdr: true, engy_allowed_regions: Vec::new(),
             engy_request_toploc: false, chutes_e2ee_enabled: false, orbio_tor: false, pearl_residency: cloak_core::PearlResidency::Global,
             pearl_custom_base_url: None, pearl_tor: false,
+            blackthorn_connection_mode: cloak_core::BlackthornConnectionMode::DirectCvm,
             blackthorn_port: cloak_core::BLACKTHORN_DEFAULT_PORT,
             blackthorn_tor: false,
             blackthorn_require_attestation: true,
@@ -1167,6 +1170,7 @@ impl CloudRouteSettings {
             openrouter_allowed_hosts: cfg.openrouter_allowed_hosts.clone(), openrouter_attribution: cfg.openrouter_attribution, malibu_attribution: cfg.malibu_attribution, engy_require_zdr: cfg.engy_require_zdr,
             engy_allowed_regions: cfg.engy_allowed_regions.clone(), engy_request_toploc: cfg.engy_request_toploc, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled, orbio_tor: cfg.orbio_tor,
             pearl_residency: cfg.pearl_residency, pearl_custom_base_url: cfg.pearl_custom_base_url.clone(), pearl_tor: cfg.pearl_tor,
+            blackthorn_connection_mode: cfg.blackthorn_connection_mode,
             blackthorn_port: cfg.blackthorn_port, blackthorn_tor: cfg.blackthorn_tor,
             blackthorn_require_attestation: cfg.blackthorn_require_attestation,
             gray_routing_mode: cfg.gray_routing_mode, gray_trusted_hosts: cfg.gray_trusted_hosts,
@@ -1330,7 +1334,10 @@ impl CompositeUpstreamAdapter {
         self.credentials.lock().ok().and_then(|c| c.provider_api_key(route.as_str()).map(str::to_string))
             .ok_or_else(|| DoorFailure::new(StatusCode::UNAUTHORIZED, "provider_api_key_missing", format!("Add your {} API key in Private Cloud.", route.provider_name()))) }
     async fn compat_transport(&self, route: DoorRoute, s: &CloudRouteSettings, identity: &str) -> Result<crate::openai_compat::CompatTransport, DoorFailure> {
-        if matches!(route, DoorRoute::Antseed | DoorRoute::Blackthorn) {
+        if route == DoorRoute::Antseed
+            || (route == DoorRoute::Blackthorn
+                && s.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::LocalBridge)
+        {
             return crate::openai_compat::CompatTransport::direct();
         }
         let via_tor = if route == DoorRoute::PrimeInference {
@@ -1339,6 +1346,8 @@ impl CompositeUpstreamAdapter {
             s.pearl_tor
         } else if route == DoorRoute::Gray {
             s.gray_via_tor
+        } else if route == DoorRoute::Blackthorn {
+            s.blackthorn_tor
         } else if matches!(route, DoorRoute::OrbioGateway | DoorRoute::OrbioIncognito) {
             s.orbio_tor
         } else {
@@ -1507,7 +1516,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
                 }
                 route if Self::is_compat_route(route) => {
                     let s = self.current_settings();
-                    let need_key = !matches!(route, DoorRoute::Antseed | DoorRoute::Blackthorn);
+                    let need_key = route != DoorRoute::Antseed
+                        && (route != DoorRoute::Blackthorn
+                            || s.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm);
                     let key = self.resolve_compat_key(route, &s, need_key).await?.unwrap_or_default();
                     let transport = self.compat_transport(route, &s, identity).await?;
                     crate::providers::compat_complete(route, &s, &key, &openai_body, transport).await
@@ -1623,7 +1634,9 @@ impl UpstreamAdapter for CompositeUpstreamAdapter {
             }
             if Self::is_compat_route(route) {
                 let s = self.current_settings();
-                let need_key = !matches!(route, DoorRoute::Antseed | DoorRoute::Blackthorn);
+                let need_key = route != DoorRoute::Antseed
+                    && (route != DoorRoute::Blackthorn
+                        || s.blackthorn_connection_mode == cloak_core::BlackthornConnectionMode::DirectCvm);
                 let key = self.resolve_compat_key(route, &s, need_key).await?.unwrap_or_default();
                 let transport = self.compat_transport(route, &s, identity).await?;
                 return crate::providers::compat_stream(route, &s, &key, openai_body, redaction_map, transport).await;

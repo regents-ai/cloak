@@ -213,6 +213,7 @@ export interface BlackthornAttestationBundleDto {
 export interface BlackthornModelSpecDto {
   id: string;
   displayName: string;
+  mode?: string;
   weightsSha256: string;
   contextTokens: number;
   maxOutputTokens: number;
@@ -238,6 +239,19 @@ export interface BlackthornReceiptDto {
   mpcPartyCount: number;
   verified: boolean;
 }
+export interface BlackthornGatewayAttestationSummaryDto {
+  reachable: boolean;
+  nonceMatched: boolean;
+  platform: string;
+  product?: string | null;
+  tlsSpkiSha256: string;
+  signerEd25519Pubkey: string;
+  issuedAt?: string | null;
+  checkedAt: string;
+  viaTor: boolean;
+  cvmModels: string[];
+  summary: string;
+}
 export interface BlackthornBridgeProbeDto {
   reachable: boolean;
   baseUrl: string;
@@ -257,6 +271,7 @@ export interface BlackthornStatusSnapshotDto {
   state: {
     revision: number;
     config: {
+      connectionMode?: "directCvm" | "localBridge";
       bridgePort: number;
       attestationHost: string;
       selectedModelId: string;
@@ -266,6 +281,8 @@ export interface BlackthornStatusSnapshotDto {
       perRequestCapMicroUsd: number;
     };
     lastAttestation: BlackthornAttestationBundleDto | null;
+    lastCvmAttestation?: BlackthornGatewayAttestationSummaryDto | null;
+    lastCvmModels?: string[];
     lastBridgeModels: string[];
     lastBridgeCheckedAt: string | null;
     receipts: BlackthornReceiptDto[];

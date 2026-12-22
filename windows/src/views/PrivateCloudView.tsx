@@ -291,7 +291,7 @@ export function PrivateCloudView({
     near: { rail: "Verified private enclave · API key", status: creds?.hasNearKey ? pill("green", "Key saved") : mutedNote("Not set") },
     phala: { rail: "Verified gateway · API key", status: creds?.configuredProviders?.includes("phala") ? pill("green", "Key saved") : mutedNote("Not set") },
     blackthorn: {
-      rail: "GPU-only CC + 3-party MPC · No CPU TEE",
+      rail: "Direct CVM (TDX + Blackwell B300) · Local bridge",
       status: creds?.configuredProviders?.includes("blackthorn") ? pill("green", "Key saved") : mutedNote("Not set"),
     },
     chutes: { rail: state.chutesE2eeEnabled ? "End-to-end encryption required (currently blocked)" : "Standard HTTPS · API key", status: state.chutesE2eeEnabled ? pill("amber", "Blocked", { title: "Blocked (HTTP 501) until encrypted sessions are supported." }) : compatStatus("chutes") },

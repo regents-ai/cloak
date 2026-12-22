@@ -56,7 +56,7 @@ final class AppSettings {
         case engyRequireZDR, engyAllowedRegions, engyRequestTOPLOC, chutesE2EEEnabled
         case lastIMDSection
         case pearlResidency, pearlCustomBaseURL, pearlStorePrompts, pearlTor
-        case blackthornPort, blackthornTor, blackthornRequireAttestation
+        case blackthornConnectionMode, blackthornPort, blackthornTor, blackthornRequireAttestation
         case grayRoutingMode, grayTrustedHosts, grayExcludeRelayChanges, grayViaTor, grayPinRef
         case preferredMlxEngine, configuredCloudModels
         case showAgentTooltips
@@ -338,6 +338,19 @@ final class AppSettings {
     var pearlCustomBaseURL: String { get { string(\.pearlCustomBaseURL, .pearlCustomBaseURL) } set { write(\.pearlCustomBaseURL, .pearlCustomBaseURL, newValue.trimmingCharacters(in: .whitespacesAndNewlines)) } }
     var pearlStorePrompts: String { get { string(\.pearlStorePrompts, .pearlStorePrompts, default: PearlStorePromptsPosture.unknownUserDeclared.rawValue) } set { write(\.pearlStorePrompts, .pearlStorePrompts, newValue) } }
     var pearlTor: Bool { get { bool(\.pearlTor, .pearlTor) } set { write(\.pearlTor, .pearlTor, newValue) } }
+    var blackthornConnectionMode: String {
+        get {
+            read(\.blackthornConnectionMode) { d in
+                let raw = (d.string(forKey: Key.blackthornConnectionMode.rawValue) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return raw == "localBridge" ? "localBridge" : "directCvm"
+            }
+        }
+        set {
+            let safe = newValue == "localBridge" ? "localBridge" : "directCvm"
+            write(\.blackthornConnectionMode, .blackthornConnectionMode, safe)
+        }
+    }
     var blackthornPort: Int {
         get {
             read(\.blackthornPort) { d in
@@ -1215,6 +1228,8 @@ final class AppSettings {
                 reset(key, \.pearlStorePrompts)
             case .pearlTor:
                 reset(key, \.pearlTor)
+            case .blackthornConnectionMode:
+                reset(key, \.blackthornConnectionMode)
             case .blackthornPort:
                 reset(key, \.blackthornPort)
             case .blackthornTor:
@@ -1392,10 +1407,10 @@ enum PayProvider: String, CaseIterable, Identifiable, Sendable {
                 .blackthorn,
                 .blackthorn,
                 .blackthorn,
-                "qwen4-35b-a3b-bllm",
+                "deepseek-ai/DeepSeek-V4.1-Flash-1214",
                 "Arcium Blackthorn",
                 "Blackthorn",
-                "GPU-only CC + 3-party MPC · No CPU TEE"
+                "Direct CVM (TDX + Blackwell B300) · or Local Sealed Bridge"
             )
         }
     }

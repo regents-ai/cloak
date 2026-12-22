@@ -74,13 +74,15 @@ struct SettingsView: View {
     struct CloudPrivacyTaxonomy {
         struct Context: Encodable, Hashable {
             let torRunning, tokenTor, nearTor, orbioTor, primeTor, surplusRequireZdr, veniceAllTiers, openrouterRequireZdr, engyRequireZdr, primeShowGateway, chutesE2eeEnabled: Bool
-            let grayTor, grayTrustedHosts: Bool
+            let grayTor, grayTrustedHosts, blackthornDirectCvm, blackthornTor: Bool
             @MainActor init(settings: AppSettings, torRunning: Bool) {
                 self.torRunning = torRunning; self.tokenTor = settings.tokenTor; self.nearTor = settings.nearTor; self.orbioTor = settings.orbioTor; self.primeTor = settings.primeTor
                 self.surplusRequireZdr = settings.surplusRequireZDR; self.veniceAllTiers = settings.veniceAllTiers; self.openrouterRequireZdr = settings.openrouterRequireZDR
                 self.engyRequireZdr = settings.engyRequireZDR; self.primeShowGateway = settings.primeShowGatewayModels; self.chutesE2eeEnabled = settings.chutesE2EEEnabled
                 self.grayTor = settings.grayViaTor
                 self.grayTrustedHosts = settings.grayTrustedHosts
+                self.blackthornDirectCvm = settings.blackthornConnectionMode != "localBridge"
+                self.blackthornTor = settings.blackthornTor
             }
         }
         struct Mode: Decodable, Identifiable, Hashable { let id, label: String; let runnable: Bool; let enforcedTags, upstreamTags: [CloudPrivacyTag]; let nonPrivacyBadge, caveat: String?; var enforcedSet: Set<CloudPrivacyTag> { Set(enforcedTags) } }

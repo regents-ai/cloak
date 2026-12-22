@@ -39,10 +39,12 @@ interface BlackthornCloudPanelProps {
 
 const PORTAL_URL = "https://www.arcium.com/blackthorn/portal";
 const DOCS_URL = "https://docs.arcium.com/blackthorn";
+const CVM_DOCS_URL = "https://docs.arcium.com/blackthorn/cvm-mode";
 const TRANSPARENCY_URL = "https://github.com/arcium-hq/blackthorn-transparency";
 const CLI_DOWNLOAD_BASE = "https://bin.arcium.com/download/blackthorn";
 const CLI_RELEASE_URL = `${CLI_DOWNLOAD_BASE}/latest`;
-const DEFAULT_MODEL = "qwen4-35b-a3b-bllm";
+const DEFAULT_CVM_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
+const DEFAULT_SEALED_MODEL = "qwen4-35b-a3b-bllm";
 
 const MAX_DAILY_CAP_MICRO_USD = 1_000_000_000_000; // $1,000,000.00 local cap ceiling
 
@@ -100,11 +102,15 @@ export function BlackthornCloudPanel({
   const hasKey = Boolean(creds?.configuredProviders?.includes("blackthorn")) || Boolean(snap?.hasApiKey);
   const cfg = snap?.state.config;
   const att: BlackthornAttestationBundleDto | null = snap?.state.lastAttestation ?? null;
+  const cvmAtt = snap?.state.lastCvmAttestation ?? null;
+  const connectionMode = cfg?.connectionMode === "localBridge" ? "localBridge" : "directCvm";
+  const isDirectCvm = connectionMode === "directCvm";
   const doorPort = snap?.doorPort ?? state.doorPort ?? 8742;
   const bridgePort = cfg?.bridgePort ?? 8000;
   const bridge = snap?.bridge;
   const isWin = state.platform === "windows";
-  const selectedModel = cfg?.selectedModelId ?? state.chatModels.blackthorn ?? DEFAULT_MODEL;
+  const defaultModel = isDirectCvm ? DEFAULT_CVM_MODEL : DEFAULT_SEALED_MODEL;
+  const selectedModel = cfg?.selectedModelId ?? state.chatModels.blackthorn ?? defaultModel;
   const viaTorAtt = Boolean(cfg?.viaTorAttestation);
   const torBlocked = viaTorAtt && !torRunning;
 
@@ -180,6 +186,24 @@ export function BlackthornCloudPanel({
       if (gen === saveGenRef.current) setErrorMsg(errText(err));
     } finally {
       if (gen === saveGenRef.current) setBusyOp(null);
+    }
+  };
+
+  const handleProbeDirectCvm = async () => {
+    const gen = ++probeGenRef.current;
+    setBusyOp("cvm");
+    setErrorMsg(null);
+    try {
+      const res = (await cloakIpc.blackthornAction("probe_cvm_direct", {
+        viaTor: viaTorAtt,
+      })) as { cvmAttestation: { summary: string } };
+      if (gen !== probeGenRef.current) return;
+      onAnnounce(res.cvmAttestation.summary);
+      await loadStatus();
+    } catch (err) {
+      if (gen === probeGenRef.current) setErrorMsg(errText(err));
+    } finally {
+      if (gen === probeGenRef.current) setBusyOp(null);
     }
   };
 
@@ -288,12 +312,12 @@ export function BlackthornCloudPanel({
   useEffect(() => {
     if (!isVisible || !networkAllowed || busyOp !== null || !snap) return;
     const refresh = () => {
-      if (isWin) void handleProbeBridge(true);
+      if (isWin && !isDirectCvm) void handleProbeBridge(true);
       else void loadStatus();
     };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [isVisible, networkAllowed, busyOp, snap, isWin, handleProbeBridge, loadStatus]);
+  }, [isVisible, networkAllowed, busyOp, snap, isWin, isDirectCvm, handleProbeBridge, loadStatus]);
 
   const handleSavePatch = async (
     patch: Record<string, unknown>,
@@ -363,8 +387,10 @@ export function BlackthornCloudPanel({
   };
 
   const modelOptions = useMemo(() => {
-    const liveIds = snap?.bridge?.liveModels ?? snap?.state.lastBridgeModels ?? [];
-    const known = snap?.knownModels ?? [];
+    const liveIds = isDirectCvm
+      ? (snap?.state.lastCvmModels ?? [])
+      : (snap?.bridge?.liveModels ?? snap?.state.lastBridgeModels ?? []);
+    const known = (snap?.knownModels ?? []).filter((m) => !isDirectCvm || m.mode !== "blackthorn");
     if (liveIds.length > 0) {
       return [...new Set(liveIds)].map((id) => ({
         id,
@@ -376,7 +402,7 @@ export function BlackthornCloudPanel({
       options.unshift({ id: selectedModel, label: selectedModel });
     }
     return options;
-  }, [snap, selectedModel]);
+  }, [snap, selectedModel, isDirectCvm]);
   const modelAvailable = modelOptions.some(({ id }) => id === selectedModel);
 
   const receipts = snap?.state.receipts ?? [];
@@ -414,7 +440,9 @@ export function BlackthornCloudPanel({
               Arcium Blackthorn
             </h2>
             <p className="text-[12px] text-muted break-words">
-              The local bridge encrypts prompts on this device before sending them to Arcium.
+              {isDirectCvm
+                ? "Direct CVM API (Intel TDX + NVIDIA Blackwell B300) — no local CLI required."
+                : "The local bridge encrypts prompts on this device before sending them to Arcium."}
             </p>
           </div>
         </div>
@@ -435,6 +463,40 @@ export function BlackthornCloudPanel({
         </SubtlePanel>
       )}
 
+      <div className="space-y-2 border-t border-hairline pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[13px] font-medium">Connection Mode</span>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              disabled={busyOp !== null}
+              onClick={() =>
+                void handleSavePatch({ connectionMode: "directCvm" }, "Switched Blackthorn to Direct CVM API")
+              }
+              className={isDirectCvm ? "cloak-btn-primary" : "cloak-btn-secondary"}
+            >
+              Direct CVM API
+            </button>
+            <button
+              type="button"
+              disabled={busyOp !== null}
+              onClick={() =>
+                void handleSavePatch({ connectionMode: "localBridge" }, "Switched Blackthorn to Local CLI Bridge")
+              }
+              className={!isDirectCvm ? "cloak-btn-primary" : "cloak-btn-secondary"}
+            >
+              Local CLI Bridge
+            </button>
+          </div>
+        </div>
+        <p className="text-[11.5px] text-muted">
+          {isDirectCvm
+            ? "Zero setup across all platforms. Calls bt-api.arcium.com/v1 for DeepSeek V4.1 Flash 1214 (1M ctx, vision, tools). "
+            : "Runs blackthorn serve locally for Sealed GPU-only MPC (no CPU TEE) and client-attested CVM sessions. "}
+          <OutsideLink href={CVM_DOCS_URL} label="CVM Mode Docs" variant="inline" />
+        </p>
+      </div>
+
       <fieldset disabled={busyOp !== null} className="min-w-0 space-y-2 border-t border-hairline pt-3.5">
         <ProviderApiKeyForm
           id="blackthorn-api-key-input"
@@ -449,7 +511,38 @@ export function BlackthornCloudPanel({
         </p>
       </fieldset>
 
-      <div className="space-y-3 border-t border-hairline pt-3.5">
+      {isDirectCvm ? (
+        <div className="space-y-2.5 border-t border-hairline pt-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-[13px] font-medium">Direct CVM API (bt-api.arcium.com/v1)</h3>
+              <p className="text-[11.5px] text-sec">
+                {cvmAtt
+                  ? cvmAtt.summary
+                  : "Check live CVM models and Arcium's SEV-SNP gateway attestation nonce."}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={!networkAllowed || torBlocked || busyOp !== null}
+              onClick={() => void handleProbeDirectCvm()}
+              className="cloak-btn-primary"
+            >
+              {busyOp === "cvm" ? "Checking…" : "Check Direct CVM"}
+            </button>
+          </div>
+          {cvmAtt && (
+            <KvList
+              rows={[
+                { label: "Gateway TEE", value: [cvmAtt.platform, cvmAtt.product].filter(Boolean).join(" · ") },
+                { label: "TLS SPKI SHA-256", value: shortMiddle(cvmAtt.tlsSpkiSha256, 12, 8), mono: true },
+                { label: "Live CVM models", value: cvmAtt.cvmModels.join(", ") || "None advertised", mono: true },
+              ]}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3 border-t border-hairline pt-3.5">
         <h3 className="flex items-center gap-1.5 text-[13px] font-medium">
           <Terminal aria-hidden="true" className="h-4 w-4 shrink-0 text-muted" />
           Local Sealing Bridge &amp; CLI
@@ -585,6 +678,10 @@ export function BlackthornCloudPanel({
             {probe.detail}
           </p>
         )}
+      </div>
+      )}
+
+      <div className="space-y-3 border-t border-hairline pt-3.5">
         <div className="space-y-1.5">
           <label htmlFor="blackthorn-model-select" className="text-[12.5px] font-medium block">
             Model
@@ -608,7 +705,13 @@ export function BlackthornCloudPanel({
               </option>
             ))}
           </select>
-          {!modelAvailable && <p className="text-[12px] text-warn">The bridge no longer lists your saved model.</p>}
+          {!modelAvailable && (
+            <p className="text-[12px] text-warn">
+              {isDirectCvm
+                ? "Direct CVM no longer lists your saved model."
+                : "The bridge no longer lists your saved model."}
+            </p>
+          )}
         </div>
         <details className="text-[12px] text-sec">
           <summary className="cursor-pointer">Connect coding agents through Cloak Incognito</summary>
@@ -616,6 +719,7 @@ export function BlackthornCloudPanel({
         </details>
       </div>
 
+      {!isDirectCvm && (
       <div className="space-y-3 border-t border-hairline pt-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
@@ -733,6 +837,7 @@ export function BlackthornCloudPanel({
           </SubtlePanel>
         )}
       </div>
+      )}
 
       <Disclosure
         title="Bridge Port, Spend Caps & Receipts"
@@ -741,10 +846,12 @@ export function BlackthornCloudPanel({
       >
         <div className="space-y-3">
           <ToggleRow
-            title="Use Tor for checks and downloads"
+            title={isDirectCvm ? "Route Direct CVM traffic through Tor" : "Use Tor for checks and downloads"}
             description={
-              "Cloak routes policy checks, Sigstore checks and CLI downloads over Tor. "
-              + "It skips local CLI hardware verification while Tor is enabled."
+              isDirectCvm
+                ? "Currently using Tor when enabled: Arcium cannot see your IP address for Direct CVM inference or gateway checks."
+                : "Cloak routes policy checks, Sigstore checks and CLI downloads over Tor. "
+                  + "It skips local CLI hardware verification while Tor is enabled."
             }
             disabled={!networkAllowed || busyOp !== null}
             checked={viaTorAtt}

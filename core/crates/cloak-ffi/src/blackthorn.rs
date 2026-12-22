@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use cloak_core::blackthorn::{
-    self, BlackthornMcpDispatchContext, BlackthornReceiptRecord, blackthorn_active_spend_summary,
-    blackthorn_bridge_status, blackthorn_cli_platform_asset,
-    clear_blackthorn_receipts_preserving_spend, detect_blackthorn_cli_in,
-    dispatch_blackthorn_mcp_tool, enforce_blackthorn_network_allowed,
+    self, BlackthornConnectionMode, BlackthornMcpDispatchContext, BlackthornReceiptRecord,
+    apply_blackthorn_connection_mode, blackthorn_active_spend_summary, blackthorn_bridge_status,
+    blackthorn_cli_platform_asset, clear_blackthorn_receipts_preserving_spend,
+    detect_blackthorn_cli_in, dispatch_blackthorn_mcp_tool, enforce_blackthorn_network_allowed,
     evaluate_blackthorn_readiness, fetch_and_verify_blackthorn_attestation, install_blackthorn_cli,
     known_blackthorn_models, load_blackthorn_state, mutate_blackthorn_state,
-    probe_blackthorn_bridge, record_blackthorn_bridge_probe, record_blackthorn_receipt,
-    run_blackthorn_cli_verify_in, start_managed_blackthorn_bridge, stop_managed_blackthorn_bridge,
-    validate_blackthorn_port,
+    probe_blackthorn_bridge, probe_blackthorn_direct_cvm, record_blackthorn_bridge_probe,
+    record_blackthorn_cvm_probe, record_blackthorn_receipt, run_blackthorn_cli_verify_in,
+    start_managed_blackthorn_bridge, stop_managed_blackthorn_bridge, validate_blackthorn_port,
 };
 use cloak_core::credentials::WalletSigningKey;
 use cloak_core::security_profile::SecurityProfile;
@@ -40,6 +40,25 @@ fn effective_tor(data_dir: &Path, via_tor: bool) -> FfiResult<bool> {
         ));
     }
     Ok(via_tor || persisted)
+}
+
+fn ensure_post_check_posture(
+    data_dir: &Path,
+    profile: SecurityProfile,
+    offline: bool,
+    effective_tor: bool,
+    clamp_policy: impl Fn(SecurityProfile, bool) -> (SecurityProfile, bool),
+) -> FfiResult<()> {
+    let (post_profile, post_offline) = clamp_policy(profile, offline);
+    let post_tor = load_blackthorn_state(data_dir).config.via_tor_attestation;
+    if post_profile != SecurityProfile::PrivateCloud || post_offline || (post_tor && !effective_tor)
+    {
+        return Err(FfiError::new(
+            "blackthorn_posture_changed",
+            "Blackthorn check cancelled before saving after posture changed.",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn dispatch(
@@ -83,6 +102,7 @@ pub(crate) fn dispatch(
         "blackthorn.save_config" => {
             let p = ffi_params!(params;
                 data_dir: PathBuf,
+                #[serde(default)] connection_mode: Option<BlackthornConnectionMode>,
                 #[serde(default)] bridge_port: Option<u16>,
                 #[serde(default)] selected_model_id: Option<String>,
                 #[serde(default)] via_tor_attestation: Option<bool>,
@@ -90,12 +110,16 @@ pub(crate) fn dispatch(
                 #[serde(default)] daily_spend_cap_micro_usd: Option<u64>,
                 #[serde(default)] per_request_cap_micro_usd: Option<u64>
             );
-            let mut port_changed = false;
+            let mut stop_bridge = false;
             let next = mutate_blackthorn_state(&p.data_dir, |st| {
+                if let Some(mode) = p.connection_mode {
+                    stop_bridge |=
+                        apply_blackthorn_connection_mode(st, mode, p.selected_model_id.is_some());
+                }
                 if let Some(port) = p.bridge_port {
                     let port = validate_blackthorn_port(port)?;
-                    port_changed = st.config.bridge_port != port;
-                    if port_changed {
+                    if st.config.bridge_port != port {
+                        stop_bridge = true;
                         st.config.bridge_port = port;
                         st.last_bridge_models.clear();
                         st.last_bridge_checked_at = None;
@@ -122,10 +146,35 @@ pub(crate) fn dispatch(
                 Ok(())
             })
             .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            if port_changed {
+            if stop_bridge {
                 stop_managed_blackthorn_bridge();
             }
             val(next)
+        }
+        "blackthorn.probe_cvm_direct" => {
+            let p = ffi_params!(params; data_dir: PathBuf, security_profile: SecurityProfile,
+                #[serde(default)] offline_session_enforced: bool, #[serde(default)] via_tor: bool,
+                #[serde(default)] tor_socks_proxy: Option<String>);
+            let effective_tor = effective_tor(&p.data_dir, p.via_tor)?;
+            let (profile, offline) = clamp_policy(p.security_profile, p.offline_session_enforced);
+            let summary = runtime()
+                .block_on(probe_blackthorn_direct_cvm(
+                    profile,
+                    offline,
+                    effective_tor,
+                    p.tor_socks_proxy.as_deref(),
+                ))
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            ensure_post_check_posture(
+                &p.data_dir,
+                p.security_profile,
+                p.offline_session_enforced,
+                effective_tor,
+                &clamp_policy,
+            )?;
+            record_blackthorn_cvm_probe(&p.data_dir, summary.clone())
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            val(summary)
         }
         "blackthorn.install_cli" => {
             let p = ffi_params!(params;
@@ -206,20 +255,13 @@ pub(crate) fn dispatch(
                     }
                 }
             }
-            let (post_profile, post_offline) =
-                clamp_policy(p.security_profile, p.offline_session_enforced);
-            let post_tor = load_blackthorn_state(&p.data_dir)
-                .config
-                .via_tor_attestation;
-            if post_profile != SecurityProfile::PrivateCloud
-                || post_offline
-                || (post_tor && !effective_tor)
-            {
-                return Err(FfiError::new(
-                    "blackthorn_posture_changed",
-                    "Blackthorn check cancelled before saving after posture changed.",
-                ));
-            }
+            ensure_post_check_posture(
+                &p.data_dir,
+                p.security_profile,
+                p.offline_session_enforced,
+                effective_tor,
+                &clamp_policy,
+            )?;
             mutate_blackthorn_state(&p.data_dir, |st| {
                 st.last_attestation = Some(bundle.clone());
                 Ok(())

@@ -837,6 +837,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let primeTor = d.bool(forKey: AppSettings.Key.primeTor.rawValue)
                     let pearlTor = d.bool(forKey: AppSettings.Key.pearlTor.rawValue)
                     let grayTor = d.bool(forKey: AppSettings.Key.grayViaTor.rawValue)
+                    let btLocal = d.string(forKey: AppSettings.Key.blackthornConnectionMode.rawValue) == "localBridge"
+                    let btTor = d.bool(forKey: AppSettings.Key.blackthornTor.rawValue)
                     let pearlRes = PearlResidency(rawValue: d.string(forKey: AppSettings.Key.pearlResidency.rawValue) ?? "") ?? .global
                     return switch route {
                     case .local: AppSettings.externalLocalSelection(in: d).map { "Another app on this Mac · \($0.serverName)" } ?? "On this Mac"
@@ -868,7 +870,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .antseed:
                         "Local P2P Buyer (127.0.0.1:8377) · Antseed (Base USDC; serving peer sees plaintext)"
                     case .blackthorn:
-                        "Local GPU-CC sealing bridge · Arcium Blackthorn (NVIDIA CC + 3-party MPC, no CPU TEE)"
+                        btLocal
+                            ? "Local GPU-CC sealing bridge · Arcium Blackthorn (NVIDIA CC + 3-party MPC, no CPU TEE)"
+                            : "\(btTor ? "Tor" : "Direct HTTPS") · Arcium Blackthorn CVM (Intel TDX + Blackwell B300)"
                     }
                 },
                 boundlessAttribution: { AppSettings.boundlessAttribution(in: .standard) },
@@ -1414,7 +1418,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let engyRequestToploc: Bool
             let chutesE2eeEnabled: Bool
             let pearlTor: Bool
+            let blackthornConnectionMode: String
             let blackthornPort: Int
+            let blackthornTor: Bool
             let grayRoutingMode: String
             let grayTrustedHosts: Bool
             let grayExcludeRelayChanges: Bool
@@ -1438,7 +1444,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     "pearlResidency": pearlResidency ?? PearlResidency.global.rawValue,
                     "pearlCustomBaseUrl": pearlCustomBaseUrl ?? NSNull(),
                     "pearlTor": pearlTor,
+                    "blackthornConnectionMode": blackthornConnectionMode,
                     "blackthornPort": blackthornPort,
+                    "blackthornTor": blackthornTor,
                     "grayRoutingMode": grayRoutingMode,
                     "grayTrustedHosts": grayTrustedHosts,
                     "grayExcludeRelayChanges": grayExcludeRelayChanges,
@@ -1462,7 +1470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 engyRequireZdr: s.engyRequireZDR, engyRequestToploc: s.engyRequestTOPLOC,
                 chutesE2eeEnabled: s.chutesE2EEEnabled,
                 pearlTor: s.pearlTor,
+                blackthornConnectionMode: s.blackthornConnectionMode,
                 blackthornPort: s.blackthornPort,
+                blackthornTor: s.blackthornTor,
                 grayRoutingMode: s.grayRoutingMode,
                 grayTrustedHosts: s.grayTrustedHosts,
                 grayExcludeRelayChanges: s.grayExcludeRelayChanges,
@@ -1474,10 +1484,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             )
         }
         let cfg = compatState.dict
+        let blackthornDirectCvm = route == .blackthorn && compatState.blackthornConnectionMode != "localBridge"
         let useTor = (route == .boundlessKey && compatState.tokenTor)
             || (route == .primeInference && compatState.primeTor)
             || (route == .pearl && compatState.pearlTor)
             || (route == .gray && compatState.grayViaTor)
+            || (blackthornDirectCvm && compatState.blackthornTor)
         let session: URLSession
         if useTor {
             guard let sock = compatState.torSocket, !sock.isEmpty else {
@@ -1529,7 +1541,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var req = URLRequest(url: url); req.httpMethod = method; req.httpBody = preparedBody; req.setValue(accept, forHTTPHeaderField: "Accept")
         if preparedBody != nil { req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         for (k, v) in (prepRes["headers"] as? [String: String]) ?? [:] { req.setValue(v, forHTTPHeaderField: k) }
-        let requiresKey = (route != .antseed && route != .blackthorn) && (method == "POST" || route == .pearl || route == .boundlessKey)
+        let requiresKey = route != .antseed
+            && (route != .blackthorn || blackthornDirectCvm)
+            && (method == "POST" || route == .pearl || route == .boundlessKey)
         if let kc = spec.kc {
             do {
                 let key = try kc.key().trimmingCharacters(in: .whitespacesAndNewlines)

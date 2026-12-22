@@ -11,11 +11,12 @@ use crate::privacy_shield::PrivacyShield;
 use crate::security_profile::SecurityProfile;
 
 use super::{
-    BLACKTHORN_DOCS_URL, BLACKTHORN_HOST, BLACKTHORN_MAX_CONTEXT_TOKENS, BLACKTHORN_PORTAL_URL,
-    BLACKTHORN_TRANSPARENCY_REPO_URL, BlackthornError, BlackthornPersistedState,
-    blackthorn_active_spend_summary, blackthorn_bridge_base_url, detect_blackthorn_cli_in,
-    enforce_blackthorn_network_allowed, known_blackthorn_models, load_blackthorn_state,
-    verify_policy_against_transparency,
+    BLACKTHORN_CVM_MAX_CONTEXT_TOKENS, BLACKTHORN_DIRECT_CVM_BASE_URL, BLACKTHORN_DOCS_URL,
+    BLACKTHORN_HOST, BLACKTHORN_MAX_CONTEXT_TOKENS, BLACKTHORN_PORTAL_URL,
+    BLACKTHORN_TRANSPARENCY_REPO_URL, BlackthornConnectionMode, BlackthornError,
+    BlackthornPersistedState, blackthorn_active_spend_summary, blackthorn_bridge_base_url,
+    detect_blackthorn_cli_in, enforce_blackthorn_network_allowed, is_blackthorn_cvm_model,
+    known_blackthorn_models, load_blackthorn_state, verify_policy_against_transparency,
 };
 
 pub const BLACKTHORN_MCP_READ_TOOLS: &[&str] = &[
@@ -75,24 +76,30 @@ pub fn evaluate_blackthorn_readiness(
             "settings.general",
         );
     }
-    if !ctx.has_api_key && state.last_bridge_models.is_empty() {
+    let direct_cvm = state.config.connection_mode == BlackthornConnectionMode::DirectCvm;
+    if !ctx.has_api_key && (direct_cvm || state.last_bridge_models.is_empty()) {
         push_blk(
             "api_key_missing",
             "No Arcium Blackthorn API key is saved in Cloak.".into(),
-            "Save an API key in Cloud AI -> Blackthorn or sign in with `blackthorn login`.".into(),
+            if direct_cvm {
+                "Save an API key in Cloud AI -> Blackthorn to call Direct CVM models.".into()
+            } else {
+                "Save an API key in Cloud AI -> Blackthorn or sign in with `blackthorn login`."
+                    .into()
+            },
             "cloud.blackthorn",
         );
     }
     if state.config.via_tor_attestation && !ctx.tor_running {
         push_blk(
             "tor_stopped",
-            "Tor is required for Blackthorn attestation checks, and Tor is stopped.".into(),
-            "Start Tor in Cloak or disable Tor for Blackthorn attestation in Cloud AI -> Blackthorn."
-                .into(),
+            "Tor is enabled for Blackthorn, and Tor is stopped.".into(),
+            "Start Tor in Cloak or disable Tor for Blackthorn in Cloud AI -> Blackthorn.".into(),
             "cloud.blackthorn",
         );
     }
-    if state.config.require_verified_attestation
+    if !direct_cvm
+        && state.config.require_verified_attestation
         && !state.last_attestation.as_ref().is_some_and(|a| a.verified)
     {
         push_blk(
@@ -118,9 +125,11 @@ pub fn evaluate_blackthorn_readiness(
     json!({
         "state": primary.and_then(|b| b.get("code")).and_then(Value::as_str).unwrap_or("ready"),
         "readyForInference": blockers.is_empty(),
+        "connectionMode": state.config.connection_mode.as_str(),
         "cliInstalled": cli.installed,
         "cliVersion": cli.version,
         "cliPlatformNote": cli.platform_note,
+        "directCvmBaseUrl": BLACKTHORN_DIRECT_CVM_BASE_URL,
         "bridgeBaseUrl": blackthorn_bridge_base_url(state.config.bridge_port),
         "portalUrl": BLACKTHORN_PORTAL_URL,
         "docsUrl": BLACKTHORN_DOCS_URL,
@@ -216,8 +225,10 @@ pub fn dispatch_blackthorn_mcp_tool(
         "cloak_blackthorn_status" => Ok(json!({
             "provider": "blackthorn",
             "displayName": "Arcium Blackthorn",
-            "cpuTeeInTrustChain": false,
+            "connectionMode": state.config.connection_mode.as_str(),
+            "cpuTeeInTrustChain": state.config.connection_mode == BlackthornConnectionMode::DirectCvm,
             "host": state.config.attestation_host,
+            "directCvmBaseUrl": BLACKTHORN_DIRECT_CVM_BASE_URL,
             "bridgeBaseUrl": blackthorn_bridge_base_url(state.config.bridge_port),
             "bridgePort": state.config.bridge_port,
             "selectedModelId": state.config.selected_model_id,
@@ -227,6 +238,8 @@ pub fn dispatch_blackthorn_mcp_tool(
             "viaTorAttestation": state.config.via_tor_attestation,
             "requireVerifiedAttestation": state.config.require_verified_attestation,
             "lastAttestation": state.last_attestation,
+            "lastCvmAttestation": state.last_cvm_attestation,
+            "lastCvmModels": state.last_cvm_models,
             "lastBridgeModels": state.last_bridge_models,
             "lastBridgeCheckedAt": state.last_bridge_checked_at,
             "spend": spend,
@@ -234,13 +247,17 @@ pub fn dispatch_blackthorn_mcp_tool(
         })),
         "cloak_blackthorn_list_models" => Ok(json!({
             "provider": "blackthorn",
+            "connectionMode": state.config.connection_mode.as_str(),
             "selectedModelId": state.config.selected_model_id,
+            "liveCvmModels": state.last_cvm_models,
             "liveBridgeModels": state.last_bridge_models,
             "knownModels": known_blackthorn_models(),
             "apiConstraints": {
-                "maxContextTokens": BLACKTHORN_MAX_CONTEXT_TOKENS,
-                "textOnly": true,
-                "unsupportedParams": ["frequency_penalty", "presence_penalty", "logprobs", "top_logprobs", "n > 1"],
+                "sealedMaxContextTokens": BLACKTHORN_MAX_CONTEXT_TOKENS,
+                "cvmMaxContextTokens": BLACKTHORN_CVM_MAX_CONTEXT_TOKENS,
+                "cvmSupportsVision": true,
+                "cvmSupportsLogprobs": true,
+                "sealedTextOnly": true,
                 "supportsStreaming": true,
                 "supportsTools": true,
                 "supportsGpuPrefixCache": true
@@ -267,18 +284,24 @@ pub fn dispatch_blackthorn_mcp_tool(
                 .unwrap_or(4_096);
             let est_input_tokens = ((prompt.chars().count() as u64) / 4).max(1);
             let total_tokens = est_input_tokens.saturating_add(max_out);
-            let fits_context = total_tokens <= BLACKTHORN_MAX_CONTEXT_TOKENS;
+            let context_limit = if is_blackthorn_cvm_model(model) {
+                BLACKTHORN_CVM_MAX_CONTEXT_TOKENS
+            } else {
+                BLACKTHORN_MAX_CONTEXT_TOKENS
+            };
+            let fits_context = total_tokens <= context_limit;
             let secrets = PrivacyShield::detect_secrets(prompt);
             let secret_kinds: Vec<String> = secrets.iter().map(|s| s.kind.clone()).collect();
             let cap_ok = state.config.daily_spend_cap_micro_usd == 0
                 || spend.settled_today_micro_usd < state.config.daily_spend_cap_micro_usd;
             Ok(json!({
                 "provider": "blackthorn",
+                "connectionMode": state.config.connection_mode.as_str(),
                 "model": model,
                 "estimatedInputTokens": est_input_tokens,
                 "maxOutputTokens": max_out,
                 "estimatedTotalTokens": total_tokens,
-                "contextLimitTokens": BLACKTHORN_MAX_CONTEXT_TOKENS,
+                "contextLimitTokens": context_limit,
                 "fitsContext": fits_context,
                 "secretsDetected": secrets.len(),
                 "secretKinds": secret_kinds,

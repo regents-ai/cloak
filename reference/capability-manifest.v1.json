@@ -313,11 +313,11 @@
           "core/crates/cloak-core/src/memory_governor.rs",
           "core/crates/cloak-ffi/src/handles.rs"
         ],
-        "liveFilesSha256": "sha256:84851bf0c87bf606208ec4822329815fac29535dd03af5583f67bdca75c52de3",
+        "liveFilesSha256": "sha256:2896dfad8f1d92bd6d1ecc27718eb6d858422003985355f02e1d173130961aef",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:84851bf0c87bf606208ec4822329815fac29535dd03af5583f67bdca75c52de3",
+            "expectedFilesSha256": "sha256:2896dfad8f1d92bd6d1ecc27718eb6d858422003985355f02e1d173130961aef",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -325,7 +325,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:84851bf0c87bf606208ec4822329815fac29535dd03af5583f67bdca75c52de3",
+            "expectedFilesSha256": "sha256:2896dfad8f1d92bd6d1ecc27718eb6d858422003985355f02e1d173130961aef",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1138,7 +1138,7 @@
       "torSupport": "optInExperimental",
       "plaintextAccess": "enclaveAfterAttestedE2ee",
       "verificationStatus": "hardwareAttestedVerified",
-      "executionLocation": "externalLoopback",
+      "executionLocation": "routedGatewayAndHost",
       "accountLinkage": "accountApiKey",
       "retentionKind": "zeroRetentionContract",
       "cancellationSemantics": "streamAbortBestEffort",

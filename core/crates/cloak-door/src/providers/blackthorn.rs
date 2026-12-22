@@ -1,33 +1,32 @@
-//! Arcium Blackthorn (`http://127.0.0.1:<port>/v1` -> `https://bt-api.arcium.com`)
-//! confidential GPU-only + 3-party MPC OpenAI-compatible provider adapter.
-//!
-//! Honest disclosures & security boundaries:
-//! - Inference requests dispatch strictly to the local loopback `blackthorn serve`
-//!   sealing bridge (`127.0.0.1:<port>`, default `8000`) which encrypts prompts
-//!   with AES-256-GCM to NVIDIA H100/B300 CC GPU memory (zero CPU TEE in trust chain).
-//! - Loopback traffic is never routed through Tor SOCKS; remote policy & Sigstore
-//!   transparency verification routes through Cloak's Tor/offline-aware client.
+//! Arcium Blackthorn OpenAI-compatible provider adapter supporting both:
+//! - Direct CVM API (`https://bt-api.arcium.com/v1` — Intel TDX CVM + NVIDIA Blackwell B300 CC,
+//!   default zero-setup mode, Tor-capable, CVM models such as DeepSeek V4.1 Flash 1214).
+//! - Local CLI sealing bridge (`http://127.0.0.1:<port>/v1` via `blackthorn serve` —
+//!   GPU-only CC + 3-party MPC Sealed mode and client-attested CVM mode).
 //! - Hard-blocked under `SecurityProfile::LocalOnly`, `SecurityProfile::AnonCloud`,
 //!   and `OfflineSession`, with zero silent failover to or from other providers.
 
 use axum::http::StatusCode;
 use cloak_core::{
-    BLACKTHORN_DEFAULT_PORT, BLACKTHORN_PORTAL_URL, blackthorn_bridge_base_url,
-    sanitize_blackthorn_chat_body, validate_blackthorn_bridge_url,
+    BLACKTHORN_DEFAULT_PORT, BLACKTHORN_DIRECT_CVM_BASE_URL, BLACKTHORN_PORTAL_URL,
+    BlackthornConnectionMode, blackthorn_bridge_base_url, sanitize_blackthorn_chat_body_for_mode,
+    validate_blackthorn_url_for_mode,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{error::DoorFailure, openai_compat::OpenAiCompatHooks};
 
 #[derive(Debug, Clone)]
 pub struct BlackthornHooks {
     pub bridge_port: u16,
+    pub connection_mode: BlackthornConnectionMode,
 }
 
 impl Default for BlackthornHooks {
     fn default() -> Self {
         Self {
             bridge_port: BLACKTHORN_DEFAULT_PORT,
+            connection_mode: BlackthornConnectionMode::DirectCvm,
         }
     }
 }
@@ -48,11 +47,16 @@ impl OpenAiCompatHooks for BlackthornHooks {
     }
 
     fn base_url(&self) -> String {
-        blackthorn_bridge_base_url(self.effective_port())
+        match self.connection_mode {
+            BlackthornConnectionMode::DirectCvm => BLACKTHORN_DIRECT_CVM_BASE_URL.into(),
+            BlackthornConnectionMode::LocalBridge => {
+                blackthorn_bridge_base_url(self.effective_port())
+            }
+        }
     }
 
     fn validate_url(&self, url: &str) -> Result<(), DoorFailure> {
-        validate_blackthorn_bridge_url(url, self.effective_port())
+        validate_blackthorn_url_for_mode(url, self.connection_mode, self.effective_port())
             .map(|_| ())
             .map_err(|e| {
                 DoorFailure::new(
@@ -64,8 +68,38 @@ impl OpenAiCompatHooks for BlackthornHooks {
     }
 
     fn prepare_chat_body(&self, body: &mut Value) -> Result<(), DoorFailure> {
-        sanitize_blackthorn_chat_body(body)
+        sanitize_blackthorn_chat_body_for_mode(body, self.connection_mode)
             .map_err(|e| DoorFailure::new(StatusCode::BAD_REQUEST, e.code(), e.to_string()))
+    }
+
+    fn normalize_models(&self, body: Vec<u8>) -> Result<Vec<u8>, DoorFailure> {
+        if self.connection_mode != BlackthornConnectionMode::DirectCvm {
+            return Ok(body);
+        }
+        let Ok(mut root) = serde_json::from_slice::<Value>(&body) else {
+            return Ok(body);
+        };
+        if let Some(arr) = root.get_mut("data").and_then(Value::as_array_mut) {
+            let filtered: Vec<Value> = arr
+                .iter()
+                .filter(|m| {
+                    m.get("modes")
+                        .and_then(Value::as_array)
+                        .is_none_or(|modes| modes.iter().any(|x| x.as_str() == Some("cvm")))
+                })
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                *arr = filtered;
+            }
+            if root.get("object").is_none() {
+                root["object"] = json!("list");
+            }
+            if let Ok(encoded) = serde_json::to_vec(&root) {
+                return Ok(encoded);
+            }
+        }
+        Ok(body)
     }
 
     fn map_http_error(&self, status: u16, body: &[u8]) -> DoorFailure {
@@ -153,10 +187,17 @@ impl OpenAiCompatHooks for BlackthornHooks {
             503 => DoorFailure::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "blackthorn_unavailable",
-                format!(
-                    "Arcium Blackthorn bridge (127.0.0.1:{port}) or GPU engine is busy/unavailable. \
-                     Ensure `blackthorn serve` is running.{suffix}"
-                ),
+                if self.connection_mode == BlackthornConnectionMode::DirectCvm {
+                    format!(
+                        "Arcium Blackthorn Direct CVM API (bt-api.arcium.com) is busy or \
+                         unavailable.{suffix}"
+                    )
+                } else {
+                    format!(
+                        "Arcium Blackthorn bridge (127.0.0.1:{port}) or GPU engine is \
+                         busy/unavailable. Ensure `blackthorn serve` is running.{suffix}"
+                    )
+                },
             ),
             _ => DoorFailure::new(
                 StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
@@ -174,7 +215,10 @@ mod tests {
 
     #[test]
     fn pins_loopback_and_rejects_external_origins() {
-        let hooks = BlackthornHooks { bridge_port: 8000 };
+        let hooks = BlackthornHooks {
+            bridge_port: 8000,
+            connection_mode: BlackthornConnectionMode::LocalBridge,
+        };
         assert!(
             hooks
                 .validate_url("http://127.0.0.1:8000/v1/models")
@@ -199,7 +243,10 @@ mod tests {
 
     #[test]
     fn enforces_text_only_and_maps_credit_and_overloaded_errors() {
-        let hooks = BlackthornHooks::default();
+        let hooks = BlackthornHooks {
+            bridge_port: BLACKTHORN_DEFAULT_PORT,
+            connection_mode: BlackthornConnectionMode::LocalBridge,
+        };
         let mut body = json!({
             "model": "qwen4-35b-a3b-bllm",
             "messages": [{"role": "user", "content": "hi"}],
