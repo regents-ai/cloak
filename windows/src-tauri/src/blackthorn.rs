@@ -9,10 +9,9 @@ use std::sync::Arc;
 use chrono::Utc;
 use cloak_core::{
     BlackthornMcpDispatchContext, DoorRoute, blackthorn_active_spend_summary,
-    clear_blackthorn_receipts_preserving_spend, detect_blackthorn_cli,
-    evaluate_blackthorn_readiness, fetch_and_verify_blackthorn_attestation,
-    known_blackthorn_models, load_blackthorn_state, mutate_blackthorn_state,
-    probe_blackthorn_bridge, run_blackthorn_cli_verify, validate_blackthorn_port,
+    clear_blackthorn_receipts_preserving_spend, evaluate_blackthorn_readiness,
+    fetch_and_verify_blackthorn_attestation, known_blackthorn_models, load_blackthorn_state,
+    mutate_blackthorn_state, probe_blackthorn_bridge, validate_blackthorn_port,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, State, WebviewWindow};
@@ -100,32 +99,38 @@ pub async fn blackthorn_action(
     let cfg = runtime.door_state.config();
     let profile = cfg.effective_security_profile();
     let offline = cfg.offline_session_enforced;
-    let tor_running = is_tor_running(&runtime);
-    let has_key = has_blackthorn_key(&runtime);
 
     match action.as_str() {
         "status" => {
-            let state = load_blackthorn_state(&runtime.data_dir);
-            let now = Utc::now();
-            let spend = blackthorn_active_spend_summary(&state, now);
-            let ctx = BlackthornMcpDispatchContext {
-                data_dir: &runtime.data_dir,
-                security_profile: profile,
-                has_api_key: has_key,
-                is_remote_lease: false,
-                offline_session_enforced: offline,
-                tor_running,
-            };
-            let readiness = evaluate_blackthorn_readiness(&ctx, &state, now);
-            Ok(json!({
-                "state": state,
-                "spend": spend,
-                "cli": detect_blackthorn_cli(),
-                "knownModels": known_blackthorn_models(),
-                "readiness": readiness,
-                "hasApiKey": has_key,
-                "doorPort": runtime.door_port(),
-            }))
+            let runtime = Arc::clone(&*runtime);
+            tokio::task::spawn_blocking(move || {
+                let has_key = has_blackthorn_key(&runtime);
+                let state = load_blackthorn_state(&runtime.data_dir);
+                let now = Utc::now();
+                let spend = blackthorn_active_spend_summary(&state, now);
+                let ctx = BlackthornMcpDispatchContext {
+                    data_dir: &runtime.data_dir,
+                    security_profile: profile,
+                    has_api_key: has_key,
+                    is_remote_lease: false,
+                    offline_session_enforced: offline,
+                    tor_running: is_tor_running(&runtime),
+                };
+                let readiness = evaluate_blackthorn_readiness(&ctx, &state, now);
+                json!({
+                    "state": state,
+                    "spend": spend,
+                    "cli": cloak_core::detect_blackthorn_cli_in(Some(&runtime.data_dir)),
+                    "bridge": cloak_core::blackthorn_bridge_status(&runtime.data_dir, state.config.bridge_port),
+                    "nativeCliSupported": cloak_core::blackthorn_cli_platform_asset().is_some(),
+                    "knownModels": known_blackthorn_models(),
+                    "readiness": readiness,
+                    "hasApiKey": has_key,
+                    "doorPort": runtime.door_port(),
+                })
+            })
+            .await
+            .map_err(AppError::from)
         }
         "save_config" => {
             let port_opt = parse_optional_port(&p)?;
@@ -141,9 +146,13 @@ pub async fn blackthorn_action(
             let per_req_cap_opt =
                 parse_optional_u64_field(&p, "perRequestCapMicroUsd", "Per-request spend cap")?;
 
+            let mut port_changed = false;
             let next = mutate_blackthorn_state(&runtime.data_dir, |st| {
-                if let Some(port) = port_opt {
-                    st.config.bridge_port = validate_blackthorn_port(port)?;
+                if let Some(port) = port_opt.filter(|&port| port != st.config.bridge_port) {
+                    port_changed = true;
+                    st.config.bridge_port = port;
+                    st.last_bridge_models.clear();
+                    st.last_bridge_checked_at = None;
                 }
                 if let Some(ref mid) = model_opt {
                     st.config.selected_model_id = mid.clone();
@@ -163,6 +172,9 @@ pub async fn blackthorn_action(
                 Ok(())
             })
             .map_err(|e| AppError::Runtime(e.to_string()))?;
+            if port_changed {
+                cloak_core::stop_managed_blackthorn_bridge();
+            }
 
             let _ = crate::update_cfg_and_emit(&app, &runtime, |c| {
                 c.blackthorn_port = next.config.bridge_port;
@@ -175,6 +187,24 @@ pub async fn blackthorn_action(
                 .door_state
                 .invalidate_models_cache(Some(DoorRoute::Blackthorn));
             Ok(json!({ "state": next }))
+        }
+        "install_cli" => {
+            cloak_core::enforce_blackthorn_network_allowed(profile, offline)
+                .map_err(|e| AppError::SecurityProfileBlocked(e.to_string()))?;
+            let cur = load_blackthorn_state(&runtime.data_dir);
+            let via_tor =
+                resolve_blackthorn_via_tor(cfg.blackthorn_tor, cur.config.via_tor_attestation, &p)?;
+            let proxy = tor_socks_proxy_url(&runtime);
+            let cli = cloak_core::install_blackthorn_cli(
+                &runtime.data_dir,
+                profile,
+                offline,
+                via_tor,
+                proxy.as_deref(),
+            )
+            .await
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+            Ok(json!({ "cli": cli }))
         }
         "verify_live" => {
             let cur = load_blackthorn_state(&runtime.data_dir);
@@ -213,14 +243,32 @@ pub async fn blackthorn_action(
             }
             // Never invoke external `blackthorn` CLI when Tor routing is enabled.
             if include_cli && !via_tor && !mid_tor {
+                let data_dir = runtime.data_dir.clone();
                 let cli_res = tokio::task::spawn_blocking(move || {
-                    run_blackthorn_cli_verify(mid_profile, mid_offline)
+                    cloak_core::run_blackthorn_cli_verify_in(
+                        Some(&data_dir),
+                        mid_profile,
+                        mid_offline,
+                    )
                 })
-                .await
-                .ok()
-                .and_then(Result::ok);
-                if let Some(checks) = cli_res {
-                    bundle.cli_checks = checks;
+                .await?;
+                match cli_res {
+                    Ok(report) => {
+                        bundle.cli_checks = report.checks;
+                        bundle.cli_gpu_device = report.gpu_device_name;
+                        bundle.cli_driver_version = report.driver_version;
+                        bundle.cli_vbios_version = report.vbios_version;
+                        bundle.verified &= report.verified;
+                        if !report.verified {
+                            bundle.summary = "Blackthorn GPU verification failed.".into();
+                        }
+                    }
+                    Err(cloak_core::BlackthornError::InvalidConfig(_)) => {}
+                    Err(err) => {
+                        bundle.verified = false;
+                        let detail = cloak_core::redact_and_truncate_line(&err.to_string(), 256);
+                        bundle.summary = format!("GPU verification did not finish. {detail}");
+                    }
                 }
             }
             let post_cfg = runtime.door_state.config();
@@ -238,12 +286,41 @@ pub async fn blackthorn_action(
                     "Blackthorn policy check cancelled before saving after posture changed.".into(),
                 ));
             }
-            let saved = bundle.clone();
-            let _ = mutate_blackthorn_state(&runtime.data_dir, |st| {
-                st.last_attestation = Some(saved);
+            mutate_blackthorn_state(&runtime.data_dir, |st| {
+                st.last_attestation = Some(bundle.clone());
                 Ok(())
-            });
+            })
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
             Ok(json!({ "attestation": bundle }))
+        }
+        "start_bridge" => {
+            cloak_core::enforce_blackthorn_network_allowed(profile, offline)
+                .map_err(|e| AppError::SecurityProfileBlocked(e.to_string()))?;
+            let cur = load_blackthorn_state(&runtime.data_dir);
+            let port = parse_optional_port(&p)?.unwrap_or(cur.config.bridge_port);
+            let key_opt = lock_state(&runtime.credentials)?
+                .provider_api_key("blackthorn")
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(|key| cloak_core::credentials::WalletSigningKey::new(key.to_owned()));
+            let rt_arc = Arc::clone(&*runtime);
+            let data_dir = runtime.data_dir.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                cloak_core::start_managed_blackthorn_bridge(&data_dir, port, key_opt, move || {
+                    let c = rt_arc.door_state.config();
+                    cloak_core::enforce_blackthorn_network_allowed(
+                        c.effective_security_profile(),
+                        c.offline_session_enforced,
+                    )
+                })
+            })
+            .await?
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+            Ok(json!({ "bridge": status }))
+        }
+        "stop_bridge" => {
+            cloak_core::stop_managed_blackthorn_bridge();
+            Ok(json!({ "stopped": true }))
         }
         "probe_bridge" => {
             let cur = load_blackthorn_state(&runtime.data_dir);
@@ -259,13 +336,23 @@ pub async fn blackthorn_action(
                     "Blackthorn bridge probe cancelled after posture changed.".into(),
                 ));
             }
-            let models_copy = probe.models.clone();
-            let checked_copy = probe.checked_at.clone();
-            let _ = mutate_blackthorn_state(&runtime.data_dir, |st| {
-                st.last_bridge_models = models_copy;
-                st.last_bridge_checked_at = Some(checked_copy);
+            mutate_blackthorn_state(&runtime.data_dir, |st| {
+                if st.config.bridge_port != cur.config.bridge_port {
+                    return Err(cloak_core::BlackthornError::InvalidConfig(
+                        "Blackthorn bridge port changed during the check.".into(),
+                    ));
+                }
+                st.last_bridge_models.clone_from(&probe.models);
+                st.last_bridge_checked_at = Some(probe.checked_at.clone());
                 Ok(())
-            });
+            })
+            .map_err(|e| AppError::Runtime(e.to_string()))?;
+            cloak_core::record_blackthorn_bridge_probe(
+                &runtime.data_dir,
+                port,
+                probe.reachable,
+                probe.models.clone(),
+            );
             Ok(json!({ "probe": probe }))
         }
         "clear_receipts" => {

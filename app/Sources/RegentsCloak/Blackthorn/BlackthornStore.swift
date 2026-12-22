@@ -3,6 +3,7 @@ import CloakControl
 import CloakFFI
 import Foundation
 import Observation
+import Security
 
 struct BlackthornVerifyCheckDTO: Decodable, Equatable, Identifiable, Sendable {
     let name: String
@@ -36,11 +37,18 @@ struct BlackthornAttestationBundleDTO: Decodable, Equatable, Sendable {
     let transparencyModelName: String?
     let rekorLogIndex: Int64?
     let rekorIntegratedTime: Int64?
+    let sigstoreVerified: Bool?
+    let sigstoreSigner: String?
     let mpcPartyCount: Int
     let mpcRosterMatchesPinned: Bool
     let checks: [BlackthornVerifyCheckDTO]
     let cliChecks: [BlackthornVerifyCheckDTO]
+    let cliGpuDevice: String?
+    let cliDriverVersion: String?
+    let cliVbiosVersion: String?
     let summary: String
+
+    var isSigstoreVerified: Bool { sigstoreVerified ?? false }
 }
 
 struct BlackthornModelSpecDTO: Decodable, Equatable, Identifiable, Sendable {
@@ -107,6 +115,11 @@ struct BlackthornCliInfoDTO: Decodable, Equatable, Sendable {
     let version: String?
     let supportsFullAttestation: Bool
     let platformNote: String
+
+    var displayVersion: String {
+        guard let version, !version.isEmpty else { return "Blackthorn CLI" }
+        return version.lowercased().hasPrefix("blackthorn") ? version : "blackthorn \(version)"
+    }
 }
 
 struct BlackthornBridgeProbeDTO: Decodable, Equatable, Sendable {
@@ -117,10 +130,21 @@ struct BlackthornBridgeProbeDTO: Decodable, Equatable, Sendable {
     let detail: String
 }
 
+struct BlackthornBridgeStatusDTO: Decodable, Equatable, Sendable {
+    let running: Bool
+    let managed: Bool
+    let port: Int
+    let pid: UInt32?
+    let liveModels: [String]
+    let lastError: String?
+}
+
 struct BlackthornStatusSnapshotDTO: Decodable, Equatable, Sendable {
     let state: BlackthornPersistedStateDTO
     let spend: BlackthornSpendSummaryDTO
     let cli: BlackthornCliInfoDTO
+    let bridge: BlackthornBridgeStatusDTO?
+    let nativeCliSupported: Bool?
     let knownModels: [BlackthornModelSpecDTO]
 }
 
@@ -140,6 +164,9 @@ final class BlackthornStore {
     private var verifyGen: UInt64 = 0
     private var probeGen: UInt64 = 0
     private var saveGen: UInt64 = 0
+    private var installGen: UInt64 = 0
+    private var bridgeGen: UInt64 = 0
+    private var pendingStart: Task<BlackthornBridgeStatusDTO, Error>?
 
     private var dataDir: String { Launch.layout.support.path }
 
@@ -148,6 +175,8 @@ final class BlackthornStore {
         verifyGen &+= 1
         probeGen &+= 1
         saveGen &+= 1
+        installGen &+= 1
+        bridgeGen &+= 1
         busyOp = nil
         if clearTransient {
             bridgeProbe = nil
@@ -158,6 +187,10 @@ final class BlackthornStore {
 
     func setValidationError(_ message: String) {
         errorMessage = message
+        statusBanner = nil
+    }
+
+    func dismissBanner() {
         statusBanner = nil
     }
 
@@ -195,32 +228,55 @@ final class BlackthornStore {
         }
     }
 
+    private struct RemoteParams: Encodable, Sendable {
+        let dataDir: String
+        let securityProfile: String
+        let offlineSessionEnforced: Bool
+        let viaTor: Bool
+        let torSocksProxy: String?
+        let includeCliVerify: Bool?
+    }
+
+    private func remoteParams(settings: AppSettings, torSocket: String?, includeCliVerify: Bool? = nil) -> RemoteParams {
+        let proxy = torSocket
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        return RemoteParams(
+            dataDir: dataDir,
+            securityProfile: settings.effectiveSecurityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced,
+            viaTor: settings.blackthornTor,
+            torSocksProxy: proxy,
+            includeCliVerify: includeCliVerify
+        )
+    }
+
+    func installCLI(settings: AppSettings, torSocket: String?) async {
+        installGen &+= 1
+        let gen = installGen
+        busyOp = "install"
+        errorMessage = nil
+        statusBanner = nil
+        let params = remoteParams(settings: settings, torSocket: torSocket)
+        do {
+            let cli: BlackthornCliInfoDTO = try await CloakFFI.invokeDetached("blackthorn.install_cli", params: params)
+            guard gen == installGen else { return }
+            statusBanner = "Installed \(cli.displayVersion)."
+            await refreshStatus(settings: settings, torRunning: params.torSocksProxy != nil)
+        } catch {
+            guard gen == installGen else { return }
+            errorMessage = error.localizedDescription
+        }
+        if gen == installGen { busyOp = nil }
+    }
+
     func verifyLiveAttestation(settings: AppSettings, torSocket: String?) async {
         verifyGen &+= 1
         let gen = verifyGen
         busyOp = "verify"
         errorMessage = nil
         statusBanner = nil
-        struct Params: Encodable, Sendable {
-            let dataDir: String
-            let securityProfile: String
-            let offlineSessionEnforced: Bool
-            let viaTor: Bool
-            let torSocksProxy: String?
-            let includeCliVerify: Bool
-        }
-        let proxy = torSocket
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .flatMap { $0.isEmpty ? nil : $0 }
-        let torUp = proxy != nil
-        let params = Params(
-            dataDir: dataDir,
-            securityProfile: settings.effectiveSecurityProfile.rawValue,
-            offlineSessionEnforced: settings.offlineSessionEnforced,
-            viaTor: settings.blackthornTor,
-            torSocksProxy: proxy,
-            includeCliVerify: true
-        )
+        let params = remoteParams(settings: settings, torSocket: torSocket, includeCliVerify: !settings.blackthornTor)
         do {
             let bundle: BlackthornAttestationBundleDTO = try await CloakFFI.invokeDetached(
                 "blackthorn.verify_live",
@@ -228,7 +284,7 @@ final class BlackthornStore {
             )
             guard gen == verifyGen else { return }
             statusBanner = bundle.summary
-            await refreshStatus(settings: settings, torRunning: torUp)
+            await refreshStatus(settings: settings, torRunning: params.torSocksProxy != nil)
         } catch {
             guard gen == verifyGen else { return }
             errorMessage = error.localizedDescription
@@ -238,23 +294,109 @@ final class BlackthornStore {
         }
     }
 
+    private struct BridgeParams: Encodable, Sendable {
+        let dataDir: String
+        let securityProfile: String
+        let offlineSessionEnforced: Bool
+        let bridgePort: Int
+        let apiKey: String?
+    }
+
+    private func bridgeParams(settings: AppSettings, apiKey: String? = nil) -> BridgeParams {
+        BridgeParams(
+            dataDir: dataDir,
+            securityProfile: settings.effectiveSecurityProfile.rawValue,
+            offlineSessionEnforced: settings.offlineSessionEnforced,
+            bridgePort: settings.blackthornPort,
+            apiKey: apiKey
+        )
+    }
+
+    func startBridge(settings: AppSettings, torRunning: Bool) async {
+        bridgeGen &+= 1
+        let gen = bridgeGen
+        busyOp = "bridge"
+        errorMessage = nil
+        statusBanner = nil
+        let start = Task<BlackthornBridgeStatusDTO, Error> {
+            let key = try await Task.detached { () throws -> String? in
+                do throws(Keychain.Failure) {
+                    return try ProviderKeychain.blackthorn.key()
+                } catch {
+                    if error.status == errSecItemNotFound { return nil }
+                    throw error
+                }
+            }.value
+            guard gen == bridgeGen else { throw CancellationError() }
+            let params = bridgeParams(settings: settings, apiKey: key)
+            return try await CloakFFI.invokeDetached("blackthorn.start_bridge", params: params)
+        }
+        pendingStart = start
+        defer {
+            if pendingStart == start { pendingStart = nil }
+            if gen == bridgeGen { busyOp = nil }
+        }
+        do {
+            let status = try await start.value
+            guard gen == bridgeGen else { return }
+            statusBanner = "Local bridge connected on 127.0.0.1:\(status.port)."
+            await refreshStatus(settings: settings, torRunning: torRunning)
+        } catch {
+            guard gen == bridgeGen else { return }
+            errorMessage = error is Keychain.Failure
+                ? "Cloak couldn’t read the Blackthorn key. Check Keychain access and try again."
+                : error.localizedDescription
+        }
+    }
+
+    func stopBridge(settings: AppSettings, torRunning: Bool) async {
+        await stopManagedBridge(settings: settings, torRunning: torRunning, silent: false)
+    }
+
+    func stopBridgeAfterKeyChange(settings: AppSettings, torRunning: Bool) async {
+        // The snapshot may predate a launch. The FFI stops only a running child owned by Cloak.
+        await stopManagedBridge(settings: settings, torRunning: torRunning, silent: true)
+    }
+
+    private func stopManagedBridge(settings: AppSettings, torRunning: Bool, silent: Bool) async {
+        bridgeGen &+= 1
+        let gen = bridgeGen
+        busyOp = silent ? "key" : "bridge"
+        errorMessage = nil
+        statusBanner = nil
+        struct StopResult: Decodable, Sendable {
+            let stopped: Bool
+        }
+        let stopError: String?
+        do {
+            // Stop first so an in-flight bridge startup cancels immediately via op_gen bump.
+            let _: StopResult = try await CloakFFI.invokeDetached("blackthorn.stop_bridge")
+            if let pendingStart {
+                _ = await pendingStart.result
+                let _: StopResult = try await CloakFFI.invokeDetached("blackthorn.stop_bridge")
+            }
+            stopError = nil
+        } catch {
+            stopError = error.localizedDescription
+        }
+        guard gen == bridgeGen else { return }
+        if stopError == nil {
+            bridgeProbe = nil
+            if !silent { statusBanner = "Stopped the local Blackthorn bridge." }
+        }
+        await refreshStatus(settings: settings, torRunning: torRunning)
+        guard gen == bridgeGen else { return }
+        if let stopError { errorMessage = stopError }
+        busyOp = nil
+    }
+
     func probeLocalBridge(settings: AppSettings, torRunning: Bool) async {
         probeGen &+= 1
         let gen = probeGen
         busyOp = "probe"
         errorMessage = nil
-        struct Params: Encodable, Sendable {
-            let dataDir: String
-            let securityProfile: String
-            let offlineSessionEnforced: Bool
-            let bridgePort: Int
-        }
-        let params = Params(
-            dataDir: dataDir,
-            securityProfile: settings.effectiveSecurityProfile.rawValue,
-            offlineSessionEnforced: settings.offlineSessionEnforced,
-            bridgePort: settings.blackthornPort
-        )
+        statusBanner = nil
+        let params = bridgeParams(settings: settings)
         do {
             let probe: BlackthornBridgeProbeDTO = try await CloakFFI.invokeDetached(
                 "blackthorn.probe_bridge",
@@ -309,6 +451,7 @@ final class BlackthornStore {
             )
             guard gen == saveGen else { return }
             if let bridgePort {
+                if bridgePort != settings.blackthornPort { bridgeProbe = nil }
                 settings.blackthornPort = bridgePort
             }
             if let selectedModelID {

@@ -197,12 +197,17 @@ export interface BlackthornAttestationBundleDto {
   transparencyReleaseDate: string | null;
   transparencySourceRevision: string | null;
   transparencyModelName: string | null;
+  sigstoreVerified?: boolean;
+  sigstoreSigner?: string | null;
   rekorLogIndex: number | null;
   rekorIntegratedTime: number | null;
   mpcPartyCount: number;
   mpcRosterMatchesPinned: boolean;
   checks: BlackthornVerifyCheckDto[];
   cliChecks: BlackthornVerifyCheckDto[];
+  cliGpuDevice?: string | null;
+  cliDriverVersion?: string | null;
+  cliVbiosVersion?: string | null;
   summary: string;
 }
 export interface BlackthornModelSpecDto {
@@ -240,6 +245,14 @@ export interface BlackthornBridgeProbeDto {
   checkedAt: string;
   detail: string;
 }
+export interface BlackthornBridgeStatusDto {
+  running: boolean;
+  managed: boolean;
+  port: number;
+  pid: number | null;
+  liveModels: string[];
+  lastError: string | null;
+}
 export interface BlackthornStatusSnapshotDto {
   state: {
     revision: number;
@@ -272,6 +285,8 @@ export interface BlackthornStatusSnapshotDto {
     supportsFullAttestation: boolean;
     platformNote: string;
   };
+  bridge?: BlackthornBridgeStatusDto;
+  nativeCliSupported?: boolean;
   knownModels: BlackthornModelSpecDto[];
   hasApiKey: boolean;
   doorPort: number;

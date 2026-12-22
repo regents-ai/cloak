@@ -713,6 +713,7 @@ impl CloakRuntime {
             std::thread::sleep(Duration::from_millis(20));
         }
         shutdown_near_helper();
+        cloak_core::stop_managed_blackthorn_bridge();
     }
 
     fn stop_cloud_chat_turns(&self, only_near: bool) {
@@ -1768,6 +1769,7 @@ fn teardown_restricted_cloud_integrations(app: &AppHandle, runtime: &CloakRuntim
     monerium::abort_pending_oauth();
     if let Some(sb) = app.try_state::<Arc<secrets_broker::SecretsBrokerManager>>() { sb.on_profile_changed(false); }
     cloak_core::visa::stop();
+    cloak_core::stop_managed_blackthorn_bridge();
     runtime.phone_companion.shutdown();
     runtime.regents_account.clear_pending();
 }
@@ -1791,6 +1793,7 @@ async fn teardown_offline_or_local(
     crate::pearl::cancel_active_playground(&runtime.data_dir);
     runtime.tacit.shutdown();
     cloak_core::visa::stop();
+    cloak_core::stop_managed_blackthorn_bridge();
     let _ = runtime.project_agent.clear().await;
     shutdown_near_helper();
     monerium::abort_pending_oauth();
@@ -3647,6 +3650,9 @@ rt_cmds! { async
         if pid == cloak_core::ProviderId::Pearl {
             let _ = cloak_core::clear_pearl_cached_catalog(&rt.data_dir);
             crate::pearl::emit_pearl_state_updated(rt);
+        }
+        if pid == cloak_core::ProviderId::Blackthorn {
+            cloak_core::stop_managed_blackthorn_bridge();
         }
         rt.door_state.invalidate_models_cache(pid.door_route());
         rt.provider_credentials_status()

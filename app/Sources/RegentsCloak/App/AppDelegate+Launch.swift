@@ -377,6 +377,7 @@ extension AppDelegate {
                     Task.detached(priority: .userInitiated) {
                         struct Ignored: Decodable {}
                         let _: Ignored? = try? CloakFFI.invoke("visa.stop")
+                        let _: Ignored? = try? CloakFFI.invoke("blackthorn.stop_bridge")
                         if !effective.allowsAnyCloud {
                             let _: Ignored? = try? CloakFFI.invoke("agent.clear")
                         }
@@ -599,6 +600,7 @@ extension AppDelegate {
                     struct StopReq: Encodable { let dataDir: String; let id: String? }
                     struct Ignored: Decodable {}
                     let _: Ignored? = try? CloakFFI.invoke("visa.stop")
+                    let _: Ignored? = try? CloakFFI.invoke("blackthorn.stop_bridge")
                     let _: Ignored? = try? CloakFFI.invoke(
                         "models.share_stop",
                         params: StopReq(dataDir: shareDir, id: nil)

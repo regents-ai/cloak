@@ -17,6 +17,7 @@ struct BlackthornPane: View {
     @State private var draftsDirty = false
     @State private var receiptSearch = ""
     @State private var showChecks = false
+    @State private var showTerminalSetup = false
     @State private var showAdvanced = false
     @State private var confirmClearReceipts = false
     @State private var copiedCommand: String?
@@ -25,6 +26,7 @@ struct BlackthornPane: View {
     private static let portalURL = URL(string: "https://www.arcium.com/blackthorn/portal")!
     private static let docsURL = URL(string: "https://docs.arcium.com/blackthorn")!
     private static let transparencyURL = URL(string: "https://github.com/arcium-hq/blackthorn-transparency")!
+    private static let cliSourceURL = URL(string: "https://bin.arcium.com/download/blackthorn/latest")!
 
     private var torRunning: Bool {
         supervisor.phase == .running && supervisor.torSocket != nil
@@ -34,23 +36,49 @@ struct BlackthornPane: View {
         settings.effectiveSecurityProfile == .privateCloud && !settings.offlineSessionEnforced
     }
 
+    private var remoteActionsDisabled: Bool {
+        !networkAllowed || (settings.blackthornTor && !torRunning) || store.busyOp != nil
+    }
+
+    private var keyOps: CloudAPIKeyRow.Ops {
+        CloudAPIKeyRow.Ops(
+            id: "blackthorn",
+            label: "Arcium Blackthorn",
+            inlineLabel: false,
+            confirmRemove: false,
+            route: .blackthorn,
+            allowNetwork: networkAllowed,
+            torBlocked: false,
+            chutesE2EE: false,
+            load: { try await ProviderKeychain.blackthorn.has() },
+            save: { key in
+                try await ProviderKeychain.blackthorn.store(key)
+                await store.stopBridgeAfterKeyChange(settings: settings, torRunning: torRunning)
+            },
+            remove: {
+                try await ProviderKeychain.blackthorn.remove()
+                await store.stopBridgeAfterKeyChange(settings: settings, torRunning: torRunning)
+            }
+        )
+    }
+
     private var selectedModelID: String {
-        let saved = settings.compatModel(for: .blackthorn).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !saved.isEmpty {
-            return saved
-        }
-        return store.snapshot?.state.config.selectedModelId ?? "qwen4-35b-a3b-bllm"
+        let saved = settings.compatChatModels[PayProvider.blackthorn.rawValue] ?? store.snapshot?.state.config.selectedModelId
+        let id = saved?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return id.isEmpty ? PayProvider.blackthorn.defaultModelID : id
+    }
+
+    private var liveModelIDs: [String] {
+        guard let snapshot = store.snapshot, snapshot.bridge?.running != false else { return [] }
+        let models = (snapshot.bridge?.liveModels ?? []) + snapshot.state.lastBridgeModels
+        var seen = Set<String>()
+        return models.filter { seen.insert($0).inserted }
     }
 
     private var allModelIDs: [String] {
-        var ids: [String] = []
-        let live = store.snapshot?.state.lastBridgeModels ?? []
-        let known = store.snapshot?.knownModels.map(\.id) ?? ["qwen4-35b-a3b-bllm", "qwen3.8-27b-bllm"]
-        for id in live + known + [selectedModelID] {
-            if !ids.contains(id) {
-                ids.append(id)
-            }
-        }
+        var ids = liveModelIDs
+        if ids.isEmpty { ids = [PayProvider.blackthorn.defaultModelID] }
+        if !ids.contains(selectedModelID) { ids.append(selectedModelID) }
         return ids
     }
 
@@ -73,7 +101,7 @@ struct BlackthornPane: View {
             if settings.blackthornTor && !torRunning {
                 Section {
                     InlineStartTorBanner(
-                        message: "Tor is enabled for Blackthorn attestation checks, and Tor is stopped.",
+                        message: "Start Tor to check Blackthorn’s policy and signatures or download the CLI.",
                         supervisor: supervisor,
                         settings: settings
                     )
@@ -85,20 +113,16 @@ struct BlackthornPane: View {
             }
 
             Section {
-                CloudAPIKeyRow(
-                    ops: .forCompat(
-                        id: "blackthorn",
-                        keychain: .blackthorn,
-                        route: .blackthorn,
-                        label: "Arcium Blackthorn",
-                        allowNetwork: networkAllowed,
-                        torBlocked: false,
-                        chutesE2EE: false
-                    )
-                )
+                LabeledContent("Arcium Blackthorn API Key") {
+                    CloudAPIKeyRow(ops: keyOps)
+                        .disabled(store.busyOp != nil)
+                }
             } footer: {
-                HStack(spacing: 4) {
-                    Text("Kept in macOS Keychain. Get keys and credits in the")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Use a key saved in macOS Keychain or sign in with Blackthorn in Terminal.")
+                    if let bridge = store.snapshot?.bridge, bridge.managed && bridge.running {
+                        Text("Changing the key stops the bridge. Start it again to use the new sign-in.")
+                    }
                     Button("Blackthorn Portal ↗") {
                         pendingExternalURL = Self.portalURL
                     }
@@ -129,6 +153,9 @@ struct BlackthornPane: View {
         .onDisappear {
             store.invalidatePending(clearTransient: true)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .cloakEmergencyLockdown)) { _ in
+            store.invalidatePending(clearTransient: true)
+        }
         .alert("Clear Blackthorn receipt list?", isPresented: $confirmClearReceipts) {
             Button("Clear Receipts", role: .destructive) {
                 Task { await store.clearReceipts(settings: settings, torRunning: torRunning) }
@@ -140,10 +167,11 @@ struct BlackthornPane: View {
     }
 
     private var modelAndBridgeSection: some View {
-        Section("Model & Local Sealing Bridge") {
+        let live = Set(liveModelIDs)
+        return Section("Model & Local Sealing Bridge") {
             SettingsMenuRow(
                 "Model",
-                value: selectedModelID,
+                value: live.contains(selectedModelID) ? "\(selectedModelID) (Live)" : selectedModelID,
                 selection: Binding(
                     get: { selectedModelID },
                     set: { next in
@@ -156,29 +184,132 @@ struct BlackthornPane: View {
                         }
                     }
                 ),
-                note: "Text-only sealed models · 262,144-token context · GPU prefix caching"
+                note: "Test the local bridge to refresh the list of live models.",
+                enabled: store.busyOp == nil
             ) {
                 ForEach(allModelIDs, id: \.self) { id in
-                    Text(verbatim: id).tag(id)
+                    Text(verbatim: live.contains(id) ? "\(id) (Live)" : id).tag(id)
                 }
             }
 
-            Row(
-                "Local bridge",
-                note: store.bridgeProbe?.detail
-                    ?? "Connects to blackthorn serve on 127.0.0.1:\(settings.blackthornPort) for local AES-256-GCM sealing."
-            ) {
+            cliRow
+            bridgeRow
+
+            if !networkAllowed {
+                Text("Blackthorn needs Private Cloud with Offline Session turned off.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = store.errorMessage {
+                Text(verbatim: error)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let note = store.statusBanner {
+                HStack {
+                    Text(verbatim: note)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Dismiss") { store.dismissBanner() }
+                        .controlSize(.small)
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private var cliRow: some View {
+        let installed = store.snapshot?.cli.installed == true
+        let installing = store.busyOp == "install"
+        let supported = store.snapshot?.nativeCliSupported != false
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Blackthorn CLI")
+                Spacer()
+                if installing {
+                    ProgressView().controlSize(.small).accessibilityLabel("Installing Blackthorn CLI")
+                }
+                Button(installing ? "Installing…" : (installed ? "Update CLI" : "Install CLI")) {
+                    Task { await store.installCLI(settings: settings, torSocket: supervisor.torSocket) }
+                }
+                .controlSize(.small)
+                .disabled(remoteActionsDisabled || !supported)
+            }
+            Group {
+                if store.snapshot == nil {
+                    Text(store.errorMessage == nil ? "Checking for the CLI…" : "CLI status unavailable.")
+                } else if let cli = store.snapshot?.cli, cli.installed {
+                    Text(verbatim: "\(cli.displayVersion) installed · ready for local GPU sealing")
+                } else if !supported {
+                    Text("Arcium doesn’t offer a CLI download for this Mac.")
+                } else {
+                    Text("Not installed. Download Arcium’s official CLI into Cloak’s private runtime folder.")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            DownloadSourceLink(url: Self.cliSourceURL)
+                .environment(\.openURL, OpenURLAction { url in
+                    pendingExternalURL = url
+                    return .handled
+                })
+        }
+    }
+
+    private var bridgeRow: some View {
+        let bridge = store.snapshot?.bridge
+        let running = bridge?.running ?? store.bridgeProbe?.reachable ?? false
+        let managed = bridge?.managed == true
+        let changing = store.busyOp == "bridge"
+        let status: String = if store.snapshot == nil {
+            store.errorMessage == nil ? "Checking…" : "Status unavailable"
+        } else if running {
+            managed ? "Running (managed by Cloak)" : "Running (external)"
+        } else {
+            "Offline"
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            AdaptiveSplitRow {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Local bridge")
+                    CalmStatusLabel(status, running ? .ready : .off, truncatable: false)
+                }
+            } trailing: {
                 HStack(spacing: 8) {
-                    if let probe = store.bridgeProbe {
-                        CalmStatusLabel(probe.reachable ? "Reachable" : "Offline", probe.reachable ? .ready : .attention)
+                    if running && managed {
+                        Button(changing ? "Stopping…" : "Stop Bridge", role: .destructive) {
+                            Task { await store.stopBridge(settings: settings, torRunning: torRunning) }
+                        }
+                    } else if !running {
+                        Button(changing ? "Starting…" : "Start Local Bridge") {
+                            Task { await store.startBridge(settings: settings, torRunning: torRunning) }
+                        }
+                        .buttonStyle(.cloakProminent)
+                        .disabled(!networkAllowed || store.snapshot?.cli.installed != true)
                     }
                     Button(store.busyOp == "probe" ? "Checking…" : "Test Bridge") {
                         Task { await store.probeLocalBridge(settings: settings, torRunning: torRunning) }
                     }
-                    .controlSize(.small)
-                    .disabled(!networkAllowed || store.busyOp != nil)
+                    .disabled(!networkAllowed)
+                }
+                .controlSize(.small)
+                .disabled(store.busyOp != nil)
+            }
+            Group {
+                Text(verbatim: "127.0.0.1:\(bridge?.port ?? settings.blackthornPort)")
+                    .monospacedDigit()
+                if let error = bridge?.lastError, !error.isEmpty {
+                    Text(verbatim: error).foregroundStyle(.orange)
+                } else if running && !liveModelIDs.isEmpty {
+                    Text(verbatim: liveModelIDs.joined(separator: " · "))
+                } else if !running && store.snapshot?.cli.installed == false {
+                    Text("Install the CLI to start a bridge, or test one you’re already running.")
                 }
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -186,12 +317,13 @@ struct BlackthornPane: View {
         Section {
             Row(
                 "GPU-only MPC & CC",
-                note: "Cross-checks bt-api.arcium.com/v1/attestation/policy against statement.json "
-                    + "(run `blackthorn verify` for full 11-step cryptographic checks)."
+                note: "Checks the live GPU policy against Arcium’s signed statement, verifies the Fulcio certificate "
+                    + "and checks the Rekor log. The CLI also checks GPU hardware when Tor is off."
             ) {
                 HStack(spacing: 8) {
                     if let att = store.snapshot?.state.lastAttestation {
-                        CalmStatusLabel(att.verified ? "Digest Matched" : "Mismatch", att.verified ? .ready : .attention)
+                        let verified = att.verified && att.isSigstoreVerified
+                        CalmStatusLabel(verified ? "Sigstore Verified" : "Mismatch", verified ? .ready : .attention)
                     }
                     Button(store.busyOp == "verify" ? "Checking…" : "Check Policy") {
                         Task {
@@ -203,23 +335,42 @@ struct BlackthornPane: View {
                     }
                     .buttonStyle(.cloakProminent)
                     .controlSize(.small)
-                    .disabled(!networkAllowed || (settings.blackthornTor && !torRunning) || store.busyOp != nil)
+                    .disabled(remoteActionsDisabled)
                 }
             }
 
-            if let err = store.errorMessage {
-                Text(verbatim: err)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let note = store.statusBanner {
-                Text(verbatim: note)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
             if let att = store.snapshot?.state.lastAttestation {
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Sigstore Fulcio + Rekor") {
+                        if att.isSigstoreVerified {
+                            if let rekor = att.rekorLogIndex {
+                                Text(verbatim: "Verified · Rekor #\(rekor)")
+                            } else {
+                                Text("Verified")
+                            }
+                        } else {
+                            Text("Not verified").foregroundStyle(.orange)
+                        }
+                    }
+                    if att.isSigstoreVerified, let signer = att.sigstoreSigner, !signer.isEmpty {
+                        Text(verbatim: signer)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let device = att.cliGpuDevice {
+                    let hardware = [
+                        device,
+                        att.cliDriverVersion.map { "Driver \($0)" },
+                        att.cliVbiosVersion.map { "VBIOS \($0)" }
+                    ].compactMap { $0 }
+                    LabeledContent("GPU Hardware") {
+                        Text(verbatim: hardware.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 LabeledContent("CPU TEE in trust chain") {
                     Text("None (GPU CC + 3-party MPC only)").foregroundStyle(.secondary)
                 }
@@ -250,37 +401,28 @@ struct BlackthornPane: View {
                     Text(verbatim: "\(att.mpcPartyCount)/3 pinned Ed25519 keys (\(rosterState))")
                         .foregroundStyle(att.mpcRosterMatchesPinned ? Color.secondary : Color.orange)
                 }
-                LabeledContent("Rekor bundle (unverified)") {
-                    let rekorText: String = if !att.transparencyLogged {
-                        "Statement mismatch"
-                    } else if let rekor = att.rekorLogIndex {
-                        "#\(rekor) (metadata only)"
-                    } else {
-                        "Not fetched (run blackthorn verify)"
-                    }
-                    Text(verbatim: rekorText)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                SettingsDisclosureButton(
-                    title: "Checks (\(att.checks.count + att.cliChecks.count))",
-                    isExpanded: $showChecks
-                )
+                let checks = att.checks + att.cliChecks
+                SettingsDisclosureButton(title: "Checks (\(checks.count))", isExpanded: $showChecks)
                 if showChecks {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(att.checks + att.cliChecks) { chk in
+                        ForEach(checks.indices, id: \.self) { index in
+                            let chk = checks[index]
                             HStack(alignment: .top, spacing: 6) {
                                 Image(systemName: chk.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
                                     .foregroundStyle(chk.ok ? .green : .red)
                                     .font(.caption)
+                                    .accessibilityLabel(chk.ok ? "Passed" : "Failed")
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(verbatim: chk.name).font(.caption.weight(.medium))
-                                    Text(verbatim: chk.detail)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                                    if !chk.detail.isEmpty {
+                                        Text(verbatim: chk.detail)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                             }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                     .padding(.vertical, 2)
@@ -306,35 +448,21 @@ struct BlackthornPane: View {
     private var terminalSetupSection: some View {
         let port = settings.blackthornPort
         let serveCmd = port == 8000 ? "blackthorn serve" : "blackthorn serve --port \(port)"
-        let installCmd =
-            "v=$(curl -fsS https://bin.arcium.com/download/blackthorn/latest) && "
-            + "curl -fsSLo blackthorn \"https://bin.arcium.com/download/blackthorn/"
-            + "blackthorn_$(uname -m | sed s/arm64/aarch64/)_macos_$v\" && chmod +x blackthorn"
         let doorPort = settings.doorPort
-        let agentCmd = "export OPENAI_BASE_URL=http://127.0.0.1:\(doorPort)/v1"
-
-        return Section("CLI Bridge & Coding Agents") {
-            LabeledContent("blackthorn CLI") {
-                Text(verbatim: store.snapshot?.cli.installed == true
-                    ? (store.snapshot?.cli.version ?? "Installed")
-                    : "Not detected on PATH")
-                    .foregroundStyle(.secondary)
+        return Section {
+            SettingsDisclosureButton(title: "CLI Bridge & Coding Agents", isExpanded: $showTerminalSetup)
+            if showTerminalSetup {
+                commandWellRow(
+                    label: "Sign in and run a bridge with Blackthorn on your PATH",
+                    command: "blackthorn login && \(serveCmd)",
+                    key: "serve"
+                )
+                commandWellRow(
+                    label: "Connect coding agents to Cloak Incognito",
+                    command: "export OPENAI_BASE_URL=http://127.0.0.1:\(doorPort)/v1",
+                    key: "agent"
+                )
             }
-            commandWellRow(
-                label: "1. Install CLI",
-                command: installCmd,
-                key: "install"
-            )
-            commandWellRow(
-                label: "2. Log in & run local sealing bridge",
-                command: "blackthorn login && \(serveCmd)",
-                key: "serve"
-            )
-            commandWellRow(
-                label: "3. Point coding agents at Cloak Incognito",
-                command: agentCmd,
-                key: "agent"
-            )
         }
     }
 
@@ -343,7 +471,6 @@ struct BlackthornPane: View {
             SettingsDisclosureButton(title: "Bridge Port, Spend Caps & Receipts", isExpanded: $showAdvanced)
             if showAdvanced {
                 Toggle(
-                    "Route policy checks over Tor",
                     isOn: Binding(
                         get: { settings.blackthornTor },
                         set: { next in
@@ -356,7 +483,15 @@ struct BlackthornPane: View {
                             }
                         }
                     )
-                )
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Use Tor for Blackthorn checks and downloads")
+                        Text("Remote policy checks, Sigstore checks and CLI downloads use Tor. Cloak skips local CLI hardware checks.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 .disabled(store.busyOp != nil)
                 Toggle(
                     isOn: Binding(
@@ -373,8 +508,8 @@ struct BlackthornPane: View {
                     )
                 ) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Require policy digest check (readiness)")
-                        Text("Flags readiness when the live GPU-CC policy and statement.json cross-check have not passed.")
+                        Text("Require verified attestation for readiness")
+                        Text("Include the last attestation result when checking whether Blackthorn is ready.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -386,7 +521,7 @@ struct BlackthornPane: View {
                         .frame(width: 96)
                         .onChange(of: portDraft) { _, _ in draftsDirty = true }
                 }
-                LabeledContent("Daily local cap (USD, readiness; 0 = off)") {
+                LabeledContent("Daily cap for readiness (USD, 0 = off)") {
                     TextField("10.00", text: $dailyCapDraft)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 96)
@@ -446,6 +581,7 @@ struct BlackthornPane: View {
                             confirmClearReceipts = true
                         }
                         .controlSize(.small)
+                        .disabled(store.busyOp != nil)
                     }
                 }
             }
@@ -462,6 +598,7 @@ struct BlackthornPane: View {
                     copiedCommand = key
                 }
                 .controlSize(.mini)
+                .accessibilityLabel(copiedCommand == key ? "Copied \(label)" : "Copy \(label)")
             }
             Text(verbatim: "$ \(command)")
                 .font(.caption.monospaced())

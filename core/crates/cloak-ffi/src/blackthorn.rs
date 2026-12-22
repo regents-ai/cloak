@@ -1,16 +1,20 @@
 //! Modular FFI dispatcher for Arcium Blackthorn (`blackthorn.*` ops).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use cloak_core::blackthorn::{
     self, BlackthornMcpDispatchContext, BlackthornReceiptRecord, blackthorn_active_spend_summary,
-    clear_blackthorn_receipts_preserving_spend, detect_blackthorn_cli,
-    dispatch_blackthorn_mcp_tool, evaluate_blackthorn_readiness,
-    fetch_and_verify_blackthorn_attestation, known_blackthorn_models, load_blackthorn_state,
-    mutate_blackthorn_state, probe_blackthorn_bridge, record_blackthorn_receipt,
-    run_blackthorn_cli_verify, validate_blackthorn_port,
+    blackthorn_bridge_status, blackthorn_cli_platform_asset,
+    clear_blackthorn_receipts_preserving_spend, detect_blackthorn_cli_in,
+    dispatch_blackthorn_mcp_tool, enforce_blackthorn_network_allowed,
+    evaluate_blackthorn_readiness, fetch_and_verify_blackthorn_attestation, install_blackthorn_cli,
+    known_blackthorn_models, load_blackthorn_state, mutate_blackthorn_state,
+    probe_blackthorn_bridge, record_blackthorn_bridge_probe, record_blackthorn_receipt,
+    run_blackthorn_cli_verify_in, start_managed_blackthorn_bridge, stop_managed_blackthorn_bridge,
+    validate_blackthorn_port,
 };
+use cloak_core::credentials::WalletSigningKey;
 use cloak_core::security_profile::SecurityProfile;
 use serde_json::{Value, json};
 
@@ -25,6 +29,17 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("blackthorn ffi tokio runtime")
     })
+}
+
+fn effective_tor(data_dir: &Path, via_tor: bool) -> FfiResult<bool> {
+    let persisted = load_blackthorn_state(data_dir).config.via_tor_attestation;
+    if persisted && !via_tor {
+        return Err(FfiError::new(
+            "blackthorn_tor_downgrade_blocked",
+            "Tor is enabled for Blackthorn. Direct HTTPS is blocked.",
+        ));
+    }
+    Ok(via_tor || persisted)
 }
 
 pub(crate) fn dispatch(
@@ -54,11 +69,13 @@ pub(crate) fn dispatch(
                 tor_running: p.tor_running,
             };
             let readiness = evaluate_blackthorn_readiness(&ctx, &state, now);
-            let cli = detect_blackthorn_cli();
+            let cli = detect_blackthorn_cli_in(Some(&p.data_dir));
             val(json!({
                 "state": state,
                 "spend": spend,
                 "cli": cli,
+                "bridge": blackthorn_bridge_status(&p.data_dir, state.config.bridge_port),
+                "nativeCliSupported": blackthorn_cli_platform_asset().is_some(),
                 "knownModels": known_blackthorn_models(),
                 "readiness": readiness,
             }))
@@ -73,9 +90,16 @@ pub(crate) fn dispatch(
                 #[serde(default)] daily_spend_cap_micro_usd: Option<u64>,
                 #[serde(default)] per_request_cap_micro_usd: Option<u64>
             );
+            let mut port_changed = false;
             let next = mutate_blackthorn_state(&p.data_dir, |st| {
                 if let Some(port) = p.bridge_port {
-                    st.config.bridge_port = validate_blackthorn_port(port)?;
+                    let port = validate_blackthorn_port(port)?;
+                    port_changed = st.config.bridge_port != port;
+                    if port_changed {
+                        st.config.bridge_port = port;
+                        st.last_bridge_models.clear();
+                        st.last_bridge_checked_at = None;
+                    }
                 }
                 if let Some(model) = p.selected_model_id {
                     let trimmed = model.trim();
@@ -98,7 +122,31 @@ pub(crate) fn dispatch(
                 Ok(())
             })
             .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            if port_changed {
+                stop_managed_blackthorn_bridge();
+            }
             val(next)
+        }
+        "blackthorn.install_cli" => {
+            let p = ffi_params!(params;
+                data_dir: PathBuf,
+                security_profile: SecurityProfile,
+                #[serde(default)] offline_session_enforced: bool,
+                #[serde(default)] via_tor: bool,
+                #[serde(default)] tor_socks_proxy: Option<String>
+            );
+            let effective_tor = effective_tor(&p.data_dir, p.via_tor)?;
+            let (profile, offline) = clamp_policy(p.security_profile, p.offline_session_enforced);
+            let cli = runtime()
+                .block_on(install_blackthorn_cli(
+                    &p.data_dir,
+                    profile,
+                    offline,
+                    effective_tor,
+                    p.tor_socks_proxy.as_deref(),
+                ))
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            val(cli)
         }
         "blackthorn.verify_live" => {
             let p = ffi_params!(params;
@@ -109,14 +157,7 @@ pub(crate) fn dispatch(
                 #[serde(default)] tor_socks_proxy: Option<String>,
                 #[serde(default)] include_cli_verify: bool
             );
-            let persisted = load_blackthorn_state(&p.data_dir);
-            if persisted.config.via_tor_attestation && !p.via_tor {
-                return Err(FfiError::new(
-                    "blackthorn_tor_downgrade_blocked",
-                    "Blackthorn Tor routing is enabled; refusing to downgrade to direct HTTPS.",
-                ));
-            }
-            let effective_tor = p.via_tor || persisted.config.via_tor_attestation;
+            let effective_tor = effective_tor(&p.data_dir, p.via_tor)?;
             let (profile, offline) = clamp_policy(p.security_profile, p.offline_session_enforced);
             let mut bundle = runtime()
                 .block_on(fetch_and_verify_blackthorn_attestation(
@@ -145,12 +186,25 @@ pub(crate) fn dispatch(
             }
             // Skip invoking external `blackthorn` CLI when Tor is enabled so it
             // can never open a direct clearnet connection bypassing Tor.
-            if p.include_cli_verify
-                && !effective_tor
-                && !mid_tor
-                && let Ok(cli_checks) = run_blackthorn_cli_verify(mid_profile, mid_offline)
-            {
-                bundle.cli_checks = cli_checks;
+            if p.include_cli_verify && !effective_tor && !mid_tor {
+                match run_blackthorn_cli_verify_in(Some(&p.data_dir), mid_profile, mid_offline) {
+                    Ok(report) => {
+                        bundle.cli_checks = report.checks;
+                        bundle.cli_gpu_device = report.gpu_device_name;
+                        bundle.cli_driver_version = report.driver_version;
+                        bundle.cli_vbios_version = report.vbios_version;
+                        bundle.verified &= report.verified;
+                        if !report.verified {
+                            bundle.summary = "Blackthorn GPU verification failed.".into();
+                        }
+                    }
+                    Err(blackthorn::BlackthornError::InvalidConfig(_)) => {}
+                    Err(err) => {
+                        bundle.verified = false;
+                        let detail = cloak_core::redact_and_truncate_line(&err.to_string(), 256);
+                        bundle.summary = format!("GPU verification did not finish. {detail}");
+                    }
+                }
             }
             let (post_profile, post_offline) =
                 clamp_policy(p.security_profile, p.offline_session_enforced);
@@ -166,12 +220,40 @@ pub(crate) fn dispatch(
                     "Blackthorn check cancelled before saving after posture changed.",
                 ));
             }
-            let saved = bundle.clone();
-            let _ = mutate_blackthorn_state(&p.data_dir, |st| {
-                st.last_attestation = Some(saved);
+            mutate_blackthorn_state(&p.data_dir, |st| {
+                st.last_attestation = Some(bundle.clone());
                 Ok(())
-            });
+            })
+            .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
             val(bundle)
+        }
+        "blackthorn.start_bridge" => {
+            let p = ffi_params!(params;
+                data_dir: PathBuf,
+                security_profile: SecurityProfile,
+                #[serde(default)] offline_session_enforced: bool,
+                #[serde(default)] bridge_port: Option<u16>,
+                #[serde(default)] api_key: Option<String>
+            );
+            let key_opt = p.api_key.map(WalletSigningKey::new).and_then(|key| {
+                let trimmed = key.trim();
+                (!trimmed.is_empty()).then(|| WalletSigningKey::new(trimmed.to_owned()))
+            });
+            let port = p
+                .bridge_port
+                .unwrap_or_else(|| load_blackthorn_state(&p.data_dir).config.bridge_port);
+            let check_allowed = || {
+                let (profile, offline) =
+                    clamp_policy(p.security_profile, p.offline_session_enforced);
+                enforce_blackthorn_network_allowed(profile, offline)
+            };
+            let status = start_managed_blackthorn_bridge(&p.data_dir, port, key_opt, check_allowed)
+                .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            val(status)
+        }
+        "blackthorn.stop_bridge" => {
+            stop_managed_blackthorn_bridge();
+            Ok(json!({ "stopped": true }))
         }
         "blackthorn.probe_bridge" => {
             let p = ffi_params!(params;
@@ -186,13 +268,23 @@ pub(crate) fn dispatch(
             let probe = runtime()
                 .block_on(probe_blackthorn_bridge(profile, offline, port))
                 .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
-            let models_copy = probe.models.clone();
-            let checked_copy = probe.checked_at.clone();
-            let _ = mutate_blackthorn_state(&p.data_dir, |st| {
-                st.last_bridge_models = models_copy;
-                st.last_bridge_checked_at = Some(checked_copy);
+            mutate_blackthorn_state(&p.data_dir, |st| {
+                if st.config.bridge_port != state.config.bridge_port {
+                    return Err(blackthorn::BlackthornError::InvalidConfig(
+                        "Blackthorn bridge port changed during the check.".into(),
+                    ));
+                }
+                st.last_bridge_models.clone_from(&probe.models);
+                st.last_bridge_checked_at = Some(probe.checked_at.clone());
                 Ok(())
-            });
+            })
+            .map_err(|e| FfiError::new(e.code(), e.to_string()))?;
+            record_blackthorn_bridge_probe(
+                &p.data_dir,
+                port,
+                probe.reachable,
+                probe.models.clone(),
+            );
             val(probe)
         }
         "blackthorn.record_receipt" => {
