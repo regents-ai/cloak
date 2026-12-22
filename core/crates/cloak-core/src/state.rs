@@ -264,6 +264,8 @@ pub struct CloakConfig {
     pub default_model: String,
     pub smart_auto_failover: bool,
     #[serde(default)] pub smart_private_preset: SmartPrivatePreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_backup_plan: Option<CloudBackupPlan>,
     pub private_words: String,
     pub spend_policy: SpendPolicy,
     #[serde(default)] pub local_server_url: Option<String>,
@@ -365,6 +367,56 @@ pub enum VenicePays { #[default] Wallet, Key }
 #[serde(rename_all = "camelCase")]
 pub enum SmartPrivatePreset { Fast, #[default] Coding, Reasoning }
 
+impl SmartPrivatePreset {
+    pub const fn backup_routes(self) -> [DoorRoute; 4] {
+        use DoorRoute::{Near, Tempo, Venice, Zkapi};
+        match self {
+            Self::Fast => [Near, Venice, Tempo, Zkapi],
+            Self::Coding => [Near, Tempo, Venice, Zkapi],
+            Self::Reasoning => [Zkapi, Near, Tempo, Venice],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CloudBackup {
+    pub route: DoorRoute,
+    pub weight: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CloudBackupPlan {
+    pub tiers: [Vec<CloudBackup>; 2],
+    pub weighted: [bool; 2],
+}
+
+impl From<SmartPrivatePreset> for CloudBackupPlan {
+    fn from(preset: SmartPrivatePreset) -> Self {
+        let [a, b, c, d] = preset.backup_routes().map(|route| CloudBackup { route, weight: 1 });
+        Self { tiers: [vec![a, b], vec![c, d]], weighted: [false; 2] }
+    }
+}
+
+impl Default for CloudBackupPlan {
+    fn default() -> Self {
+        SmartPrivatePreset::default().into()
+    }
+}
+
+impl CloudBackupPlan {
+    pub fn is_valid(&self) -> bool {
+        let mut expected = SmartPrivatePreset::default().backup_routes().to_vec();
+        for item in self.tiers.iter().flatten() {
+            let Some(index) = expected.iter().position(|&route| route == item.route) else { return false };
+            if !(1..=5).contains(&item.weight) {
+                return false;
+            }
+            expected.swap_remove(index);
+        }
+        expected.is_empty()
+    }
+}
+
 fn default_quick_bar_shortcut() -> Option<String> { Some("Alt+Space".to_string()) }
 fn default_true_flag() -> bool { true }
 fn default_blackthorn_port() -> u16 { crate::blackthorn::BLACKTHORN_DEFAULT_PORT }
@@ -394,7 +446,7 @@ impl Default for CloakConfig {
             firewall_snapshot: FirewallSettingsSnapshot::fresh_defaults(),
             door_port: DEFAULT_DOOR_PORT, door_paused: false,
             default_route: DoorRoute::Local, default_model: "cloak-local".into(),
-            smart_auto_failover: false, smart_private_preset: SmartPrivatePreset::Coding,
+            smart_auto_failover: false, smart_private_preset: SmartPrivatePreset::Coding, cloud_backup_plan: None,
             private_words: String::new(), spend_policy: SpendPolicy::enabled_defaults(),
             local_server_url: None, local_voice_auto_speak: false, local_use_downloaded_voice: false,
             neural_pii: false, welcomed: false, completed_coding_agent_quickstart: false,
@@ -433,6 +485,10 @@ macro_rules! set_opt {
 }
 
 impl CloakConfig {
+    pub fn cloud_backups(&self) -> CloudBackupPlan {
+        self.cloud_backup_plan.as_ref().filter(|p| p.is_valid()).cloned().unwrap_or_else(|| self.smart_private_preset.into())
+    }
+
     pub fn default_path() -> PathBuf {
         storage::default_data_dir().join("config.json")
     }

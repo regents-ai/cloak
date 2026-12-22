@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use cloak_core::cloud_usage::{CloudActivityEvent, CloudFundingKind, CloudSpendAnalytics};
 use cloak_core::security_profile::{DoorRoute, SecurityProfile};
+use cloak_core::state::CloudBackupPlan;
 use cloak_core::{
     ContextPermissionScope, CoverLiveState, FirewallRewriteMode, ParanoidStatusSnapshot,
 };
@@ -532,7 +533,7 @@ pub const DOOR_GATEWAY_POLICY_VERSION: u32 = 1;
 pub const MIN_DOOR_PORT: u16 = 1024;
 pub const MAX_DOOR_PORT: u16 = u16::MAX;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DoorGatewayPolicy {
     pub version: u32,
@@ -541,6 +542,8 @@ pub struct DoorGatewayPolicy {
     pub neural_pii_enabled: bool,
     pub cover_traffic: bool,
     pub rewrite_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_backups: Option<(bool, CloudBackupPlan)>,
 }
 
 impl Default for DoorGatewayPolicy {
@@ -552,6 +555,7 @@ impl Default for DoorGatewayPolicy {
             neural_pii_enabled: false,
             cover_traffic: true,
             rewrite_enabled: true,
+            cloud_backups: None,
         }
     }
 }

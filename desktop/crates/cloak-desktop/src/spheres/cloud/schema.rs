@@ -5,9 +5,9 @@ pub use cloak_core::blackthorn::BLACKTHORN_PINNED_MPC_PARTIES;
 use cloak_core::hyperv_guest::zkapi_supported_on_platform;
 use cloak_core::provider_catalog::{CatalogModelEntry, SignedCatalog};
 use cloak_core::provider_registry::{
-    AccountLinkage, CancellationSemantics, CloudPrivacyTag, EvaluatedPrivacyTaxonomy,
-    EvaluatedProviderMode, ExecutionLocation, PlaintextAccess, PrivacyTagMeta, ProviderDefinition,
-    ProviderRegistry, RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
+    AccountLinkage, CancellationSemantics, EvaluatedPrivacyTaxonomy, EvaluatedProviderMode,
+    ExecutionLocation, PlaintextAccess, PrivacyTagMeta, ProviderDefinition, ProviderRegistry,
+    RuntimePrivacyContext, TorSupportPolicy, VerificationStatus,
 };
 use cloak_core::security_profile::{DoorRoute, PlatformKind, SecurityProfile};
 
@@ -401,17 +401,6 @@ pub fn tag_accent_hex(meta: &PrivacyTagMeta, dark: bool) -> u32 {
         &meta.light_hex
     };
     u32::from_str_radix(raw.trim_start_matches('#'), 16).unwrap_or(0x6B7280)
-}
-
-pub const fn tag_marker(tag: CloudPrivacyTag) -> &'static str {
-    match tag {
-        CloudPrivacyTag::Unlinkable => "[U]",
-        CloudPrivacyTag::AnonNet => "[N]",
-        CloudPrivacyTag::E2ee => "[E]",
-        CloudPrivacyTag::Attested => "[A]",
-        CloudPrivacyTag::Zdr => "[Z]",
-        CloudPrivacyTag::Standard => "[S]",
-    }
 }
 
 pub const fn execution_location_label(loc: ExecutionLocation) -> &'static str {

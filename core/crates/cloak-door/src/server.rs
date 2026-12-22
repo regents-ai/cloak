@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use chrono::{DateTime, Utc};
+use cloak_core::state::CloudBackupPlan;
 use cloak_core::{
     ActivityEntryDto, CloakConfig, ConnectedAppDto, ConnectedAppPolicy, ConnectedAppRecord,
     ContextPermissionScope, CreatedAppResponse, DoorConnectionCheck, DoorRoute, NeuralSpanDetector,
@@ -367,11 +368,28 @@ struct DoorInner {
     spend_ledger: SpendLedger, redaction_maps: SessionLruMap<RedactionMap>, activity: VecDeque<ActivityEntryDto>,
     routing_events: VecDeque<DoorRoutingEvent>,
     models_cache: HashMap<DoorRoute, (Instant, Vec<u8>)>, provider_health: ProviderHealth, boxes: HashMap<Uuid, AgentBox>,
+    backup_sessions: SessionLruMap<Option<(Instant, u64)>>,
+    next_backup_session: u64,
     memories: SessionLruMap<Arc<tokio::sync::Mutex<Memory>>>, live_paranoid_readiness: LiveParanoidReadiness,
     internal_agent_fingerprints: Vec<[u8; 32]>,
 }
 
 impl DoorInner {
+    // Model listings and connection probes can inspect an existing session but
+    // must not advance the weighted rotation or keep idle conversations alive.
+    fn backup_session(&mut self, key: &SessionKey, completion: bool, now: Instant) -> u64 {
+        let active = self.backup_sessions.get(key).copied().flatten()
+            .filter(|(last, _)| now.saturating_duration_since(*last) < Duration::from_secs(300));
+        let slot = active.map_or(self.next_backup_session, |(_, slot)| slot);
+        if completion {
+            if active.is_none() {
+                self.next_backup_session = slot.wrapping_add(1);
+            }
+            *self.backup_sessions.touch(key) = Some((now, slot));
+        }
+        slot
+    }
+
     fn touch_redaction_map(&mut self, key: &SessionKey) -> &mut RedactionMap { self.redaction_maps.touch(key) }
     fn touch_memory(&mut self, key: &SessionKey) -> Arc<tokio::sync::Mutex<Memory>> { Arc::clone(self.memories.touch(key)) }
 }
@@ -401,6 +419,7 @@ impl DoorState {
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
                 routing_events: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
                 models_cache: HashMap::new(),
+                backup_sessions: SessionLruMap::default(), next_backup_session: 0,
                 provider_health: ProviderHealth::default(), boxes: HashMap::new(), memories: SessionLruMap::default(),
                 live_paranoid_readiness: LiveParanoidReadiness::default(),
                 internal_agent_fingerprints: Vec::new(),
@@ -469,6 +488,25 @@ impl DoorState {
         token
     }
     pub fn config(&self) -> CloakConfig { self.lock_inner().config.clone() }
+    pub fn cloud_backup_plan(&self) -> (bool, CloudBackupPlan) {
+        let g = self.lock_inner();
+        (g.config.smart_auto_failover, g.config.cloud_backups())
+    }
+    pub fn set_cloud_backup_plan(&self, expected: &(bool, CloudBackupPlan), next: (bool, CloudBackupPlan)) -> bool {
+        let mut g = self.lock_inner();
+        let c = &mut g.config;
+        if !next.1.is_valid() || c.offline_session_enforced || c.paranoid_mode_enabled
+            || c.effective_security_profile() != cloak_core::SecurityProfile::PrivateCloud
+            || (c.smart_auto_failover, c.cloud_backups()) != *expected
+        {
+            return false;
+        }
+        c.smart_auto_failover = next.0;
+        c.cloud_backup_plan = Some(next.1);
+        g.backup_sessions = SessionLruMap::default();
+        g.next_backup_session = 0;
+        true
+    }
     pub fn update_config(&self, f: impl FnOnce(&mut CloakConfig)) -> CloakConfig {
         let mut g = self.lock_inner();
         let paused = g.config.door_paused;
@@ -867,12 +905,15 @@ fn effective_model(
         ));
     }
     if let Some(f) = forced {
-        if listed(&f) { return Ok(f.into()); }
-        if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi | DoorRoute::BoundlessX402) {
-            return Err(DoorFailure::not_found(
-                "model_not_found", format!("Pinned model '{f}' is not offered by {}.", route.provider_name()),
-            ));
-        }
+        return listed(&f).then(|| f.into()).ok_or_else(|| {
+            DoorFailure::not_found(
+                "model_not_found",
+                format!(
+                    "Pinned model '{f}' is not offered by {}.",
+                    route.provider_name()
+                ),
+            )
+        });
     }
     if listed(&asked) { return Ok(asked.into()); }
     if matches!(route, DoorRoute::Tempo | DoorRoute::Zkapi) {
@@ -1175,15 +1216,15 @@ impl AdmittedApp {
 }
 
 fn admit_request(state: &DoorState, headers: &HeaderMap, side: Side) -> Result<AdmittedApp, DoorFailure> {
-    admit_request_scoped(state, headers, side, true, false)
+    admit_request_scoped(state, headers, side, true, None)
 }
 
 fn admit_request_with_usage(state: &DoorState, headers: &HeaderMap, side: Side, count_usage: bool) -> Result<AdmittedApp, DoorFailure> {
-    admit_request_scoped(state, headers, side, count_usage, false)
+    admit_request_scoped(state, headers, side, count_usage, None)
 }
 
 fn admit_request_scoped(
-    state: &DoorState, headers: &HeaderMap, side: Side, count_usage: bool, allow_internal_project_agent: bool,
+    state: &DoorState, headers: &HeaderMap, side: Side, count_usage: bool, completion: Option<WireFormat>,
 ) -> Result<AdmittedApp, DoorFailure> {
     check_browser_origin(headers)?;
     let presented = extract_bearer_or_api_key(headers)?;
@@ -1198,7 +1239,7 @@ fn admit_request_scoped(
         let fp = hash_api_key(&presented);
         let ok_fp = g.internal_agent_fingerprints.iter().any(|expected| constant_time_eq(expected, &fp));
         let wants = header_str(headers, "x-cloak-agent-policy").is_some_and(|v| v.eq_ignore_ascii_case("project_agent"));
-        return (ok_fp && allow_internal_project_agent && wants)
+        return (ok_fp && completion == Some(WireFormat::Responses) && wants)
             .then(|| AdmittedApp::agent(Uuid::nil(), "Cloak Agent", DoorRoute::Local))
             .ok_or_else(DoorFailure::unauthorized);
     }
@@ -1225,35 +1266,22 @@ fn admit_request_scoped(
         trace.log_stage("blocked", &err, Vec::new(), "This app is paused.".into());
         return Err(err);
     }
-    let default_route = g.config.default_route;
     let app = &mut g.apps[idx];
     if count_usage {
         app.requests = app.requests.saturating_add(1);
         app.last_used = Some(Utc::now());
     }
     let (id, name, policy) = (app.id, app.name.clone(), app.policy.clone());
-    let (primary, candidates) = if policy.local_only {
-        (DoorRoute::Local, vec![DoorRoute::Local])
-    } else {
-        let primary = policy.route.unwrap_or(default_route);
-        if matches!(primary, DoorRoute::OrbioIncognito | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey) {
-            (primary, vec![primary])
-        } else {
-            let failover = if g.config.smart_auto_failover {
-                g.provider_health.failover(primary, g.config.smart_private_preset, g.config.effective_security_profile(), Instant::now())
-            } else { Vec::new() };
-            let mut cands = vec![primary];
-            for r in policy.allowed_alternatives.iter().copied().chain(failover) {
-                if !matches!(r, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey) && !cands.contains(&r) {
-                    cands.push(r);
-                }
-            }
-            (primary, cands)
-        }
-    };
     let eff = g.config.effective_door_model(policy.project_id);
     let model_override = [policy.model_override.as_deref(), Some(eff.as_str())]
         .into_iter().flatten().map(str::trim).find(|m| !m.is_empty()).map(str::to_string);
+    let now = Instant::now();
+    let slot = if g.config.smart_auto_failover && policy.route.is_none() && !policy.local_only && model_override.is_none() {
+        g.backup_session(&(id, extract_session_id(headers)), completion.is_some(), now)
+    } else {
+        0
+    };
+    let (primary, candidates) = g.provider_health.connected_app_candidates(&g.config, &policy, model_override.is_some(), slot, now);
     Ok(AdmittedApp {
         id, revision: Some(g.revision(id)), name, agent: false, primary, candidates, model_override,
         project_id: policy.project_id, app_daily_limit: policy.daily_limit_micro_usd,
@@ -1987,7 +2015,7 @@ async fn run_completion_inner(
     state: DoorState, headers: HeaderMap, body: Body, wire: WireFormat, side: Side,
 ) -> Result<Response, DoorFailure> {
     let (started, anthropic, endpoint) = (Instant::now(), wire.is_anthropic(), wire.endpoint());
-    let mut admitted = admit_request_scoped(&state, &headers, side, true, wire == WireFormat::Responses)?;
+    let mut admitted = admit_request_scoped(&state, &headers, side, true, Some(wire))?;
     let boundless_base = admitted.primary == DoorRoute::BoundlessX402;
     if (boundless_base || requests_boundless_base(&headers)) && (
         !boundless_base || !matches!(wire, WireFormat::ChatCompletions) || admitted.agent || state.boundless.is_none()

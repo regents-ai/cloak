@@ -18,7 +18,7 @@ use cloak_core::provider_registry::{CloudPrivacyTag, RuntimePrivacyContext};
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::read_bounded_regular_file_if_present;
 use cloak_desktop_service::{ServiceSnapshot, TurnNearProof};
-use cloak_ui_kit::{TierStrategy, WindowStore};
+use cloak_ui_kit::WindowStore;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, Subscription, Window};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -289,13 +289,8 @@ default_struct! {
     pub oauth_status: HashMap<CloudProviderKey, StampedNote>,
     pub og_mode: OpenGradientTab = OpenGradientTab::PrivateOhttp,
     pub og_settlement_private: bool = true,
-    pub waterfall_tier_strategies: [TierStrategy; 4] = [
-        TierStrategy::Priority,
-        TierStrategy::Priority,
-        TierStrategy::WeightedRoundRobin,
-        TierStrategy::FailoverOnly,
-    ],
-    pub waterfall_expanded: bool = true,
+    pub backup_save: AsyncSlot,
+    pub backup_error: Option<StampedNote>,
     pub surplus_require_zdr: bool = true,
     pub surplus_permit2_cap_micro_usd: u64 = 25_000_000,
     pub openrouter_require_zdr: bool = true,
@@ -562,6 +557,8 @@ impl CloudUiState {
         self.vault_scan.cancel();
         self.csv_export_op.cancel();
         self.near_traces_slot.cancel();
+        self.backup_save.cancel();
+        self.backup_error = None;
         if let Some(slot) = self.pending_vault_passphrase.take()
             && let Ok(mut g) = slot.lock()
         {
@@ -627,6 +624,7 @@ impl CloudUiState {
             &self.bridge_status_note,
             &self.malibu_agent_route_note,
             &self.status_notice,
+            &self.backup_error,
         ];
         self.provider_health
             .values()
@@ -704,6 +702,7 @@ impl CloudUiState {
         if clear || changed {
             self.abort_in_flight_network_ops();
             self.near_traces_slot.cancel();
+            self.backup_save.cancel();
             self.clear_blackthorn_checks();
             self.near_exports = None;
         }
@@ -746,6 +745,7 @@ impl CloudUiState {
             &mut self.bridge_status_note,
             &mut self.malibu_agent_route_note,
             &mut self.status_notice,
+            &mut self.backup_error,
         ] {
             slot.take_if(|n| stamp.invalidates(n.stamp));
         }
@@ -756,6 +756,8 @@ impl CloudUiState {
         self.abort_in_flight_network_ops();
         self.csv_export_op.cancel();
         self.near_traces_slot.cancel();
+        self.backup_save.cancel();
+        self.backup_error = None;
         self.status_notice = None;
     }
 

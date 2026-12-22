@@ -37,6 +37,7 @@ impl DoorInner {
         self.app_revisions.remove(&id);
         self.redaction_maps.remove_app(id);
         self.memories.remove_app(id);
+        self.backup_sessions.remove_app(id);
     }
     pub(super) fn revision(&mut self, id: Uuid) -> Uuid {
         *self.app_revisions.entry(id).or_insert_with(|| watch::channel(Uuid::new_v4()).0).borrow()

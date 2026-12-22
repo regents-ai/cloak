@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Set backup providers for unpinned Connected Apps in Cloud. Priority and weighted order follow the saved tiers and provider cooldowns. Pinned apps keep their chosen provider and model.
 - Keep daily, monthly and per-request limits visible while editing Connected App spending.
 - MCP Hub opens setup and import forms in view, focuses pasted JSON, and lets the desktop import selected servers into its own profile. Attached read-only profiles stay protected.
 - Nanocode finishes stopping its worker even when the window or task that requested Stop closes. A second Stop waits for the same run.

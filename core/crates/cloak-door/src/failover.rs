@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
-use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
+use cloak_core::{CloakConfig, ConnectedAppPolicy, DoorRoute, SecurityProfile, SmartPrivatePreset};
 use serde::{Deserialize, Serialize};
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
@@ -13,11 +13,7 @@ const EXTENDED_ROUTES: [DoorRoute; 11] = [
 ];
 
 const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {
-    match preset {
-        SmartPrivatePreset::Fast => [DoorRoute::Near, DoorRoute::Venice, DoorRoute::Tempo, DoorRoute::Zkapi],
-        SmartPrivatePreset::Coding => [DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice, DoorRoute::Zkapi],
-        SmartPrivatePreset::Reasoning => [DoorRoute::Zkapi, DoorRoute::Near, DoorRoute::Tempo, DoorRoute::Venice],
-    }
+    preset.backup_routes()
 }
 
 fn preferred_order(preset: SmartPrivatePreset) -> impl Iterator<Item = DoorRoute> {
@@ -27,7 +23,7 @@ fn preferred_order(preset: SmartPrivatePreset) -> impl Iterator<Item = DoorRoute
 const fn no_auto_failover(route: DoorRoute) -> bool {
     matches!(
         route,
-        DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn
+        DoorRoute::Pearl | DoorRoute::Antseed | DoorRoute::Blackthorn | DoorRoute::OrbioIncognito
             | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
     )
 }
@@ -275,14 +271,73 @@ impl ProviderHealth {
         self.plan_for_model(preset, profile, None, ready, now)
     }
     pub fn failover(&self, primary: DoorRoute, preset: SmartPrivatePreset, profile: SecurityProfile, now: Instant) -> Vec<DoorRoute> {
-        // OrbioIncognito, Pearl, Antseed, and Blackthorn must never silently fall over.
-        if !primary.is_cloud() || primary == DoorRoute::OrbioIncognito || no_auto_failover(primary) {
+        if !primary.is_cloud() || no_auto_failover(primary) {
             return Vec::new();
         }
         let core = core_preset_order(preset);
         let mut routes = self.plan(preset, profile, |r| core.contains(&r), now);
         routes.retain(|&r| r != primary);
         routes
+    }
+
+    /// The app's own alternatives precede optional backups. Selection happens before
+    /// dispatch, never by resending a request after payment or output has begun.
+    pub(crate) fn connected_app_candidates(
+        &self, cfg: &CloakConfig, policy: &ConnectedAppPolicy, model_pinned: bool,
+        session: u64, now: Instant,
+    ) -> (DoorRoute, Vec<DoorRoute>) {
+        if policy.local_only {
+            return (DoorRoute::Local, vec![DoorRoute::Local]);
+        }
+        let primary = policy.route.unwrap_or(cfg.default_route);
+        let mut routes = vec![primary];
+        if policy.route.is_some() || model_pinned || no_auto_failover(primary)
+            || matches!(primary, DoorRoute::Phala | DoorRoute::OpenGradientPrivate | DoorRoute::OpenGradientVerified | DoorRoute::Zkapi)
+            || (primary == DoorRoute::Chutes && cfg.chutes_e2ee_enabled)
+        {
+            return (primary, routes);
+        }
+        for &alt in &policy.allowed_alternatives {
+            if !matches!(alt, DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey) && !routes.contains(&alt) {
+                routes.push(alt);
+            }
+        }
+        let profile = cfg.effective_security_profile();
+        if !cfg.smart_auto_failover || profile != SecurityProfile::PrivateCloud || !primary.is_cloud() {
+            return (primary, routes);
+        }
+        let backups = cfg.cloud_backups();
+        let eligible = self.failover(primary, cfg.smart_private_preset, profile, now);
+        // Keep the priority of explicit alternatives. A cooling backup goes behind
+        // every healthy tier and contributes no weight to the current selection.
+        let mut cooling = Vec::new();
+        for (tier, weighted) in backups.tiers.iter().zip(backups.weighted) {
+            let mut ready = Vec::new();
+            for item in tier {
+                if !eligible.contains(&item.route) || routes.contains(&item.route) {
+                    continue;
+                }
+                if self.resting_until.get(&item.route).is_some_and(|&(until, _)| until > now) {
+                    cooling.push(item.route);
+                } else {
+                    ready.push(item);
+                }
+            }
+            if weighted && ready.len() > 1 {
+                let total: u64 = ready.iter().map(|b| u64::from(b.weight)).sum();
+                let mut slot = session % total;
+                for (i, item) in ready.iter().enumerate() {
+                    if slot < u64::from(item.weight) {
+                        ready.rotate_left(i);
+                        break;
+                    }
+                    slot -= u64::from(item.weight);
+                }
+            }
+            routes.extend(ready.into_iter().map(|item| item.route));
+        }
+        routes.extend(cooling);
+        (primary, routes)
     }
 }
 

@@ -3,6 +3,7 @@
 //! snapshot/restore, bounded single-worker Tor cover traffic, and local grammar-constrained
 //! prompt rewriter wiring.
 
+mod backups;
 pub mod connected_apps;
 
 use std::fs;
@@ -422,17 +423,28 @@ fn load_policy_readonly(data_dir: &Path) -> (DoorGatewayPolicy, Option<String>) 
     (policy, error)
 }
 
-#[derive(Default, Clone, Copy)]
+fn sanitize_policy_cloud_backups(policy: &mut DoorGatewayPolicy) -> bool {
+    if let Some((_, plan)) = &policy.cloud_backups
+        && !plan.is_valid()
+    {
+        policy.cloud_backups = None;
+        return true;
+    }
+    false
+}
+
+#[derive(Default, Clone)]
 struct PolicyFieldPatch {
     block_secrets: Option<bool>,
     mask_entities: Option<bool>,
     neural_pii_enabled: Option<bool>,
     cover_traffic: Option<bool>,
     rewrite_enabled: Option<bool>,
+    cloud_backups: Option<Option<Value>>,
 }
 
 impl PolicyFieldPatch {
-    fn fields(self) -> [(&'static str, Option<bool>); 5] {
+    fn fields(&self) -> [(&'static str, Option<bool>); 5] {
         [
             ("block_secrets", self.block_secrets),
             ("mask_entities", self.mask_entities),
@@ -442,8 +454,8 @@ impl PolicyFieldPatch {
         ]
     }
 
-    fn is_empty(self) -> bool {
-        self.fields().iter().all(|(_, value)| value.is_none())
+    fn is_empty(&self) -> bool {
+        self.fields().iter().all(|(_, value)| value.is_none()) && self.cloud_backups.is_none()
     }
 
     fn privacy(cover_traffic: bool, rewrite_enabled: bool) -> Self {
@@ -516,10 +528,10 @@ fn clear_paranoid_state(data_dir: &Path) -> Result<(), String> {
 
 /// Performs a symlink-checked, field-scoped atomic merge into `<data_dir>/door-gateway-policy.json`
 /// (`0600` on Unix, owner-only DACL on Windows). Preserves any unknown keys owned by sibling lanes.
-fn persist_policy_fields(
+fn persist_policy_fields_with_prior(
     data_dir: &Path,
     patch: PolicyFieldPatch,
-) -> Result<DoorGatewayPolicy, String> {
+) -> Result<(DoorGatewayPolicy, Option<Value>), String> {
     let path = policy_path(data_dir);
     with_locked_gateway_file(&path, DOOR_GATEWAY_POLICY_FILE, || {
         let mut obj: Map<String, Value> = match read_bounded_regular_file_if_present(
@@ -556,10 +568,21 @@ fn persist_policy_fields(
                 )));
             }
         };
+        let prior_cloud_backups = obj.get("cloud_backups").cloned();
         obj.insert("version".into(), json!(DOOR_GATEWAY_POLICY_VERSION));
         for (key, value) in patch.fields() {
             if let Some(value) = value {
                 obj.insert(key.into(), Value::Bool(value));
+            }
+        }
+        if let Some(cloud_backups) = patch.cloud_backups {
+            match cloud_backups {
+                Some(val) => {
+                    obj.insert("cloud_backups".into(), val);
+                }
+                None => {
+                    obj.remove("cloud_backups");
+                }
             }
         }
         let val = Value::Object(obj);
@@ -580,8 +603,15 @@ fn persist_policy_fields(
         write_owner_only_atomically(&path, &bytes).map_err(|e| {
             io::Error::other(format!("Could not write {DOOR_GATEWAY_POLICY_FILE}: {e}"))
         })?;
-        Ok(parsed)
+        Ok((parsed, prior_cloud_backups))
     })
+}
+
+fn persist_policy_fields(
+    data_dir: &Path,
+    patch: PolicyFieldPatch,
+) -> Result<DoorGatewayPolicy, String> {
+    persist_policy_fields_with_prior(data_dir, patch).map(|(policy, _)| policy)
 }
 
 /// Only explicit desktop choices override the imported Cloak configuration.
@@ -966,6 +996,17 @@ impl DoorGatewayRuntime {
         cfg.firewall_snapshot.block_secrets = policy.block_secrets;
         cfg.firewall_snapshot.mask_entities = policy.mask_entities;
         cfg.neural_pii = policy.neural_pii_enabled;
+        if sanitize_policy_cloud_backups(&mut policy) {
+            append_opt_err(
+                &mut policy_error,
+                format!(
+                    "Ignored invalid cloud_backups in {DOOR_GATEWAY_POLICY_FILE} without overwriting."
+                ),
+            );
+        } else if let Some((enabled, ref plan)) = policy.cloud_backups {
+            cfg.smart_auto_failover = enabled;
+            cfg.cloud_backup_plan = Some(plan.clone());
+        }
         let mut rewrite_mode =
             configured_rewrite_mode(policy.rewrite_enabled, cfg.firewall_snapshot.rewrite_mode);
         apply_firewall_profile(
@@ -1590,7 +1631,8 @@ impl DoorGatewayRuntime {
 
     // The caller holds policy_io_lock through error reporting.
     fn save_policy_patch(&self, patch: PolicyFieldPatch) -> Result<(), String> {
-        let saved = persist_policy_fields(&self.data_dir, patch)?;
+        let mut saved = persist_policy_fields(&self.data_dir, patch)?;
+        let _ = sanitize_policy_cloud_backups(&mut saved);
         let mut st = lock_unpoison(&self.state);
         st.policy = saved;
         st.policy_error = None;
@@ -1893,7 +1935,7 @@ impl DoorGatewayRuntime {
                 st.suspend_reason.clone(),
                 st.bound_port,
                 st.configured_port,
-                st.policy,
+                st.policy.clone(),
                 st.rewrite_mode,
                 st.action_error.clone().or_else(|| st.bind_error.clone()),
                 st.policy_error.clone(),
@@ -2072,6 +2114,8 @@ impl DoorGatewayRuntime {
             .max(app_reqs)
             .max(act_reqs);
 
+        let cover_configured = policy.cover_traffic;
+
         DoorGatewaySnapshot {
             enabled,
             running,
@@ -2100,7 +2144,7 @@ impl DoorGatewayRuntime {
                 status: paranoid_status,
             },
             cover_traffic: DoorCoverSnapshot {
-                configured_enabled: policy.cover_traffic,
+                configured_enabled: cover_configured,
                 required_by_policy: cover_required,
                 effective_enabled: cover_effective_enabled,
                 live_state: effective_cover_state,
@@ -2796,6 +2840,7 @@ impl DesktopService {
             neural_pii_enabled: cfg.neural_pii_enabled,
             cover_traffic: cfg.cover_traffic,
             rewrite_enabled: desired_rewrite_mode.map(|m| m != FirewallRewriteMode::Off),
+            ..PolicyFieldPatch::default()
         };
         {
             let _paranoid_guard = lock_unpoison(&rt.paranoid_op_lock);

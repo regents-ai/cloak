@@ -1,16 +1,18 @@
 //! Cloud & Credits Overview (`wallets`) + Virtualized Activity (`activity`) views.
 
 mod analytics;
+mod backups;
+mod cards;
 pub(super) use self::analytics::resolve_detail_cooldown;
+use cards::{provider_card_copy, render_card_type_dots};
 
 use super::break_ui::build_spend_series;
 use super::schema::{
     CloudProviderKey, CloudProviderSchema, CloudTab, is_cloud_tab_allowed, tag_accent_hex,
-    tag_marker,
 };
 use super::state::{
-    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, OrbioModeTab,
-    VaultDiskReport, discover_live_tor_proxy_in,
+    CloudPostureStamp, CloudSphereGlobal, CloudUiState, LiveBridgeQuoteView, VaultDiskReport,
+    discover_live_tor_proxy_in,
 };
 use crate::spheres::settings::SettingsAnchor;
 use crate::spheres::shared_integration::{
@@ -45,14 +47,15 @@ use cloak_desktop_service::domains::host_fs_ops;
 use cloak_desktop_service::domains::types::ProviderCooldownSnapshot;
 use cloak_ui_kit::{
     BreakUiMode, Btn, CatalogWorkbench, FormPageBuilder, Format, NoticeTone, PageHeader,
-    PostureBanner, Row, SectionTabs, TierStrategy, UiSurface, VirtualList, WaterfallEntry,
-    WaterfallTier, WaterfallTierList,
+    PostureBanner, Row, SectionTabs, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable as _, StyledExt as _,
+    button::{Button, ButtonVariants as _},
     chart::BarChart,
     h_flex,
     input::{Input, InputState},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -638,20 +641,29 @@ fn bridge_amounts(q: &RelayBridgeQuote) -> String {
     )
 }
 
-fn privacy_tag_label(meta: &PrivacyTagMeta) -> String {
-    format!("{} {}", tag_marker(meta.id), meta.label)
-}
+const GALLERY_LOGO_PX: f32 = 48.;
 
 pub(super) fn render_privacy_tag_chip(meta: &PrivacyTagMeta, dark: bool) -> Div {
-    div()
+    let accent = rgb(tag_accent_hex(meta, dark));
+    h_flex()
         .flex_shrink_0()
+        .items_center()
+        .gap(px(5.))
         .px_1p5()
         .py_0p5()
         .rounded_sm()
         .border_1()
-        .border_color(rgb(tag_accent_hex(meta, dark)))
+        .border_color(accent)
         .text_xs()
-        .child(privacy_tag_label(meta))
+        .child(
+            div()
+                .w(px(9.))
+                .h(px(4.))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(accent),
+        )
+        .child(meta.label.clone())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1278,174 +1290,11 @@ impl WorkspaceWindow {
                     }),
             )
             .child(
-                self.render_cloud_waterfall_section(ui, schemas, stamp, &cooldowns, break_mode, cx),
+                self.render_cloud_backups_section(ui, schemas, stamp, &cooldowns, break_mode, cx),
             )
             .child(self.render_cross_rail_bridge_card(ui, stamp, cx))
             .child(self.render_terms_and_vault_card(ui, cx));
         UiSurface::scroll_pane("cloud-overview-scroll").child(content)
-    }
-
-    fn render_cloud_waterfall_section(
-        &self,
-        ui: &CloudUiState,
-        schemas: &[CloudProviderSchema],
-        stamp: CloudPostureStamp,
-        cooldowns: &[ProviderCooldownSnapshot],
-        break_mode: BreakUiMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut tiers = Vec::new();
-        for (idx, &(title, tone, badge, keys)) in super::CLOUD_PROVIDER_TIERS.iter().enumerate() {
-            let strategy = ui
-                .waterfall_tier_strategies
-                .get(idx)
-                .copied()
-                .unwrap_or(TierStrategy::Priority);
-            let allowed_keys: Vec<_> = keys
-                .iter()
-                .copied()
-                .filter(|&k| {
-                    is_cloud_tab_allowed(
-                        CloudTab::Provider(k),
-                        stamp.effective_profile,
-                        stamp.offline,
-                    )
-                })
-                .collect();
-            if allowed_keys.is_empty() {
-                continue;
-            }
-            let enabled_count = allowed_keys
-                .iter()
-                .filter(|&&k| {
-                    schemas
-                        .iter()
-                        .find(|s| s.key == k)
-                        .is_some_and(|s| s.platform_supported)
-                        && !(k == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled)
-                })
-                .count();
-            let mut weight_slot = 0usize;
-            let entries: Vec<WaterfallEntry> = allowed_keys
-                .into_iter()
-                .filter_map(|key| {
-                    let schema = schemas.iter().find(|s| s.key == key)?;
-                    let disabled = !schema.platform_supported
-                        || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
-                    let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
-                    let cooldown = analytics::resolve_provider_cooldown(
-                        key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
-                    );
-                    let pinned = matches!(
-                        key,
-                        CloudProviderKey::Pearl
-                            | CloudProviderKey::Antseed
-                            | CloudProviderKey::Blackthorn
-                    ) || (key == CloudProviderKey::Orbio
-                        && ui.orbio_mode == OrbioModeTab::Incognito);
-                    let weight_pct = if strategy == TierStrategy::WeightedRoundRobin
-                        && !disabled
-                        && enabled_count > 0
-                    {
-                        let base = 100 / enabled_count;
-                        let rem = 100 % enabled_count;
-                        let pct = (base + usize::from(weight_slot < rem)).min(100) as u8;
-                        weight_slot += 1;
-                        Some(pct)
-                    } else {
-                        None
-                    };
-                    let route_id = key.active_route_id(ui);
-                    let has_key = ui.vault_snapshot.configured_keys.contains_key(route_id);
-                    let meta = if pinned {
-                        "Pinned · no auto-failover"
-                    } else if via_tor {
-                        Format::pick(has_key, "Tor · Key saved", "Tor")
-                    } else {
-                        Format::pick(has_key, "Direct · Key saved", "Direct")
-                    };
-                    let mut entry = WaterfallEntry::new(
-                        format!("cloud-wf-entry-{}", key.id()),
-                        super::cloud_provider_display_label(key),
-                    )
-                    .subtitle(schema.subtitle)
-                    .mark(super::cloud_provider_mark(key, 18.0, cx))
-                    .meta(meta)
-                    .cooldown(cooldown)
-                    .enabled(!disabled)
-                    .trailing(Btn::v_ghost(
-                        format!("cloud-wf-open-{}", key.id()),
-                        "Configure",
-                        move |this, cx| {
-                            this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key));
-                        },
-                        cx,
-                    ));
-                    if let Some(pct) = weight_pct {
-                        entry = entry.weight_pct(pct);
-                    }
-                    Some(entry)
-                })
-                .collect();
-            const STRAT_IDS: [&str; 4] = ["wf-strat-0", "wf-strat-1", "wf-strat-2", "wf-strat-3"];
-            let strat_picker = SectionTabs::view_choices(
-                STRAT_IDS[idx.min(3)],
-                &[
-                    (TierStrategy::Priority, "Priority"),
-                    (TierStrategy::WeightedRoundRobin, "Weighted RR"),
-                    (TierStrategy::FailoverOnly, "Failover"),
-                ],
-                strategy,
-                move |this, next, cx| {
-                    this.update_cloud_ui(cx, |st| {
-                        if let Some(slot) = st.waterfall_tier_strategies.get_mut(idx) {
-                            *slot = next;
-                        }
-                    });
-                },
-                cx,
-            );
-            let tier = WaterfallTier::new(
-                format!("cloud-wf-tier-{}", idx + 1),
-                idx + 1,
-                title,
-                strategy,
-            )
-            .posture(badge, tone)
-            .header_action(strat_picker)
-            .entries(entries);
-            tiers.push(tier);
-        }
-        UiSurface::col()
-            .id("cloud-waterfall-section")
-            .gap_2()
-            .child(
-                PageHeader::new("Multi-Tier Cloud Waterfall")
-                    .compact()
-                    .subtitle(
-                        "Privacy-ordered failover tiers with Weighted RR & cooldown tracking. \
-                         Pinned routes never silently fail over.",
-                    )
-                    .right(Btn::v_ghost(
-                        "cloud-waterfall-toggle",
-                        Format::pick(ui.waterfall_expanded, "Hide Waterfall", "Show Waterfall"),
-                        |this, cx| {
-                            this.update_cloud_ui(cx, |st| {
-                                st.waterfall_expanded = !st.waterfall_expanded
-                            });
-                        },
-                        cx,
-                    ))
-                    .render(cx),
-            )
-            .when(ui.waterfall_expanded, |col| {
-                col.child(
-                    WaterfallTierList::new("cloud-waterfall-tiers")
-                        .tiers(tiers)
-                        .empty_message("No cloud tiers available in this privacy profile.")
-                        .render(cx),
-                )
-            })
     }
 
     fn bridge_asset_bar(
@@ -1873,21 +1722,58 @@ impl WorkspaceWindow {
             .id("cloud-privacy-taxonomy-bar")
             .w_full()
             .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .child(UiSurface::quiet("Filter by type", cx).mr_1())
             .children(taxonomy.tags.iter().map(|meta| {
                 let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
-                Btn::v_toggle(
-                    format!("taxonomy-tag-{tag:?}"),
-                    privacy_tag_label(meta),
-                    active,
-                    move |this, cx| {
+                let accent = Hsla::from(rgb(tag_accent_hex(meta, dark)));
+                let label = meta.label.clone();
+                let tip = format!("{label}: {}", meta.tooltip);
+                let inner = h_flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .w(px(11.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(accent),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .when_else(active, |d| d.font_semibold(), |d| d.font_medium())
+                            .text_color(if active {
+                                cx.theme().foreground
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(label.clone()),
+                    );
+                Button::new(format!("taxonomy-tag-{tag:?}"))
+                    .xsmall()
+                    .ghost()
+                    .toggled(active)
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if active {
+                        accent.opacity(0.55)
+                    } else {
+                        cx.theme().border
+                    })
+                    .when(active, |b| b.bg(accent.opacity(0.14)))
+                    .accessibility_label(format!("Filter by {label}"))
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.update_cloud_ui(cx, |st| {
                             if !st.selected_tags.remove(&tag) {
                                 st.selected_tags.insert(tag);
                             }
                         });
-                    },
-                    cx,
-                )
+                    }))
+                    .child(inner)
             }));
         let owner = cx.weak_entity();
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
@@ -1896,43 +1782,86 @@ impl WorkspaceWindow {
             .into_iter()
             .map(|schema| {
                 let key = schema.key;
+                let pin_key = format!("cloud.{}", key.id());
+                let pinned = cooldowns.is_some() && pins.contains(&pin_key);
                 let mode = schema
                     .modes
                     .iter()
-                    .find(|m| m.runnable)
-                    .or(schema.modes.first());
-                let chips = mode.into_iter().flat_map(|m| {
-                    m.enforced_tags.iter().filter_map(|tag| {
-                        taxonomy
-                            .tags
-                            .iter()
-                            .find(|meta| meta.id == *tag)
-                            .map(|m| render_privacy_tag_chip(m, dark))
+                    .find(|m| {
+                        m.runnable
+                            && !selected_vec.is_empty()
+                            && selected_vec.iter().all(|t| m.enforced_tags.contains(t))
                     })
-                });
-                let mut text = format!("{} {} {}", schema.display_name, key.id(), schema.subtitle);
+                    .or_else(|| schema.modes.iter().find(|m| m.runnable))
+                    .or(schema.modes.first());
+                let multi_mode = schema.modes.iter().filter(|m| m.runnable).count() > 1;
+                let title = super::cloud_provider_display_label(key);
+                let (desc_line, warn_line, card_tip) =
+                    provider_card_copy(schema, ui, mode, multi_mode && !selected_vec.is_empty());
+                let mut text = format!(
+                    "{title} {} {} {} {desc_line}",
+                    schema.display_name,
+                    key.id(),
+                    schema.subtitle
+                );
+                if let Some(w) = warn_line {
+                    text.push(' ');
+                    text.push_str(w);
+                }
                 for model in &schema.models {
                     text.push(' ');
                     text.push_str(&model.display_name);
                     text.push(' ');
                     text.push_str(&model.upstream_model_id);
                 }
-                let base = UiSurface::card(format!("provider-card-{}", key.id()), cx);
+                let base = UiSurface::card(format!("provider-card-{}", key.id()), cx)
+                    .min_h(px(148.))
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .when(cooldowns.is_some(), |el| {
+                        el.hover(|s| {
+                            s.bg(cx.theme().muted)
+                                .border_color(cx.theme().primary.opacity(0.35))
+                        })
+                    });
+                let dots =
+                    render_card_type_dots(key, mode, taxonomy, &ui.selected_tags, dark, pinned, cx);
                 let identity = h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
                     .items_start()
-                    .child(super::cloud_provider_mark(key, 50., cx))
-                    .child(UiSurface::row_wrap().flex_1().justify_end().children(chips));
+                    .justify_between()
+                    .child(div().flex_shrink_0().child(super::cloud_provider_mark(
+                        key,
+                        GALLERY_LOGO_PX,
+                        cx,
+                    )))
+                    .child(dots);
                 let body = v_flex()
-                    .gap_1()
+                    .w_full()
                     .min_w_0()
+                    .gap(px(4.))
                     .child(identity)
-                    .child(UiSurface::heading_sm(schema.display_name.clone()))
-                    .child(UiSurface::quiet(schema.subtitle, cx));
+                    .child(UiSurface::heading_sm(title).min_w_0().truncate())
+                    .child(UiSurface::quiet(desc_line, cx).w_full().min_w_0())
+                    .when_some(warn_line, |el, w| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(w),
+                        )
+                    });
                 let Some(cooldowns) = cooldowns else {
-                    return (text, base.child(body));
+                    let tip = card_tip.clone();
+                    return (
+                        text,
+                        base.child(body)
+                            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)),
+                    );
                 };
                 let disabled = !schema.platform_supported
                     || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
@@ -1943,21 +1872,34 @@ impl WorkspaceWindow {
                 let (card, actions) = gallery::card(
                     base,
                     cx.weak_entity(),
-                    (&pins, format!("cloud.{}", key.id())),
-                    &schema.display_name,
+                    (&pins, pin_key),
+                    title,
                     (format!("open-provider-{}", key.id()), "Configure"),
                     cx,
                     move |this, _, cx| {
                         this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key))
                     },
                 );
-                let tile = card.child(body).child(
-                    UiSurface::row_wrap()
-                        .mt_auto()
-                        .justify_between()
-                        .child(cooldown.pill(cx))
-                        .child(actions.justify_end()),
-                );
+                let status = div()
+                    .min_w_0()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .child(cooldown.pill(cx));
+                let tile = card
+                    .child(body)
+                    .child(
+                        UiSurface::row_wrap()
+                            .w_full()
+                            .min_w_0()
+                            .mt_auto()
+                            .items_center()
+                            .justify_between()
+                            .gap_x(px(6.))
+                            .gap_y(px(4.))
+                            .child(status)
+                            .child(actions.ml_auto().justify_end()),
+                    )
+                    .tooltip(move |w, cx| Tooltip::new(card_tip.clone()).build(w, cx));
                 (text, tile)
             })
             .collect();
@@ -1975,7 +1917,7 @@ impl WorkspaceWindow {
                 "Try a different name or clear the filters.",
             ],
             stamp.service_generation,
-            (210., 300., 12.),
+            (200., 270., 10.),
             cards,
         )
         .heading("Cloud Providers", Some(allowed_count))
