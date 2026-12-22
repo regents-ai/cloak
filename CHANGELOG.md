@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Manage Pearl in Cloud. Connection settings, models, the playground, spending limits, receipts and coding apps now share one page. Saved Work links open Cloud → Pearl.
 - Keep the Chat model picker usable after a reply and in narrow windows. Clear comparisons across chats, skip unavailable providers in the tray, and refresh Private after reconnecting.
 - Switch between installed local models in Chat without manually unloading the last one. Ask and Agent use the selected model even when an external server is configured.
 - Keep a Private wallet review separate from a dry run if the wallet is unavailable. Refresh Tor-dependent views after a disconnect, hide stale amounts and distinguish verified tools from files present on disk.

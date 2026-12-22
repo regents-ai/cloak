@@ -1856,6 +1856,25 @@ impl WorkspaceWindow {
                         )
                     });
                 let Some(cooldowns) = cooldowns else {
+                    #[cfg(feature = "pack-work-markets")]
+                    let body = body.when(
+                        key == CloudProviderKey::Pearl && break_mode == BreakUiMode::Normal,
+                        |body| {
+                            body.child(Btn::ghost(
+                                "open-saved-pearl",
+                                "Open saved data",
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate_destination(
+                                        super::CloakDestination::Cloud {
+                                            sub: super::CloudSubRoute::PearlModels,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ))
+                        },
+                    );
                     let tip = card_tip.clone();
                     return (
                         text,

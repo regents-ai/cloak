@@ -423,6 +423,8 @@ pub struct WorkspaceWindow {
     frame_count: u64,
     pending_resync_retry: bool,
     resync_retry_task: Option<Task<()>>,
+    #[cfg(feature = "pack-work-markets")]
+    pub(crate) pearl_ui: crate::spheres::cloud::PearlUi,
     pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
     pub(crate) openrouter_credits_ui: crate::spheres::cloud::OpenRouterCreditsUi,
     pub(crate) presence_request_gen: u64,
@@ -669,6 +671,8 @@ impl WorkspaceWindow {
             frame_count: 0,
             pending_resync_retry: false,
             resync_retry_task: None,
+            #[cfg(feature = "pack-work-markets")]
+            pearl_ui: Default::default(),
             boundless_ui: Default::default(),
             openrouter_credits_ui: Default::default(),
             presence_request_gen: 0,
@@ -1285,6 +1289,8 @@ impl WorkspaceWindow {
             self.bump_all_door_field_gens();
             let _ = self.service.voice_stop_dictation();
             self.teardown_private_funds_on_leave(cx);
+            #[cfg(feature = "pack-work-markets")]
+            self.pearl_ui.clear_sensitive();
             self.on_voice_ui_session_locked(cx);
             self.on_settings_hard_lock(cx);
             crate::spheres::chat::popout::flush_all_locked_windows(self.service.clone(), cx);
@@ -3374,6 +3380,8 @@ impl Render for WorkspaceWindow {
         }
         self.sync_boundless_review(window, cx);
         self.sync_openrouter_credits_posture(cx);
+        #[cfg(feature = "pack-work-markets")]
+        self.sync_pearl_ui(window, cx);
         self.sync_chat_unread_state(None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
         if self.frame_count == 1

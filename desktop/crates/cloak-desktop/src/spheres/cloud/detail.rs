@@ -59,7 +59,6 @@ use cloak_core::{
     validate_blackthorn_port,
 };
 use cloak_desktop_service::{DesktopService, TurnNearProof};
-use cloak_platform::chrome::{CloakDestination, WorkSubRoute};
 use cloak_ui_kit::{
     ActionBar, BreakUiMode, Btn, EmptyState, Format, InputCap, MetricStrip, NoticeTone, PageHeader,
     PostureBanner, Row, SectionTabs, ThemeTokens, UiSurface,
@@ -1068,7 +1067,7 @@ impl WorkspaceWindow {
             .entry_mut(&self.window_id)
     }
 
-    fn cloud_scope(&self, cx: &App) -> Option<GuardToken> {
+    pub(super) fn cloud_scope(&self, cx: &App) -> Option<GuardToken> {
         if self.active_sphere != CloakSphere::Cloud || self.is_any_break_ui_active(cx) {
             return None;
         }
@@ -2530,7 +2529,25 @@ impl WorkspaceWindow {
                     "This provider route is not present in the bundled registry. Cloak refuses to substitute another provider.",
                     cx,
                 ))
-            })
+            });
+        #[cfg(feature = "pack-work-markets")]
+        let content = if schema.key == CloudProviderKey::Pearl
+            && !self.session.read(cx).locked
+            && !self.is_any_break_ui_active(cx)
+        {
+            let content = content.child(self.pearl_sections(ui.pearl_section, cx));
+            if ui.pearl_section != cloak_platform::chrome::CloudSubRoute::Pearl {
+                return UiSurface::scroll_pane(format!(
+                    "provider-detail-{}",
+                    ui.pearl_section.canonical_slug()
+                ))
+                .child(content.child(self.render_pearl_workbench(ui.pearl_section, cx)));
+            }
+            content
+        } else {
+            content
+        };
+        let content = content
             .child(self.render_provider_modes_group(schema, taxonomy, dark, cx))
             .child(self.render_provider_vault_and_health_group(panel, cx))
             .when(!self.session.read(cx).locked, |el| el.child(self.render_provider_specific_panel(panel, cx)))
@@ -3421,7 +3438,7 @@ impl WorkspaceWindow {
             .child(UiSurface::group_rows("venice-10x-panel", rows, cx))
     }
 
-    fn persist_pearl_profile(
+    pub(super) fn persist_pearl_profile(
         &self,
         live: CloudPostureStamp,
         cx: &mut Context<Self>,
@@ -3709,27 +3726,6 @@ impl WorkspaceWindow {
             .child(UiSurface::group_rows(
                 "pearl-10x-residency-group",
                 res_rows,
-                cx,
-            ))
-            .child(Row::action(
-                "Pearl workspace",
-                "Models, spend caps, receipts & coding agents",
-                (
-                    "pearl-open-work",
-                    "Open Work → Pearl",
-                    Btn::Ghost,
-                    sess_locked,
-                ),
-                cx.listener(|this, _, w, cx| {
-                    this.navigate_destination(
-                        CloakDestination::Work {
-                            sub: WorkSubRoute::Pearl,
-                            item_id: None,
-                        },
-                        w,
-                        cx,
-                    );
-                }),
                 cx,
             ))
     }

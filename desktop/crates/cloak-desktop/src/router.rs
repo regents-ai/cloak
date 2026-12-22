@@ -176,6 +176,10 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 CloudSubRoute::Venice => "Venice",
                 CloudSubRoute::Surplus => "Surplus",
                 CloudSubRoute::Pearl => "Pearl",
+                CloudSubRoute::PearlModels => "Pearl models",
+                CloudSubRoute::PearlPlayground => "Pearl playground",
+                CloudSubRoute::PearlSpending => "Pearl spending & receipts",
+                CloudSubRoute::PearlAgents => "Pearl coding agents",
                 CloudSubRoute::Prime => "Prime",
                 CloudSubRoute::OpenRouter => "OpenRouter",
                 CloudSubRoute::Engy => "Engy",
@@ -232,7 +236,6 @@ pub(crate) fn destination_back_label(dest: &CloakDestination, chat_title: Option
                 WorkSubRoute::Arkhai => "Arkhai",
                 WorkSubRoute::Yukon => "Yukon",
                 WorkSubRoute::Bio => "Bio & Molecule",
-                WorkSubRoute::Pearl => "Pearl",
                 WorkSubRoute::Imd => "IMD",
                 WorkSubRoute::Visa => "Visa",
             };

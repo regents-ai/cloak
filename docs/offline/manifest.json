@@ -1768,7 +1768,7 @@
       "language": "en",
       "applicableVersion": "0.11.5",
       "supplement": false,
-      "sha256": "b8c1ba2cbb488d50b6c0f0bd6fc3a100feb7bf50562cb169a2b14756950a81ee",
+      "sha256": "4e188b200c2cc6378c29ac63d5d2f6c83c06c52a16194a68d8d573cdd20cd381",
       "aliases": [
         "/docs/cloak/cloud/pearl",
         "cloak/cloud/pearl",
@@ -1780,8 +1780,8 @@
           "title": "Pearl Inference"
         },
         {
-          "anchor": "top-stories-human-agent",
-          "title": "Top Stories (Human + Agent)"
+          "anchor": "use-pearl-in-cloud",
+          "title": "Use Pearl in Cloud"
         },
         {
           "anchor": "key-safeguards-in-cloaks-pearl-integration",

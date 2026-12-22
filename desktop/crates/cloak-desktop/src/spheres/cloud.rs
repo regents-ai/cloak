@@ -11,6 +11,10 @@ mod fireworks;
 mod openrouter_credits;
 pub(crate) use openrouter_credits::OpenRouterCreditsUi;
 mod overview;
+#[cfg(feature = "pack-work-markets")]
+mod pearl;
+#[cfg(feature = "pack-work-markets")]
+pub(crate) use pearl::PearlUi;
 mod schema;
 mod state;
 mod traces;
@@ -210,38 +214,32 @@ impl WorkspaceWindow {
     }
 
     pub(crate) fn current_cloud_destination(&self, cx: &App) -> CloakDestination {
-        let tab = self
-            .cloud_ui(cx)
-            .map(|ui| ui.active_tab)
-            .unwrap_or(CloudTab::Overview);
-        CloakDestination::Cloud {
-            sub: cloud_sub_route_for_tab(tab),
-        }
+        let sub = self.cloud_ui(cx).map_or(CloudSubRoute::Overview, |ui| {
+            if ui.active_tab == CloudTab::Provider(CloudProviderKey::Pearl)
+                || (ui.active_tab == CloudTab::Overview && ui.pearl_section != CloudSubRoute::Pearl)
+            {
+                ui.pearl_section
+            } else {
+                cloud_sub_route_for_tab(ui.active_tab)
+            }
+        });
+        CloakDestination::Cloud { sub }
     }
 
     pub(super) fn select_cloud_tab(&mut self, tab: CloudTab, cx: &mut Context<Self>) {
-        let prev = self
-            .cloud_ui(cx)
-            .map(|ui| ui.active_tab)
-            .unwrap_or(CloudTab::Overview);
+        let prev = self.current_cloud_destination(cx);
         self.update_cloud_ui(cx, |ui| {
             if ui.active_tab != tab || !matches!(tab, CloudTab::Provider(_)) {
                 ui.selected_item_id = None;
             }
+            ui.pearl_section = CloudSubRoute::Pearl;
             ui.active_tab = tab;
             ui.providers_menu_open = false;
             ui.status_notice = None;
         });
-        if prev != tab {
-            self.record_sub_navigation(
-                CloakDestination::Cloud {
-                    sub: cloud_sub_route_for_tab(prev),
-                },
-                CloakDestination::Cloud {
-                    sub: cloud_sub_route_for_tab(tab),
-                },
-                cx,
-            );
+        let next = self.current_cloud_destination(cx);
+        if prev != next {
+            self.record_sub_navigation(prev, next, cx);
         }
         self.sync_selected_pearl_profile(cx);
     }
@@ -337,6 +335,17 @@ impl WorkspaceWindow {
                     "Strict Offline Session is active",
                     "Local only mode is active",
                 );
+                #[cfg(feature = "pack-work-markets")]
+                if !locked && preview == BreakUiMode::Normal && ui.pearl_section != CloudSubRoute::Pearl {
+                    return el.child(
+                        UiSurface::scroll_pane(format!("saved-{}", ui.pearl_section.canonical_slug()))
+                            .child(UiSurface::col().flex_shrink_0().gap_3()
+                                .child(PostureBanner::new(NoticeTone::Neutral, "Pearl · Saved on this device")
+                                    .body("Requests and payments are paused.").render(cx))
+                                .child(self.pearl_sections(ui.pearl_section, cx))
+                                .child(self.render_pearl_workbench(ui.pearl_section, cx)))
+                    );
+                }
                 el.child(
                     UiSurface::scroll_pane("cloud-catalog-scroll")
                         .child(UiSurface::col().flex_shrink_0().gap_3()

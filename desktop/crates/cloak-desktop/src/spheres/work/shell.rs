@@ -1,4 +1,4 @@
-//! Single reusable schema-driven `WorkWorkbenchShell` rendering all 12 Local Work tabs,
+//! Single reusable schema-driven `WorkWorkbenchShell` rendering all Local Work tabs,
 //! compact single-line horizontal tab strip on narrow/short (`520x640`) viewports so row 0
 //! stays above the fold, Action-Graph readiness strip, inline live search/filter, native
 //! `v_virtual_list` (ZERO pagination footers), and `ApprovalBindingV3` proposal drawer.
@@ -45,7 +45,6 @@ fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
         WorkTabId::Arkhai => Some(BrandLogo::Arkhai),
         WorkTabId::Yukon => Some(BrandLogo::Yukon),
         WorkTabId::Bio => Some(BrandLogo::Bio),
-        WorkTabId::Pearl => Some(BrandLogo::Pearl),
         WorkTabId::Imd => Some(BrandLogo::Imd),
     }
 }
@@ -95,7 +94,6 @@ impl Render for WorkWorkbenchView {
                 | WorkTabId::Antseed
                 | WorkTabId::Arkhai
                 | WorkTabId::Bio
-                | WorkTabId::Pearl
                 | WorkTabId::Poidh
                 | WorkTabId::Imd
                 | WorkTabId::Malibu
@@ -107,7 +105,6 @@ impl Render for WorkWorkbenchView {
             | WorkTabId::Poidh
             | WorkTabId::Arkhai
             | WorkTabId::Yukon
-            | WorkTabId::Pearl
             | WorkTabId::Imd
             | WorkTabId::Visa => cfg!(feature = "pack-work-markets"),
             WorkTabId::Bio => cfg!(feature = "pack-science-notebooks"),
@@ -141,9 +138,6 @@ impl Render for WorkWorkbenchView {
                 || match self.active_tab {
                     WorkTabId::Overview | WorkTabId::Taskmarket | WorkTabId::Poidh => true,
                     WorkTabId::Antseed => antseed_net,
-                    WorkTabId::Pearl => {
-                        total > 0 || has_filter || self.local.pearl.loaded().is_some()
-                    }
                     _ => total > 0 || has_filter,
                 });
         let show_facets = has_row_list

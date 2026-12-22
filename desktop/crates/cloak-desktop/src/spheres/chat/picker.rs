@@ -25,7 +25,7 @@ use cloak_desktop_service::domains::workspace_agent::catalog::{
 };
 use cloak_desktop_service::domains::workspace_agent::normalize_search_text;
 use cloak_desktop_service::{ConversationThread, LocalPickerModel};
-use cloak_platform::chrome::{CloakDestination, LocalSubRoute, WorkSubRoute};
+use cloak_platform::chrome::{CloakDestination, CloudSubRoute, LocalSubRoute};
 use cloak_ui_kit::{Btn, Format, NoticeTone, SearchInput, SectionTabs, ThemeTokens, UiSurface};
 use gpui_kit::component::{
     ActiveTheme as _, h_flex,
@@ -184,9 +184,8 @@ fn route_models_el(
             let refresh = ctx.nav_btn(
                 "chat-picker-refresh-pearl",
                 "Refresh Pearl Models",
-                CloakDestination::Work {
-                    sub: WorkSubRoute::Pearl,
-                    item_id: None,
+                CloakDestination::Cloud {
+                    sub: CloudSubRoute::PearlModels,
                 },
             );
             spec_bar(specs, blocked, p, ctx, cx)

@@ -154,9 +154,9 @@ pub const WORK_MARKETS_MANIFEST: PackManifestV1 = PackManifestV1 {
             display_title: "IMD",
         },
         PackWorkbenchBinding {
-            sphere: "work",
+            sphere: "cloud",
             sub_route: "pearl",
-            panel_id: "work-pearl-panel",
+            panel_id: "cloud-pearl-panel",
             display_title: "Pearl",
         },
         PackWorkbenchBinding {
