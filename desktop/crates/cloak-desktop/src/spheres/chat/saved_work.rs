@@ -140,6 +140,12 @@ fn dlg_body(id: &'static str, w: &Window) -> Stateful<Div> {
         .overflow_y_scroll()
         .gap_2()
 }
+fn dlg_foot() -> Div {
+    h_flex().gap_2().flex_wrap()
+}
+fn dlg_err(msg: String, cx: &App) -> Div {
+    div().text_sm().text_color(cx.theme().danger).child(msg)
+}
 fn dlg_shell(
     d: Dialog,
     title: impl Into<SharedString>,
@@ -167,6 +173,24 @@ fn b_close(id: &'static str, lbl: &'static str, ghost: bool) -> Button {
     let b = b_def(id, lbl, |_, w, cx| close_review(w, cx));
     if ghost { b.ghost() } else { b }
 }
+fn comp_btn(
+    id: &'static str,
+    lbl: &'static str,
+    kind: Btn,
+    tight: bool,
+    f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    let b = Button::new(id)
+        .small()
+        .when(tight, |b| b.xsmall())
+        .label(lbl)
+        .on_click(f);
+    match kind {
+        Btn::Primary => b.primary(),
+        Btn::Ghost => b.ghost(),
+        Btn::Danger => b.danger(),
+    }
+}
 fn close_review(w: &mut Window, cx: &mut App) {
     let h = w.window_handle();
     let owners = &mut cx.global_mut::<Windows>().review;
@@ -183,7 +207,6 @@ enum CloseIntent {
     Close,
     Dock,
 }
-
 #[derive(Clone)]
 enum BarCmd {
     Retry,
@@ -497,9 +520,11 @@ impl SavedWork {
             && crate::spheres::settings::SettingsGlobal::read_aloud(&self.service.db_path(), cx)
             && self.service.voice_snapshot().synthesis_available
         {
-            let svc = self.service.clone();
-            let tid = format!("{}:{}", self.thread_id, rep.id);
-            let body = rep.content.clone();
+            let (svc, tid, body) = (
+                self.service.clone(),
+                format!("{}:{}", self.thread_id, rep.id),
+                rep.content.clone(),
+            );
             cx.background_spawn(async move { _ = svc.voice_speak_text(&tid, &body) })
                 .detach();
         }
@@ -617,8 +642,7 @@ impl SavedWork {
             }
             return;
         };
-        let id = edit.scope.thread_id.clone();
-        let svc = self.service.clone();
+        let (id, svc) = (edit.scope.thread_id.clone(), self.service.clone());
         self.writing = Some(id.clone());
         let task = cx.background_spawn(async move {
             let res = svc.chat_edit_draft_scoped(&edit.scope, edit.expected, &edit.text);
@@ -764,19 +788,16 @@ impl SavedWork {
             self.refresh(w, cx);
         }
     }
-
     pub(crate) fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.capture(w, cx);
         self.write_next(w, cx);
     }
-
     pub(crate) fn set_draft(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
         if !self.locked && !is_quitting(cx) {
             self.input.update(cx, |i, cx| i.set_value(text, w, cx));
             self.capture(w, cx);
         }
     }
-
     fn showing(&self, sc: &SaveAckScope, cx: &App) -> bool {
         !self.locked
             && !is_quitting(cx)
@@ -832,9 +853,7 @@ impl SavedWork {
         let Some(v) = self.view.as_ref().filter(|v| v.scope == mine.scope) else {
             return;
         };
-        let rev = v.draft_rev;
-        let other = v.draft.clone();
-        let sc = v.scope.clone();
+        let (rev, other, sc) = (v.draft_rev, v.draft.clone(), v.scope.clone());
         let files: Vec<_> = v
             .thread
             .attachments
@@ -868,25 +887,26 @@ impl SavedWork {
                         .child(UiSurface::quiet(lbl, cx))
                         .child(Format::pick(txt.is_empty(), "(empty)", txt).to_owned())
                 };
-                let mut body = dlg_body("draft-versions", w).gap_3();
-                body = if same {
-                    body.child(ver("Both windows have the same text", &other))
+                let body = if same {
+                    dlg_body("draft-versions", w)
+                        .gap_3()
+                        .child(ver("Both windows have the same text", &other))
                 } else {
-                    body.child(ver("This window", &mine.text))
+                    dlg_body("draft-versions", w)
+                        .gap_3()
+                        .child(ver("This window", &mine.text))
                         .child(ver("Other window", &other))
                 };
-                let mut foot = h_flex()
-                    .flex_wrap()
-                    .gap_2()
+                let foot = dlg_foot()
                     .child(b_close("draft-cancel", "Cancel", true))
                     .child(b_def(
                         "draft-other",
                         Format::pick(same, "Use current draft", "Use other"),
                         pick(false),
-                    ));
-                if !same {
-                    foot = foot.child(b_def("draft-mine", "Keep mine", pick(true)));
-                }
+                    ))
+                    .when(!same, |f| {
+                        f.child(b_def("draft-mine", "Keep mine", pick(true)))
+                    });
                 dlg_shell(
                     d,
                     Format::pick(same, "Review draft changes", "Choose a draft"),
@@ -916,18 +936,16 @@ impl SavedWork {
                         .title("Tool results")
                         .child("This review is no longer open.");
                 }
-                let note = concat!(
-                    "Cloak can’t resume this answer. ",
-                    "“Retry save” saves the chat without running the model or tools again."
-                );
+                let note = "Cloak can’t resume this answer. \
+“Retry save” saves the chat without running the model or tools again.";
                 let body = results.iter().fold(
                     dlg_body("chat-tool-results", w).child(note),
                     |b, (name, res)| {
                         let txt = match res.as_deref() {
-                            None => concat!(
-                                "No result recorded. Check the outcome ",
-                                "before requesting this action again."
-                            ),
+                            None => {
+                                "No result recorded. Check the outcome \
+before requesting this action again."
+                            }
                             Some("") => "The tool returned an empty result.",
                             Some(t) => t,
                         };
@@ -949,8 +967,7 @@ impl SavedWork {
 
     fn waiting(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = &self.view else { return };
-        let sc = v.scope.clone();
-        let ed = cx.entity();
+        let (sc, ed) = (v.scope.clone(), cx.entity());
         open_review(
             Review::Waiting(sc.thread_id.clone()),
             w,
@@ -963,7 +980,7 @@ impl SavedWork {
                         .child("This conversation is no longer open.");
                 };
                 let mut list = dlg_body("waiting-list", w).gap_3();
-                let mut foot = h_flex().gap_2().flex_wrap();
+                let mut foot = dlg_foot();
                 if let Some(edit) = this.editing.get(&sc.thread_id).filter(|e| e.scope == sc) {
                     let latest = cur.waiting_items.iter().find(|it| it.id == edit.item.id);
                     let changed = latest.is_none_or(|it| it.rev != edit.item.rev);
@@ -994,8 +1011,7 @@ impl SavedWork {
                             cx.notify();
                         }),
                     ));
-                    if let Some(item) = latest {
-                        let item = item.clone();
+                    if let Some(item) = latest.cloned() {
                         let sc2 = sc.clone();
                         foot = foot.child(
                             b_def(
@@ -1021,12 +1037,7 @@ impl SavedWork {
                     foot = foot.child(b_close("waiting-done", "Done", false));
                 }
                 if let Some(msg) = &this.message {
-                    list = list.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child(msg.clone()),
-                    );
+                    list = list.child(dlg_err(msg.clone(), cx));
                 }
                 dlg_shell(d, "Waiting questions", false, list, foot, w)
             },
@@ -1128,7 +1139,6 @@ impl SavedWork {
             || inp.value() != self.displayed
             || self.editing.values().any(|e| e.changed(cx))
     }
-
     pub(crate) fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         self.prepare_close(CloseIntent::Close, w, cx)
     }
@@ -1225,7 +1235,6 @@ impl SavedWork {
             self.confirm_removal(tid, false, w, cx);
         }
     }
-
     pub(crate) fn delete(&mut self, tid: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.confirm_removal(tid, true, w, cx);
     }
@@ -1269,16 +1278,17 @@ impl SavedWork {
         let Some(init) = self.service.chat_get_thread(tid) else {
             return;
         };
-        let ed = cx.entity();
-        let rem = cx.new(|_| (init, false));
-        let err = cx.new(|_| None::<String>);
+        let (ed, rem, err) = (
+            cx.entity(),
+            cx.new(|_| (init, false)),
+            cx.new(|_| None::<String>),
+        );
         self.message = None;
         open_review(Review::Removal(tid.to_owned()), w, cx, move |d, w, cx| {
             let (rev, checked) = rem.read(cx);
             let unc = delete && !rev.unresolved_op_ids.is_empty();
             let apply = |act| {
-                let rv = rev.clone();
-                let er = err.clone();
+                let (rv, er) = (rev.clone(), err.clone());
                 w.listener_for(&ed, move |t, _, w, cx| {
                     let res = t.finish_removal(&rv, delete, act, w, cx);
                     er.update(cx, |m, _| *m = res.err().map(String::from));
@@ -1290,9 +1300,7 @@ impl SavedWork {
                 (true, false) => "Delete chat",
                 (true, true) => "Delete chat, keep recovery",
             };
-            let mut acts = h_flex()
-                .gap_2()
-                .flex_wrap()
+            let mut acts = dlg_foot()
                 .child(b_close("chat-remove-cancel", "Cancel", true))
                 .child(
                     b_def(
@@ -1317,10 +1325,12 @@ impl SavedWork {
                 ));
             }
             if unc {
-                let sc = rev.scope.clone();
-                let ids = rev.unresolved_op_ids.clone();
-                let rm = rem.clone();
-                let er = err.clone();
+                let (sc, ids, rm, er) = (
+                    rev.scope.clone(),
+                    rev.unresolved_op_ids.clone(),
+                    rem.clone(),
+                    err.clone(),
+                );
                 acts = acts
                     .child(b_def(
                         "chat-remove-check-files",
@@ -1358,7 +1368,7 @@ impl SavedWork {
                 );
             }
             if let Some(m) = err.read(cx).clone() {
-                body = body.child(div().text_sm().text_color(cx.theme().danger).child(m));
+                body = body.child(dlg_err(m, cx));
             }
             dlg_shell(
                 d,
@@ -1417,15 +1427,13 @@ impl SavedWork {
             close_review(w, cx);
             return Ok(());
         }
+        let policy = DeleteThreadPolicy {
+            reviewed_op_ids: rev.unresolved_op_ids.clone(),
+            action: act,
+        };
         let next = self
             .service
-            .chat_delete_thread(
-                tid,
-                DeleteThreadPolicy {
-                    reviewed_op_ids: rev.unresolved_op_ids.clone(),
-                    action: act,
-                },
-            )
+            .chat_delete_thread(tid, policy)
             .map_err(|e| match e {
                 DeleteThreadError::Storage(_) => {
                     "Couldn’t remove the chat. Check your storage and try again."
@@ -1513,8 +1521,7 @@ fn question_row(
 ) -> Div {
     let files = cur.thread.waiting_attachment_names(&item.id);
     let mk = |id: &'static str, lbl: &'static str, ghost: bool, dis: bool, cmd: WaitCmd| {
-        let sc = cur.scope.clone();
-        let it = item.clone();
+        let (sc, it) = (cur.scope.clone(), item.clone());
         let b = Button::new((id, ix))
             .small()
             .label(lbl)
@@ -1634,10 +1641,7 @@ fn attachment_list(
                 bytes = LIMIT + 1;
             } else if bytes <= LIMIT {
                 let row = serde_json::json!({
-                    "basename": name,
-                    "sha256": "0".repeat(64),
-                    "bytes": a.byte_len,
-                    "text": txt,
+                    "basename": name, "sha256": "0".repeat(64), "bytes": a.byte_len, "text": txt,
                 });
                 bytes += usize::from(bytes > 2) + row.to_string().len();
             }
@@ -1653,25 +1657,25 @@ fn attachment_list(
         .w_full()
         .gap_1()
         .children(atts.iter().map(|a| {
-            let aid = a.id.clone();
-            let sc = v.scope.clone();
-            let rev = v.draft_rev;
-            let key = a.filename.to_ascii_lowercase();
+            let (aid, sc, rev, key) = (
+                a.id.clone(),
+                v.scope.clone(),
+                v.draft_rev,
+                a.filename.to_ascii_lowercase(),
+            );
             let ord = {
                 let c = seen.entry(key.clone()).or_insert(0);
                 *c += 1;
                 *c
             };
-            let base = Format::middle_truncate(
-                &a.filename,
-                if agent {
-                    14
-                } else if a.supported {
-                    24
-                } else {
-                    20
-                },
-            );
+            let cap = if agent {
+                14
+            } else if a.supported {
+                24
+            } else {
+                20
+            };
+            let base = Format::middle_truncate(&a.filename, cap);
             let name = if totals.get(&key).copied().unwrap_or(0) > 1 {
                 format!("{base} #{ord}")
             } else {
@@ -1735,9 +1739,11 @@ impl Render for SavedWork {
                 i.set_auto_grow(1, if tight { 2 } else { 6 }, cx)
             });
         }
-        let can_stop = v.thread.can_stop();
-        let tid = v.scope.thread_id.clone();
-        let rg = v.thread.active_run_generation;
+        let (can_stop, tid, rg) = (
+            v.thread.can_stop(),
+            v.scope.thread_id.clone(),
+            v.thread.active_run_generation,
+        );
         let stack = can_stop && tight;
         let active_edit = self
             .editing
@@ -1748,9 +1754,8 @@ impl Render for SavedWork {
         } else {
             ("chat-draft-input", "chat-send-btn")
         };
-        let quitting = is_quitting(cx);
+        let (quitting, failed) = (is_quitting(cx), save_failed(v));
         let conflict = self.edits.get(&self.thread_id).is_some_and(|e| e.conflict);
-        let failed = save_failed(v);
         let last = v.thread.messages.last().and_then(|m| m.completion_status);
         let same = conflict && self.displayed.as_ref() == v.draft;
         let inp = self.input.read(cx);
@@ -1781,12 +1786,13 @@ impl Render for SavedWork {
         if conflict && failed {
             status.push_str(" · Save failed");
         }
-        let count = v.waiting_items.len();
-        let sc = v.scope.clone();
-        let text = self.displayed.clone();
-        let rev = v.draft_rev;
-        let tool_review = v.tool_review.clone();
-
+        let (count, sc, text, rev, tool_review) = (
+            v.waiting_items.len(),
+            v.scope.clone(),
+            self.displayed.clone(),
+            v.draft_rev,
+            v.tool_review.clone(),
+        );
         let mut bar = h_flex()
             .id("chat-saved-work")
             .min_w_0()
@@ -1838,16 +1844,12 @@ impl Render for SavedWork {
         }
 
         let sc_send = sc.clone();
-        let send_btn = Button::new(send_id)
-            .small()
-            .when(tight, |b| b.xsmall())
-            .primary()
-            .label(Format::pick(running, "Queue", "Send"))
-            .tooltip("Enter to submit · Shift+Enter for a new line")
-            .disabled(
-                quitting || self.displayed.trim().is_empty() || self.submits.contains_key(&tid),
-            )
-            .on_click(cx.listener(move |t, _, w, cx| {
+        let send_btn = comp_btn(
+            send_id,
+            Format::pick(running, "Queue", "Send"),
+            Btn::Primary,
+            tight,
+            cx.listener(move |t, _, w, cx| {
                 if !t.showing(&sc_send, cx) {
                     return;
                 }
@@ -1862,7 +1864,10 @@ impl Render for SavedWork {
                     return;
                 }
                 t.send(w, cx);
-            }));
+            }),
+        )
+        .tooltip("Enter to submit · Shift+Enter for a new line")
+        .disabled(quitting || self.displayed.trim().is_empty() || self.submits.contains_key(&tid));
         let mut acts = h_flex()
             .when(stack, |r| r.w_full().justify_end())
             .gap_1()
@@ -1879,31 +1884,30 @@ impl Render for SavedWork {
                 let paused = matches!(g.state, cloak_core::skycloak::PacingState::Paused { .. });
                 let (tp, sp) = (tid.clone(), sc.clone());
                 acts = acts.child(
-                    Button::new("chat-skycloak-pace")
-                        .small()
-                        .when(tight, |b| b.xsmall())
-                        .ghost()
-                        .label(Format::pick(paused, "Resume", "Pause"))
-                        .tooltip("Skycloak Guide: pause or resume before the next model step")
-                        .on_click(cx.listener(move |t, _, w, cx| {
+                    comp_btn(
+                        "chat-skycloak-pace",
+                        Format::pick(paused, "Resume", "Pause"),
+                        Btn::Ghost,
+                        tight,
+                        cx.listener(move |t, _, w, cx| {
                             t.toggle_skycloak(&sp, &tp, rg, paused, w, cx)
-                        })),
+                        }),
+                    )
+                    .tooltip("Skycloak Guide: pause or resume before the next model step"),
                 );
             }
-            acts = acts.child(
-                Button::new("chat-stop-run")
-                    .small()
-                    .when(tight, |b| b.xsmall())
-                    .danger()
-                    .label("Stop")
-                    .on_click(cx.listener(move |t, _, w, cx| {
-                        if t.showing(&sc, cx) {
-                            t.stop(&tid, rg, w, cx);
-                        }
-                    })),
-            );
+            acts = acts.child(comp_btn(
+                "chat-stop-run",
+                "Stop",
+                Btn::Danger,
+                tight,
+                cx.listener(move |t, _, w, cx| {
+                    if t.showing(&sc, cx) {
+                        t.stop(&tid, rg, w, cx);
+                    }
+                }),
+            ));
         }
-
         let mut root = v_flex().w_full().min_w_0().gap_1();
         if let Some(hint) = tool_review {
             let txt = format!("Needs review · {hint}");
@@ -1919,8 +1923,12 @@ impl Render for SavedWork {
         if let Some(v) = &self.view
             && !v.thread.attachments.is_empty()
         {
-            let dis = self.attachment_target(&v.thread, cx).is_none();
-            root = root.child(attachment_list(v, dis, w, cx));
+            root = root.child(attachment_list(
+                v,
+                self.attachment_target(&v.thread, cx).is_none(),
+                w,
+                cx,
+            ));
         }
         let textarea = Textarea::new(&self.input)
             .readonly(quitting)
@@ -2043,8 +2051,7 @@ fn live_editors(cx: &App) -> Vec<Entity<SavedWork>> {
 }
 
 fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
-    let mut waiting = false;
-    let mut issues = Unwritten::default();
+    let (mut waiting, mut issues) = (false, Unwritten::default());
     for ed in live_editors(cx) {
         let _ = ed.read(cx).window.update(cx, |_, w, cx| {
             ed.update(cx, |e, cx| {
@@ -2086,11 +2093,11 @@ fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
 
 pub fn request_quit(service: DesktopService, cx: &mut App) {
     cx.defer(move |cx| {
-        if cx.default_global::<Windows>().quitting || focus_existing(&Review::Quit, None, None, cx)
+        if !cx.default_global::<Windows>().quitting
+            && !focus_existing(&Review::Quit, None, None, cx)
         {
-            return;
+            settle(service, None, cx);
         }
-        settle(service, None, cx);
     });
 }
 
@@ -2236,15 +2243,15 @@ fn quit_dialog(
     w: &mut Window,
     cx: &mut App,
 ) {
-    let choice = cx.new(|_| Choice::Review);
-    let status = cx.new(|_| String::new());
-    let who = w.window_handle();
+    let (choice, status, who) = (
+        cx.new(|_| Choice::Review),
+        cx.new(|_| String::new()),
+        w.window_handle(),
+    );
     open_review(Review::Quit, w, cx, move |dialog, w, cx| {
-        let locked = !is_unlocked(&svc);
-        let stage = *choice.read(cx);
+        let (locked, stage) = (!is_unlocked(&svc), *choice.read(cx));
         let choose = |next| {
-            let c = choice.clone();
-            let s = svc.clone();
+            let (c, s) = (choice.clone(), svc.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 if next == Choice::Copy && !is_unlocked(&s) {
                     return;
@@ -2254,12 +2261,10 @@ fn quit_dialog(
             }
         };
         let act = |discard: bool| {
-            let it = items.clone();
-            let s = svc.clone();
+            let (it, s) = (items.clone(), svc.clone());
             move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
                 close_review(w, cx);
-                let s = s.clone();
-                let prev = discard.then(|| it.clone());
+                let (s, prev) = (s.clone(), discard.then(|| it.clone()));
                 cx.defer(move |cx| settle(s, prev, cx));
             }
         };
@@ -2282,38 +2287,46 @@ fn quit_dialog(
                         ))
                     }));
                 }
-                if !items.missing.is_empty() {
-                    body = body.child("A conversation is no longer available.");
-                }
-                if items.conversations.values().any(save_failed) {
-                    body = body.child("Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.");
-                }
-                if locked {
-                    body = body.child("Unlock Cloak to review your work or save a copy.");
+                let notes = [
+                    (
+                        !items.missing.is_empty(),
+                        "A conversation is no longer available.",
+                    ),
+                    (
+                        items.conversations.values().any(save_failed),
+                        "Cloak couldn’t finish updating storage. Check free space and folder permissions, then retry.",
+                    ),
+                    (locked, "Unlock Cloak to review your work or save a copy."),
+                ];
+                for (on, msg) in notes {
+                    if on {
+                        body = body.child(msg);
+                    }
                 }
                 if !status.read(cx).is_empty() {
                     body = body.child(status.read(cx).clone());
                 }
-                acts = acts.child(b_close("quit-cancel", "Cancel quit", false));
-                if !locked {
-                    acts = acts.child(b_def("quit-copy", "Save a copy…", choose(Choice::Copy)));
-                }
-                if !locked
+                let retryable = !locked
                     && items
                         .conversations
                         .values()
-                        .any(|v| save_failed(v) || v.has_pending_save)
-                {
-                    acts = acts.child(b_def("quit-retry", "Retry save", act(false)).primary());
-                }
-                acts = acts.child(
-                    b_def(
-                        "quit-discard",
-                        "Quit without saving…",
-                        choose(Choice::Discard),
-                    )
-                    .ghost(),
-                );
+                        .any(|v| save_failed(v) || v.has_pending_save);
+                acts = acts
+                    .child(b_close("quit-cancel", "Cancel quit", false))
+                    .when(!locked, |a| {
+                        a.child(b_def("quit-copy", "Save a copy…", choose(Choice::Copy)))
+                    })
+                    .when(retryable, |a| {
+                        a.child(b_def("quit-retry", "Retry save", act(false)).primary())
+                    })
+                    .child(
+                        b_def(
+                            "quit-discard",
+                            "Quit without saving…",
+                            choose(Choice::Discard),
+                        )
+                        .ghost(),
+                    );
                 "Unsaved work"
             }
             Choice::Discard => {
@@ -2340,7 +2353,7 @@ fn quit_dialog(
                     who,
                     ch: choice.clone(),
                     st: status.clone(),
-                    home: home.clone(),
+                    home,
                     fname: fname.clone(),
                 };
                 let save = |path: Option<std::path::PathBuf>| {
@@ -2354,18 +2367,18 @@ fn quit_dialog(
                 );
                 acts = acts
                     .child(b_def("copy-back", "Back", choose(Choice::Review)))
-                    .child(b_def("copy-choose", "Choose location…", save(None)).disabled(locked));
-                if downloads.is_dir() {
-                    acts = acts.child(
-                        b_def(
-                            "copy-downloads",
-                            "Save in Downloads",
-                            save(Some(downloads.join(&fname))),
+                    .child(b_def("copy-choose", "Choose location…", save(None)).disabled(locked))
+                    .when(downloads.is_dir(), |a| {
+                        a.child(
+                            b_def(
+                                "copy-downloads",
+                                "Save in Downloads",
+                                save(Some(downloads.join(&fname))),
+                            )
+                            .primary()
+                            .disabled(locked),
                         )
-                        .primary()
-                        .disabled(locked),
-                    );
-                }
+                    });
                 "Save a plain text copy?"
             }
         };
