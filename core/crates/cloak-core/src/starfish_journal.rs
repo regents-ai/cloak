@@ -440,11 +440,7 @@ pub fn reconcile_interrupted_operations(
         let mut dirty = false;
         for op in &mut j.operations {
             let mut op_dirty = false;
-            if matches!(op.phase, StarfishOpPhase::AwaitingExecution | StarfishOpPhase::Submitted) && !op.needs_reconcile_on_reopen {
-                op.needs_reconcile_on_reopen = true;
-                op.updated_at = now_str.clone();
-                op_dirty = true;
-            }
+            let mut became_stale = false;
             if matches!(op.phase, StarfishOpPhase::Staged | StarfishOpPhase::AwaitingExecution) {
                 let expired = DateTime::parse_from_rfc3339(&op.approval_binding.expires_at_rfc3339)
                     .map(|exp| exp.with_timezone(&Utc) <= now).unwrap_or(true);
@@ -453,6 +449,7 @@ pub fn reconcile_interrupted_operations(
                 });
                 if expired || drifted {
                     op.phase = StarfishOpPhase::StalePosture;
+                    op.needs_reconcile_on_reopen = false;
                     op.error_message = Some(if drifted {
                         "Security posture changed after staging — re-stage under live policy."
                     } else {
@@ -460,7 +457,16 @@ pub fn reconcile_interrupted_operations(
                     }.into());
                     op.updated_at = now_str.clone();
                     op_dirty = true;
+                    became_stale = true;
                 }
+            }
+            if !became_stale
+                && matches!(op.phase, StarfishOpPhase::AwaitingExecution | StarfishOpPhase::Submitted)
+                && !op.needs_reconcile_on_reopen
+            {
+                op.needs_reconcile_on_reopen = true;
+                op.updated_at = now_str.clone();
+                op_dirty = true;
             }
             if op_dirty { touched += 1; dirty = true; }
         }
@@ -657,6 +663,7 @@ fn verify_and_transition_op_locked(
         )?;
         let mark_stale = |t: &mut StarfishOpRecord, code: &'static str, msg: String| {
             t.phase = StarfishOpPhase::StalePosture;
+            t.needs_reconcile_on_reopen = false;
             t.error_message = Some(msg.clone());
             t.updated_at = now_str.clone();
             Ok((true, Err(err(code, msg))))

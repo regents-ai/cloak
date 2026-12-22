@@ -21,7 +21,7 @@ use crate::integration_kit::{IntegrationHttp, TypedStore};
 use crate::provider_registry::ProviderRegistry;
 use crate::regents_work::validate_tor_socks_proxy;
 use crate::security_profile::SecurityProfile;
-use crate::taskmarket_tempo::TorSocksResolver;
+use crate::TorSocksResolver;
 
 pub const GRAY_API_ORIGIN: &str = "https://api.gray.ai";
 pub const GRAY_CONSOLE_ORIGIN: &str = "https://gray.ai";

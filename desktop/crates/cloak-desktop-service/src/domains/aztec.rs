@@ -460,6 +460,26 @@ impl DesktopService {
         })
     }
 
+    fn check_aztec_fence(
+        &self,
+        network: AztecNetwork,
+        needs_net: bool,
+        expected_gen: u64,
+        expected_epoch: u64,
+    ) -> Result<Option<String>, ServiceError> {
+        let tor = self.require_aztec_unlocked(network, needs_net)?;
+        let (_, _, _, sgen, epoch) = self.wallet_posture_meta();
+        if (sgen, epoch) != (expected_gen, expected_epoch) {
+            return Err(ServiceError::StaleRevisionOrGeneration {
+                expected_rev: expected_epoch,
+                got_rev: epoch,
+                expected_gen,
+                got_gen: sgen,
+            });
+        }
+        Ok(tor)
+    }
+
     fn call_aztec_helper_op(
         &self,
         network: AztecNetwork,
@@ -475,6 +495,11 @@ impl DesktopService {
         })?;
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
         if slot.child.is_none() {
+            if self.wallet_posture_meta().0 && op != "LockAccount" {
+                return Err(ServiceError::Locked(
+                    "Unlock Cloak before starting the Aztec helper.".into(),
+                ));
+            }
             let aztec_dir = dir.join("aztec");
             slot.child = Some(
                 spawn_confined_zero_net_worker(&ConfinedWorkerSpec {
@@ -533,6 +558,9 @@ impl DesktopService {
             &req,
             |frame| match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                 "broker_http" => {
+                    if let Err(err) = self.require_aztec_unlocked(network, true) {
+                        return WorkerFrameAction::TeardownErr(err.to_string());
+                    }
                     broker_calls += 1;
                     if broker_calls > MAX_BROKER_SUBCALLS_PER_OP {
                         return WorkerFrameAction::TeardownErr(
@@ -730,11 +758,12 @@ impl DesktopService {
         req: &AztecSendRequest,
         presence: &PresenceEvidence,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        self.verify_owner_presence(
+        let live = self.verify_owner_presence(
             presence,
             "Fresh verified OS owner presence is required before signing an Aztec transfer.",
         )?;
-        let tor = self.require_aztec_unlocked(req.network, true)?;
+        let (sgen, epoch) = (live.service_generation, live.policy_epoch);
+        let tor = self.check_aztec_fence(req.network, true, sgen, epoch)?;
         let call = |op, p| self.call_aztec_helper_op(req.network, op, p, tor.clone());
         let prep = call(
             "PrepareAction",
@@ -751,6 +780,7 @@ impl DesktopService {
             })
         };
         let (review_id, approval_token) = (need_str("reviewId")?, need_str("approvalToken")?);
+        self.check_aztec_fence(req.network, true, sgen, epoch)?;
         let auth = call(
             "AuthorizePayment",
             json!({ "reviewId": review_id, "approvalToken": approval_token }),
@@ -759,11 +789,13 @@ impl DesktopService {
             .get("authorizationTicket")
             .and_then(Value::as_str)
             .unwrap_or(review_id);
+        self.check_aztec_fence(req.network, true, sgen, epoch)?;
         let signed = call(
             "SignAndPersist",
             json!({ "reviewId": review_id, "authorizationTicket": ticket }),
         )?;
         let tx_id = signed.get("txId").and_then(Value::as_str).unwrap_or("");
+        self.check_aztec_fence(req.network, true, sgen, epoch)?;
         let submit_res = call("Submit", json!({ "txId": tx_id }));
         // Always refresh balances even after a Submit error so `needsReconcile` updates immediately.
         let _ = self.aztec_refresh_balances(req.network, tor, false, true);
@@ -836,12 +868,11 @@ impl DesktopService {
         network: AztecNetwork,
         claim_id: &str,
     ) -> Result<AztecServiceSnapshot, ServiceError> {
-        let (tor, dir, claim_id) = (
-            self.require_aztec_unlocked(network, true)?,
-            self.data_dir(),
-            claim_id.trim(),
-        );
+        let (_, _, _, sgen, epoch) = self.wallet_posture_meta();
+        let _ = self.check_aztec_fence(network, true, sgen, epoch)?;
+        let (dir, claim_id) = (self.data_dir(), claim_id.trim());
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_aztec_fence(network, true, sgen, epoch)?;
         let address = slot.bridge_account(network)?;
         let journal = load_aztec_handoff_journal_read_only(&dir)
             .map_err(|e| ServiceError::Worker(e.to_string()))?;
@@ -862,6 +893,7 @@ impl DesktopService {
         } else {
             None
         };
+        let tor = self.check_aztec_fence(network, true, sgen, epoch)?;
         let reply = self.request_aztec_helper(
             &mut slot,
             network,
@@ -1196,6 +1228,12 @@ impl DesktopService {
         )
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
         let mut slot = self.aztec_runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let tor = self.check_aztec_fence(
+            net,
+            true,
+            live_posture.service_generation,
+            live_posture.policy_epoch,
+        )?;
         if slot.bridge_account(net)? != account {
             return Err(ServiceError::ExecutionBlocked(
                 "The Aztec account changed. Review the handoff again.".into(),
@@ -1211,6 +1249,12 @@ impl DesktopService {
             Utc::now(),
         )
         .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
+        let tor = self.check_aztec_fence(
+            net,
+            true,
+            live_posture.service_generation,
+            live_posture.policy_epoch,
+        )?;
         let prepared = self.request_aztec_helper(
             &mut slot,
             net,

@@ -22,11 +22,11 @@ use cloak_core::zama::{
     encode_exact_erc20_approve_calldata, encode_zama_acl_delegate_calldata,
     encode_zama_acl_revoke_calldata, encode_zama_set_operator_calldata, evaluate_zama_egress,
     execute_verified_zama_action, execute_zama_broker_http,
-    journal::reconcile_zama_interrupted_on_startup, load_zama_journal_read_only,
-    manage_zama_access_grant, persist_verified_wrapper, prepare_zama_approval_review,
-    reconcile_zama_operation_receipt, reviewed_zama_deployment, sign_zama_eip1559_tx,
-    sign_zama_user_decrypt_eip712, update_zama_proposal_status, validate_evm_address,
-    zama_eth_rpc_call,
+    journal::{reconcile_zama_interrupted_on_startup, record_zama_operation},
+    load_zama_journal_read_only, manage_zama_access_grant, persist_verified_wrapper,
+    prepare_zama_approval_review, reconcile_zama_operation_receipt, reviewed_zama_deployment,
+    sign_zama_eip1559_tx, sign_zama_user_decrypt_eip712, update_zama_proposal_status,
+    validate_evm_address, zama_eth_rpc_call,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -487,7 +487,15 @@ impl DesktopService {
     }
 
     fn zama_live_egress(&self, network: ZamaNetwork) -> Result<ZamaLiveEnv, ServiceError> {
-        let (_, locked, _, _, env) = self.zama_env_state(network);
+        self.zama_live_egress_with_fence(network)
+            .map(|(env, _, _)| env)
+    }
+
+    fn zama_live_egress_with_fence(
+        &self,
+        network: ZamaNetwork,
+    ) -> Result<(ZamaLiveEnv, u64, u64), ServiceError> {
+        let (_, locked, sgen, epoch, env) = self.zama_env_state(network);
         if locked {
             return Err(ServiceError::ExecutionBlocked(
                 "Unlock Cloak before running Zama operations.".into(),
@@ -500,6 +508,24 @@ impl DesktopService {
                     .unwrap_or_else(|| "Zama operation blocked by live security posture.".into()),
             ));
         }
+        Ok((env, sgen, epoch))
+    }
+
+    fn check_zama_fence(
+        &self,
+        network: ZamaNetwork,
+        expected_gen: u64,
+        expected_epoch: u64,
+    ) -> Result<ZamaLiveEnv, ServiceError> {
+        let (env, sgen, epoch) = self.zama_live_egress_with_fence(network)?;
+        if (sgen, epoch) != (expected_gen, expected_epoch) {
+            return Err(ServiceError::StaleRevisionOrGeneration {
+                expected_rev: expected_epoch,
+                got_rev: epoch,
+                expected_gen,
+                got_gen: sgen,
+            });
+        }
         Ok(env)
     }
 
@@ -509,11 +535,9 @@ impl DesktopService {
         op: &str,
         params: Value,
     ) -> Result<Value, ServiceError> {
-        let (dir, env, dep) = (
-            self.data_dir(),
-            self.zama_live_egress(network)?,
-            reviewed_zama_deployment(network),
-        );
+        let dir = self.data_dir();
+        let (env, sgen, epoch) = self.zama_live_egress_with_fence(network)?;
+        let dep = reviewed_zama_deployment(network);
         let (node_bin, worker_script) = locate_zama_worker_pair(&dir).ok_or_else(|| {
             ServiceError::ExecutionBlocked(
                 "Install the SHA-256-verified anon_funds_zama runtime pack first.".into(),
@@ -565,6 +589,10 @@ impl DesktopService {
                 let id = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
                 match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                     "broker_http" => {
+                        let live_env = match self.check_zama_fence(network, sgen, epoch) {
+                            Ok(env) => env,
+                            Err(err) => return WorkerFrameAction::TeardownErr(err.to_string()),
+                        };
                         subcalls += 1;
                         if subcalls > MAX_SUBCALLS_PER_OP {
                             return WorkerFrameAction::TeardownErr(
@@ -608,7 +636,7 @@ impl DesktopService {
                                 headers: &headers,
                                 body_base64: frame.get("bodyBase64").and_then(Value::as_str),
                                 relayer_api_key: relayer_key.as_deref(),
-                                via_tor: env.egress.use_tor,
+                                via_tor: live_env.egress.use_tor,
                             },
                         )) {
                             Ok(ok) => json!({ "type": "broker_http_reply", "id": id, "ok": ok }),
@@ -619,6 +647,10 @@ impl DesktopService {
                         WorkerFrameAction::Reply(reply)
                     }
                     "signer_request" => {
+                        let live_env = match self.check_zama_fence(network, sgen, epoch) {
+                            Ok(env) => env,
+                            Err(err) => return WorkerFrameAction::TeardownErr(err.to_string()),
+                        };
                         subcalls += 1;
                         let action = frame.get("action").and_then(Value::as_str).unwrap_or("");
                         if action != "sign_typed_data" {
@@ -668,7 +700,8 @@ impl DesktopService {
                                         .and_then(Value::as_u64)
                                         .unwrap_or(1),
                                 };
-                                match sign_zama_user_decrypt_eip712(env.signing_posture(), req) {
+                                match sign_zama_user_decrypt_eip712(live_env.signing_posture(), req)
+                                {
                                     Ok(ok) => json!({ "type": "signer_reply", "id": id, "ok": ok }),
                                     Err(e) => worker_reply_err(
                                         "signer_reply",
@@ -847,14 +880,16 @@ impl DesktopService {
     ) -> Result<ZamaOperationRecord, ServiceError> {
         let dir = self.data_dir();
         let sender = zama_selected_signer(&dir, expected_sender)?;
-        self.verify_owner_presence(
+        let presence_posture = self.verify_owner_presence(
             presence,
             "Fresh verified OS owner presence is required to sign a Zama transaction.",
         )?;
-        let (env, dep) = (
-            self.zama_live_egress(req.network)?,
-            reviewed_zama_deployment(req.network),
+        let (sgen, epoch) = (
+            presence_posture.service_generation,
+            presence_posture.policy_epoch,
         );
+        let _ = self.check_zama_fence(req.network, sgen, epoch)?;
+        let dep = reviewed_zama_deployment(req.network);
         let (_, mut pk_hex) = load_zama_signer(&dir, Some(&sender))?;
         let default_exp = || (Utc::now().timestamp() + 7 * 86_400) as u64;
         let acl_addr = || {
@@ -976,6 +1011,7 @@ impl DesktopService {
             }
         };
 
+        let env = self.check_zama_fence(req.network, sgen, epoch)?;
         let now = Utc::now();
         let intent = ZamaApprovalIntent {
             network: req.network,
@@ -1022,20 +1058,20 @@ impl DesktopService {
             .max(1_000_000);
         let priority_fee = (base_fee / 5).max(100_000_000);
         let max_fee = base_fee.saturating_mul(2).max(priority_fee);
-        let posture = env.signing_posture();
 
-        let sign_and_send = |to: String,
-                             data_hex: String,
-                             tx_nonce: u64,
-                             gas_limit: u64,
-                             prior_fee: String,
-                             approve_token: Option<String>,
-                             key_hex: String|
-         -> Result<(String, String, String), ServiceError> {
+        let sign_tx = |to: String,
+                       data_hex: String,
+                       tx_nonce: u64,
+                       gas_limit: u64,
+                       prior_fee: String,
+                       approve_token: Option<String>,
+                       key_hex: String|
+         -> Result<_, ServiceError> {
+            let live_env = self.check_zama_fence(req.network, sgen, epoch)?;
             zama_selected_signer(&dir, &sender)?;
             let signed = sign_zama_eip1559_tx(
                 &dir,
-                posture,
+                live_env.signing_posture(),
                 ZamaSignEip1559Request {
                     binding: review.clone(),
                     intent: intent.clone(),
@@ -1052,30 +1088,15 @@ impl DesktopService {
                     allowed_approve_token: approve_token,
                     actual_cost_micro_usd: 0,
                 },
-                now,
+                Utc::now(),
             )
             .map_err(|e| ServiceError::ExecutionBlocked(e.to_string()))?;
-            let tx_hash = env
-                .rpc(
-                    self,
-                    &tor,
-                    rpc,
-                    "eth_sendRawTransaction",
-                    json!([signed.signed_raw_tx_hex]),
-                )?
-                .as_str()
-                .unwrap_or(&signed.tx_hash)
-                .to_owned();
-            Ok((
-                tx_hash,
-                signed.max_possible_fee_wei,
-                signed.approval_binding_digest,
-            ))
+            Ok((live_env, signed))
         };
 
         let mut prior_fee_wei = "0".to_owned();
         if let Some((erc20_token, approve_data)) = approve_step {
-            let (_, fee, _) = sign_and_send(
+            let (live_env, signed_approve) = sign_tx(
                 erc20_token.clone(),
                 approve_data,
                 nonce,
@@ -1084,10 +1105,17 @@ impl DesktopService {
                 Some(erc20_token),
                 pk_hex.to_string(),
             )?;
+            live_env.rpc(
+                self,
+                &tor,
+                rpc,
+                "eth_sendRawTransaction",
+                json!([signed_approve.signed_raw_tx_hex]),
+            )?;
             nonce = nonce.saturating_add(1);
-            prior_fee_wei = fee;
+            prior_fee_wei = signed_approve.max_possible_fee_wei;
         }
-        let (broadcast_hash, _, approval_digest) = sign_and_send(
+        let (live_env, signed_primary) = sign_tx(
             target_to,
             calldata_hex,
             nonce,
@@ -1097,27 +1125,61 @@ impl DesktopService {
             pk_hex.take(),
         )?;
 
+        // Durably persist the signed transaction hash BEFORE external broadcast so disk errors
+        // halt pre-send and network drops/crashes retain exact receipt reconciliation state.
         if req.kind == ZamaOperationKind::ConvertToPublic
             && let Some(op_id) = req.existing_op_id.as_deref()
         {
+            let mut staged = load_zama_journal_read_only(&dir)
+                .map_err(|e| ServiceError::Worker(e.to_string()))?
+                .operations
+                .into_iter()
+                .find(|o| o.op_id == op_id)
+                .ok_or_else(|| {
+                    ServiceError::ExecutionBlocked("Unknown unwrap operation.".into())
+                })?;
+            staged.finalize_tx_hash = Some(signed_primary.tx_hash.clone());
+            staged.approval_binding_digest = Some(signed_primary.approval_binding_digest.clone());
+            staged.needs_reconcile_on_reopen = true;
+            staged.updated_at = Utc::now().to_rfc3339();
+            record_zama_operation(&dir, staged.clone())
+                .map_err(|e| ServiceError::Worker(e.to_string()))?;
+            let broadcast_res = live_env.rpc(
+                self,
+                &tor,
+                rpc,
+                "eth_sendRawTransaction",
+                json!([signed_primary.signed_raw_tx_hex]),
+            );
+            let broadcast_hash = match broadcast_res {
+                Ok(val) => val.as_str().unwrap_or(&signed_primary.tx_hash).to_owned(),
+                Err(err) => {
+                    staged.error_message = Some(format!(
+                        "Finalize broadcast outcome uncertain ({err}); reconcile receipt before retrying."
+                    ));
+                    staged.updated_at = Utc::now().to_rfc3339();
+                    let _ = record_zama_operation(&dir, staged);
+                    return Err(err);
+                }
+            };
             return complete_unwrap_finalization(
                 &dir,
                 op_id,
                 Some(&broadcast_hash),
                 false,
-                Some(&approval_digest),
+                Some(&signed_primary.approval_binding_digest),
                 Utc::now(),
             )
             .map_err(|e| ServiceError::Worker(e.to_string()));
         }
 
-        execute_verified_zama_action(
+        let mut persisted = execute_verified_zama_action(
             &dir,
-            env.profile,
-            env.offline,
-            env.egress.use_tor,
-            env.tor_proxy.as_deref(),
-            env.has_relayer,
+            live_env.profile,
+            live_env.offline,
+            live_env.egress.use_tor,
+            live_env.tor_proxy.as_deref(),
+            live_env.has_relayer,
             ZamaExecuteRequest {
                 binding: review,
                 intent,
@@ -1127,13 +1189,43 @@ impl DesktopService {
                 burnt_amount_handle: None,
                 existing_op_id: req.existing_op_id.clone(),
                 source_proposal_id: req.source_proposal_id.clone(),
-                broadcast_tx_hash: broadcast_hash,
+                broadcast_tx_hash: signed_primary.tx_hash.clone(),
                 actual_cost_micro_usd: 0,
             },
             Utc::now(),
         )
         .map(|o| o.operation)
-        .map_err(|e| ServiceError::Worker(e.to_string()))
+        .map_err(|e| ServiceError::Worker(e.to_string()))?;
+
+        match live_env.rpc(
+            self,
+            &tor,
+            rpc,
+            "eth_sendRawTransaction",
+            json!([signed_primary.signed_raw_tx_hex]),
+        ) {
+            Ok(val) => {
+                if let Some(rpc_hash) = val
+                    .as_str()
+                    .filter(|h| !h.eq_ignore_ascii_case(&signed_primary.tx_hash))
+                {
+                    persisted.tx_hash = Some(rpc_hash.to_owned());
+                    persisted.updated_at = Utc::now().to_rfc3339();
+                    persisted = record_zama_operation(&dir, persisted)
+                        .map_err(|e| ServiceError::Worker(e.to_string()))?;
+                }
+                Ok(persisted)
+            }
+            Err(err) => {
+                persisted.needs_reconcile_on_reopen = true;
+                persisted.error_message = Some(format!(
+                    "Broadcast outcome uncertain ({err}); reconcile receipt before retrying."
+                ));
+                persisted.updated_at = Utc::now().to_rfc3339();
+                let _ = record_zama_operation(&dir, persisted);
+                Err(err)
+            }
+        }
     }
 
     pub fn zama_reconcile_receipts(

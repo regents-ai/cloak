@@ -3,7 +3,6 @@
 //! Each durable host step commits related host rows in a single local SQLite transaction.
 //! Custody worker storage lives in a separate database and is coordinated via durable attempt IDs.
 
-use crate::domains::wallet_review::custody_bridge::OWNED_CLIPBOARD_MARKER;
 use chrono::Utc;
 pub use cloak_core::spend_guard::OperationLifecycleStage;
 use cloak_preferences::PreferencesDocument;
@@ -15,6 +14,10 @@ use thiserror::Error;
 use wallet_clear_sign_core::{
     AssetAmount, Position, RedactedEventSummary, ReviewPlanV1, TxObservation, project_for_audit,
 };
+
+/// Opaque non-secret marker persisted in `DesktopService` metadata so plaintext secrets are
+/// never written to SQLite when copying seeds or viewing keys to the OS clipboard.
+pub const OWNED_CLIPBOARD_MARKER: &str = "cloak-owned-clipboard-v1";
 
 #[derive(Debug, Error)]
 pub enum LedgerError {

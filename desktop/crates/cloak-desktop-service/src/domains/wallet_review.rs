@@ -968,6 +968,11 @@ impl DesktopService {
                 att.attempt_id
             ),
         )?;
+        if !positions.is_empty()
+            && let Ok(live_meta) = g.ledger.load_meta()
+        {
+            g.meta.accounting_revision = live_meta.accounting_revision;
+        }
         g.notify_operation(ev.sequence, &att);
         build_owner_projection_locked(&g, &rec)
     }
@@ -1019,6 +1024,11 @@ impl DesktopService {
                 att.attempt_id
             ),
         )?;
+        if !positions.is_empty()
+            && let Ok(live_meta) = g.ledger.load_meta()
+        {
+            g.meta.accounting_revision = live_meta.accounting_revision;
+        }
         if route == CustodyRoute::Live {
             g.notify_operation(ev.sequence, &att);
         }

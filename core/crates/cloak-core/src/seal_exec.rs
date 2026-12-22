@@ -43,7 +43,7 @@ use crate::storage::{
     PathKeyedCache, SecretBackingStatus, SecretStore, read_bounded_regular_file_if_present,
     with_file_lock,
 };
-use crate::taskmarket_tempo::TorSocksResolver;
+use crate::TorSocksResolver;
 
 pub const MAX_SEAL_BINARY_BYTES: u64 = 256 * 1024 * 1024;
 pub const SEAL_SIGNER_AAD: &[u8] = b"cloak-seal-sepolia-signer-v1";
