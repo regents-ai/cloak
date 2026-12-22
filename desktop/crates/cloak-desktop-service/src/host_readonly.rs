@@ -6,7 +6,7 @@
 
 use chrono::Utc;
 use cloak_core::diagnostics::redact_diagnostic_text;
-use cloak_core::models::{OFFLINE_DATASETS_JSON, scan_installed_models};
+use cloak_core::models::scan_installed_models;
 use cloak_core::provider_catalog::SignedCatalog;
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::CloakConfig;
@@ -1218,37 +1218,15 @@ fn read_native_process_memory_mib() -> (Option<f64>, Option<f64>) {
     (None, None)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOfflineDataset {
-    id: String,
-    name: String,
-    #[serde(default)]
-    searchable: bool,
-    #[serde(default)]
-    files: Vec<RawOfflineFile>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawOfflineFile {
-    installed_name: String,
-    #[serde(default)]
-    bytes: u64,
-}
-
 fn scan_offline_packs_readonly(
     host_dir: Option<&Path>,
     levels: &BTreeMap<String, u8>,
 ) -> Vec<OfflinePackStatus> {
-    let Ok(datasets) = serde_json::from_str::<Vec<RawOfflineDataset>>(OFFLINE_DATASETS_JSON) else {
-        return Vec::new();
-    };
     let root = host_dir.map(|d| d.join("offline-data"));
-    datasets
-        .into_iter()
+    crate::domains::runtime_packs::DATASETS
+        .iter()
         .map(|ds| {
-            let dir = root.as_ref().map(|b| b.join(&ds.id));
+            let dir = root.as_ref().map(|b| b.join(ds.id));
             let (mut files, mut bytes, mut total) = (0, 0u64, 0u64);
             for f in &ds.files {
                 total = total.saturating_add(f.bytes);
@@ -1260,9 +1238,9 @@ fn scan_offline_packs_readonly(
                 }
             }
             OfflinePackStatus {
-                active_level: levels.get(&ds.id).copied().unwrap_or(0),
-                id: ds.id,
-                name: ds.name,
+                active_level: levels.get(ds.id).copied().unwrap_or(0),
+                id: ds.id.to_owned(),
+                name: ds.name.to_owned(),
                 searchable: ds.searchable,
                 installed_files: files,
                 total_files: ds.files.len(),

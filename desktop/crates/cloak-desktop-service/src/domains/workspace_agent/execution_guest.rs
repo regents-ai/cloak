@@ -1700,11 +1700,9 @@ async fn read_guest_packet<R: AsyncRead + Unpin>(pipe: &mut R) -> Result<GuestPa
 }
 
 fn has_guest_pack_pair(dir: &Path, kernel_name: &str, initrd_name: &str) -> bool {
-    [kernel_name, initrd_name].into_iter().all(|name| {
-        let p = dir.join(name);
-        storage::reject_symlink_path(&p).is_ok()
-            && std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file())
-    })
+    [kernel_name, initrd_name]
+        .into_iter()
+        .all(|name| crate::domains::host_fs_ops::is_regular_non_symlink(&dir.join(name)))
 }
 
 fn locate_guest_pack_dir_for(

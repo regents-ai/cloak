@@ -1737,31 +1737,6 @@ impl DesktopService {
         })
     }
 
-    /// Forks copy messages, but only the thread that ran the turn owns its receipt.
-    pub fn ran_agent_chats(&self) -> BTreeSet<String> {
-        let g = self.lock_inner();
-        if g.meta.locked {
-            return BTreeSet::new();
-        }
-        g.workspace_agent
-            .threads
-            .iter()
-            .filter(|thread| {
-                let replies: BTreeSet<_> = thread
-                    .messages
-                    .iter()
-                    .filter(|m| m.mode == ChatMode::Agent && m.role == "assistant")
-                    .map(|m| format!("turn-{}", m.id))
-                    .collect();
-                thread
-                    .turn_receipts
-                    .iter()
-                    .any(|r| replies.contains(&r.turn_id))
-            })
-            .map(|thread| thread.id.clone())
-            .collect()
-    }
-
     pub fn chat_edit_draft_scoped(
         &self,
         scope: &SaveAckScope,
