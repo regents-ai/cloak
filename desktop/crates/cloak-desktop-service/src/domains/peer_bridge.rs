@@ -10,8 +10,6 @@ use std::sync::{Mutex, Weak};
 use chrono::Utc;
 use cloak_agent_client::{PeerToolHandler, PeerToolOutcome};
 use cloak_core::DomainMcpCallContext;
-#[cfg(feature = "pack-peer-bridge")]
-use cloak_core::agent_home::PolicyEpochStore;
 use cloak_core::agent_home::PolicySnapshot;
 #[cfg(feature = "pack-peer-bridge")]
 use cloak_pack_peer_bridge::channel::{DeliveryStatus, ProposalStatus};
@@ -26,6 +24,8 @@ use crate::service::{DesktopService, ServiceInner};
 
 #[cfg(feature = "pack-peer-bridge")]
 const MAX_PEER_SUMMARY_ITEMS: usize = 20;
+#[cfg(feature = "pack-peer-bridge")]
+const MAX_PEER_PROJECTS: usize = 12;
 
 /// Sanitized read-only status for a Peer Bridge handoff (ordered by review priority).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,6 +39,14 @@ pub enum PeerHandoffStatus {
     Rejected,
 }
 
+/// Sanitized project opt-in row for Agent Home Peer Bridge controls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerProjectOptIn {
+    pub project_root: PathBuf,
+    pub project_name: String,
+    pub enabled: bool,
+}
+
 /// Bounded, sanitized read-only Peer Bridge handoff item (omits contents, keys, paths, commands).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerHandoffSummary {
@@ -47,6 +55,8 @@ pub struct PeerHandoffSummary {
     pub peer_route: String,
     pub status: PeerHandoffStatus,
     pub masked_count: usize,
+    pub payload_sha256: String,
+    pub policy_epoch: u64,
 }
 
 /// Bounded, sanitized read-only Peer Bridge summary for Agent Home.
@@ -54,6 +64,7 @@ pub struct PeerHandoffSummary {
 pub struct PeerBridgeSummary {
     pub total_count: usize,
     pub items: Vec<PeerHandoffSummary>,
+    pub projects: Vec<PeerProjectOptIn>,
     pub read_error: Option<String>,
 }
 
@@ -74,13 +85,33 @@ fn clean_label(raw: &str, max: usize, fallback: &'static str) -> String {
     }
 }
 
-#[cfg(feature = "pack-peer-bridge")]
-fn live_policy_epoch(data_dir: &Path) -> u64 {
-    PolicyEpochStore::open(data_dir)
-        .current(Utc::now())
-        .ok()
-        .flatten()
-        .map_or(0, |s| s.policy_epoch)
+/// Single authoritative live `PolicyEpoch` reader shared across Nanocode, MCP, and Agent Home.
+pub(crate) fn live_policy_epoch_from_inner(
+    inner: &Weak<Mutex<ServiceInner>>,
+) -> Result<u64, (u16, &'static str, String)> {
+    let Some(arc) = inner.upgrade() else {
+        return Err((
+            503,
+            "service_unavailable",
+            "Cloak desktop service is unavailable.".into(),
+        ));
+    };
+    let g = arc.lock().unwrap_or_else(|e| e.into_inner());
+    if g.meta.locked {
+        return Err((
+            423,
+            "cloak_locked",
+            "Unlock Cloak before using Peer Bridge tools.".into(),
+        ));
+    }
+    if g.meta.policy_epoch == 0 {
+        return Err((
+            409,
+            "invalid_policy_epoch",
+            "A live PolicyEpoch is required for Peer Bridge tools.".into(),
+        ));
+    }
+    Ok(g.meta.policy_epoch)
 }
 
 /// Checks whether Nanocode Peer Handoffs are explicitly enabled for `project_root`.
@@ -129,6 +160,13 @@ impl PeerToolHandler for DesktopPeerToolHandler {
     ) -> Result<PeerToolOutcome, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
+            let live_epoch =
+                live_policy_epoch_from_inner(&self.inner_weak).map_err(|(_, _, m)| m)?;
+            if policy.policy_epoch != live_epoch {
+                return Err(
+                    "Security posture changed during this run; retry after refreshing.".into(),
+                );
+            }
             let bridge = cloak_pack_peer_bridge::PeerBridge::open(&self.data_dir);
             if !bridge.is_project_enabled(project_root)? {
                 return Err("Peer handoffs are disabled for this project.".into());
@@ -138,7 +176,7 @@ impl PeerToolHandler for DesktopPeerToolHandler {
                 tool_name,
                 arguments,
                 &self.private_terms,
-                policy.policy_epoch,
+                live_epoch,
             )?;
             if out.staged_proposal
                 && let Some(arc) = self.inner_weak.upgrade()
@@ -182,23 +220,29 @@ pub(crate) fn dispatch_peer_mcp_tool(
     args: &Value,
     ctx: &DomainMcpCallContext,
     allowed_project_roots: &[PathBuf],
+    live_policy_epoch: u64,
 ) -> Result<(Value, bool), (u16, &'static str, String)> {
     #[cfg(feature = "pack-peer-bridge")]
     {
         let caller = ctx.caller_label.as_deref().unwrap_or("external-mcp");
-        let epoch = live_policy_epoch(data_dir);
         cloak_pack_peer_bridge::PeerBridge::open(data_dir).dispatch_mcp_tool(
             name,
             args,
             caller,
             &ctx.private_terms,
             allowed_project_roots,
-            epoch,
+            live_policy_epoch,
         )
     }
     #[cfg(not(feature = "pack-peer-bridge"))]
     {
-        let _ = (data_dir, args, ctx, allowed_project_roots);
+        let _ = (
+            data_dir,
+            args,
+            ctx,
+            allowed_project_roots,
+            live_policy_epoch,
+        );
         Err((
             501,
             "peer_bridge_unavailable",
@@ -207,22 +251,74 @@ pub(crate) fn dispatch_peer_mcp_tool(
     }
 }
 
-pub(super) fn handoff_summary(dir: &Path, epoch: u64) -> PeerBridgeSummary {
+pub(super) fn handoff_summary(
+    dir: &Path,
+    live_epoch: u64,
+    known_projects: &[PathBuf],
+    epoch_error: Option<&str>,
+) -> PeerBridgeSummary {
     #[cfg(feature = "pack-peer-bridge")]
     {
         let mut out = PeerBridgeSummary::default();
-        let Ok(raw) = cloak_pack_peer_bridge::PeerBridge::open(dir)
-            .store()
-            .list_proposals(None)
-        else {
+        if let Some(err) = epoch_error {
+            out.read_error = Some(err.to_owned());
+            return out;
+        }
+        let bridge = cloak_pack_peer_bridge::PeerBridge::open(dir);
+        let Ok(raw) = bridge.store().list_proposals(None) else {
             out.read_error = Some("Could not read saved Peer Bridge handoffs.".into());
             return out;
         };
+        let mut seen_slugs = std::collections::BTreeSet::new();
+        for root in known_projects
+            .iter()
+            .cloned()
+            .chain(raw.iter().map(|p| PathBuf::from(&p.project_root)))
+        {
+            if root.as_os_str().is_empty() {
+                continue;
+            }
+            let (canon, slug) = cloak_pack_peer_bridge::channel::canonical_project_key(&root);
+            if !seen_slugs.insert(slug) {
+                continue;
+            }
+            let enabled = match bridge.is_project_enabled(Path::new(&canon)) {
+                Ok(v) => v,
+                Err(_) => {
+                    out.read_error =
+                        Some("Could not read saved Peer Bridge project opt-ins.".into());
+                    return out;
+                }
+            };
+            let project_name = clean_label(
+                Path::new(&canon)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(""),
+                32,
+                "project",
+            );
+            out.projects.push(PeerProjectOptIn {
+                project_root: PathBuf::from(canon),
+                project_name,
+                enabled,
+            });
+            if out.projects.len() >= MAX_PEER_PROJECTS {
+                break;
+            }
+        }
+        out.projects.sort_by(|a, b| {
+            a.project_name
+                .cmp(&b.project_name)
+                .then(a.project_root.cmp(&b.project_root))
+        });
         let mut rows: Vec<_> = raw
             .into_iter()
             .map(|p| {
                 let st = match (p.status, p.delivery_status) {
-                    (ProposalStatus::Pending, _) if epoch == 0 || p.policy_epoch != epoch => {
+                    (ProposalStatus::Pending, _)
+                        if live_epoch == 0 || p.policy_epoch != live_epoch =>
+                    {
                         PeerHandoffStatus::Stale
                     }
                     (ProposalStatus::Pending, _) => PeerHandoffStatus::Pending,
@@ -252,18 +348,37 @@ pub(super) fn handoff_summary(dir: &Path, epoch: u64) -> PeerBridgeSummary {
                 ),
                 status,
                 masked_count: p.masked_count,
+                payload_sha256: p.payload_sha256,
+                policy_epoch: p.policy_epoch,
             });
         }
         out
     }
     #[cfg(not(feature = "pack-peer-bridge"))]
     {
-        let _ = (dir, epoch);
+        let _ = (dir, live_epoch, known_projects, epoch_error);
         PeerBridgeSummary::default()
     }
 }
 
 impl DesktopService {
+    #[cfg(feature = "pack-peer-bridge")]
+    fn peer_bridge_live_context(&self) -> Result<(PathBuf, u64, u64), String> {
+        let g = self.lock_inner();
+        if g.meta.locked {
+            return Err("Unlock Cloak before using Peer Bridge.".into());
+        }
+        if g.meta.policy_epoch == 0 {
+            return Err("A live PolicyEpoch is required for Peer Bridge.".into());
+        }
+        let dir = g
+            .db_path
+            .parent()
+            .unwrap_or(&g.workspace_agent.workspace_root)
+            .to_path_buf();
+        Ok((dir, g.meta.service_generation, g.meta.policy_epoch))
+    }
+
     pub fn peer_bridge_is_project_enabled(&self, project_root: &Path) -> bool {
         is_project_handoffs_enabled(&self.data_dir(), project_root)
     }
@@ -275,8 +390,19 @@ impl DesktopService {
     ) -> Result<(), String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            cloak_pack_peer_bridge::PeerBridge::open(&self.data_dir())
-                .set_project_enabled(project_root, enabled)
+            let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
+            let (dir, svc_gen, _) = self.peer_bridge_live_context()?;
+            cloak_pack_peer_bridge::PeerBridge::open(&dir)
+                .set_project_enabled(project_root, enabled)?;
+            self.emit_agent_home_updated(
+                svc_gen,
+                if enabled {
+                    "Enabled Peer Bridge handoffs for project.".into()
+                } else {
+                    "Disabled Peer Bridge handoffs for project.".into()
+                },
+            );
+            Ok(())
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
         {
@@ -288,9 +414,8 @@ impl DesktopService {
     pub fn peer_bridge_list_peers(&self, project_root: &Path) -> Result<Value, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            let data_dir = self.data_dir();
-            let epoch = live_policy_epoch(&data_dir);
-            cloak_pack_peer_bridge::PeerBridge::open(&data_dir)
+            let (dir, _, epoch) = self.peer_bridge_live_context()?;
+            cloak_pack_peer_bridge::PeerBridge::open(&dir)
                 .list_peers_for_project(project_root, epoch)
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
@@ -324,13 +449,14 @@ impl DesktopService {
     ) -> Result<Value, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            let data_dir = self.data_dir();
-            let epoch = live_policy_epoch(&data_dir);
-            let updated = cloak_pack_peer_bridge::PeerBridge::open(&data_dir).approve_proposal(
+            let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
+            let (dir, svc_gen, epoch) = self.peer_bridge_live_context()?;
+            let updated = cloak_pack_peer_bridge::PeerBridge::open(&dir).approve_proposal(
                 proposal_id,
                 expected_sha256,
                 epoch,
             )?;
+            self.emit_agent_home_updated(svc_gen, "Approved Peer Bridge handoff.".into());
             serde_json::to_value(updated).map_err(|e| e.to_string())
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
@@ -347,8 +473,11 @@ impl DesktopService {
     ) -> Result<Value, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            let updated = cloak_pack_peer_bridge::PeerBridge::open(&self.data_dir())
+            let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
+            let (dir, svc_gen, _) = self.peer_bridge_live_context()?;
+            let updated = cloak_pack_peer_bridge::PeerBridge::open(&dir)
                 .reject_proposal(proposal_id, reason)?;
+            self.emit_agent_home_updated(svc_gen, "Declined Peer Bridge handoff.".into());
             serde_json::to_value(updated).map_err(|e| e.to_string())
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
@@ -366,11 +495,12 @@ impl DesktopService {
     ) -> Result<Value, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            let data_dir = self.data_dir();
-            let epoch = live_policy_epoch(&data_dir);
-            let link = cloak_pack_peer_bridge::PeerBridge::open(&data_dir)
+            let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
+            let (dir, svc_gen, epoch) = self.peer_bridge_live_context()?;
+            let link = cloak_pack_peer_bridge::PeerBridge::open(&dir)
                 .store()
                 .grant_peer_link(project_root, peer_target, ttl_minutes, epoch, Utc::now())?;
+            self.emit_agent_home_updated(svc_gen, "Granted Peer Bridge link.".into());
             serde_json::to_value(link).map_err(|e| e.to_string())
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
@@ -383,9 +513,15 @@ impl DesktopService {
     pub fn peer_bridge_revoke_link(&self, link_id: Uuid) -> Result<bool, String> {
         #[cfg(feature = "pack-peer-bridge")]
         {
-            cloak_pack_peer_bridge::PeerBridge::open(&self.data_dir())
+            let _gate = self.agent_home_gate.lock().expect("agent_home_gate");
+            let (dir, svc_gen, _) = self.peer_bridge_live_context()?;
+            let revoked = cloak_pack_peer_bridge::PeerBridge::open(&dir)
                 .store()
-                .revoke_peer_link(link_id)
+                .revoke_peer_link(link_id)?;
+            if revoked {
+                self.emit_agent_home_updated(svc_gen, "Revoked Peer Bridge link.".into());
+            }
+            Ok(revoked)
         }
         #[cfg(not(feature = "pack-peer-bridge"))]
         {

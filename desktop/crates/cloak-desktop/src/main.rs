@@ -1422,14 +1422,28 @@ fn main() {
             {
                 registry.active = None;
             }
+            let maybe_quit_if_empty = move |cx: &mut App| {
+                let Some(reg) = cx.try_global::<MainWindowRegistry>() else {
+                    return;
+                };
+                if !cloak_platform::PlatformCapabilities::current()
+                    .supports_dock_reopen_without_windows
+                    && reg.config.allow_reopen
+                    && !reg.quitting
+                    && !reg.opening
+                    && !cloak_desktop::spheres::chat::has_pending_dock_for_window(closed_id, cx)
+                    && cx.windows().is_empty()
+                {
+                    handle_tray_action_if_closed(TrayAction::Quit, cx);
+                }
+            };
             if !cloak_platform::PlatformCapabilities::current().supports_dock_reopen_without_windows
-                && registry.config.allow_reopen
-                && !registry.quitting
-                && !registry.opening
-                && !cloak_desktop::spheres::chat::has_pending_dock_for_window(closed_id, cx)
-                && cx.windows().is_empty()
             {
-                handle_tray_action_if_closed(TrayAction::Quit, cx);
+                maybe_quit_if_empty(cx);
+                // Detached panels (such as Settings) close via `cx.defer` after the main window
+                // closes; re-check once those deferred removals settle so no headless process
+                // remains stranded on Windows or Linux.
+                cx.defer(move |cx| maybe_quit_if_empty(cx));
             }
         });
         cx.set_global(MainWindowRegistry {
@@ -1460,10 +1474,7 @@ fn main() {
                 }
             })
             .detach();
-            if allow_reopen
-                && cloak_platform::PlatformCapabilities::current()
-                    .supports_dock_reopen_without_windows
-            {
+            if allow_reopen {
                 let sub = service.subscribe(64);
                 let rx = sub.lock().expect("subscriber lock").wakeup_receiver();
                 cx.spawn(async move |cx| {
