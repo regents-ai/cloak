@@ -78,7 +78,6 @@ impl ArkhaiNetwork {
             Self::BaseMainnet => BASE_MAINNET_CHAIN_ID,
         }
     }
-
     pub fn from_chain_id(chain_id: u64) -> Option<Self> {
         match chain_id {
             ETH_MAINNET_CHAIN_ID => Some(Self::EthereumMainnet),
@@ -87,7 +86,6 @@ impl ArkhaiNetwork {
             _ => None,
         }
     }
-
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "ethereummainnet" | "ethereum_mainnet" | "ethereum" | "mainnet" | "1" => Some(Self::EthereumMainnet),
@@ -96,7 +94,6 @@ impl ArkhaiNetwork {
             _ => None,
         }
     }
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::EthereumMainnet => "Ethereum Mainnet (1)",
@@ -104,15 +101,8 @@ impl ArkhaiNetwork {
             Self::BaseMainnet => "Base Mainnet (8453 · Read-Only)",
         }
     }
-
-    pub const fn is_testnet(self) -> bool {
-        matches!(self, Self::BaseSepolia)
-    }
-
-    pub const fn live_escrow_supported(self) -> bool {
-        matches!(self, Self::EthereumMainnet | Self::BaseSepolia)
-    }
-
+    pub const fn is_testnet(self) -> bool { matches!(self, Self::BaseSepolia) }
+    pub const fn live_escrow_supported(self) -> bool { matches!(self, Self::EthereumMainnet | Self::BaseSepolia) }
     pub const fn default_rpc_url(self) -> &'static str {
         match self {
             Self::EthereumMainnet => ETH_MAINNET_DEFAULT_RPC,
@@ -120,7 +110,6 @@ impl ArkhaiNetwork {
             Self::BaseMainnet => BASE_MAINNET_DEFAULT_RPC,
         }
     }
-
     pub const fn usdc_address(self) -> &'static str {
         match self {
             Self::EthereumMainnet => ETH_MAINNET_USDC,
@@ -128,7 +117,6 @@ impl ArkhaiNetwork {
             Self::BaseMainnet => BASE_MAINNET_USDC,
         }
     }
-
     pub const fn escrow_contract(self) -> Option<&'static str> {
         match self {
             Self::EthereumMainnet => Some(ETH_MAINNET_ERC20_ESCROW),
@@ -136,7 +124,6 @@ impl ArkhaiNetwork {
             Self::BaseMainnet => None,
         }
     }
-
     pub const fn arbiter_address(self, kind: ArbiterKind) -> Option<&'static str> {
         match (self, kind.contract()) {
             (Self::EthereumMainnet, ArbiterKind::TrustedOracle) => Some(ETH_MAINNET_ORACLE_ARBITER),
@@ -148,60 +135,46 @@ impl ArkhaiNetwork {
             _ => None,
         }
     }
-
     pub const fn min_gas_wei(self) -> u128 {
         match self {
-            Self::EthereumMainnet => 1_000_000_000_000_000, // 0.001 ETH
-            Self::BaseSepolia | Self::BaseMainnet => 100_000_000_000_000, // 0.0001 ETH
+            Self::EthereumMainnet => 1_000_000_000_000_000,
+            Self::BaseSepolia | Self::BaseMainnet => 100_000_000_000_000,
         }
     }
 }
 
 pub fn pinned_network_contracts() -> Vec<ArkhaiContractPin> {
-    let pin = |name: &str, chain_id: u64, address: &str, write_supported: bool| ArkhaiContractPin {
-        name: name.into(),
-        chain_id,
-        address: address.into(),
-        evidence_state: ArkhaiEvidenceState::LiveVerified,
-        write_supported,
-    };
-    vec![
-        // Base Mainnet: USDC read-only until arkhai-io/alkahest publishes a Base Mainnet deployment.
-        pin("Base USDC", BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC, false),
-        // Base Sepolia (84532): live verified arkhai-io/alkahest deployment.
-        pin("Base Sepolia USDC", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_USDC, true),
-        pin("Alkahest ERC20EscrowObligation (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_ERC20_ESCROW, true),
-        pin("Alkahest EAS (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_EAS, false),
-        pin("Alkahest TrustedOracleArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_ORACLE_ARBITER, true),
-        pin("Alkahest ExclusiveUnrevocableConfirmationArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_CONFIRM_ARBITER, true),
-        pin("Alkahest TrivialArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_TRIVIAL_ARBITER, false),
-        // Ethereum Mainnet (1): live verified arkhai-io/alkahest deployment.
-        pin("Ethereum USDC", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_USDC, true),
-        pin("Alkahest ERC20EscrowObligation (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_ERC20_ESCROW, true),
-        pin("Alkahest EAS (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_EAS, false),
-        pin("Alkahest TrustedOracleArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_ORACLE_ARBITER, true),
-        pin("Alkahest ExclusiveUnrevocableConfirmationArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_CONFIRM_ARBITER, true),
-        pin("Alkahest TrivialArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_TRIVIAL_ARBITER, false),
-    ]
+    const PINS: &[(&str, u64, &str, bool)] = &[
+        ("Base USDC", BASE_MAINNET_CHAIN_ID, BASE_MAINNET_USDC, false),
+        ("Base Sepolia USDC", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_USDC, true),
+        ("Alkahest ERC20EscrowObligation (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_ERC20_ESCROW, true),
+        ("Alkahest EAS (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_EAS, false),
+        ("Alkahest TrustedOracleArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_ORACLE_ARBITER, true),
+        ("Alkahest ExclusiveUnrevocableConfirmationArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_CONFIRM_ARBITER, true),
+        ("Alkahest TrivialArbiter (Base Sepolia)", BASE_SEPOLIA_CHAIN_ID, BASE_SEPOLIA_TRIVIAL_ARBITER, false),
+        ("Ethereum USDC", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_USDC, true),
+        ("Alkahest ERC20EscrowObligation (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_ERC20_ESCROW, true),
+        ("Alkahest EAS (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_EAS, false),
+        ("Alkahest TrustedOracleArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_ORACLE_ARBITER, true),
+        ("Alkahest ExclusiveUnrevocableConfirmationArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_CONFIRM_ARBITER, true),
+        ("Alkahest TrivialArbiter (Ethereum)", ETH_MAINNET_CHAIN_ID, ETH_MAINNET_TRIVIAL_ARBITER, false),
+    ];
+    PINS.iter().map(|&(name, chain_id, address, write_supported)| ArkhaiContractPin {
+        name: name.into(), chain_id, address: address.into(),
+        evidence_state: ArkhaiEvidenceState::LiveVerified, write_supported,
+    }).collect()
 }
 
 /// Direct HTTPS network gate: works on regular internet (`PrivateCloud`) today; blocks `LocalOnly`,
 /// `Offline Session`, and `AnonCloud` (so Tor-only profiles never silently leak clearnet traffic).
 pub fn require_direct_https_posture(
-    security_profile: SecurityProfile,
-    offline_session_enforced: bool,
+    security_profile: SecurityProfile, offline_session_enforced: bool,
 ) -> Result<(), ArkhaiError> {
     if offline_session_enforced {
-        return Err(ArkhaiError::coded(
-            "network_gate_blocked",
-            "Offline Session blocks outbound Arkhai requests.",
-        ));
+        return Err(ArkhaiError::coded("network_gate_blocked", "Offline Session blocks outbound Arkhai requests."));
     }
     match security_profile {
-        SecurityProfile::LocalOnly => Err(ArkhaiError::coded(
-            "network_gate_blocked",
-            "Local only blocks outbound Arkhai requests.",
-        )),
+        SecurityProfile::LocalOnly => Err(ArkhaiError::coded("network_gate_blocked", "Local only blocks outbound Arkhai requests.")),
         SecurityProfile::AnonCloud => Err(ArkhaiError::coded(
             "network_gate_blocked",
             "Anon only requires Tor. Arkhai live RPC and orderbook currently use regular internet (Tor routing is planned next). Switch to Private Cloud for live mode, or stay in Local Simulation.",
@@ -249,22 +222,14 @@ pub fn require_arkhai_transport_posture(t: ArkhaiTransport<'_>) -> Result<Option
 }
 
 pub(crate) async fn build_arkhai_http_client(
-    url: &Url,
-    tor_proxy_url: Option<&str>,
-    allow_loopback_http: bool,
-    timeout_secs: u64,
+    url: &Url, tor_proxy_url: Option<&str>, allow_loopback_http: bool, timeout_secs: u64,
 ) -> Result<reqwest::Client, ArkhaiError> {
     let Some(socks) = tor_proxy_url else {
         return build_pinned_https_client(url, allow_loopback_http, timeout_secs).await;
     };
     validate_https_endpoint(url.as_str(), allow_loopback_http)?;
     crate::integration_kit::IntegrationHttp::tor_from_proxy_url(
-        socks,
-        Duration::from_secs(timeout_secs),
-        None,
-        Some("RegentsCloak-Arkhai/0.12"),
-        None,
-        true,
+        socks, Duration::from_secs(timeout_secs), None, Some("RegentsCloak-Arkhai/0.12"), None, true,
     )
     .map_err(|_| ArkhaiError::coded("transport_error", "Could not start Tor client."))
 }
@@ -275,73 +240,46 @@ pub fn validate_https_endpoint(raw: &str, allow_loopback_http: bool) -> Result<U
         .map_err(|msg| ArkhaiError::coded("invalid_input", msg))
 }
 
-pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] {
-    crate::credentials::keccak256(data)
-}
-
-pub fn abi_selector(signature: &str) -> [u8; 4] {
-    evm_selector(signature)
-}
-
+pub fn keccak256_bytes(data: &[u8]) -> [u8; 32] { crate::credentials::keccak256(data) }
+pub fn abi_selector(signature: &str) -> [u8; 4] { evm_selector(signature) }
 fn decode_hex<const N: usize>(raw: &str, label: &str) -> Result<[u8; N], ArkhaiError> {
     decode_hex_fixed::<N>(raw, label).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
-
 fn address_word(addr: &str, reject_zero: bool) -> Result<[u8; 32], ArkhaiError> {
     addr_to_word(addr, reject_zero).map_err(|m| ArkhaiError::coded("invalid_input", m))
-}
-
-fn push_u64_word(buf: &mut Vec<u8>, v: u64) {
-    buf.extend_from_slice(&u64_to_word(v));
-}
-
-fn push_dynamic_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
-    buf.extend_from_slice(&abi_encode_dynamic_bytes(bytes));
 }
 
 /// Encodes bounded ERC-20 `approve(address spender, uint256 value)` calldata.
 /// Refuses unbounded `uint256::MAX` and zero spender addresses.
 pub fn encode_erc20_approve(spender: &str, amount_be32: &[u8; 32]) -> Result<Vec<u8>, ArkhaiError> {
-    crate::integration_kit::encode_erc20_approve(spender, amount_be32)
-        .map_err(|m| ArkhaiError::coded("invalid_input", m))
+    crate::integration_kit::encode_erc20_approve(spender, amount_be32).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
-
 pub fn encode_erc20_balance_of(owner: &str) -> Result<Vec<u8>, ArkhaiError> {
-    crate::integration_kit::encode_erc20_balance_of(owner)
-        .map_err(|m| ArkhaiError::coded("invalid_input", m))
+    crate::integration_kit::encode_erc20_balance_of(owner).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
-
 pub fn encode_erc20_allowance(owner: &str, spender: &str) -> Result<Vec<u8>, ArkhaiError> {
-    crate::integration_kit::encode_erc20_allowance(owner, spender)
-        .map_err(|m| ArkhaiError::coded("invalid_input", m))
+    crate::integration_kit::encode_erc20_allowance(owner, spender).map_err(|m| ArkhaiError::coded("invalid_input", m))
 }
 
 /// Encodes Alkahest `ERC20EscrowObligation.doObligation((address,bytes,address,uint256),uint64)`.
 /// Requires non-zero `expiration_time` so the buyer can always call `reclaim(uid)` after expiry.
 pub fn encode_do_obligation(
-    arbiter: &str,
-    demand: &[u8],
-    token: &str,
-    amount_be32: &[u8; 32],
-    expiration_time: u64,
+    arbiter: &str, demand: &[u8], token: &str, amount_be32: &[u8; 32], expiration_time: u64,
 ) -> Result<Vec<u8>, ArkhaiError> {
     if amount_be32 == &[0u8; 32] || amount_be32 == &[0xff; 32] {
         return Err(ArkhaiError::coded("invalid_input", "escrow amount must be positive and bounded"));
     }
     super::ensure(expiration_time > 0, "invalid_input", "expirationTime must be non-zero so expired escrows remain reclaimable")?;
     super::ensure(demand.len() <= 4096, "invalid_input", "demand payload exceeds 4 KiB")?;
-    let padded_demand_len = demand.len().div_ceil(32) * 32;
-    let mut out = Vec::with_capacity(4 + 64 + 128 + 32 + padded_demand_len);
+    let mut out = Vec::with_capacity(4 + 224 + demand.len().div_ceil(32) * 32);
     out.extend_from_slice(&abi_selector("doObligation((address,bytes,address,uint256),uint64)"));
-    // Head: offset to ObligationData tuple (0x40), followed by uint64 expirationTime
-    push_u64_word(&mut out, 0x40);
-    push_u64_word(&mut out, expiration_time);
-    // Tuple ObligationData: (address arbiter, bytes demand, address token, uint256 amount)
+    out.extend_from_slice(&u64_to_word(0x40));
+    out.extend_from_slice(&u64_to_word(expiration_time));
     out.extend_from_slice(&address_word(arbiter, true)?);
-    push_u64_word(&mut out, 0x80); // offset to dynamic `bytes demand` relative to tuple start
+    out.extend_from_slice(&u64_to_word(0x80));
     out.extend_from_slice(&address_word(token, true)?);
     out.extend_from_slice(amount_be32);
-    push_dynamic_bytes(&mut out, demand);
+    out.extend_from_slice(&abi_encode_dynamic_bytes(demand));
     Ok(out)
 }
 
@@ -349,17 +287,14 @@ pub fn encode_do_obligation(
 /// - Ethereum Mainnet (`0xB2c8...cB47`): `reclaimExpired(bytes32)` (`0x7d2c2931`)
 /// - Base Sepolia (`0x235E...18AA`): `reclaim(bytes32)` (`0x96afb365`)
 pub fn encode_reclaim(network: ArkhaiNetwork, escrow_uid_hex: &str) -> Result<Vec<u8>, ArkhaiError> {
-    let selector = match network {
-        ArkhaiNetwork::EthereumMainnet => abi_selector("reclaimExpired(bytes32)"),
-        ArkhaiNetwork::BaseSepolia => abi_selector("reclaim(bytes32)"),
+    let sig = match network {
+        ArkhaiNetwork::EthereumMainnet => "reclaimExpired(bytes32)",
+        ArkhaiNetwork::BaseSepolia => "reclaim(bytes32)",
         ArkhaiNetwork::BaseMainnet => {
-            return Err(ArkhaiError::coded(
-                "unpinned_contract",
-                "Alkahest escrow is not deployed on Base Mainnet yet.",
-            ));
+            return Err(ArkhaiError::coded("unpinned_contract", "Alkahest escrow is not deployed on Base Mainnet yet."));
         }
     };
-    Ok([selector.as_slice(), &decode_uid(escrow_uid_hex)?].concat())
+    Ok([abi_selector(sig).as_slice(), &decode_uid(escrow_uid_hex)?].concat())
 }
 
 fn decode_uid(raw: &str) -> Result<[u8; 32], ArkhaiError> {
@@ -375,43 +310,36 @@ pub fn encode_trusted_oracle_arbitrate(
     out.extend_from_slice(&decode_uid(fulfillment_uid_hex)?);
     out.extend_from_slice(&u128_to_be32(96));
     out.extend_from_slice(&u128_to_be32(u128::from(decision)));
-    push_dynamic_bytes(&mut out, demand_bytes);
+    out.extend_from_slice(&abi_encode_dynamic_bytes(demand_bytes));
     Ok(out)
 }
 
 pub fn encode_confirmation_confirm(fulfillment_uid_hex: &str, escrow_uid_hex: &str) -> Result<Vec<u8>, ArkhaiError> {
-    let selector = abi_selector("confirm(bytes32,bytes32)");
-    Ok([selector.as_slice(), &decode_uid(fulfillment_uid_hex)?, &decode_uid(escrow_uid_hex)?].concat())
+    let sel = abi_selector("confirm(bytes32,bytes32)");
+    Ok([sel.as_slice(), &decode_uid(fulfillment_uid_hex)?, &decode_uid(escrow_uid_hex)?].concat())
 }
 
 /// Encodes Alkahest `TrustedOracleArbiter.DemandData(address oracle, bytes data)` via Solidity ABI
 /// so `abi.decode(demand, (DemandData))` succeeds on-chain.
 pub fn encode_trusted_oracle_demand(oracle_address: &str, data: &[u8]) -> Result<Vec<u8>, ArkhaiError> {
-    let padded_len = data.len().div_ceil(32) * 32;
-    let mut out = Vec::with_capacity(128 + padded_len);
-    push_u64_word(&mut out, 0x20); // dynamic struct DemandData offset
-    out.extend_from_slice(&address_word(oracle_address, true)?); // DemandData.oracle
-    push_u64_word(&mut out, 0x40); // DemandData.data offset relative to struct start
-    push_dynamic_bytes(&mut out, data);
+    let mut out = Vec::with_capacity(128 + data.len().div_ceil(32) * 32);
+    out.extend_from_slice(&u64_to_word(0x20));
+    out.extend_from_slice(&address_word(oracle_address, true)?);
+    out.extend_from_slice(&u64_to_word(0x40));
+    out.extend_from_slice(&abi_encode_dynamic_bytes(data));
     Ok(out)
 }
 
 /// Extracts `escrowUid` (`bytes32`) from an `EscrowMade(bytes32,address)` log emitted by `expected_contract`.
 pub fn extract_escrow_made_uid(receipt: &Value, expected_contract: &str) -> Option<String> {
-    let topic0 = format!("0x{}", hex::encode(keccak256_bytes(b"EscrowMade(bytes32,address)")));
-    let logs = receipt.get("logs")?.as_array()?;
-    for log in logs {
-        let addr = log.get("address").and_then(Value::as_str)?;
-        if !addr.eq_ignore_ascii_case(expected_contract) {
-            continue;
-        }
+    let topic0 = encode_hex_0x(&keccak256_bytes(b"EscrowMade(bytes32,address)"));
+    for log in receipt.get("logs")?.as_array()? {
+        if !log.get("address").and_then(Value::as_str)?.eq_ignore_ascii_case(expected_contract) { continue; }
         let topics = log.get("topics").and_then(Value::as_array)?;
         if topics.len() >= 2
             && topics[0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(&topic0))
             && let Some(uid) = topics[1].as_str()
-            && uid.len() == 66
-            && uid.starts_with("0x")
-            && uid[2..].bytes().all(|b| b.is_ascii_hexdigit())
+            && is_tx_hash_hex(uid)
         {
             return Some(uid.to_ascii_lowercase());
         }
@@ -421,22 +349,12 @@ pub fn extract_escrow_made_uid(receipt: &Value, expected_contract: &str) -> Opti
 
 /// Returns the inner `demand_.data` bytes for `TrustedOracleArbiter.arbitrate`.
 pub fn build_raw_demand_commitment_bytes(deal_id: &str, digest_a: &str, digest_b: &str) -> Vec<u8> {
-    json!({
-        "v": "arkhai.cloak.demand.v1",
-        "dealId": deal_id,
-        "digestA": digest_a,
-        "digestB": digest_b,
-    })
-    .to_string()
-    .into_bytes()
+    json!({ "v": "arkhai.cloak.demand.v1", "dealId": deal_id, "digestA": digest_a, "digestB": digest_b })
+        .to_string().into_bytes()
 }
 
 pub fn build_demand_commitment_bytes(
-    deal_id: &str,
-    digest_a: &str,
-    digest_b: &str,
-    arbiter_kind: ArbiterKind,
-    buyer_oracle_address: &str,
+    deal_id: &str, digest_a: &str, digest_b: &str, arbiter_kind: ArbiterKind, buyer_oracle_address: &str,
 ) -> Result<Vec<u8>, ArkhaiError> {
     let commitment = build_raw_demand_commitment_bytes(deal_id, digest_a, digest_b);
     match arbiter_kind.contract() {
@@ -500,16 +418,11 @@ pub struct OnchainReceiptStatus {
 /// Builds a `.no_proxy()`, redirect-free direct HTTPS client pinned to DNS-verified public IPs
 /// (preventing ambient proxy hijacking, `nip.io`/split-horizon DNS SSRF, and DNS rebinding).
 pub(crate) async fn build_pinned_https_client(
-    url: &Url,
-    allow_loopback_http: bool,
-    timeout_secs: u64,
+    url: &Url, allow_loopback_http: bool, timeout_secs: u64,
 ) -> Result<reqwest::Client, ArkhaiError> {
     let checked = validate_https_endpoint(url.as_str(), allow_loopback_http)?;
     crate::integration_kit::IntegrationHttp::pinned_direct_for_url(
-        &checked,
-        allow_loopback_http,
-        Duration::from_secs(timeout_secs),
-        Some("RegentsCloak-Arkhai/0.11"),
+        &checked, allow_loopback_http, Duration::from_secs(timeout_secs), Some("RegentsCloak-Arkhai/0.11"),
     )
     .await
     .map_err(|msg| {
@@ -525,68 +438,40 @@ pub(crate) async fn build_pinned_https_client(
 fn map_rpc_err(e: EvmRpcError) -> ArkhaiError {
     match e {
         EvmRpcError::RpcError(m) => ArkhaiError::coded("rpc_error", m),
-        EvmRpcError::ChainMismatch { expected, actual } => ArkhaiError::coded(
-            "chain_mismatch",
-            format!("RPC reported chain {actual}, expected {expected}."),
-        ),
+        EvmRpcError::ChainMismatch { expected, actual } => {
+            ArkhaiError::coded("chain_mismatch", format!("RPC reported chain {actual}, expected {expected}."))
+        }
         other => ArkhaiError::coded("transport_error", other.to_string()),
     }
 }
 
-async fn post_rpc_json(
-    client: &reqwest::Client,
-    url: &str,
-    payload: &Value,
-    label: &str,
-) -> Result<Value, ArkhaiError> {
-    let rpc = EvmRpcClient::single(url, client.clone(), None)
-        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES);
-    rpc.post_raw(payload, label)
-        .await
-        .map(|(_, val)| val)
-        .map_err(map_rpc_err)
+async fn post_rpc_json(client: &reqwest::Client, url: &str, payload: &Value, label: &str) -> Result<Value, ArkhaiError> {
+    EvmRpcClient::single(url, client.clone(), None)
+        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES)
+        .post_raw(payload, label).await.map(|(_, val)| val).map_err(map_rpc_err)
 }
 
 async fn rpc_batch(
-    network: ArkhaiNetwork,
-    custom_rpc: Option<&str>,
-    loopback: bool,
-    proxy: Option<&str>,
-    batch: &[Value],
-    label: &str,
+    network: ArkhaiNetwork, custom_rpc: Option<&str>, loopback: bool, proxy: Option<&str>, batch: &[Value], label: &str,
 ) -> Result<(String, reqwest::Client, std::collections::HashMap<u64, Value>), ArkhaiError> {
     let url = resolve_rpc_url(network, custom_rpc, loopback)?;
-    let parsed = validate_https_endpoint(&url, loopback)?;
-    let client = build_arkhai_http_client(&parsed, proxy, loopback, 15).await?;
-    let rpc = EvmRpcClient::single(&url, client.clone(), None)
-        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES);
-    let (_, by_id) = rpc
-        .post_batch(batch, Some(network.chain_id()), label)
-        .await
-        .map_err(map_rpc_err)?;
+    let client = build_arkhai_http_client(&validate_https_endpoint(&url, loopback)?, proxy, loopback, 15).await?;
+    let (_, by_id) = EvmRpcClient::single(&url, client.clone(), None)
+        .with_max_response_bytes(MAX_RPC_RESPONSE_BYTES)
+        .post_batch(batch, Some(network.chain_id()), label).await.map_err(map_rpc_err)?;
     Ok((url, client, by_id))
 }
 
-fn rpc_number(
-    by_id: &std::collections::HashMap<u64, Value>,
-    id: u64,
-    label: &str,
-) -> Result<u128, ArkhaiError> {
+fn rpc_number(by_id: &std::collections::HashMap<u64, Value>, id: u64, label: &str) -> Result<u128, ArkhaiError> {
     extract_rpc_u128(by_id, id, label).map_err(map_rpc_err)
 }
 
 pub fn format_wei_eth(wei: u128) -> String {
-    let whole = wei / 1_000_000_000_000_000_000;
-    let frac = (wei % 1_000_000_000_000_000_000) / 100_000_000_000_000; // 4 decimals
-    format!("{whole}.{frac:04} ETH")
+    format!("{}.{:04} ETH", wei / 1_000_000_000_000_000_000, (wei % 1_000_000_000_000_000_000) / 100_000_000_000_000)
 }
-
 pub fn format_micro_usdc(micro: u64) -> String {
-    let whole = micro / 1_000_000;
-    let cents = (micro % 1_000_000) / 10_000;
-    format!("${whole}.{cents:02} USDC")
+    format!("${}.{:02} USDC", micro / 1_000_000, (micro % 1_000_000) / 10_000)
 }
-
 pub fn resolve_rpc_url(network: ArkhaiNetwork, custom_rpc: Option<&str>, allow_loopback_http: bool) -> Result<String, ArkhaiError> {
     let raw = custom_rpc.map(str::trim).filter(|s| !s.is_empty()).unwrap_or_else(|| network.default_rpc_url());
     validate_https_endpoint(raw, allow_loopback_http)?;
@@ -595,12 +480,8 @@ pub fn resolve_rpc_url(network: ArkhaiNetwork, custom_rpc: Option<&str>, allow_l
 
 /// Fetches live wallet ETH gas, USDC balance, and Alkahest escrow allowance over direct HTTPS.
 pub async fn fetch_wallet_status(
-    network: ArkhaiNetwork,
-    custom_rpc: Option<&str>,
-    wallet_address: &str,
-    security_profile: SecurityProfile,
-    offline_session_enforced: bool,
-    allow_loopback_http: bool,
+    network: ArkhaiNetwork, custom_rpc: Option<&str>, wallet_address: &str,
+    security_profile: SecurityProfile, offline_session_enforced: bool, allow_loopback_http: bool,
 ) -> Result<ArkhaiWalletStatus, ArkhaiError> {
     fetch_wallet_status_with_tor(network, custom_rpc, wallet_address, ArkhaiTransport {
         security_profile, offline: offline_session_enforced, tor_socks_proxy: None, allow_loopback_http,
@@ -612,44 +493,31 @@ pub async fn fetch_wallet_status_with_tor(
 ) -> Result<ArkhaiWalletStatus, ArkhaiError> {
     let proxy = require_arkhai_transport_posture(transport)?;
     address_word(wallet_address, true)?;
-    let bal_hex = format!("0x{}", hex::encode(encode_erc20_balance_of(wallet_address)?));
+    let bal_hex = encode_hex_0x(&encode_erc20_balance_of(wallet_address)?);
     let mut batch = vec![
-        json!({"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}),
-        json!({"jsonrpc":"2.0","id":2,"method":"eth_getBalance","params":[wallet_address,"latest"]}),
-        json!({"jsonrpc":"2.0","id":3,"method":"eth_call","params":[{"to":network.usdc_address(),"data":bal_hex},"latest"]}),
+        EvmRpcClient::json_rpc_request(1, "eth_chainId", json!([])),
+        EvmRpcClient::json_rpc_request(2, "eth_getBalance", json!([wallet_address, "latest"])),
+        EvmRpcClient::eth_call_request(3, network.usdc_address(), &bal_hex),
     ];
     if let Some(escrow) = network.escrow_contract() {
-        let allow_hex = format!("0x{}", hex::encode(encode_erc20_allowance(wallet_address, escrow)?));
-        batch.push(json!({"jsonrpc":"2.0","id":4,"method":"eth_call","params":[{"to":network.usdc_address(),"data":allow_hex},"latest"]}));
+        let allow_hex = encode_hex_0x(&encode_erc20_allowance(wallet_address, escrow)?);
+        batch.push(EvmRpcClient::eth_call_request(4, network.usdc_address(), &allow_hex));
     }
     let (rpc_url, _, items) = rpc_batch(
-        network,
-        custom_rpc,
-        transport.allow_loopback_http,
-        proxy.as_deref(),
-        &batch,
-        "Arkhai wallet RPC",
-    )
-    .await?;
+        network, custom_rpc, transport.allow_loopback_http, proxy.as_deref(), &batch, "Arkhai wallet RPC",
+    ).await?;
     let eth_wei = rpc_number(&items, 2, "eth_getBalance")?;
     let micro = |id, label| rpc_number(&items, id, label).map(|v| v.min(u128::from(u64::MAX)) as u64);
     let usdc_micro = micro(3, "USDC.balanceOf")?;
     let allow_micro = if network.escrow_contract().is_some() { micro(4, "USDC.allowance")? } else { 0 };
     Ok(ArkhaiWalletStatus {
-        network,
-        chain_id: network.chain_id(),
-        rpc_url,
-        wallet_address: wallet_address.trim().to_string(),
-        eth_balance_wei: eth_wei.to_string(),
-        eth_balance_display: format_wei_eth(eth_wei),
-        usdc_balance_micro: usdc_micro,
-        usdc_balance_display: format_micro_usdc(usdc_micro),
-        usdc_allowance_micro: allow_micro,
-        usdc_allowance_display: format_micro_usdc(allow_micro),
+        network, chain_id: network.chain_id(), rpc_url, wallet_address: wallet_address.trim().to_string(),
+        eth_balance_wei: eth_wei.to_string(), eth_balance_display: format_wei_eth(eth_wei),
+        usdc_balance_micro: usdc_micro, usdc_balance_display: format_micro_usdc(usdc_micro),
+        usdc_allowance_micro: allow_micro, usdc_allowance_display: format_micro_usdc(allow_micro),
         has_minimum_gas: eth_wei >= network.min_gas_wei(),
         escrow_contract: network.escrow_contract().map(str::to_string),
-        usdc_contract: network.usdc_address().into(),
-        live_escrow_supported: network.live_escrow_supported(),
+        usdc_contract: network.usdc_address().into(), live_escrow_supported: network.live_escrow_supported(),
     })
 }
 
@@ -1201,288 +1069,153 @@ pub struct ArkhaiClearSignPreview {
 
 const PREVIEW_PLACEHOLDER_ORACLE: &str = "0x0000000000000000000000000000000000000001";
 
-fn sha256_prefixed_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
-}
-
+fn sha256_prefixed_bytes(bytes: &[u8]) -> String { format!("sha256:{}", hex::encode(Sha256::digest(bytes))) }
 fn cs_field(label: &str, value: impl Into<String>) -> ArkhaiClearSignField {
     ArkhaiClearSignField { label: label.into(), value: value.into() }
 }
 
-fn selector_hex_of(sig: &str) -> String {
-    encode_hex_0x(&abi_selector(sig))
-}
-
 fn make_clear_sign_step(
-    step_label: &str,
-    contract_name: &str,
-    contract_address: &str,
-    method_signature: &str,
-    calldata: &[u8],
-    estimated_gas_limit: u64,
-    fields: Vec<ArkhaiClearSignField>,
+    step_label: &str, contract_name: &str, contract_address: &str, method_signature: &str,
+    calldata: &[u8], estimated_gas_limit: u64, fields: Vec<ArkhaiClearSignField>,
 ) -> ArkhaiClearSignStep {
     ArkhaiClearSignStep {
-        step_label: step_label.into(),
-        contract_name: contract_name.into(),
-        contract_address: contract_address.into(),
-        method_signature: method_signature.into(),
-        selector_hex: selector_hex_of(method_signature),
-        calldata_sha256: sha256_prefixed_bytes(calldata),
-        estimated_gas_limit,
-        fields,
+        step_label: step_label.into(), contract_name: contract_name.into(),
+        contract_address: contract_address.into(), method_signature: method_signature.into(),
+        selector_hex: encode_hex_0x(&abi_selector(method_signature)),
+        calldata_sha256: sha256_prefixed_bytes(calldata), estimated_gas_limit, fields,
     }
 }
 
 /// Builds a deterministic ERC-7730 clear-sign calldata preview and exact-effect
 /// `ApprovalBindingV3` for locking or reclaiming an Alkahest escrow deal.
 pub fn build_arkhai_clear_sign_preview(
-    deal: &AlkahestDeal,
-    action_kind: &str,
-    wallet_address: Option<&str>,
-    live_policy: &PolicySnapshot,
-    now: DateTime<Utc>,
+    deal: &AlkahestDeal, action_kind: &str, wallet_address: Option<&str>,
+    live_policy: &PolicySnapshot, now: DateTime<Utc>,
 ) -> Result<ArkhaiClearSignPreview, ArkhaiError> {
     let kind = match action_kind.trim().to_ascii_lowercase().as_str() {
         "" | "lock" | "live_lock_escrow" | "approve_step_b" => "lock",
         "reclaim" | "live_reclaim_escrow" => "reclaim",
-        other => {
-            return Err(ArkhaiError::coded("invalid_input", format!("unknown actionKind '{other}'")));
-        }
+        other => return Err(ArkhaiError::coded("invalid_input", format!("unknown actionKind '{other}'"))),
     };
     let dl = DateTime::parse_from_rfc3339(&deal.terms.reclaim_deadline_utc)
-        .map_err(|_| ArkhaiError::coded("invalid_input", "invalid reclaimDeadlineUtc"))?
-        .with_timezone(&Utc);
+        .map_err(|_| ArkhaiError::coded("invalid_input", "invalid reclaimDeadlineUtc"))?.with_timezone(&Utc);
     let exp_unix = u64::try_from(dl.timestamp())
         .map_err(|_| ArkhaiError::coded("invalid_input", "invalid expiration timestamp"))?;
-    let amount_micro = deal
-        .terms
-        .total_cents
-        .checked_mul(10_000)
+    let amount_micro = deal.terms.total_cents.checked_mul(10_000)
         .ok_or_else(|| ArkhaiError::coded("arithmetic_overflow", "USDC amount overflow"))?;
     let exact_usdc_display = format!("{} USDC", format_usd_cents(deal.terms.total_cents));
     let clean_wallet = wallet_address.map(str::trim).filter(|s| !s.is_empty());
     let wallet_bound = !deal.live_broadcast || clean_wallet.is_some();
-    let mut warnings = Vec::new();
-    let mut steps = Vec::new();
-    let (escrow_opt, token_opt, arbiter_opt, op_kind, stage, destination, max_cost) =
-        if !deal.live_broadcast {
-            if kind == "reclaim" {
-                return Err(ArkhaiError::coded(
-                    "invalid_transition",
-                    "Local simulation reclaim does not sign on-chain calldata.",
+    let (mut warnings, mut steps) = (Vec::new(), Vec::new());
+    let (escrow_opt, token_opt, arbiter_opt, op_kind, stage, destination, max_cost) = if !deal.live_broadcast {
+        super::ensure(kind != "reclaim", "invalid_transition", "Local simulation reclaim does not sign on-chain calldata.")?;
+        let sim_payload = format!(
+            "{}:{}:{}:{amount_micro}:{exp_unix}",
+            deal.deal_id, deal.terms.approval_digest_a, deal.terms.approval_digest_b
+        );
+        steps.push(make_clear_sign_step(
+            "Simulated Alkahest Lock", "Local Simulation", "local-simulation",
+            "simulateDoObligation(bytes32,uint256,uint64)", sim_payload.as_bytes(), 0,
+            vec![
+                cs_field("Maximum Cost", format!("{exact_usdc_display} (simulated)")),
+                cs_field("Hardware", format!("{} × {} ({} h)", deal.terms.gpu_count, deal.terms.gpu.as_str(), deal.terms.hours)),
+                cs_field("Reclaim Deadline", deal.terms.reclaim_deadline_utc.clone()),
+                cs_field("Step B Digest", deal.terms.approval_digest_b.clone()),
+            ],
+        ));
+        warnings.push("Simulation mode — zero funds leave your wallet.".into());
+        (None, None, None, "arkhai.simulate_lock", ApprovalStage::ClaimOrFund, "simulation:alkahest".to_string(), 0u64)
+    } else {
+        let escrow = deal.network.escrow_contract().ok_or_else(|| ArkhaiError::coded(
+            "unpinned_contract", format!("Alkahest escrow is not deployed on {} yet.", deal.network.label()),
+        ))?;
+        let token = deal.network.usdc_address();
+        let arbiter = deal.network.arbiter_address(deal.arbiter_kind)
+            .ok_or_else(|| ArkhaiError::coded("unpinned_contract", "No pinned Alkahest arbiter for network"))?;
+        let oracle = clean_wallet.unwrap_or(PREVIEW_PLACEHOLDER_ORACLE);
+        if clean_wallet.is_none() {
+            warnings.push("Create your Arkhai Wallet to bind your oracle address before signing.".into());
+        }
+        let dest = format!("eip155:{}:{escrow}", deal.network.chain_id());
+        if kind == "lock" {
+            let amount_be32 = u128_to_be32(u128::from(amount_micro));
+            if deal.broadcast_status.as_deref() != Some("approveConfirmed") {
+                let approve_data = encode_erc20_approve(escrow, &amount_be32)?;
+                steps.push(make_clear_sign_step(
+                    "1. Bounded USDC Allowance", "USDC (ERC-20)", token, "approve(address,uint256)",
+                    &approve_data, APPROVE_GAS_LIMIT,
+                    vec![cs_field("Spender", escrow), cs_field("Exact Cap", format!("{exact_usdc_display} (never unlimited)"))],
                 ));
             }
-            let sim_sig = "simulateDoObligation(bytes32,uint256,uint64)";
-            let sim_payload = format!(
-                "{}:{}:{}:{amount_micro}:{exp_unix}",
-                deal.deal_id, deal.terms.approval_digest_a, deal.terms.approval_digest_b
-            );
+            let demand = build_demand_commitment_bytes(
+                &deal.deal_id, &deal.terms.approval_digest_a, &deal.terms.approval_digest_b, deal.arbiter_kind, oracle,
+            )?;
+            let lock_data = encode_do_obligation(arbiter, &demand, token, &amount_be32, exp_unix)?;
+            let lbl = if steps.is_empty() { "1. Lock Alkahest Escrow (Allowance Confirmed)" } else { "2. Lock Alkahest Escrow" };
             steps.push(make_clear_sign_step(
-                "Simulated Alkahest Lock",
-                "Local Simulation",
-                "local-simulation",
-                sim_sig,
-                sim_payload.as_bytes(),
-                0,
+                lbl, "Alkahest ERC20EscrowObligation", escrow, "doObligation((address,bytes,address,uint256),uint64)",
+                &lock_data, ESCROW_GAS_LIMIT,
                 vec![
-                    cs_field("Maximum Cost", format!("{exact_usdc_display} (simulated)")),
-                    cs_field(
-                        "Hardware",
-                        format!("{} × {} ({} h)", deal.terms.gpu_count, deal.terms.gpu.as_str(), deal.terms.hours),
-                    ),
-                    cs_field("Reclaim Deadline", deal.terms.reclaim_deadline_utc.clone()),
-                    cs_field("Step B Digest", deal.terms.approval_digest_b.clone()),
+                    cs_field("Escrow Amount", exact_usdc_display.clone()), cs_field("Arbiter", arbiter),
+                    cs_field("Buyer Oracle", oracle), cs_field("Reclaim After", deal.terms.reclaim_deadline_utc.clone()),
+                    cs_field("Demand Hash", sha256_prefixed_bytes(&demand)),
                 ],
             ));
-            warnings.push("Simulation mode — zero funds leave your wallet.".into());
             (
-                None,
-                None,
-                None,
-                "arkhai.simulate_lock",
-                ApprovalStage::ClaimOrFund,
-                "simulation:alkahest".to_string(),
-                0u64,
+                Some(escrow.into()), Some(token.into()), Some(arbiter.into()),
+                "arkhai.live_lock_escrow", ApprovalStage::ClaimOrFund, dest, amount_micro,
             )
         } else {
-            let escrow = deal.network.escrow_contract().ok_or_else(|| {
-                ArkhaiError::coded(
-                    "unpinned_contract",
-                    format!("Alkahest escrow is not deployed on {} yet.", deal.network.label()),
-                )
+            let uid = deal.escrow_uid.as_deref().ok_or_else(|| {
+                ArkhaiError::coded("invalid_transition", "Missing on-chain escrowUid. Select Check Status first.")
             })?;
-            let token = deal.network.usdc_address();
-            let arbiter = deal.network.arbiter_address(deal.arbiter_kind).ok_or_else(|| {
-                ArkhaiError::coded("unpinned_contract", "No pinned Alkahest arbiter for network")
-            })?;
-            let oracle = clean_wallet.unwrap_or(PREVIEW_PLACEHOLDER_ORACLE);
-            if clean_wallet.is_none() {
-                warnings.push("Create your Arkhai Wallet to bind your oracle address before signing.".into());
-            }
-            if kind == "lock" {
-                let amount_be32 = u128_to_be32(u128::from(amount_micro));
-                if deal.broadcast_status.as_deref() != Some("approveConfirmed") {
-                    let approve_data = encode_erc20_approve(escrow, &amount_be32)?;
-                    steps.push(make_clear_sign_step(
-                        "1. Bounded USDC Allowance",
-                        "USDC (ERC-20)",
-                        token,
-                        "approve(address,uint256)",
-                        &approve_data,
-                        APPROVE_GAS_LIMIT,
-                        vec![
-                            cs_field("Spender", escrow),
-                            cs_field("Exact Cap", format!("{exact_usdc_display} (never unlimited)")),
-                        ],
-                    ));
+            let reclaim_sig = match deal.network {
+                ArkhaiNetwork::EthereumMainnet => "reclaimExpired(bytes32)",
+                ArkhaiNetwork::BaseSepolia => "reclaim(bytes32)",
+                ArkhaiNetwork::BaseMainnet => {
+                    return Err(ArkhaiError::coded("unpinned_contract", "Alkahest escrow is not deployed on Base Mainnet yet."));
                 }
-                let demand = build_demand_commitment_bytes(
-                    &deal.deal_id,
-                    &deal.terms.approval_digest_a,
-                    &deal.terms.approval_digest_b,
-                    deal.arbiter_kind,
-                    oracle,
-                )?;
-                let lock_data = encode_do_obligation(arbiter, &demand, token, &amount_be32, exp_unix)?;
-                let step_lbl = if steps.is_empty() {
-                    "1. Lock Alkahest Escrow (Allowance Confirmed)"
-                } else {
-                    "2. Lock Alkahest Escrow"
-                };
-                steps.push(make_clear_sign_step(
-                    step_lbl,
-                    "Alkahest ERC20EscrowObligation",
-                    escrow,
-                    "doObligation((address,bytes,address,uint256),uint64)",
-                    &lock_data,
-                    ESCROW_GAS_LIMIT,
-                    vec![
-                        cs_field("Escrow Amount", exact_usdc_display.clone()),
-                        cs_field("Arbiter", arbiter),
-                        cs_field("Buyer Oracle", oracle),
-                        cs_field("Reclaim After", deal.terms.reclaim_deadline_utc.clone()),
-                        cs_field("Demand Hash", sha256_prefixed_bytes(&demand)),
-                    ],
-                ));
-                (
-                    Some(escrow.to_string()),
-                    Some(token.to_string()),
-                    Some(arbiter.to_string()),
-                    "arkhai.live_lock_escrow",
-                    ApprovalStage::ClaimOrFund,
-                    format!("eip155:{}:{escrow}", deal.network.chain_id()),
-                    amount_micro,
-                )
-            } else {
-                let uid = deal.escrow_uid.as_deref().ok_or_else(|| {
-                    ArkhaiError::coded(
-                        "invalid_transition",
-                        "Missing on-chain escrowUid. Select Check Status first.",
-                    )
-                })?;
-                let reclaim_sig = match deal.network {
-                    ArkhaiNetwork::EthereumMainnet => "reclaimExpired(bytes32)",
-                    ArkhaiNetwork::BaseSepolia => "reclaim(bytes32)",
-                    ArkhaiNetwork::BaseMainnet => {
-                        return Err(ArkhaiError::coded(
-                            "unpinned_contract",
-                            "Alkahest escrow is not deployed on Base Mainnet yet.",
-                        ));
-                    }
-                };
-                let reclaim_data = encode_reclaim(deal.network, uid)?;
-                if now < dl {
-                    warnings.push(format!(
-                        "On-chain reclaim unlocks after {} UTC.",
-                        deal.terms.reclaim_deadline_utc
-                    ));
-                }
-                steps.push(make_clear_sign_step(
-                    "1. Reclaim Expired Escrow",
-                    "Alkahest ERC20EscrowObligation",
-                    escrow,
-                    reclaim_sig,
-                    &reclaim_data,
-                    RECLAIM_GAS_LIMIT,
-                    vec![
-                        cs_field("Escrow UID", uid),
-                        cs_field("Refund Cap", exact_usdc_display.clone()),
-                        cs_field("Recipient", oracle),
-                    ],
-                ));
-                (
-                    Some(escrow.to_string()),
-                    Some(token.to_string()),
-                    Some(arbiter.to_string()),
-                    "arkhai.live_reclaim_escrow",
-                    ApprovalStage::Execute,
-                    format!("eip155:{}:{escrow}", deal.network.chain_id()),
-                    0u64,
-                )
+            };
+            let reclaim_data = encode_reclaim(deal.network, uid)?;
+            if now < dl {
+                warnings.push(format!("On-chain reclaim unlocks after {} UTC.", deal.terms.reclaim_deadline_utc));
             }
-        };
-    let step_digests: Vec<Value> = steps
-        .iter()
-        .map(|s| {
-            json!({
-                "contract": s.contract_address,
-                "selector": s.selector_hex,
-                "calldataSha256": s.calldata_sha256,
-            })
-        })
-        .collect();
+            steps.push(make_clear_sign_step(
+                "1. Reclaim Expired Escrow", "Alkahest ERC20EscrowObligation", escrow, reclaim_sig,
+                &reclaim_data, RECLAIM_GAS_LIMIT,
+                vec![cs_field("Escrow UID", uid), cs_field("Refund Cap", exact_usdc_display.clone()), cs_field("Recipient", oracle)],
+            ));
+            (
+                Some(escrow.into()), Some(token.into()), Some(arbiter.into()),
+                "arkhai.live_reclaim_escrow", ApprovalStage::Execute, dest, 0u64,
+            )
+        }
+    };
+    let step_digests: Vec<Value> = steps.iter().map(|s| json!({
+        "contract": s.contract_address, "selector": s.selector_hex, "calldataSha256": s.calldata_sha256,
+    })).collect();
     let clear_signing_digest_hex = sha256_prefixed_jcs(&json!({
-        "kind": "arkhai.erc7730.v1",
-        "dealId": deal.deal_id,
-        "actionKind": kind,
-        "liveBroadcast": deal.live_broadcast,
-        "chainId": deal.network.chain_id(),
-        "maxCostMicroUsd": max_cost,
-        "reclaimDeadlineUtc": deal.terms.reclaim_deadline_utc,
-        "steps": step_digests,
+        "kind": "arkhai.erc7730.v1", "dealId": deal.deal_id, "actionKind": kind,
+        "liveBroadcast": deal.live_broadcast, "chainId": deal.network.chain_id(),
+        "maxCostMicroUsd": max_cost, "reclaimDeadlineUtc": deal.terms.reclaim_deadline_utc, "steps": step_digests,
     }))
     .map_err(|e| ArkhaiError::coded("serialization_error", e.to_string()))?;
     let ten_min = now + ChronoDuration::minutes(10);
     let approval_exp = if kind == "lock" && dl < ten_min && dl > now { dl } else { ten_min };
     let mut approval_binding_v3 = mint_pending_approval_binding(ApprovalBindingDraft {
-        approval_id: Uuid::new_v4(),
-        operation_kind: op_kind,
-        stage,
-        destination: &destination,
-        artifact_or_args_sha256: &clear_signing_digest_hex,
-        max_cost_micro_usd: max_cost,
-        currency: "USDC",
-        expires_at: approval_exp,
-        policy_epoch: live_policy.policy_epoch,
-        posture_hash: &live_policy.posture_hash,
+        approval_id: Uuid::new_v4(), operation_kind: op_kind, stage, destination: &destination,
+        artifact_or_args_sha256: &clear_signing_digest_hex, max_cost_micro_usd: max_cost, currency: "USDC",
+        expires_at: approval_exp, policy_epoch: live_policy.policy_epoch, posture_hash: &live_policy.posture_hash,
     });
-    approval_binding_v3.challenge_nonce = format!(
-        "ark-{}-{}",
-        deal.deal_id,
-        &Uuid::new_v4().simple().to_string()[..10]
-    );
+    approval_binding_v3.challenge_nonce = format!("ark-{}-{}", deal.deal_id, &Uuid::new_v4().simple().to_string()[..10]);
     approval_binding_v3.approving_device_id = "local-owner-verified".into();
-    let approval_binding_sha256 = approval_binding_v3
-        .canonical_sha256()
+    let approval_binding_sha256 = approval_binding_v3.canonical_sha256()
         .map_err(|e| ArkhaiError::coded("serialization_error", e.to_string()))?;
     Ok(ArkhaiClearSignPreview {
-        deal_id: deal.deal_id.clone(),
-        action_kind: kind.into(),
-        live_broadcast: deal.live_broadcast,
-        wallet_bound,
-        network: deal.network,
-        chain_id: deal.network.chain_id(),
-        escrow_contract: escrow_opt,
-        token_contract: token_opt,
-        arbiter_contract: arbiter_opt,
-        exact_usdc_display,
-        max_cost_micro_usd: max_cost,
-        reclaim_deadline_utc: deal.terms.reclaim_deadline_utc.clone(),
-        steps,
-        clear_signing_digest_hex,
-        approval_binding_v3,
-        approval_binding_sha256,
-        warnings,
+        deal_id: deal.deal_id.clone(), action_kind: kind.into(), live_broadcast: deal.live_broadcast,
+        wallet_bound, network: deal.network, chain_id: deal.network.chain_id(),
+        escrow_contract: escrow_opt, token_contract: token_opt, arbiter_contract: arbiter_opt,
+        exact_usdc_display, max_cost_micro_usd: max_cost, reclaim_deadline_utc: deal.terms.reclaim_deadline_utc.clone(),
+        steps, clear_signing_digest_hex, approval_binding_v3, approval_binding_sha256, warnings,
     })
 }

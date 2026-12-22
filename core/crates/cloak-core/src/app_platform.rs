@@ -74,41 +74,25 @@ pub fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> io
 pub struct OwnerOnlyJournal<T>(crate::integration_kit::TypedStore<T>);
 
 impl<T: Serialize + DeserializeOwned + Default> OwnerOnlyJournal<T> {
-    pub fn new(path: PathBuf) -> Self {
-        Self::with_max_bytes(path, DEFAULT_JOURNAL_MAX_BYTES)
-    }
-
+    pub fn new(path: PathBuf) -> Self { Self::with_max_bytes(path, DEFAULT_JOURNAL_MAX_BYTES) }
     pub fn with_max_bytes(path: PathBuf, max_bytes: u64) -> Self {
         Self(crate::integration_kit::TypedStore::with_options(path, max_bytes, "journal"))
     }
-
-    pub fn path(&self) -> &Path {
-        self.0.path()
-    }
-
+    pub fn path(&self) -> &Path { self.0.path() }
     /// Pure read-only load: never creates directories or writes disk.
-    pub fn load_read_only(&self) -> io::Result<T> {
-        self.0.load_read_only()
-    }
-
+    pub fn load_read_only(&self) -> io::Result<T> { self.0.load_read_only() }
     /// Reads without creating directories or lock files when clean; acquires lock and persists
     /// atomically (`0600`) ONLY when `reconcile` reports `dirty == true`.
     pub fn read_or_reconcile(&self, reconcile: impl FnMut(&mut T) -> bool) -> io::Result<(T, bool)> {
         self.0.read_or_reconcile(reconcile)
     }
-
     /// Atomically mutates and persists the journal under file lock with `0600` permissions.
-    pub fn mutate<R>(&self, f: impl FnOnce(&mut T) -> io::Result<R>) -> io::Result<R> {
-        self.0.mutate(f)
-    }
-
+    pub fn mutate<R>(&self, f: impl FnOnce(&mut T) -> io::Result<R>) -> io::Result<R> { self.0.mutate(f) }
     /// Atomically mutates the journal with a custom error type `E`, persisting only when
     /// `dirty == true`, and returns `(updated_state, output)`.
     pub fn mutate_typed<R, E>(
-        &self,
-        f: impl FnOnce(&mut T) -> Result<(bool, R), E>,
-        map_symlink: impl Fn(io::Error) -> E,
-        map_io: impl Fn(io::Error) -> E,
+        &self, f: impl FnOnce(&mut T) -> Result<(bool, R), E>,
+        map_symlink: impl Fn(io::Error) -> E, map_io: impl Fn(io::Error) -> E,
     ) -> Result<(T, R), E> {
         self.0.mutate_typed(f, map_symlink, map_io)
     }
@@ -118,16 +102,9 @@ impl<T: Serialize + DeserializeOwned + Default> OwnerOnlyJournal<T> {
 /// Prevents silent overwrites when an upstream row mutates after the owner pinned/saved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum SavedRecordDrift {
-    Unchanged,
-    MutatedUpstream,
-    RemovedUpstream,
-}
+pub enum SavedRecordDrift { Unchanged, MutatedUpstream, RemovedUpstream }
 
-pub fn reconcile_saved_record_digest(
-    saved_digest: &str,
-    live_digest: Option<&str>,
-) -> SavedRecordDrift {
+pub fn reconcile_saved_record_digest(saved_digest: &str, live_digest: Option<&str>) -> SavedRecordDrift {
     let saved = saved_digest.trim();
     match live_digest.map(str::trim) {
         Some(live) if !saved.is_empty() && live == saved => SavedRecordDrift::Unchanged,
@@ -143,10 +120,7 @@ pub fn sanitize_shell_comment(raw: &str, max_chars: usize) -> String {
             !c.is_control()
                 && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
         })
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .take(max_chars).collect::<String>().trim().to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -174,25 +148,14 @@ pub struct EgressDecision {
 
 /// Evaluates whether an app integration may make network egress under live Cloak posture.
 pub fn evaluate_egress_policy(
-    profile: SecurityProfile,
-    offline_enforced: bool,
-    prefer_tor: bool,
-    has_tor_socket: bool,
-    transport: EgressTransport,
+    profile: SecurityProfile, offline_enforced: bool, prefer_tor: bool, has_tor_socket: bool, transport: EgressTransport,
 ) -> EgressDecision {
     let allow = |use_tor: bool| EgressDecision {
-        allowed: true,
-        use_tor,
-        code: if use_tor { "allowed_tor" } else { "allowed_direct" }.into(),
-        reason: None,
+        allowed: true, use_tor, code: if use_tor { "allowed_tor" } else { "allowed_direct" }.into(), reason: None,
     };
     let deny = |code: &str, msg: &str| EgressDecision {
-        allowed: false,
-        use_tor: false,
-        code: code.into(),
-        reason: Some(msg.into()),
+        allowed: false, use_tor: false, code: code.into(), reason: Some(msg.into()),
     };
-
     if transport == EgressTransport::LocalOnly {
         return EgressDecision { allowed: true, use_tor: false, code: "allowed_local".into(), reason: None };
     }
@@ -204,10 +167,16 @@ pub fn evaluate_egress_policy(
             deny("local_only_profile", "Local only Security Profile blocks external network connections.")
         }
         SecurityProfile::AnonCloud => match transport {
-            EgressTransport::P2pClearnetUdp => deny("tor_required", "Clearnet P2P/UDP transports are blocked under Anon only (Tor-only posture)."),
-            EgressTransport::DirectPrivateCloudOnly => deny("profile_blocked", "This integration requires All modes (Private Cloud) and is disabled under Anon only."),
+            EgressTransport::P2pClearnetUdp => {
+                deny("tor_required", "Clearnet P2P/UDP transports are blocked under Anon only (Tor-only posture).")
+            }
+            EgressTransport::DirectPrivateCloudOnly => {
+                deny("profile_blocked", "This integration requires All modes (Private Cloud) and is disabled under Anon only.")
+            }
             EgressTransport::HttpsTorCapable | EgressTransport::TorOnionRequired if has_tor_socket => allow(true),
-            EgressTransport::HttpsTorCapable | EgressTransport::TorOnionRequired => deny("tor_not_running", "Start Tor before connecting under Anon only."),
+            EgressTransport::HttpsTorCapable | EgressTransport::TorOnionRequired => {
+                deny("tor_not_running", "Start Tor before connecting under Anon only.")
+            }
             EgressTransport::LocalOnly => allow(false),
         },
         SecurityProfile::PrivateCloud => match transport {
@@ -215,28 +184,23 @@ pub fn evaluate_egress_policy(
             EgressTransport::TorOnionRequired => deny("tor_not_running", "This service requires an active Tor circuit."),
             EgressTransport::HttpsTorCapable if prefer_tor && has_tor_socket => allow(true),
             EgressTransport::HttpsTorCapable if prefer_tor => deny("tor_not_running", "Tor routing is enabled, but Tor is not running."),
-            EgressTransport::HttpsTorCapable | EgressTransport::P2pClearnetUdp | EgressTransport::DirectPrivateCloudOnly | EgressTransport::LocalOnly => allow(false),
+            EgressTransport::HttpsTorCapable | EgressTransport::P2pClearnetUdp
+            | EgressTransport::DirectPrivateCloudOnly | EgressTransport::LocalOnly => allow(false),
         },
     }
 }
 
 /// Evaluates egress policy and validates any Tor SOCKS proxy string when Tor routing is required.
 pub fn evaluate_egress_policy_with_proxy(
-    profile: SecurityProfile,
-    offline_enforced: bool,
-    prefer_tor: bool,
-    tor_socks_proxy: Option<&str>,
-    transport: EgressTransport,
+    profile: SecurityProfile, offline_enforced: bool, prefer_tor: bool,
+    tor_socks_proxy: Option<&str>, transport: EgressTransport,
 ) -> EgressDecision {
     let valid_proxy = tor_socks_proxy
-        .map(|raw| validate_tor_socks_proxy(true, Some(raw), "invalid_tor_proxy").is_ok())
-        .unwrap_or(false);
+        .is_some_and(|raw| validate_tor_socks_proxy(true, Some(raw), "invalid_tor_proxy").is_ok());
     let decision = evaluate_egress_policy(profile, offline_enforced, prefer_tor, valid_proxy, transport);
     if !decision.allowed && decision.code == "tor_not_running" && tor_socks_proxy.is_some_and(|s| !s.trim().is_empty()) {
         return EgressDecision {
-            allowed: false,
-            use_tor: false,
-            code: "invalid_tor_proxy".into(),
+            allowed: false, use_tor: false, code: "invalid_tor_proxy".into(),
             reason: Some("Tor SOCKS proxy must be a loopback socks5/socks5h URL or safe unix socket path.".into()),
         };
     }
@@ -272,23 +236,15 @@ pub struct DisclosureGuardVerdict {
 /// Fails closed whenever any secret is detected or scrubbed (`scrubbed_secret_count > 0`), retains zero raw secrets,
 /// and caps findings at [`MAX_GUARD_FINDINGS`].
 pub fn guard_untrusted_text(
-    text: &str,
-    max_bytes: usize,
-    private_terms: &[String],
-    private_corpus: &[(String, String)],
+    text: &str, max_bytes: usize, private_terms: &[String], private_corpus: &[(String, String)],
 ) -> DisclosureGuardVerdict {
     let byte_len = text.len();
     let mut findings = Vec::new();
     if byte_len > max_bytes {
         findings.push(format!("Input exceeds {max_bytes}-byte limit ({byte_len} bytes)."));
         return DisclosureGuardVerdict {
-            allowed: false,
-            disclosure_blocked: true,
-            byte_len,
-            max_bytes,
-            scrubbed_secret_count: 0,
-            scrubbed_entity_count: 0,
-            scrubbed_text: String::new(),
+            allowed: false, disclosure_blocked: true, byte_len, max_bytes,
+            scrubbed_secret_count: 0, scrubbed_entity_count: 0, scrubbed_text: String::new(),
             prompt_injection: BriefSafetyReport::default(),
             leak_scan: ArtifactLeakScan { passed: false, findings: findings.clone(), ..Default::default() },
             findings,
@@ -298,38 +254,21 @@ pub fn guard_untrusted_text(
     let mut leak_scan = scan_for_disclosure(text.as_bytes(), private_terms, private_corpus);
     let scrub_res = ScrubEngine::scrub_text(text, true, private_terms);
     let scrubbed_secret_count = scrub_res.secret_count;
-
     if scrubbed_secret_count > 0 {
         leak_scan.passed = false;
-        if leak_scan.secret_count < scrubbed_secret_count {
-            leak_scan.secret_count = scrubbed_secret_count;
-        }
-        let msg = format!(
-            "Privacy Shield detected {scrubbed_secret_count} credential/secret pattern(s) — blocked automatically."
-        );
-        if !leak_scan.findings.iter().any(|f| f == &msg) {
-            leak_scan.findings.push(msg);
-        }
+        leak_scan.secret_count = leak_scan.secret_count.max(scrubbed_secret_count);
+        let msg = format!("Privacy Shield detected {scrubbed_secret_count} credential/secret pattern(s) — blocked automatically.");
+        if !leak_scan.findings.iter().any(|f| f == &msg) { leak_scan.findings.push(msg); }
     }
     leak_scan.findings.truncate(MAX_GUARD_FINDINGS);
     findings.extend(leak_scan.findings.iter().cloned());
-    if prompt_injection.flagged {
-        findings.extend(prompt_injection.reasons.iter().cloned());
-    }
+    if prompt_injection.flagged { findings.extend(prompt_injection.reasons.iter().cloned()); }
     findings.truncate(MAX_GUARD_FINDINGS);
     let disclosure_blocked = !leak_scan.passed || scrubbed_secret_count > 0;
-    let allowed = !disclosure_blocked && !prompt_injection.flagged;
     DisclosureGuardVerdict {
-        allowed,
-        disclosure_blocked,
-        byte_len,
-        max_bytes,
-        scrubbed_secret_count,
-        scrubbed_entity_count: scrub_res.entity_count,
-        scrubbed_text: scrub_res.scrubbed,
-        prompt_injection,
-        leak_scan,
-        findings,
+        allowed: !disclosure_blocked && !prompt_injection.flagged, disclosure_blocked, byte_len, max_bytes,
+        scrubbed_secret_count, scrubbed_entity_count: scrub_res.entity_count, scrubbed_text: scrub_res.scrubbed,
+        prompt_injection, leak_scan, findings,
     }
 }
 
@@ -347,53 +286,27 @@ pub struct TwoStepApprovalDigests {
 }
 
 /// Deterministic RFC 8785 JCS posture fingerprint for `Proposal` stale-plan detection.
-pub fn compute_posture_hash(
-    profile: SecurityProfile,
-    offline_enforced: bool,
-    policy_epoch: u64,
-) -> String {
+pub fn compute_posture_hash(profile: SecurityProfile, offline_enforced: bool, policy_epoch: u64) -> String {
     sha256_prefixed_jcs(&json!({
-        "offlineSessionEnforced": offline_enforced,
-        "policyEpoch": policy_epoch,
-        "securityProfile": profile,
+        "offlineSessionEnforced": offline_enforced, "policyEpoch": policy_epoch, "securityProfile": profile,
     }))
     .unwrap_or_else(|_| format!("sha256:fallback-{policy_epoch}"))
 }
 
 /// Mints cryptographically chained Step A (`authorizesFunds: false`) and Step B (`authorizesFunds: true`) JCS digests.
 pub fn mint_two_step_jcs_digests(
-    domain: &str,
-    action: &str,
-    policy_epoch: u64,
-    posture_hash: &str,
-    plan_payload: &Value,
-    funding_envelope: &Value,
+    domain: &str, action: &str, policy_epoch: u64, posture_hash: &str, plan_payload: &Value, funding_envelope: &Value,
 ) -> Result<TwoStepApprovalDigests, JcsError> {
     let step_a_digest = sha256_prefixed_jcs(&json!({
-        "action": action,
-        "authorizesFunds": false,
-        "domain": domain,
-        "plan": plan_payload,
-        "policyEpoch": policy_epoch,
-        "postureHash": posture_hash,
-        "schema": "cloak.approval.step-a.v1",
+        "action": action, "authorizesFunds": false, "domain": domain, "plan": plan_payload,
+        "policyEpoch": policy_epoch, "postureHash": posture_hash, "schema": "cloak.approval.step-a.v1",
     }))?;
     let step_b_digest = sha256_prefixed_jcs(&json!({
-        "action": action,
-        "authorizesFunds": true,
-        "domain": domain,
-        "funding": funding_envelope,
-        "policyEpoch": policy_epoch,
-        "postureHash": posture_hash,
-        "schema": "cloak.approval.step-b.v1",
+        "action": action, "authorizesFunds": true, "domain": domain, "funding": funding_envelope,
+        "policyEpoch": policy_epoch, "postureHash": posture_hash, "schema": "cloak.approval.step-b.v1",
         "stepADigest": step_a_digest,
     }))?;
-    Ok(TwoStepApprovalDigests {
-        step_a_digest,
-        step_b_digest,
-        policy_epoch,
-        posture_hash: posture_hash.to_string(),
-    })
+    Ok(TwoStepApprovalDigests { step_a_digest, step_b_digest, policy_epoch, posture_hash: posture_hash.to_string() })
 }
 
 // ---------------------------------------------------------------------------
@@ -427,407 +340,111 @@ pub struct DomainMcpDescriptor {
 }
 
 const LOCAL_AI_READ_TOOLS: &[&str] = &[
-    "cloak_models_matrix",
-    "cloak_sessions_import_scrub",
-    "cloak_kv_cache_inspect",
-    "cloak_speculative_check",
+    "cloak_models_matrix", "cloak_sessions_import_scrub", "cloak_kv_cache_inspect", "cloak_speculative_check",
 ];
-const LOCAL_AI_PROPOSE_TOOLS: &[&str] = &[
-    "cloak_models_adopt_scan",
-    "cloak_lora_plan_or_propose",
-    "cloak_routines_manage",
-];
+const LOCAL_AI_PROPOSE_TOOLS: &[&str] = &["cloak_models_adopt_scan", "cloak_lora_plan_or_propose", "cloak_routines_manage"];
 const REGENTS_READ_TOOLS: &[&str] = &["cloak_regents_describe", "cloak_regents_prepare"];
 const MALIBU_READ_TOOLS: &[&str] = &[
-    "cloak_malibu_describe",
-    "cloak_malibu_host_status",
-    "cloak_malibu_pool_status",
-    "cloak_malibu_agent_route_plan",
+    "cloak_malibu_describe", "cloak_malibu_host_status", "cloak_malibu_pool_status", "cloak_malibu_agent_route_plan",
 ];
 const GRAY_READ_TOOLS: &[&str] = &[
-    "cloak_gray_describe",
-    "cloak_gray_catalog_status",
-    "cloak_gray_validate_provider_endpoint",
-    "cloak_gray_agent_route_plan",
+    "cloak_gray_describe", "cloak_gray_catalog_status",
+    "cloak_gray_validate_provider_endpoint", "cloak_gray_agent_route_plan",
 ];
+
+const fn dom(
+    meta: (&'static str, &'static str, &'static str, &'static str, &'static str),
+    tools: (&'static [&'static str], &'static [&'static str], &'static [&'static str], &'static [&'static str]),
+    remote: (bool, bool, bool),
+) -> DomainMcpDescriptor {
+    DomainMcpDescriptor {
+        domain_id: meta.0, display_name: meta.1, sphere: meta.2, tab_id: meta.3, posture_support: meta.4,
+        prefixes: tools.0, read_tools: tools.1, propose_tools: tools.2, corpus_tools: tools.3,
+        remote_safe: remote.0, remote_propose_safe: remote.1, remote_private_cloud_only: remote.2,
+    }
+}
 
 const DOMAIN_REGISTRY: &[DomainMcpDescriptor] = &[
-    DomainMcpDescriptor {
-        domain_id: "taskmarket",
-        display_name: "Taskmarket",
-        sphere: "localWork",
-        tab_id: "taskmarket",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_tm_"],
-        read_tools: REMOTE_MCP_TASKMARKET_READ_TOOLS,
-        propose_tools: REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS,
-        corpus_tools: &[
-            "cloak_tm_abstract_task",
-            "cloak_tm_draft_task_request",
-            "cloak_tm_stage_and_check",
-        ],
-        remote_safe: true,
-        remote_propose_safe: true,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "science",
-        display_name: "Bio & Molecule",
-        sphere: "localWork",
-        tab_id: "bio",
-        posture_support: "localFirst",
-        prefixes: &["cloak_bio_", "cloak_mol_", "cloak_science_"],
-        read_tools: REMOTE_MCP_SCIENCE_READ_TOOLS,
-        propose_tools: REMOTE_MCP_SCIENCE_PROPOSE_TOOLS,
-        corpus_tools: &[
-            "cloak_bio_research",
-            "cloak_mol_stage_upload",
-            "cloak_bio_stage_openlabs_post",
-        ],
-        remote_safe: true,
-        remote_propose_safe: true,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "notebooks",
-        display_name: "Notebooks",
-        sphere: "local",
-        tab_id: "notebooks",
-        posture_support: "localFirst",
-        prefixes: &["cloak_notebook_"],
-        read_tools: REMOTE_MCP_NOTEBOOK_READ_TOOLS,
-        propose_tools: REMOTE_MCP_NOTEBOOK_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_notebook_publish_proposal"],
-        remote_safe: true,
-        remote_propose_safe: true,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "local_ai",
-        display_name: "Local AI",
-        sphere: "local",
-        tab_id: "models",
-        posture_support: "localFirst",
-        prefixes: &[
-            "cloak_models_",
-            "cloak_sessions_",
-            "cloak_kv_cache_",
-            "cloak_lora_",
-            "cloak_speculative_",
-            "cloak_routines_",
-        ],
-        read_tools: LOCAL_AI_READ_TOOLS,
-        propose_tools: LOCAL_AI_PROPOSE_TOOLS,
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: false,
-    },
-    DomainMcpDescriptor {
-        domain_id: "imd",
-        display_name: "IMD Swarm",
-        sphere: "localWork",
-        tab_id: "imd",
-        posture_support: "torSupported",
-        prefixes: &["cloak_imd_"],
-        read_tools: REMOTE_MCP_IMD_READ_TOOLS,
-        propose_tools: REMOTE_MCP_IMD_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_imd_draft_request", "cloak_imd_propose_request"],
-        remote_safe: true,
-        remote_propose_safe: true,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "arkhai",
-        display_name: "Arkhai SCM",
-        sphere: "localWork",
-        tab_id: "arkhai",
-        posture_support: "torSupported",
-        prefixes: &["cloak_arkhai_"],
-        read_tools: REMOTE_MCP_ARKHAI_READ_TOOLS,
-        propose_tools: REMOTE_MCP_ARKHAI_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_arkhai_compare_quotes", "cloak_arkhai_propose_deal"],
-        remote_safe: true,
-        remote_propose_safe: true,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "pearl",
-        display_name: "Pearl Inference",
-        sphere: "localWork",
-        tab_id: "pearl",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_pearl_"],
-        read_tools: PEARL_MCP_READ_TOOLS,
-        propose_tools: &["cloak_pearl_propose_run"],
-        corpus_tools: &[],
-        remote_safe: true,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "regents",
-        display_name: "Regents",
-        sphere: "regents",
-        tab_id: "gallery",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_regents_"],
-        read_tools: REGENTS_READ_TOOLS,
-        propose_tools: &[],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "malibu",
-        display_name: "Malibu",
-        sphere: "localWork",
-        tab_id: "malibu",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_malibu_"],
-        read_tools: MALIBU_READ_TOOLS,
-        propose_tools: &[],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "gray",
-        display_name: "MegaETH Gray.ai",
-        sphere: "localWork",
-        tab_id: "gray",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_gray_"],
-        read_tools: GRAY_READ_TOOLS,
-        propose_tools: &[],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "yukon",
-        display_name: "Yukon",
-        sphere: "localWork",
-        tab_id: "yukon",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_yukon_"],
-        read_tools: crate::yukon::YUKON_MCP_READ_TOOLS,
-        propose_tools: crate::yukon::YUKON_MCP_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_yukon_propose_submission", "cloak_yukon_ledger"],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "agent_home",
-        display_name: "Agent Home",
-        sphere: "connectedApps",
-        tab_id: "agentHome",
-        posture_support: "localFirst",
-        prefixes: &["cloak_pack_"],
-        read_tools: &["cloak_pack_get", "cloak_pack_list_handoffs"],
-        propose_tools: &["cloak_pack_rehearse_handoff"],
-        corpus_tools: &[],
-        remote_safe: true,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "poidh",
-        display_name: "POIDH",
-        sphere: "localWork",
-        tab_id: "poidh",
-        posture_support: "torSupported",
-        prefixes: &["cloak_poidh_"],
-        read_tools: REMOTE_MCP_POIDH_READ_TOOLS,
-        propose_tools: crate::poidh::REMOTE_MCP_POIDH_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_poidh_preflight_proof", "cloak_poidh_propose_tx"],
-        remote_safe: true,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "aztec_zkmoney",
-        display_name: "Aztec Private & zk.money",
-        sphere: "privateFunds",
-        tab_id: "aztec",
-        posture_support: "torSupported",
-        prefixes: &["cloak_aztec_"],
-        read_tools: crate::aztec::AZTEC_MCP_READ_TOOLS,
-        propose_tools: crate::aztec::AZTEC_MCP_PROPOSE_TOOLS,
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: false,
-    },
-    DomainMcpDescriptor {
-        domain_id: "zama",
-        display_name: "Zama Confidential Tokens",
-        sphere: "privateFunds",
-        tab_id: "zama",
-        posture_support: "privateCloudOnly",
-        prefixes: &[],
-        read_tools: crate::zama::ZAMA_MCP_READ_TOOLS,
-        propose_tools: crate::zama::ZAMA_MCP_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_zama_propose_payment"],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "monerium",
-        display_name: "Monerium EURe / SEPA",
-        sphere: "privateFunds",
-        tab_id: "monerium",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_monerium_"],
-        read_tools: crate::monerium::MONERIUM_MCP_READ_TOOLS,
-        propose_tools: crate::monerium::MONERIUM_MCP_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_monerium_draft_sepa_order"],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "darkbloom",
-        display_name: "Darkbloom",
-        sphere: "localWork",
-        tab_id: "darkbloom",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_darkbloom_"],
-        read_tools: crate::darkbloom_mcp::DARKBLOOM_MCP_READ_TOOLS,
-        propose_tools: crate::darkbloom_mcp::DARKBLOOM_MCP_PROPOSE_TOOLS,
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "model_swarm",
-        display_name: "OpenFace Swarm",
-        sphere: "local",
-        tab_id: "swarm",
-        posture_support: "localFirst",
-        prefixes: &["cloak_swarm_"],
-        read_tools: &[
-            "cloak_swarm_search",
-            "cloak_swarm_status",
-            "cloak_swarm_inspect_sha256",
-            "cloak_swarm_dedupe_scan",
-        ],
-        propose_tools: &[
-            "cloak_swarm_propose_download",
-            "cloak_swarm_export_hf_cache",
-        ],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: false,
-    },
-    DomainMcpDescriptor {
-        domain_id: "antseed",
-        display_name: "Antseed",
-        sphere: "localWork",
-        tab_id: "antseed",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_antseed_"],
-        read_tools: crate::antseed_mcp::ANTSEED_MCP_READ_TOOLS,
-        propose_tools: crate::antseed_mcp::ANTSEED_MCP_PROPOSE_TOOLS,
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "visa",
-        display_name: "Visa",
-        sphere: "localWork",
-        tab_id: "visa",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_visa_"],
-        read_tools: crate::visa::VISA_MCP_READ_TOOLS,
-        propose_tools: crate::visa::VISA_MCP_PROPOSE_TOOLS,
-        corpus_tools: &[
-            "cloak_visa_draft_save",
-            "cloak_visa_review_draft",
-            "cloak_visa_propose_submission",
-        ],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "siwa",
-        display_name: "SIWA Agent Identity",
-        sphere: "connectedApps",
-        tab_id: "agentHome",
-        posture_support: "localAndCloud",
-        prefixes: &["cloak_siwa_"],
-        read_tools: &[
-            "cloak_siwa_list_identities",
-            "cloak_siwa_list_proposals",
-            "cloak_siwa_audit_summary",
-        ],
-        propose_tools: &["cloak_siwa_propose_grant"],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: false,
-    },
-    DomainMcpDescriptor {
-        domain_id: "blackthorn",
-        display_name: "Arcium Blackthorn",
-        sphere: "cloud",
-        tab_id: "blackthorn",
-        posture_support: "privateCloudOnly",
-        prefixes: &["cloak_blackthorn_"],
-        read_tools: crate::blackthorn::BLACKTHORN_MCP_READ_TOOLS,
-        propose_tools: &[],
-        corpus_tools: &[],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
-    DomainMcpDescriptor {
-        domain_id: "private_funds",
-        display_name: "Private Funds",
-        sphere: "privateFunds",
-        tab_id: "privacyPools",
-        posture_support: "torSupported",
-        prefixes: &["cloak_wallet_"],
-        read_tools: crate::wallet_mcp::WALLET_MCP_READ_TOOLS,
-        propose_tools: crate::wallet_mcp::WALLET_MCP_PROPOSE_TOOLS,
-        corpus_tools: &["cloak_wallet_propose_private_pay"],
-        remote_safe: false,
-        remote_propose_safe: false,
-        remote_private_cloud_only: true,
-    },
+    dom(("taskmarket", "Taskmarket", "localWork", "taskmarket", "privateCloudOnly"),
+        (&["cloak_tm_"], REMOTE_MCP_TASKMARKET_READ_TOOLS, REMOTE_MCP_TASKMARKET_PROPOSE_TOOLS,
+         &["cloak_tm_abstract_task", "cloak_tm_draft_task_request", "cloak_tm_stage_and_check"]), (true, true, true)),
+    dom(("science", "Bio & Molecule", "localWork", "bio", "localFirst"),
+        (&["cloak_bio_", "cloak_mol_", "cloak_science_"], REMOTE_MCP_SCIENCE_READ_TOOLS, REMOTE_MCP_SCIENCE_PROPOSE_TOOLS,
+         &["cloak_bio_research", "cloak_mol_stage_upload", "cloak_bio_stage_openlabs_post"]), (true, true, true)),
+    dom(("notebooks", "Notebooks", "local", "notebooks", "localFirst"),
+        (&["cloak_notebook_"], REMOTE_MCP_NOTEBOOK_READ_TOOLS, REMOTE_MCP_NOTEBOOK_PROPOSE_TOOLS,
+         &["cloak_notebook_publish_proposal"]), (true, true, true)),
+    dom(("local_ai", "Local AI", "local", "models", "localFirst"),
+        (&["cloak_models_", "cloak_sessions_", "cloak_kv_cache_", "cloak_lora_", "cloak_speculative_", "cloak_routines_"],
+         LOCAL_AI_READ_TOOLS, LOCAL_AI_PROPOSE_TOOLS, &[]), (false, false, false)),
+    dom(("imd", "IMD Swarm", "localWork", "imd", "torSupported"),
+        (&["cloak_imd_"], REMOTE_MCP_IMD_READ_TOOLS, REMOTE_MCP_IMD_PROPOSE_TOOLS,
+         &["cloak_imd_draft_request", "cloak_imd_propose_request"]), (true, true, true)),
+    dom(("arkhai", "Arkhai SCM", "localWork", "arkhai", "torSupported"),
+        (&["cloak_arkhai_"], REMOTE_MCP_ARKHAI_READ_TOOLS, REMOTE_MCP_ARKHAI_PROPOSE_TOOLS,
+         &["cloak_arkhai_compare_quotes", "cloak_arkhai_propose_deal"]), (true, true, true)),
+    dom(("pearl", "Pearl Inference", "localWork", "pearl", "privateCloudOnly"),
+        (&["cloak_pearl_"], PEARL_MCP_READ_TOOLS, &["cloak_pearl_propose_run"], &[]), (true, false, true)),
+    dom(("regents", "Regents", "regents", "gallery", "privateCloudOnly"),
+        (&["cloak_regents_"], REGENTS_READ_TOOLS, &[], &[]), (false, false, true)),
+    dom(("malibu", "Malibu", "localWork", "malibu", "privateCloudOnly"),
+        (&["cloak_malibu_"], MALIBU_READ_TOOLS, &[], &[]), (false, false, true)),
+    dom(("gray", "MegaETH Gray.ai", "localWork", "gray", "privateCloudOnly"),
+        (&["cloak_gray_"], GRAY_READ_TOOLS, &[], &[]), (false, false, true)),
+    dom(("yukon", "Yukon", "localWork", "yukon", "privateCloudOnly"),
+        (&["cloak_yukon_"], crate::yukon::YUKON_MCP_READ_TOOLS, crate::yukon::YUKON_MCP_PROPOSE_TOOLS,
+         &["cloak_yukon_propose_submission", "cloak_yukon_ledger"]), (false, false, true)),
+    dom(("agent_home", "Agent Home", "connectedApps", "agentHome", "localFirst"),
+        (&["cloak_pack_"], &["cloak_pack_get", "cloak_pack_list_handoffs"],
+         &["cloak_pack_rehearse_handoff"], &[]), (true, false, true)),
+    dom(("poidh", "POIDH", "localWork", "poidh", "torSupported"),
+        (&["cloak_poidh_"], REMOTE_MCP_POIDH_READ_TOOLS, crate::poidh::REMOTE_MCP_POIDH_PROPOSE_TOOLS,
+         &["cloak_poidh_preflight_proof", "cloak_poidh_propose_tx"]), (true, false, true)),
+    dom(("aztec_zkmoney", "Aztec Private & zk.money", "privateFunds", "aztec", "torSupported"),
+        (&["cloak_aztec_"], crate::aztec::AZTEC_MCP_READ_TOOLS, crate::aztec::AZTEC_MCP_PROPOSE_TOOLS, &[]),
+        (false, false, false)),
+    dom(("zama", "Zama Confidential Tokens", "privateFunds", "zama", "privateCloudOnly"),
+        (&[], crate::zama::ZAMA_MCP_READ_TOOLS, crate::zama::ZAMA_MCP_PROPOSE_TOOLS,
+         &["cloak_zama_propose_payment"]), (false, false, true)),
+    dom(("monerium", "Monerium EURe / SEPA", "privateFunds", "monerium", "privateCloudOnly"),
+        (&["cloak_monerium_"], crate::monerium::MONERIUM_MCP_READ_TOOLS, crate::monerium::MONERIUM_MCP_PROPOSE_TOOLS,
+         &["cloak_monerium_draft_sepa_order"]), (false, false, true)),
+    dom(("darkbloom", "Darkbloom", "localWork", "darkbloom", "privateCloudOnly"),
+        (&["cloak_darkbloom_"], crate::darkbloom_mcp::DARKBLOOM_MCP_READ_TOOLS,
+         crate::darkbloom_mcp::DARKBLOOM_MCP_PROPOSE_TOOLS, &[]), (false, false, true)),
+    dom(("model_swarm", "OpenFace Swarm", "local", "swarm", "localFirst"),
+        (&["cloak_swarm_"],
+         &["cloak_swarm_search", "cloak_swarm_status", "cloak_swarm_inspect_sha256", "cloak_swarm_dedupe_scan"],
+         &["cloak_swarm_propose_download", "cloak_swarm_export_hf_cache"], &[]), (false, false, false)),
+    dom(("antseed", "Antseed", "localWork", "antseed", "privateCloudOnly"),
+        (&["cloak_antseed_"], crate::antseed_mcp::ANTSEED_MCP_READ_TOOLS,
+         crate::antseed_mcp::ANTSEED_MCP_PROPOSE_TOOLS, &[]), (false, false, true)),
+    dom(("visa", "Visa", "localWork", "visa", "privateCloudOnly"),
+        (&["cloak_visa_"], crate::visa::VISA_MCP_READ_TOOLS, crate::visa::VISA_MCP_PROPOSE_TOOLS,
+         &["cloak_visa_draft_save", "cloak_visa_review_draft", "cloak_visa_propose_submission"]), (false, false, true)),
+    dom(("siwa", "SIWA Agent Identity", "connectedApps", "agentHome", "localAndCloud"),
+        (&["cloak_siwa_"], &["cloak_siwa_list_identities", "cloak_siwa_list_proposals", "cloak_siwa_audit_summary"],
+         &["cloak_siwa_propose_grant"], &[]), (false, false, false)),
+    dom(("blackthorn", "Arcium Blackthorn", "cloud", "blackthorn", "privateCloudOnly"),
+        (&["cloak_blackthorn_"], crate::blackthorn::BLACKTHORN_MCP_READ_TOOLS, &[], &[]), (false, false, true)),
+    dom(("private_funds", "Private Funds", "privateFunds", "privacyPools", "torSupported"),
+        (&["cloak_wallet_"], crate::wallet_mcp::WALLET_MCP_READ_TOOLS, crate::wallet_mcp::WALLET_MCP_PROPOSE_TOOLS,
+         &["cloak_wallet_propose_private_pay"]), (false, false, true)),
 ];
 
-pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] {
-    DOMAIN_REGISTRY
-}
+pub fn domain_mcp_registry() -> &'static [DomainMcpDescriptor] { DOMAIN_REGISTRY }
 
 pub fn find_domain_for_tool(name: &str) -> Option<&'static DomainMcpDescriptor> {
     DOMAIN_REGISTRY.iter().find(|d| {
-        d.read_tools.contains(&name)
-            || d.propose_tools.contains(&name)
-            || d.prefixes.iter().any(|p| name.starts_with(p))
+        d.read_tools.contains(&name) || d.propose_tools.contains(&name) || d.prefixes.iter().any(|p| name.starts_with(p))
     })
 }
 
 pub fn is_registered_remote_safe_tool(name: &str) -> bool {
-    if REMOTE_MCP_CONTEXT_TOOLS.contains(&name) {
-        return true;
-    }
-    DOMAIN_REGISTRY.iter().any(|d| {
-        d.remote_safe
-            && (d.read_tools.contains(&name)
-                || (d.remote_propose_safe && d.propose_tools.contains(&name)))
-    })
+    REMOTE_MCP_CONTEXT_TOOLS.contains(&name)
+        || DOMAIN_REGISTRY.iter().any(|d| {
+            d.remote_safe && (d.read_tools.contains(&name) || (d.remote_propose_safe && d.propose_tools.contains(&name)))
+        })
 }
 
 pub fn domain_needs_private_corpus(name: &str) -> bool {
@@ -836,29 +453,19 @@ pub fn domain_needs_private_corpus(name: &str) -> bool {
 
 /// Returns every domain MCP tool definition once so `capabilities` and `tools/list` stay in 1:1 parity.
 pub fn all_domain_mcp_tool_definitions() -> Vec<Value> {
-    let mut out = taskmarket_mcp_tool_definitions();
-    out.extend(imd_mcp_tool_definitions());
-    out.extend(local_ai_mcp_tool_definitions());
-    out.extend(science_mcp_tool_definitions());
-    out.extend(notebook_mcp_tool_definitions());
-    out.extend(arkhai_mcp_tool_definitions());
-    out.extend(pearl_mcp_tool_definitions());
-    out.extend(malibu_mcp_tool_definitions());
-    out.extend(gray_mcp_tool_definitions());
-    out.extend(crate::yukon::yukon_mcp_tool_definitions());
-    out.extend(poidh_mcp_tool_definitions());
-    out.extend(crate::aztec::aztec_mcp_tool_definitions());
-    out.extend(crate::zama::zama_mcp_tool_definitions());
-    out.extend(crate::monerium::monerium_mcp_tool_definitions());
-    out.extend(crate::darkbloom_mcp::darkbloom_mcp_tool_definitions());
-    out.extend(crate::antseed_mcp::antseed_mcp_tool_definitions());
-    out.extend(crate::visa::visa_mcp_tool_definitions());
-    out.extend(crate::blackthorn::blackthorn_mcp_tool_definitions());
-    out.extend(crate::agent_home::agent_home_mcp_tool_definitions());
-    out.extend(crate::siwa_identity::siwa_mcp_tool_definitions());
-    out.extend(crate::wallet_mcp::wallet_mcp_tool_definitions());
-    out.extend(swarm_mcp_tool_definitions());
-    out
+    let groups: &[fn() -> Vec<Value>] = &[
+        taskmarket_mcp_tool_definitions, imd_mcp_tool_definitions, local_ai_mcp_tool_definitions,
+        science_mcp_tool_definitions, notebook_mcp_tool_definitions, arkhai_mcp_tool_definitions,
+        pearl_mcp_tool_definitions, malibu_mcp_tool_definitions, gray_mcp_tool_definitions,
+        crate::yukon::yukon_mcp_tool_definitions, poidh_mcp_tool_definitions,
+        crate::aztec::aztec_mcp_tool_definitions, crate::zama::zama_mcp_tool_definitions,
+        crate::monerium::monerium_mcp_tool_definitions, crate::darkbloom_mcp::darkbloom_mcp_tool_definitions,
+        crate::antseed_mcp::antseed_mcp_tool_definitions, crate::visa::visa_mcp_tool_definitions,
+        crate::blackthorn::blackthorn_mcp_tool_definitions, crate::agent_home::agent_home_mcp_tool_definitions,
+        crate::siwa_identity::siwa_mcp_tool_definitions, crate::wallet_mcp::wallet_mcp_tool_definitions,
+        swarm_mcp_tool_definitions,
+    ];
+    groups.iter().flat_map(|f| f()).collect()
 }
 
 pub fn swarm_mcp_tool_definitions() -> Vec<Value> {
@@ -1027,50 +634,30 @@ pub struct MalibuHostJournal {
     pub proposals: Vec<MalibuHostProposal>,
 }
 
-fn guard_malibu_mcp_text(
-    raw: &str,
-    ctx: &DomainMcpCallContext,
-) -> Result<(), (u16, &'static str, String)> {
+fn direct_pc_egress(ctx: &DomainMcpCallContext) -> (SecurityProfile, EgressDecision) {
+    let eff = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
+    (eff, evaluate_egress_policy(eff, ctx.offline_session_enforced, false, false, EgressTransport::DirectPrivateCloudOnly))
+}
+
+fn guard_malibu_mcp_text(raw: &str, ctx: &DomainMcpCallContext) -> Result<(), (u16, &'static str, String)> {
     if raw.contains("MAL1-") || raw.contains("mp_") {
-        return Err((
-            400,
-            "disclosure_guard_blocked",
-            "Malibu credentials (MAL1- / mp_) are blocked from MCP tool inputs.".into(),
-        ));
+        return Err((400, "disclosure_guard_blocked", "Malibu credentials (MAL1- / mp_) are blocked from MCP tool inputs.".into()));
     }
     crate::integration_kit::guard_mcp_text(raw, ctx, "Malibu MCP input blocked by disclosure guard.")
 }
 
 fn dispatch_malibu_mcp_tool(
-    data_dir: &Path,
-    home_dir: &Path,
-    name: &str,
-    args: &Value,
-    ctx: &DomainMcpCallContext,
+    data_dir: &Path, home_dir: &Path, name: &str, args: &Value, ctx: &DomainMcpCallContext,
 ) -> Result<Value, (u16, &'static str, String)> {
     let a = crate::integration_kit::McpArgs(args);
-    let eff_profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
-    let egress = evaluate_egress_policy(
-        eff_profile,
-        ctx.offline_session_enforced,
-        false,
-        false,
-        EgressTransport::DirectPrivateCloudOnly,
-    );
+    let (eff_profile, egress) = direct_pc_egress(ctx);
     match name {
         "cloak_malibu_describe" => {
-            let note_checked = if let Some(raw) = a.opt_str_raw("note") {
-                guard_malibu_mcp_text(raw, ctx)?;
-                true
-            } else {
-                false
-            };
+            let note_checked = a.opt_str_raw("note").map(|r| guard_malibu_mcp_text(r, ctx)).transpose()?.is_some();
             Ok(json!({
-                "domain": "malibu", "postureSupport": "privateCloudOnly",
-                "securityProfile": eff_profile.as_str(),
-                "offlineSessionEnforced": ctx.offline_session_enforced,
-                "egress": egress, "apiBase": "https://api.malibu.tech/v1",
-                "defaultModel": "glm-5.3-flash-uncensored",
+                "domain": "malibu", "postureSupport": "privateCloudOnly", "securityProfile": eff_profile.as_str(),
+                "offlineSessionEnforced": ctx.offline_session_enforced, "egress": egress,
+                "apiBase": "https://api.malibu.tech/v1", "defaultModel": "glm-5.3-flash-uncensored",
                 "disclosures": {
                     "creditsNotice": "USDC earnings are recorded per served work on Base Mainnet (chain 8453) with payouts gated by coordinator beta flag; MALIBU beta points have no withdrawals yet and no ROI claims.",
                     "usdcEarningsNotice": "USDC earnings are recorded per served work on Base Mainnet (chain 8453); payouts remain gated by coordinator beta flag (payoutsEnabled).",
@@ -1084,98 +671,63 @@ fn dispatch_malibu_mcp_tool(
         }
         "cloak_malibu_host_status" => {
             let journal = OwnerOnlyJournal::<MalibuHostJournal>::new(data_dir.join("malibu").join("journal.json"))
-                .load_read_only()
-                .map_err(|e| (500, "malibu_journal_error", e.to_string()))?;
+                .load_read_only().map_err(|e| (500, "malibu_journal_error", e.to_string()))?;
             let safe_exists = |p: &Path| {
-                reject_symlink_path(p).is_ok()
-                    && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+                reject_symlink_path(p).is_ok() && fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
             };
-            let home_cli_present = [
-                "macprovider/macprovider-cli",
-                ".local/bin/macprovider-cli",
-                ".local/bin/malibu-cli",
-            ]
-            .iter()
-            .any(|rel| safe_exists(&home_dir.join(rel)));
+            let home_cli_present = ["macprovider/macprovider-cli", ".local/bin/macprovider-cli", ".local/bin/malibu-cli"]
+                .iter().any(|rel| safe_exists(&home_dir.join(rel)));
             let cli_present = home_cli_present
-                || [
-                    "/Applications/Malibu.app/Contents/MacOS/macprovider-cli",
-                    "/opt/homebrew/bin/malibu-cli",
-                    "/usr/local/bin/malibu-cli",
-                ]
-                .iter()
-                .any(|p| safe_exists(Path::new(p)));
-            let pending_proposals = journal.proposals.iter().filter(|p| p.status == "pending").count();
+                || ["/Applications/Malibu.app/Contents/MacOS/macprovider-cli",
+                    "/opt/homebrew/bin/malibu-cli", "/usr/local/bin/malibu-cli"]
+                .iter().any(|p| safe_exists(Path::new(p)));
             Ok(json!({
                 "domain": "malibu", "postureSupport": "privateCloudOnly", "egress": egress,
                 "localHost": {
-                    "cliBinaryPresent": cli_present,
-                    "homeCliBinaryPresent": home_cli_present,
+                    "cliBinaryPresent": cli_present, "homeCliBinaryPresent": home_cli_present,
                     "launchAgentPresent": safe_exists(&home_dir.join("Library/LaunchAgents/live.malibu.provider.plist")),
                     "configPresent": safe_exists(&home_dir.join(".config/macprovider/config.yaml")),
                     "installManifestPresent": safe_exists(&home_dir.join("Library/Application Support/macprovider/install_manifest.json")),
-                    "lastCliVersion": journal.last_cli_version,
-                    "lastPoolStatus": journal.last_pool_status,
+                    "lastCliVersion": journal.last_cli_version, "lastPoolStatus": journal.last_pool_status,
                     "lastObservedAt": journal.last_observed_at,
                 },
-                "pendingProposalCount": pending_proposals,
+                "pendingProposalCount": journal.proposals.iter().filter(|p| p.status == "pending").count(),
             }))
         }
         "cloak_malibu_pool_status" => {
-            if let Some(raw) = a.opt_str_raw("model") {
-                guard_malibu_mcp_text(raw, ctx)?;
-            }
+            if let Some(raw) = a.opt_str_raw("model") { guard_malibu_mcp_text(raw, ctx)?; }
             let cached = crate::malibu::load_cached_malibu_pool_snapshot(data_dir);
             let filter = a.opt_str("model").map(str::to_ascii_lowercase);
-            let models: Vec<_> = cached
-                .as_ref()
-                .map(|snap| {
-                    snap.models
-                        .iter()
-                        .filter(|m| {
-                            filter.as_ref().is_none_or(|f| {
-                                m.id.to_ascii_lowercase().contains(f)
-                                    || m.status_id.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains(f))
-                                    || m.aliases.iter().any(|x| x.to_ascii_lowercase().contains(f))
-                            })
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
+            let models: Vec<_> = cached.as_ref().map(|snap| {
+                snap.models.iter().filter(|m| filter.as_ref().is_none_or(|f| {
+                    m.id.to_ascii_lowercase().contains(f)
+                        || m.status_id.as_deref().is_some_and(|s| s.to_ascii_lowercase().contains(f))
+                        || m.aliases.iter().any(|x| x.to_ascii_lowercase().contains(f))
+                })).cloned().collect()
+            }).unwrap_or_default();
             Ok(json!({
                 "domain": "malibu", "postureSupport": "privateCloudOnly", "egress": egress,
-                "clientPlatforms": ["macos", "windows", "linux"],
-                "hostingPlatforms": ["macos-apple-silicon"],
+                "clientPlatforms": ["macos", "windows", "linux"], "hostingPlatforms": ["macos-apple-silicon"],
                 "endpoints": {
-                    "status": crate::malibu::MALIBU_STATUS_URL,
-                    "stats": crate::malibu::MALIBU_MODEL_STATS_URL,
+                    "status": crate::malibu::MALIBU_STATUS_URL, "stats": crate::malibu::MALIBU_MODEL_STATS_URL,
                     "models": crate::malibu::MALIBU_MODELS_URL,
                 },
                 "cachedSnapshotPresent": cached.is_some(),
                 "fetchedAt": cached.as_ref().map(|s| s.fetched_at.clone()),
-                "pool": cached.as_ref().map(|s| s.pool.clone()),
-                "models": models,
+                "pool": cached.as_ref().map(|s| s.pool.clone()), "models": models,
                 "disclosures": cached.as_ref().map(|s| s.disclosures.clone()).unwrap_or_default(),
             }))
         }
         "cloak_malibu_agent_route_plan" => {
             for field in ["model", "harness"] {
-                if let Some(raw) = a.opt_str_raw(field) {
-                    guard_malibu_mcp_text(raw, ctx)?;
-                }
+                if let Some(raw) = a.opt_str_raw(field) { guard_malibu_mcp_text(raw, ctx)?; }
             }
             let port = a.opt_u64("doorPort").and_then(|p| u16::try_from(p).ok()).filter(|&p| p >= 1024).unwrap_or(8742);
             let plan = crate::malibu::build_malibu_agent_route_plan(crate::malibu::MalibuRoutePlanInput {
-                door_port: port,
-                model_id: a.opt_str_raw("model"),
-                profile: eff_profile,
-                offline_session_enforced: ctx.offline_session_enforced,
-                via_tor: ctx.require_tor.unwrap_or(false),
-                tor_running: crate::integration_kit::mcp_has_tor(ctx),
-                privacy_shield_enabled: None,
-                api_key_configured: None,
-                harness_filter: a.opt_str_raw("harness"),
+                door_port: port, model_id: a.opt_str_raw("model"), profile: eff_profile,
+                offline_session_enforced: ctx.offline_session_enforced, via_tor: ctx.require_tor.unwrap_or(false),
+                tor_running: crate::integration_kit::mcp_has_tor(ctx), privacy_shield_enabled: None,
+                api_key_configured: None, harness_filter: a.opt_str_raw("harness"),
             });
             Ok(json!({ "domain": "malibu", "postureSupport": "privateCloudOnly", "egress": egress, "plan": plan }))
         }
@@ -1186,77 +738,44 @@ fn dispatch_malibu_mcp_tool(
 pub fn gray_mcp_tool_definitions() -> Vec<Value> {
     use crate::integration_kit::{McpProp as P, McpToolSpec as S, build_mcp_tools};
     build_mcp_tools(&[
-        S::strict(
-            "cloak_gray_describe",
+        S::strict("cloak_gray_describe",
             "Describe MegaETH Gray.ai Cloud & Work posture, Intel TDX gateway vs serving-host \
              trust boundary, MegaETH chain 4326 USDm/gCREDIT settlement, and Direct API vs BYOC economics (read-only).",
-            &[P::str("note", "Optional note checked by Cloak's secret & untrusted-text guard.")],
-            &[],
-        ),
-        S::strict(
-            "cloak_gray_catalog_status",
+            &[P::str("note", "Optional note checked by Cloak's secret & untrusted-text guard.")], &[]),
+        S::strict("cloak_gray_catalog_status",
             "Read-only snapshot of cached MegaETH Gray.ai live catalog models, protocols, \
              provider counts, buyer/supplier pricing, and active incidents (never writes disk or triggers network).",
-            &[
-                P::str("query", "Optional substring filter over model IDs or protocols."),
-                P::str("refHex", "Optional 64-hex provider_ref or supplier_ref to inspect your own live routes."),
-            ],
-            &[],
-        ),
-        S::strict(
-            "cloak_gray_validate_provider_endpoint",
+            &[P::str("query", "Optional substring filter over model IDs or protocols."),
+              P::str("refHex", "Optional 64-hex provider_ref or supplier_ref to inspect your own live routes.")], &[]),
+        S::strict("cloak_gray_validate_provider_endpoint",
             "Validate a Direct API endpoint offline against Gray Inference API Standard v2.9 \
              (Clauses 1.1–1.8, 3.1–3.2, 7.1, 8.x, 9.1–9.4, AWS Bedrock ARN/region rules). Never pass raw API keys.",
-            &[
-                P::str("baseUrl", "Public HTTPS base URL (port 443) or AWS Bedrock application inference profile ARN."),
-                P::str(
-                    "protocol",
-                    "Protocol: open_ai_chat, open_ai_responses, anthropic_messages, gemini, \
-                     aws_bedrock, open_ai_videos, embeddings, images, speech, transcriptions, translations, rerank.",
-                ),
-                P::str("authHeader", "Header: authorization, x-api-key, or x-goog-api-key."),
-                P::str("customModelPath", "Optional fixed request path under the base URL path."),
-                P::str("bedrockProfileArn", "Optional AWS Bedrock inference profile ARN for region check."),
-            ],
-            &["baseUrl"],
-        ),
-        S::strict(
-            "cloak_gray_agent_route_plan",
+            &[P::str("baseUrl", "Public HTTPS base URL (port 443) or AWS Bedrock application inference profile ARN."),
+              P::str("protocol",
+                  "Protocol: open_ai_chat, open_ai_responses, anthropic_messages, gemini, \
+                   aws_bedrock, open_ai_videos, embeddings, images, speech, transcriptions, translations, rerank."),
+              P::str("authHeader", "Header: authorization, x-api-key, or x-goog-api-key."),
+              P::str("customModelPath", "Optional fixed request path under the base URL path."),
+              P::str("bedrockProfileArn", "Optional AWS Bedrock inference profile ARN for region check.")], &["baseUrl"]),
+        S::strict("cloak_gray_agent_route_plan",
             "Generate secret-free Cloak Incognito (127.0.0.1:8742) + x-gray-routing coding-agent \
              recipes and gray-lane-verify commands for MegaETH Gray.ai (never exposes gray_key_... secrets).",
-            &[
-                P::str("model", "Optional <vendor>/<model> ID (defaults to deepseek/deepseek-v4.1-flash)."),
-                P::str("mode", "Optional routing mode: standard, interactive, autonomous, flex."),
-                P::bool("trustedHosts", "Pin TLS-verified official vendors & AWS Bedrock (default true)."),
-                P::str("pinRef", "Optional 64-hex provider_ref or supplier_ref."),
-                P::str("harness", "Optional filter: cloak-incognito, claude-code, codex, verify-receipt."),
-            ],
-            &[],
-        ),
+            &[P::str("model", "Optional <vendor>/<model> ID (defaults to deepseek/deepseek-v4.1-flash)."),
+              P::str("mode", "Optional routing mode: standard, interactive, autonomous, flex."),
+              P::bool("trustedHosts", "Pin TLS-verified official vendors & AWS Bedrock (default true)."),
+              P::str("pinRef", "Optional 64-hex provider_ref or supplier_ref."),
+              P::str("harness", "Optional filter: cloak-incognito, claude-code, codex, verify-receipt.")], &[]),
     ])
 }
 
 fn dispatch_gray_mcp_tool(
-    data_dir: &Path,
-    name: &str,
-    args: &Value,
-    ctx: &DomainMcpCallContext,
+    data_dir: &Path, name: &str, args: &Value, ctx: &DomainMcpCallContext,
 ) -> Result<Value, (u16, &'static str, String)> {
     let a = crate::integration_kit::McpArgs(args);
-    let eff_profile = ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly);
-    let egress = evaluate_egress_policy(
-        eff_profile,
-        ctx.offline_session_enforced,
-        false,
-        false,
-        EgressTransport::DirectPrivateCloudOnly,
-    );
+    let (eff_profile, egress) = direct_pc_egress(ctx);
     if crate::gray::contains_gray_secret(&serde_json::to_string(args).unwrap_or_default()) {
-        return Err((
-            400,
-            "disclosure_guard_blocked",
-            "Gray / Bedrock credentials (gray_key_ / GSC- / bedrock-api-key-) are blocked from MCP tool inputs.".into(),
-        ));
+        return Err((400, "disclosure_guard_blocked",
+            "Gray / Bedrock credentials (gray_key_ / GSC- / bedrock-api-key-) are blocked from MCP tool inputs.".into()));
     }
     match name {
         "cloak_gray_describe" => {
@@ -1277,28 +796,20 @@ fn dispatch_gray_mcp_tool(
         "cloak_gray_catalog_status" => {
             let query = a.opt_str("query").map(str::to_ascii_lowercase);
             let ref_hex = a.opt_str("refHex");
-            let (models, incidents, matched_routes, fetched_at) =
-                match crate::gray::load_cached_gray_catalog_snapshot(data_dir) {
-                    Some(snap) => {
-                        let matched = ref_hex
-                            .map(|r| crate::gray::find_routes_for_ref(&snap, r).map_err(|e| (400, "invalid_gray_ref", e)))
-                            .transpose()?;
-                        let filtered: Vec<_> = snap
-                            .models
-                            .into_iter()
-                            .filter(|m| {
-                                query.as_ref().is_none_or(|q| {
-                                    m.id.to_ascii_lowercase().contains(q)
-                                        || m.display_name.to_ascii_lowercase().contains(q)
-                                        || m.protocols.iter().any(|p| p.to_ascii_lowercase().contains(q))
-                                })
-                            })
-                            .take(40)
-                            .collect();
-                        (filtered, snap.incidents, matched, Some(snap.fetched_at))
-                    }
-                    None => (Vec::new(), Vec::new(), None, None),
-                };
+            let (models, incidents, matched_routes, fetched_at) = match crate::gray::load_cached_gray_catalog_snapshot(data_dir) {
+                Some(snap) => {
+                    let matched = ref_hex
+                        .map(|r| crate::gray::find_routes_for_ref(&snap, r).map_err(|e| (400, "invalid_gray_ref", e)))
+                        .transpose()?;
+                    let filtered: Vec<_> = snap.models.into_iter().filter(|m| query.as_ref().is_none_or(|q| {
+                        m.id.to_ascii_lowercase().contains(q)
+                            || m.display_name.to_ascii_lowercase().contains(q)
+                            || m.protocols.iter().any(|p| p.to_ascii_lowercase().contains(q))
+                    })).take(40).collect();
+                    (filtered, snap.incidents, matched, Some(snap.fetched_at))
+                }
+                None => (Vec::new(), Vec::new(), None, None),
+            };
             Ok(json!({
                 "domain": "gray", "cached": fetched_at.is_some(), "fetchedAt": fetched_at, "egress": egress,
                 "modelCount": models.len(), "models": models, "incidents": incidents, "matchedSelfRoutes": matched_routes,
@@ -1329,16 +840,10 @@ fn dispatch_gray_mcp_tool(
                 routing.allow_fallbacks = false;
             }
             let plan = crate::gray::build_gray_agent_route_plan(crate::gray::GrayRoutePlanInput {
-                door_port: crate::state::DEFAULT_DOOR_PORT,
-                model_id: a.opt_str_raw("model"),
-                routing,
-                profile: eff_profile,
-                offline_session_enforced: ctx.offline_session_enforced,
-                via_tor: ctx.require_tor.unwrap_or(false),
-                tor_running: crate::integration_kit::mcp_has_tor(ctx),
-                privacy_shield_enabled: true,
-                api_key_configured: false,
-                harness_filter: a.opt_str_raw("harness"),
+                door_port: crate::state::DEFAULT_DOOR_PORT, model_id: a.opt_str_raw("model"), routing,
+                profile: eff_profile, offline_session_enforced: ctx.offline_session_enforced,
+                via_tor: ctx.require_tor.unwrap_or(false), tor_running: crate::integration_kit::mcp_has_tor(ctx),
+                privacy_shield_enabled: true, api_key_configured: false, harness_filter: a.opt_str_raw("harness"),
             });
             Ok(json!({ "domain": "gray", "plan": plan }))
         }
@@ -1349,16 +854,10 @@ fn dispatch_gray_mcp_tool(
 pub fn domain_catalog_json() -> Value {
     json!({
         "domains": DOMAIN_REGISTRY.iter().map(|d| json!({
-            "domainId": d.domain_id,
-            "displayName": d.display_name,
-            "sphere": d.sphere,
-            "tabId": d.tab_id,
-            "postureSupport": d.posture_support,
-            "toolCount": d.read_tools.len() + d.propose_tools.len(),
-            "readToolCount": d.read_tools.len(),
-            "proposeToolCount": d.propose_tools.len(),
-            "remoteSafe": d.remote_safe,
-            "remoteProposeSafe": d.remote_propose_safe,
+            "domainId": d.domain_id, "displayName": d.display_name, "sphere": d.sphere, "tabId": d.tab_id,
+            "postureSupport": d.posture_support, "toolCount": d.read_tools.len() + d.propose_tools.len(),
+            "readToolCount": d.read_tools.len(), "proposeToolCount": d.propose_tools.len(),
+            "remoteSafe": d.remote_safe, "remoteProposeSafe": d.remote_propose_safe,
         })).collect::<Vec<_>>()
     })
 }
@@ -1379,29 +878,19 @@ pub struct DomainMcpCallContext {
 /// Shared fail-closed remote MCP domain security gate enforced across ALL domains
 /// (including `cloak_tm_*` async dispatch and synchronous domain dispatchers).
 pub fn validate_remote_domain_mcp_call(
-    name: &str,
-    is_remote: bool,
-    security_profile: Option<SecurityProfile>,
-    offline_session_enforced: bool,
+    name: &str, is_remote: bool, security_profile: Option<SecurityProfile>, offline_session_enforced: bool,
 ) -> Result<&'static DomainMcpDescriptor, (u16, &'static str, String)> {
     let desc = find_domain_for_tool(name)
         .ok_or_else(|| (404, "unknown_tool", format!("Unknown domain MCP tool '{name}'.")))?;
     if is_remote {
         if !desc.remote_safe || !is_registered_remote_safe_tool(name) {
-            return Err((
-                403,
-                "remote_mcp_tool_forbidden",
-                format!("Tool '{name}' is not permitted over Remote MCP Bridge."),
-            ));
+            return Err((403, "remote_mcp_tool_forbidden", format!("Tool '{name}' is not permitted over Remote MCP Bridge.")));
         }
         if desc.remote_private_cloud_only
             && (offline_session_enforced || security_profile != Some(SecurityProfile::PrivateCloud))
         {
-            return Err((
-                403,
-                "network_gate_blocked",
-                "Remote MCP domain tools require All modes (PrivateCloud) with Offline Session off.".into(),
-            ));
+            return Err((403, "network_gate_blocked",
+                "Remote MCP domain tools require All modes (PrivateCloud) with Offline Session off.".into()));
         }
     }
     Ok(desc)
@@ -1410,54 +899,27 @@ pub fn validate_remote_domain_mcp_call(
 /// Dispatches synchronous domain MCP tools (`science`, `notebooks`, `local_ai`, `regents`)
 /// with uniform fail-closed remote posture enforcement.
 pub fn dispatch_domain_mcp_tool_sync(
-    data_dir: &Path,
-    home_dir: &Path,
-    name: &str,
-    args: &Value,
-    ctx: &DomainMcpCallContext,
+    data_dir: &Path, home_dir: &Path, name: &str, args: &Value, ctx: &DomainMcpCallContext,
 ) -> Result<Value, (u16, &'static str, String)> {
-    let desc = validate_remote_domain_mcp_call(
-        name,
-        ctx.is_remote,
-        ctx.security_profile,
-        ctx.offline_session_enforced,
-    )?;
+    let desc = validate_remote_domain_mcp_call(name, ctx.is_remote, ctx.security_profile, ctx.offline_session_enforced)?;
     match desc.domain_id {
-        "science" => {
-            let sctx = ScienceMcpContext {
-                caller_label: ctx.caller_label.clone(),
-                is_remote: ctx.is_remote,
-                security_profile: ctx.security_profile,
-                offline_session_enforced: Some(ctx.offline_session_enforced),
-                require_tor: ctx.require_tor,
-                tor_socks_port: ctx.tor_socks_port,
-                tor_socks_unix_path: ctx.tor_socks_unix_path.clone(),
-                private_terms: ctx.private_terms.clone(),
-                private_corpus: ctx.private_corpus.clone(),
-            };
-            dispatch_science_mcp_tool_with_context(data_dir, name, args, &sctx)
-        }
-        "notebooks" => {
-            let nctx = NotebookMcpContext {
-                caller_label: ctx.caller_label.clone(),
-                is_remote: ctx.is_remote,
-                security_profile: ctx.security_profile,
-                offline_session_enforced: Some(ctx.offline_session_enforced),
-                private_terms: ctx.private_terms.clone(),
-                private_corpus: ctx.private_corpus.clone(),
-            };
-            dispatch_notebook_mcp_tool_with_context(data_dir, name, args, &nctx)
-        }
+        "science" => dispatch_science_mcp_tool_with_context(data_dir, name, args, &ScienceMcpContext {
+            caller_label: ctx.caller_label.clone(), is_remote: ctx.is_remote, security_profile: ctx.security_profile,
+            offline_session_enforced: Some(ctx.offline_session_enforced), require_tor: ctx.require_tor,
+            tor_socks_port: ctx.tor_socks_port, tor_socks_unix_path: ctx.tor_socks_unix_path.clone(),
+            private_terms: ctx.private_terms.clone(), private_corpus: ctx.private_corpus.clone(),
+        }),
+        "notebooks" => dispatch_notebook_mcp_tool_with_context(data_dir, name, args, &NotebookMcpContext {
+            caller_label: ctx.caller_label.clone(), is_remote: ctx.is_remote, security_profile: ctx.security_profile,
+            offline_session_enforced: Some(ctx.offline_session_enforced),
+            private_terms: ctx.private_terms.clone(), private_corpus: ctx.private_corpus.clone(),
+        }),
         "arkhai" => {
             let tor_proxy = crate::integration_kit::mcp_resolve_tor_proxy(ctx);
             let actx = ArkhaiMcpContext {
-                caller_label: ctx.caller_label.clone(),
-                is_remote: ctx.is_remote,
-                security_profile: ctx.security_profile,
-                offline_session_enforced: Some(ctx.offline_session_enforced),
-                has_tor_socket: tor_proxy.is_some(),
-                private_terms: ctx.private_terms.clone(),
-                private_corpus: ctx.private_corpus.clone(),
+                caller_label: ctx.caller_label.clone(), is_remote: ctx.is_remote, security_profile: ctx.security_profile,
+                offline_session_enforced: Some(ctx.offline_session_enforced), has_tor_socket: tor_proxy.is_some(),
+                private_terms: ctx.private_terms.clone(), private_corpus: ctx.private_corpus.clone(),
             };
             dispatch_arkhai_mcp_tool_with_tor(data_dir, name, args, &actx, tor_proxy.as_deref())
         }
@@ -1474,11 +936,8 @@ pub fn dispatch_domain_mcp_tool_sync(
         "gray" => dispatch_gray_mcp_tool(data_dir, name, args, ctx),
         "blackthorn" => {
             if ctx.offline_session_enforced && ctx.is_remote {
-                return Err((
-                    403,
-                    "network_gate_blocked",
-                    "Strict Offline Session blocks remote MCP access to Blackthorn tools.".into(),
-                ));
+                return Err((403, "network_gate_blocked",
+                    "Strict Offline Session blocks remote MCP access to Blackthorn tools.".into()));
             }
             let bt_ctx = crate::blackthorn::BlackthornMcpDispatchContext {
                 data_dir,
@@ -1488,8 +947,7 @@ pub fn dispatch_domain_mcp_tool_sync(
                     ctx.security_profile.unwrap_or(SecurityProfile::LocalOnly)
                 },
                 has_api_key: crate::blackthorn::has_stored_blackthorn_api_key(data_dir),
-                is_remote_lease: ctx.is_remote,
-                offline_session_enforced: ctx.offline_session_enforced,
+                is_remote_lease: ctx.is_remote, offline_session_enforced: ctx.offline_session_enforced,
                 tor_running: crate::integration_kit::mcp_has_tor(ctx),
             };
             crate::blackthorn::dispatch_blackthorn_mcp_tool(&bt_ctx, name, args)
@@ -1504,11 +962,8 @@ pub fn dispatch_domain_mcp_tool_sync(
         "darkbloom" => crate::darkbloom_mcp::dispatch_darkbloom_mcp_tool(data_dir, home_dir, name, args, ctx),
         "agent_home" => {
             let actx = crate::agent_home::AgentHomeMcpContext {
-                principal_id: None,
-                caller_label: ctx.caller_label.clone().unwrap_or_else(|| "Connected Agent".into()),
-                harness_id: None,
-                is_remote: ctx.is_remote,
-                security_profile: ctx.security_profile,
+                principal_id: None, caller_label: ctx.caller_label.clone().unwrap_or_else(|| "Connected Agent".into()),
+                harness_id: None, is_remote: ctx.is_remote, security_profile: ctx.security_profile,
                 offline_session_enforced: ctx.offline_session_enforced,
             };
             crate::agent_home::dispatch_agent_home_mcp_tool(data_dir, name, args, &actx)
@@ -1516,11 +971,7 @@ pub fn dispatch_domain_mcp_tool_sync(
         }
         "siwa" => crate::siwa_identity::dispatch_siwa_mcp_tool(data_dir, name, args),
         "private_funds" => crate::wallet_mcp::dispatch_wallet_mcp_tool(data_dir, name, args, ctx),
-        other => Err((
-            400,
-            "async_domain_required",
-            format!("Domain '{other}' must be dispatched through the async MCP path."),
-        )),
+        other => Err((400, "async_domain_required", format!("Domain '{other}' must be dispatched through the async MCP path."))),
     }
 }
 
