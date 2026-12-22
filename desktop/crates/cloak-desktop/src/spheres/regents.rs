@@ -1,10 +1,5 @@
-//! Regents sphere renderer (`WP-2J` ownership seam).
-//!
-//! Covers `All Apps` (`gallery`) + all 11 Regents slugs (preserving `tauri.regents.today`
-//! alias cleanly while never displaying `"Today"` in primary headers), distinct colored
-//! 13-block Crown logos, Regents Account (OAuth PKCE + Techtree orders/downloads),
-//! Regents Agents modal, Phone Companion (`cloak-handoff` + `aztec-zktls` Revolut queue),
-//! native `v_virtual_list`, and dev-only `/break-ui` stress mode.
+//! Regents sphere renderer (`WP-2J` ownership seam): `All Apps` + 10 Regents slugs,
+//! Regents Account (OAuth PKCE + Techtree), SIWA modal, Phone Companion, and `/break-ui`.
 
 mod companion;
 mod handoff_bridge;
@@ -40,7 +35,7 @@ impl WorkspaceWindow {
     pub fn stage_regents_fixture_url(&self, url: &str, cx: &mut Context<Self>) {
         assert!(self.service.is_fixture_mode());
         self.regents_view(cx)
-            .update(cx, |view, cx| view.stage_external_url(url, cx));
+            .update(cx, |v, cx| v.stage_external_url(url, cx));
     }
 
     #[cfg(feature = "fixture-pilot")]
@@ -52,34 +47,49 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         assert!(self.service.is_fixture_mode());
-        self.regents_view(cx).update(cx, |view, cx| {
-            view.account_state = schema::PkceDeviceLinkState::Pending {
+        self.regents_view(cx).update(cx, |v, cx| {
+            v.account_state = schema::PkceDeviceLinkState::Pending {
                 link_id: id.into(),
                 short_code: id.into(),
                 qr_url: url.into(),
                 expires_at_unix,
                 poll_interval_secs: 5,
             };
-            view.pkce_qr_matrix = cloak_ui_kit::QrCard::encode(url.as_bytes());
+            v.pkce_qr_matrix = cloak_ui_kit::QrCard::encode(url.as_bytes());
+            cx.notify();
+        });
+    }
+
+    #[cfg(feature = "fixture-pilot")]
+    #[doc(hidden)]
+    pub fn install_phone_fixture_peer(
+        &self,
+        fingerprint: &str,
+        exchange: impl Fn(&serde_json::Value) -> Result<serde_json::Value, String>
+        + Send
+        + Sync
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        assert!(self.service.is_fixture_mode());
+        self.regents_view(cx).update(cx, |v, cx| {
+            let b = std::sync::Arc::get_mut(&mut v.companion.bridge).expect("idle fixture bridge");
+            b.fixture_peer = Some((fingerprint.to_owned(), Box::new(exchange)));
+            v.companion.available = b.available();
             cx.notify();
         });
     }
 
     pub(crate) fn regents_view(&self, cx: &mut Context<Self>) -> Entity<RegentsWorkbenchView> {
-        let (ws_id, ws_entity, svc) = (cx.entity_id(), cx.entity(), self.service.clone());
-        let (sess_ent, host_ent) = (self.session.clone(), self.host_readonly.clone());
-        let initial_sess = self.session.read(cx).clone();
-        let win_id = self.window_id.clone();
+        let (ws_id, ws, svc) = (cx.entity_id(), cx.entity(), self.service.clone());
+        let (sess, host, init, wid) = (
+            self.session.clone(),
+            self.host_readonly.clone(),
+            self.session.read(cx).clone(),
+            self.window_id.clone(),
+        );
         SphereViewRegistry::get_or_insert(ws_id, cx, |cx| {
-            RegentsWorkbenchView::new(
-                ws_entity,
-                win_id,
-                svc,
-                sess_ent,
-                host_ent,
-                &initial_sess,
-                cx,
-            )
+            RegentsWorkbenchView::new(ws, wid, svc, sess, host, &init, cx)
         })
     }
 
@@ -89,8 +99,7 @@ impl WorkspaceWindow {
         item_id: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        let view = self.regents_view(cx);
-        view.update(cx, |v, cx| {
+        self.regents_view(cx).update(cx, |v, cx| {
             v.apply_sub_route(sub, item_id);
             cx.notify();
         });
@@ -104,8 +113,7 @@ impl WorkspaceWindow {
         else {
             return false;
         };
-        let view = self.regents_view(cx);
-        view.update(cx, |v, cx| {
+        self.regents_view(cx).update(cx, |v, cx| {
             v.apply_sub_route(Some(sub.canonical_slug()), item_id.as_deref());
             cx.notify();
         });
@@ -114,12 +122,11 @@ impl WorkspaceWindow {
 
     pub(crate) fn render_regents_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = self.sync_regents_from_router(cx);
-        let view = self.regents_view(cx);
         div()
             .id("regents-sphere-surface")
             .size_full()
             .min_w_0()
             .overflow_hidden()
-            .child(view)
+            .child(self.regents_view(cx))
     }
 }

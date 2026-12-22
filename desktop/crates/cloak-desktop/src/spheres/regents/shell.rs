@@ -1,15 +1,12 @@
-//! Main Regents sphere UI shell powered by `shared_integration` (`SearchableGallery`) & `cloak-ui-kit`.
-
-use std::rc::Rc;
+//! Main Regents sphere UI shell powered by `cloak-ui-kit` (`LedgerWorkbench`, `CatalogWorkbench`,
+//! `VirtualList::uniform_or_empty`, `ConfirmSheet::external_url`, `ActionBar`, `SidebarShell`).
 
 use cloak_ui_kit::{
-    BrandMark, BreakUiHarness, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet, EmptyState,
-    Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PageHeader, PostureBanner,
+    ActionBar, BrandMark, BreakUiHarness, BreakUiMode, Btn, CatalogWorkbench, ConfirmSheet,
+    EmptyState, Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PageHeader, PostureBanner,
     SearchInput, SectionTabs, SidebarShell, UiSurface, VirtualList,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, h_flex, input::Input, v_flex, v_virtual_list,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, input::Input, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -27,90 +24,39 @@ impl Render for RegentsWorkbenchView {
         let sess = self.session.read(cx).clone();
         self.sync_session_posture(&sess, cx);
         self.ensure_mounted(window, cx);
-        let break_mode = self.break_ui_mode(cx);
-        let online = regents_online_allowed(sess.security_profile, sess.offline_session_enforced);
+        let (mode, online) = (
+            self.break_ui_mode(cx),
+            regents_online_allowed(sess.security_profile, sess.offline_session_enforced),
+        );
         let compact =
             LayoutTier::from_viewport(window.viewport_size().width, window.rem_size()).is_narrow();
         let rem_scale = (f32::from(window.rem_size()) / 16.0).max(1.0);
-
-        let mut notices: Vec<AnyElement> = Vec::new();
-        if break_mode != BreakUiMode::Normal {
-            notices.push(
-                BreakUiHarness::preview_banner(
-                    break_mode,
-                    "Showing synthetic preview results — switch to Live for real state.",
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        if !online {
-            notices.push(
-                integration_posture_banner(
-                    REGENTS_ONLINE_BADGE,
-                    NoticeTone::SecurityOrange,
-                    "Offline or Local only active — public Regents lookups are paused",
-                    "Local SIWA identities, Defend records, drafts, and offline Phone \
-                     Companion stay available.",
-                    None,
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        notices.extend(PostureBanner::stack(
-            None,
-            self.error_notice.clone().map(Into::into),
-            self.status_notice.clone().map(Into::into),
-            cx,
-        ));
-        if let Some(prompt) = self.staged_ask_prompt.clone() {
-            notices.push(
-                PostureBanner::new(
-                    NoticeTone::Neutral,
-                    "Staged Local Chat prompt (data-only quote; active Chat draft untouched)",
-                )
-                .body(Format::end_truncate(&prompt, 120))
-                .render(cx)
-                .into_any_element(),
-            );
-        }
-        if let Some(url) = self.pending_external_url.clone() {
-            notices.push(
-                self.render_external_browser_confirm(&url, &sess, online, cx)
-                    .into_any_element(),
-            );
-        }
-        if self.agents_modal_open {
-            notices.push(self.render_agents_modal(&sess, cx).into_any_element());
-        }
-
+        let notices = self.build_notices(&sess, mode, online, cx);
         let mut wb = LedgerWorkbench::new("regents-workbench-shell", "regents-main-pane", compact)
             .sidebar(self.render_product_rail(cx))
             .compact_bar(self.render_compact_slug_bar(cx))
             .header(self.render_product_header(&sess, online, cx))
             .notices(notices);
-
-        wb = match self.active_slug {
+        wb = match self.st.active_slug {
             RegentsSlug::Gallery => wb.child(self.render_all_apps_gallery(&sess, online, cx)),
-            RegentsSlug::Mobile => wb.child(self.render_phone_companion_card(&sess, cx)).child(
-                self.render_product_results_section(break_mode, online, compact, rem_scale, cx),
-            ),
+            RegentsSlug::Mobile => wb
+                .child(self.render_phone_companion_card(&sess, cx))
+                .child(self.render_product_results_section(mode, online, compact, rem_scale, cx)),
             _ => {
                 let mut w = wb.child(self.render_product_controls(online, cx));
-                if self.editing_draft {
+                if self.st.editing_draft {
                     w = w.child(self.render_local_draft_editor(cx));
                 }
                 w = w.child(
-                    self.render_product_results_section(break_mode, online, compact, rem_scale, cx),
+                    self.render_product_results_section(mode, online, compact, rem_scale, cx),
                 );
-                if self.active_slug == RegentsSlug::Techtree {
+                if self.st.active_slug == RegentsSlug::Techtree {
                     w = w.child(self.render_regents_account_card(&sess, cx));
                 }
                 w
             }
         };
-        if self.active_slug != RegentsSlug::Siwa {
+        if self.st.active_slug != RegentsSlug::Siwa {
             wb = wb.footer(self.render_ask_agent_footer(cx));
         }
         wb.render()
@@ -118,6 +64,59 @@ impl Render for RegentsWorkbenchView {
 }
 
 impl RegentsWorkbenchView {
+    fn build_notices(
+        &self,
+        sess: &AppSession,
+        mode: BreakUiMode,
+        online: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if mode != BreakUiMode::Normal {
+            let msg = "Showing synthetic preview results — switch to Live for real state.";
+            out.push(BreakUiHarness::preview_banner(mode, msg, cx).into_any_element());
+        }
+        if !online {
+            let det = "Local SIWA identities, Defend records, drafts, and offline Phone Companion stay available.";
+            out.push(
+                integration_posture_banner(
+                    REGENTS_ONLINE_BADGE,
+                    NoticeTone::SecurityOrange,
+                    "Offline or Local only active — public Regents lookups are paused",
+                    det,
+                    None,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        out.extend(PostureBanner::stack(
+            None,
+            self.st.error_notice.clone().map(Into::into),
+            self.st.status_notice.clone().map(Into::into),
+            cx,
+        ));
+        if let Some(p) = self.st.staged_ask_prompt.as_deref() {
+            let b = PostureBanner::new(
+                NoticeTone::Neutral,
+                "Staged Local Chat prompt (data-only quote; active Chat draft untouched)",
+            )
+            .body(Format::end_truncate(p, 120))
+            .render(cx);
+            out.push(b.into_any_element());
+        }
+        if let Some(url) = self.st.pending_external_url.clone() {
+            out.push(
+                self.render_external_browser_confirm(&url, sess, online, cx)
+                    .into_any_element(),
+            );
+        }
+        if self.st.agents_modal_open {
+            out.push(self.render_agents_modal(sess, cx).into_any_element());
+        }
+        out
+    }
+
     fn render_compact_slug_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = REGENTS_PRODUCTS.map(|s| (s.slug, s.display_title));
         let weak = cx.weak_entity();
@@ -125,9 +124,9 @@ impl RegentsWorkbenchView {
             "regents-compact-slugs",
             "regents-cslug",
             &items,
-            self.active_slug,
-            move |slug, w, cx| {
-                let _ = weak.update(cx, |this, cx| this.select_slug(slug, w, cx));
+            self.st.active_slug,
+            move |s, w, cx| {
+                let _ = weak.update(cx, |t, cx| t.select_slug(s, w, cx));
             },
         )
     }
@@ -136,56 +135,53 @@ impl RegentsWorkbenchView {
         let mut shell = SidebarShell::new("regents-product-rail")
             .width(204.0)
             .header_with_mark(BrandMark::crown_tile(0x0A84FF, 22.0), "Regents");
-        let mut current_group: Option<&'static str> = None;
-        let mut bucket: Vec<AnyElement> = Vec::new();
-        for spec in REGENTS_PRODUCTS.iter() {
-            if let Some(group) = spec.sidebar_group {
+        let (mut grp, mut bucket) = (None, Vec::new());
+        for sp in REGENTS_PRODUCTS.iter() {
+            if let Some(g) = sp.sidebar_group {
                 if !bucket.is_empty() {
-                    shell = shell.section(current_group, std::mem::take(&mut bucket), cx);
+                    shell = shell.section(grp, std::mem::take(&mut bucket), cx);
                 }
-                current_group = Some(group);
+                grp = Some(g);
             }
-            let target = spec.slug;
-            bucket.push(
-                NavRow::new(
-                    format!("regents-slug-{}", spec.slug_str),
-                    spec.display_title,
-                    cx.listener(move |this, _, w, cx| this.select_slug(target, w, cx)),
-                )
-                .icon(BrandMark::crown(15.0, rgb(spec.accent_hex).into()))
-                .selected(self.active_slug == target)
-                .render(cx)
-                .into_any_element(),
-            );
+            let target = sp.slug;
+            let row = NavRow::new(
+                format!("regents-slug-{}", sp.slug_str),
+                sp.display_title,
+                cx.listener(move |t, _, w, cx| t.select_slug(target, w, cx)),
+            )
+            .icon(BrandMark::crown(15.0, rgb(sp.accent_hex).into()))
+            .selected(self.st.active_slug == target)
+            .render(cx);
+            bucket.push(row.into_any_element());
         }
         if !bucket.is_empty() {
-            shell = shell.section(current_group, bucket, cx);
+            shell = shell.section(grp, bucket, cx);
         }
         shell.render(cx)
     }
 
-    fn gallery_heading(spec: &RegentsProductSpec, cx: &App) -> Div {
-        let mode = Format::pick(
-            spec.local_only_capable,
-            "Available offline",
-            "Public lookup",
-        );
+    fn gallery_heading(sp: &RegentsProductSpec, cx: &App) -> Div {
+        let mode = if sp.local_only_capable {
+            "Available offline"
+        } else {
+            "Public lookup"
+        };
         h_flex()
             .w_full()
             .min_w_0()
             .gap_2p5()
-            .child(BrandMark::crown_tile(spec.accent_hex, 30.0))
+            .child(BrandMark::crown_tile(sp.accent_hex, 30.0))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(UiSurface::heading_sm(spec.display_title))
+                    .child(UiSurface::heading_sm(sp.display_title))
                     .child(UiSurface::quiet(mode, cx)),
             )
     }
 
     pub(super) fn stage_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.pending_external_url = Some(url.to_owned());
+        self.st.pending_external_url = Some(url.to_owned());
         cx.notify();
     }
 
@@ -195,35 +191,33 @@ impl RegentsWorkbenchView {
         online: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let spec = self.active_slug.spec();
-        let actions = Btn::pair(
-            Btn::of(
-                "regents-open-agents-modal",
-                "Regents Agents…",
-                Btn::Primary,
-                sess.locked && !self.agents_modal_open,
-                cx.listener(|this, _, w, cx| {
-                    if this.agents_modal_open {
-                        this.close_agents_modal(w, cx);
-                    } else {
-                        this.agents_modal_open = true;
-                    }
-                    cx.notify();
-                }),
-            ),
-            Btn::view(
-                "regents-open-web",
-                format!("Open {} ↗", spec.display_title),
-                Btn::Ghost,
-                !online || sess.locked,
-                move |this, cx| this.stage_external_url(spec.web_url, cx),
-                cx,
-            ),
+        let sp = self.st.active_slug.spec();
+        let agents_btn = Btn::of(
+            "regents-open-agents-modal",
+            "Regents Agents…",
+            Btn::Primary,
+            sess.locked && !self.st.agents_modal_open,
+            cx.listener(|t, _, w, cx| {
+                if t.st.agents_modal_open {
+                    t.close_agents_modal(w, cx);
+                } else {
+                    t.st.agents_modal_open = true;
+                }
+                cx.notify();
+            }),
         );
-        PageHeader::new(spec.display_title)
-            .subtitle(spec.detail)
-            .mark(BrandMark::crown_tile(spec.accent_hex, 34.0))
-            .right(actions)
+        let web_btn = Btn::view(
+            "regents-open-web",
+            format!("Open {} ↗", sp.display_title),
+            Btn::Ghost,
+            !online || sess.locked,
+            move |t, cx| t.stage_external_url(sp.web_url, cx),
+            cx,
+        );
+        PageHeader::new(sp.display_title)
+            .subtitle(sp.detail)
+            .mark(BrandMark::crown_tile(sp.accent_hex, 34.0))
+            .right(Btn::pair(agents_btn, web_btn))
             .render(cx)
             .id("regents-product-header")
     }
@@ -235,40 +229,38 @@ impl RegentsWorkbenchView {
         online: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let approved = cloak_core::regents_work::valid_url(url);
-        let url_owned = url.to_owned();
+        let (ok, target) = (cloak_core::regents_work::valid_url(url), url.to_owned());
+        let cancel = cx.listener(|t, _, _, cx| {
+            t.st.pending_external_url = None;
+            cx.notify();
+        });
+        let confirm = cx.listener(move |t, _, _, cx| {
+            if t.st.pending_external_url.as_ref() != Some(&target) {
+                return;
+            }
+            t.st.pending_external_url = None;
+            if ok && super::browser_session_allowed(&t.service) {
+                cx.open_url(&target);
+                t.st.error_notice = None;
+            } else {
+                t.st.error_notice = Some("This link is unavailable in this session.".into());
+            }
+            cx.notify();
+        });
+        let head = if ok {
+            "Open this link in your browser?"
+        } else {
+            "This link isn’t an approved Regents destination."
+        };
         ConfirmSheet::external_url(
             "regents-external-url-confirm",
-            Format::pick(
-                approved,
-                "Open this link in your browser?",
-                "This link isn’t an approved Regents destination.",
-            ),
+            head,
             format!("{url} · Verify the destination URL before opening your system browser."),
-            (
-                "regents-ext-cancel",
-                cx.listener(|this, _, _, cx| {
-                    this.pending_external_url = None;
-                    cx.notify();
-                }),
-            ),
+            ("regents-ext-cancel", cancel),
             (
                 "regents-ext-confirm",
-                !approved || !online || sess.locked,
-                cx.listener(move |this, _, _, cx| {
-                    if this.pending_external_url.as_ref() != Some(&url_owned) {
-                        return;
-                    }
-                    this.pending_external_url = None;
-                    if approved && super::browser_session_allowed(&this.service) {
-                        cx.open_url(&url_owned);
-                        this.error_notice = None;
-                    } else {
-                        this.error_notice =
-                            Some("This link is unavailable in this session.".into());
-                    }
-                    cx.notify();
-                }),
+                !ok || !online || sess.locked,
+                confirm,
             ),
             cx,
         )
@@ -289,71 +281,68 @@ impl RegentsWorkbenchView {
             .filter(|p| p.slug != RegentsSlug::Gallery)
             .map(|p| (p, format!("regents.{}", p.slug_str)))
             .collect();
-        apps.sort_by_key(|(_, key)| !pins.contains(key));
+        apps.sort_by_key(|(_, k)| !pins.contains(k));
         let cards: Vec<(String, Stateful<Div>)> = apps
             .into_iter()
-            .map(|(spec, key)| {
-                let target = spec.slug;
+            .map(|(sp, key)| {
+                let (target, web_url) = (sp.slug, sp.web_url);
                 let (card, actions) = gallery::card(
-                    UiSurface::card(format!("regents-card-box-{}", spec.slug_str), cx),
+                    UiSurface::card(format!("regents-card-box-{}", sp.slug_str), cx),
                     self.workspace.clone(),
                     (&pins, key),
-                    spec.display_title,
-                    (format!("regents-card-{}", spec.slug_str), "Open"),
+                    sp.display_title,
+                    (format!("regents-card-{}", sp.slug_str), "Open"),
                     cx,
-                    move |this, w, cx| this.select_slug(target, w, cx),
+                    move |t, w, cx| t.select_slug(target, w, cx),
                 );
-                let web_url = spec.web_url;
-                let website = gallery::icon(
-                    format!("regents-website-{}", spec.slug_str),
-                    format!("Review {} website", spec.display_title),
+                let web = gallery::icon(
+                    format!("regents-website-{}", sp.slug_str),
+                    format!("Review {} website", sp.display_title),
                     LucideIcon::ArrowUpRight,
                 )
                 .disabled(!online || sess.locked)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |t, _, _, cx| {
                     cx.stop_propagation();
-                    this.stage_external_url(web_url, cx);
+                    t.stage_external_url(web_url, cx);
                 }));
                 let tile = card
-                    .child(Self::gallery_heading(spec, cx))
-                    .child(UiSurface::quiet(Format::end_truncate(spec.detail, 88), cx))
-                    .child(actions.mt_auto().justify_end().child(website));
-                let hay = format!("{} {} {}", spec.display_title, spec.slug_str, spec.detail)
-                    .to_lowercase();
-                (hay, tile)
+                    .child(Self::gallery_heading(sp, cx))
+                    .child(UiSurface::quiet(Format::end_truncate(sp.detail, 88), cx))
+                    .child(actions.mt_auto().justify_end().child(web));
+                (
+                    format!("{} {} {}", sp.display_title, sp.slug_str, sp.detail).to_lowercase(),
+                    tile,
+                )
             })
             .collect();
-
-        let apps_len = cards.len();
+        let count = cards.len();
         UiSurface::col()
             .id("regents-all-apps-gallery")
             .gap_4()
-            .when(!self.drafts.is_empty(), |c| {
+            .when(!self.st.drafts.is_empty(), |c| {
+                let btns = self.st.drafts.values().map(|d| {
+                    let s = d.slug;
+                    let lbl = format!(
+                        "{}: {}",
+                        s.spec().display_title,
+                        Format::end_truncate(&d.title, 28)
+                    );
+                    Btn::act(
+                        format!("regents-resume-draft-{}", s.slug()),
+                        lbl,
+                        Btn::Ghost,
+                        cx.listener(move |t, _, w, cx| {
+                            t.select_slug(s, w, cx);
+                            t.open_draft_editor(w, cx);
+                        }),
+                    )
+                });
                 c.child(UiSurface::section_header(
                     "Drafts · This session only",
-                    Some(("Saved only in memory until copied or opened in Local Chat.").into()),
+                    Some("Saved only in memory until copied or opened in Local Chat.".into()),
                     cx,
                 ))
-                .child(
-                    UiSurface::row_wrap()
-                        .gap_2()
-                        .children(self.drafts.values().map(|draft| {
-                            let target = draft.slug;
-                            Btn::act(
-                                format!("regents-resume-draft-{}", target.slug()),
-                                format!(
-                                    "{}: {}",
-                                    target.spec().display_title,
-                                    Format::end_truncate(&draft.title, 28)
-                                ),
-                                Btn::Ghost,
-                                cx.listener(move |this, _, w, cx| {
-                                    this.select_slug(target, w, cx);
-                                    this.open_draft_editor(w, cx);
-                                }),
-                            )
-                        })),
-                )
+                .child(UiSurface::row_wrap().gap_2().children(btns))
             })
             .child(
                 CatalogWorkbench::new(
@@ -373,74 +362,70 @@ impl RegentsWorkbenchView {
                     (220., 360., 12.),
                     cards,
                 )
-                .heading("Regents Apps", Some(apps_len)),
+                .heading("Regents Apps", Some(count)),
             )
             .child(self.render_regents_account_card(sess, cx))
             .child(self.render_phone_companion_card(sess, cx))
     }
 
     fn render_product_controls(&self, online: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let spec = self.active_slug.spec();
-        let disabled = self.busy_label.is_some() || !(spec.local_only_capable || online);
-        let lookup = |id: ElementId, label: &'static str, kind, cx: &mut Context<Self>| {
-            Btn::view(
-                id,
-                label,
-                kind,
-                disabled,
-                move |t, cx| t.run_lookup(label, cx),
-                cx,
-            )
+        let sp = self.st.active_slug.spec();
+        let dis = self.st.busy_label.is_some() || !(sp.local_only_capable || online);
+        let lookup = |id: ElementId, lbl: &'static str, k, cx: &mut Context<Self>| {
+            Btn::view(id, lbl, k, dis, move |t, cx| t.run_lookup(lbl, cx), cx)
         };
-        let weak = cx.weak_entity();
         let lanes = ["All lanes", "Skills", "Models", "Environments", "Evals"].map(|l| (l, l));
         UiSurface::bar()
             .id("regents-product-controls")
             .child(lookup(
-                format!("regents-op-{}", spec.primary_op).into(),
-                spec.primary_action_label,
+                format!("regents-op-{}", sp.primary_op).into(),
+                sp.primary_action_label,
                 Btn::Primary,
                 cx,
             ))
-            .when_some(spec.alt_op, |el, (_, label)| {
-                el.child(lookup("regents-alt-lookup".into(), label, Btn::Ghost, cx))
+            .when_some(sp.alt_op, |el, (_, lbl)| {
+                el.child(lookup("regents-alt-lookup".into(), lbl, Btn::Ghost, cx))
             })
-            .when(self.active_slug == RegentsSlug::Techtree, |el| {
-                el.child(SectionTabs::choices(
+            .when(self.st.active_slug == RegentsSlug::Techtree, |el| {
+                el.child(SectionTabs::view_choices(
                     "tt-lane",
                     &lanes,
                     self.techtree_lane,
-                    move |lane, _, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.techtree_lane = lane;
-                            this.reset_scroll();
-                            cx.notify();
-                        });
+                    |t, lane, cx| {
+                        t.techtree_lane = lane;
+                        t.reset_scroll();
+                        cx.notify();
                     },
+                    cx,
                 ))
             })
-            .when_some(spec.draft_label, |el, label| {
+            .when_some(sp.draft_label, |el, lbl| {
+                let txt = if self.st.drafts.contains_key(&sp.slug) {
+                    "Review draft"
+                } else {
+                    lbl
+                };
                 el.child(Btn::act(
                     "regents-toggle-draft",
-                    Format::pick(self.drafts.contains_key(&spec.slug), "Review draft", label),
+                    txt,
                     Btn::Ghost,
-                    cx.listener(|this, _, w, cx| {
-                        if this.editing_draft {
-                            this.editing_draft = false;
+                    cx.listener(|t, _, w, cx| {
+                        if t.st.editing_draft {
+                            t.st.editing_draft = false;
                             cx.notify();
                         } else {
-                            this.open_draft_editor(w, cx);
+                            t.open_draft_editor(w, cx);
                         }
                     }),
                 ))
             })
-            .when_some(self.busy_label.clone(), |el, busy| {
+            .when_some(self.st.busy_label.clone(), |el, busy| {
                 el.child(UiSurface::quiet(busy, cx)).child(Btn::v_ghost(
                     "regents-cancel-lookup",
                     "Cancel",
-                    |this, cx| {
-                        this.invalidate_in_flight();
-                        this.status_notice = Some("Lookup cancelled.".into());
+                    |t, cx| {
+                        t.invalidate_in_flight();
+                        t.st.status_notice = Some("Lookup cancelled.".into());
                         cx.notify();
                     },
                     cx,
@@ -449,171 +434,164 @@ impl RegentsWorkbenchView {
     }
 
     fn render_local_draft_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let slug = self.active_slug;
+        let slug = self.st.active_slug;
+        let bar = ActionBar::new("regents-draft-actions")
+            .primary(Btn::v_primary(
+                "regents-draft-done",
+                "Save Draft",
+                false,
+                |t, cx| {
+                    t.st.editing_draft = false;
+                    t.st.status_notice = Some("Draft saved for this session only.".into());
+                    cx.notify();
+                },
+                cx,
+            ))
+            .secondary(Btn::v_ghost(
+                "regents-draft-copy",
+                "Copy Reviewed Text",
+                Self::copy_active_draft,
+                cx,
+            ))
+            .secondary(Btn::v_ghost(
+                "regents-draft-discard",
+                "Discard",
+                move |t, cx| {
+                    t.st.drafts.remove(&slug);
+                    t.st.editing_draft = false;
+                    cx.notify();
+                },
+                cx,
+            ))
+            .render(cx);
         UiSurface::card("regents-local-draft-card", cx)
             .child(UiSurface::heading_xs("Local Draft · This session only"))
             .child(UiSurface::quiet(
                 "Nothing has been sent. Opening a website leaves your draft safely on this device.",
                 cx,
             ))
-            .when_some(self.inputs.draft_title.as_ref(), |el, inp| {
-                el.child(Input::new(inp).id("regents-draft-title-input").w_full())
+            .when_some(self.st.inputs.draft_title.as_ref(), |el, i| {
+                el.child(Input::new(i).id("regents-draft-title-input").w_full())
             })
-            .when_some(self.inputs.draft_body.as_ref(), |el, inp| {
-                el.child(Input::new(inp).id("regents-draft-body-input").w_full())
+            .when_some(self.st.inputs.draft_body.as_ref(), |el, i| {
+                el.child(Input::new(i).id("regents-draft-body-input").w_full())
             })
-            .child(
-                UiSurface::row_wrap()
-                    .gap_2()
-                    .child(Btn::view(
-                        "regents-draft-done",
-                        "Save Draft",
-                        Btn::Primary,
-                        false,
-                        |this, cx| {
-                            this.editing_draft = false;
-                            this.status_notice = Some("Draft saved for this session only.".into());
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .child(Btn::v_ghost(
-                        "regents-draft-copy",
-                        "Copy Reviewed Text",
-                        Self::copy_active_draft,
-                        cx,
-                    ))
-                    .child(Btn::v_ghost(
-                        "regents-draft-discard",
-                        "Discard",
-                        move |this, cx| {
-                            this.drafts.remove(&slug);
-                            this.editing_draft = false;
-                            cx.notify();
-                        },
-                        cx,
-                    )),
-            )
+            .child(bar)
     }
 
     fn render_product_results_section(
         &self,
-        break_mode: BreakUiMode,
+        mode: BreakUiMode,
         online: bool,
         compact: bool,
         rem_scale: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let results = self.filtered_results(break_mode);
-        let total = self.total_slug_results();
+        let results = self.filtered_results(mode);
+        let (shown, total) = (results.len(), self.total_slug_results());
         let count = Format::plural(total, "result", "results");
-        let count_label = if results.len() == total {
+        let count_lbl = if shown == total {
             count
         } else {
-            format!("{} of {count}", results.len())
+            format!("{shown} of {count}")
         };
+        let has_f = !self.st.filter_query.trim().is_empty()
+            || (self.st.active_slug == RegentsSlug::Techtree && self.techtree_lane != "All lanes");
+        let empty = EmptyState::new(
+            "regents-empty-results",
+            if has_f {
+                "No matching results"
+            } else {
+                "No live results loaded yet"
+            },
+            if has_f {
+                "Clear your search filter or lane filter to see all loaded records."
+            } else {
+                "Run a read-only lookup when Cloud is allowed, or create local session drafts offline."
+            },
+        );
+        let (row_h, selected) = (84.0 * rem_scale, self.st.selected_result_id.clone());
+        let max_h = (shown.min(6) as f32 * row_h).max(168.0 * rem_scale);
+        let list = VirtualList::uniform_or_empty(
+            format!("regents-vlist-{}", self.st.active_slug.slug()),
+            cx.entity(),
+            (shown, row_h, max_h),
+            Some(&self.scroll_handle),
+            empty,
+            move |_, ix, _, cx| {
+                let it = &results[ix];
+                Self::result_row(it, ix, selected.as_ref() == Some(&it.id), compact, cx)
+                    .into_any_element()
+            },
+            cx,
+        );
         UiSurface::col()
             .id("regents-results-section")
             .when_some(self.selected_result(), |el, sel| {
+                let acts = UiSurface::row_wrap()
+                    .gap_2()
+                    .when_some(sel.drill_op, |r, op| {
+                        r.child(Btn::view(
+                            format!("regents-drill-{op}"),
+                            format!("Inspect ({op})"),
+                            Btn::Ghost,
+                            !online,
+                            |t, cx| t.run_lookup("Inspect details", cx),
+                            cx,
+                        ))
+                    })
+                    .when(!sel.url.is_empty(), |r| {
+                        r.child(Btn::view(
+                            "regents-selected-open-url",
+                            "Open source ↗",
+                            Btn::Ghost,
+                            !online,
+                            move |t, cx| t.stage_external_url(&sel.url, cx),
+                            cx,
+                        ))
+                    });
                 el.child(
                     UiSurface::card("regents-selected-result-card", cx)
                         .gap_1p5()
                         .child(UiSurface::heading_sm(sel.title))
-                        .when(!sel.detail.is_empty(), |card| card.child(UiSurface::quiet(sel.detail, cx)))
-                        .child(
-                            UiSurface::row_wrap()
-                                .gap_2()
-                                .when_some(sel.drill_op, |row, op| {
-                                    row.child(Btn::view(
-                                        format!("regents-drill-{op}"),
-                                        format!("Inspect ({op})"),
-                                        Btn::Ghost,
-                                        !online,
-                                        |t, cx| t.run_lookup("Inspect details", cx),
-                                        cx,
-                                    ))
-                                })
-                                .when(!sel.url.is_empty(), |row| {
-                                    row.child(Btn::view(
-                                        "regents-selected-open-url",
-                                        "Open source ↗",
-                                        Btn::Ghost,
-                                        !online,
-                                        move |t, cx| t.stage_external_url(&sel.url, cx),
-                                        cx,
-                                    ))
-                                }),
-                        ),
+                        .when(!sel.detail.is_empty(), |c| {
+                            c.child(UiSurface::quiet(sel.detail, cx))
+                        })
+                        .child(acts),
                 )
             })
             .child(
                 UiSurface::bar()
-                    .when_some(self.inputs.search.as_ref(), |el, inp| {
+                    .when_some(self.st.inputs.search.as_ref(), |el, i| {
                         el.child(
-                            SearchInput::field("regents-inline-search", inp, None, cx)
+                            SearchInput::field("regents-inline-search", i, None, cx)
                                 .flex_1()
                                 .min_w(px(140.))
                                 .max_w(px(280.)),
                         )
                     })
-                    .child(div().ml_auto().flex_shrink_0().child(UiSurface::quiet(count_label, cx))),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_shrink_0()
+                            .child(UiSurface::quiet(count_lbl, cx)),
+                    ),
             )
-            .map(|c| {
-                if results.is_empty() {
-                    let has_filter = !self.filter_query.trim().is_empty()
-                        || (self.active_slug == RegentsSlug::Techtree && self.techtree_lane != "All lanes");
-                    return c.child(
-                        EmptyState::new(
-                            "regents-empty-results",
-                            Format::pick(
-                                has_filter,
-                                "No matching results",
-                                "No live results loaded yet",
-                            ),
-                            Format::pick(
-                                has_filter,
-                                "Clear your search filter or lane filter to see all loaded records.",
-                                "Run a read-only lookup when Cloud is allowed, or create local session drafts offline.",
-                            ),
-                        )
-                        .render(cx),
-                    );
-                }
-                let row_h = 84.0 * rem_scale;
-                let item_sizes = Rc::new(vec![size(px(0.), px(row_h)); results.len()]);
-                let list_h = (results.len().min(6) as f32 * row_h).max(168.0 * rem_scale);
-                let selected = self.selected_result_id.clone();
-                let vlist = v_virtual_list(
-                    cx.entity(),
-                    format!("regents-vlist-{}", self.active_slug.slug()),
-                    item_sizes,
-                    move |_, range, _, cx| {
-                        range
-                            .filter_map(|ix| {
-                                let item = results.get(ix)?;
-                                Some(Self::result_row(item, ix, selected.as_ref() == Some(&item.id), compact, cx))
-                            })
-                            .collect()
-                    },
-                )
-                .track_scroll(&self.scroll_handle)
-                .size_full();
-                c.child(VirtualList::fixed("regents-virtual-list-box", list_h, vlist, cx))
-            })
+            .child(list)
     }
 
     fn result_row(
-        item: &RegentsResultItem,
+        it: &RegentsResultItem,
         ix: usize,
         active: bool,
         compact: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (title_cap, detail_cap) = if compact { (32, 38) } else { (76, 88) };
+        let (t_cap, d_cap) = if compact { (32, 38) } else { (76, 88) };
         let select = || {
-            let id = item.id.clone();
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.selected_result_id = Some(id.clone());
+            let id = it.id.clone();
+            cx.listener(move |t, _: &ClickEvent, _, cx| {
+                t.st.selected_result_id = Some(id.clone());
                 cx.notify();
             })
         };
@@ -626,27 +604,23 @@ impl RegentsWorkbenchView {
             .child(UiSurface::quiet(
                 format!(
                     "{} · {}",
-                    Format::end_truncate(&item.kind, 18),
-                    item.updated_label
+                    Format::end_truncate(&it.kind, 18),
+                    it.updated_label
                 ),
                 cx,
             ))
             .child(Btn::act(
-                format!("regents-select-{ix}-{}", item.id),
-                Format::pick(active, "Selected", "Inspect"),
+                format!("regents-select-{ix}-{}", it.id),
+                if active { "Selected" } else { "Inspect" },
                 Btn::Ghost,
                 select(),
             ));
+        let sub = (!it.detail.is_empty()).then(|| Format::end_truncate(&it.detail, d_cap).into());
         VirtualList::selectable_row(
-            format!("regents-row-{ix}-{}", item.id),
+            format!("regents-row-{ix}-{}", it.id),
             80.0,
             active,
-            (
-                Format::end_truncate(&item.title, title_cap).into(),
-                (!item.detail.is_empty())
-                    .then(|| Format::end_truncate(&item.detail, detail_cap).into()),
-                None,
-            ),
+            (Format::end_truncate(&it.title, t_cap).into(), sub, None),
             right,
             select(),
             cx,
@@ -654,8 +628,8 @@ impl RegentsWorkbenchView {
     }
 
     fn render_ask_agent_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.active_slug.spec().display_title;
-        let prompt = if self.ask_include_source
+        let title = self.st.active_slug.spec().display_title;
+        let prompt = if self.st.ask_include_source
             && let Some(r) = self.selected_result()
         {
             format!(
@@ -668,6 +642,28 @@ impl RegentsWorkbenchView {
                 "How do I get started with {title} in Cloak? Do not take action without my review."
             )
         };
+        let lbl = if self.st.ask_include_source {
+            "Include selected quote"
+        } else {
+            "Prompt only"
+        };
+        let toggle = Btn::v_toggle(
+            "regents-ask-quote-toggle",
+            lbl,
+            self.st.ask_include_source,
+            |t, cx| {
+                t.st.ask_include_source = !t.st.ask_include_source;
+                cx.notify();
+            },
+            cx,
+        );
+        let ask = Btn::v_primary(
+            "regents-ask-agent-btn",
+            "Ask Agent in Local Chat",
+            false,
+            move |t, cx| t.open_ask_in_local_chat(prompt.clone(), cx),
+            cx,
+        );
         UiSurface::bar()
             .id("regents-ask-footer")
             .pt_3()
@@ -679,28 +675,6 @@ impl RegentsWorkbenchView {
                 "Ask Local Chat about this screen (quotes stay data-only).",
                 cx,
             ))
-            .child(Btn::pair(
-                Btn::toggle(
-                    "regents-ask-quote-toggle",
-                    Format::pick(
-                        self.ask_include_source,
-                        "Include selected quote",
-                        "Prompt only",
-                    ),
-                    self.ask_include_source,
-                    cx.listener(|this, _, _, cx| {
-                        this.ask_include_source = !this.ask_include_source;
-                        cx.notify();
-                    }),
-                ),
-                Btn::act(
-                    "regents-ask-agent-btn",
-                    "Ask Agent in Local Chat",
-                    Btn::Primary,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_ask_in_local_chat(prompt.clone(), cx)
-                    }),
-                ),
-            ))
+            .child(Btn::pair(toggle, ask))
     }
 }

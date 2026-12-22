@@ -1,7 +1,8 @@
-//! `cloak-handoff` Phone Companion sidecar bridge with strict lock separation:
-//! `active_child` is NEVER held across blocking stdio I/O, so policy teardown,
-//! timeout watchdogs, and `Drop` terminate the child immediately.
+//! `cloak-handoff` Phone Companion sidecar bridge & session state with strict lock separation:
+//! `active_child` is NEVER held across blocking stdio I/O, so policy teardown, timeout watchdogs,
+//! and `Drop` terminate the child immediately.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
@@ -11,35 +12,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use cloak_core::security_profile::SecurityProfile;
 use cloak_core::sidecar_integrity::{locate_installed_sidecar, verify_sidecar_before_spawn};
 use cloak_core::storage::{
     ProcessJobObject, SecretStore, read_bounded_regular_file_if_present, reject_symlink_path,
     spawn_managed_child, write_owner_only_atomically,
 };
 use cloak_core::trust_bundle::{encode_standard_base64, sha256_hex};
+use cloak_desktop_service::DesktopService;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::manifest::resolve_non_symlink_path;
 use cloak_desktop_service::domains::workspace_agent::project_commit::ProjectRoot;
 use cloak_ui_kit::QrMatrix;
+use gpui_kit::Task;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::spheres::shared_integration::{ensure, wipe_bytes};
 
-const HANDOFF_KEY_DOMAIN: &[u8] = b"regents-cloak/phone-handoff/key/v1";
-const HANDOFF_KEY_FILE: &str = "phone-handoff.key";
-const HANDOFF_STORE_FILE: &str = "phone-handoff.sealed";
-const HANDOFF_TAILSCALE_FILE: &str = "phone-handoff-tailscale.txt";
-const HANDOFF_TLS_KEY: &str = "phone-handoff.sealed.tls.key";
-const HANDOFF_TLS_CERT: &str = "phone-handoff.sealed.tls.crt";
-const PAIRING_FILES: [&str; 5] = [
-    HANDOFF_STORE_FILE,
-    HANDOFF_TAILSCALE_FILE,
-    HANDOFF_TLS_KEY,
-    HANDOFF_TLS_CERT,
-    HANDOFF_KEY_FILE,
-];
-const MAX_HANDOFF_LINE_BYTES: usize = 4 * 1024 * 1024;
-const HANDOFF_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
+const KEY_DOMAIN: &[u8] = b"regents-cloak/phone-handoff/key/v1";
+const KEY_FILE: &str = "phone-handoff.key";
+const STORE_FILE: &str = "phone-handoff.sealed";
+const TAILSCALE_FILE: &str = "phone-handoff-tailscale.txt";
+const TLS_KEY: &str = "phone-handoff.sealed.tls.key";
+const TLS_CERT: &str = "phone-handoff.sealed.tls.crt";
+const PAIRING_FILES: [&str; 5] = [STORE_FILE, TAILSCALE_FILE, TLS_KEY, TLS_CERT, KEY_FILE];
+const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(15);
 const PAUSED_MSG: &str = "Phone Companion paused by privacy policy.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -88,22 +86,32 @@ pub(crate) struct CompanionInvite {
     pub expires_at_unix: i64,
 }
 
+impl CompanionInvite {
+    pub fn refresh_expiry(&mut self, now: i64) -> bool {
+        let live = now < self.expires_at_unix;
+        if !live {
+            self.qr_matrix = None;
+        }
+        live
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GoCompanionRequest {
-    pub ticket: String,
-    pub operation: String,
+struct GoCompanionRequest {
+    ticket: String,
+    operation: String,
     #[serde(default)]
-    pub aztec_session_id: Option<String>,
+    aztec_session_id: Option<String>,
     #[serde(default)]
-    pub raw_payload: Option<Value>,
+    raw_payload: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GoCompanionDelivery {
     #[serde(default)]
-    pub request: Option<GoCompanionRequest>,
+    request: Option<GoCompanionRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,12 +122,135 @@ pub(crate) struct CompanionStatusOutcome {
     pub wire: HandoffWireStatus,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum GuardianStatus {
+    #[default]
+    Unknown,
+    Empty,
+    Staged,
+    ConfirmClear,
+}
+
+#[derive(Default)]
+pub(crate) struct CompanionSession {
+    pub fingerprint: Option<String>,
+    pub paired_device: Option<String>,
+    pub devices: Vec<CompanionPairedDevice>,
+    pub inbox: Vec<CompanionItem>,
+    pub approvals: Vec<CompanionItem>,
+    pub guardian: GuardianStatus,
+    pub pending_device: Option<String>,
+    pub pending_request_id: Option<String>,
+    pub invite: Option<CompanionInvite>,
+    pub invite_deadline: Option<i64>,
+    pub lan_origin: Option<String>,
+    pub tailscale_origin: Option<String>,
+}
+
+pub(crate) struct CompanionUiState {
+    pub bridge: Arc<HandoffBridge>,
+    pub gen_id: u64,
+    pub available: bool,
+    pub data: CompanionSession,
+    pub revoked: BTreeSet<String>,
+    pub cancelled: BTreeSet<String>,
+    pub busy: Option<&'static str>,
+    pub error: Option<String>,
+    pub task: Option<Task<()>>,
+    pub task_requires_online: bool,
+    pub poll_task: Option<Task<()>>,
+    pub callback_task: Option<Task<()>>,
+}
+
+impl CompanionUiState {
+    pub fn new(service: &DesktopService) -> Self {
+        let bridge = HandoffBridge::new(service.data_dir(), service.is_fixture_mode());
+        Self {
+            available: bridge.available(),
+            bridge,
+            gen_id: 1,
+            data: CompanionSession::default(),
+            revoked: BTreeSet::new(),
+            cancelled: BTreeSet::new(),
+            busy: None,
+            error: None,
+            task: None,
+            task_requires_online: false,
+            poll_task: None,
+            callback_task: None,
+        }
+    }
+
+    pub fn clear_invite(&mut self) {
+        self.poll_task = None;
+        self.data.invite = None;
+    }
+
+    pub fn needs_teardown(&self, locked: bool) -> bool {
+        self.data.invite.is_some()
+            || self.data.pending_device.is_some()
+            || ((locked || self.task_requires_online)
+                && (self.busy.is_some() || self.task.is_some()))
+            || self.poll_task.is_some()
+            || self.callback_task.is_some()
+            || self.bridge.is_running()
+    }
+
+    pub fn cancel_guardian_clear(&mut self) {
+        if self.data.guardian == GuardianStatus::ConfirmClear {
+            self.data.guardian = GuardianStatus::Staged;
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.cancel_guardian_clear();
+        self.gen_id = self.gen_id.saturating_add(1);
+        self.task = None;
+        self.poll_task = None;
+        self.callback_task = None;
+        self.busy = None;
+    }
+
+    pub fn teardown(&mut self) {
+        self.pause();
+        self.data = CompanionSession::default();
+        self.bridge.shutdown_async();
+    }
+
+    pub fn apply_wire(&mut self, mut wire: HandoffWireStatus) {
+        let id = wire.request_id.as_deref().unwrap_or_default();
+        let legacy = wire
+            .name
+            .filter(|_| wire.devices.is_empty() && !self.revoked.contains(id));
+        wire.devices.retain(|d| !self.revoked.contains(&d.id));
+        self.data.paired_device = wire.devices.first().map(|d| d.name.clone()).or(legacy);
+        self.data.devices = wire.devices;
+        self.data.inbox = wire.inbox;
+        wire.approvals
+            .retain(|a| a.status == "pending" && !self.cancelled.contains(&a.id));
+        self.data.approvals = wire.approvals;
+        self.data.pending_device = wire.pending.filter(|_| {
+            self.data
+                .invite_deadline
+                .is_none_or(|end| chrono::Utc::now().timestamp() < end)
+        });
+        self.data.pending_request_id = self.data.pending_device.as_ref().and(wire.request_id);
+        if let Some(ts) = wire.tailscale_origin.filter(|s| !s.trim().is_empty()) {
+            self.data.tailscale_origin = Some(ts);
+        }
+        if !wire.has_guardian_bundle {
+            self.data.guardian = GuardianStatus::Empty;
+        } else if self.data.guardian != GuardianStatus::ConfirmClear {
+            self.data.guardian = GuardianStatus::Staged;
+        }
+    }
+}
+
 struct ActiveChild {
     spawn_id: u64,
     child: Child,
     _job: Option<ProcessJobObject>,
 }
-
 impl Drop for ActiveChild {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -149,10 +280,10 @@ impl HandoffIo {
             .map_err(tx)?;
         let mut buf = Vec::new();
         (&mut self.output)
-            .take(MAX_HANDOFF_LINE_BYTES as u64 + 1)
+            .take(MAX_LINE_BYTES as u64 + 1)
             .read_until(b'\n', &mut buf)
             .map_err(tx)?;
-        if buf.is_empty() || buf.len() > MAX_HANDOFF_LINE_BYTES {
+        if buf.is_empty() || buf.len() > MAX_LINE_BYTES {
             return Err(ExchangeError::Transport(
                 "Phone Companion helper stopped responding.".into(),
             ));
@@ -160,8 +291,8 @@ impl HandoffIo {
         let parsed: Value = serde_json::from_slice(&buf).map_err(|_| {
             ExchangeError::Transport("Phone Companion helper returned invalid JSON.".into())
         })?;
-        if let Some(reason) = parsed.get("error").and_then(Value::as_str) {
-            return Err(ExchangeError::App(reason.to_owned()));
+        if let Some(r) = parsed.get("error").and_then(Value::as_str) {
+            return Err(ExchangeError::App(r.to_owned()));
         }
         Ok(parsed)
     }
@@ -181,6 +312,96 @@ pub(crate) struct HandoffBridge {
     next_spawn_id: AtomicU64,
 }
 
+fn empty_rail(status: &str, extras: &[(&str, Value)]) -> Value {
+    let mut map = serde_json::Map::from_iter([
+        ("status".into(), json!(status)),
+        ("chainID".into(), json!(8453u64)),
+        ("network".into(), json!("base")),
+        ("asset".into(), json!("USDC")),
+        ("depositAddress".into(), Value::Null),
+        ("totalMicroUSD".into(), json!(0u64)),
+        ("canRefill".into(), json!(false)),
+    ]);
+    for (k, v) in extras {
+        map.insert((*k).into(), v.clone());
+    }
+    Value::Object(map)
+}
+
+fn wallets_summary_payload(service: &DesktopService) -> Value {
+    let (aztec, snap) = (service.aztec_companion_summary(), service.snapshot().ok());
+    let prof = match snap.as_ref().map(|s| s.security_profile) {
+        Some(SecurityProfile::PrivateCloud) => "privateCloud",
+        Some(SecurityProfile::AnonCloud) => "anonCloud",
+        _ => "localOnly",
+    };
+    let tor = snap.as_ref().is_some_and(|s| s.tor_available);
+    let st = if prof == "privateCloud" {
+        "not_created"
+    } else {
+        "disabled"
+    };
+    let bnd = empty_rail(
+        st,
+        &[
+            ("walletBalanceMicroUSD", json!(0u64)),
+            ("activeDepositMicroUSD", json!(0u64)),
+        ],
+    );
+    let sur = empty_rail(
+        st,
+        &[
+            ("billingMode", json!("wallet")),
+            ("walletBalanceMicroUSD", json!(0u64)),
+            ("apiCreditMicroUSD", json!(0u64)),
+        ],
+    );
+    let ven = empty_rail(
+        st,
+        &[
+            ("billingMode", json!("wallet")),
+            ("walletBalanceMicroUSD", json!(0u64)),
+            ("usdCreditMicroUSD", json!(0u64)),
+            ("diemCreditMicroUSD", json!(0u64)),
+        ],
+    );
+    let arc = empty_rail(
+        st,
+        &[
+            ("erc20BalanceMicroUSD", json!(0u64)),
+            ("gatewayBalanceMicroUSD", json!(0u64)),
+            ("pendingCCTPBurns", json!(0)),
+            ("bridgeAvailable", json!(false)),
+        ],
+    );
+    json!({
+        "version": 1,
+        "generatedAt": chrono::Utc::now().to_rfc3339(),
+        "deviceName": host_device_label(),
+        "securityProfile": prof,
+        "totalSpendableMicroUSD": 0u64,
+        "formattedTotalUSD": "$0.00",
+        "isLowBalance": false,
+        "boundless": bnd,
+        "surplus": sur,
+        "venice": ven,
+        "arc": arc,
+        "shielded": {
+            "status": if prof == "localOnly" { "disabled" } else { "not_configured" },
+            "network": "base", "chainID": 8453u64,
+            "torPosture": if tor { "connected" } else { "offline" },
+            "noteCount": 0, "shieldedBalanceText": Value::Null, "isAvailable": tor
+        },
+        "aztec": {
+            "status": aztec.status, "network": aztec.network,
+            "isPreviewNetwork": aztec.is_preview_network, "pxeReady": aztec.pxe_ready,
+            "torPosture": aztec.tor_posture, "noteCount": 0,
+            "revolutRailEnabled": aztec.revolut_rail_enabled,
+            "pendingHandoffCount": aztec.pending_handoff_count
+        }
+    })
+}
+
 impl HandoffBridge {
     pub(crate) fn new(data_dir: PathBuf, fixture_mode: bool) -> Arc<Self> {
         Arc::new(Self {
@@ -197,9 +418,10 @@ impl HandoffBridge {
 
     pub(super) fn available(&self) -> bool {
         if self.fixture_mode {
-            return self.has_peer();
+            self.has_peer()
+        } else {
+            Self::locate_sidecar().is_some()
         }
-        Self::locate_sidecar().is_some()
     }
 
     pub(super) fn has_peer(&self) -> bool {
@@ -222,25 +444,26 @@ impl HandoffBridge {
         } else {
             ("cloak-handoff", ["", "binaries"])
         };
+        let dev = [
+            "windows/src-tauri/target/cloud-binaries",
+            "guest/handoff/target/release",
+            "guest/handoff/target/debug",
+            "handoff",
+        ];
         locate_installed_sidecar(
             "CLOAK_HANDOFF_BIN",
             &[bin],
             &dirs,
             &["", "binaries"],
-            &[
-                "windows/src-tauri/target/cloud-binaries",
-                "guest/handoff/target/release",
-                "guest/handoff/target/debug",
-                "handoff",
-            ],
+            &dev,
             false,
         )
-        .and_then(|path| resolve_non_symlink_path(&path).ok())
+        .and_then(|p| resolve_non_symlink_path(&p).ok())
     }
 
     pub(crate) fn has_persisted_pairing(&self) -> bool {
         self.data_dir
-            .join(HANDOFF_STORE_FILE)
+            .join(STORE_FILE)
             .symlink_metadata()
             .is_ok_and(|m| m.is_file())
     }
@@ -282,15 +505,14 @@ impl HandoffBridge {
 
     pub(crate) fn saved_tailscale_origin(&self) -> Option<String> {
         let bytes = read_bounded_regular_file_if_present(
-            &self.data_dir.join(HANDOFF_TAILSCALE_FILE),
+            &self.data_dir.join(TAILSCALE_FILE),
             1024,
             "tailscale-origin",
         )
-        .ok()
-        .flatten()?;
+        .ok()??;
         let raw = String::from_utf8(bytes).ok()?;
-        let trimmed = raw.trim().trim_end_matches('/');
-        is_valid_tailscale_origin(trimmed).then(|| trimmed.to_owned())
+        let t = raw.trim().trim_end_matches('/');
+        is_valid_tailscale_origin(t).then(|| t.to_owned())
     }
 
     fn load_or_create_key(&self, allow_create: bool) -> Result<[u8; 32], String> {
@@ -298,14 +520,15 @@ impl HandoffBridge {
         let _lock = KEY_LOCK
             .lock()
             .map_err(|_| "Companion key storage is unavailable.")?;
-        let key_path = self.data_dir.join(HANDOFF_KEY_FILE);
-        let store = SecretStore::new(&self.data_dir);
-        if let Some(sealed) =
-            read_bounded_regular_file_if_present(&key_path, 4096, HANDOFF_KEY_FILE)
-                .map_err(|e| format!("Could not read companion key safely: {e}"))?
+        let (path, store) = (
+            self.data_dir.join(KEY_FILE),
+            SecretStore::new(&self.data_dir),
+        );
+        if let Some(sealed) = read_bounded_regular_file_if_present(&path, 4096, KEY_FILE)
+            .map_err(|e| format!("Could not read companion key safely: {e}"))?
         {
             let mut plain = store
-                .unprotect(&sealed, HANDOFF_KEY_DOMAIN)
+                .unprotect(&sealed, KEY_DOMAIN)
                 .map_err(|e| format!("Could not unlock companion storage key: {e}"))?;
             let key = plain
                 .as_slice()
@@ -315,7 +538,7 @@ impl HandoffBridge {
             return key;
         }
         ensure!(
-            !self.data_dir.join(HANDOFF_STORE_FILE).exists(),
+            !self.data_dir.join(STORE_FILE).exists(),
             "Companion pairing store exists but its sealed key is missing — refusing to overwrite."
         );
         ensure!(allow_create, "Companion key not initialized yet.");
@@ -326,10 +549,10 @@ impl HandoffBridge {
         let mut key = cloak_core::state::sha256(&seed);
         wipe_bytes(&mut seed);
         store
-            .protect(&key, HANDOFF_KEY_DOMAIN)
+            .protect(&key, KEY_DOMAIN)
             .map_err(|e| format!("Could not seal companion storage key: {e}"))
-            .and_then(|sealed| {
-                write_owner_only_atomically(&key_path, &sealed)
+            .and_then(|s| {
+                write_owner_only_atomically(&path, &s)
                     .map_err(|e| format!("Could not save companion storage key: {e}"))
             })
             .inspect_err(|_| wipe_bytes(&mut key))?;
@@ -359,15 +582,14 @@ impl HandoffBridge {
         io: &mut HandoffIo,
         msg: &Value,
     ) -> Result<Value, ExchangeError> {
-        let (done, wait) = mpsc::channel();
-        let (bridge, spawn_id) = (Arc::clone(self), io.spawn_id);
-        let watchdog = std::thread::Builder::new()
+        let ((done, wait), (bridge, sid)) = (mpsc::channel(), (Arc::clone(self), io.spawn_id));
+        let wd = std::thread::Builder::new()
             .name("cloak-gpui-handoff-wd".into())
             .spawn(move || {
-                if wait.recv_timeout(HANDOFF_EXCHANGE_TIMEOUT).is_ok() {
+                if wait.recv_timeout(EXCHANGE_TIMEOUT).is_ok() {
                     return false;
                 }
-                bridge.terminate_child_now(spawn_id);
+                bridge.terminate_child_now(sid);
                 true
             })
             .map_err(|e| {
@@ -375,7 +597,7 @@ impl HandoffBridge {
             })?;
         let res = io.exchange_raw(msg);
         let _ = done.send(());
-        if watchdog.join().unwrap_or(true) {
+        if wd.join().unwrap_or(true) {
             return Err(ExchangeError::Transport(
                 "Phone Companion helper timed out and was stopped.".into(),
             ));
@@ -384,19 +606,18 @@ impl HandoffBridge {
     }
 
     fn spawn_and_open(self: &Arc<Self>, epoch: u64) -> Result<HandoffIo, String> {
-        let binary = Self::locate_sidecar().ok_or(
+        let bin = Self::locate_sidecar().ok_or(
             "Bundled Phone Companion sidecar (`cloak-handoff`) is not installed in this build.",
         )?;
-        let store_path = self.data_dir.join(HANDOFF_STORE_FILE);
-        for path in [
-            &binary,
+        let store = self.data_dir.join(STORE_FILE);
+        for p in [
+            &bin,
             &self.data_dir,
-            &store_path,
-            &self.data_dir.join(HANDOFF_TLS_KEY),
-            &self.data_dir.join(HANDOFF_TLS_CERT),
+            &store,
+            &self.data_dir.join(TLS_KEY),
+            &self.data_dir.join(TLS_CERT),
         ] {
-            reject_symlink_path(path)
-                .map_err(|e| format!("Cannot use Phone Companion files: {e}"))?;
+            reject_symlink_path(p).map_err(|e| format!("Cannot use Phone Companion files: {e}"))?;
         }
         #[cfg(not(debug_assertions))]
         {
@@ -405,10 +626,10 @@ impl HandoffBridge {
             };
             let manifest = locate_bundled_manifest(std::env::current_exe().ok().as_deref())
                 .ok_or("Phone Companion requires the bundled app manifest.")?;
-            verify_sidecar_against_manifest(&binary, &resolve_non_symlink_path(&manifest)?)
+            verify_sidecar_against_manifest(&bin, &resolve_non_symlink_path(&manifest)?)
                 .map_err(|e| format!("Could not verify Phone Companion: {e}"))?;
         }
-        verify_sidecar_before_spawn(&binary)
+        verify_sidecar_before_spawn(&bin)
             .map_err(|e| format!("Phone Companion binary integrity check failed: {e}"))?;
         fs::create_dir_all(&self.data_dir)
             .map_err(|e| format!("Could not prepare Phone Companion storage: {e}"))?;
@@ -417,16 +638,20 @@ impl HandoffBridge {
             wipe_bytes(&mut key);
             return Err(PAUSED_MSG.into());
         }
-        let mut cmd = Command::new(&binary);
-        cmd.arg(&store_path)
+        let mut cmd = Command::new(&bin);
+        cmd.arg(&store)
             .arg(host_device_label())
-            .env_remove("CLOAK_HANDOFF_INSECURE_HTTP")
-            .env_remove("CLOAK_HANDOFF_TLS_CERT")
-            .env_remove("CLOAK_HANDOFF_TLS_KEY")
-            .env_remove("CLOAK_HANDOFF_BIND")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        for k in [
+            "CLOAK_HANDOFF_INSECURE_HTTP",
+            "CLOAK_HANDOFF_TLS_CERT",
+            "CLOAK_HANDOFF_TLS_KEY",
+            "CLOAK_HANDOFF_BIND",
+        ] {
+            cmd.env_remove(k);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -476,36 +701,36 @@ impl HandoffBridge {
         };
         let mut open = json!({ "command": "open", "key": encode_standard_base64(&key) });
         wipe_bytes(&mut key);
-        let open_res = self.exchange_io_bounded(&mut io, &open);
+        let res = self.exchange_io_bounded(&mut io, &open);
         if let Value::String(k) = &mut open["key"] {
             let mut enc = std::mem::take(k).into_bytes();
             wipe_bytes(&mut enc);
         }
-        let error = match open_res {
+        let err = match res {
             Err(ExchangeError::App(m) | ExchangeError::Transport(m)) => m,
             Ok(_) if self.is_stale(epoch) => PAUSED_MSG.into(),
             Ok(_) => return Ok(io),
         };
         drop(io);
         self.terminate_child_now(spawn_id);
-        Err(error)
+        Err(err)
     }
 
     pub(crate) fn exchange_at_epoch(
         self: &Arc<Self>,
-        expected_epoch: u64,
+        ep: u64,
         req: &Value,
-        spawn_if_missing: bool,
+        spawn: bool,
     ) -> Result<Value, String> {
         let mut io_slot = self
             .io
             .lock()
             .map_err(|_| "Phone Companion helper lock poisoned.")?;
-        ensure!(!self.is_stale(expected_epoch), PAUSED_MSG);
+        ensure!(!self.is_stale(ep), PAUSED_MSG);
         if self.fixture_mode {
             #[cfg(feature = "fixture-pilot")]
-            if let Some((_, exchange)) = &self.fixture_peer {
-                return exchange(req);
+            if let Some((_, ex)) = &self.fixture_peer {
+                return ex(req);
             }
             return Err("Phone Companion unavailable".into());
         }
@@ -513,32 +738,32 @@ impl HandoffBridge {
             *io_slot = None;
         }
         if io_slot.is_none() {
-            ensure!(spawn_if_missing, "Phone Companion helper is stopped.");
-            *io_slot = Some(self.spawn_and_open(expected_epoch)?);
+            ensure!(spawn, "Phone Companion helper is stopped.");
+            *io_slot = Some(self.spawn_and_open(ep)?);
         }
         let io = io_slot
             .as_mut()
             .ok_or("Phone Companion helper unavailable.")?;
-        let spawn_id = io.spawn_id;
+        let sid = io.spawn_id;
         let stop = |slot: &mut Option<HandoffIo>, msg| {
             *slot = None;
-            self.terminate_child_now(spawn_id);
+            self.terminate_child_now(sid);
             Err(msg)
         };
-        if self.is_stale(expected_epoch) {
+        if self.is_stale(ep) {
             return stop(&mut io_slot, PAUSED_MSG.into());
         }
         let resp = self.exchange_io_bounded(io, req);
-        if self.is_stale(expected_epoch) {
+        if self.is_stale(ep) {
             return stop(&mut io_slot, PAUSED_MSG.into());
         }
         match resp {
-            Err(ExchangeError::Transport(msg)) => stop(&mut io_slot, msg),
-            Err(ExchangeError::App(msg)) => {
+            Err(ExchangeError::Transport(m)) => stop(&mut io_slot, m),
+            Err(ExchangeError::App(m)) => {
                 if self.child_has_exited() {
                     *io_slot = None;
                 }
-                Err(msg)
+                Err(m)
             }
             Ok(v) => Ok(v),
         }
@@ -546,27 +771,27 @@ impl HandoffBridge {
 
     pub(super) fn clear_guardian_copy(
         self: &Arc<Self>,
-        epoch: u64,
+        ep: u64,
         policy_epoch: u64,
     ) -> Result<(), String> {
-        const UNCONFIRMED: &str =
+        const UNCONF: &str =
             "Couldn’t confirm removal. Refresh Phone Companion to check the staged backup.";
-        self.exchange_at_epoch(epoch, &json!({ "command": "vault-guardian-clear" }), false)
-            .map_err(|_| UNCONFIRMED)?;
-        let status = self
+        self.exchange_at_epoch(ep, &json!({ "command": "vault-guardian-clear" }), false)
+            .map_err(|_| UNCONF)?;
+        let st = self
             .exchange_at_epoch(
-                epoch,
+                ep,
                 &json!({ "command": "status", "policyEpoch": policy_epoch }),
                 false,
             )
-            .map_err(|_| UNCONFIRMED)?;
-        match status.get("hasGuardianBundle") {
+            .map_err(|_| UNCONF)?;
+        match st.get("hasGuardianBundle") {
             Some(Value::Bool(false)) => Ok(()),
-            None if status["outbox"].is_u64() => Ok(()),
+            None if st["outbox"].is_u64() => Ok(()),
             Some(Value::Bool(true)) => {
                 Err("Phone Companion still reports a staged backup. Refresh and try again.".into())
             }
-            _ => Err(UNCONFIRMED.into()),
+            _ => Err(UNCONF.into()),
         }
     }
 
@@ -577,38 +802,35 @@ impl HandoffBridge {
             self.shutdown_epoch.fetch_add(1, Ordering::SeqCst);
             slot.take()
         };
-        if let Some(mut slot) = io {
-            *slot = None;
+        if let Some(mut s) = io {
+            *s = None;
         }
         active
     }
 
-    /// Drains up to 16 pending `companion-next` callbacks from `cloak-handoff` and routes
-    /// `/v1/wallets/aztec/handoffs*` and `wallets-summary` into `DesktopService`.
     pub(crate) fn drain_companion_callbacks(
         self: &Arc<Self>,
-        epoch: u64,
-        service: &cloak_desktop_service::DesktopService,
+        ep: u64,
+        service: &DesktopService,
     ) -> usize {
-        if !self.has_peer() || self.is_stale(epoch) {
+        if !self.has_peer() || self.is_stale(ep) {
             return 0;
         }
         let fp = self.fingerprint(false).ok();
-        let mut handled = 0usize;
+        let mut handled = 0;
         for _ in 0..16 {
-            if self.is_stale(epoch) || !self.has_peer() {
+            if self.is_stale(ep) || !self.has_peer() {
                 break;
             }
             let Ok(raw) =
-                self.exchange_at_epoch(epoch, &json!({ "command": "companion-next" }), false)
+                self.exchange_at_epoch(ep, &json!({ "command": "companion-next" }), false)
             else {
                 break;
             };
-            let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw)
-            else {
+            let Ok(GoCompanionDelivery { request: Some(req) }) = serde_json::from_value(raw) else {
                 break;
             };
-            let (code, body_bytes): (u16, Option<Vec<u8>>) = match req.operation.as_str() {
+            let (code, body): (u16, Option<Vec<u8>>) = match req.operation.as_str() {
                 "aztec-handoffs-list"
                 | "aztec-handoff-get"
                 | "aztec-handoff-create"
@@ -621,135 +843,38 @@ impl HandoffBridge {
                     );
                     (c, Some(b))
                 }
-                "wallets-summary" => {
-                    let aztec = service.aztec_companion_summary();
-                    let snap = service.snapshot().ok();
-                    let sec_prof = match snap.as_ref().map(|s| s.security_profile) {
-                        Some(cloak_core::security_profile::SecurityProfile::PrivateCloud) => {
-                            "privateCloud"
-                        }
-                        Some(cloak_core::security_profile::SecurityProfile::AnonCloud) => {
-                            "anonCloud"
-                        }
-                        _ => "localOnly",
-                    };
-                    let tor_ok = snap.as_ref().is_some_and(|s| s.tor_available);
-                    let cloud_status = if sec_prof == "privateCloud" {
-                        "not_created"
-                    } else {
-                        "disabled"
-                    };
-                    let payload = json!({
-                        "version": 1,
-                        "generatedAt": chrono::Utc::now().to_rfc3339(),
-                        "deviceName": host_device_label(),
-                        "securityProfile": sec_prof,
-                        "totalSpendableMicroUSD": 0u64,
-                        "formattedTotalUSD": "$0.00",
-                        "isLowBalance": false,
-                        "boundless": {
-                            "status": cloud_status,
-                            "chainID": 8453u64,
-                            "network": "base",
-                            "asset": "USDC",
-                            "depositAddress": Value::Null,
-                            "walletBalanceMicroUSD": 0u64,
-                            "activeDepositMicroUSD": 0u64,
-                            "totalMicroUSD": 0u64,
-                            "canRefill": false
-                        },
-                        "surplus": {
-                            "status": cloud_status,
-                            "billingMode": "wallet",
-                            "chainID": 8453u64,
-                            "network": "base",
-                            "asset": "USDC",
-                            "depositAddress": Value::Null,
-                            "walletBalanceMicroUSD": 0u64,
-                            "apiCreditMicroUSD": 0u64,
-                            "totalMicroUSD": 0u64,
-                            "canRefill": false
-                        },
-                        "venice": {
-                            "status": cloud_status,
-                            "billingMode": "wallet",
-                            "chainID": 8453u64,
-                            "network": "base",
-                            "asset": "USDC",
-                            "depositAddress": Value::Null,
-                            "walletBalanceMicroUSD": 0u64,
-                            "usdCreditMicroUSD": 0u64,
-                            "diemCreditMicroUSD": 0u64,
-                            "totalMicroUSD": 0u64,
-                            "canRefill": false
-                        },
-                        "arc": {
-                            "status": if sec_prof == "privateCloud" { "not_created" } else { "disabled" },
-                            "chainID": 8453u64,
-                            "network": "base",
-                            "asset": "USDC",
-                            "depositAddress": Value::Null,
-                            "erc20BalanceMicroUSD": 0u64,
-                            "gatewayBalanceMicroUSD": 0u64,
-                            "totalMicroUSD": 0u64,
-                            "pendingCCTPBurns": 0,
-                            "bridgeAvailable": false,
-                            "canRefill": false
-                        },
-                        "shielded": {
-                            "status": if sec_prof == "localOnly" { "disabled" } else { "not_configured" },
-                            "network": "base",
-                            "chainID": 8453u64,
-                            "torPosture": if tor_ok { "connected" } else { "offline" },
-                            "noteCount": 0,
-                            "shieldedBalanceText": Value::Null,
-                            "isAvailable": tor_ok
-                        },
-                        "aztec": {
-                            "status": aztec.status,
-                            "network": aztec.network,
-                            "isPreviewNetwork": aztec.is_preview_network,
-                            "pxeReady": aztec.pxe_ready,
-                            "torPosture": aztec.tor_posture,
-                            "noteCount": 0,
-                            "revolutRailEnabled": aztec.revolut_rail_enabled,
-                            "pendingHandoffCount": aztec.pending_handoff_count
-                        }
-                    });
-                    (200, serde_json::to_vec(&payload).ok())
-                }
+                "wallets-summary" => (
+                    200,
+                    serde_json::to_vec(&wallets_summary_payload(service)).ok(),
+                ),
                 _ => (
                     501,
-                    serde_json::to_vec(&json!({
-                        "error": "unsupported_operation",
-                        "operation": req.operation
-                    }))
+                    serde_json::to_vec(
+                        &json!({ "error": "unsupported_operation", "operation": req.operation }),
+                    )
                     .ok(),
                 ),
             };
             let mut resp = json!({ "code": code });
-            if let Some(bytes) = body_bytes {
-                resp["body"] = Value::String(encode_standard_base64(&bytes));
+            if let Some(b) = body {
+                resp["body"] = Value::String(encode_standard_base64(&b));
             }
-            let _ = self.exchange_at_epoch(
-                epoch,
-                &json!({
-                    "command": "companion-reply",
-                    "id": req.ticket,
-                    "companionResponse": resp,
-                }),
-                false,
-            );
+            let reply = json!({
+                "command": "companion-reply",
+                "id": req.ticket,
+                "companionResponse": resp,
+            });
+            let _ = self.exchange_at_epoch(ep, &reply, false);
             handled += 1;
         }
         handled
     }
 
     pub(crate) fn shutdown_async(self: &Arc<Self>) {
-        if let Some(active) = self.detach_child() {
+        if let Some(a) = self.detach_child() {
             let _ = std::thread::Builder::new()
                 .name("cloak-gpui-handoff-stop".into())
-                .spawn(move || drop(active));
+                .spawn(move || drop(a));
         }
     }
 
@@ -759,7 +884,7 @@ impl HandoffBridge {
 
     pub(crate) fn clear_persisted_pairing_offline_checked(&self) -> Result<(), String> {
         self.shutdown_sync();
-        let epoch = self.current_epoch();
+        let ep = self.current_epoch();
         let mut io = self
             .io
             .lock()
@@ -769,39 +894,37 @@ impl HandoffBridge {
             "Phone Companion restarted. Stop it and try again."
         );
         *io = None;
-        const FOLDER_ERROR: &str =
+        const DIR_ERR: &str =
             "Can’t safely access the Phone Companion folder. Check its permissions and try again.";
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
             ensure!(
-                !self.data_dir.ancestors().any(|p| {
-                    p.symlink_metadata()
-                        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-                }),
-                FOLDER_ERROR
+                !self.data_dir.ancestors().any(|p| p
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.file_attributes() & 0x400 != 0)),
+                DIR_ERR
             );
         }
-        let root = ProjectRoot::open(self.data_dir.clone()).map_err(|_| FOLDER_ERROR)?;
-        let dir = root.root().map_err(|_| FOLDER_ERROR)?;
-        let mut errors = Vec::new();
-        for file in PAIRING_FILES {
+        let root = ProjectRoot::open(self.data_dir.clone()).map_err(|_| DIR_ERR)?;
+        let dir = root.root().map_err(|_| DIR_ERR)?;
+        let mut errs = Vec::new();
+        for f in PAIRING_FILES {
             ensure!(
-                !self.is_stale(epoch),
+                !self.is_stale(ep),
                 "Removal interrupted. Unlock Cloak and choose Unpair All again."
             );
-            if let Err(err) = dir.remove_file(file)
-                && err.kind() != std::io::ErrorKind::NotFound
+            if let Err(e) = dir.remove_file(f)
+                && e.kind() != std::io::ErrorKind::NotFound
             {
-                errors.push(format!("{file} ({err})"));
+                errs.push(format!("{f} ({e})"));
             }
         }
         ensure!(
-            errors.is_empty(),
+            errs.is_empty(),
             format!(
                 "Some Phone Companion files remain. Check their permissions and choose Unpair All again. {}",
-                errors.join(", ")
+                errs.join(", ")
             )
         );
         Ok(())
@@ -848,11 +971,11 @@ fn is_valid_tailscale_origin(raw: &str) -> bool {
 }
 
 fn host_device_label() -> String {
-    let fallback = cloak_platform::PlatformCapabilities::current().default_device_label();
+    let fb = cloak_platform::PlatformCapabilities::current().default_device_label();
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .ok()
         .map(|s| s.trim().chars().take(60).collect::<String>())
         .filter(|s| !s.is_empty() && !s.contains(['/', '\\']))
-        .unwrap_or_else(|| fallback.into())
+        .unwrap_or_else(|| fb.into())
 }
