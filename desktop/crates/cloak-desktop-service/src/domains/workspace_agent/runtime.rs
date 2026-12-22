@@ -37,15 +37,12 @@ use cloak_core::models::{
 use cloak_core::opengradient::{OpenGradientAuthKind, OpenGradientChatResult};
 use cloak_core::orbio::oauth::OrbioOAuthManager;
 use cloak_core::orbio::service::OrbioService;
-use cloak_core::orbio::{
-    OrbioConnectionState, OrbioError, OrbioPrivateTextRequest, OrbioServingProvider,
-};
+use cloak_core::orbio::{OrbioConnectionState, OrbioError, OrbioPrivateTextRequest};
 use cloak_core::pearl::{
     PearlConnectionProfile, PearlPersistedState, PearlReceiptInput, PearlReservationGuard,
     PearlResidency, PearlUsageReceipt, estimate_pearl_turn_micro_usd, load_pearl_state,
     validate_custom_base_url,
 };
-use cloak_core::privacy_shield::PrivacyShieldPolicy;
 use cloak_core::provider_registry::{
     ProviderAuthType, ProviderDefinition, ProviderRegistry, TorSupportPolicy,
 };
@@ -58,9 +55,8 @@ use cloak_core::storage::{
 use cloak_core::task_grant::GrantCaller;
 use cloak_core::vault::WalletKind;
 use cloak_core::{
-    EncryptedCredentialStore, NormalizedTokenUsage, PrivacyShield, RedactionMap, SpendLedger,
-    StreamingUnscrubber, SurplusPaymentGuard, TorSocksResolver, VenicePays,
-    is_strict_loopback_endpoint,
+    EncryptedCredentialStore, NormalizedTokenUsage, RedactionMap, SpendLedger, StreamingUnscrubber,
+    SurplusPaymentGuard, TorSocksResolver, VenicePays, is_strict_loopback_endpoint,
 };
 use cloak_door::local_server::{
     LocalLoopbackClient, TargetEvidence, discover_loopback_servers_with_custom,
@@ -1725,7 +1721,13 @@ pub(crate) struct AskPrepareInput<'a> {
     pub live_local_models: &'a [ResolvedLocalModel],
 }
 
-pub(crate) struct ProtectedCloudPayload {
+pub(crate) struct PendingCloudPayload {
+    raw_body: Vec<u8>,
+    model_id: String,
+    settings: CloudRouteSettings,
+}
+
+struct ProtectedCloudPayload {
     masked_body: Vec<u8>,
     redaction_map: RedactionMap,
     masked_count: usize,
@@ -1782,10 +1784,6 @@ pub(crate) enum CloudAskProvider {
     },
     OrbioIncognito {
         profile: SecurityProfile,
-        provider: OrbioServingProvider,
-        model: String,
-        prompt: String,
-        max_tokens: Option<u32>,
     },
     OpenGradient {
         profile: SecurityProfile,
@@ -1809,7 +1807,7 @@ pub(crate) enum PreparedAskDispatch {
         approved_server_kind: Option<String>,
     },
     Cloud {
-        cloud: Box<ProtectedCloudPayload>,
+        cloud: Box<PendingCloudPayload>,
         tor_proxy: Option<String>,
         provider: CloudAskProvider,
     },
@@ -1821,7 +1819,7 @@ fn prepare_cloud_provider(
     canonical_id: &str,
     provider_def: &ProviderDefinition,
     wants_tor: bool,
-    cloud: &ProtectedCloudPayload,
+    cloud: &PendingCloudPayload,
 ) -> Result<CloudAskProvider, String> {
     if door_route == DoorRoute::BoundlessX402 {
         return Ok(CloudAskProvider::Boundless);
@@ -1942,15 +1940,10 @@ fn prepare_cloud_provider(
             if !suite.incognito_worker_ready {
                 return Err(preserved(suite.incognito_worker_detail));
             }
-            let (provider, model, prompt, max_tokens) =
-                parse_incognito_door_request(&cloud.masked_body)
-                    .map_err(|e| preserved(e.message))?;
+            let _ =
+                parse_incognito_door_request(&cloud.raw_body).map_err(|e| preserved(e.message))?;
             Ok(CloudAskProvider::OrbioIncognito {
                 profile: input.profile,
-                provider,
-                model,
-                prompt,
-                max_tokens,
             })
         }
         DoorRoute::OpenGradientPrivate => {
@@ -2285,18 +2278,8 @@ pub(crate) fn prepare_ask_dispatch(
     }
     let raw_body =
         serde_json::to_vec(&payload_val).map_err(|e| format!("Could not encode request: {e}"))?;
-    let mut redaction_map = RedactionMap::new();
-    let protected = PrivacyShield::protect_request_json_with_neural(
-        &raw_body,
-        &mut redaction_map,
-        &cfg.privacy_shield_policy(),
-        None,
-    )
-    .map_err(preserved)?;
-    let cloud = Box::new(ProtectedCloudPayload {
-        masked_body: protected.data,
-        redaction_map,
-        masked_count: protected.masked_count,
+    let cloud = Box::new(PendingCloudPayload {
+        raw_body,
         model_id,
         settings,
     });
@@ -2540,6 +2523,7 @@ struct AskCompletion {
     verification_override: Option<String>,
     near_proof: Option<TurnNearProof>,
     repetition_guard_note: Option<String>,
+    masked_count: usize,
     is_local: bool,
 }
 
@@ -2560,6 +2544,7 @@ impl AskCompletion {
             verification_override,
             near_proof: None,
             repetition_guard_note: None,
+            masked_count: 0,
             is_local: false,
         }
     }
@@ -2706,10 +2691,6 @@ pub(crate) fn spawn_ask_turn(
             policy_epoch: task.policy_epoch,
             asst_msg_id: task.asst_msg_id,
         };
-        let masked_count = match &prepared {
-            PreparedAskDispatch::Cloud { cloud, .. } => cloud.masked_count,
-            PreparedAskDispatch::LocalLoopback { .. } => 0,
-        };
         let started = Instant::now();
         let res = if task.cancel.is_cancelled() {
             Err(AskFailure::StoppedBeforeSend("Stopped before sending."))
@@ -2725,7 +2706,7 @@ pub(crate) fn spawn_ask_turn(
             .await
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        commit_ask_result(&target, task, masked_count, elapsed_ms, res);
+        commit_ask_result(&target, task, elapsed_ms, res);
     }));
 }
 
@@ -3223,6 +3204,7 @@ async fn drain_stream_events_detailed(
         verification_override: None,
         near_proof: None,
         repetition_guard_note: None,
+        masked_count: 0,
         is_local,
     };
     Ok((done, meta))
@@ -3543,7 +3525,7 @@ async fn execute_ask_async(
             )
         })
     };
-    let (cloud, tor_proxy, provider) = match prepared {
+    let (pending, tor_proxy, provider) = match prepared {
         PreparedAskDispatch::LocalLoopback {
             endpoint,
             messages,
@@ -3693,6 +3675,31 @@ async fn execute_ask_async(
         } => (*cloud, tor_proxy, provider),
     };
 
+    if cancel.is_cancelled() {
+        return Err(AskFailure::StoppedBeforeSend("Stopped before sending."));
+    }
+    let (protected, redaction_map) = cancel
+        .until_stopped_before_send(service.protect_cloud_body(pending.raw_body))
+        .await?
+        .map_err(|e| AskFailure::preserved(e.message))?;
+    if let Some(reason) = protected.degraded_privacy_reason {
+        target.with_live_thread(|t| {
+            t.log_event(
+                "privacy_shield",
+                format!("Privacy Shield used regex-only masking: {reason}"),
+            );
+            false
+        });
+    }
+    let masked_count = protected.masked_count;
+    let cloud = ProtectedCloudPayload {
+        masked_body: protected.data,
+        redaction_map,
+        masked_count,
+        model_id: pending.model_id,
+        settings: pending.settings,
+    };
+
     let mask_label = match &provider {
         CloudAskProvider::Compat { .. } => "cloud send",
         CloudAskProvider::Venice { .. } => "Venice send",
@@ -3715,7 +3722,7 @@ async fn execute_ask_async(
     let via_tor = tor_proxy.is_some();
     let tor_tag = if via_tor { " · Tor" } else { "" };
 
-    match provider {
+    let mut completion = match provider {
         CloudAskProvider::Compat { door_route, auth } => {
             let api_key = match auth {
                 CloudCompatAuth::None => String::new(),
@@ -4016,55 +4023,56 @@ async fn execute_ask_async(
                     }
                     Err(_) => {}
                 }
-                return Ok(done);
+                Ok(done)
+            } else {
+                let wait_msg = if is_near {
+                    format!(
+                        "Verifying NEAR TEE & Ed25519 signature before display ({}{route_note})...",
+                        cloud.model_id
+                    )
+                } else {
+                    format!(
+                        "Verifying {provider_name} TEE for {}{route_note}...",
+                        cloud.model_id
+                    )
+                };
+                activity(wait_msg);
+                let (summary_raw, reply_bytes, near_proof) = if is_near {
+                    let res = cancel
+                        .until_stopped(client.ask(
+                            &cloud.model_id,
+                            &api_key,
+                            &cloud.masked_body,
+                            near_route,
+                            cloud.settings.proof_age_secs,
+                            cloud.settings.near_require_pq,
+                            true,
+                        ))
+                        .await?
+                        .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
+                    let tp = build_turn_near_proof(&res.proof, Some(&res.signature));
+                    (res.proof.summary(), res.reply_bytes, Some(tp))
+                } else {
+                    let res = cancel
+                        .until_stopped(client.phala_ask(
+                            &api_key,
+                            &cloud.masked_body,
+                            near_route,
+                            cloud.settings.proof_age_secs,
+                        ))
+                        .await?
+                        .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
+                    (res.proof.summary(), res.reply_bytes, None)
+                };
+                let summary = with_tags(
+                    summary_raw,
+                    is_near.then(|| near_proof.as_ref().is_some_and(|p| p.signature_verified)),
+                );
+                let mut completion =
+                    cloud.chat_json_reply(provider_name, host, &reply_bytes, summary, false)?;
+                completion.near_proof = near_proof;
+                Ok(completion)
             }
-            let wait_msg = if is_near {
-                format!(
-                    "Verifying NEAR TEE & Ed25519 signature before display ({}{route_note})...",
-                    cloud.model_id
-                )
-            } else {
-                format!(
-                    "Verifying {provider_name} TEE for {}{route_note}...",
-                    cloud.model_id
-                )
-            };
-            activity(wait_msg);
-            let (summary_raw, reply_bytes, near_proof) = if is_near {
-                let res = cancel
-                    .until_stopped(client.ask(
-                        &cloud.model_id,
-                        &api_key,
-                        &cloud.masked_body,
-                        near_route,
-                        cloud.settings.proof_age_secs,
-                        cloud.settings.near_require_pq,
-                        true,
-                    ))
-                    .await?
-                    .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
-                let tp = build_turn_near_proof(&res.proof, Some(&res.signature));
-                (res.proof.summary(), res.reply_bytes, Some(tp))
-            } else {
-                let res = cancel
-                    .until_stopped(client.phala_ask(
-                        &api_key,
-                        &cloud.masked_body,
-                        near_route,
-                        cloud.settings.proof_age_secs,
-                    ))
-                    .await?
-                    .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
-                (res.proof.summary(), res.reply_bytes, None)
-            };
-            let summary = with_tags(
-                summary_raw,
-                is_near.then(|| near_proof.as_ref().is_some_and(|p| p.signature_verified)),
-            );
-            let mut completion =
-                cloud.chat_json_reply(provider_name, host, &reply_bytes, summary, false)?;
-            completion.near_proof = near_proof;
-            Ok(completion)
         }
         CloudAskProvider::Boundless => {
             let sink = spend_sink()?;
@@ -4171,13 +4179,10 @@ async fn execute_ask_async(
             }
             Ok(done)
         }
-        CloudAskProvider::OrbioIncognito {
-            profile,
-            provider,
-            model,
-            prompt,
-            max_tokens,
-        } => {
+        CloudAskProvider::OrbioIncognito { profile } => {
+            let (provider, model, prompt, max_tokens) =
+                parse_incognito_door_request(&cloud.masked_body)
+                    .map_err(|e| AskFailure::preserved(e.message))?;
             let orbio = OrbioService::shared(data_dir.to_path_buf());
             if let Some(proxy) = tor_proxy {
                 orbio.set_tor_socks_proxy(Some(proxy));
@@ -4327,7 +4332,9 @@ async fn execute_ask_async(
             );
             Ok(completion)
         }
-    }
+    }?;
+    completion.masked_count = masked_count;
+    Ok(completion)
 }
 
 struct LocalMcpEndpoint<'a> {
@@ -4438,6 +4445,7 @@ async fn run_local_external_mcp_tool_loop(
                 served_host: Some(local_served_host(resolved_url, is_local_builtin)),
                 verification_override: None,
                 near_proof: None,
+                masked_count: 0,
                 is_local: is_local_builtin,
                 repetition_guard_note,
             });
@@ -4693,7 +4701,6 @@ fn trace_step(
 fn commit_ask_result(
     target: &StreamTarget,
     task: AskTurnTask,
-    masked_count: usize,
     elapsed_ms: u64,
     result: Result<AskCompletion, AskFailure>,
 ) {
@@ -4729,6 +4736,7 @@ fn commit_ask_result(
     };
     match result {
         Ok(done) => {
+            let masked_count = done.masked_count;
             let mut steps = Vec::new();
             for filename in t.sent_attachment_names(user_msg.id) {
                 steps.push(trace_step(
@@ -5009,7 +5017,6 @@ pub(crate) struct BoundlessAgentPlan {
     pub(crate) model_id: String,
     pub(crate) tor_proxy: Option<String>,
     pub(crate) settings: CloudRouteSettings,
-    pub(crate) privacy_policy: PrivacyShieldPolicy,
     pub(crate) api_key: Option<String>,
     pub(crate) wallet: Option<(String, WalletSigningKey)>,
     pub(crate) sender_bin: Option<PathBuf>,
@@ -5275,20 +5282,21 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
                     "Nanocode Boundless run was stopped.",
                 ));
             }
+            let (protected, redaction_map) = tokio::select! {
+                biased;
+                () = self.cancel.wait_cancelled() => {
+                    return Err(DoorFailure::cancelled(
+                        "Nanocode Boundless run was stopped.",
+                    ));
+                }
+                res = self.service.get().protect_cloud_body(openai_body) => res?,
+            };
+
             let live_cap = self
                 .service
                 .get()
                 .revalidate_boundless_agent_pass(self.pass_id)
                 .map_err(|msg| DoorFailure::payment_required("boundless_pass_revoked", msg))?;
-
-            let mut redaction_map = RedactionMap::new();
-            let protected = PrivacyShield::protect_request_json_with_neural(
-                &openai_body,
-                &mut redaction_map,
-                &self.plan.privacy_policy,
-                None,
-            )
-            .map_err(|e| DoorFailure::secret_blocked(e.to_string()))?;
 
             let via_tor = self.plan.tor_proxy.is_some();
             let tor_tag = if via_tor { " · Tor" } else { "" };
@@ -6037,7 +6045,6 @@ pub(crate) fn prepare_agent_dispatch(
             model_id,
             tor_proxy,
             settings,
-            privacy_policy: cfg.privacy_shield_policy(),
             api_key,
             wallet,
             sender_bin,

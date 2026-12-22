@@ -6,6 +6,8 @@
 use super::boundless_sessions::{CloudRouteChange, next_allowed_route};
 
 mod backups;
+mod neural_pii;
+use neural_pii::DesktopNeuralPii;
 pub mod connected_apps;
 
 use std::fs;
@@ -43,9 +45,9 @@ use cloak_core::tor::default_tor_unix_socket_path;
 use cloak_core::tor::{TorManager, TorState, locate_tor_binary};
 use cloak_core::{
     CoverLiveState, CoverSessionController, CoverTrafficPolicy, EncryptedCredentialStore,
-    FirewallRewriteMode, FirewallRulePatch, ParanoidReadinessInput, ParanoidStatusSnapshot,
-    SpendLedger, TorSocksResolver, evaluate_paranoid_status, is_allowed_cover_url,
-    zkapi_supported_on_platform,
+    FirewallRewriteMode, FirewallRulePatch, NeuralSpanDetector, ParanoidReadinessInput,
+    ParanoidStatusSnapshot, SpendLedger, TorSocksResolver, evaluate_paranoid_status,
+    is_allowed_cover_url, zkapi_supported_on_platform,
 };
 use cloak_door::{
     BoxFuture, ChatTemplate, CloudRouteSettings, CompositeUpstreamAdapter, ContextBackend,
@@ -188,10 +190,11 @@ impl MutableDoorState {
 /// Lock ordering (strictly outer -> inner):
 /// `paranoid_op_lock` -> `server_op_lock` -> `policy_io_lock` -> `state` ->
 /// (`door_state`, `tor_cache`, `tor_probe`, `cover_task` -> `cover_ctrl`, `rewriter_probe`,
-/// `paranoid_status_cache`, `fallback_local_url`); `cred_reload_lock` -> `credentials` is
-/// independent and strictly leaf-only (never acquires `ServiceInner` or `state`).
+/// `paranoid_status_cache`, `fallback_local_url`); `cred_reload_lock` -> `credentials` and
+/// `neural_pii` (`loaded` -> `NeuralPiiManager::inner`) are
+/// independent and strictly leaf-only (never acquire `ServiceInner` or `state`).
 /// Callers must never hold `ServiceInner` while acquiring `paranoid_op_lock`, `server_op_lock`,
-/// or `cred_reload_lock`.
+/// `cred_reload_lock`, or `neural_pii.loaded`.
 pub(crate) struct DoorGatewayRuntime {
     data_dir: PathBuf,
     readonly_host_dir: Option<PathBuf>,
@@ -206,6 +209,7 @@ pub(crate) struct DoorGatewayRuntime {
     pub(super) composite: Arc<CompositeUpstreamAdapter>,
     pub(super) door_state: DoorState,
     pub(super) context_backend: Arc<DesktopContextBackend>,
+    neural_pii: Arc<DesktopNeuralPii>,
     surplus_gate: Arc<tokio::sync::Mutex<()>>,
     tempo_gate: Arc<tokio::sync::Mutex<()>>,
     requests_handled: Arc<AtomicU64>,
@@ -1120,6 +1124,10 @@ impl DoorGatewayRuntime {
             swarm_proposals_epoch,
         ));
         door_state.set_context_backend(Arc::clone(&context_backend) as Arc<dyn ContextBackend>);
+        let neural_pii = Arc::new(DesktopNeuralPii::new(
+            data_dir.join("models").join("newmean-pii"),
+        ));
+        door_state.set_neural_pii(Arc::clone(&neural_pii) as Arc<dyn NeuralSpanDetector>);
 
         let rt = Arc::new(Self {
             data_dir,
@@ -1135,6 +1143,7 @@ impl DoorGatewayRuntime {
             composite,
             door_state,
             context_backend,
+            neural_pii,
             surplus_gate,
             tempo_gate,
             requests_handled,
@@ -1906,6 +1915,7 @@ impl DoorGatewayRuntime {
         self.stop_cover_worker(true);
         let _ = self.tor_manager.stop();
         self.stop_rewriter_worker();
+        self.neural_pii.invalidate();
         let prev = lock_unpoison(&self.state).take_server();
         if let Some(srv) = prev {
             match Handle::try_current() {
@@ -2514,8 +2524,9 @@ impl DesktopService {
         let loaded = model.status().running || rt.rewriter_worker.status().running;
         rt.stop_rewriter_worker();
         model.stop();
+        let neural_unloaded = rt.neural_pii.invalidate();
         self.refresh_local_models_off_lock();
-        self.voice_unload_if_idle(Duration::ZERO) || loaded
+        self.voice_unload_if_idle(Duration::ZERO) || loaded || neural_unloaded
     }
 
     pub fn running_model_worker(&self) -> Option<String> {
@@ -2920,6 +2931,10 @@ impl DesktopService {
                     return self.door_policy_error(&rt, err);
                 }
             }
+        }
+
+        if cfg.neural_pii_enabled == Some(false) {
+            rt.neural_pii.invalidate();
         }
 
         // Spend-only edits never touch the listener or wait for its probes.
@@ -3365,6 +3380,7 @@ impl DesktopService {
                     st.bind_error = None;
                     rt.bump_server_gens();
                 }
+                rt.neural_pii.invalidate();
                 rt.context_backend.cancel_pending_prompt();
                 rt.suspend_listener(true);
             }
@@ -3388,6 +3404,7 @@ impl DesktopService {
                 } else {
                     rt.stop_managed_tor_async();
                     rt.stop_rewriter_worker();
+                    rt.neural_pii.invalidate();
                 }
                 rt.sync_door_config_and_readiness();
                 rt.reconcile_cover_worker(false);
@@ -3399,6 +3416,7 @@ impl DesktopService {
                     rt.bump_server_gens();
                 }
                 if offline {
+                    rt.neural_pii.invalidate();
                     rt.context_backend.cancel_pending_prompt();
                     rt.suspend_listener(true);
                 } else {
@@ -3472,6 +3490,9 @@ impl DesktopService {
             }
         }
         rt.sync_door_config_and_readiness();
+        if !rt.door_state.config().neural_pii {
+            rt.neural_pii.invalidate();
+        }
     }
 }
 
