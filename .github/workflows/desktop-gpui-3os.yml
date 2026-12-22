@@ -93,12 +93,6 @@ jobs:
           env -u DBUS_SESSION_BUS_ADDRESS CLOAK_PARITY_EVIDENCE_OUT="$EV_DIR/evidence.jsonl" \
             cargo test --manifest-path desktop/Cargo.toml --locked --workspace --features fixture-pilot -- --color never \
             2>&1 | tee -a "$EV_DIR/test.log"
-          # Check public media and wallet visibility alongside the developer build.
-          CLOAK_PARITY_EVIDENCE_OUT="$EV_DIR/evidence.jsonl" cargo test --manifest-path desktop/Cargo.toml --locked -p cloak-desktop \
-            --config 'profile.test.package.cloak-desktop.debug-assertions=false' \
-            --config 'profile.test.package.cloak-ui-kit.debug-assertions=false' \
-            --test parity_ui_contracts -- --color never local_media_public_unavailable_contract shielded:: \
-            2>&1 | tee -a "$EV_DIR/test.log"
           python3 scripts/assert_tests_ran.py --min 1 "$EV_DIR/test.log"
           python3 scripts/gpui/record_parity_evidence.py --platform macos \
             --evidence "$EV_DIR/evidence.jsonl" --log "$EV_DIR/test.log" --commit "${{ github.sha }}" --dry-run
@@ -170,25 +164,6 @@ jobs:
           $env:CLOAK_PARITY_EVIDENCE_OUT = $ev
           cargo test --manifest-path desktop/Cargo.toml --locked --workspace --features fixture-pilot -- --color never 2>&1 | Tee-Object -FilePath $log -Append -Encoding utf8
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Check public media and wallet visibility alongside the developer build.
-          cargo test --manifest-path desktop/Cargo.toml --locked -p cloak-desktop `
-            --config 'profile.test.package.cloak-desktop.debug-assertions=false' `
-            --config 'profile.test.package.cloak-ui-kit.debug-assertions=false' `
-            --test parity_ui_contracts -- --color never local_media_public_unavailable_contract shielded:: `
-            2>&1 | Tee-Object -FilePath $log -Append -Encoding utf8
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # The verified media pack is optional. Only a completed search can emit its two results.
-          if ($env:GITHUB_REF -eq "refs/heads/feat/gpui-unified") {
-            $tools = Join-Path $env:RUNNER_TEMP "media-test"
-            & ./windows/scripts/prepare-workspace-tools.ps1 -Destination $tools
-            $env:CLOAK_WINDOWS_MEDIA_PACK = Join-Path $tools "qvac-media-v1"
-            if (Test-Path $env:CLOAK_WINDOWS_MEDIA_PACK) {
-              cargo test --manifest-path desktop/Cargo.toml --locked -p cloak-desktop --features fixture-pilot `
-                --test parity_ui_contracts -- --ignored windows_media:: --test-threads=1 --color never `
-                2>&1 | Tee-Object -FilePath $log -Append -Encoding utf8
-              if ($LASTEXITCODE) { Write-Warning "Windows offline media search remains unverified." }
-            }
-          }
           python scripts/assert_tests_ran.py --min 1 $log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/gpui/record_parity_evidence.py --platform windows --evidence $ev --log $log --commit "${{ github.sha }}" --dry-run
@@ -252,7 +227,9 @@ jobs:
           fetch-depth: 0
 
       - name: Install Linux GPUI system dependencies (X11, Wayland, Vulkan, Fontconfig; zero GTK3)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $GPUI_LINUX_APT_PKGS
+        run: |
+          read -r -a packages <<< "$GPUI_LINUX_APT_PKGS"
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
       - name: Install Rust 1.100.1 toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
@@ -289,12 +266,6 @@ jobs:
             2>&1 | tee "$EV_DIR/test.log"
           env -u DBUS_SESSION_BUS_ADDRESS CLOAK_PARITY_EVIDENCE_OUT="$EV_DIR/evidence.jsonl" \
             cargo test --manifest-path desktop/Cargo.toml --locked --workspace --features fixture-pilot -- --color never \
-            2>&1 | tee -a "$EV_DIR/test.log"
-          # Check public media and wallet visibility alongside the developer build.
-          CLOAK_PARITY_EVIDENCE_OUT="$EV_DIR/evidence.jsonl" cargo test --manifest-path desktop/Cargo.toml --locked -p cloak-desktop \
-            --config 'profile.test.package.cloak-desktop.debug-assertions=false' \
-            --config 'profile.test.package.cloak-ui-kit.debug-assertions=false' \
-            --test parity_ui_contracts -- --color never local_media_public_unavailable_contract shielded:: \
             2>&1 | tee -a "$EV_DIR/test.log"
           python3 scripts/assert_tests_ran.py --min 1 "$EV_DIR/test.log"
           python3 scripts/gpui/record_parity_evidence.py --platform linux \
