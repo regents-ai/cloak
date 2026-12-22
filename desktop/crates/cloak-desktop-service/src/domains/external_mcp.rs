@@ -233,12 +233,10 @@ impl ExternalMcpRuntime {
         }
     }
 
-    fn mark_all_disconnected(&self, remote_only: bool, remote_ids: &BTreeSet<String>) {
+    fn mark_all_disconnected(&self) {
         if let Ok(mut g) = self.status.lock() {
-            for (id, st) in g.iter_mut() {
-                if !remote_only || remote_ids.contains(id) {
-                    st.connected = false;
-                }
+            for st in g.values_mut() {
+                st.connected = false;
             }
         }
     }
@@ -712,35 +710,6 @@ impl DesktopService {
         Ok(self.external_mcp_snapshot())
     }
 
-    /// Executes one firewalled tool call on `server_id` (blocking wrapper for sync callers).
-    pub fn external_mcp_call_tool(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: Value,
-        approved_by_owner: bool,
-    ) -> Result<ExternalMcpCallResult, ServiceError> {
-        let svc = self.clone();
-        let sid = server_id.to_owned();
-        let tname = tool_name.to_owned();
-        self.runtime_bridge().handle().block_on(async move {
-            svc.external_mcp_call_tool_async(&sid, &tname, arguments, approved_by_owner)
-                .await
-        })
-    }
-
-    /// Executes one firewalled tool call on `server_id` asynchronously.
-    pub async fn external_mcp_call_tool_async(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-        arguments: Value,
-        approved_by_owner: bool,
-    ) -> Result<ExternalMcpCallResult, ServiceError> {
-        self.call_mcp_tool(server_id, tool_name, arguments, approved_by_owner, None)
-            .await
-    }
-
     async fn call_mcp_tool(
         &self,
         server_id: &str,
@@ -879,52 +848,22 @@ impl DesktopService {
 
     /// Unconditionally terminates ALL live external MCP sessions (lock / Offline / LocalOnly / Paranoid).
     pub fn external_mcp_teardown_all(&self) {
-        self.external_mcp_teardown_matching(false);
-    }
-
-    /// Terminates only remote/networked external MCP sessions while preserving local stdio sessions.
-    pub fn external_mcp_teardown_remote(&self) {
-        self.external_mcp_teardown_matching(true);
-    }
-
-    fn external_mcp_teardown_matching(&self, remote_only: bool) {
         SERVICE_EXTERNAL_MCP_SLOTS.prune();
         let Some(rt) = SERVICE_EXTERNAL_MCP_SLOTS.get(self) else {
             return;
         };
         rt.op_gen.fetch_add(1, Ordering::AcqRel);
         let rt_bg = Arc::clone(&rt);
-        let task = async move {
-            let (drained, remote_ids): (Vec<SessionEntry>, BTreeSet<String>) = {
+        self.run_mcp_teardown(async move {
+            let drained: Vec<SessionEntry> = {
                 let mut sessions = rt_bg.sessions.lock().await;
-                if !remote_only {
-                    (
-                        std::mem::take(&mut *sessions).into_values().collect(),
-                        BTreeSet::new(),
-                    )
-                } else {
-                    let mut removed = Vec::new();
-                    let mut ids = BTreeSet::new();
-                    let keys: Vec<String> = sessions
-                        .iter()
-                        .filter(|(_, (is_remote, _))| *is_remote)
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    for k in keys {
-                        if let Some(entry) = sessions.remove(&k) {
-                            ids.insert(k);
-                            removed.push(entry);
-                        }
-                    }
-                    (removed, ids)
-                }
+                std::mem::take(&mut *sessions).into_values().collect()
             };
-            rt_bg.mark_all_disconnected(remote_only, &remote_ids);
+            rt_bg.mark_all_disconnected();
             for (_, client) in drained {
                 client.lock().await.shutdown().await;
             }
-        };
-        self.run_mcp_teardown(task);
+        });
     }
 
     fn run_mcp_teardown(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
@@ -1040,23 +979,6 @@ impl DesktopService {
     /// Returns all currently enabled, posture-allowed external MCP tools for `ProjectAgent`.
     pub fn workspace_external_mcp_tools(&self) -> Vec<ExternalMcpAgentTool> {
         self.workspace_external_mcp_tools_for_profile(Some(WorkerProfile::ProjectAgent))
-    }
-
-    /// Formats enabled, posture-allowed external MCP tools as OpenAI function-calling `tools` JSON,
-    /// gated strictly by `WorkerProfile`.
-    pub fn workspace_external_mcp_openai_tools_for_profile(
-        &self,
-        profile: Option<WorkerProfile>,
-    ) -> Vec<Value> {
-        self.workspace_external_mcp_tools_for_profile(profile)
-            .iter()
-            .map(ExternalMcpAgentTool::openai_schema)
-            .collect()
-    }
-
-    /// Formats enabled, posture-allowed external MCP tools for `ProjectAgent`.
-    pub fn workspace_external_mcp_openai_tools(&self) -> Vec<Value> {
-        self.workspace_external_mcp_openai_tools_for_profile(Some(WorkerProfile::ProjectAgent))
     }
 
     /// Executes a namespaced external MCP tool (`mcp__<server_id>__<tool_name>`) for `workspace_agent`,

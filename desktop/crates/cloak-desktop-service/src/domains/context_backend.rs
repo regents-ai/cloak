@@ -102,6 +102,20 @@ impl ServiceInner {
     }
 }
 
+fn revoke_grant_in_center(center: &mut PermissionCenter, grant_id: Uuid) -> Result<bool, String> {
+    if center.is_grants_corrupted() {
+        return Err(
+            "Permission grant store is corrupted; fix permissions/grants.json before modifying grants."
+                .into(),
+        );
+    }
+    let revoked = center.revoke(grant_id);
+    if let Some(err) = center.last_persistence_error() {
+        return Err(format!("Could not persist grant revocation: {err}"));
+    }
+    Ok(revoked)
+}
+
 impl DesktopContextBackend {
     pub(super) fn new(
         data_dir: &Path,
@@ -191,16 +205,7 @@ impl DesktopContextBackend {
             .permissions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if center.is_grants_corrupted() {
-            return Err(
-                "Permission grant store is corrupted; fix permissions/grants.json before modifying grants."
-                    .into(),
-            );
-        }
-        let revoked = center.revoke(grant_id);
-        if let Some(err) = center.last_persistence_error() {
-            return Err(format!("Could not persist grant revocation: {err}"));
-        }
+        let revoked = revoke_grant_in_center(&mut center, grant_id)?;
         drop(center);
         if revoked {
             self.notify(ServiceEventKind::AgentHomeUpdated {
@@ -235,6 +240,10 @@ impl DesktopContextBackend {
 
     fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    fn is_unavailable(&self) -> bool {
+        self.read_only() || self.is_locked()
     }
 
     fn emit(g: &mut ServiceInner, kind: ServiceEventKind) {
@@ -346,10 +355,7 @@ impl DesktopContextBackend {
     }
 
     fn budget_center(&self) -> Option<MutexGuard<'_, PermissionCenter>> {
-        if self.read_only() || self.is_locked() {
-            return None;
-        }
-        self.permissions.lock().ok()
+        (!self.is_unavailable()).then(|| self.permissions.lock().ok())?
     }
 
     fn library_path(&self) -> Option<PathBuf> {
@@ -512,7 +518,7 @@ impl ContextBackend for DesktopContextBackend {
                 return deny();
             };
             let _gate = self.prompt_gate.lock().await;
-            if self.read_only() || self.is_locked() {
+            if self.is_unavailable() {
                 return deny();
             }
             let prompt_id = Uuid::new_v4();
@@ -588,7 +594,7 @@ impl ContextBackend for DesktopContextBackend {
         &self,
         allowed_categories: Option<&[AiProfileCategory]>,
     ) -> Vec<AiProfileEntry> {
-        if self.is_locked() || self.read_only() {
+        if self.is_unavailable() {
             return Vec::new();
         }
         self.ai_profile
@@ -602,10 +608,7 @@ impl ContextBackend for DesktopContextBackend {
             user_md: String::new(),
             memory_md: String::new(),
         };
-        if self.is_locked()
-            || self.read_only()
-            || !self.config().is_some_and(|cfg| cfg.local_use_memory)
-        {
+        if self.is_unavailable() || !self.config().is_some_and(|cfg| cfg.local_use_memory) {
             return memory;
         }
         // Prefer the GPUI editor's memories/ directory. Never mix notes from two roots.
@@ -622,7 +625,7 @@ impl ContextBackend for DesktopContextBackend {
     }
 
     fn read_projects(&self) -> Vec<ProjectProfile> {
-        if self.is_locked() || self.read_only() {
+        if self.is_unavailable() {
             return Vec::new();
         }
         self.config()
@@ -673,7 +676,7 @@ impl ContextBackend for DesktopContextBackend {
         request: &ContextDraftRequest,
         allowed_output_folder: Option<&str>,
     ) -> Result<ContextDraftResult, DoorFailure> {
-        if self.is_locked() || self.read_only() {
+        if self.is_unavailable() {
             return Err(draft_error(
                 403,
                 "permission_forbidden",
@@ -717,7 +720,7 @@ impl ContextBackend for DesktopContextBackend {
         app_id: Uuid,
         max_micro_usd: u64,
     ) -> Result<Option<Uuid>, String> {
-        if self.read_only() || self.is_locked() {
+        if self.is_unavailable() {
             return Ok(None);
         }
         self.permissions
@@ -879,17 +882,7 @@ impl DesktopService {
             return Err("Unlock Cloak before revoking Context API permissions.".into());
         }
         let mut center = PermissionCenter::open(&data_dir);
-        if center.is_grants_corrupted() {
-            return Err(
-                "Permission grant store is corrupted; fix permissions/grants.json before modifying grants."
-                    .into(),
-            );
-        }
-        let revoked = center.revoke(grant_id);
-        if let Some(err) = center.last_persistence_error() {
-            return Err(format!("Could not persist grant revocation: {err}"));
-        }
-        Ok(revoked)
+        revoke_grant_in_center(&mut center, grant_id)
     }
 
     pub(crate) fn taskmarket_gate(&self) -> Arc<AsyncMutex<()>> {

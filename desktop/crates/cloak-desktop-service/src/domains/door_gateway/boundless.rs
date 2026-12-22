@@ -66,6 +66,28 @@ impl DoorGatewayRuntime {
 }
 
 impl DesktopService {
+    fn spawn_boundless_door_op<T, F, Fut>(
+        &self,
+        op: F,
+    ) -> smol::channel::Receiver<Result<T, String>>
+    where
+        T: Send + 'static,
+        F: FnOnce(DoorState) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, String>> + Send,
+    {
+        let (tx, rx) = smol::channel::bounded(1);
+        let rt = self.door_rt();
+        self.runtime_bridge().spawn(async move {
+            let res = if rt.can_use_boundless() {
+                op(rt.door_state.clone()).await
+            } else {
+                Err("Boundless is unavailable in this session.".into())
+            };
+            let _ = tx.send(res).await;
+        });
+        rx
+    }
+
     pub fn boundless_models_async(
         &self,
     ) -> smol::channel::Receiver<Result<Vec<BoundlessModel>, String>> {
@@ -73,25 +95,12 @@ impl DesktopService {
         struct Catalog {
             data: Vec<BoundlessModel>,
         }
-        let (tx, rx) = smol::channel::bounded(1);
-        let rt = self.door_rt();
-        self.runtime_bridge().spawn(async move {
-            let result = if rt.can_use_boundless() {
-                rt.door_state
-                    .boundless_models()
-                    .await
-                    .map_err(|e| e.message)
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Catalog>(&bytes)
-                            .map(|c| c.data)
-                            .map_err(|_| "Models unavailable.".into())
-                    })
-            } else {
-                Err("Boundless is unavailable in this session.".into())
-            };
-            let _ = tx.send(result).await;
-        });
-        rx
+        self.spawn_boundless_door_op(|door| async move {
+            let bytes = door.boundless_models().await.map_err(|e| e.message)?;
+            serde_json::from_slice::<Catalog>(&bytes)
+                .map(|c| c.data)
+                .map_err(|_| "Models unavailable.".into())
+        })
     }
 
     pub fn boundless_activity(&self) -> Vec<SpendReceipt> {
@@ -128,17 +137,25 @@ impl DesktopService {
             .revoke_boundless_task_session(app_id);
     }
 
+    fn spawn_blocking_boundless_op<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&DesktopService) -> T + Send + 'static,
+    ) -> smol::channel::Receiver<T> {
+        let (tx, rx) = smol::channel::bounded(1);
+        let svc = OffRuntimeServiceHandle::new(self.clone());
+        self.runtime_bridge().handle().spawn_blocking(move || {
+            let _ = tx.send_blocking(op(svc.get()));
+        });
+        rx
+    }
+
     pub fn export_boundless_wallet_private_key(
         &self,
     ) -> smol::channel::Receiver<Result<(String, cloak_core::credentials::WalletSigningKey), String>>
     {
-        let (tx, rx) = smol::channel::bounded(1);
-        let svc = OffRuntimeServiceHandle::new(self.clone());
-        self.runtime_bridge().handle().spawn_blocking(move || {
-            let result = svc.get().export_boundless_wallet_private_key_blocking();
-            let _ = tx.send_blocking(result);
-        });
-        rx
+        self.spawn_blocking_boundless_op(
+            DesktopService::export_boundless_wallet_private_key_blocking,
+        )
     }
 
     fn export_boundless_wallet_private_key_blocking(
@@ -185,20 +202,9 @@ impl DesktopService {
     }
 
     pub fn reconcile_boundless_now(&self) -> smol::channel::Receiver<Result<usize, String>> {
-        let (tx, rx) = smol::channel::bounded(1);
-        let rt = self.door_rt();
-        self.runtime_bridge().spawn(async move {
-            let res = if rt.can_use_boundless() {
-                rt.door_state
-                    .reconcile_boundless()
-                    .await
-                    .map_err(|e| e.message)
-            } else {
-                Err("Boundless is unavailable in this session.".into())
-            };
-            let _ = tx.send(res).await;
-        });
-        rx
+        self.spawn_boundless_door_op(|door| async move {
+            door.reconcile_boundless().await.map_err(|e| e.message)
+        })
     }
 
     pub fn reconcile_boundless_tx(
@@ -206,47 +212,24 @@ impl DesktopService {
         id: Uuid,
         tx_hash: String,
     ) -> smol::channel::Receiver<Result<(), String>> {
-        let (tx, rx) = smol::channel::bounded(1);
-        let rt = self.door_rt();
-        self.runtime_bridge().spawn(async move {
-            let res = if rt.can_use_boundless() {
-                rt.door_state
-                    .reconcile_boundless_tx(id, &tx_hash)
-                    .await
-                    .map_err(|e| e.message)
-            } else {
-                Err("Boundless is unavailable in this session.".into())
-            };
-            let _ = tx.send(res).await;
-        });
-        rx
+        self.spawn_boundless_door_op(move |door| async move {
+            door.reconcile_boundless_tx(id, &tx_hash)
+                .await
+                .map_err(|e| e.message)
+        })
     }
 
     /// Every payment needs its own Pay action. A recent owner check is reusable only
     /// for native Chat with the same payer. Apps always require fresh verification.
-    pub fn answer_boundless(
-        &self,
-        id: Uuid,
-        approve: bool,
-    ) -> smol::channel::Receiver<Result<(), String>> {
-        self.answer_boundless_with_cap(id, approve, None)
-    }
-
     pub fn answer_boundless_with_cap(
         &self,
         id: Uuid,
         approve: bool,
         task_cap_micro_usd: Option<u64>,
     ) -> smol::channel::Receiver<Result<(), String>> {
-        let (tx, rx) = smol::channel::bounded(1);
-        let svc = OffRuntimeServiceHandle::new(self.clone());
-        self.runtime_bridge().handle().spawn_blocking(move || {
-            let result = svc
-                .get()
-                .finish_boundless_review(id, approve, task_cap_micro_usd);
-            let _ = tx.send_blocking(result);
-        });
-        rx
+        self.spawn_blocking_boundless_op(move |svc| {
+            svc.finish_boundless_review(id, approve, task_cap_micro_usd)
+        })
     }
 
     fn finish_boundless_review(

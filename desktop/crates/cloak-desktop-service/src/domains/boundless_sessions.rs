@@ -100,14 +100,6 @@ impl BoundlessRailKind {
         }
     }
 
-    pub const fn unit_label(self) -> &'static str {
-        match self {
-            Self::Tempo => "USDC.e",
-            Self::BaseX402 => "USDC",
-            Self::ApiKey => "USD",
-        }
-    }
-
     pub const fn presets_micro_usd(self) -> &'static [u64] {
         match self {
             Self::Tempo => BOUNDLESS_TEMPO_PRESET_CAPS,

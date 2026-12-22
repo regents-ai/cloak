@@ -1180,6 +1180,13 @@ impl LocalEndpointSpec {
                 res = start_local_model(service, managed_llama, auto) => res.map_err(Err),
             };
         }
+        let map_discover_err = |reason| {
+            if cancel.is_cancelled() {
+                Ok("Stopped during local server discovery.")
+            } else {
+                Err(reason)
+            }
+        };
         if let Some(disc) = &self.local_discover {
             set_thread_activity(
                 target,
@@ -1191,35 +1198,20 @@ impl LocalEndpointSpec {
             );
             return discover_matching_builtin_loopback(disc, &self.model_id, cancel)
                 .await
-                .map_err(|reason| {
-                    if cancel.is_cancelled() {
-                        Ok("Stopped during local server discovery.")
-                    } else {
-                        Err(reason)
-                    }
-                });
+                .map_err(map_discover_err);
         }
         if self.external_discover {
             set_thread_activity(target, "Checking 127.0.0.1 local servers...", 1);
             return discover_matching_external_loopback(&self.model_label, &self.model_id, cancel)
                 .await
-                .map_err(|reason| {
-                    if cancel.is_cancelled() {
-                        Ok("Stopped during local server discovery.")
-                    } else {
-                        Err(reason)
-                    }
-                });
+                .map_err(map_discover_err);
         }
         Err(Err(preserved("No local model endpoint is available.")))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_builtin_local_endpoint(
-    selected_model_id: Option<&str>,
-    selected_model: &str,
-    wire_model: &str,
+    (selected_model_id, selected_model, wire_model): (Option<&str>, &str, &str),
     approved_external_dir: Option<&Path>,
     sleep_idle: Option<Duration>,
     live_models: &[ResolvedLocalModel],
@@ -2102,9 +2094,7 @@ pub(crate) fn prepare_ask_dispatch(
         check_local("local")?;
         let allow_ext = route_by_id("external_local").is_allowed(input.profile, input.offline);
         let plan = resolve_builtin_local_endpoint(
-            input.selected_model_id,
-            input.selected_model,
-            &model_id,
+            (input.selected_model_id, input.selected_model, &model_id),
             allow_ext.then_some(input.workspace_root),
             cfg.free_memory.after(),
             input.live_local_models,
@@ -2266,7 +2256,6 @@ pub(crate) struct AskTurnTask {
     pub asst_msg_id: u64,
     pub original_draft: String,
     pub dispatched_attachments: Vec<super::ChatAttachment>,
-    pub prepared: PreparedAskDispatch,
     pub cancel: ActiveRunCancel,
     pub managed_llama: Arc<ManagedLlamaRuntime>,
 }
@@ -2280,6 +2269,12 @@ struct StreamTarget {
     asst_msg_id: u64,
 }
 
+struct CompletedTurnReply {
+    text: String,
+    citations: Vec<String>,
+    work_trace: Option<WorkTraceSummary>,
+}
+
 impl StreamTarget {
     fn local_ask_mcp(&self) -> LocalAskMcp<'_> {
         LocalAskMcp {
@@ -2288,15 +2283,12 @@ impl StreamTarget {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn complete_turn(
         &self,
         g: &mut ServiceInner,
         receipt: TurnReceipt,
         user_msg: WorkspaceMessage,
-        reply_text: String,
-        citations: Vec<String>,
-        work_trace: Option<WorkTraceSummary>,
+        reply: CompletedTurnReply,
         next_state: AgentRunState,
     ) {
         let Some(t) = self.current_thread(&mut g.workspace_agent) else {
@@ -2306,12 +2298,12 @@ impl StreamTarget {
             t.estimated_cost_micros = t.estimated_cost_micros.saturating_add(c);
         }
         t.turn_receipts.push(receipt.clone());
-        if let Some(trace) = work_trace
+        if let Some(trace) = reply.work_trace
             && trace.has_visible_work()
         {
             t.work_traces.insert(self.asst_msg_id, trace);
         }
-        let final_asst = t.finish_streaming_message(self.asst_msg_id, reply_text, citations);
+        let final_asst = t.finish_streaming_message(self.asst_msg_id, reply.text, reply.citations);
         t.run_state = next_state;
         t.updated_at = short_now();
         self.persist_completed(g, user_msg, final_asst, receipt);
@@ -2507,6 +2499,12 @@ impl AskFailure {
     fn stream(partial: String, reason: String) -> Self {
         Self::MidStream { partial, reason }
     }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::NotSent(m) | Self::StopUnconfirmed(m) | Self::MidStream { reason: m, .. } => m,
+        }
+    }
 }
 
 impl ActiveRunCancel {
@@ -2556,7 +2554,11 @@ fn confirm_run_stopped(
     }
 }
 
-pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
+pub(crate) fn spawn_ask_turn(
+    bridge: &RuntimeBridge,
+    task: AskTurnTask,
+    prepared: PreparedAskDispatch,
+) {
     drop(bridge.spawn(async move {
         let target = StreamTarget {
             inner: task.inner.clone(),
@@ -2565,7 +2567,7 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
             policy_epoch: task.policy_epoch,
             asst_msg_id: task.asst_msg_id,
         };
-        let masked_count = match &task.prepared {
+        let masked_count = match &prepared {
             PreparedAskDispatch::Cloud { cloud, .. } => cloud.masked_count,
             PreparedAskDispatch::LocalLoopback { .. } => 0,
         };
@@ -2577,24 +2579,14 @@ pub(crate) fn spawn_ask_turn(bridge: &RuntimeBridge, task: AskTurnTask) {
                 task.service.get(),
                 &target,
                 &task.data_dir,
-                task.prepared,
+                prepared,
                 &task.cancel,
                 &task.managed_llama,
             )
             .await
         };
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        commit_ask_result(
-            &target,
-            &task.route_id,
-            &task.selected_model,
-            task.user_msg,
-            &task.original_draft,
-            task.dispatched_attachments,
-            masked_count,
-            elapsed_ms,
-            res,
-        );
+        commit_ask_result(&target, task, masked_count, elapsed_ms, res);
     }));
 }
 
@@ -2710,17 +2702,30 @@ fn match_discovered_loopback(
         .map(|url| (url, wire_model.to_owned()))
 }
 
+async fn discover_loopback_cancellable(
+    custom: Option<&[String]>,
+    cancel: &ActiveRunCancel,
+) -> Result<Vec<cloak_door::local_server::DiscoveredLocalServer>, String> {
+    let timeout = Duration::from_millis(800);
+    tokio::select! {
+        biased;
+        () = cancel.wait_cancelled() => Err("Stopped.".into()),
+        list = async {
+            match custom {
+                Some(urls) => discover_loopback_servers_with_custom(timeout, urls).await,
+                None => discover_loopback_servers(timeout).await,
+            }
+        } => Ok(list),
+    }
+}
+
 async fn discover_matching_builtin_loopback(
     disc: &LocalLoopbackDiscover,
     wire_model: &str,
     cancel: &ActiveRunCancel,
 ) -> Result<(String, String), String> {
     let custom: Vec<String> = disc.managed_url.iter().cloned().collect();
-    let found = tokio::select! {
-        biased;
-        () = cancel.wait_cancelled() => return Err("Stopped.".into()),
-        list = discover_loopback_servers_with_custom(Duration::from_millis(800), &custom) => list,
-    };
+    let found = discover_loopback_cancellable(Some(&custom), cancel).await?;
     if let Some(pair) = match_discovered_loopback(&found, &disc.display_name, wire_model) {
         return Ok(pair);
     }
@@ -2744,11 +2749,7 @@ async fn discover_matching_external_loopback(
     wire_model: &str,
     cancel: &ActiveRunCancel,
 ) -> Result<(String, String), String> {
-    let found = tokio::select! {
-        biased;
-        () = cancel.wait_cancelled() => return Err("Stopped.".into()),
-        list = discover_loopback_servers(Duration::from_millis(800)) => list,
-    };
+    let found = discover_loopback_cancellable(None, cancel).await?;
     if found.is_empty() {
         return Err(concat!(
             "No local OpenAI-compatible server found on 127.0.0.1 ",
@@ -2764,13 +2765,10 @@ async fn discover_matching_external_loopback(
         .map(|s| format!("{} [{}]", s.base_url, s.models.join(", ")))
         .collect::<Vec<_>>()
         .join("; ");
-    Err(format!(
-        concat!(
-            "No external loopback server serves '{}' (found: {}). ",
-            "Select a served model — your draft was preserved."
-        ),
-        requested_display, listing
-    ))
+    Err(preserved_dash(format!(
+        "No external loopback server serves '{requested_display}' (found: {listing}). \
+         Select a served model"
+    )))
 }
 
 #[derive(Default)]
@@ -3000,6 +2998,28 @@ impl PearlChatTurn {
         estimated_micro_usd
     }
 
+    fn finish_error(
+        self,
+        meta: &StreamDrainMeta,
+        code: Option<&str>,
+        partial: bool,
+        cancelled: bool,
+        summary: &str,
+    ) {
+        if !cancelled && !partial && code.is_some_and(is_pearl_pre_charge_code) {
+            self.release_pre_charge();
+            return;
+        }
+        let status = if cancelled {
+            "client_stopped"
+        } else if partial {
+            "partial_stream"
+        } else {
+            "failed"
+        };
+        let _ = self.settle(meta, status, partial, cancelled, summary);
+    }
+
     fn release_pre_charge(mut self) {
         let _ = self.guard.release_pre_charge();
     }
@@ -3009,15 +3029,22 @@ fn build_turn_near_proof(
     proof: &NearAttestationProof,
     sig: Option<&NearResponseSignature>,
 ) -> TurnNearProof {
-    let (
-        signature_verified,
-        signer_kind,
-        signing_algo,
-        signing_address,
-        request_hash,
-        response_hash,
-        signature_detail,
-    ) = match sig {
+    let mut out = TurnNearProof {
+        passed_at: proof.passed_at,
+        model_servers: proof.model_servers,
+        gpus: proof.gpus,
+        model_key: proof.model_key.clone(),
+        gateway_tls_key_sha256: proof.gateway_tls_key_sha256.clone(),
+        hybrid_pqc: proof.hybrid_pqc,
+        signature_verified: false,
+        signer_kind: None,
+        signing_algo: None,
+        signing_address: None,
+        request_hash: None,
+        response_hash: None,
+        signature_detail: None,
+    };
+    match sig {
         Some(NearResponseSignature::Verified {
             kind,
             signing_algo,
@@ -3026,40 +3053,25 @@ fn build_turn_near_proof(
             response_hash,
             ..
         }) => {
-            let kind_str = match kind {
-                NearSigner::ModelServer => "model_server",
-                NearSigner::Gateway => "gateway",
-            };
-            (
-                true,
-                Some(kind_str.to_owned()),
-                Some(signing_algo.clone()),
-                Some(signing_address.clone()),
-                Some(request_hash.clone()),
-                Some(response_hash.clone()),
-                None,
-            )
+            out.signature_verified = true;
+            out.signer_kind = Some(
+                match kind {
+                    NearSigner::ModelServer => "model_server",
+                    NearSigner::Gateway => "gateway",
+                }
+                .to_owned(),
+            );
+            out.signing_algo = Some(signing_algo.clone());
+            out.signing_address = Some(signing_address.clone());
+            out.request_hash = Some(request_hash.clone());
+            out.response_hash = Some(response_hash.clone());
         }
         Some(NearResponseSignature::Unavailable { detail, .. }) => {
-            (false, None, None, None, None, None, Some(detail.clone()))
+            out.signature_detail = Some(detail.clone());
         }
-        None => (false, None, None, None, None, None, None),
-    };
-    TurnNearProof {
-        passed_at: proof.passed_at,
-        model_servers: proof.model_servers,
-        gpus: proof.gpus,
-        model_key: proof.model_key.clone(),
-        gateway_tls_key_sha256: proof.gateway_tls_key_sha256.clone(),
-        hybrid_pqc: proof.hybrid_pqc,
-        signature_verified,
-        signer_kind,
-        signing_algo,
-        signing_address,
-        request_hash,
-        response_hash,
-        signature_detail,
+        None => {}
     }
+    out
 }
 
 fn attestation_route(
@@ -3117,15 +3129,21 @@ impl ProtectedCloudPayload {
         Ok(text)
     }
 
-    fn attested_reply(
+    fn chat_json_reply(
         self,
         provider: &str,
         host: &str,
         bytes: &[u8],
         summary: String,
+        preserved_on_bad_json: bool,
     ) -> Result<AskCompletion, AskFailure> {
         let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
-            AskFailure::interrupted(format!("{provider} returned unreadable JSON."))
+            let msg = format!("{provider} returned unreadable JSON.");
+            if preserved_on_bad_json {
+                AskFailure::preserved(msg)
+            } else {
+                AskFailure::interrupted(msg)
+            }
         })?;
         let raw = parsed
             .pointer("/choices/0/message/content")
@@ -3223,17 +3241,14 @@ async fn execute_ask_async(
                     .ok()
                     .and_then(|v| v["data"].as_array().cloned())
                     .unwrap_or_default();
-                let is_executorch = rows.iter().any(|row| {
-                    row["owned_by"]
-                        .as_str()
-                        .is_some_and(|o| o.eq_ignore_ascii_case("executorch"))
-                });
-                let is_omlx = rows.iter().any(|row| {
-                    row["owned_by"]
-                        .as_str()
-                        .is_some_and(|o| o.eq_ignore_ascii_case("omlx"))
-                });
-                if is_omlx {
+                let has_owner = |owner: &str| {
+                    rows.iter().any(|row| {
+                        row["owned_by"]
+                            .as_str()
+                            .is_some_and(|o| o.eq_ignore_ascii_case(owner))
+                    })
+                };
+                if has_owner("omlx") {
                     if has_mixed_video_and_image {
                         return Err(AskFailure::preserved(
                             "oMLX 0.8.8 does not support mixing MP4 video with images in the \
@@ -3271,7 +3286,7 @@ async fn execute_ask_async(
                              Qwen3.5/3.6/3.8 on oMLX 0.8.8+."
                         )));
                     }
-                } else if !is_executorch {
+                } else if !has_owner("executorch") {
                     return Err(AskFailure::preserved(format!(
                         "Local MP4 video decoding requires muse-inference (ExecuTorch) or \
                          oMLX 0.8.8+ on 127.0.0.1, but {resolved_url} is serving another \
@@ -3319,28 +3334,9 @@ async fn execute_ask_async(
             let mut done =
                 drain_stream_events(target, rx, cancel, "The local model", !endpoint.is_external)
                     .await?;
-            let guarded = service.guard_local_completion_text(&done.text);
-            if guarded.loop_detected {
-                done.repetition_guard_note = Some(format!(
-                    "Trimmed {} repeated token(s)",
-                    guarded.trimmed_tokens
-                ));
-                target.with_live_thread(|t| {
-                    done.text = apply_guarded_repetition(
-                        t,
-                        &guarded.cleaned_text,
-                        guarded.trimmed_tokens,
-                        guarded.reason.as_deref(),
-                        done.text.clone(),
-                    );
-                    false
-                });
-            }
-            done.served_host = Some(if endpoint.is_external {
-                resolved_url
-            } else {
-                format!("This device ({resolved_url})")
-            });
+            done.repetition_guard_note =
+                guard_and_log_local_reply(service, target, &mut done.text, false);
+            done.served_host = Some(local_served_host(&resolved_url, !endpoint.is_external));
             return Ok(done);
         }
         PreparedAskDispatch::Cloud {
@@ -3369,10 +3365,11 @@ async fn execute_ask_async(
         CloudAskProvider::BoundlessTempo { .. } => "Boundless Tempo send",
     };
     log_mask_if_any(target, cloud.masked_count, mask_label);
+    let via_tor = tor_proxy.is_some();
+    let tor_tag = if via_tor { " · Tor" } else { "" };
 
     match provider {
         CloudAskProvider::Compat { door_route, auth } => {
-            let via_tor = tor_proxy.is_some();
             let api_key = match auth {
                 CloudCompatAuth::None => String::new(),
                 CloudCompatAuth::ApiKey(k) => k,
@@ -3429,9 +3426,9 @@ async fn execute_ask_async(
                 Ok(Ok(rx)) => rx,
                 Err(failure) => {
                     if let Some(p) = pearl_turn.take() {
-                        let _ = p.settle(
+                        p.finish_error(
                             &StreamDrainMeta::default(),
-                            "client_stopped",
+                            None,
                             false,
                             true,
                             "Chat stopped before stream start",
@@ -3441,17 +3438,13 @@ async fn execute_ask_async(
                 }
                 Ok(Err(e)) => {
                     if let Some(p) = pearl_turn.take() {
-                        if is_pearl_pre_charge_code(e.code) {
-                            p.release_pre_charge();
-                        } else {
-                            let _ = p.settle(
-                                &StreamDrainMeta::default(),
-                                "failed",
-                                false,
-                                false,
-                                &format!("Chat failed: {}", e.message),
-                            );
-                        }
+                        p.finish_error(
+                            &StreamDrainMeta::default(),
+                            Some(e.code),
+                            false,
+                            false,
+                            &format!("Chat failed: {}", e.message),
+                        );
                     }
                     return Err(AskFailure::request(
                         e.message,
@@ -3466,35 +3459,18 @@ async fn execute_ask_async(
                     Ok(result) => result,
                     Err(err) => {
                         if let Some(p) = pearl_turn.take() {
-                            if !err.cancelled
-                                && !err.partial
-                                && err
-                                    .error_code
-                                    .as_deref()
-                                    .is_some_and(is_pearl_pre_charge_code)
-                            {
-                                p.release_pre_charge();
+                            let summary = if err.cancelled {
+                                "Chat stream stopped"
                             } else {
-                                let status = if err.cancelled {
-                                    "client_stopped"
-                                } else if err.partial {
-                                    "partial_stream"
-                                } else {
-                                    "failed"
-                                };
-                                let summary = if err.cancelled {
-                                    "Chat stream stopped"
-                                } else {
-                                    "Chat stream failed"
-                                };
-                                let _ = p.settle(
-                                    &err.meta,
-                                    status,
-                                    err.partial,
-                                    err.cancelled,
-                                    summary,
-                                );
-                            }
+                                "Chat stream failed"
+                            };
+                            p.finish_error(
+                                &err.meta,
+                                err.error_code.as_deref(),
+                                err.partial,
+                                err.cancelled,
+                                summary,
+                            );
                         }
                         return Err(err.failure);
                     }
@@ -3622,9 +3598,16 @@ async fn execute_ask_async(
             };
             let (_tor_guard, near_route, route_note) = attestation_route(tor_proxy)?;
             let client = NearSidecarClient::new(sidecar_path);
-            let with_tor = |mut s: String| {
+            let with_tags = |mut s: String, verified: Option<bool>| {
                 if near_route.via_tor() {
                     s.push_str(" · Tor");
+                }
+                if let Some(ok) = verified {
+                    s.push_str(if ok {
+                        " · Signed"
+                    } else {
+                        " · Unverified sig"
+                    });
                 }
                 s
             };
@@ -3651,13 +3634,8 @@ async fn execute_ask_async(
                 match cancel.until_stopped(handle.outcome).await? {
                     Ok(Ok(meta)) => {
                         let tp = build_turn_near_proof(&meta.proof, Some(&meta.signature));
-                        let mut summary = with_tor(meta.proof.summary());
-                        if tp.signature_verified {
-                            summary.push_str(" · Signed");
-                        } else {
-                            summary.push_str(" · Unverified sig");
-                        }
-                        done.verification_override = Some(summary);
+                        done.verification_override =
+                            Some(with_tags(meta.proof.summary(), Some(tp.signature_verified)));
                         done.near_proof = Some(tp);
                     }
                     Ok(Err(stop)) => {
@@ -3709,16 +3687,12 @@ async fn execute_ask_async(
                     .map_err(|s| AskFailure::request(s.failure.message, s.sent))?;
                 (res.proof.summary(), res.reply_bytes, None)
             };
-            let mut summary = with_tor(summary_raw);
-            if is_near {
-                if near_proof.as_ref().is_some_and(|p| p.signature_verified) {
-                    summary.push_str(" · Signed");
-                } else {
-                    summary.push_str(" · Unverified sig");
-                }
-            }
+            let summary = with_tags(
+                summary_raw,
+                is_near.then(|| near_proof.as_ref().is_some_and(|p| p.signature_verified)),
+            );
             let mut completion =
-                cloud.attested_reply(provider_name, host, &reply_bytes, summary)?;
+                cloud.chat_json_reply(provider_name, host, &reply_bytes, summary, false)?;
             completion.near_proof = near_proof;
             Ok(completion)
         }
@@ -3811,7 +3785,6 @@ async fn execute_ask_async(
             prompt,
             max_tokens,
         } => {
-            let via_tor = tor_proxy.is_some();
             let orbio = OrbioService::shared(data_dir.to_path_buf());
             if let Some(proxy) = tor_proxy {
                 orbio.set_tor_socks_proxy(Some(proxy));
@@ -3856,17 +3829,15 @@ async fn execute_ask_async(
                 r = fut => r,
             }
             .map_err(|e| AskFailure::interrupted(e.to_string()))?;
-            let tor_note = if via_tor { " · Tor" } else { "" };
             Ok(AskCompletion::cloud(
                 cloud.restored_text("Orbio Incognito", &res.text)?,
                 Some(res.model),
                 observed_tokens(res.receipt.prompt_tokens, res.receipt.completion_tokens),
                 "api.orbio.so",
-                Some(format!("{} verified{tor_note}", res.receipt.protocol)),
+                Some(format!("{} verified{tor_tag}", res.receipt.protocol)),
             ))
         }
         CloudAskProvider::OpenGradient { profile, auth } => {
-            let via_tor = tor_proxy.is_some();
             let svc = match tor_proxy {
                 Some(proxy) => shared_opengradient_service(data_dir.to_path_buf(), Some(proxy)),
                 None => shared_opengradient_service_existing_tor(data_dir.to_path_buf()),
@@ -3945,32 +3916,23 @@ async fn execute_ask_async(
             )
             .await
             .map_err(|e| AskFailure::preserved(e.message))?;
-            let parsed: Value = serde_json::from_slice(&raw_bytes).map_err(|_| {
-                AskFailure::preserved("Boundless (Tempo) returned unreadable JSON.")
-            })?;
-            let raw = parsed
-                .pointer("/choices/0/message/content")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
             let req_model = cloud.model_id.clone();
-            let text = cloud.restored_text("Boundless (Tempo)", raw)?;
-            let obs_model = reply_model(&parsed);
-            let obs_usage = parsed.get("usage").map(reply_usage);
+            let completion = cloud.chat_json_reply(
+                "Boundless (Tempo)",
+                "api.inference.boundless.network",
+                &raw_bytes,
+                "Tempo MPP channel (USDC.e)".into(),
+                true,
+            )?;
             record_boundless_turn(
                 service,
                 BoundlessRailKind::Tempo,
                 "Chat",
-                obs_model.clone().unwrap_or(req_model),
+                completion.observed_model.clone().unwrap_or(req_model),
                 "Tempo channel settled",
                 None,
             );
-            Ok(AskCompletion::cloud(
-                text,
-                obs_model,
-                obs_usage,
-                "api.inference.boundless.network",
-                Some("Tempo MPP channel (USDC.e)".into()),
-            ))
+            Ok(completion)
         }
     }
 }
@@ -4067,26 +4029,7 @@ async fn run_local_external_mcp_tool_loop(
                 .filter(|text| !text.trim().is_empty())
                 .ok_or_else(|| AskFailure::interrupted("The local model returned an empty reply."))?
                 .to_owned();
-            let guarded = service.guard_local_completion_text(&text);
-            let mut repetition_guard_note = None;
-            if guarded.loop_detected {
-                repetition_guard_note = Some(guarded.reason.clone().unwrap_or_else(|| {
-                    format!(
-                        "Trimmed {} repeated trailing tokens.",
-                        guarded.trimmed_tokens
-                    )
-                }));
-                target.with_live_thread(|t| {
-                    text = apply_guarded_repetition(
-                        t,
-                        &guarded.cleaned_text,
-                        guarded.trimmed_tokens,
-                        guarded.reason.as_deref(),
-                        text.clone(),
-                    );
-                    false
-                });
-            }
+            let repetition_guard_note = guard_and_log_local_reply(service, target, &mut text, true);
             if !text.is_empty() {
                 append_stream_delta(target, &text);
             }
@@ -4096,11 +4039,7 @@ async fn run_local_external_mcp_tool_loop(
                 observed_model,
                 observed_usage: usage,
                 observed_cost_micros: None,
-                served_host: Some(if is_local_builtin {
-                    format!("This device ({resolved_url})")
-                } else {
-                    resolved_url.to_owned()
-                }),
+                served_host: Some(local_served_host(resolved_url, is_local_builtin)),
                 verification_override: None,
                 near_proof: None,
                 is_local: is_local_builtin,
@@ -4193,6 +4132,47 @@ async fn run_local_external_mcp_tool_loop(
     Err(AskFailure::interrupted(
         "External MCP tool loop reached maximum step limit.",
     ))
+}
+
+fn local_served_host(url: &str, is_builtin: bool) -> String {
+    if is_builtin {
+        format!("This device ({url})")
+    } else {
+        url.to_owned()
+    }
+}
+
+fn guard_and_log_local_reply(
+    service: &DesktopService,
+    target: &StreamTarget,
+    text: &mut String,
+    prefer_reason: bool,
+) -> Option<String> {
+    let guarded = service.guard_local_completion_text(text);
+    if !guarded.loop_detected {
+        return None;
+    }
+    let note = if prefer_reason {
+        guarded.reason.clone().unwrap_or_else(|| {
+            format!(
+                "Trimmed {} repeated trailing tokens.",
+                guarded.trimmed_tokens
+            )
+        })
+    } else {
+        format!("Trimmed {} repeated token(s)", guarded.trimmed_tokens)
+    };
+    target.with_live_thread(|t| {
+        *text = apply_guarded_repetition(
+            t,
+            &guarded.cleaned_text,
+            guarded.trimmed_tokens,
+            guarded.reason.as_deref(),
+            text.clone(),
+        );
+        false
+    });
+    Some(note)
 }
 
 fn apply_guarded_repetition(
@@ -4314,18 +4294,18 @@ fn trace_step(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn commit_ask_result(
     target: &StreamTarget,
-    route_id: &str,
-    requested_model: &str,
-    user_msg: WorkspaceMessage,
-    original_draft: &str,
-    dispatched_attachments: Vec<super::ChatAttachment>,
+    task: AskTurnTask,
     masked_count: usize,
     elapsed_ms: u64,
     result: Result<AskCompletion, AskFailure>,
 ) {
+    let route_id = task.route_id.as_str();
+    let requested_model = task.selected_model.as_str();
+    let user_msg = task.user_msg;
+    let original_draft = task.original_draft.as_str();
+    let dispatched_attachments = task.dispatched_attachments;
     let Some(arc) = target.inner.upgrade() else {
         return;
     };
@@ -4406,9 +4386,11 @@ fn commit_ask_result(
                 &mut g,
                 receipt,
                 user_msg,
-                done.text,
-                Vec::new(),
-                work_trace,
+                CompletedTurnReply {
+                    text: done.text,
+                    citations: Vec::new(),
+                    work_trace,
+                },
                 AgentRunState::Ready,
             );
         }
@@ -4546,6 +4528,14 @@ impl ObservingLocalUpstream {
     fn take_meta(&self) -> ObservedAgentMeta {
         self.meta.lock().map(|m| m.clone()).unwrap_or_default()
     }
+    fn prepare_body(&self, openai_body: &[u8]) -> Vec<u8> {
+        let (policy_body, _) = self
+            .service
+            .get()
+            .apply_local_inference_request_policy(openai_body);
+        self.meta.lock().expect("agent metadata").request_started = true;
+        apply_local_reasoning_effort(&policy_body, self.reasoning_effort)
+    }
 }
 
 impl UpstreamAdapter for ObservingLocalUpstream {
@@ -4560,12 +4550,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
         identity: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>, DoorFailure>> {
         Box::pin(async move {
-            let (policy_body, _) = self
-                .service
-                .get()
-                .apply_local_inference_request_policy(&openai_body);
-            let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
-            self.meta.lock().expect("agent metadata").request_started = true;
+            let body = self.prepare_body(&openai_body);
             let bytes = self.inner.complete(route, body, identity).await?;
             if let Ok(mut m) = self.meta.lock() {
                 m.record_json(&bytes);
@@ -4581,12 +4566,7 @@ impl UpstreamAdapter for ObservingLocalUpstream {
         identity: &'a str,
         redaction_map: Option<RedactionMap>,
     ) -> BoxFuture<'a, Result<mpsc::Receiver<StreamEvent>, DoorFailure>> {
-        let (policy_body, _) = self
-            .service
-            .get()
-            .apply_local_inference_request_policy(&openai_body);
-        let body = apply_local_reasoning_effort(&policy_body, self.reasoning_effort);
-        self.meta.lock().expect("agent metadata").request_started = true;
+        let body = self.prepare_body(&openai_body);
         self.inner
             .complete_stream(route, body, identity, redaction_map)
     }
@@ -4724,11 +4704,7 @@ async fn run_boundless_tempo_turn(
     let deposit = load_tempo_deposit_file(&deposit_path).map_err(DoorFailure::invalid)?;
     let sender = spawn_sender_cancellable(sender_bin, data_dir.to_path_buf(), cancel)
         .await
-        .map_err(|e| match e {
-            AskFailure::NotSent(m)
-            | AskFailure::MidStream { reason: m, .. }
-            | AskFailure::StopUnconfirmed(m) => DoorFailure::invalid(m),
-        })?;
+        .map_err(|e| DoorFailure::invalid(e.into_message()))?;
     let body = force_non_stream_json(masked_body).map_err(DoorFailure::invalid)?;
     let dep_write = deposit_path.clone();
     cancel
@@ -5096,7 +5072,6 @@ impl UpstreamAdapter for BoundlessAgentUpstream {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_agent_dispatch(
     input: AgentPrepareInput<'_>,
 ) -> Result<PreparedAgentDispatch, String> {
@@ -5127,9 +5102,7 @@ pub(crate) fn prepare_agent_dispatch(
             )
         } else {
             let plan = resolve_builtin_local_endpoint(
-                input.selected_model_id,
-                input.selected_model,
-                &wire_model,
+                (input.selected_model_id, input.selected_model, &wire_model),
                 input
                     .allow_approved_external
                     .then_some(input.workspace_root),
@@ -5217,34 +5190,30 @@ pub(crate) fn prepare_agent_dispatch(
             })?;
             (Some(key), None, None)
         }
-        BoundlessRailKind::BaseX402 => {
+        BoundlessRailKind::BaseX402 | BoundlessRailKind::Tempo => {
+            let label = if rail == BoundlessRailKind::Tempo {
+                "Tempo"
+            } else {
+                "Base"
+            };
             let w = load_provider_wallet_readonly(
                 WalletKind::Tempo,
                 input.workspace_root,
                 input.readonly_host_dir,
             )?
             .ok_or_else(|| {
-                preserved(
-                    "Create or fund your Boundless Base wallet in Cloud → Boundless before running Nanocode.",
-                )
+                preserved(format!(
+                    "Create or fund your Boundless {label} wallet in Cloud → Boundless before running Nanocode."
+                ))
             })?;
-            (None, Some(w), None)
-        }
-        BoundlessRailKind::Tempo => {
-            let w = load_provider_wallet_readonly(
-                WalletKind::Tempo,
-                input.workspace_root,
-                input.readonly_host_dir,
-            )?
-            .ok_or_else(|| {
-                preserved(
-                    "Create or fund your Boundless Tempo wallet in Cloud → Boundless before running Nanocode.",
-                )
-            })?;
-            let bin = locate_sender_sidecar().ok_or_else(|| {
-                preserved("Boundless (Tempo) requires the `cloak-sender` helper, which is not installed here.")
-            })?;
-            (None, Some(w), Some(bin))
+            let bin = (rail == BoundlessRailKind::Tempo)
+                .then(|| {
+                    locate_sender_sidecar().ok_or_else(|| {
+                        preserved("Boundless (Tempo) requires the `cloak-sender` helper, which is not installed here.")
+                    })
+                })
+                .transpose()?;
+            (None, Some(w), bin)
         }
     };
     let payer_ref = wallet.as_ref().map(|(addr, _)| addr.as_str());
@@ -5336,6 +5305,14 @@ async fn execute_agent_inner(
     enum ActiveAgentUpstream {
         Local(Arc<ObservingLocalUpstream>),
         Boundless(Arc<BoundlessAgentUpstream>),
+    }
+    impl ActiveAgentUpstream {
+        fn take_meta(&self) -> ObservedAgentMeta {
+            match self {
+                Self::Local(obs) => obs.take_meta(),
+                Self::Boundless(up) => up.take_meta(),
+            }
+        }
     }
 
     let (upstream_url, pinned_model, active_upstream, door_upstream, _pass_guard): (
@@ -5600,23 +5577,16 @@ async fn execute_agent_inner(
             AgentExecOutcome::Stopped(stop_res)
         }
         r = agent_service.start_turn_with_tool_checkpoint(task.prompt.clone(), transport, policy_fn, checkpoint) => match r {
-            Ok(snap) => {
-                let meta = match &active_upstream {
-                    ActiveAgentUpstream::Local(obs) => obs.take_meta(),
-                    ActiveAgentUpstream::Boundless(up) => up.take_meta(),
-                };
-                AgentExecOutcome::Completed(
-                    Box::new(snap),
-                    prior_msg_count,
-                    meta,
-                    upstream_url,
-                    started.elapsed().as_millis() as u64,
-                )
+            Ok(snap) => AgentExecOutcome::Completed(
+                Box::new(snap),
+                prior_msg_count,
+                active_upstream.take_meta(),
+                upstream_url,
+                started.elapsed().as_millis() as u64,
+            ),
+            Err(e) if active_upstream.take_meta().request_started => {
+                AgentExecOutcome::Interrupted(format!("Agent turn interrupted. {e}"))
             }
-            Err(e) if match &active_upstream {
-                ActiveAgentUpstream::Local(obs) => obs.take_meta().request_started,
-                ActiveAgentUpstream::Boundless(up) => up.take_meta().request_started,
-            } => AgentExecOutcome::Interrupted(format!("Agent turn interrupted. {e}")),
             Err(e) => AgentExecOutcome::Failed(format!("Agent turn failed: {e}. Your draft was preserved.")),
         },
     };
@@ -5820,8 +5790,6 @@ fn proposal_to_staged_patch(
         citations,
         edits,
         Some(policy_snap),
-        Vec::new(),
-        None,
     )
 }
 
@@ -6032,9 +6000,11 @@ fn commit_agent_success(
         &mut g,
         receipt,
         task.user_msg.clone(),
-        reply_text,
-        citations,
-        work_trace,
+        CompletedTurnReply {
+            text: reply_text,
+            citations,
+            work_trace,
+        },
         next_state,
     );
     job_state
@@ -6113,11 +6083,7 @@ impl DesktopService {
                 "Tor routing is required for NEAR AI, but no live managed Tor proxy is available."
                     .to_owned()
             })?;
-            attestation_route(Some(proxy)).map_err(|e| match e {
-                AskFailure::NotSent(m)
-                | AskFailure::StopUnconfirmed(m)
-                | AskFailure::MidStream { reason: m, .. } => m,
-            })?
+            attestation_route(Some(proxy)).map_err(AskFailure::into_message)?
         } else {
             (None, NearRoute::Direct, "")
         };

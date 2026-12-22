@@ -141,20 +141,6 @@ impl DesktopService {
         Ok(())
     }
 
-    /// Publishes high-rate coalesced progress while rejecting stale generations.
-    pub fn publish_progress(&self, proposal_id: &str, percent: u8, generation: u64) -> bool {
-        let mut g = self.inner.lock().expect("service lock");
-        if generation < g.meta.service_generation {
-            return false;
-        }
-        g.broadcast_current(ServiceEventKind::ProgressCoalesced {
-            proposal_id: proposal_id.to_owned(),
-            percent: percent.min(100),
-            generation,
-        });
-        true
-    }
-
     pub(super) fn presence_authorized(
         &self,
         inner: &ServiceInner,
@@ -881,18 +867,6 @@ impl DesktopService {
         };
         g.active_prover = Some(handle.clone());
         Ok(handle)
-    }
-
-    /// Marks a prover stop as pending; NEVER releases memory on timeout until matching quiescence ack!
-    pub fn request_prover_stop(&self, lease_id: u64) -> bool {
-        let mut g = self.inner.lock().expect("service lock");
-        if let Some(active) = g.active_prover.as_mut()
-            && active.lease_id == lease_id
-        {
-            active.stop_pending = true;
-            return true;
-        }
-        false
     }
 
     /// Acknowledges prover quiescence for `lease_id`; ignores delayed/stale acks after a newer job starts!

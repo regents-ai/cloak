@@ -120,7 +120,7 @@ pub use preferences::{
     JUNIPER_DEFAULT_CANDIDATE_TEXT, JUNIPER_DEFAULT_REPLY, JUNIPER_PLAIN_LANGUAGE_REPLY,
     JUNIPER_REVOKED_NOTICE, JuniperAgentRun, JuniperProjectFixture,
 };
-pub use runtime_bridge::{ChannelEventSink, HostEvent, HostEventSink, RuntimeBridge};
+pub use runtime_bridge::RuntimeBridge;
 pub use service::{
     ChatMessage, ChatReplayState, DesktopService, DispatchFaultInjector, DrainOutcome,
     EventSubscriber, HostInterruptionPoint, LifecycleEvent, PresenceEvidence, ProverLeaseHandle,
