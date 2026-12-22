@@ -7,6 +7,7 @@ import { useKeyedAsync } from "../lib/hooks";
 import { isMainnetChainId, shortShieldedAddress } from "../lib/shieldedWallet";
 import { shieldedWalletIpc } from "../lib/shieldedWalletIpc";
 import type {
+  AgentWalletProposalDto,
   ClearSignPreviewResponseDto,
   ClearSignUnsignedTxDto,
   DefiReadStateResponseDto,
@@ -30,8 +31,18 @@ interface OutcomeState {
 }
 
 type ReviewPayload =
-  | { kind: "revoke" | "eoa"; tx: ClearSignUnsignedTxDto; preview: ClearSignPreviewResponseDto }
-  | { kind: "safe"; safeTx: SafeTxInputDto; safePreview: SafeTxPreviewResponseDto };
+  | {
+      kind: "revoke" | "eoa";
+      tx: ClearSignUnsignedTxDto;
+      preview: ClearSignPreviewResponseDto;
+      proposalId?: string;
+    }
+  | {
+      kind: "safe";
+      safeTx: SafeTxInputDto;
+      safePreview: SafeTxPreviewResponseDto;
+      proposalId?: string;
+    };
 
 interface DefiFieldSpec {
   key: DefiFieldKey;
@@ -136,6 +147,7 @@ export function WalletSignerToolsPanel({
 }) {
   const [section, setSection] = useState<SubSection>("allowances");
   const [allowances, setAllowances] = useState<WalletAllowanceEntryDto[]>([]);
+  const [proposals, setProposals] = useState<AgentWalletProposalDto[]>([]);
   const [scanned, setScanned] = useState(false);
   const [customToken, setCustomToken] = useState("");
   const [customSpender, setCustomSpender] = useState("");
@@ -159,6 +171,10 @@ export function WalletSignerToolsPanel({
     setDefiState(null);
     setReview(null);
     setOutcome(null);
+    void shieldedWalletIpc
+      .agentWalletProposals()
+      .then((res) => setProposals(res.proposals ?? []))
+      .catch(() => setProposals([]));
   }, [activeChainId, publicAddress]);
 
   const canRunTor = onlineAllowed && (activeChainId === 31337 || transportMode === "tor");
@@ -184,6 +200,70 @@ export function WalletSignerToolsPanel({
       });
       setAllowances(res.allowances);
       setScanned(true);
+    });
+
+  const refreshProposals = async () => {
+    try {
+      const res = await shieldedWalletIpc.agentWalletProposals();
+      setProposals(res.proposals ?? []);
+    } catch {
+      setProposals([]);
+    }
+  };
+
+  const dismissProposal = (proposalId: string) =>
+    act.run(`dismiss:${proposalId}`, async () => {
+      await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId, status: "dismissed" });
+      await refreshProposals();
+    });
+
+  const reviewProposal = (prop: AgentWalletProposalDto) =>
+    act.run(`proposal:${prop.proposalId}`, async () => {
+      if (prop.chainId !== activeChainId) {
+        throw new Error(`Switch your wallet network to Chain ${prop.chainId} before reviewing this proposal.`);
+      }
+      if (prop.kind === "erc20_revoke" && prop.spenderAddress) {
+        const built = await shieldedWalletIpc.allowanceRevokeBuild({
+          chainId: prop.chainId,
+          token: prop.targetAddress,
+          spender: prop.spenderAddress,
+          from: publicAddress ?? undefined,
+          simulate: canRunTor,
+          populateLiveParams: canRunTor,
+        });
+        setReview({ kind: "revoke", tx: built.tx, preview: built.preview, proposalId: prop.proposalId });
+      } else if (prop.kind === "safe_exec" && prop.safeAddress) {
+        const safeTx: SafeTxInputDto = {
+          chainId: prop.chainId,
+          safeAddress: prop.safeAddress,
+          to: prop.targetAddress,
+          valueWei: prop.valueWei ?? "0",
+          dataHex: prop.calldataHex ?? "0x",
+          operation: prop.safeOperation ?? 0,
+          safeTxGas: "0",
+          baseGas: "0",
+          gasPrice: "0",
+          gasToken: "0x0000000000000000000000000000000000000000",
+          refundReceiver: "0x0000000000000000000000000000000000000000",
+          nonce: prop.safeNonce ?? 0,
+        };
+        const safePreview = await shieldedWalletIpc.safeTxPreview({ safeTx });
+        setReview({ kind: "safe", safeTx, safePreview, proposalId: prop.proposalId });
+      } else {
+        const tx: ClearSignUnsignedTxDto = {
+          chainId: prop.chainId,
+          nonce: 0,
+          maxPriorityFeePerGasWei: "100000000",
+          maxFeePerGasWei: "2000000000",
+          gasLimit: 65000,
+          to: prop.targetAddress,
+          valueWei: prop.valueWei ?? "0",
+          dataHex: prop.calldataHex ?? "0x",
+          from: publicAddress ?? undefined,
+        };
+        const preview = await shieldedWalletIpc.clearSignPreview({ tx, simulate: canRunTor });
+        setReview({ kind: "eoa", tx, preview, proposalId: prop.proposalId });
+      }
     });
 
   const scanCustomAllowancePair = () => {
@@ -313,7 +393,47 @@ export function WalletSignerToolsPanel({
       {act.error && <AlertBanner tone="err" role="alert">{act.error}</AlertBanner>}
 
       {section === "allowances" && (
-        <SectionCard
+        <div className="space-y-4">
+          {proposals.length > 0 && (
+            <SectionCard
+              title="Pending Agent Proposals"
+              subtitle="Review queued agent transactions in Clear-Signing or dismiss them."
+            >
+              <ul className="divide-y divide-hairline">
+                {proposals.map((p) => (
+                  <li key={p.proposalId} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium truncate">
+                        {p.summary || `${p.kind} on Chain ${p.chainId}`}
+                      </p>
+                      <p className="text-[11.5px] text-sec font-mono-cloak truncate">
+                        {p.callerLabel || "Connected Agent"} · {shortShieldedAddress(p.targetAddress)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="cloak-btn-secondary text-[12px]"
+                        disabled={act.busy}
+                        onClick={() => void dismissProposal(p.proposalId)}
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        className="cloak-btn-primary text-[12px]"
+                        disabled={act.busy}
+                        onClick={() => void reviewProposal(p)}
+                      >
+                        Review…
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </SectionCard>
+          )}
+          <SectionCard
           title="Token Allowances & Clear-Signed Revoke"
           subtitle="Scan active ERC-20 spending approvals over Tor and broadcast exact zero-allowance revokes."
           icon={<ShieldCheck aria-hidden="true" className="h-4 w-4" />}
@@ -381,6 +501,7 @@ export function WalletSignerToolsPanel({
             </ul>
           )}
         </SectionCard>
+        </div>
       )}
 
       {section === "safe" && (
@@ -514,8 +635,10 @@ export function WalletSignerToolsPanel({
               if (!usbDevice || !usbDevice.versionAllowed) {
                 throw new Error("Connect an allowed USB Ledger or Trezor device first.");
               }
-              if (!publicAddress) {
-                throw new Error("Open a spend-capable wallet first.");
+              if (!usbDevice.deviceAddress) {
+                throw new Error(
+                  "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address.",
+                );
               }
               const hw = await shieldedWalletIpc.hardwareSignTx({
                 vendor: usbDevice.vendor,
@@ -524,7 +647,7 @@ export function WalletSignerToolsPanel({
                 firmwareVersion: usbDevice.firmwareVersion ?? "",
                 appVersion: usbDevice.appVersion,
                 accountIndex: 0,
-                deviceAddress: publicAddress,
+                deviceAddress: usbDevice.deviceAddress,
                 binding: review.kind === "safe" ? review.safePreview.binding : review.preview.binding,
                 ...(review.kind === "safe" ? { safeTx: review.safeTx } : { tx: review.tx }),
                 deviceId: usbDevice.deviceId,
@@ -554,6 +677,10 @@ export function WalletSignerToolsPanel({
                     });
               setOutcome({ status: res.status, summary: res.actionSummary, txHash: res.txHash, viaTor: res.routedViaTor });
               onAnnounce(`${review.kind === "safe" ? "Safe transaction" : "Transaction"} ${res.status}`);
+              if (review.proposalId) {
+                await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId: review.proposalId, status: "executed" });
+                await refreshProposals();
+              }
               if (review.kind === "revoke" && res.status === "confirmed") {
                 void scanAllowances();
               }
@@ -578,6 +705,10 @@ export function WalletSignerToolsPanel({
                   });
             setOutcome({ status: res.status, summary: res.actionSummary, txHash: res.txHash, viaTor: res.routedViaTor });
             onAnnounce(`${review.kind === "safe" ? "Safe transaction" : "Transaction"} ${res.status}`);
+            if (review.proposalId) {
+              await shieldedWalletIpc.agentWalletProposalUpdate({ proposalId: review.proposalId, status: "executed" });
+              await refreshProposals();
+            }
             if (review.kind === "revoke" && res.status === "confirmed") {
               void scanAllowances();
             }

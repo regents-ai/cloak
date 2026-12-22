@@ -1928,6 +1928,55 @@ fn dispatch_wallet_signer_mcp_tool(
     }))
 }
 
+/// Read-only list of pending agent wallet proposals queued via `cloak_wallet_propose_tx`.
+pub fn list_wallet_agent_proposals(data_dir: &Path) -> Vec<Value> {
+    let path = data_dir.join("wallet").join("agent-proposals.json");
+    let Some(rows) = load_proposal_json::<Vec<Value>>(&path) else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .filter(|r| r.get("status").and_then(Value::as_str).unwrap_or("pending") == "pending")
+        .collect()
+}
+
+/// Updates a queued agent wallet proposal's status (`dismissed` or `executed`) atomically (`0600`).
+pub fn update_wallet_agent_proposal_status(
+    data_dir: &Path,
+    proposal_id: &str,
+    new_status: &str,
+) -> Result<bool, String> {
+    let pid = proposal_id.trim();
+    if pid.is_empty() {
+        return Err("proposalId is required.".into());
+    }
+    if !matches!(new_status, "dismissed" | "executed") {
+        return Err("status must be 'dismissed' or 'executed'.".into());
+    }
+    let wallet_dir = data_dir.join("wallet");
+    storage::reject_symlink_path(&wallet_dir).map_err(|e| e.to_string())?;
+    let path = wallet_dir.join("agent-proposals.json");
+    storage::reject_symlink_path(&path).map_err(|e| e.to_string())?;
+    let mut rows: Vec<Value> = read_bounded_json(&path, DEFAULT_JOURNAL_MAX_BYTES)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let mut changed = false;
+    for row in &mut rows {
+        if row.get("proposalId").and_then(Value::as_str) == Some(pid)
+            && let Some(obj) = row.as_object_mut()
+        {
+            obj.insert("status".into(), Value::String(new_status.to_owned()));
+            obj.insert("updatedAt".into(), Value::String(Utc::now().to_rfc3339()));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(false);
+    }
+    let bytes = serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?;
+    storage::write_owner_only_atomically(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 // ---------------------------------------------------------------------------
 // 6. UnifiedProposalQueue — read-only cross-sphere pending approval inbox
 // ---------------------------------------------------------------------------

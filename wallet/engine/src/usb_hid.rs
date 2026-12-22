@@ -4,14 +4,23 @@
 //! Linux `hidraw` `BUS_USB == 0x0003`, Windows HID excluding Bluetooth/BLE device paths)
 //! with zero external C crates or Swift dependencies.
 
-use std::time::{Duration, Instant};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use alloy::primitives::{Address, keccak256};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     hardware::{
-        HID_PACKET_SIZE, HardwareDeviceInfo, inspect_device_status,
-        ledger_build_get_app_config_apdu, ledger_frame_hid_packets,
-        ledger_parse_app_config_response, ledger_parse_signature_response,
-        ledger_unframe_hid_packets, trezor_frame_wire_message,
+        HID_PACKET_SIZE, HardwareDeviceInfo, SemVer, TREZOR_MSG_ETHEREUM_ADDRESS,
+        inspect_device_status, ledger_build_get_address_apdu, ledger_build_get_app_config_apdu,
+        ledger_frame_hid_packets, ledger_parse_app_config_response,
+        ledger_parse_signature_response, ledger_unframe_hid_packets,
+        trezor_build_get_address_packets, trezor_frame_wire_message, validate_device_policy,
     },
     protocol::Failure,
 };
@@ -32,6 +41,152 @@ const TREZOR_MSG_ETH_TYPED_DATA_SIG: u16 = 465;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const SIGN_TIMEOUT: Duration = Duration::from_secs(60);
+const LEDGER_FW_CACHE_TTL_SECS: u64 = 30 * 60;
+const LEDGER_FW_CACHE_MAX_BYTES: u64 = 32 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerFwCacheEntry {
+    device_id: String,
+    vendor_id: u16,
+    product_id: u16,
+    model: String,
+    firmware_version: String,
+    verified_at_unix: u64,
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn ledger_fw_cache_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("Cloak"));
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".config").join("cloak"));
+    base.map(|d| d.join("ledger-fw-cache.json"))
+}
+
+fn path_is_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn read_ledger_fw_cache() -> Vec<LedgerFwCacheEntry> {
+    let Some(path) = ledger_fw_cache_path() else {
+        return Vec::new();
+    };
+    if path.parent().is_some_and(path_is_symlink) || path_is_symlink(&path) {
+        return Vec::new();
+    }
+    let Ok(meta) = fs::metadata(&path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() > LEDGER_FW_CACHE_MAX_BYTES {
+        return Vec::new();
+    }
+    let Ok(raw) = fs::read(&path) else {
+        return Vec::new();
+    };
+    let now = now_unix_secs();
+    serde_json::from_slice::<Vec<LedgerFwCacheEntry>>(&raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| {
+            SemVer::parse(&e.firmware_version).is_some()
+                && now.saturating_sub(e.verified_at_unix) <= LEDGER_FW_CACHE_TTL_SECS
+        })
+        .collect()
+}
+
+fn lookup_cached_ledger_fw(cand: &UsbHidCandidate, model: &str) -> Option<String> {
+    read_ledger_fw_cache()
+        .into_iter()
+        .find(|e| {
+            e.device_id == cand.device_id
+                && e.vendor_id == cand.vendor_id
+                && e.product_id == cand.product_id
+                && e.model == model
+        })
+        .map(|e| e.firmware_version)
+}
+
+fn store_cached_ledger_fw(cand: &UsbHidCandidate, model: &str, fw: &str) {
+    if SemVer::parse(fw).is_none() {
+        return;
+    }
+    let Some(path) = ledger_fw_cache_path() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if path_is_symlink(parent) || path_is_symlink(&path) {
+        return;
+    }
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let mut entries = read_ledger_fw_cache();
+    entries.retain(|e| {
+        !(e.device_id == cand.device_id
+            && e.vendor_id == cand.vendor_id
+            && e.product_id == cand.product_id
+            && e.model == model)
+    });
+    entries.push(LedgerFwCacheEntry {
+        device_id: cand.device_id.clone(),
+        vendor_id: cand.vendor_id,
+        product_id: cand.product_id,
+        model: model.to_owned(),
+        firmware_version: fw.to_owned(),
+        verified_at_unix: now_unix_secs(),
+    });
+    if entries.len() > 16 {
+        let drop_n = entries.len() - 16;
+        entries.drain(0..drop_n);
+    }
+    let Ok(bytes) = serde_json::to_vec(&entries) else {
+        return;
+    };
+    let tmp = parent.join(format!(".ledger-fw-cache.{}.tmp", std::process::id()));
+    if path_is_symlink(&tmp) {
+        return;
+    }
+    #[cfg(unix)]
+    let write_ok = {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(&bytes))
+            .is_ok()
+    };
+    #[cfg(not(unix))]
+    let write_ok = fs::write(&tmp, &bytes).is_ok();
+    if write_ok {
+        let _ = fs::rename(&tmp, &path);
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
 
 #[derive(Clone, Debug)]
 struct UsbHidCandidate {
@@ -326,9 +481,57 @@ fn parse_ledger_get_app_and_version(resp: &[u8]) -> Option<(String, String)> {
     Some((name, ver))
 }
 
-fn probe_ledger_versions(chan: &mut dyn HidChannel) -> (String, Option<String>) {
+struct LedgerLiveProbe {
+    firmware_version: String,
+    app_version: Option<String>,
+    on_dashboard: bool,
+    device_address: Option<Address>,
+}
+
+fn parse_ledger_address_response(resp: &[u8]) -> Option<Address> {
+    if resp.len() < 44 || resp[resp.len() - 2..] != [0x90, 0x00] {
+        return None;
+    }
+    let body = &resp[..resp.len() - 2];
+    let pk_len = usize::from(*body.first()?);
+    if 1 + pk_len + 1 > body.len() {
+        return None;
+    }
+    let pk = &body[1..1 + pk_len];
+    let addr_len = usize::from(body[1 + pk_len]);
+    let addr_start = 2 + pk_len;
+    if addr_len != 40 || addr_start + addr_len > body.len() {
+        return None;
+    }
+    let addr_ascii = std::str::from_utf8(&body[addr_start..addr_start + addr_len]).ok()?;
+    let addr = Address::from_str(&format!("0x{addr_ascii}")).ok()?;
+    if addr.is_zero() {
+        return None;
+    }
+    if pk_len == 65 && pk[0] == 0x04 {
+        let derived = Address::from_slice(&keccak256(&pk[1..65])[12..32]);
+        if derived != addr {
+            return None;
+        }
+    }
+    Some(addr)
+}
+
+fn probe_ledger_address(chan: &mut dyn HidChannel, account_index: u32) -> Option<Address> {
+    let apdu = ledger_build_get_address_apdu(account_index);
+    let resp = ledger_exchange_apdu(chan, &apdu, PROBE_TIMEOUT).ok()?;
+    parse_ledger_address_response(&resp)
+}
+
+fn probe_ledger_live(
+    cand: &UsbHidCandidate,
+    model: &str,
+    chan: &mut dyn HidChannel,
+    account_index: u32,
+) -> LedgerLiveProbe {
     let mut eth_app_ver = None;
     let mut fw_ver = "0.0.0".to_owned();
+    let mut on_dashboard = false;
     if let Ok(cfg_resp) =
         ledger_exchange_apdu(chan, &ledger_build_get_app_config_apdu(), PROBE_TIMEOUT)
         && let Ok(ver) = ledger_parse_app_config_response(&cfg_resp)
@@ -340,6 +543,7 @@ fn probe_ledger_versions(chan: &mut dyn HidChannel) -> (String, Option<String>) 
         && let Some((name, ver)) = parse_ledger_get_app_and_version(&app_resp)
     {
         if name.eq_ignore_ascii_case("BOLOS") {
+            on_dashboard = true;
             fw_ver = ver;
         } else if name.to_ascii_lowercase().contains("ethereum") && eth_app_ver.is_none() {
             eth_app_ver = Some(ver);
@@ -362,7 +566,24 @@ fn probe_ledger_versions(chan: &mut dyn HidChannel) -> (String, Option<String>) 
             }
         }
     }
-    (fw_ver, eth_app_ver)
+    if SemVer::parse(&fw_ver).is_some() {
+        store_cached_ledger_fw(cand, model, &fw_ver);
+    } else if eth_app_ver.is_some()
+        && let Some(cached) = lookup_cached_ledger_fw(cand, model)
+    {
+        fw_ver = cached;
+    }
+    let device_address = if eth_app_ver.is_some() {
+        probe_ledger_address(chan, account_index)
+    } else {
+        None
+    };
+    LedgerLiveProbe {
+        firmware_version: fw_ver,
+        app_version: eth_app_ver,
+        on_dashboard,
+        device_address,
+    }
 }
 
 fn probe_trezor_versions(chan: &mut dyn HidChannel) -> (String, Option<String>) {
@@ -375,9 +596,38 @@ fn probe_trezor_versions(chan: &mut dyn HidChannel) -> (String, Option<String>) 
     ("0.0.0".to_owned(), None)
 }
 
+fn probe_trezor_address(chan: &mut dyn HidChannel, account_index: u32) -> Option<Address> {
+    for pkt in trezor_build_get_address_packets(account_index) {
+        chan.write_packet(&pkt).ok()?;
+    }
+    let (msg_type, payload) = trezor_read_wire_message(chan, PROBE_TIMEOUT).ok()?;
+    if msg_type != TREZOR_MSG_ETHEREUM_ADDRESS {
+        return None;
+    }
+    for f in pb_decode_fields(&payload) {
+        if f.wire_type != 2 {
+            continue;
+        }
+        if f.number == 2
+            && let Ok(s) = std::str::from_utf8(f.bytes)
+            && let Ok(addr) = Address::from_str(s.trim())
+            && !addr.is_zero()
+        {
+            return Some(addr);
+        }
+        if f.number == 1 && f.bytes.len() == 20 {
+            let addr = Address::from_slice(f.bytes);
+            if !addr.is_zero() {
+                return Some(addr);
+            }
+        }
+    }
+    None
+}
+
 /// Enumerates physically attached Ledger & Trezor USB HID hardware wallets on macOS, Linux,
-/// and Windows, probing live firmware/app versions over USB HID and evaluating strict policy.
-pub fn enumerate_usb_hid_devices() -> Vec<HardwareDeviceInfo> {
+/// and Windows, probing live firmware/app versions and Ethereum address at `account_index`.
+pub fn enumerate_usb_hid_devices(account_index: u32) -> Vec<HardwareDeviceInfo> {
     let candidates = platform::enumerate_candidates();
     let mut out = Vec::new();
     for cand in candidates {
@@ -385,27 +635,75 @@ pub fn enumerate_usb_hid_devices() -> Vec<HardwareDeviceInfo> {
             let Some(model) = classify_ledger_pid(cand.product_id) else {
                 continue;
             };
-            let (fw, app) = if model == "nano_s" {
-                ("0.0.0".to_owned(), None)
-            } else if let Ok(mut chan) = platform::open_channel(&cand.os_path) {
-                probe_ledger_versions(chan.as_mut())
+            if model == "nano_s" {
+                out.push(inspect_device_status(
+                    cand.device_id,
+                    "ledger".into(),
+                    model.into(),
+                    "usb_hid".into(),
+                    "0.0.0".into(),
+                    None,
+                ));
+                continue;
+            }
+            let probe = if let Ok(mut chan) = platform::open_channel(&cand.os_path) {
+                probe_ledger_live(&cand, model, chan.as_mut(), account_index)
             } else {
-                ("0.0.0".to_owned(), None)
+                LedgerLiveProbe {
+                    firmware_version: "0.0.0".into(),
+                    app_version: None,
+                    on_dashboard: false,
+                    device_address: None,
+                }
             };
-            out.push(inspect_device_status(
+            let mut info = inspect_device_status(
                 cand.device_id,
                 "ledger".into(),
                 model.into(),
                 "usb_hid".into(),
-                fw,
-                app,
-            ));
+                probe.firmware_version.clone(),
+                probe.app_version.clone(),
+            );
+            info.device_address = probe.device_address.map(|a| a.to_checksum(None));
+            if !info.version_allowed {
+                if probe.on_dashboard && SemVer::parse(&probe.firmware_version).is_some() {
+                    if validate_device_policy(
+                        "ledger",
+                        model,
+                        "usb_hid",
+                        &probe.firmware_version,
+                        Some("1.11.0"),
+                    )
+                    .is_ok()
+                    {
+                        info.block_reason = Some(format!(
+                            "Firmware {} verified on Ledger Dashboard. Open the Ethereum app and click Rescan USB.",
+                            probe.firmware_version
+                        ));
+                    }
+                } else if let Some(ref app_v) = probe.app_version
+                    && SemVer::parse(&probe.firmware_version).is_none()
+                {
+                    info.firmware_version = "unverified".into();
+                    info.block_reason = Some(format!(
+                        concat!(
+                            "Ethereum app {} verified over USB. Exit briefly to Ledger Dashboard ",
+                            "and click Rescan USB once to verify OS firmware, then reopen Ethereum."
+                        ),
+                        app_v
+                    ));
+                }
+            }
+            out.push(info);
         } else if matches!(cand.vendor_id, TREZOR_VID | TREZOR_LEGACY_VID) {
-            let (fw, feature_model) = if let Ok(mut chan) = platform::open_channel(&cand.os_path) {
-                probe_trezor_versions(chan.as_mut())
-            } else {
-                ("0.0.0".to_owned(), None)
-            };
+            let (fw, feature_model, addr) =
+                if let Ok(mut chan) = platform::open_channel(&cand.os_path) {
+                    let (fw, fm) = probe_trezor_versions(chan.as_mut());
+                    let addr = probe_trezor_address(chan.as_mut(), account_index);
+                    (fw, fm, addr)
+                } else {
+                    ("0.0.0".to_owned(), None, None)
+                };
             let Some(model) = classify_trezor_model(
                 cand.vendor_id,
                 cand.product_id,
@@ -414,17 +712,37 @@ pub fn enumerate_usb_hid_devices() -> Vec<HardwareDeviceInfo> {
             ) else {
                 continue;
             };
-            out.push(inspect_device_status(
+            let mut info = inspect_device_status(
                 cand.device_id,
                 "trezor".into(),
                 model.into(),
                 "usb_hid".into(),
                 fw,
                 None,
-            ));
+            );
+            info.device_address = addr.map(|a| a.to_checksum(None));
+            out.push(info);
         }
     }
     out
+}
+
+fn candidate_matches(cand: &UsbHidCandidate, vendor: &str, model: &str) -> bool {
+    if vendor == "ledger" {
+        cand.vendor_id == LEDGER_VID
+            && classify_ledger_pid(cand.product_id).is_some_and(|m| m != "nano_s" && m == model)
+    } else if vendor == "trezor" {
+        matches!(cand.vendor_id, TREZOR_VID | TREZOR_LEGACY_VID)
+            && classify_trezor_model(
+                cand.vendor_id,
+                cand.product_id,
+                cand.product_name.as_deref(),
+                None,
+            )
+            .is_some_and(|m| m == model || m == "trezor_model_unverified")
+    } else {
+        false
+    }
 }
 
 fn find_target_candidate(
@@ -432,22 +750,33 @@ fn find_target_candidate(
     model: &str,
     device_id: Option<&str>,
 ) -> Result<UsbHidCandidate, Failure> {
-    let cands = platform::enumerate_candidates();
-    if let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(found) = cands.iter().find(|c| c.device_id == id)
-    {
-        return Ok(found.clone());
+    if vendor == "ledger" && model == "nano_s" {
+        return Err(Failure::rejected(
+            "Legacy Ledger Nano S firmware is end-of-life and blocked for USB signing.",
+            "usb_hid ledger_eol",
+        ));
     }
-    let want_ledger = vendor == "ledger";
+    let cands = platform::enumerate_candidates();
+    if let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let found = cands.into_iter().find(|c| c.device_id == id).ok_or_else(|| {
+            Failure::rejected(
+                format!(
+                    "Requested USB HID device '{id}' is not connected. Reconnect it or rescan before signing."
+                ),
+                "usb_hid device_not_found",
+            )
+        })?;
+        if !candidate_matches(&found, vendor, model) {
+            return Err(Failure::rejected(
+                "Selected USB HID device does not match the requested vendor/model or is blocked.",
+                "usb_hid device_mismatch",
+            ));
+        }
+        return Ok(found);
+    }
     cands
         .into_iter()
-        .find(|c| {
-            if want_ledger {
-                c.vendor_id == LEDGER_VID && classify_ledger_pid(c.product_id) == Some(model)
-            } else {
-                matches!(c.vendor_id, TREZOR_VID | TREZOR_LEGACY_VID)
-            }
-        })
+        .find(|c| candidate_matches(c, vendor, model))
         .ok_or_else(|| {
             Failure::rejected(
                 format!(
@@ -459,10 +788,12 @@ fn find_target_candidate(
 }
 
 /// Executes a Ledger APDU sequence (`0x04` EIP-1559 or `0x0C` EIP-712) over native USB HID
-/// and returns the 65-byte ECDSA signature (`r || s || v`).
+/// after re-verifying live device policy and hardware Ethereum address on the opened channel.
 pub fn execute_ledger_apdus_over_usb(
     model: &str,
     device_id: Option<&str>,
+    account_index: u32,
+    expected_addr: Address,
     apdus: &[Vec<u8>],
 ) -> Result<[u8; 65], Failure> {
     if apdus.is_empty() {
@@ -473,6 +804,30 @@ pub fn execute_ledger_apdus_over_usb(
     }
     let cand = find_target_candidate("ledger", model, device_id)?;
     let mut chan = platform::open_channel(&cand.os_path)?;
+    let probe = probe_ledger_live(&cand, model, chan.as_mut(), account_index);
+    validate_device_policy(
+        "ledger",
+        model,
+        "usb_hid",
+        &probe.firmware_version,
+        probe.app_version.as_deref(),
+    )?;
+    let live_addr = probe.device_address.ok_or_else(|| {
+        Failure::rejected(
+            "Could not read Ledger Ethereum address over USB. Unlock the device and open the Ethereum app.",
+            "usb_hid ledger_addr_missing",
+        )
+    })?;
+    if live_addr != expected_addr {
+        return Err(Failure::rejected(
+            format!(
+                "Connected Ledger address {} does not match reviewed hardware signer {}.",
+                live_addr.to_checksum(None),
+                expected_addr.to_checksum(None)
+            ),
+            "usb_hid ledger_addr_mismatch",
+        ));
+    }
     for (idx, apdu) in apdus.iter().enumerate() {
         let is_last = idx + 1 == apdus.len();
         let timeout = if is_last { SIGN_TIMEOUT } else { PROBE_TIMEOUT };
@@ -506,10 +861,12 @@ fn pad_be_32(src: &[u8], place: &'static str) -> Result<[u8; 32], Failure> {
 }
 
 /// Executes a Trezor framed wire signing sequence (`452` EIP-1559 or `464` EIP-712) over native
-/// USB HID, automatically acknowledging `ButtonRequest` prompts until the user confirms or rejects.
+/// USB HID after re-verifying live device model/firmware policy and hardware Ethereum address.
 pub fn execute_trezor_packets_over_usb(
     model: &str,
     device_id: Option<&str>,
+    account_index: u32,
+    expected_addr: Address,
     packets: &[[u8; HID_PACKET_SIZE]],
     is_typed_hash: bool,
 ) -> Result<[u8; 65], Failure> {
@@ -521,6 +878,36 @@ pub fn execute_trezor_packets_over_usb(
     }
     let cand = find_target_candidate("trezor", model, device_id)?;
     let mut chan = platform::open_channel(&cand.os_path)?;
+    let (probed_fw, feature_model) = probe_trezor_versions(chan.as_mut());
+    let live_model = classify_trezor_model(
+        cand.vendor_id,
+        cand.product_id,
+        cand.product_name.as_deref(),
+        feature_model.as_deref(),
+    );
+    if live_model != Some(model) {
+        return Err(Failure::rejected(
+            "Connected Trezor model could not be verified against the requested model.",
+            "usb_hid trezor_model_mismatch",
+        ));
+    }
+    validate_device_policy("trezor", model, "usb_hid", &probed_fw, None)?;
+    let live_addr = probe_trezor_address(chan.as_mut(), account_index).ok_or_else(|| {
+        Failure::rejected(
+            "Could not read Trezor Ethereum address over USB. Unlock the device and retry.",
+            "usb_hid trezor_addr_missing",
+        )
+    })?;
+    if live_addr != expected_addr {
+        return Err(Failure::rejected(
+            format!(
+                "Connected Trezor address {} does not match reviewed hardware signer {}.",
+                live_addr.to_checksum(None),
+                expected_addr.to_checksum(None)
+            ),
+            "usb_hid trezor_addr_mismatch",
+        ));
+    }
     for pkt in packets {
         chan.write_packet(pkt)?;
     }
@@ -859,13 +1246,13 @@ mod platform {
         out
     }
 
+    struct PacketQueue(VecDeque<[u8; HID_PACKET_SIZE]>);
+
     struct MacHidChannel {
         dev: IOHIDDeviceRef,
         run_loop: CFRunLoopRef,
         rx_buf: Box<[u8; HID_PACKET_SIZE]>,
-        // Double-boxed so the raw context pointer passed to IOKit stays stable across struct moves.
-        #[allow(clippy::box_collection)]
-        queue: Box<VecDeque<[u8; HID_PACKET_SIZE]>>,
+        queue: Box<PacketQueue>,
     }
 
     unsafe extern "C" fn input_report_cb(
@@ -884,11 +1271,11 @@ mod platform {
         {
             return;
         }
-        let queue = unsafe { &mut *(context as *mut VecDeque<[u8; HID_PACKET_SIZE]>) };
+        let queue = unsafe { &mut *(context as *mut PacketQueue) };
         let mut pkt = [0u8; HID_PACKET_SIZE];
         let copy_len = (report_length as usize).min(HID_PACKET_SIZE);
         unsafe { ptr::copy_nonoverlapping(report, pkt.as_mut_ptr(), copy_len) };
-        queue.push_back(pkt);
+        queue.0.push_back(pkt);
     }
 
     impl Drop for MacHidChannel {
@@ -931,7 +1318,7 @@ mod platform {
         fn read_packet(&mut self, timeout: Duration) -> Result<[u8; HID_PACKET_SIZE], Failure> {
             let deadline = Instant::now() + timeout;
             loop {
-                if let Some(pkt) = self.queue.pop_front() {
+                if let Some(pkt) = self.queue.0.pop_front() {
                     return Ok(pkt);
                 }
                 let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
@@ -981,7 +1368,7 @@ mod platform {
         }
         let run_loop = unsafe { CFRunLoopGetCurrent() };
         let mut rx_buf = Box::new([0u8; HID_PACKET_SIZE]);
-        let mut queue = Box::new(VecDeque::new());
+        let mut queue = Box::new(PacketQueue(VecDeque::new()));
         unsafe {
             IOHIDDeviceScheduleWithRunLoop(retained, run_loop, kCFRunLoopDefaultMode);
             IOHIDDeviceRegisterInputReportCallback(
@@ -1077,10 +1464,10 @@ mod platform {
             } else {
                 continue;
             };
-            let rdesc = fs::read(entry.path().join("device/report_descriptor")).ok();
-            if let Some(ref desc) = rdesc
-                && !report_desc_has_usage_page(desc, expected_page)
-            {
+            let Ok(desc) = fs::read(entry.path().join("device/report_descriptor")) else {
+                continue;
+            };
+            if !report_desc_has_usage_page(&desc, expected_page) {
                 continue;
             }
             let dev_path = format!("/dev/{name}");
@@ -1318,6 +1705,7 @@ mod platform {
             wait: i32,
         ) -> i32;
         fn CancelIo(h: Handle) -> i32;
+        fn CancelIoEx(h: Handle, overlapped: *const Overlapped) -> i32;
         fn GetLastError() -> u32;
     }
 
@@ -1495,7 +1883,12 @@ mod platform {
             let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
             let w = unsafe { WaitForSingleObject(ov.h_event, ms) };
             if w != WAIT_OBJECT_0 {
-                unsafe { CancelIo(self.handle) };
+                if unsafe { CancelIoEx(self.handle, ov) } == 0 {
+                    unsafe { CancelIo(self.handle) };
+                }
+                // Wait for the cancelled IRP to complete before CloseHandle(ev) or stack unwind.
+                let mut drained = 0u32;
+                unsafe { GetOverlappedResult(self.handle, ov, &raw mut drained, 1) };
                 return Err(Failure::rejected(
                     "Timed out waiting for Windows USB HID transfer.",
                     place,

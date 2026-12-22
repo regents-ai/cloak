@@ -88,11 +88,36 @@ public struct HardwareMinimumVersions: Codable, Hashable, Sendable {
 }
 
 public struct HardwareDeviceInfo: Codable, Hashable, Sendable, Identifiable {
-    public let deviceId, vendor, model, transport, firmwareVersion: String; public let appVersion: String?; public let versionAllowed: Bool; public let blockReason: String?
+    public let deviceId: String
+    public let vendor: String
+    public let model: String
+    public let transport: String
+    public let firmwareVersion: String
+    public let appVersion: String?
+    public let versionAllowed: Bool
+    public let blockReason: String?
+    public let deviceAddress: String?
     public var id: String { deviceId }
-    public init(deviceId: String, vendor: String, model: String, transport: String, firmwareVersion: String, appVersion: String? = nil, versionAllowed: Bool, blockReason: String? = nil) {
-        self.deviceId = deviceId; self.vendor = vendor; self.model = model; self.transport = transport
-        self.firmwareVersion = firmwareVersion; self.appVersion = appVersion; self.versionAllowed = versionAllowed; self.blockReason = blockReason
+    public init(
+        deviceId: String,
+        vendor: String,
+        model: String,
+        transport: String,
+        firmwareVersion: String,
+        appVersion: String? = nil,
+        versionAllowed: Bool,
+        blockReason: String? = nil,
+        deviceAddress: String? = nil
+    ) {
+        self.deviceId = deviceId
+        self.vendor = vendor
+        self.model = model
+        self.transport = transport
+        self.firmwareVersion = firmwareVersion
+        self.appVersion = appVersion
+        self.versionAllowed = versionAllowed
+        self.blockReason = blockReason
+        self.deviceAddress = deviceAddress
     }
     public var displayName: String {
         switch (vendor.lowercased(), model.lowercased()) {

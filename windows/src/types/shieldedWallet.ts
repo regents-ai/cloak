@@ -79,7 +79,18 @@ export type PrivateAiFundQuoteResponseDto = Phase2Res<{
 }>;
 export interface PrivateAiFundExecuteRequestDto { quoteId: string; exactQuoteSha256: string; freshEphemeralAddress: string; isolatedTorCircuitId: string; }
 export interface PrivateAiFundExecuteResponseDto extends PrivateSwapExecuteResponseDto { freshEphemeralAddress: string; }
-export interface HardwareDeviceDto { deviceId: string; vendor: string; model: string; transport: string; firmwareVersion: string | null; appVersion: string | null; versionAllowed: boolean; versionVerified?: boolean; blockReason: string | null; }
+export interface HardwareDeviceDto {
+  deviceId: string;
+  vendor: string;
+  model: string;
+  transport: string;
+  firmwareVersion: string | null;
+  appVersion: string | null;
+  versionAllowed: boolean;
+  versionVerified?: boolean;
+  blockReason: string | null;
+  deviceAddress?: string | null;
+}
 export type HardwareDevicesResponseDto = StatusRes<{
   engineSupported: boolean; usbOnly: boolean; bluetoothBlocked: boolean; custodyModel: string; challengeMessage: string; derivationPath: string;
   minimumVersions: Record<"ledgerEthereumApp" | "ledgerNanoSPlus" | "ledgerNanoX" | "ledgerStax" | "ledgerFlex" | "trezorOne" | "trezorModelT" | "trezorSafe3" | "trezorSafe5", string>;
@@ -221,4 +232,19 @@ export interface HardwareSignTxResponseDto {
   verifiedSigner?: string | null;
   signatureHex?: string | null;
   disclosureSummary: string;
+}
+export interface AgentWalletProposalDto {
+  proposalId: string;
+  kind: "erc20_revoke" | "safe_exec" | "evm_call" | string;
+  chainId: number;
+  targetAddress: string;
+  spenderAddress?: string | null;
+  safeAddress?: string | null;
+  safeNonce?: number | null;
+  safeOperation?: number | null;
+  valueWei?: string | null;
+  calldataHex?: string | null;
+  summary?: string | null;
+  callerLabel?: string | null;
+  createdAt?: string | null;
 }

@@ -120,8 +120,12 @@ export function ClearSignReviewModal({
   });
   const disabledReason =
     baseDisabledReason ??
-    (signerMode === "usb_hardware" && !allowedUsbDevice
-      ? "Connect an allowed USB Ledger or Trezor device and click Rescan USB first."
+    (signerMode === "usb_hardware"
+      ? !allowedUsbDevice
+        ? "Connect an allowed USB Ledger or Trezor device and click Rescan USB first."
+        : !allowedUsbDevice.deviceAddress
+          ? "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address."
+          : null
       : null);
 
   const destination = preview.decoded.spenderOrRecipient ?? preview.decoded.target;
@@ -273,11 +277,30 @@ export function ClearSignReviewModal({
               )}
             </div>
             {signerMode === "usb_hardware" && (
-              <p className="text-[11.5px]">
-                {allowedUsbDevice
-                  ? `${allowedUsbDevice.vendor} ${allowedUsbDevice.model} ready (fw ${allowedUsbDevice.firmwareVersion ?? "verified"})`
-                  : usbDevices[0]?.blockReason ?? "No allowed USB Ledger or Trezor detected yet."}
-              </p>
+              <div className="space-y-1 text-[11.5px]">
+                <p>
+                  {allowedUsbDevice
+                    ? `${allowedUsbDevice.vendor} ${allowedUsbDevice.model} ready (fw ${allowedUsbDevice.firmwareVersion ?? "verified"})`
+                    : usbDevices[0]?.blockReason ?? "No allowed USB Ledger or Trezor detected yet."}
+                </p>
+                {allowedUsbDevice?.deviceAddress && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sec">Hardware signer</span>
+                    <span className="inline-flex items-center gap-1.5 font-mono-cloak">
+                      <span title={allowedUsbDevice.deviceAddress}>
+                        {shortShieldedAddress(allowedUsbDevice.deviceAddress)}
+                      </span>
+                      <button
+                        type="button"
+                        className="cloak-btn-secondary px-1.5 py-0.5 text-[11px]"
+                        onClick={() => onCopy(allowedUsbDevice.deviceAddress ?? "", "Hardware signer address")}
+                      >
+                        Copy
+                      </button>
+                    </span>
+                  </div>
+                )}
+              </div>
             )}
             <p className="font-mono-cloak">
               Chain {chainId} · Nonce {nonce} · Selector {preview.decoded.selectorHex}

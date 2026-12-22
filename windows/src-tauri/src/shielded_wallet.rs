@@ -1295,6 +1295,22 @@ pub async fn shielded_wallet_call(op: String, payload: Option<Value>, app: AppHa
                 w.run_offline_engine(rt, "Wallet signer preview", move |c| Ok(c.call_op(&op_name, &body, None)?)).await
             }
         }
+        "agentWalletProposals" => {
+            let dir = w.data_dir.clone();
+            let list = run_blocking("List wallet proposals", move || cloak_core::list_wallet_agent_proposals(&dir)).await?;
+            Ok(json!({ "proposals": list }))
+        }
+        "agentWalletProposalUpdate" => {
+            let dir = w.data_dir.clone();
+            let pid = p.get("proposalId").and_then(Value::as_str).unwrap_or("").to_owned();
+            let status = p.get("status").and_then(Value::as_str).unwrap_or("").to_owned();
+            let updated = run_blocking("Update wallet proposal", move || {
+                cloak_core::update_wallet_agent_proposal_status(&dir, &pid, &status)
+            })
+            .await?
+            .map_err(AppError::InvalidInput)?;
+            Ok(json!({ "updated": updated }))
+        }
         other => Err(AppError::InvalidInput(format!("Unknown Cloak Private Funds op '{other}'."))),
     }
 }

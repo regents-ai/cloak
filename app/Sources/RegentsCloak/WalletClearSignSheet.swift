@@ -74,8 +74,13 @@ struct WalletClearSignSheet: View {
         ) {
             return baseReason
         }
-        if signer == .usbHardware && allowedUSBDevice == nil {
-            return "Connect an allowed USB Ledger or Trezor device first."
+        if signer == .usbHardware {
+            guard let dev = allowedUSBDevice else {
+                return "Connect an allowed USB Ledger or Trezor device first."
+            }
+            if dev.deviceAddress?.isEmpty ?? true {
+                return "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address."
+            }
         }
         return nil
     }
@@ -266,6 +271,19 @@ struct WalletClearSignSheet: View {
                                 }
                                 .controlSize(.small)
                                 .disabled(scanningUSB || working)
+                            }
+                            if let hwAddr = allowedUSBDevice?.deviceAddress, !hwAddr.isEmpty {
+                                LabeledContent("Hardware signer") {
+                                    HStack(spacing: 6) {
+                                        Text(hwAddr)
+                                            .font(.caption2.monospaced())
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                            .help(hwAddr)
+                                        ShieldedCopyButton(text: hwAddr, sensitive: false, label: "Copy")
+                                            .fixedSize()
+                                    }
+                                }
                             }
                             if let dev = usbDevices.first, let reason = dev.blockReason, !dev.versionAllowed {
                                 Text(reason)

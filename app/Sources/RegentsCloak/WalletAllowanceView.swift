@@ -1,5 +1,6 @@
 import CloakChat
 import CloakControl
+import CloakFFI
 import SwiftUI
 
 /// Native macOS Signer & Local DeFi Hub (zero webview, zero mkcert):
@@ -47,6 +48,11 @@ struct WalletAllowanceView: View {
             case safeExec(SafeTxInputModel, SafeTxPreviewResponse)
         }
         let mode: Mode
+        let proposalId: String?
+        init(mode: Mode, proposalId: String? = nil) {
+            self.mode = mode
+            self.proposalId = proposalId
+        }
         var id: String {
             switch mode {
             case .allowanceRevoke(let r): r.preview.binding.localClearSigningDigestHex
@@ -56,9 +62,27 @@ struct WalletAllowanceView: View {
         }
     }
 
+    private struct AgentWalletProposal: Decodable, Identifiable, Equatable {
+        let proposalId: String
+        let kind: String
+        let chainId: UInt64
+        let targetAddress: String
+        let spenderAddress: String?
+        let safeAddress: String?
+        let safeNonce: UInt64?
+        let safeOperation: UInt8?
+        let valueWei: String?
+        let calldataHex: String?
+        let summary: String?
+        let callerLabel: String?
+        var id: String { proposalId }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var tab: ToolTab = .allowances
     @State private var allowances: [WalletAllowanceEntry] = []
+    @State private var agentProposals: [AgentWalletProposal] = []
+    @State private var proposalSeq = 0
     @State private var scanning = false
     @State private var scannedOnce = false
     @State private var scanSeq = 0
@@ -200,6 +224,9 @@ struct WalletAllowanceView: View {
         .sheet(item: $reviewItem) { item in
             reviewSheet(for: item)
         }
+        .task {
+            await loadAgentProposals()
+        }
     }
 
     @ViewBuilder
@@ -227,6 +254,39 @@ struct WalletAllowanceView: View {
 
     @ViewBuilder
     private var allowancesSections: some View {
+        if !agentProposals.isEmpty {
+            Section("Pending Agent Proposals") {
+                ForEach(agentProposals) { prop in
+                    AdaptiveSplitRow(alignment: .center, verticalSpacing: 6, minSpacer: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(prop.summary ?? "\(prop.kind) on Chain \(prop.chainId)")
+                                .font(.callout.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("\(prop.callerLabel ?? "Connected Agent") · \(prop.targetAddress)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    } trailing: {
+                        HStack(spacing: 6) {
+                            Button("Dismiss") {
+                                Task { await dismissAgentProposal(prop.proposalId) }
+                            }
+                            .controlSize(.small)
+                            .disabled(busyActionId != nil)
+                            Button(busyActionId == prop.proposalId ? "Preparing…" : "Review…") {
+                                Task { await reviewAgentProposal(prop) }
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.cloakProminent)
+                            .disabled(busyActionId != nil)
+                        }
+                    }
+                }
+            }
+        }
+
         Section {
             ResponsiveActionRow(alignment: .center, minWidth: 160, idealWidth: 200, hSpacing: 10, vSpacing: 6) {
                 Text("Check active ERC-20 spending approvals over Tor and broadcast exact zero-allowance revokes.")
@@ -501,7 +561,8 @@ struct WalletAllowanceView: View {
                     signer: signer,
                     usbDevice: usbDevice,
                     allowMainnet: allowMainnet,
-                    riskAck: riskAck
+                    riskAck: riskAck,
+                    proposalId: item.proposalId
                 )
             }
         case .defiEoa(let tx, let preview):
@@ -519,7 +580,8 @@ struct WalletAllowanceView: View {
                     signer: signer,
                     usbDevice: usbDevice,
                     allowMainnet: allowMainnet,
-                    riskAck: riskAck
+                    riskAck: riskAck,
+                    proposalId: item.proposalId
                 )
             }
         case .safeExec(let safeTx, let safePreview):
@@ -531,12 +593,15 @@ struct WalletAllowanceView: View {
                 dataHex: safeTx.dataHex
             )
             let previewAdapter = safePreview.asClearSignPreview(displayTx: displayTx)
+            let hasPasskeyAddr = !safePasskeySignerAddress
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
             WalletClearSignSheet(
                 tx: displayTx,
                 preview: previewAdapter,
                 isOffline: wallet.isTransportOffline,
                 isPreviewOnly: false,
-                initialSigner: .safeSecureEnclave,
+                initialSigner: hasPasskeyAddr ? .safeSecureEnclave : .eoaTouchID,
                 onScanUSBDevices: { await scanUSBHardwareDevices() }
             ) { signer, usbDevice, allowMainnet, riskAck in
                 try await handleSafeConfirm(
@@ -545,7 +610,8 @@ struct WalletAllowanceView: View {
                     signer: signer,
                     usbDevice: usbDevice,
                     allowMainnet: allowMainnet,
-                    riskAck: riskAck
+                    riskAck: riskAck,
+                    proposalId: item.proposalId
                 )
             }
         }
@@ -558,7 +624,8 @@ struct WalletAllowanceView: View {
         signer: WalletSignerMethod,
         usbDevice: HardwareDeviceInfo?,
         allowMainnet: Bool,
-        riskAck: Bool
+        riskAck: Bool,
+        proposalId: String? = nil
     ) async throws {
         switch signer {
         case .eoaTouchID:
@@ -573,6 +640,9 @@ struct WalletAllowanceView: View {
                 ? try await wallet.broadcastAllowanceRevoke(req)
                 : try await wallet.signAndBroadcastEip1559(req)
             setOutcome(status: resp.status, summary: resp.actionSummary, txHash: resp.txHash, viaTor: resp.routedViaTor)
+            if let proposalId {
+                await markAgentProposal(proposalId, status: "executed")
+            }
             if isRevoke && resp.status == "confirmed" {
                 await scanAllowances()
             }
@@ -580,8 +650,8 @@ struct WalletAllowanceView: View {
             guard let device = usbDevice, device.versionAllowed else {
                 throw WalletToolError.noAllowedHardwareDevice
             }
-            guard let publicAddress = wallet.openedPublicAddress else {
-                throw WalletToolError.missingPublicAddress
+            guard let hwAddress = device.deviceAddress, !hwAddress.isEmpty else {
+                throw WalletToolError.missingHardwareAddress
             }
             let hwResp = try await wallet.hardwareSignTx(
                 HardwareSignTxRequest(
@@ -591,7 +661,7 @@ struct WalletAllowanceView: View {
                     firmwareVersion: device.firmwareVersion,
                     appVersion: device.appVersion,
                     accountIndex: 0,
-                    deviceAddress: publicAddress,
+                    deviceAddress: hwAddress,
                     binding: preview.binding,
                     tx: tx,
                     deviceId: device.deviceId,
@@ -615,6 +685,9 @@ struct WalletAllowanceView: View {
                     ? try await wallet.broadcastAllowanceRevoke(req)
                     : try await wallet.signAndBroadcastEip1559(req)
                 setOutcome(status: resp.status, summary: resp.actionSummary, txHash: resp.txHash, viaTor: resp.routedViaTor)
+                if let proposalId {
+                    await markAgentProposal(proposalId, status: "executed")
+                }
                 if isRevoke && resp.status == "confirmed" {
                     await scanAllowances()
                 }
@@ -639,15 +712,19 @@ struct WalletAllowanceView: View {
         signer: WalletSignerMethod,
         usbDevice: HardwareDeviceInfo?,
         allowMainnet: Bool,
-        riskAck: Bool
+        riskAck: Bool,
+        proposalId: String? = nil
     ) async throws {
-        var signatures: [SafeSignatureInputModel] = [.localWallet]
-        if signer == .usbHardware {
+        let signatures: [SafeSignatureInputModel]
+        switch signer {
+        case .eoaTouchID:
+            signatures = [.localWallet]
+        case .usbHardware:
             guard let device = usbDevice, device.versionAllowed else {
                 throw WalletToolError.noAllowedHardwareDevice
             }
-            guard let publicAddress = wallet.openedPublicAddress else {
-                throw WalletToolError.missingPublicAddress
+            guard let hwAddress = device.deviceAddress, !hwAddress.isEmpty else {
+                throw WalletToolError.missingHardwareAddress
             }
             let hwResp = try await wallet.hardwareSignTx(
                 HardwareSignTxRequest(
@@ -657,7 +734,7 @@ struct WalletAllowanceView: View {
                     firmwareVersion: device.firmwareVersion,
                     appVersion: device.appVersion,
                     accountIndex: 0,
-                    deviceAddress: publicAddress,
+                    deviceAddress: hwAddress,
                     binding: safePreview.binding,
                     safeTx: safeTx,
                     deviceId: device.deviceId,
@@ -680,15 +757,16 @@ struct WalletAllowanceView: View {
                 )
                 return
             }
-        } else if signer == .safeSecureEnclave {
+        case .safeSecureEnclave:
             let passkeySigner = safePasskeySignerAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !passkeySigner.isEmpty {
-                let assertion = try ShieldedSecureEnclaveWrapper.signSafeTxHashWithPasskey(
-                    safeTxHashHex: safePreview.safeTxHashHex
-                )
-                passkeyStatus = ShieldedSecureEnclaveWrapper.safePasskeyStatus()
-                signatures = [.contractEip1271(signer: passkeySigner, signatureDataHex: assertion.signatureDataHex)]
+            guard EthereumAddressValidator.isValidAddress(passkeySigner) else {
+                throw WalletToolError.missingPasskeySignerAddress
             }
+            let assertion = try ShieldedSecureEnclaveWrapper.signSafeTxHashWithPasskey(
+                safeTxHashHex: safePreview.safeTxHashHex
+            )
+            passkeyStatus = ShieldedSecureEnclaveWrapper.safePasskeyStatus()
+            signatures = [.contractEip1271(signer: passkeySigner, signatureDataHex: assertion.signatureDataHex)]
         }
         let resp = try await wallet.executeSafeTx(
             SafeTxExecuteRequest(
@@ -701,6 +779,9 @@ struct WalletAllowanceView: View {
             )
         )
         setOutcome(status: resp.status, summary: resp.actionSummary, txHash: resp.txHash, viaTor: resp.routedViaTor)
+        if let proposalId {
+            await markAgentProposal(proposalId, status: "executed")
+        }
     }
 
     private func setOutcome(status: String, summary: String, txHash: String, viaTor: Bool) {
@@ -717,15 +798,18 @@ struct WalletAllowanceView: View {
 
     private enum WalletToolError: LocalizedError {
         case noAllowedHardwareDevice
-        case missingPublicAddress
+        case missingHardwareAddress
+        case missingPasskeySignerAddress
         case useSafeTab
 
         var errorDescription: String? {
             switch self {
             case .noAllowedHardwareDevice:
                 "Connect an allowed USB Ledger or Trezor device first."
-            case .missingPublicAddress:
-                "Open a spend-capable wallet first."
+            case .missingHardwareAddress:
+                "Unlock your USB device and open the Ethereum app so Cloak can verify its hardware signer address."
+            case .missingPasskeySignerAddress:
+                "Enter a valid SafeWebAuthnSigner contract address (0x…) in Safe Vault, or choose Touch ID (This Mac) for EOA Safe signing."
             case .useSafeTab:
                 "Enable Safe Vault mode in the Safe Vault tab to build and execute a Safe transaction."
             }
@@ -778,6 +862,93 @@ struct WalletAllowanceView: View {
         guard !token.isEmpty, !spender.isEmpty else { return }
         let target = WalletAllowanceTargetSpec(token: token, spender: spender, spenderLabel: "Custom Spender")
         await scanAllowances(targets: [target])
+    }
+
+    private func loadAgentProposals() async {
+        struct ListReq: Encodable, Sendable {
+            let dataDir: String
+        }
+        struct ListRes: Decodable, Sendable {
+            let proposals: [AgentWalletProposal]
+        }
+        proposalSeq += 1
+        let seq = proposalSeq
+        let req = ListReq(dataDir: Launch.layout.support.path)
+        let res: ListRes? = try? await CloakFFI.invokeDetached("app_platform.wallet_proposals_list", params: req)
+        guard proposalSeq == seq else { return }
+        agentProposals = res?.proposals ?? []
+    }
+
+    private func markAgentProposal(_ proposalId: String, status: String) async {
+        struct UpdateReq: Encodable, Sendable {
+            let dataDir: String
+            let proposalId: String
+            let status: String
+        }
+        struct UpdateRes: Decodable, Sendable {
+            let updated: Bool
+        }
+        let req = UpdateReq(dataDir: Launch.layout.support.path, proposalId: proposalId, status: status)
+        let _: UpdateRes? = try? await CloakFFI.invokeDetached("app_platform.wallet_proposal_update", params: req)
+        await loadAgentProposals()
+    }
+
+    private func dismissAgentProposal(_ proposalId: String) async {
+        busyActionId = proposalId
+        defer { busyActionId = nil }
+        await markAgentProposal(proposalId, status: "dismissed")
+    }
+
+    private func reviewAgentProposal(_ prop: AgentWalletProposal) async {
+        guard prop.chainId == wallet.network.chainId else {
+            errorMessage = "Switch your wallet network to Chain \(prop.chainId) before reviewing this proposal."
+            return
+        }
+        busyActionId = prop.proposalId
+        errorMessage = nil
+        defer { busyActionId = nil }
+        do {
+            if prop.kind == "erc20_revoke", let spender = prop.spenderAddress {
+                let built = try await wallet.buildAllowanceRevoke(
+                    token: prop.targetAddress,
+                    spender: spender,
+                    simulate: canRunNetworkChecks,
+                    populateLiveParams: canRunNetworkChecks
+                )
+                reviewItem = ReviewSheetItem(mode: .allowanceRevoke(built), proposalId: prop.proposalId)
+            } else if prop.kind == "safe_exec", let safeAddr = prop.safeAddress {
+                let stx = SafeTxInputModel(
+                    chainId: prop.chainId,
+                    safeAddress: safeAddr,
+                    to: prop.targetAddress,
+                    valueWei: prop.valueWei ?? "0",
+                    dataHex: prop.calldataHex ?? "0x",
+                    operation: prop.safeOperation ?? 0,
+                    nonce: prop.safeNonce ?? 0
+                )
+                let preview = try await wallet.previewSafeTx(SafeTxPreviewRequest(safeTx: stx))
+                reviewItem = ReviewSheetItem(mode: .safeExec(stx, preview), proposalId: prop.proposalId)
+            } else {
+                let tx = ClearSignUnsignedTx(
+                    chainId: prop.chainId,
+                    nonce: 0,
+                    to: prop.targetAddress,
+                    valueWei: prop.valueWei ?? "0",
+                    dataHex: prop.calldataHex ?? "0x",
+                    from: wallet.openedPublicAddress
+                )
+                let preview = try await wallet.previewClearSign(
+                    ClearSignPreviewRequest(
+                        tx: tx,
+                        simulate: canRunNetworkChecks,
+                        securityProfile: wallet.securityProfile.rawValue
+                    )
+                )
+                reviewItem = ReviewSheetItem(mode: .defiEoa(tx, preview), proposalId: prop.proposalId)
+            }
+        } catch {
+            errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+        }
     }
 
     private func prepareRevoke(_ entry: WalletAllowanceEntry) async {
