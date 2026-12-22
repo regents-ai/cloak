@@ -1355,10 +1355,18 @@ mod windows_native_shell {
         let hinst = unsafe { GetModuleHandleW(ptr::null()) };
         let seq = CLASS_SEQ.fetch_add(1, Ordering::Relaxed);
         let class_name = to_wide_z(&format!("CloakTrayWnd_{}_{seq}", std::process::id()));
-        let mut wc: WndClassW = unsafe { std::mem::zeroed() };
-        wc._lpfn_wnd_proc = tray_wnd_proc;
-        wc._h_instance = hinst;
-        wc._lpsz_class_name = class_name.as_ptr();
+        let wc = WndClassW {
+            _style: 0,
+            _lpfn_wnd_proc: tray_wnd_proc,
+            _cb_cls_extra: 0,
+            _cb_wnd_extra: 0,
+            _h_instance: hinst,
+            _h_icon: ptr::null_mut(),
+            _h_cursor: ptr::null_mut(),
+            _hbr_background: ptr::null_mut(),
+            _lpsz_menu_name: ptr::null(),
+            _lpsz_class_name: class_name.as_ptr(),
+        };
         if unsafe { RegisterClassW(&wc) } == 0 {
             let _ = ready_tx.send(Err("Win32 RegisterClassW failed for tray window.".into()));
             return;

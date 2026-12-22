@@ -727,47 +727,47 @@ mod backend {
     use std::ffi::c_void;
     use std::ptr;
 
-    type NCRYPT_PROV_HANDLE = usize;
-    type NCRYPT_KEY_HANDLE = usize;
-    type SECURITY_STATUS = i32;
+    type NCryptProviderHandle = usize;
+    type NCryptKeyHandle = usize;
+    type SecurityStatus = i32;
 
-    const ERROR_SUCCESS: SECURITY_STATUS = 0;
+    const ERROR_SUCCESS: SecurityStatus = 0;
 
     #[link(name = "ncrypt")]
     unsafe extern "system" {
         fn NCryptOpenStorageProvider(
-            ph_provider: *mut NCRYPT_PROV_HANDLE,
+            ph_provider: *mut NCryptProviderHandle,
             psz_provider_name: *const u16,
             dw_flags: u32,
-        ) -> SECURITY_STATUS;
+        ) -> SecurityStatus;
         fn NCryptOpenKey(
-            h_provider: NCRYPT_PROV_HANDLE,
-            ph_key: *mut NCRYPT_KEY_HANDLE,
+            h_provider: NCryptProviderHandle,
+            ph_key: *mut NCryptKeyHandle,
             psz_key_name: *const u16,
             dw_legacy_key_spec: u32,
             dw_flags: u32,
-        ) -> SECURITY_STATUS;
+        ) -> SecurityStatus;
         fn NCryptCreatePersistedKey(
-            h_provider: NCRYPT_PROV_HANDLE,
-            ph_key: *mut NCRYPT_KEY_HANDLE,
+            h_provider: NCryptProviderHandle,
+            ph_key: *mut NCryptKeyHandle,
             psz_alg_id: *const u16,
             psz_key_name: *const u16,
             dw_legacy_key_spec: u32,
             dw_flags: u32,
-        ) -> SECURITY_STATUS;
-        fn NCryptFinalizeKey(h_key: NCRYPT_KEY_HANDLE, dw_flags: u32) -> SECURITY_STATUS;
+        ) -> SecurityStatus;
+        fn NCryptFinalizeKey(h_key: NCryptKeyHandle, dw_flags: u32) -> SecurityStatus;
         fn NCryptExportKey(
-            h_key: NCRYPT_KEY_HANDLE,
-            h_export_key: NCRYPT_KEY_HANDLE,
+            h_key: NCryptKeyHandle,
+            h_export_key: NCryptKeyHandle,
             psz_blob_type: *const u16,
             p_param_list: *const c_void,
             pb_output: *mut u8,
             cb_output: u32,
             pcb_result: *mut u32,
             dw_flags: u32,
-        ) -> SECURITY_STATUS;
+        ) -> SecurityStatus;
         fn NCryptSignHash(
-            h_key: NCRYPT_KEY_HANDLE,
+            h_key: NCryptKeyHandle,
             p_padding_info: *const c_void,
             pb_hash_value: *const u8,
             cb_hash_value: u32,
@@ -775,17 +775,17 @@ mod backend {
             cb_signature: u32,
             pcb_result: *mut u32,
             dw_flags: u32,
-        ) -> SECURITY_STATUS;
-        fn NCryptFreeObject(h_object: usize) -> SECURITY_STATUS;
+        ) -> SecurityStatus;
+        fn NCryptFreeObject(h_object: usize) -> SecurityStatus;
     }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn open_provider() -> Result<(NCRYPT_PROV_HANDLE, bool), PlatformError> {
+    fn open_provider() -> Result<(NCryptProviderHandle, bool), PlatformError> {
         let tpm = wide("Microsoft Platform Crypto Provider");
-        let mut h: NCRYPT_PROV_HANDLE = 0;
+        let mut h: NCryptProviderHandle = 0;
         if unsafe { NCryptOpenStorageProvider(&raw mut h, tpm.as_ptr(), 0) } == ERROR_SUCCESS {
             return Ok((h, true));
         }
@@ -798,7 +798,7 @@ mod backend {
         ))
     }
 
-    fn export_pubkey_xy(key: NCRYPT_KEY_HANDLE) -> Result<([u8; 32], [u8; 32]), PlatformError> {
+    fn export_pubkey_xy(key: NCryptKeyHandle) -> Result<([u8; 32], [u8; 32]), PlatformError> {
         let blob_type = wide("ECCPUBLICBLOB");
         let mut needed = 0u32;
         let rc1 = unsafe {
@@ -858,7 +858,7 @@ mod backend {
             };
         };
         let key_w = wide(tag);
-        let mut key: NCRYPT_KEY_HANDLE = 0;
+        let mut key: NCryptKeyHandle = 0;
         let opened =
             unsafe { NCryptOpenKey(prov, &raw mut key, key_w.as_ptr(), 0, 0) } == ERROR_SUCCESS;
         let xy = if opened {
@@ -902,7 +902,7 @@ mod backend {
     pub(super) fn ensure_key(tag: &str) -> Result<SafePasskeyStatus, PlatformError> {
         let (prov, tpm) = open_provider()?;
         let key_w = wide(tag);
-        let mut key: NCRYPT_KEY_HANDLE = 0;
+        let mut key: NCryptKeyHandle = 0;
         if unsafe { NCryptOpenKey(prov, &raw mut key, key_w.as_ptr(), 0, 0) } != ERROR_SUCCESS {
             let alg = wide("ECDSA_P256");
             if unsafe {
@@ -953,7 +953,7 @@ mod backend {
     ) -> Result<SafeWebAuthnAssertion, PlatformError> {
         let (prov, tpm) = open_provider()?;
         let key_w = wide(tag);
-        let mut key: NCRYPT_KEY_HANDLE = 0;
+        let mut key: NCryptKeyHandle = 0;
         if unsafe { NCryptOpenKey(prov, &raw mut key, key_w.as_ptr(), 0, 0) } != ERROR_SUCCESS {
             unsafe { NCryptFreeObject(prov) };
             return Err(PlatformError::Unavailable(

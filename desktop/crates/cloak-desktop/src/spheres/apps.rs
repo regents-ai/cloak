@@ -879,11 +879,7 @@ impl WorkspaceWindow {
                 .lock_reason
                 .clone()
                 .unwrap_or_else(|| "Locked. Re-authenticate to inspect details.".into());
-            let lbl = Format::pick(
-                sess.os_auth_in_progress,
-                "Authenticating…",
-                "Re-authenticate (Fresh Snapshot)",
-            );
+            let lbl = Format::pick(sess.os_auth_in_progress, "Authenticating…", "Unlock Cloak");
             cards.push(
                 UiSurface::card("wallet-locked-card", cx)
                     .child(UiSurface::heading_sm("Wallet review locked"))

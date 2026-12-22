@@ -6,9 +6,9 @@ use super::schema::{LiveLoadState, PlatformSupportKind, WORK_TAB_SPECS, WorkTabI
 use super::state::{Cx, WorkWorkbenchView};
 use crate::state::{AppSession, gallery};
 use cloak_ui_kit::{
-    Btn, Format, GalleryGrid, MetricStrip, NoticeTone, PostureBanner, Row, UiSurface,
+    Btn, Format, GalleryGrid, MetricStrip, NoticeTone, PostureBanner, Row, StatusPill, UiSurface,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -89,28 +89,19 @@ impl WorkWorkbenchView {
 
     fn render_overview_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
         let caps = self.service.platform_capabilities();
-        let pend: usize = WorkTabId::ALL
-            .iter()
-            .map(|&t| self.pending_reconcile_count(t, cx))
-            .sum();
+        let mac_host = is_apple_silicon_host(&caps);
+        let pend: usize = if s.locked {
+            0
+        } else {
+            WorkTabId::ALL
+                .iter()
+                .map(|&t| self.pending_reconcile_count(t, cx))
+                .sum()
+        };
         let integrations = WORK_TAB_SPECS
             .iter()
             .filter(|x| x.id != WorkTabId::Overview);
         let total = integrations.clone().count();
-        let shared = integrations
-            .clone()
-            .filter(|x| x.support == PlatformSupportKind::CrossPlatform)
-            .count();
-        let (pv, ps) = match self.read_only_pearl_spend() {
-            Some((sp, cap)) => (
-                Format::usd_micros(sp.effective_today_micro_usd),
-                format!("of {} UTC cap", Format::usd_micros(cap)),
-            ),
-            None => (
-                "Not loaded".into(),
-                "Open Pearl to inspect durable spend".into(),
-            ),
-        };
         let pins = self
             .workspace
             .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
@@ -118,18 +109,12 @@ impl WorkWorkbenchView {
         let query = self.filter_query.trim().to_lowercase();
         let mut cards: Vec<_> = integrations
             .filter_map(|sp| {
-                let support = match sp.support {
-                    PlatformSupportKind::CrossPlatform => "3-OS",
-                    PlatformSupportKind::MacOsAppleSiliconHostOnly => "macOS Host",
-                    PlatformSupportKind::ClientAllOsHostMacSilicon => "3-OS / MLX",
-                };
                 let hay = [
                     sp.label,
                     sp.slug,
                     sp.subtitle,
                     sp.category.label(),
                     sp.mcp_domain,
-                    support,
                 ];
                 if !query.is_empty() && !hay.iter().any(|f| f.to_lowercase().contains(&query)) {
                     return None;
@@ -139,20 +124,26 @@ impl WorkWorkbenchView {
                 } else {
                     format!("work.{}", sp.slug)
                 };
-                Some((sp, key, support))
+                Some((sp, key))
             })
             .collect();
-        cards.sort_by_key(|(_, key, _)| !pins.contains(key));
+        cards.sort_by_key(|(_, key)| !pins.contains(key));
         let shown = cards.len();
         let quick = GalleryGrid {
             id: "work-quick-launch",
-            min: 230.,
+            min: 220.,
             max: 420.,
             gap: 12.,
             cards: cards
                 .into_iter()
-                .map(|(sp, key, support)| {
+                .map(|(sp, key)| {
                     let tgt = sp.id;
+                    let tab_pend = if s.locked {
+                        0
+                    } else {
+                        self.pending_reconcile_count(tgt, cx)
+                    };
+                    let is_live = self.is_work_tab_live_running(tgt, s, cx);
                     let (card, actions) = gallery::card(
                         UiSurface::card(format!("work-card-{}", sp.slug), cx),
                         self.workspace.clone(),
@@ -162,18 +153,35 @@ impl WorkWorkbenchView {
                         cx,
                         move |this, w, cx| this.select_tab(tgt, w, cx),
                     );
+                    let status = if tab_pend > 0 {
+                        StatusPill::label(
+                            format!("{tab_pend} pending"),
+                            NoticeTone::SecurityOrange,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else if is_live {
+                        StatusPill::label("Running", NoticeTone::LiveGreen, cx).into_any_element()
+                    } else if sp.support == PlatformSupportKind::MacOsAppleSiliconHostOnly
+                        && !mac_host
+                    {
+                        UiSurface::quiet("macOS only", cx).into_any_element()
+                    } else {
+                        div().into_any_element()
+                    };
                     card.child(
                         h_flex()
-                            .gap_2()
+                            .gap_3()
+                            .items_center()
                             .min_w_0()
-                            .child(super::shell::work_tab_mark(tgt, 24., cx))
+                            .child(super::shell::work_tab_mark(tgt, 56., cx))
                             .child(
-                                UiSurface::section_header(
-                                    sp.label,
-                                    Some(sp.category.label().into()),
-                                    cx,
-                                )
-                                .flex_1(),
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(UiSurface::heading_sm(sp.label).truncate())
+                                    .child(UiSurface::quiet(sp.category.label(), cx)),
                             ),
                     )
                     .child(UiSurface::quiet(sp.subtitle, cx))
@@ -181,46 +189,20 @@ impl WorkWorkbenchView {
                         UiSurface::bar()
                             .mt_auto()
                             .justify_between()
-                            .child(UiSurface::quiet(support, cx))
+                            .gap_2()
+                            .child(status)
                             .child(actions),
                     )
                 })
                 .collect(),
         };
-        let plat_s = Format::pick(
-            is_apple_silicon_host(&caps),
-            "MLX & Darkbloom host capable",
-            "Shared Work routes active",
-        );
-        let summary = MetricStrip::tuples(
-            [
-                count_metric(
-                    "Work Integrations",
-                    total,
-                    format!("{shared} portable across 3 OSes"),
-                ),
-                count_metric("Pending Reconcile", pend, "Checked before new writes"),
-                (
-                    "Host Platform",
-                    format!("{}/{}", caps.os, caps.arch),
-                    plat_s.into(),
-                ),
-                ("Pearl Daily Spend", pv, ps),
-            ],
-            cx,
-        );
         let title = if query.is_empty() {
-            "Quick Launch".to_owned()
+            "Work & Earn".to_owned()
         } else {
-            format!("Quick Launch · {shown} of {total}")
+            format!("Work & Earn · {shown} of {total}")
         };
-        let hdr_s = format!(
-            "Policy epoch {} · All tabs follow Settings posture.",
-            s.policy_epoch
-        );
-        let heatmap = self.render_overview_heatmap(s, cx);
         let gallery = UiSurface::col()
-            .child(UiSurface::section_header(title, Some(hdr_s.into()), cx))
+            .child(UiSurface::section_header(title, None, cx))
             .when(shown == 0, |el| {
                 el.child(UiSurface::quiet(
                     "No matching integrations. Try a name or category.",
@@ -228,17 +210,32 @@ impl WorkWorkbenchView {
                 ))
             })
             .when(shown > 0, |el| el.child(quick));
-        if query.is_empty() {
-            UiSurface::col()
-                .child(summary)
-                .child(heatmap)
-                .child(gallery)
-        } else {
-            UiSurface::col()
-                .child(gallery)
-                .child(heatmap)
-                .child(summary)
+
+        let mut activity = Vec::new();
+        if pend > 0 {
+            activity.push(count_metric(
+                "Needs Review",
+                pend,
+                Format::plural(pend, "pending item", "pending items"),
+            ));
         }
+        if !s.locked
+            && let Some((sp, cap)) = self.read_only_pearl_spend()
+            && sp.effective_today_micro_usd > 0
+        {
+            activity.push((
+                "Pearl Today",
+                Format::usd_micros(sp.effective_today_micro_usd),
+                format!("of {} cap", Format::usd_micros(cap)),
+            ));
+        }
+        let heatmap = self.render_overview_heatmap(s, cx);
+        UiSurface::col()
+            .child(gallery)
+            .when(!activity.is_empty(), |col| {
+                col.child(MetricStrip::tuples(activity, cx))
+            })
+            .children(heatmap)
     }
 
     fn render_malibu_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {

@@ -4,6 +4,10 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Fixed a crash when the first local answer finished. Chat now groups tools, model details and conversation actions in menus.
+- Browse Cloud providers offline and find larger icons in Private, Work and Regents. Settings search now matches Color and Colour.
+- Fixed Windows tray initialization and corrected the Tor status shown to local clients.
+
 - Leaving Private clears sensitive details and lets you keep using Cloak. Lock still protects the entire app.
 - Yukon asks you to verify the submission you reviewed. Antseed keeps memory reserved until its worker stops.
 - The desktop can now run with or without the Private, Work, local sharing, notebook and Regents packs.

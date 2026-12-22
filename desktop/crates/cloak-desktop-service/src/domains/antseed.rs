@@ -109,7 +109,6 @@ mod enabled {
     const MAX_LOG_LINES: usize = 40;
 
     struct ManagedAntseedProcess {
-        pid: u32,
         child: Child,
         job: Option<ProcessJobObject>,
         require_verifier: bool,
@@ -122,9 +121,9 @@ mod enabled {
 
         fn stop_gracefully(&mut self) -> bool {
             #[cfg(unix)]
-            if self.pid > 1 && self.pid <= i32::MAX as u32 {
+            if let Ok(pid @ 2..) = libc::pid_t::try_from(self.child.id()) {
                 unsafe {
-                    let _ = libc::kill(self.pid as libc::pid_t, libc::SIGTERM);
+                    let _ = libc::kill(pid, libc::SIGTERM);
                 }
             }
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -281,7 +280,6 @@ mod enabled {
             pipe_logs("antseed-stderr", s, logs);
         }
         Ok(ManagedAntseedProcess {
-            pid,
             child,
             job,
             require_verifier: args.contains(&"--require-verifier"),

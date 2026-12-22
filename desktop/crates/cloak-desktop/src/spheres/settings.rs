@@ -37,7 +37,7 @@ use cloak_ui_kit::{
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -724,24 +724,24 @@ impl WorkspaceWindow {
                     .child(detail_inner),
             );
 
-        let top = if detached { 60. } else { 12. };
-        let gap = ((f32::from(window.viewport_size().height) - top - 414.) / 3.).clamp(12., 32.);
-        let (nav_items, index) = self.render_tab_nav(active_tab, &query, narrow, gap, cx);
-        let nav = window.use_keyed_state("settings-tab-position", cx, |_, _| {
-            (ScrollHandle::new(), std::cell::Cell::new(None))
-        });
-        let (tabs, last) = nav.read(cx);
-        let pos = Some((index, narrow, window.viewport_size()));
-        if last.replace(pos) != pos {
-            tabs.scroll_to_item(index);
-        }
-        let tabs = tabs.clone();
         let root = div()
             .id("settings-sphere-surface")
             .track_focus(&focus)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if k.key == "escape"
+                    && !k.modifiers.platform
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && !k.modifiers.shift
+                    && this.clear_settings_search(window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if this.update_settings_both(cx, |ui, prefs| ui.handle_key_down(ev, prefs)) {
                     cx.stop_propagation();
@@ -766,21 +766,46 @@ impl WorkspaceWindow {
             }));
 
         if narrow {
-            let hdr = col(8.)
-                .flex_shrink_0()
-                .p_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(search_box)
-                .child(SectionTabs::horizontal_scroll(
-                    h_flex()
-                        .id("settings-tabs-scroll")
-                        .w_full()
-                        .min_w_0()
-                        .gap_1()
-                        .track_scroll(&tabs)
-                        .children(nav_items),
-                ));
+            let avail_w = if narrow_preview {
+                px(320.)
+            } else {
+                window.viewport_size().width
+            } - px(16.);
+            let tab_items = SIDEBAR_GROUPS
+                .iter()
+                .flat_map(|g| g.iter().copied())
+                .map(|tab| {
+                    let meta = tab_meta(tab);
+                    let (icon, ..) = BrandMark::settings_squircle_spec(meta.id);
+                    (tab, meta.id, meta.title.into(), Some(icon))
+                });
+            let tab_picker = SectionTabs::segmented(
+                tab_items,
+                query.trim().is_empty().then_some(active_tab),
+                avail_w,
+                window,
+                cx,
+                cx.listener(|t, tab: &SettingsTab, _, cx| {
+                    t.update_settings_ui(cx, |s| s.select_tab(*tab));
+                }),
+            );
+            let hdr = if narrow_preview || window.viewport_size().width < px(420.) {
+                col(8.)
+                    .child(search_box)
+                    .child(h_flex().w_full().min_w_0().items_center().child(tab_picker))
+            } else {
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_shrink_0().child(tab_picker))
+                    .child(div().flex_1().min_w_0().child(search_box))
+            }
+            .flex_shrink_0()
+            .p_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
             return root.child(
                 col(0.)
                     .h_full()
@@ -789,6 +814,18 @@ impl WorkspaceWindow {
                     .child(detail_pane),
             );
         }
+        let top = if detached { 60. } else { 12. };
+        let gap = ((f32::from(window.viewport_size().height) - top - 414.) / 3.).clamp(12., 32.);
+        let (nav_items, index) = self.render_tab_nav(active_tab, &query, gap, cx);
+        let nav = window.use_keyed_state("settings-tab-position", cx, |_, _| {
+            (ScrollHandle::new(), std::cell::Cell::new(None))
+        });
+        let (tabs, last) = nav.read(cx);
+        let pos = Some((index, window.viewport_size()));
+        if last.replace(pos) != pos {
+            tabs.scroll_to_item(index);
+        }
+        let tabs = tabs.clone();
         let crown = div()
             .size(px(28.))
             .flex_shrink_0()
@@ -842,17 +879,50 @@ impl WorkspaceWindow {
         root.child(h_flex().size_full().child(sidebar).child(detail_pane))
     }
 
+    fn clear_settings_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (has_draft, search_inp, rec, focus) = {
+            let st = self.settings_entry(cx).0;
+            (
+                !st.draft(SettingsInputField::Search).is_empty(),
+                st.inputs
+                    .as_ref()
+                    .map(|a| a[SettingsInputField::Search.idx()].clone()),
+                st.recording_shortcut_id.is_some(),
+                st.focus_handle.clone(),
+            )
+        };
+        if rec || window.has_active_dialog(cx) {
+            return false;
+        }
+        let (composing, has_input) = search_inp.as_ref().map_or((false, false), |inp| {
+            let s = inp.read(cx);
+            (s.is_composing(), !s.value().is_empty())
+        });
+        if composing || (!has_draft && !has_input) {
+            return false;
+        }
+        self.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search));
+        if let Some(inp) = search_inp {
+            if !inp.read(cx).value().is_empty() {
+                inp.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            if inp.focus_handle(cx).is_focused(window) {
+                window.focus(&focus, cx);
+            }
+        }
+        true
+    }
+
     fn render_tab_nav(
         &self,
         active: SettingsTab,
         query: &str,
-        compact: bool,
         gap: f32,
         cx: &mut Context<Self>,
     ) -> (Vec<AnyElement>, usize) {
         let (mut items, mut index) = (Vec::new(), 0);
         for (g, group) in SIDEBAR_GROUPS.iter().enumerate() {
-            if !compact && g > 0 {
+            if g > 0 {
                 items.push(div().h(px(gap)).flex_shrink_0().into_any_element());
             }
             for &tab in *group {
@@ -862,46 +932,15 @@ impl WorkspaceWindow {
                 let meta = tab_meta(tab);
                 let sel = query.trim().is_empty() && active == tab;
                 let (ic, top, bot) = BrandMark::settings_squircle_spec(meta.id);
-                let sq = BrandMark::squircle(ic, top, bot, if compact { 18. } else { 22. });
+                let sq = BrandMark::squircle(ic, top, bot, 22.);
                 let click =
                     cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.select_tab(tab)));
-                let el = if !compact {
-                    NavRow::new(meta.id, meta.title, click)
-                        .icon(sq)
-                        .selected(sel)
-                        .tooltip(meta.subtitle)
-                        .render(cx)
-                        .into_any_element()
-                } else {
-                    Button::new(meta.id)
-                        .ghost()
-                        .p_0()
-                        .flex_shrink_0()
-                        .h(px(32.))
-                        .rounded(px(9.))
-                        .aria_selected(sel)
-                        .accessibility_id(meta.id)
-                        .accessibility_label(meta.title)
-                        .tooltip(meta.subtitle)
-                        .when(sel, |el| el.bg(cx.theme().list_active))
-                        .on_click(click)
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .px(px(6.))
-                                .items_center()
-                                .gap(px(9.))
-                                .child(sq)
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(12.))
-                                        .text_color(cx.theme().foreground)
-                                        .child(meta.title),
-                                ),
-                        )
-                        .into_any_element()
-                };
+                let el = NavRow::new(meta.id, meta.title, click)
+                    .icon(sq)
+                    .selected(sel)
+                    .tooltip(meta.subtitle)
+                    .render(cx)
+                    .into_any_element();
                 items.push(el);
             }
         }
@@ -934,10 +973,13 @@ impl WorkspaceWindow {
                 "No settings matched \"{}\". Try Tor, updates, spend, shortcuts, Swarm, zkAPI, Privacy Pools, or proofs.",
                 query.trim()
             );
-            let clear = Btn::v_ghost(
+            let clear = Btn::v_win_act(
                 "settings-search-results-clear",
                 "Clear Search",
-                |t, cx| t.update_settings_ui(cx, |s| s.clear_draft(SettingsInputField::Search)),
+                Btn::Ghost,
+                |t, w, cx| {
+                    let _ = t.clear_settings_search(w, cx);
+                },
                 cx,
             );
             return EmptyState::new("settings-search-results-empty", "No Matching Settings", msg)
@@ -1042,16 +1084,24 @@ impl WorkspaceWindow {
         f: impl FnOnce(&mut SettingsUiState, &mut PersistedSettings) -> (R, bool),
     ) -> (R, bool) {
         let db = self.service.db_path();
-        let prev = SettingsGlobal::ensure(&self.window_id, &db, cx)
-            .1
-            .save_chat_history;
+        let (prev_save, prev_hidden) = {
+            let p = SettingsGlobal::ensure(&self.window_id, &db, cx).1;
+            (p.save_chat_history, p.hidden_spheres.clone())
+        };
         let out = SettingsGlobal::mutate_both_checked(&self.window_id, &db, cx, f);
         if out.1 {
-            let next = SettingsGlobal::ensure(&self.window_id, &db, cx)
-                .1
-                .save_chat_history;
-            if next != prev {
-                let _ = self.service.workspace_set_default_save_history(next);
+            let (next_save, next_hidden) = {
+                let p = SettingsGlobal::ensure(&self.window_id, &db, cx).1;
+                (p.save_chat_history, p.hidden_spheres.clone())
+            };
+            if next_save != prev_save {
+                let _ = self.service.workspace_set_default_save_history(next_save);
+            }
+            if next_hidden != prev_hidden {
+                let weak = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |ws, cx| ws.sync_command_wheel_visibility(cx));
+                });
             }
         }
         cx.notify();

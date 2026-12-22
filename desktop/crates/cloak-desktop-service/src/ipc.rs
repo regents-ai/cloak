@@ -225,7 +225,7 @@ fn build_status_payload(svc: &DesktopService) -> IpcStatusPayload {
         security_profile: wire_to_profile(&g.meta.security_profile),
         apps_paused: g.meta.apps_paused,
         offline_session_enforced: g.meta.offline_session_enforced,
-        tor_available: g.meta.tor_available,
+        tor_available: door.cover_traffic.tor_available,
         service_generation: g.meta.service_generation,
         policy_epoch: g.meta.policy_epoch,
         accounting_revision: g.meta.accounting_revision,

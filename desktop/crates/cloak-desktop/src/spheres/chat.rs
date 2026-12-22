@@ -600,7 +600,7 @@ impl RenderOnce for ChatSphereSurface {
                     .p_2()
                     .gap_2()
                     .child(top_bar)
-                    .when(show_prefs, |el| el.child(prefs_hdr))
+                    .child(prefs_hdr)
                     .into_any_element()
             } else {
                 mk_wb((None, None)).into_any_element()
@@ -762,6 +762,7 @@ fn render_top_workspace_bar(
     cx: &mut App,
 ) -> Stateful<Div> {
     let (ctx, sess, ui) = (vc.ctx(), vc.sess, vc.ui.read(cx));
+    let tools = compact || ui.show_prefs_strip;
     let (det_open, sb_open, rail_open) = (ui.details_open, ui.sidebar_open, ui.project_rail_open);
     let (win_id, door) = (
         vc.parent.read(cx).window_id.clone(),
@@ -809,7 +810,7 @@ fn render_top_workspace_bar(
     let picker = marked_btn(
         "chat-open-model-picker",
         chat_route_brand_mark(&eff, 14.0, cx),
-        format!("Model: {mlbl}"),
+        format!("{mlbl} ▾"),
         false,
         false,
         move |_, _, cx| ctx_p.toggle_picker(cx),
@@ -834,14 +835,16 @@ fn render_top_workspace_bar(
     );
     let left = UiSurface::row_wrap()
         .child(sb_btn)
-        .child(ctx.nav_tip(
-            "chat-toolbar-project-pill",
-            proj_lbl,
-            Dest::Local {
-                sub: LocalSubRoute::MemoryProjects,
-            },
-            "Manage project scopes and memory in Local -> Projects",
-        ))
+        .when(grant.is_some() || tools, |el| {
+            el.child(ctx.nav_tip(
+                "chat-toolbar-project-pill",
+                proj_lbl,
+                Dest::Local {
+                    sub: LocalSubRoute::MemoryProjects,
+                },
+                "Manage project scopes and memory in Local → Projects",
+            ))
+        })
         .child(StatusPill::privacy(ptxt, ptone, cx))
         .children(POSTURE_SPEC.badge(
             "agent-badge-chat-posture",
@@ -966,36 +969,49 @@ fn render_top_workspace_bar(
         )
         .tooltip("Show or hide the Project Files rail");
     let right = UiSurface::row_wrap()
-        .child(usage)
-        .child(ctx.nav_tip(
-            "chat-toolbar-credits-readout",
-            credits_lbl,
-            Dest::Cloud {
-                sub: CloudSubRoute::Overview,
-            },
-            "Open Cloud & Credits balances and spend caps",
-        ))
-        .child(ctx.nav_tip(
-            "chat-toolbar-phone-handoff",
-            "Phone Handoff",
-            Dest::Regents {
-                sub: RegentsSubRoute::Companion,
-                item_id: None,
-            },
-            "Pair Regents Mobile or hand off conversations to your phone",
-        ))
-        .child(pop)
-        .child(ctx.nav_tip(
-            "chat-toolbar-mode-settings",
-            "Mode Settings",
-            mode_dest,
-            Format::pick(
-                is_cloud,
-                "Manage Cloud route settings and credentials",
-                "Manage Local Models and on-device engines",
-            ),
-        ))
-        .child(para)
+        .when(tools, |el| {
+            el.child(usage)
+                .child(ctx.nav_tip(
+                    "chat-toolbar-credits-readout",
+                    credits_lbl,
+                    Dest::Cloud {
+                        sub: CloudSubRoute::Overview,
+                    },
+                    "Open Cloud & Credits balances and spend caps",
+                ))
+                .child(ctx.nav_tip(
+                    "chat-toolbar-phone-handoff",
+                    "Phone Handoff",
+                    Dest::Regents {
+                        sub: RegentsSubRoute::Companion,
+                        item_id: None,
+                    },
+                    "Pair Regents Mobile or hand off conversations to your phone",
+                ))
+                .child(pop)
+                .child(ctx.nav_tip(
+                    "chat-toolbar-mode-settings",
+                    "Mode Settings",
+                    mode_dest,
+                    Format::pick(
+                        is_cloud,
+                        "Manage Cloud route settings and credentials",
+                        "Manage Local Models and on-device engines",
+                    ),
+                ))
+                .child(para)
+        })
+        .when(!compact, |el| {
+            el.child(
+                ctx.ui_act(
+                    "chat-tools-toggle",
+                    "Tools",
+                    if tools { Btn::Primary } else { Btn::Ghost },
+                    |u| u.show_prefs_strip = !u.show_prefs_strip,
+                )
+                .tooltip("Personalization, usage, privacy and window controls"),
+            )
+        })
         .child(rail)
         .child(ctx.ui_act(
             "chat-details-toggle",
@@ -1554,9 +1570,7 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
         });
-    let desc = "Your personal AI, under your control. Ask a question or grant a folder \
-so Agent can read files, propose exact diffs, and run isolated checks \
-before anything is saved.";
+    let desc = "Ask a question or choose a folder to work with an agent.";
     EmptyState::new("chat-empty-state", "What would you like to work on?", desc)
         .centered()
         .action(acts)

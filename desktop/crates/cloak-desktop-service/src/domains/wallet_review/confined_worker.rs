@@ -5,15 +5,18 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use super::worker_err;
 use cloak_core::sidecar_integrity::verify_sidecar_before_spawn;
 #[cfg(not(debug_assertions))]
 use cloak_core::sidecar_integrity::{locate_bundled_manifest, verify_sidecar_against_manifest};
+#[cfg(unix)]
+use cloak_core::storage::{ProcessJobObject, spawn_managed_child};
 use cloak_core::storage::{
-    ProcessJobObject, SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present,
-    reject_symlink_path, spawn_managed_child, write_owner_only_atomically,
+    SecretStore, make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
+    write_owner_only_atomically,
 };
 use serde_json::Value;
 

@@ -21,6 +21,7 @@ use cloak_core::state::constant_time_eq;
 use cloak_core::storage::{open_regular_file_no_follow, reject_symlink_path};
 use cloak_core::trust_bundle::{read_capped, sha256_hex};
 use cloak_platform::{PlatformCapabilities, UpdaterInstallMode};
+#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

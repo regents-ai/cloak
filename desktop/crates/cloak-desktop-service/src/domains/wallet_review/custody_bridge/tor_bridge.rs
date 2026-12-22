@@ -1,6 +1,7 @@
 //! Private Funds isolated Tor SOCKS5 probe and local HTTP CONNECT -> SOCKS5h bridge.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -8,15 +9,16 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, Tc
 use std::os::unix::fs::FileTypeExt as _;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::{Component, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use cloak_core::storage::reject_symlink_path;
 #[cfg(unix)]
-use cloak_core::storage::unix_socket_owned_by_self;
+use cloak_core::storage::{reject_symlink_path, unix_socket_owned_by_self};
 #[cfg(unix)]
 use cloak_core::tor::default_tor_unix_socket_path;
 use rand::RngCore;

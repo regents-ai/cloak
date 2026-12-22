@@ -645,13 +645,13 @@ pub(crate) fn render_missing_model_card(vc: &ChatViewCtx<'_>, cx: &App) -> State
         ));
     let tog = ctx.ui_act(
         "chat-missing-model-import-toggle",
-        Format::pick(show_imp, "Hide import", "Import local file"),
+        Format::pick(show_imp, "Hide import", "Import…"),
         Btn::Ghost,
         |u| u.s.show_model_import = !u.s.show_model_import,
     );
     let mut card = UiSurface::titled_card(
         "chat-missing-model-card",
-        "No local model ready yet",
+        "Set up a local model",
         None,
         Some(Btn::pair(open, tog).into_any_element()),
         cx,
@@ -724,21 +724,32 @@ pub(crate) fn render_missing_model_card(vc: &ChatViewCtx<'_>, cx: &App) -> State
                 .child(submit),
         );
     }
-    let rec_line = format!(
-        "Recommended curated model: {} [{}] ({}) · Size: {} · Available disk: {}",
-        rec.display_name,
+    let expanded = ui.s.show_model_source;
+    let source = ctx.ui_act(
+        "chat-model-source",
+        Format::pick(expanded, "Hide source", "Source"),
+        Btn::Ghost,
+        |u| u.s.show_model_source = !u.s.show_model_source,
+    );
+    let description = format!("{} · {}", rec.display_name, Format::bytes(rec.size_bytes));
+    card = card.child(
+        UiSurface::row_wrap()
+            .child(UiSurface::quiet(description, cx))
+            .child(source),
+    );
+    if !expanded {
+        return card;
+    }
+    let detail = format!(
+        "{} · {} · {} available",
         rec.model_id,
         rec.quant_label,
-        Format::bytes(rec.size_bytes),
         Format::bytes(rec.available_disk_bytes)
     );
-    card = card.child(UiSurface::quiet(rec_line, cx));
+    card = card.child(UiSurface::quiet(detail, cx));
     if !rec.alternative_models.is_empty() {
         card = card.child(UiSurface::quiet(
-            format!(
-                "Also curated in Local → Models: {}",
-                rec.alternative_models.join(" · ")
-            ),
+            format!("Other models · {}", rec.alternative_models.join(" · ")),
             cx,
         ));
     }

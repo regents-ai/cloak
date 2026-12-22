@@ -4668,7 +4668,7 @@ pub(crate) struct BoundlessAgentPlan {
 }
 
 pub(crate) enum PreparedAgentUpstream {
-    Local(LocalEndpointSpec),
+    Local(Box<LocalEndpointSpec>),
     Boundless(Box<BoundlessAgentPlan>),
 }
 
@@ -5585,7 +5585,7 @@ pub(crate) fn prepare_agent_dispatch(
             worker_bin,
             model_label,
             is_local_builtin,
-            upstream: PreparedAgentUpstream::Local(endpoint),
+            upstream: PreparedAgentUpstream::Local(Box::new(endpoint)),
         });
     }
 

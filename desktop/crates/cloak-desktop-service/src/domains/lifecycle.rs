@@ -667,7 +667,7 @@ impl DesktopService {
                             LifecycleEvent::PreparingForExit => (
                                 "Connected Apps stopped. Unlock Cloak to resume.",
                                 "application exit",
-                                "Locked to stop background work",
+                                "Locked when Cloak quit",
                             ),
                             LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep => (
                                 "CloakDoor stopped on system sleep. Unlock to restart.",

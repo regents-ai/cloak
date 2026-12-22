@@ -1,7 +1,8 @@
 //! Schema-driven rail panels for Overview + all 11 Private Funds rails.
 //! Flat `FormPageBuilder` composition + honest `unavailable_integration_card` for unshipped rails.
 
-use std::collections::BTreeSet;
+mod overview_card;
+
 use std::sync::Arc;
 
 use cloak_core::bridge::BridgeAsset;
@@ -19,14 +20,11 @@ use cloak_desktop_service::domains::wallet_review::private_funds_policy::{
 };
 use cloak_desktop_service::{DesktopService, ServiceError, ServiceSnapshot};
 use cloak_ui_kit::{
-    BreakUiMode, Btn, CatalogWorkbench, CopySecretButton, FormPageBuilder, Format, LucideIcon,
-    MetricItem, NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface,
-    WindowStore,
+    BreakUiMode, Btn, CatalogWorkbench, CopySecretButton, FormPageBuilder, Format, MetricItem,
+    NoticeTone, PageHeader, QrCard, QrMatrix, Row, SectionTabs, StatusPill, UiSurface, WindowStore,
 };
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, VirtualListScrollHandle, button::Button, h_flex,
-    input::InputState, tooltip::Tooltip, v_flex,
+    Disableable as _, VirtualListScrollHandle, button::Button, h_flex, input::InputState, v_flex,
 };
 use gpui_kit::*;
 use uuid::Uuid;
@@ -38,7 +36,7 @@ use crate::spheres::shared_integration::{
     open_external_url_confirm_dialog, qr_detail_row, readout_row, session_online_unlocked,
     unavailable_integration_card, wipe_opt_secret,
 };
-use crate::state::{AppSession, FundsStore, gallery};
+use crate::state::{AppSession, FundsStore};
 use crate::workspace::WorkspaceWindow;
 
 use super::RailClearSignSpec;
@@ -46,7 +44,7 @@ use super::models::{
     ActivityEntry, activity_csv, allowances_for_mode, mask_if_shielded,
     rail_rows_for_mode_with_live,
 };
-use super::shell::{private_rail_mark, private_rail_pin_key};
+use super::shell::private_rail_pin_key;
 use super::state::{
     ActivePrivateModal as Modal, LocalDefiModule, NativeSignerSubTab, OverviewTab,
     PrivateFundsUiState as PfState, SAFE_ZODIAC_CAP_MICRO_USD, SharedInputs, WalletRead,
@@ -90,6 +88,8 @@ type TorBgSlots = (
 type ReadLabels = (&'static str, &'static str, &'static str);
 type ReadMeta = (WalletRead, Btn, bool);
 
+const OVERVIEW_CARD_GRID: (f32, f32, f32) = (300., 620., 12.);
+const OVERVIEW_MAX_W: f32 = 908.;
 const OVERVIEW_IDS: [&str; 4] = [
     "private-rail-filter",
     "private-overview-rails",
@@ -100,7 +100,7 @@ const OVERVIEW_COPY: [&str; 4] = [
     "Filter private rails",
     "Clear Filter",
     "No Matching Private Rails",
-    "Try a name, network or status.",
+    "Try a name, network, or status.",
 ];
 const ACTIVITY_FILTERS: [(&str, &str); 4] = [
     ("", "All"),
@@ -1172,71 +1172,9 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .into_any_element()
     }
 
-    fn overview_rail_card(
-        &mut self,
-        rail: Rail,
-        pins: &BTreeSet<String>,
-    ) -> (String, Stateful<Div>) {
-        let (st, spec) = (self.p.state, rail.spec());
-        let key = private_rail_pin_key(rail, pins)
-            .cloned()
-            .unwrap_or_else(|| format!("private.{}", rail.key()));
-        let base = UiSurface::card(format!("private-card-{}", rail.key()), self.cx)
-            .min_h(px(140.))
-            .p(px(14.))
-            .gap(px(10.))
-            .hover(|el| {
-                el.bg(self.cx.theme().muted)
-                    .border_color(self.cx.theme().primary.opacity(0.35))
-            });
-        let open = (format!("overview-open-{}", rail.key()), "Open");
-        let on_open =
-            move |t: &mut WorkspaceWindow, w: &mut Window, cx: &mut Context<WorkspaceWindow>| {
-                t.open_rail(rail, w, cx);
-            };
-        let weak = self.cx.weak_entity();
-        let (card, actions) = gallery::card(
-            base,
-            weak,
-            (pins, key),
-            spec.short_label,
-            open,
-            self.cx,
-            on_open,
-        );
-        let site = rail_website(rail).map(|url| {
-            let sid = format!("private-website-{}", rail.key());
-            let tip = format!("Review {} website", spec.short_label);
-            let cb = self.cx.listener(move |t, _, w, cx| {
-                cx.stop_propagation();
-                t.review_rail_website(url, w, cx);
-            });
-            gallery::icon(sid, tip, LucideIcon::ArrowUpRight).on_click(cb)
-        });
-        let (badge, tone, detail, _) = self.w.rail_status(st, rail);
-        let ttl = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(3.))
-            .child(div().font_semibold().child(spec.short_label))
-            .child(StatusPill::label(badge, tone, self.cx));
-        let mark = private_rail_mark(rail, 22., self.cx);
-        let head = h_flex().items_start().gap(px(10.)).child(mark).child(ttl);
-        let tile = card
-            .child(head)
-            .child(UiSurface::quiet(spec.summary, self.cx))
-            .child(actions.mt_auto().justify_end().children(site))
-            .tooltip(move |w, cx| Tooltip::new(detail.clone()).build(w, cx));
-        let hay = format!(
-            "{} {} {} {} {badge}",
-            spec.title, spec.short_label, spec.summary, spec.network_label
-        );
-        (hay, tile)
-    }
-
     fn panel_overview(&mut self, funds: &FundsStore) -> Stateful<Div> {
-        let (st, mode) = (self.p.state, self.mode());
-        let h = st.privacy_shield_hidden || self.p.session.locked;
+        let (st, sess, mode) = (self.p.state, self.p.session, self.mode());
+        let h = st.privacy_shield_hidden || sess.locked;
         let mut pos = Vec::new();
         match mode {
             BreakUiMode::One => {
@@ -1272,7 +1210,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 ));
             }
             _ => {
-                let loc = self.p.session.display_locale;
+                let loc = sess.display_locale;
                 for (ix, p) in funds.positions.iter().enumerate() {
                     let obs = p
                         .observed
@@ -1328,6 +1266,23 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                 "observed positions",
             ),
         };
+        let bkp = match &st.preview.seal_backup_gate {
+            SealBackupGate::VerifiedByBinary { .. } => "Binary Verified",
+            SealBackupGate::ExportedUnverified { .. } => "Exported · Unverified",
+            SealBackupGate::NotExported => "Not verified",
+        };
+        pos.push(Row::kv_sub(
+            "Observed Custody Summary",
+            "From local wallet records",
+            mask_if_shielded(&summary_val, h),
+            self.cx,
+        ));
+        pos.push(Row::kv_sub(
+            "SEAL Backup Gate",
+            "0600 encrypted archive",
+            bkp,
+            self.cx,
+        ));
         let pins = self.w.command_wheel_state(self.cx).pinned_sphere_apps;
         let mut rails = Rail::RAILS_ONLY.to_vec();
         rails.sort_by_key(|&r| private_rail_pin_key(r, &pins).is_none());
@@ -1335,42 +1290,32 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
             .into_iter()
             .map(|r| self.overview_rail_card(r, &pins))
             .collect();
-        let bkp = match &st.preview.seal_backup_gate {
-            SealBackupGate::VerifiedByBinary { .. } => "Binary Verified",
-            SealBackupGate::ExportedUnverified { .. } => "Exported · Unverified",
-            SealBackupGate::NotExported => "Not verified",
-        };
         let probing = st.runtime.status_gen.is_some();
         let dis = probing
+            || sess.locked
             || st.sync.locked
+            || sess.offline_session_enforced
             || st.sync.offline
+            || sess.security_profile == SecurityProfile::LocalOnly
             || st.sync.profile == Some(SecurityProfile::LocalOnly);
-        let r_lbl = pick(probing, "Refreshing…", "Refresh wallet status");
+        let r_lbl = pick(probing, "Refreshing…", "Refresh");
         let on_ref = WorkspaceWindow::refresh_private_rails_runtime_status;
         let refresh = self.ghost("private-refresh-rails-status", r_lbl, dis, on_ref);
-        let sgen = self.p.session.service_generation;
+        let sgen = sess.service_generation;
         let gallery =
-            CatalogWorkbench::new(OVERVIEW_IDS, OVERVIEW_COPY, sgen, (240., 460., 12.), cards)
-                .trailing("Switching rails locks Cloak and clears copied wallet data.");
-        let sum_m = mask_if_shielded(&summary_val, h);
-        let m1 = metric(
-            "Observed Custody Summary",
-            sum_m,
-            "From local wallet records",
-        );
-        let m2 = metric("SEAL Backup Gate", bkp, "0600 encrypted archive");
+            CatalogWorkbench::new(OVERVIEW_IDS, OVERVIEW_COPY, sgen, OVERVIEW_CARD_GRID, cards);
         let head = PageHeader::new("Wallet details")
             .compact()
             .right(refresh)
             .render(self.cx);
         FormPageBuilder::new("private-overview-page")
             .gap(12.)
-            .metrics([m1, m2], self.cx)
             .standalone(gallery, self.cx)
             .standalone(head, self.cx)
             .bare_section("private-overview-positions", self.cx)
             .rows(pos)
             .finish(self.cx)
+            .max_w(px(OVERVIEW_MAX_W))
     }
 
     fn panel_ppv2(&mut self) -> Stateful<Div> {

@@ -36,7 +36,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wallet_clear_sign_core::ReviewSemantics;
@@ -390,6 +390,7 @@ pub struct WorkspaceWindow {
     pub(crate) settings_presentation: Presentation,
     pub(crate) window_focus: FocusHandle,
     pub(crate) review_heading_focus: FocusHandle,
+    pub(crate) onboarding_focus: FocusHandle,
     pub(crate) active_sphere: CloakSphere,
     pub(crate) session: Entity<AppSession>,
     pub(crate) inbox: Entity<InboxStore>,
@@ -571,7 +572,7 @@ impl WorkspaceWindow {
 
         let window_focus = cx.focus_handle();
         let review_heading_focus = cx.focus_handle();
-        window.focus(&window_focus, cx);
+        let onboarding_focus = cx.focus_handle();
 
         let initial_reply_seq = service.workspace_completed_assistant_replies();
         BreakUiHarness::bind_window_eviction(&window_id, window, cx);
@@ -599,6 +600,19 @@ impl WorkspaceWindow {
             break_ui_active,
             prefs_load_error,
         });
+        let initial_sphere = if cfg!(test) || service.is_fixture_mode() {
+            CloakSphere::Apps
+        } else {
+            CloakSphere::Chat
+        };
+        if initial_sphere == CloakSphere::Chat {
+            saved_work.update(cx, |e, _| e.chat_visible = true);
+        }
+        if onboarding.modal_open {
+            window.focus(&onboarding_focus, cx);
+        } else {
+            window.focus(&window_focus, cx);
+        }
         let active_context_prompt = (!snap.locked
             && BreakUiHarness::mode_for(&window_id, cx) == BreakUiMode::Normal)
             .then(|| service.active_context_permission_prompt())
@@ -610,7 +624,8 @@ impl WorkspaceWindow {
             settings_presentation: Default::default(),
             window_focus,
             review_heading_focus,
-            active_sphere: CloakSphere::Apps,
+            onboarding_focus,
+            active_sphere: initial_sphere,
             session,
             inbox,
             funds,
@@ -793,6 +808,9 @@ impl WorkspaceWindow {
             TrayAction::OpenQuickBar | TrayAction::OpenCommandWheel => {
                 activate(window, cx);
                 if !self.session.read(cx).locked {
+                    if action == TrayAction::OpenCommandWheel {
+                        self.sync_command_wheel_visibility(cx);
+                    }
                     let cmd = if action == TrayAction::OpenQuickBar {
                         ShellCommand::ToggleQuickBar
                     } else {
@@ -868,15 +886,14 @@ impl WorkspaceWindow {
             return;
         }
         self.last_notified_reply_seq = seq;
-        let already = cx.update_global::<NotificationDedupeGlobal, bool>(|g, _| {
-            if seq <= g.last_reply_seq {
-                true
-            } else {
-                g.last_reply_seq = seq;
-                false
-            }
-        });
-        if already || self.last_window_active || self.session.read(cx).locked {
+        let seen = &mut cx
+            .default_global::<NotificationDedupeGlobal>()
+            .last_reply_seq;
+        if seq <= *seen {
+            return;
+        }
+        *seen = seq;
+        if self.last_window_active || self.session.read(cx).locked {
             return;
         }
         let my_id = cx.entity_id();
@@ -933,11 +950,12 @@ impl WorkspaceWindow {
         let _ = self.navigate_destination(target, window, cx);
     }
 
+    pub(crate) fn is_sphere_hidden(&self, sphere: CloakSphere, cx: &mut App) -> bool {
+        is_hidden_in_set(sphere, &self.settings_hidden_spheres(cx))
+    }
+
     fn is_hidden_return_dest(&self, dest: &CloakDestination, cx: &mut App) -> bool {
-        destination_sphere(dest).is_some_and(|s| {
-            !matches!(s, CloakSphere::Chat | CloakSphere::Settings)
-                && self.settings_hidden_spheres(cx).contains(s.id())
-        })
+        destination_sphere(dest).is_some_and(|s| self.is_sphere_hidden(s, cx))
     }
 
     pub(crate) fn follow_return_link(
@@ -956,18 +974,43 @@ impl WorkspaceWindow {
         true
     }
 
-    pub(crate) fn on_sphere_hidden(&mut self, sphere: CloakSphere, cx: &mut Context<Self>) {
-        if self
-            .return_link
-            .as_ref()
-            .is_some_and(|(_, d)| destination_sphere(d) == Some(sphere))
-        {
+    pub(crate) fn sync_command_wheel_visibility(&mut self, cx: &mut Context<Self>) {
+        let hidden = self.settings_hidden_spheres(cx);
+        let pins = self.command_wheel_state(cx).pinned_sphere_apps;
+        self.set_command_wheel_sidebar_visibility(hidden, pins, cx);
+    }
+
+    pub(crate) fn apply_sidebar_visibility_change(
+        &mut self,
+        prev_hidden: &BTreeSet<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hidden = self.settings_hidden_spheres(cx);
+        let pins = self.command_wheel_state(cx).pinned_sphere_apps;
+        self.set_command_wheel_sidebar_visibility(hidden.clone(), pins, cx);
+        if self.return_link.as_ref().is_some_and(|(_, d)| {
+            destination_sphere(d).is_some_and(|s| is_hidden_in_set(s, &hidden))
+        }) {
             self.return_link = None;
         }
-        if sphere == CloakSphere::PrivateFunds {
+        let active_hidden = is_hidden_in_set(self.active_sphere, &hidden);
+        let newly_hid_private = !prev_hidden.contains(CloakSphere::PrivateFunds.id())
+            && hidden.contains(CloakSphere::PrivateFunds.id());
+        if newly_hid_private && self.active_sphere != CloakSphere::PrivateFunds {
             self.teardown_private_funds_lifecycle(cx);
         }
-        cx.notify();
+        if self.onboarding.tour_open {
+            self.onboarding.clamp_tour_to_visible(&hidden);
+        }
+        if active_hidden {
+            self.in_workspace(window, cx, |ws, w, cx| {
+                ws.return_link = None;
+                ws.select_sphere(CloakSphere::Chat, w, cx);
+            });
+        } else {
+            cx.notify();
+        }
     }
 
     fn sync_chat_unread_state(&mut self, event_tid: Option<&str>, cx: &App) {
@@ -1821,9 +1864,7 @@ impl WorkspaceWindow {
         };
         let top_items: Vec<AnyElement> = TOP_SPHERES
             .into_iter()
-            .filter(|s| {
-                *s == CloakSphere::Chat || *s == self.active_sphere || !hidden.contains(s.id())
-            })
+            .filter(|s| *s == self.active_sphere || !is_hidden_in_set(*s, &hidden))
             .map(|sphere| {
                 let selected = !self.help_open && self.active_sphere == sphere;
                 rail_item_button(
@@ -2453,6 +2494,9 @@ impl WorkspaceWindow {
                 BrandMark::icon(icon, 13.).into_any_element(),
                 (active, sess.locked, compact),
                 cx.listener(move |this, _, w, cx| {
+                    if matches!(cmd, ShellCommand::ToggleCommandWheel) {
+                        this.sync_command_wheel_visibility(cx);
+                    }
                     let _ = this.dispatch_shell_command(cmd.clone(), w, cx);
                 }),
             )
@@ -2639,6 +2683,11 @@ impl WorkspaceWindow {
                     ws.show_settings_window(w, cx);
                 });
             }
+            if self.onboarding.has_pending_after_unlock() {
+                cx.defer_in(window, |ws, w, cx| {
+                    ws.resume_onboarding_after_unlock(w, cx);
+                });
+            }
         }
     }
 
@@ -2691,10 +2740,13 @@ impl WorkspaceWindow {
         {
             return;
         }
-        if Self::is_explicit_shell_overlay_chord(&ev.keystroke)
-            && self.handle_shell_shortcut(&ev.keystroke, window, cx)
-        {
-            cx.stop_propagation();
+        if Self::is_explicit_shell_overlay_chord(&ev.keystroke) {
+            if !self.is_command_wheel_open(cx) {
+                self.sync_command_wheel_visibility(cx);
+            }
+            if self.handle_shell_shortcut(&ev.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -2768,6 +2820,20 @@ impl WorkspaceWindow {
                 return;
             }
         }
+        if (m.platform || m.control) && !m.shift && m.alt {
+            let target = match key {
+                "2" => Some(CloakSphere::Local),
+                "3" => Some(CloakSphere::Cloud),
+                "4" => Some(CloakSphere::Apps),
+                "5" => Some(CloakSphere::PrivateFunds),
+                "6" => Some(CloakSphere::Work),
+                "7" => Some(CloakSphere::Regents),
+                _ => None,
+            };
+            if target.is_some_and(|s| self.is_sphere_hidden(s, cx)) {
+                return;
+            }
+        }
         let _ = self.try_handle_sphere_shortcut(ev, window, cx);
     }
 }
@@ -2804,6 +2870,9 @@ fn init_native_hotkeys(
                     window.activate_window();
                     let _ = ent.update(cx, |this, cx| {
                         if !this.session.read(cx).locked && !this.onboarding.modal_open {
+                            if action == "command_wheel" {
+                                this.sync_command_wheel_visibility(cx);
+                            }
                             let _ = this.dispatch_shortcut_action(&action, window, cx);
                         }
                     });
@@ -2986,6 +3055,10 @@ fn tray_action_to_menu(action: TrayAction) -> Option<TrayMenuAction> {
         TrayAction::OpenSettings => TrayMenuAction::ShowSettings,
         _ => return None,
     })
+}
+
+fn is_hidden_in_set(sphere: CloakSphere, hidden: &BTreeSet<String>) -> bool {
+    !matches!(sphere, CloakSphere::Chat | CloakSphere::Settings) && hidden.contains(sphere.id())
 }
 
 fn is_terminal_review_state(st: &str) -> bool {
@@ -3185,14 +3258,18 @@ impl WorkspaceWindow {
     ) -> AnyElement {
         let s = self.session.read(cx);
         if s.locked {
-            let reason = s
+            let mut reason = s
                 .lock_reason
                 .clone()
                 .unwrap_or_else(|| "Locked. Re-authenticate to continue.".into());
+            if let Some(hint) = self.onboarding.pending_unlock_hint() {
+                reason.push(' ');
+                reason.push_str(hint);
+            }
             let busy = s.os_auth_in_progress;
             let unlock = Btn::v_primary(
                 "wallet-unlock-btn",
-                Format::pick(busy, "Authenticating…", "Re-authenticate (Fresh Snapshot)"),
+                Format::pick(busy, "Authenticating…", "Unlock Cloak"),
                 busy,
                 Self::request_verified_unlock,
                 cx,

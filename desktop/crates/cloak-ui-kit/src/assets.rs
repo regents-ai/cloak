@@ -369,15 +369,24 @@ impl BrandMark {
     }
 
     pub fn crown(size_px: f32, color: Hsla) -> Div {
+        Self::blocks(Self::CROWN_13_BLOCKS, 3, size_px, color)
+    }
+
+    /// The thirteen blocks of the crown on a 5×5 grid, numbered left to right.
+    pub fn product_mark(cells: [usize; 13], size_px: f32, color: Hsla) -> Div {
+        Self::blocks(&cells.map(|i| (i % 5, i / 5)), 5, size_px, color)
+    }
+
+    fn blocks(cells: &[(usize, usize)], rows: u8, size_px: f32, color: Hsla) -> Div {
         let block = (safe_px(size_px, 16.0) / 5.8).max(2.0);
         let pitch = block + (block * 0.2).max(0.8);
         let radius = px((block * 0.18).max(0.5));
         div()
             .relative()
             .w(px(pitch * 4.0 + block))
-            .h(px(pitch * 2.0 + block))
+            .h(px(pitch * f32::from(rows - 1) + block))
             .flex_shrink_0()
-            .children(Self::CROWN_13_BLOCKS.iter().map(|&(c, r)| {
+            .children(cells.iter().map(|&(c, r)| {
                 div()
                     .absolute()
                     .left(px(c as f32 * pitch))

@@ -14,6 +14,20 @@ use gpui_kit::component::{
     h_flex, v_flex,
 };
 use gpui_kit::{base::StyledExt as _, prelude::FluentBuilder as _, *};
+use std::collections::BTreeSet;
+
+const BEGINNER_HIDDEN_SPHERES: [CloakSphere; 3] = [
+    CloakSphere::PrivateFunds,
+    CloakSphere::Work,
+    CloakSphere::Regents,
+];
+
+fn is_beginner_preset(hidden: &BTreeSet<String>) -> bool {
+    hidden.len() == BEGINNER_HIDDEN_SPHERES.len()
+        && BEGINNER_HIDDEN_SPHERES
+            .iter()
+            .all(|s| hidden.contains(s.id()))
+}
 
 fn outline(sel: bool, cx: &App) -> (Pixels, Hsla) {
     if sel {
@@ -337,6 +351,8 @@ impl WorkspaceWindow {
         let shown = workspaces()
             .filter(|s| *s == CloakSphere::Chat || !pr.hidden_spheres.contains(s.id()))
             .count();
+        let is_all = pr.hidden_spheres.is_empty();
+        let is_beginner = is_beginner_preset(&pr.hidden_spheres);
         let in_break = self.is_any_break_ui_active(cx);
         let dis = self.session.read(cx).locked || in_break;
         let mat = |s: InterfaceStylePref, _: &App| {
@@ -436,6 +452,35 @@ impl WorkspaceWindow {
                 )
                 .disabled(dis)
             }));
+        let preset_sub = if is_beginner {
+            "Focuses the sidebar on Chat, Local, Cloud, and Apps. All sections stay reachable via \
+             Search, Command Wheel, or Show All."
+        } else if is_all {
+            "Showing all workspaces in the sidebar. Switch to Beginner Mode to declutter anytime."
+        } else {
+            "Custom sidebar layout active. Keep customizing below, or restore all workspaces in \
+             one click."
+        };
+        let preset_ctrl = UiSurface::row_wrap()
+            .gap_1()
+            .child(
+                Btn::choice(
+                    "iface-preset-beginner",
+                    "Beginner Mode",
+                    is_beginner,
+                    cx.listener(|t, _, w, cx| t.apply_beginner_sidebar_preset(w, cx)),
+                )
+                .disabled(dis),
+            )
+            .child(
+                Btn::choice(
+                    "iface-preset-all",
+                    "Show All",
+                    is_all,
+                    cx.listener(|t, _, w, cx| t.restore_all_sidebar_spheres(w, cx)),
+                )
+                .disabled(dis),
+            );
         let mut p = Page::plain(self, "settings-pane-interface", sections, narrow, false, cx);
         p.sec(
             "settings-group-appearance",
@@ -453,10 +498,40 @@ impl WorkspaceWindow {
         );
         p.sec("settings-group-navigation", "Navigation", None);
         p.row("Sidebar behavior", "", behavior);
+        p.row("Sidebar preset", preset_sub, preset_ctrl);
         p.el(customize);
         p.sec("settings-group-panes", "Panes", None);
         p.row("Pane style", "", density_ctrl);
         p.finish()
+    }
+
+    fn update_hidden_spheres(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut BTreeSet<String>),
+    ) {
+        let prev = self.settings_hidden_spheres(cx);
+        let saved = self.update_settings_prefs(cx, |p| {
+            mutate(&mut p.hidden_spheres);
+            p.hidden_spheres.remove(CloakSphere::Chat.id());
+        });
+        if saved {
+            self.apply_sidebar_visibility_change(&prev, w, cx);
+        }
+    }
+
+    fn apply_beginner_sidebar_preset(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.update_hidden_spheres(w, cx, |h| {
+            h.clear();
+            for s in BEGINNER_HIDDEN_SPHERES {
+                h.insert(s.id().into());
+            }
+        });
+    }
+
+    fn restore_all_sidebar_spheres(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.update_hidden_spheres(w, cx, |h| h.clear());
     }
 
     fn customize_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -482,22 +557,14 @@ impl WorkspaceWindow {
                             name,
                             pinned || !hidden.contains(sphere.id()),
                             cx.listener(move |ws, show: &bool, w, cx| {
-                                let saved = ws.update_settings_prefs(cx, |p| {
-                                    if *show {
-                                        p.hidden_spheres.remove(sphere.id());
+                                let show = *show;
+                                ws.update_hidden_spheres(w, cx, |h| {
+                                    if show {
+                                        h.remove(sphere.id());
                                     } else {
-                                        p.hidden_spheres.insert(sphere.id().into());
+                                        h.insert(sphere.id().into());
                                     }
                                 });
-                                if saved && !*show {
-                                    if ws.active_sphere == sphere {
-                                        ws.in_workspace(w, cx, |ws, w, cx| {
-                                            ws.select_sphere(CloakSphere::Chat, w, cx)
-                                        });
-                                    } else {
-                                        ws.on_sphere_hidden(sphere, cx);
-                                    }
-                                }
                             }),
                         )
                         .icon(WorkspaceWindow::sphere_rail_icon(
@@ -514,19 +581,27 @@ impl WorkspaceWindow {
                 );
                 let body = col(8.)
                     .child(UiSurface::quiet(
-                        "Hide workspaces you don't use to keep Cloak's left rail uncluttered.",
+                        "Hide workspaces you don't use to keep Cloak's left rail uncluttered. \
+                         Hidden sections stay reachable via Search, Command Wheel, or Show All.",
                         cx,
                     ))
                     .child(choices)
                     .into_any_element();
+                let beginner_btn = this
+                    .s_btn(
+                        "iface-sidebar-beginner",
+                        "Beginner Mode",
+                        is_beginner_preset(&hidden),
+                        |t, w, cx| t.apply_beginner_sidebar_preset(w, cx),
+                        cx,
+                    )
+                    .small();
                 let all_btn = this
                     .s_btn(
                         "iface-sidebar-all",
                         "Show All",
                         hidden.is_empty(),
-                        |t, _, cx| {
-                            t.update_settings_prefs(cx, |p| p.hidden_spheres.clear());
-                        },
+                        |t, w, cx| t.restore_all_sidebar_spheres(w, cx),
                         cx,
                     )
                     .small();
@@ -535,7 +610,7 @@ impl WorkspaceWindow {
                 })
                 .small();
                 let footer = ActionBar::new("iface-sidebar-footer")
-                    .leading(all_btn)
+                    .leading(Btn::pair(beginner_btn, all_btn))
                     .primary(done)
                     .render(cx)
                     .into_any_element();

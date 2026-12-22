@@ -35,6 +35,13 @@ pub(crate) struct OnboardingInit {
     pub prefs_load_error: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingOnboardingResume {
+    Tour(usize),
+    ResumeTour,
+    PairPhone,
+}
+
 /// Per-window UI state for the Welcome modal and non-blocking inline Route Tour strip.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OnboardingState {
@@ -45,6 +52,7 @@ pub(crate) struct OnboardingState {
     pub selected_profile: Option<SecurityProfile>,
     pub mode_error: Option<String>,
     pub backdrop_press_started: bool,
+    pending_after_unlock: Option<PendingOnboardingResume>,
 }
 
 impl OnboardingState {
@@ -83,8 +91,29 @@ impl OnboardingState {
     }
 
     pub(crate) fn close_for_lock(&mut self) {
+        let was_tour = self.tour_open;
         self.close_modal();
         self.tour_open = false;
+        if was_tour && self.pending_after_unlock.is_none() {
+            self.pending_after_unlock = Some(PendingOnboardingResume::ResumeTour);
+        }
+    }
+
+    pub(crate) fn has_pending_after_unlock(&self) -> bool {
+        self.pending_after_unlock.is_some()
+    }
+
+    pub(crate) fn pending_unlock_hint(&self) -> Option<&'static str> {
+        match self.pending_after_unlock? {
+            PendingOnboardingResume::Tour(_) | PendingOnboardingResume::ResumeTour => {
+                Some("Unlock to continue the Route Tour.")
+            }
+            PendingOnboardingResume::PairPhone => Some("Unlock to continue to Phone Pairing."),
+        }
+    }
+
+    pub(crate) fn clamp_tour_to_visible(&mut self, hidden: &BTreeSet<String>) {
+        self.tour_index = visible_tour_index(self.tour_index, hidden);
     }
 
     pub(crate) fn sync_active_sphere(&mut self, sphere: CloakSphere) {
@@ -179,6 +208,18 @@ fn tour_index_for_sphere(sphere: CloakSphere) -> Option<usize> {
     TOUR_ROUTES.iter().position(|route| route.sphere == sphere)
 }
 
+fn visible_tour_index(index: usize, hidden: &BTreeSet<String>) -> usize {
+    let idx = index.min(TOUR_ROUTES.len() - 1);
+    if TOUR_ROUTES[idx].visible(hidden) {
+        idx
+    } else {
+        TOUR_ROUTES
+            .iter()
+            .position(|route| route.visible(hidden))
+            .unwrap_or(0)
+    }
+}
+
 struct ModeChoice {
     profile: SecurityProfile,
     id: &'static str,
@@ -239,7 +280,7 @@ const STEPS: &[(&str, &str, &str)] = &[
         "STEP 3 OF 3 · READY TO GO",
         "Quick keyboard shortcuts",
         "Move around Cloak without leaving the keyboard. Replay this walkthrough anytime \
-         from Settings → Advanced or the Cloak Guide header.",
+         from Settings → Status & Proofs or the Cloak Guide header.",
     ),
 ];
 const TOTAL_STEPS: usize = STEPS.len();
@@ -330,7 +371,7 @@ impl WorkspaceWindow {
         self.dismiss_quick_bar(window, cx);
         self.close_transient_popovers();
         self.onboarding.open_replay();
-        window.focus(&self.window_focus, cx);
+        window.focus(&self.onboarding_focus, cx);
         cx.notify();
     }
 
@@ -362,6 +403,7 @@ impl WorkspaceWindow {
         self.onboarding.close_modal();
         if dismiss_tour {
             self.onboarding.tour_open = false;
+            self.onboarding.pending_after_unlock = None;
         }
         self.persist_onboarding_flags(Some(true), dismiss_tour.then_some(true), cx);
         window.focus(&self.window_focus, cx);
@@ -370,11 +412,12 @@ impl WorkspaceWindow {
 
     /// Commits any staged Step 1 security profile change once on finish (since switching
     /// profiles triggers the service's intentional hard-lock teardown to refresh session epoch),
-    /// then persists onboarding flags and optionally launches the inline Route Tour.
+    /// then persists onboarding flags and launches (or queues across unlock) Tour or Phone Pairing.
     fn finish_onboarding(&mut self, finish: Finish, window: &mut Window, cx: &mut Context<Self>) {
         let sess = self.session.read(cx).clone();
         if sess.locked || self.is_any_break_ui_active(cx) {
             self.onboarding.close_for_lock();
+            self.onboarding.pending_after_unlock = None;
             cx.notify();
             return;
         }
@@ -394,11 +437,18 @@ impl WorkspaceWindow {
         }
         self.onboarding.close_modal();
         let locked_now = self.session.read(cx).locked;
+        let hidden = self.settings_hidden_spheres(cx);
         let dismiss_tour = !matches!(finish, Finish::Tour(_));
         self.onboarding.tour_open = !dismiss_tour && !locked_now;
-        if let Finish::Tour(index) = finish {
-            self.select_tour_route(index);
-        }
+        self.onboarding.pending_after_unlock = match finish {
+            Finish::Tour(index) => {
+                let idx = visible_tour_index(index, &hidden);
+                self.select_tour_route(idx);
+                locked_now.then_some(PendingOnboardingResume::Tour(idx))
+            }
+            Finish::PairPhone => locked_now.then_some(PendingOnboardingResume::PairPhone),
+            Finish::GetStarted => None,
+        };
         self.persist_onboarding_flags_inner(Some(true), Some(dismiss_tour), staged.is_some(), cx);
         match finish {
             Finish::PairPhone if !locked_now => {
@@ -409,6 +459,41 @@ impl WorkspaceWindow {
             }
             Finish::Tour(_) if !locked_now => self.navigate_tour_route(window, cx),
             _ => window.focus(&self.window_focus, cx),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn resume_onboarding_after_unlock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.read(cx).locked || self.is_any_break_ui_active(cx) {
+            return;
+        }
+        let Some(pending) = self.onboarding.pending_after_unlock.take() else {
+            return;
+        };
+        let hidden = self.settings_hidden_spheres(cx);
+        match pending {
+            PendingOnboardingResume::Tour(index) => {
+                let idx = visible_tour_index(index, &hidden);
+                self.onboarding.tour_open = true;
+                self.select_tour_route(idx);
+                self.navigate_tour_route(window, cx);
+            }
+            PendingOnboardingResume::ResumeTour => {
+                if !self.onboarding.modal_open {
+                    self.onboarding.clamp_tour_to_visible(&hidden);
+                    self.onboarding.tour_open = true;
+                }
+            }
+            PendingOnboardingResume::PairPhone => {
+                self.return_link = None;
+                self.close_transient_popovers();
+                let dest = CloakDestination::regents(RegentsSubRoute::Companion);
+                let _ = self.navigate_destination(dest, window, cx);
+            }
         }
         cx.notify();
     }
@@ -451,6 +536,7 @@ impl WorkspaceWindow {
 
     fn dismiss_route_tour(&mut self, cx: &mut Context<Self>) {
         self.onboarding.tour_open = false;
+        self.onboarding.pending_after_unlock = None;
         self.persist_onboarding_flags(None, Some(true), cx);
         cx.notify();
     }
@@ -568,9 +654,7 @@ impl WorkspaceWindow {
                 cx,
             ))
         } else {
-            let show_phone = !self
-                .settings_hidden_spheres(cx)
-                .contains(CloakSphere::Regents.id());
+            let show_phone = !self.is_sphere_hidden(CloakSphere::Regents, cx);
             let actions = [
                 ("onboarding-start-tour", "Start Tour", Finish::Tour(0)),
                 ("onboarding-get-started", "Get Started", Finish::GetStarted),
@@ -639,6 +723,7 @@ impl WorkspaceWindow {
         let tokens = ThemeTokens::of(cx);
         let card = v_flex()
             .id("onboarding-modal-card")
+            .track_focus(&self.onboarding_focus)
             .w_full()
             .max_w(px(580.))
             .max_h_full()
@@ -763,8 +848,8 @@ impl WorkspaceWindow {
         let chosen = staged.unwrap_or(sess.security_profile);
         let pending_note = staged.map(|profile| {
             format!(
-                "Switching to {} applies when you finish setup and locks Cloak once \
-                 to refresh session security.",
+                "Switching to {} applies when you finish setup, locks Cloak once to refresh \
+                 session security, and resumes your chosen next step after unlock.",
                 mode_title(profile)
             )
         });
@@ -887,7 +972,8 @@ impl WorkspaceWindow {
         let live_profile = self.session.read(cx).security_profile;
         let pending_note = self.onboarding.staged_profile(live_profile).map(|profile| {
             format!(
-                "Finishing applies {} (locking Cloak once to refresh session security). Skip keeps {}.",
+                "Finishing applies {} (locking Cloak once to refresh session security, then \
+                 resuming Tour or Phone Pairing after unlock). Skip keeps {}.",
                 mode_title(profile),
                 mode_title(live_profile)
             )

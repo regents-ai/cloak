@@ -7,7 +7,14 @@ use cloak_desktop_service::{ChatMode, ConversationThread, ThreadSidebarSummary};
 use cloak_ui_kit::{
     Btn, Format, NoticeTone, SearchInput, SidebarShell, StatusPill, ThemeTokens, UiSurface,
 };
-use gpui_kit::component::{h_flex, input::Input};
+use gpui_kit::component::{
+    Disableable as _, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::Input,
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,14 +27,6 @@ enum Cmd {
     Export,
     Delete,
 }
-
-const CMDS: &[(&str, &str, Cmd)] = &[
-    ("chat-thread-rename", "Rename", Cmd::Rename),
-    ("chat-thread-fork", "Fork", Cmd::Fork),
-    ("chat-thread-compact", "Compact", Cmd::Compact),
-    ("chat-thread-export", "Export", Cmd::Export),
-    ("chat-thread-delete", "Delete", Cmd::Delete),
-];
 
 fn finish_switch(ctx: &ChatCtx, next_id: String, fw: bool, w: &mut Window, cx: &mut App) {
     if fw {
@@ -47,7 +46,8 @@ pub(crate) fn render_thread_sidebar(
     let ctx = vc.ctx();
     let ui = vc.ui.read(cx);
     let q = normalize_search_text(&ui.search_input.read(cx).value());
-    let cached = (!vc.parent.read(cx).is_any_break_ui_active(cx))
+    let preview = vc.parent.read(cx).is_any_break_ui_active(cx);
+    let cached = (!preview)
         .then_some(ui.search.matched_ids.as_ref())
         .flatten();
     let filtered: Vec<_> = threads
@@ -73,16 +73,16 @@ pub(crate) fn render_thread_sidebar(
         .last_error
         .as_deref());
     let (lbl, tone) = match (save_err.is_some(), saved) {
-        (true, _) => ("This chat: Save error (RAM)", NoticeTone::ErrorRed),
-        (false, true) => ("This chat: Encrypted", NoticeTone::LiveGreen),
-        (false, false) => ("This chat: Unsaved (RAM)", NoticeTone::Neutral),
+        (true, _) => ("Save failed", NoticeTone::ErrorRed),
+        (false, true) => ("Saved · Encrypted", NoticeTone::LiveGreen),
+        (false, false) => ("Temporary chat", NoticeTone::Neutral),
     };
     let tid_s = active_id.to_owned();
     let toggle = ctx.btn(
         "chat-toggle-save-history",
         Format::pick(saved, "Turn off", "Save"),
         Btn::Ghost,
-        vc.ws.paranoid_mode,
+        vc.ws.paranoid_mode || preview,
         move |c, w, cx| {
             if !tid_s.is_empty() {
                 c.saved_work
@@ -93,8 +93,8 @@ pub(crate) fn render_thread_sidebar(
     );
     let def_note = Format::pick(
         vc.ws.save_history_enabled,
-        "New chats default: Encrypted",
-        "New chats default: Unsaved (RAM)",
+        "New chats are encrypted",
+        "New chats are temporary",
     );
     let footer = UiSurface::col()
         .gap_1()
@@ -130,10 +130,11 @@ pub(crate) fn render_thread_sidebar(
             })
             .collect()
     };
-    let new_btn = ctx.act(
+    let new_btn = ctx.btn(
         "chat-sidebar-new",
         "+ New",
         Btn::Primary,
+        preview,
         move |c, w, cx| {
             c.saved_work.update(cx, |e, cx| e.sync(w, cx));
             if let Some((next_id, _)) = c.service.workspace_new_thread(ChatMode::Ask, None) {
@@ -144,10 +145,7 @@ pub(crate) fn render_thread_sidebar(
     SidebarShell::new("chat-thread-sidebar")
         .width(244.0)
         .full_width(fw)
-        .title(format!(
-            "Chats ({})",
-            Format::plural(count, "thread", "threads")
-        ))
+        .title("Chats")
         .header_action(new_btn)
         .search(SearchInput::field(
             "chat-sidebar-search",
@@ -195,14 +193,14 @@ fn run_cmd(
             finish_switch(ctx, next, fw, w, cx);
         }
         Cmd::Compact => {
-            let _ = ctx.service.workspace_compact_active_thread();
+            let _ = ctx.service.workspace_compact_thread(tid);
             ctx.notify(cx);
         }
         Cmd::Export => {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                ctx.service.workspace_export_active_markdown(),
-            ));
-            ctx.toast("Copied conversation Markdown to clipboard.", cx);
+            if let Some(text) = ctx.service.workspace_export_markdown(tid) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                ctx.toast("Copied as Markdown.", cx);
+            }
         }
         Cmd::Delete => {
             ctx.saved_work.update(cx, |e, cx| e.delete(tid, w, cx));
@@ -221,14 +219,17 @@ fn render_row(
     cx: &App,
 ) -> Stateful<Div> {
     let active = t.id == active_id;
+    let preview = ctx.parent.read(cx).is_any_break_ui_active(cx);
     let popped = popout::is_thread_popped_out(&t.id, cx);
     let tok = ThemeTokens::of(cx);
     let badge = if t.persistence_error.is_some() {
-        "Save error"
+        Some(("Save failed", NoticeTone::ErrorRed))
     } else if popped {
-        "Popped out"
+        Some(("In another window", NoticeTone::Neutral))
+    } else if !matches!(t.run_state_label.as_str(), "Ready" | "Idle" | "") {
+        Some((t.run_state_label.as_str(), NoticeTone::Neutral))
     } else {
-        Format::pick(t.saved, "Saved", "Unsaved")
+        None
     };
     let title = format!(
         "{}{}",
@@ -237,10 +238,11 @@ fn render_row(
     );
     let (tid, prev) = (t.id.clone(), active_id.to_owned());
     let sel = ctx
-        .act(
+        .btn(
             format!("chat-select-{}", t.id),
             title,
             Btn::Ghost,
+            preview,
             move |c, w, cx| {
                 if tid == prev {
                     if fw {
@@ -254,32 +256,59 @@ fn render_row(
             },
         )
         .flex_1();
-    let meta = UiSurface::quiet(
-        format!("{badge} · {} · {}", t.run_state_label, t.updated_at),
-        cx,
-    )
-    .w_full()
-    .min_w_0()
-    .font_features(ThemeTokens::tabular_nums());
-    let mut card = UiSurface::rounded(format!("chat-thread-row-{}", t.id), cx)
-        .p_2()
-        .gap_1()
-        .border_color(if active {
-            tok.accent.opacity(0.28)
-        } else {
-            tok.border_subtle
+    let ctx_c = ctx.clone();
+    let (id, name, input) = (t.id.clone(), t.title.clone(), rename_inp.clone());
+    let items = [
+        (Format::pick(popped, "Focus Window", "Pop Out"), Cmd::PopOut),
+        (Format::pick(t.pinned, "Unpin", "Pin"), Cmd::Pin),
+        ("Rename", Cmd::Rename),
+        ("Fork", Cmd::Fork),
+        ("Compact", Cmd::Compact),
+        ("Copy as Markdown", Cmd::Export),
+        ("Delete", Cmd::Delete),
+    ];
+    let menu = move |m: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+        items.iter().fold(m, |m, &(label, cmd)| {
+            let (c, id, name, inp) = (ctx_c.clone(), id.clone(), name.clone(), input.clone());
+            let item = PopupMenuItem::new(label)
+                .when(cmd == Cmd::Delete, |item| item.danger())
+                .disabled(preview)
+                .on_click(move |_, w, cx| {
+                    if !c.parent.read(cx).session.read(cx).locked
+                        && !c.parent.read(cx).is_any_break_ui_active(cx)
+                    {
+                        run_cmd(cmd, (&id, &name), &inp, fw, &c, w, cx);
+                    }
+                });
+            m.item(item)
         })
-        .bg(if active {
-            tok.nav_active_bg
-        } else {
-            tok.canvas
-        })
+    };
+    let mut card = UiSurface::col()
+        .id(format!("chat-thread-row-{}", t.id))
+        .p_1()
+        .rounded_md()
+        .when(active, |el| el.bg(tok.nav_active_bg))
         .child(
             h_between(4.)
-                .child(sel)
-                .child(UiSurface::quiet(t.mode.label(), cx).flex_shrink_0()),
+                .child(sel.tooltip(format!(
+                    "{} · {} · {}",
+                    t.title,
+                    t.mode.label(),
+                    t.updated_at
+                )))
+                .child(
+                    Button::new(format!("chat-thread-actions-{}", t.id))
+                        .ghost()
+                        .small()
+                        .label("•••")
+                        .disabled(preview)
+                        .accessibility_label("Conversation actions")
+                        .dropdown_menu(menu.clone()),
+                ),
         )
-        .child(meta);
+        .when_some(badge, |card, (label, tone)| {
+            card.child(StatusPill::label(label.to_owned(), tone, cx))
+        });
     if renaming {
         let r_inp = rename_inp.clone();
         let tid_c = t.id.clone();
@@ -300,42 +329,9 @@ fn render_row(
                 .child(save),
         );
     }
-    if active {
-        let mk = |id: String, lbl: &'static str, kind: Btn, cmd: Cmd| {
-            let tid = t.id.clone();
-            let ttl = t.title.clone();
-            let inp = rename_inp.clone();
-            ctx.act(id, lbl, kind, move |c, w, cx| {
-                run_cmd(cmd, (&tid, &ttl), &inp, fw, c, w, cx)
-            })
-        };
-        let mut bar = UiSurface::bar()
-            .gap_1()
-            .child(mk(
-                format!("chat-thread-popout-{}", t.id),
-                Format::pick(popped, "Focus Window", "Pop Out"),
-                if popped { Btn::Primary } else { Btn::Ghost },
-                Cmd::PopOut,
-            ))
-            .child(mk(
-                "chat-thread-pin".into(),
-                Format::pick(t.pinned, "Unpin", "Pin"),
-                Btn::Ghost,
-                Cmd::Pin,
-            ));
-        for &(id, lbl, cmd) in CMDS {
-            bar = bar.child(mk(
-                id.into(),
-                lbl,
-                if cmd == Cmd::Delete {
-                    Btn::Danger
-                } else {
-                    Btn::Ghost
-                },
-                cmd,
-            ));
-        }
-        card = card.child(bar);
-    }
-    card
+    div()
+        .id(format!("chat-thread-actions-row-{}", t.id))
+        .w_full()
+        .min_w_0()
+        .child(card.context_menu(menu))
 }

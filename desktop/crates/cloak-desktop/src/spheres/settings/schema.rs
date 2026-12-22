@@ -228,8 +228,11 @@ const SEARCH_ROWS: &[&str] = &[
     "search.history|Launch at Login & Save Chat History|Start in tray/menu bar and control encrypted chat history|history|login dock menu",
     "search.voice|Read aloud|Use Supertonic 3 to read new answers on this device|voice|speech voice english answer download supertonic",
     "search.remote|Remote Hosts & SSH Tunnels|Add LAN, Tailscale, or SSH-forwarded OpenAI/Ollama servers|remote-hosts|ssh ollama tailscale",
-    "search.interface|Appearance, Surface Style & Density|Switch Auto/Light/Dark, Classic/Glass, sidebar, Compact|appearance|tint density",
-    "search.themes|Light & Dark Surface Themes|Independent Light and Dark reading palettes with accent tinting|themes|palette warm oled",
+    "search.interface|Appearance, Color Scheme & Density|Switch Auto/Light/Dark color scheme, \
+     Classic/Glass, sidebar, Beginner Mode, Compact|appearance|color colour scheme mode tint \
+     density sidebar beginner preset customize pane",
+    "search.themes|Light & Dark Surface Themes|Independent Light and Dark color palettes with \
+     accent tinting|themes|color colour palette accent warm oled light dark mode",
     "search.shortcuts|Global Hotkeys & Shortcut Recorder|Configure Quick Bar, 6-Sector Command Wheel, and Pop-Out Chat|shortcuts|hotkey",
     "search.notifications|Notification Categories & Sound|Control redacted security, download, chat, and Work banners|notifications|sound",
     "search.proofs|Trust & Proofs Bundle & Formal Catalog|Verify SHA-256 receipt bundles and formal specs|proofs|trust tla z3 lean status",
@@ -259,6 +262,7 @@ pub fn search_settings(query: &str) -> Vec<&'static SearchHit> {
     if q.is_empty() {
         return Vec::new();
     }
+    let terms: Vec<&str> = q.split_whitespace().collect();
     INDEX
         .get_or_init(|| {
             SEARCH_ROWS
@@ -278,10 +282,12 @@ pub fn search_settings(query: &str) -> Vec<&'static SearchHit> {
         .iter()
         .filter(|(_, _, _, a, _)| cloak_ui_kit::SHOW_BREAK_UI || *a != SettingsAnchor::BreakUi)
         .filter(|(_, t, s, a, kw)| {
-            t.to_ascii_lowercase().contains(&q)
-                || s.to_ascii_lowercase().contains(&q)
-                || tab_meta(a.pane()).title.to_ascii_lowercase().contains(&q)
-                || kw.contains(&q)
+            let title = t.to_ascii_lowercase();
+            let sub = s.to_ascii_lowercase();
+            let tab = tab_meta(a.pane()).title.to_ascii_lowercase();
+            terms.iter().all(|tok| {
+                title.contains(tok) || sub.contains(tok) || tab.contains(tok) || kw.contains(tok)
+            })
         })
         .collect()
 }

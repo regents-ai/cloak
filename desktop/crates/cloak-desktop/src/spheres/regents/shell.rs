@@ -149,7 +149,7 @@ impl RegentsWorkbenchView {
                 sp.display_title,
                 cx.listener(move |t, _, w, cx| t.select_slug(target, w, cx)),
             )
-            .icon(BrandMark::crown(15.0, rgb(sp.accent_hex).into()))
+            .icon(Self::product_mark(sp, 16.))
             .selected(self.st.active_slug == target)
             .render(cx);
             bucket.push(row.into_any_element());
@@ -158,6 +158,24 @@ impl RegentsWorkbenchView {
             shell = shell.section(grp, bucket, cx);
         }
         shell.render(cx)
+    }
+
+    fn product_mark(spec: &RegentsProductSpec, size: f32) -> Div {
+        let color = rgb(spec.accent_hex).into();
+        let cells = match spec.slug {
+            RegentsSlug::Gallery | RegentsSlug::Protocol => {
+                return h_flex().h(px(size)).child(BrandMark::crown(size, color));
+            }
+            RegentsSlug::Techtree => [2, 6, 7, 8, 10, 11, 12, 13, 14, 17, 21, 22, 23], // Pine
+            RegentsSlug::Keyfleet => [0, 1, 2, 5, 7, 10, 11, 12, 13, 14, 17, 19, 24],  // Key
+            RegentsSlug::Patchbay => [1, 3, 6, 8, 10, 11, 12, 13, 14, 16, 17, 18, 22], // Plug
+            RegentsSlug::Autolaunch => [4, 7, 9, 12, 14, 15, 17, 19, 20, 21, 22, 23, 24], // Market
+            RegentsSlug::Chainagent => [2, 3, 4, 7, 9, 11, 12, 13, 15, 17, 20, 21, 22], // Links
+            RegentsSlug::Siwa => [1, 2, 3, 6, 8, 10, 11, 12, 13, 14, 15, 17, 19],      // Passkey
+            RegentsSlug::Defend => [0, 2, 4, 5, 6, 7, 8, 9, 11, 13, 17, 21, 23],       // Keep
+            RegentsSlug::Mobile => [1, 2, 3, 6, 8, 11, 13, 16, 17, 18, 21, 22, 23],    // Handset
+        };
+        BrandMark::product_mark(cells, size, color)
     }
 
     fn gallery_heading(sp: &RegentsProductSpec, cx: &App) -> Div {
@@ -170,7 +188,7 @@ impl RegentsWorkbenchView {
             .w_full()
             .min_w_0()
             .gap_2p5()
-            .child(BrandMark::crown_tile(sp.accent_hex, 30.0))
+            .child(Self::product_mark(sp, 51.))
             .child(
                 v_flex()
                     .flex_1()
@@ -194,7 +212,7 @@ impl RegentsWorkbenchView {
         let sp = self.st.active_slug.spec();
         let agents_btn = Btn::of(
             "regents-open-agents-modal",
-            "Regents Agents…",
+            "Agents…",
             Btn::Primary,
             sess.locked && !self.st.agents_modal_open,
             cx.listener(|t, _, w, cx| {
@@ -216,7 +234,7 @@ impl RegentsWorkbenchView {
         );
         PageHeader::new(sp.display_title)
             .subtitle(sp.detail)
-            .mark(BrandMark::crown_tile(sp.accent_hex, 34.0))
+            .mark(Self::product_mark(sp, 34.))
             .right(Btn::pair(agents_btn, web_btn))
             .render(cx)
             .id("regents-product-header")

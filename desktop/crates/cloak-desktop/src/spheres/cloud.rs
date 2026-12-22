@@ -215,9 +215,6 @@ impl WorkspaceWindow {
         } else {
             session.security_profile
         };
-        let host = &self.host_readonly.read(cx).host;
-        let revision = host.catalog_revision.clone();
-        let model_count = host.catalog_model_count;
         let pending_sub = self.take_cloud_route(cx);
         let (ui, stamp) = if pending_sub.is_none()
             && let Some(ui) = self.cloud_ui(cx)
@@ -267,7 +264,7 @@ impl WorkspaceWindow {
             .child(WindowStore::mount_hook(move |window, cx| {
                 CloudSphereGlobal::ensure_window_eviction(&win_id_evict, window, cx);
             }))
-            .child(Self::render_cloud_header_bar(&ui, &tabs, cx))
+            .when(!tabs.is_empty(), |el| el.child(Self::render_cloud_header_bar(&ui, &tabs, cx)))
             .when(preview != BreakUiMode::Normal, |el| {
                 el.child(div().px_4().pt_2().child(BreakUiHarness::preview_banner(
                     preview,
@@ -284,36 +281,17 @@ impl WorkspaceWindow {
                 )
             })
             .when(tabs.is_empty(), |el| {
-                let names = CloudProviderKey::ALL
-                    .iter()
-                    .copied()
-                    .map(cloud_provider_display_label)
-                    .collect::<Vec<_>>()
-                    .join(" · ");
                 let title = Format::pick(
                     offline,
                     "Strict Offline Session is active",
                     "Local only mode is active",
                 );
-                let hint = Format::pick(
-                    offline,
-                    "Turn off Offline Session before choosing a cloud provider.",
-                    "Choose Anon only or All modes in Connections to use cloud providers.",
-                );
-                let summary = format!(
-                    "Bundled provider catalog (rev {revision} · {} cloud groups · {model_count} catalog models)",
-                    CloudProviderKey::ALL.len()
-                );
                 el.child(
-                    v_flex()
-                        .p_4()
-                        .gap_3()
-                        .min_w_0()
+                    UiSurface::scroll_pane("cloud-catalog-scroll")
+                        .child(UiSurface::col().flex_shrink_0().gap_3()
                         .child(
-                            PostureBanner::new(NoticeTone::SecurityOrange, title)
-                                .body(format!(
-                                    "Cloud providers, funding and transfers are paused. {hint}"
-                                ))
+                            PostureBanner::new(NoticeTone::Neutral, title)
+                                .body("Browse offline. Requests and payments are paused.")
                                 .action(
                                     h_flex()
                                         .gap_1p5()
@@ -346,14 +324,7 @@ impl WorkspaceWindow {
                                 )
                                 .render(cx),
                         )
-                        .child(self.render_boundless_plans_promo(cx))
-                        .child(UiSurface::titled_card(
-                            "cloud-catalog-summary",
-                            summary,
-                            Some(format!("All paused: {names}").into()),
-                            None,
-                            cx,
-                        )),
+                        .child(self.provider_gallery(&ui, &schemas, &taxonomy, stamp, None, cx))),
                 )
             })
             .when(!tabs.is_empty(), |el| {
@@ -384,41 +355,33 @@ impl WorkspaceWindow {
                 cx.listener(move |this, _, _, cx| this.select_cloud_tab(tab, cx)),
             )
         };
-        let row = UiSurface::bar().justify_between();
-        let row = if tabs.is_empty() {
-            row.child(UiSurface::quiet(
-                "Cloud providers paused in current privacy mode",
-                cx,
-            ))
-        } else {
-            row.child(
-                h_flex()
-                    .id("cloud-tab-strip")
-                    .max_w_full()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .p(px(2.))
-                    .rounded(px(ThemeTokens::RADIUS_ROW))
-                    .bg(cx.theme().secondary)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(tab_button(
-                        CloudTab::Overview,
-                        "cloud-tab-overview",
-                        LucideIcon::LayoutGrid,
-                        "Overview",
-                    ))
-                    .child(Self::cloud_provider_button(ui, None, cx))
-                    .child(tab_button(
-                        CloudTab::Activity,
-                        "cloud-tab-activity",
-                        LucideIcon::Activity,
-                        "Activity",
-                    )),
-            )
-        };
+        let row = UiSurface::bar().justify_between().child(
+            h_flex()
+                .id("cloud-tab-strip")
+                .max_w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .p(px(2.))
+                .rounded(px(ThemeTokens::RADIUS_ROW))
+                .bg(cx.theme().secondary)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(tab_button(
+                    CloudTab::Overview,
+                    "cloud-tab-overview",
+                    LucideIcon::LayoutGrid,
+                    "Overview",
+                ))
+                .child(Self::cloud_provider_button(ui, None, cx))
+                .child(tab_button(
+                    CloudTab::Activity,
+                    "cloud-tab-activity",
+                    LucideIcon::Activity,
+                    "Activity",
+                )),
+        );
         UiSurface::col()
             .id("cloud-sphere-tabs-header")
             .px_4()
@@ -426,7 +389,7 @@ impl WorkspaceWindow {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(row)
-            .when(!tabs.is_empty() && ui.providers_menu_open, |el| {
+            .when(ui.providers_menu_open, |el| {
                 el.child(Self::render_cloud_providers_menu(ui, tabs, cx))
             })
     }

@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::FileTypeExt as _;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::Utc;
 use cloak_core::approval_contract::{
@@ -1699,7 +1699,7 @@ pub(super) fn probe_gnosis_vpn_daemon_socket(data_dir: &Path) -> bool {
     {
         [
             data_dir.join("gnosis-vpn/gnosis_vpn.sock"),
-            PathBuf::from("/var/run/gnosis_vpn.sock"),
+            "/var/run/gnosis_vpn.sock".into(),
         ]
         .iter()
         .any(|p| {

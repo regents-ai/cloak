@@ -48,7 +48,7 @@ impl Default for ChatPref {
     fn default() -> Self {
         Self {
             sb_open: true,
-            rail_open: true,
+            rail_open: false,
             narrow_320: false,
             importing: false,
             import_gen: 0,
@@ -69,7 +69,7 @@ fn read_pref(wid: &str, cx: &App) -> Option<ChatPref> {
 
 pub(crate) fn load_pane_prefs(wid: &str, w: &mut Window, cx: &mut App) -> (bool, bool) {
     WindowStore::ensure_eviction::<ChatPref, ChatPrefGlobal>(wid, w, cx);
-    read_pref(wid, cx).map_or((true, true), |p| (p.sb_open, p.rail_open))
+    read_pref(wid, cx).map_or((true, false), |p| (p.sb_open, p.rail_open))
 }
 pub(crate) fn set_pane_open(wid: &str, rail: bool, open: bool, w: &mut Window, cx: &mut App) {
     let p = pref_mut(wid, w, cx);
@@ -862,6 +862,7 @@ pub(crate) struct ChatSessionUi {
     pub compact_controls_open: bool,
     pub picker_open: bool,
     pub show_model_import: bool,
+    pub show_model_source: bool,
     pub model_import_gen: u64,
     pub model_import_session_sub: Option<Subscription>,
     pub expanded_work_traces: BTreeSet<(String, u64)>,
@@ -915,11 +916,11 @@ impl ChatUiState {
             model_import_input: inp("Choose a .gguf model file or MLX folder…", InputCap::PATH),
             boundless_cap_input: inp("Custom 1h USD (e.g. 15.00)", 32),
             sidebar_open: true,
-            project_rail_open: true,
+            project_rail_open: false,
             details_open: false,
             details_tab: DetailsTab::Summary,
             picker_group: "Local",
-            show_prefs_strip: true,
+            show_prefs_strip: false,
             rail: ProjectRailCache::default(),
             ui_generation: 1,
             last_service_generation: 0,

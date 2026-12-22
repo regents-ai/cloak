@@ -3347,8 +3347,21 @@ impl DesktopService {
     /// Compacts model prompt context while keeping the full canonical transcript visible,
     /// searchable, forkable, and exportable (zero transcript truncation, zero hidden reasoning).
     pub fn workspace_compact_active_thread(&self) -> WorkspaceAgentSnapshot {
-        let mut g = self.lock_active_chat_writer();
-        let Some(thread) = g.workspace_agent.active_thread_mut() else {
+        let g = self.lock_active_chat_writer();
+        let id = g.workspace_agent.active_thread_id.clone();
+        self.compact_thread(g, &id)
+    }
+
+    pub fn workspace_compact_thread(&self, thread_id: &str) -> WorkspaceAgentSnapshot {
+        self.compact_thread(self.lock_chat_writer(thread_id), thread_id)
+    }
+
+    fn compact_thread<'a>(
+        &'a self,
+        mut g: ChatGuard<'a>,
+        thread_id: &str,
+    ) -> WorkspaceAgentSnapshot {
+        let Some(thread) = g.workspace_agent.thread_mut_by_id(thread_id) else {
             return g.workspace_agent.snapshot(g.meta.policy_epoch);
         };
         let completed_end = match thread.messages.iter().position(|message| message.streaming) {
@@ -6572,11 +6585,8 @@ impl DesktopService {
         Ok(self.workspace_agent_snapshot())
     }
 
-    pub fn workspace_export_active_markdown(&self) -> String {
-        let g = self.lock_inner();
-        let Some(t) = g.workspace_agent.active_thread() else {
-            return String::new();
-        };
+    pub fn workspace_export_markdown(&self, thread_id: &str) -> Option<String> {
+        let t = self.workspace_thread_by_id(thread_id)?;
         let mut out = format!("# {}\n\n", t.title);
         for m in t.messages.iter() {
             out.push_str(&format!(
@@ -6584,7 +6594,7 @@ impl DesktopService {
                 m.role, m.created_at, m.content
             ));
         }
-        out
+        Some(out)
     }
 
     pub fn workspace_route_catalog(&self) -> &'static [catalog::RouteCatalogDef] {

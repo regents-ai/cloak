@@ -2,8 +2,6 @@
 //! 28-day Serving Fleet & Activity/Utilization Heatmap, backed by `cloak-pack-p2p-serving`.
 
 #[cfg(feature = "pack-p2p-serving")]
-use super::darkbloom::is_apple_silicon_host;
-#[cfg(feature = "pack-p2p-serving")]
 use super::pick;
 #[cfg(feature = "pack-p2p-serving")]
 use super::schema::{LiveLoadState, WorkTabId};
@@ -53,7 +51,7 @@ use cloak_platform::chrome::{AppsSubRoute, CloakDestination, PrivateFundsSubRout
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::Btn::{self, Ghost, Primary};
 #[cfg(feature = "pack-p2p-serving")]
-use cloak_ui_kit::NoticeTone::{LiveGreen, Neutral};
+use cloak_ui_kit::NoticeTone::LiveGreen;
 #[cfg(feature = "pack-p2p-serving")]
 use cloak_ui_kit::{ActionBar, BreakUiMode, Format, PageHeader, StatusPill, UiSurface};
 #[cfg(feature = "pack-p2p-serving")]
@@ -653,11 +651,12 @@ impl WorkWorkbenchView {
         }
     }
 
-    pub(crate) fn render_overview_heatmap(&self, s: &AppSession, cx: &mut Cx) -> AnyElement {
-        let (dark, mac_si) = (
-            cx.theme().is_dark(),
-            is_apple_silicon_host(&self.service.platform_capabilities()),
-        );
+    pub(crate) fn render_overview_heatmap(
+        &self,
+        s: &AppSession,
+        cx: &mut Cx,
+    ) -> Option<AnyElement> {
+        let dark = cx.theme().is_dark();
         let map = preview_overview_heatmap(self.break_ui_mode(cx)).unwrap_or_else(|| {
             if s.locked {
                 empty_heatmap_28()
@@ -670,53 +669,34 @@ impl WorkWorkbenchView {
                     .unwrap_or_else(empty_heatmap_28)
             }
         });
-        let (ant, db, mal, net) = (
+        let (ant, db, mal) = (
             self.is_work_tab_live_running(WorkTabId::Antseed, s, cx),
             self.is_work_tab_live_running(WorkTabId::Darkbloom, s, cx),
             self.is_work_tab_live_running(WorkTabId::Malibu, s, cx),
-            self.is_network_allowed(s),
         );
-        let live_n = usize::from(ant) + usize::from(db) + usize::from(mal);
-        let fleet = [
+        let has_activity = !s.locked && map.total_events > 0;
+        let running: Vec<_> = [
             (
                 "work-fleet-open-antseed",
                 "Antseed Colony",
                 ant,
-                pick(
-                    ant,
-                    "Serving (Colony)",
-                    pick(net, "Colony standby", "Paused by posture"),
-                ),
                 WorkTabId::Antseed,
             ),
             (
                 "work-fleet-open-darkbloom",
                 "Darkbloom",
                 db,
-                pick(
-                    db,
-                    "Serving",
-                    pick(mac_si, "Host standby", "macOS Apple Silicon only"),
-                ),
                 WorkTabId::Darkbloom,
             ),
-            (
-                "work-fleet-open-malibu",
-                "Malibu",
-                mal,
-                pick(
-                    mal,
-                    "Host running",
-                    pick(mac_si, "Client & host standby", "3-OS client ready"),
-                ),
-                WorkTabId::Malibu,
-            ),
+            ("work-fleet-open-malibu", "Malibu", mal, WorkTabId::Malibu),
         ]
-        .map(|(id, name, run, st, tab)| {
+        .into_iter()
+        .filter(|(_, _, run, _)| *run)
+        .map(|(id, name, _, tab)| {
             let txt = v_flex()
                 .min_w_0()
                 .child(div().text_xs().font_medium().truncate().child(name))
-                .child(UiSurface::quiet(st, cx));
+                .child(UiSurface::quiet("Running", cx));
             let open = Btn::act(
                 id,
                 "Open",
@@ -725,7 +705,7 @@ impl WorkWorkbenchView {
             );
             h_flex()
                 .flex_1()
-                .min_w(px(160.))
+                .min_w(px(140.))
                 .px_2p5()
                 .py_1p5()
                 .gap_2()
@@ -740,104 +720,104 @@ impl WorkWorkbenchView {
                         .min_w_0()
                         .gap_1p5()
                         .items_center()
-                        .child(StatusPill::dot(pick(run, LiveGreen, Neutral), 7., cx))
+                        .child(StatusPill::dot(LiveGreen, 7., cx))
                         .child(txt),
                 )
                 .child(open)
-        });
-        let wks = ["3w ago", "2w ago", "Last wk", "This wk"];
-        let grid = map.days.chunks(7).enumerate().map(|(w_ix, ch)| {
-            let cells = ch.iter().enumerate().map(|(d_ix, d)| {
-                let tip = day_tip(d);
-                div()
-                    .id(format!("work-heatmap-day-{}", w_ix * 7 + d_ix))
-                    .flex_1()
-                    .h(px(16.))
-                    .min_w(px(14.))
-                    .rounded(px(3.))
-                    .bg(cell_bg(d.level, dark, cx))
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .role(Role::Status)
-                    .aria_label(tip.clone())
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .test_support()
-            });
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .items_center()
-                .child(
-                    div()
-                        .w(px(48.))
-                        .flex_shrink_0()
-                        .child(UiSurface::quiet(wks.get(w_ix).copied().unwrap_or(""), cx)),
-                )
-                .children(cells)
-        });
-        let sum = if s.locked {
-            "Unlock Cloak to inspect durable activity.".into()
-        } else if map.total_events == 0 {
-            format!("0 recorded events · Live engines: {live_n}/3")
+        })
+        .collect();
+        if !has_activity && running.is_empty() {
+            return None;
+        }
+        let title = if has_activity {
+            "Recent Activity"
         } else {
+            "Running Now"
+        };
+        let sum = if has_activity {
             format!(
-                "{} active · {} total (Colony: {} · Other Work: {}) · Live: {live_n}/3",
+                "{} active · {} recorded",
                 Format::plural(map.active_days, "day", "days"),
                 Format::thousands(u64::from(map.total_events)),
-                Format::thousands(u64::from(map.antseed_colony_events)),
-                Format::thousands(u64::from(map.other_work_events))
             )
+        } else {
+            Format::plural(running.len(), "active service", "active services")
         };
-        let legend = h_flex()
-            .gap_1()
-            .items_center()
-            .flex_shrink_0()
-            .child(UiSurface::quiet("Less", cx))
-            .children((0u8..=4).map(|l| {
-                div()
-                    .size(px(10.))
-                    .rounded(px(2.))
-                    .bg(cell_bg(l, dark, cx))
-                    .border_1()
-                    .border_color(cx.theme().border)
-            }))
-            .child(UiSurface::quiet("More", cx));
-        let foot = pick(
-            map.total_events == 0,
-            "Activity populates from durable Colony serving and Work logs (zero fabricated counts).",
-            "28-day UTC utilization across Antseed Colony, Darkbloom, Malibu, Pearl, Arkhai, POIDH, IMD, and Bio.",
-        );
-        UiSurface::card("work-overview-heatmap", cx)
+        let mut header = PageHeader::new(title).compact().subtitle(sum);
+        if has_activity {
+            let legend = h_flex()
+                .gap_1()
+                .items_center()
+                .flex_shrink_0()
+                .child(UiSurface::quiet("Less", cx))
+                .children((0u8..=4).map(|l| {
+                    div()
+                        .size(px(10.))
+                        .rounded(px(2.))
+                        .bg(cell_bg(l, dark, cx))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                }))
+                .child(UiSurface::quiet("More", cx));
+            header = header.right(legend);
+        }
+        let mut card = UiSurface::card("work-overview-heatmap", cx)
             .role(Role::Region)
-            .aria_label("Serving Fleet & 28-Day Activity")
-            .child(
-                PageHeader::new("Serving Fleet & 28-Day Activity")
-                    .compact()
-                    .subtitle(sum)
-                    .right(legend)
-                    .render(cx),
-            )
-            .child(
+            .aria_label(title)
+            .child(header.render(cx));
+        if !running.is_empty() {
+            card = card.child(
                 h_flex()
                     .id("work-overview-serving-fleet")
                     .w_full()
                     .min_w_0()
                     .gap_2()
                     .flex_wrap()
-                    .children(fleet),
-            )
-            .child(
+                    .children(running),
+            );
+        }
+        if has_activity {
+            let wks = ["3w ago", "2w ago", "Last wk", "This wk"];
+            let grid = map.days.chunks(7).enumerate().map(|(w_ix, ch)| {
+                let cells = ch.iter().enumerate().map(|(d_ix, d)| {
+                    let tip = day_tip(d);
+                    div()
+                        .id(format!("work-heatmap-day-{}", w_ix * 7 + d_ix))
+                        .flex_1()
+                        .h(px(16.))
+                        .min_w(px(10.))
+                        .rounded(px(3.))
+                        .bg(cell_bg(d.level, dark, cx))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .role(Role::Status)
+                        .aria_label(tip.clone())
+                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                        .test_support()
+                });
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(44.))
+                            .flex_shrink_0()
+                            .child(UiSurface::quiet(wks.get(w_ix).copied().unwrap_or(""), cx)),
+                    )
+                    .children(cells)
+            });
+            card = card.child(
                 v_flex()
                     .id("work-overview-heatmap-grid")
                     .w_full()
                     .min_w_0()
                     .gap_1()
                     .children(grid),
-            )
-            .child(UiSurface::quiet(foot, cx))
-            .test_support()
-            .into_any_element()
+            );
+        }
+        Some(card.test_support().into_any_element())
     }
 
     fn render_handoffs(
@@ -1102,13 +1082,12 @@ mod disabled {
             _cx: &mut Cx,
         ) {
         }
-        pub(crate) fn render_overview_heatmap(&self, _s: &AppSession, cx: &mut Cx) -> AnyElement {
-            UiSurface::card("work-overview-heatmap", cx)
-                .child(UiSurface::quiet(
-                    "Install `pack-p2p-serving` to view the 28-day serving fleet heatmap.",
-                    cx,
-                ))
-                .into_any_element()
+        pub(crate) fn render_overview_heatmap(
+            &self,
+            _s: &AppSession,
+            _cx: &mut Cx,
+        ) -> Option<AnyElement> {
+            None
         }
         pub(crate) fn render_antseed_cockpit(&self, _s: &AppSession, cx: &mut Cx) -> Div {
             let _ = (

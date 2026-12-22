@@ -1192,25 +1192,11 @@ impl WorkspaceWindow {
                 self.trigger_cloud_vault_scan(false, cx);
             }
         }
-        let (now, break_mode, dark) = (Utc::now(), self.break_ui_mode(cx), cx.theme().is_dark());
+        let (now, break_mode) = (Utc::now(), self.break_ui_mode(cx));
         let cooldowns = self.door_cooldowns_for_posture(stamp, cx);
         let rail_snap = self.cloud_rail_balances_for_mode(stamp, break_mode, cx);
         let act_snap = self.cloud_activity_snapshot_for_mode(ui.analytics_range, break_mode);
         let chart_points = build_spend_series(&act_snap.events, ui.analytics_range, now);
-
-        let selected_vec: Vec<_> = ui.selected_tags.iter().copied().collect();
-        let mut filtered: Vec<_> = schemas
-            .iter()
-            .filter(|s| {
-                is_cloud_tab_allowed(
-                    CloudTab::Provider(s.key),
-                    stamp.effective_profile,
-                    stamp.offline,
-                )
-            })
-            .collect();
-        let allowed_count = filtered.len();
-        filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
 
         let range_controls = self.render_activity_range_controls(
             "range",
@@ -1221,32 +1207,12 @@ impl WorkspaceWindow {
             cx,
         );
 
-        let tags = UiSurface::row_wrap()
-            .id("cloud-privacy-taxonomy-bar")
-            .w_full()
-            .min_w_0()
-            .children(taxonomy.tags.iter().map(|meta| {
-                let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
-                Btn::v_toggle(
-                    format!("taxonomy-tag-{tag:?}"),
-                    privacy_tag_label(meta),
-                    active,
-                    move |this, cx| {
-                        this.update_cloud_ui(cx, |st| {
-                            if !st.selected_tags.remove(&tag) {
-                                st.selected_tags.insert(tag);
-                            }
-                        });
-                    },
-                    cx,
-                )
-            }));
-        let owner = cx.weak_entity();
         let content = UiSurface::col()
             .flex_shrink_0()
             .gap_4()
+            .child(self.provider_gallery(ui, schemas, taxonomy, stamp, Some(&cooldowns), cx))
             .child(UiSurface::section_header(
-                "Unified Balance Summary",
+                "Balances",
                 Some(
                     "Self-custodial wallet rails stay strictly separate from provider account \
                      credits."
@@ -1310,38 +1276,6 @@ impl WorkspaceWindow {
                             ),
                         )
                     }),
-            )
-            .child(
-                CatalogWorkbench::new(
-                    [
-                        "cloud-provider-filter",
-                        "cloud-provider-gallery",
-                        "cloud-provider-gallery-empty",
-                        "cloud-clear-tag-filters",
-                    ],
-                    [
-                        "Filter providers",
-                        "Clear filters",
-                        "No providers match.",
-                        "Try a different name or clear the filters.",
-                    ],
-                    stamp.service_generation,
-                    (190., 260., 10.),
-                    self.provider_cards(
-                        filtered,
-                        taxonomy,
-                        ui,
-                        &cooldowns,
-                        (stamp, break_mode, dark),
-                        cx,
-                    ),
-                )
-                .heading("Cloud Providers", Some(allowed_count))
-                .filter_bar(tags, !ui.selected_tags.is_empty(), move |_, cx| {
-                    let _ = owner.update(cx, |ws, cx| {
-                        ws.update_cloud_ui(cx, |st| st.selected_tags.clear())
-                    });
-                }),
             )
             .child(
                 self.render_cloud_waterfall_section(ui, schemas, stamp, &cooldowns, break_mode, cx),
@@ -1908,38 +1842,60 @@ impl WorkspaceWindow {
         page.finish(cx)
     }
 
-    fn provider_cards(
+    /// A missing live snapshot means we are browsing the bundled catalog only.
+    pub(super) fn provider_gallery(
         &self,
-        mut providers: Vec<&CloudProviderSchema>,
-        taxonomy: &EvaluatedPrivacyTaxonomy,
         ui: &CloudUiState,
-        cooldowns: &[ProviderCooldownSnapshot],
-        (stamp, break_mode, dark): (CloudPostureStamp, BreakUiMode, bool),
+        schemas: &[CloudProviderSchema],
+        taxonomy: &EvaluatedPrivacyTaxonomy,
+        stamp: CloudPostureStamp,
+        cooldowns: Option<&[ProviderCooldownSnapshot]>,
         cx: &mut Context<Self>,
-    ) -> Vec<(String, Stateful<Div>)> {
+    ) -> CatalogWorkbench {
+        let dark = cx.theme().is_dark();
+        let break_mode = self.break_ui_mode(cx);
+        let selected_vec: Vec<_> = ui.selected_tags.iter().copied().collect();
+        let mut filtered: Vec<_> = schemas
+            .iter()
+            .filter(|s| {
+                cooldowns.is_none()
+                    || is_cloud_tab_allowed(
+                        CloudTab::Provider(s.key),
+                        stamp.effective_profile,
+                        stamp.offline,
+                    )
+            })
+            .collect();
+        let allowed_count = filtered.len();
+        filtered.retain(|s| provider_matches_tags(&s.modes, &selected_vec));
+
+        let tags = UiSurface::row_wrap()
+            .id("cloud-privacy-taxonomy-bar")
+            .w_full()
+            .min_w_0()
+            .children(taxonomy.tags.iter().map(|meta| {
+                let (tag, active) = (meta.id, ui.selected_tags.contains(&meta.id));
+                Btn::v_toggle(
+                    format!("taxonomy-tag-{tag:?}"),
+                    privacy_tag_label(meta),
+                    active,
+                    move |this, cx| {
+                        this.update_cloud_ui(cx, |st| {
+                            if !st.selected_tags.remove(&tag) {
+                                st.selected_tags.insert(tag);
+                            }
+                        });
+                    },
+                    cx,
+                )
+            }));
+        let owner = cx.weak_entity();
         let pins = self.command_wheel_state(cx).pinned_sphere_apps;
-        providers.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
-        providers
+        filtered.sort_by_key(|s| !pins.contains(&format!("cloud.{}", s.key.id())));
+        let cards = filtered
             .into_iter()
             .map(|schema| {
                 let key = schema.key;
-                let disabled = !schema.platform_supported
-                    || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
-                let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
-                let cooldown = analytics::resolve_provider_cooldown(
-                    key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
-                );
-                let (card, actions) = gallery::card(
-                    UiSurface::card(format!("provider-card-{}", key.id()), cx),
-                    cx.weak_entity(),
-                    (&pins, format!("cloud.{}", key.id())),
-                    &schema.display_name,
-                    (format!("open-provider-{}", key.id()), "Configure"),
-                    cx,
-                    move |this, _, cx| {
-                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key))
-                    },
-                );
                 let mode = schema
                     .modes
                     .iter()
@@ -1954,29 +1910,80 @@ impl WorkspaceWindow {
                             .map(|m| render_privacy_tag_chip(m, dark))
                     })
                 });
-                let text = format!("{} {} {}", schema.display_name, key.id(), schema.subtitle)
-                    .to_lowercase();
-                let tile = card
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .min_w_0()
-                            .child(super::cloud_provider_mark(key, 20., cx))
-                            .child(
-                                UiSurface::heading_sm(schema.display_name.clone())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate(),
-                            )
-                            .child(cooldown.pill(cx)),
-                    )
-                    .child(UiSurface::quiet(schema.subtitle, cx))
-                    .child(UiSurface::row_wrap().mt_auto().children(chips))
-                    .child(actions.justify_end());
+                let mut text = format!("{} {} {}", schema.display_name, key.id(), schema.subtitle);
+                for model in &schema.models {
+                    text.push(' ');
+                    text.push_str(&model.display_name);
+                    text.push(' ');
+                    text.push_str(&model.upstream_model_id);
+                }
+                let base = UiSurface::card(format!("provider-card-{}", key.id()), cx);
+                let identity = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .items_start()
+                    .child(super::cloud_provider_mark(key, 50., cx))
+                    .child(UiSurface::row_wrap().flex_1().justify_end().children(chips));
+                let body = v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(identity)
+                    .child(UiSurface::heading_sm(schema.display_name.clone()))
+                    .child(UiSurface::quiet(schema.subtitle, cx));
+                let Some(cooldowns) = cooldowns else {
+                    return (text, base.child(body));
+                };
+                let disabled = !schema.platform_supported
+                    || (key == CloudProviderKey::Chutes && ui.chutes_e2ee_enabled);
+                let via_tor = ui.provider_uses_tor(key, stamp.effective_profile);
+                let cooldown = analytics::resolve_provider_cooldown(
+                    key, disabled, via_tor, ui, stamp, cooldowns, break_mode,
+                );
+                let (card, actions) = gallery::card(
+                    base,
+                    cx.weak_entity(),
+                    (&pins, format!("cloud.{}", key.id())),
+                    &schema.display_name,
+                    (format!("open-provider-{}", key.id()), "Configure"),
+                    cx,
+                    move |this, _, cx| {
+                        this.update_cloud_ui(cx, |st| st.active_tab = CloudTab::Provider(key))
+                    },
+                );
+                let tile = card.child(body).child(
+                    UiSurface::row_wrap()
+                        .mt_auto()
+                        .justify_between()
+                        .child(cooldown.pill(cx))
+                        .child(actions.justify_end()),
+                );
                 (text, tile)
             })
-            .collect()
+            .collect();
+        CatalogWorkbench::new(
+            [
+                "cloud-provider-filter",
+                "cloud-provider-gallery",
+                "cloud-provider-gallery-empty",
+                "cloud-clear-tag-filters",
+            ],
+            [
+                "Filter providers or models",
+                "Clear filters",
+                "No providers match.",
+                "Try a different name or clear the filters.",
+            ],
+            stamp.service_generation,
+            (210., 300., 12.),
+            cards,
+        )
+        .heading("Cloud Providers", Some(allowed_count))
+        .filter_bar(tags, !ui.selected_tags.is_empty(), move |_, cx| {
+            let _ = owner.update(cx, |ws, cx| {
+                ws.update_cloud_ui(cx, |st| st.selected_tags.clear())
+            });
+        })
     }
 
     pub(super) fn render_cloud_activity_tab(

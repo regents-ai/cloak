@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cloak_core::ProcessJobObject;
+#[cfg(unix)]
+use cloak_core::secrets_broker::GIT_SSH_SIGN_SCRIPT;
 use cloak_core::secrets_broker::{
-    GIT_SSH_SIGN_SCRIPT, OP_REMOTE_SCRIPT, SecretsBroker, parse_ed25519_keyscan_line,
-    remote_install_shell_script,
+    OP_REMOTE_SCRIPT, SecretsBroker, parse_ed25519_keyscan_line, remote_install_shell_script,
 };
+#[cfg(unix)]
+use cloak_core::storage::make_owner_only_dir;
 use cloak_core::storage::{
-    make_owner_only_dir, read_bounded_regular_file_if_present, reject_symlink_path,
-    write_owner_only_atomically,
+    read_bounded_regular_file_if_present, reject_symlink_path, write_owner_only_atomically,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
