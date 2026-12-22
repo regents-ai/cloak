@@ -1413,7 +1413,7 @@ pub(crate) fn sync_window_stamp_if_present(cx: &mut App, window_id: &str, snap: 
                     policy_epoch: snap.policy_epoch,
                     profile: Some(snap.security_profile),
                     offline: snap.offline_session_enforced,
-                    locked: snap.locked,
+                    locked: snap.locked || !snap.private_unlocked,
                     tor_available: snap.tor_available,
                 };
             }

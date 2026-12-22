@@ -157,7 +157,10 @@ impl WorkspaceWindow {
             return;
         };
         let (sgen, epoch) = (snap0.service_generation, snap0.policy_epoch);
-        if snap0.locked || (net && (!funds_session_open(&snap0) || !snap0.tor_available)) {
+        if snap0.locked
+            || !snap0.private_unlocked
+            || (net && (!funds_session_open(&snap0) || !snap0.tor_available))
+        {
             return s.set_error(Format::pick(
                 net,
                 "Unlock Private Funds and connect Tor first.",
@@ -177,6 +180,7 @@ impl WorkspaceWindow {
         let current = move |svc: &DesktopService| {
             svc.snapshot().ok().filter(|s| {
                 !s.locked
+                    && s.private_unlocked
                     && (s.service_generation, s.policy_epoch) == (sgen, epoch)
                     && (!net || (funds_session_open(s) && s.tor_available))
             })
@@ -272,7 +276,7 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let (st, sess) = (panel.state, panel.session);
-        let (t, locked) = (&st.tacit, sess.locked);
+        let (t, locked) = (&st.tacit, sess.private_locked());
         let blocked = !panel.policy.network_allowed || !sess.tor_available;
         let can_pool =
             panel.policy.network_allowed && sess.security_profile == SecurityProfile::PrivateCloud;

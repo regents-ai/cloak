@@ -40,8 +40,9 @@ impl PrivateFundsUiState {
             sess.security_profile == SecurityProfile::LocalOnly || sess.offline_session_enforced;
         let was_restricted =
             self.sync.offline || self.sync.profile == Some(SecurityProfile::LocalOnly);
-        let became_locked = sess.locked && !self.sync.locked;
-        let became_unlocked = !initial && self.sync.locked && !sess.locked;
+        let locked_now = sess.private_locked();
+        let became_locked = locked_now && !self.sync.locked;
+        let became_unlocked = !initial && self.sync.locked && !locked_now;
         let profile_changed = !initial && self.sync.profile != Some(sess.security_profile);
         let binding_changed = !initial
             && (self.sync.service_generation, self.sync.policy_epoch)
@@ -65,7 +66,7 @@ impl PrivateFundsUiState {
                 "Offline Session enforced: rails and previews cleared."
             } else if sess.security_profile == SecurityProfile::LocalOnly {
                 "Local only active: rails and previews cleared."
-            } else if sess.locked {
+            } else if locked_now {
                 "Private Funds locked. Previews and approvals cleared."
             } else {
                 "Session changed. Review pending requests again."
@@ -100,12 +101,12 @@ impl PrivateFundsUiState {
                     self.aztec.mark_snapshot_stale(false);
                 }
             }
-        } else if restricted || sess.locked {
+        } else if restricted || locked_now {
             self.runtime.status_gen = None;
             self.cancel_pending_reviews();
             self.clear_sensitive_operations();
             self.disconnect_rails();
-            if sess.locked {
+            if locked_now {
                 self.active_modal = ActivePrivateModal::None;
                 self.pending_modal_focus = false;
             }
@@ -221,7 +222,7 @@ impl PrivateFundsUiState {
             policy_epoch: sess.policy_epoch,
             profile: Some(sess.security_profile),
             offline: sess.offline_session_enforced,
-            locked: sess.locked,
+            locked: sess.private_locked(),
             tor_available: sess.tor_available,
         };
     }

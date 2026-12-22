@@ -32,7 +32,7 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::{DoorGatewayConfig, DoorGatewaySnapshot};
 use cloak_platform::chrome::{CloakDestination, ExternalBrowserConfirmState, SettingsSubRoute};
 use cloak_ui_kit::{
-    ActionBar, BrandMark, BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, LucideIcon, NavRow,
+    ActionBar, BrandMark, BreakUiHarness, BreakUiMode, Btn, EmptyState, Format, LucideIcon,
     NoticeTone, PostureBanner, Row, SearchInput, SectionTabs, SidebarShell, ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
@@ -572,7 +572,10 @@ impl WorkspaceWindow {
             st.save_error.clone(),
             st.inputs.clone(),
         );
-        let show_tooltips = !sess.locked && prefs.show_agent_tooltips;
+        let (show_tooltips, shortcuts_new) = (
+            !sess.locked && prefs.show_agent_tooltips,
+            !prefs.shortcuts_seen,
+        );
         let door = self.service.door_gateway_snapshot();
 
         let (sid, sph, _) = SettingsInputField::Search.spec();
@@ -856,7 +859,7 @@ impl WorkspaceWindow {
                 window,
                 cx,
                 cx.listener(|t, tab: &SettingsTab, _, cx| {
-                    t.update_settings_ui(cx, |s| s.select_tab(*tab));
+                    t.open_settings_tab_from_ui(*tab, cx);
                 }),
             );
             let hdr = if narrow_preview || window.viewport_size().width < px(420.) {
@@ -886,7 +889,7 @@ impl WorkspaceWindow {
         }
         let top = if detached { 60. } else { 12. };
         let gap = ((f32::from(window.viewport_size().height) - top - 414.) / 3.).clamp(12., 32.);
-        let (nav_items, index) = self.render_tab_nav(active_tab, &query, gap, cx);
+        let (nav_items, index) = self.render_tab_nav(active_tab, &query, gap, shortcuts_new, cx);
         let nav = window.use_keyed_state("settings-tab-position", cx, |_, _| {
             (ScrollHandle::new(), std::cell::Cell::new(None))
         });
@@ -983,40 +986,6 @@ impl WorkspaceWindow {
         true
     }
 
-    fn render_tab_nav(
-        &self,
-        active: SettingsTab,
-        query: &str,
-        gap: f32,
-        cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, usize) {
-        let (mut items, mut index) = (Vec::new(), 0);
-        for (g, group) in SIDEBAR_GROUPS.iter().enumerate() {
-            if g > 0 {
-                items.push(div().h(px(gap)).flex_shrink_0().into_any_element());
-            }
-            for &tab in *group {
-                if active == tab {
-                    index = items.len();
-                }
-                let meta = tab_meta(tab);
-                let sel = query.trim().is_empty() && active == tab;
-                let (ic, top, bot) = BrandMark::settings_squircle_spec(meta.id);
-                let sq = BrandMark::squircle(ic, top, bot, 22.);
-                let click =
-                    cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.select_tab(tab)));
-                let el = NavRow::new(meta.id, meta.title, click)
-                    .icon(sq)
-                    .selected(sel)
-                    .tooltip(meta.subtitle)
-                    .render(cx)
-                    .into_any_element();
-                items.push(el);
-            }
-        }
-        (items, index)
-    }
-
     fn render_settings_search_results(
         &self,
         query: &str,
@@ -1073,8 +1042,10 @@ impl WorkspaceWindow {
         );
         for &(id, title, sub, anchor, _) in hits {
             let meta = tab_meta(anchor.pane());
-            let click =
-                p.cx.listener(move |t, _, _, cx| t.update_settings_ui(cx, |s| s.reveal(anchor)));
+            let click = p.cx.listener(move |t, _, _, cx| {
+                t.update_settings_ui(cx, |s| s.reveal(anchor));
+                t.mark_shortcuts_seen_if_needed(anchor.pane(), cx);
+            });
             let r = squircle_nav_row(
                 id,
                 (title, sub, meta.title),

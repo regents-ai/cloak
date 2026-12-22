@@ -628,7 +628,7 @@ impl DesktopService {
                 if live.offline || live.effective_profile == SecurityProfile::LocalOnly {
                     return Err(concat!(
                         "Approving private payment proposals requires Anon only (Tor) or ",
-                        "All modes with Offline Session off."
+                        "Normal Web with Offline Session off."
                     )
                     .into());
                 }

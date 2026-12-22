@@ -38,9 +38,9 @@ const fn overview_network_tag(rail: Rail) -> &'static str {
         Rail::Tacit => "Tor · STARFISH V2",
         Rail::Seal => "Sepolia preview · Tor",
         Rail::Aztec => "Testnet preview · Tor",
-        Rail::Zama => "Sepolia preview · All modes",
+        Rail::Zama => "Sepolia preview · Normal Web",
         Rail::Monerium => "Sandbox · SEPA IBAN",
-        Rail::GnosisVpn => "HOPR mixnet · All modes",
+        Rail::GnosisVpn => "HOPR mixnet · Normal Web",
         Rail::NativeSignerDefi => "Safe v1.4.1 · USB & DeFi",
         Rail::Overview => "",
     }
@@ -56,7 +56,7 @@ impl RailCx<'_, '_, '_> {
             .w
             .service
             .evaluate_rail_posture(rail, false, false, false);
-        if sess.locked || p.status_code == "surface_locked" {
+        if sess.private_locked() || p.status_code == "surface_locked" {
             return ("Locked", NoticeTone::SecurityOrange, p.detail, None);
         }
         if sess.offline_session_enforced || p.status_code == "offline_session_enforced" {
@@ -83,12 +83,12 @@ impl RailCx<'_, '_, '_> {
             let (badge, tone) = match p.status_code.as_bytes() {
                 b"offline_devnet_preview" => ("Devnet preview", NoticeTone::InfoBlue),
                 b"private_funds_tor_required" => ("Tor required", NoticeTone::SecurityOrange),
-                b"all_modes_required" => ("All modes", NoticeTone::SecurityOrange),
+                b"all_modes_required" => ("Normal Web", NoticeTone::SecurityOrange),
                 _ => (p.short_human_status(), NoticeTone::Neutral),
             };
             return (badge, tone, p.detail, None);
         }
-        let hidden = st.privacy_shield_hidden || sess.locked;
+        let hidden = st.privacy_shield_hidden || sess.private_locked();
         let live_mode = self.mode() == BreakUiMode::Normal;
         let bal_of = |sum: Option<&str>| {
             live_mode

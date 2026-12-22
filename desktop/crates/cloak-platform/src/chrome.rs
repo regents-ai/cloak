@@ -1249,7 +1249,7 @@ impl RadialCommandWheelSnapshot {
             _ if offline => ("Offline", WheelTint::Amber),
             ShellSecurityProfile::LocalOnly => ("Local only", WheelTint::Green),
             ShellSecurityProfile::AnonCloud => ("Anon only", WheelTint::Purple),
-            ShellSecurityProfile::PrivateCloud => ("All modes", WheelTint::Accent),
+            ShellSecurityProfile::PrivateCloud => ("Normal Web", WheelTint::Accent),
         };
         let balance = ctx.balance_summary.as_deref().filter(|_| cloud_allowed);
         let app_part = match (ctx.apps_paused, ctx.connected_apps_count, ctx.local_ready) {
@@ -1383,7 +1383,7 @@ impl RadialCommandWheelSnapshot {
                 .active(effective == ShellSecurityProfile::AnonCloud)
                 .disabled(off_why),
             Private
-                .item("profileAllModes", "All Modes", "Local + private cloud")
+                .item("profileAllModes", "Normal Web", "Local + private cloud")
                 .active(effective == ShellSecurityProfile::PrivateCloud)
                 .disabled(off_why),
             Private.item("scrubClipboard", "Scrub Clipboard", "Strip leaked keys now"),

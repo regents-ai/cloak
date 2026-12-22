@@ -244,7 +244,10 @@ impl WorkspaceWindow {
         };
         let (lbl, is_net, _) = job.meta();
         let fence_key = (snap0.service_generation, snap0.policy_epoch, is_net);
-        if snap0.locked || (is_net && (!funds_session_open(&snap0) || !snap0.tor_available)) {
+        if snap0.locked
+            || !snap0.private_unlocked
+            || (is_net && (!funds_session_open(&snap0) || !snap0.tor_available))
+        {
             let m = Format::pick(
                 is_net,
                 "Unlock Private Funds and connect Tor before running SEAL network actions.",
@@ -430,7 +433,11 @@ impl WorkspaceWindow {
     ) -> Stateful<Div> {
         use {SealAction as A, SealJob as J};
         let (st, sess) = (panel.state, panel.session);
-        let (sl, locked, busy) = (&st.seal, sess.locked, st.seal.active_job.is_some());
+        let (sl, locked, busy) = (
+            &st.seal,
+            sess.private_locked(),
+            st.seal.active_job.is_some(),
+        );
         let live_ok = !self.service.is_fixture_mode() && !self.is_any_break_ui_active(cx);
         let net_ok = panel.policy.network_allowed && sess.tor_available && !locked;
         let h = st.privacy_shield_hidden || locked;

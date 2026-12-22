@@ -1,4 +1,5 @@
 //! Settings has its own window in the desktop app. Embedded workspaces render the same page inline.
+use super::schema::{SIDEBAR_GROUPS, tab_meta};
 use super::{SettingsGlobal, SettingsSphereSurface};
 use crate::window_frame::{
     WindowFrameSpec, attach_window_frame_persistence, load_clamped_window_bounds,
@@ -6,14 +7,15 @@ use crate::window_frame::{
 use crate::window_menu::CloseWindow;
 use crate::workspace::WorkspaceWindow;
 use cloak_platform::chrome::SettingsSubRoute;
+use cloak_ui_kit::{BrandMark, NavRow, NoticeTone, StatusPill};
 use gpui_kit::*;
 
 const FRAME: WindowFrameSpec = WindowFrameSpec {
     filename: "settings-window-frame.json",
-    min_width: 700.,
-    min_height: 480.,
-    default_width: 740.,
-    default_height: 540.,
+    min_width: 780.,
+    min_height: 540.,
+    default_width: 820.,
+    default_height: 600.,
 };
 
 #[derive(Default, Clone, Copy)]
@@ -92,8 +94,40 @@ impl WorkspaceWindow {
         SettingsGlobal::unmount_panel(&self.window_id, Some(panel_id), cx);
     }
 
+    pub(crate) fn mark_shortcuts_seen_if_needed(
+        &self,
+        tab: SettingsSubRoute,
+        cx: &mut Context<Self>,
+    ) {
+        if tab != SettingsSubRoute::Shortcuts {
+            return;
+        }
+        let db = self.service.db_path();
+        if self.service.has_external_readonly_host()
+            || self.is_any_break_ui_active(cx)
+            || SettingsGlobal::has_load_error(&db, cx)
+            || SettingsGlobal::ensure(&self.window_id, &db, cx)
+                .1
+                .shortcuts_seen
+        {
+            return;
+        }
+        let _ = SettingsGlobal::mutate_both_checked(&self.window_id, &db, cx, |_, prefs| {
+            if prefs.shortcuts_seen {
+                return ((), false);
+            }
+            prefs.shortcuts_seen = true;
+            ((), true)
+        });
+    }
+
+    pub(crate) fn open_settings_tab_from_ui(&self, tab: SettingsSubRoute, cx: &mut Context<Self>) {
+        self.update_settings_ui(cx, |s| s.select_tab(tab));
+        self.mark_shortcuts_seen_if_needed(tab, cx);
+    }
+
     pub(crate) fn select_settings_tab(&self, sub: SettingsSubRoute, cx: &mut Context<Self>) {
-        self.update_settings_ui(cx, |ui| ui.select_tab(sub));
+        self.open_settings_tab_from_ui(sub, cx);
     }
 
     pub(crate) fn show_settings_window(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -263,6 +297,43 @@ impl WorkspaceWindow {
         } else {
             action(self, w, cx);
         }
+    }
+
+    pub(super) fn render_tab_nav(
+        &self,
+        active: SettingsSubRoute,
+        query: &str,
+        gap: f32,
+        shortcuts_new: bool,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, usize) {
+        let (mut items, mut index) = (Vec::new(), 0);
+        for (g, group) in SIDEBAR_GROUPS.iter().enumerate() {
+            if g > 0 {
+                items.push(div().h(px(gap)).flex_shrink_0().into_any_element());
+            }
+            for &tab in *group {
+                if active == tab {
+                    index = items.len();
+                }
+                let meta = tab_meta(tab);
+                let sel = query.trim().is_empty() && active == tab;
+                let (ic, top, bot) = BrandMark::settings_squircle_spec(meta.id);
+                let sq = BrandMark::squircle(ic, top, bot, 22.);
+                let click = cx.listener(move |t, _, _, cx| t.open_settings_tab_from_ui(tab, cx));
+                let mut row = NavRow::new(meta.id, meta.title, click)
+                    .icon(sq)
+                    .selected(sel)
+                    .tooltip(meta.subtitle);
+                if tab == SettingsSubRoute::Shortcuts && shortcuts_new && !sel {
+                    row = row
+                        .live_dot(NoticeTone::InfoBlue)
+                        .trailing(StatusPill::label("New", NoticeTone::InfoBlue, cx));
+                }
+                items.push(row.render(cx).into_any_element());
+            }
+        }
+        (items, index)
     }
 
     pub(crate) fn close_settings_window(&self, cx: &mut App) {

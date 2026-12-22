@@ -244,7 +244,9 @@ fn build_shielded_entry(
     epoch: u64,
     blocked: bool,
 ) -> AgentHomeProposalEntry {
-    let stale = blocked.then(|| "Private Funds execution requires Anon only (Tor) or All modes with Offline Session off.".into());
+    let stale = blocked.then(|| {
+        "Private Money requires Anon only (Tor) or Normal Web with Offline Session off.".into()
+    });
     let summary = format!("{} ({})", p.asset_symbol, p.merchant_id);
     let sha: String = p.plan_sha256.chars().take(12).collect();
     let effect = format!(
@@ -1016,7 +1018,7 @@ fn security_posture_summary(stamp: AppsPostureStamp, apps_paused: bool) -> Strin
         (_, true, _) => return "Offline session".into(),
         (_, _, SecurityProfile::LocalOnly) => "Local only",
         (_, _, SecurityProfile::AnonCloud) => "Anon only (Tor)",
-        (_, _, SecurityProfile::PrivateCloud) => "All modes",
+        (_, _, SecurityProfile::PrivateCloud) => "Normal Web",
     };
     if apps_paused {
         format!("{mode} · Apps paused")

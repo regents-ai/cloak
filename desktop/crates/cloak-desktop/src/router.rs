@@ -437,8 +437,18 @@ impl WorkspaceWindow {
     ) {
         let prev = self.active_sphere;
         self.close_transient_popovers();
+        if prev != CloakSphere::PrivateFunds {
+            self.private_unlock.last_non_private = prev;
+        }
         if prev == CloakSphere::PrivateFunds && target != CloakSphere::PrivateFunds {
+            if self.session.read(cx).private_locked() {
+                self.cancel_pending_presence_task(Some(cx));
+            }
             self.teardown_private_funds_lifecycle(cx);
+        }
+        if target == CloakSphere::PrivateFunds {
+            let _ = self.service.expire_private_unlock_if_due();
+            self.refresh_all_stores(cx);
         }
         if target == CloakSphere::Settings
             && self.session.read(cx).locked
@@ -813,19 +823,19 @@ impl WorkspaceWindow {
             );
             return false;
         }
-        // `SecurityProfileChanged` hard-locks; purge all transient overlays & sensitive buffers.
-        self.apply_hard_lock_teardown(window, cx);
+        self.refresh_all_stores(cx);
+        self.refresh_host_readonly_store(cx);
         self.clamp_overlays_for_posture(cx);
         let label = match profile {
             ShellSecurityProfile::LocalOnly => "Local only",
             ShellSecurityProfile::AnonCloud => "Anon only",
-            ShellSecurityProfile::PrivateCloud => "All modes",
+            ShellSecurityProfile::PrivateCloud => "Normal Web",
         };
         self.record_shell_hud_notice(
             "cloak.profile.changed",
             "privacy",
-            "Security Profile updated",
-            &format!("Security Profile set to {label}."),
+            "Connections updated",
+            &format!("Connections set to {label}."),
             cx,
         );
         true
@@ -897,7 +907,13 @@ impl WorkspaceWindow {
                 let _ = self
                     .service
                     .handle_lifecycle_event(LifecycleEvent::SessionLock);
-                self.apply_hard_lock_teardown(window, cx);
+                self.refresh_all_stores(cx);
+                if self.session.read(cx).locked {
+                    self.apply_hard_lock_teardown(window, cx);
+                } else {
+                    self.teardown_private_funds_on_leave(cx);
+                    self.refresh_host_readonly_store(cx);
+                }
             }
             TrayMenuAction::CheckUpdates => {
                 let upd = self.service.readonly_host_snapshot().update_channel;

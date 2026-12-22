@@ -175,7 +175,7 @@ fn build_status(page: &mut ViewPage<VisaCmd>, i: &VisaViewInput<'_>) {
         page.rows("visa-offline-note", |r| {
             r.ctrls(
                 "Local records only.",
-                "Visa connects directly, outside Tor. Choose All modes in Connections and turn off Offline Session to connect.",
+                "Visa connects directly, outside Tor. Choose Normal Web in Connections and turn off Offline Session to connect.",
                 vec![i.g("visa-settings", "Open Settings", Settings)],
             );
         });

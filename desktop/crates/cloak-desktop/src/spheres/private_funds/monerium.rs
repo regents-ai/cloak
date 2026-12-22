@@ -539,7 +539,9 @@ impl WorkspaceWindow {
         self.pf_update(cx, |s| {
             s.monerium.apply_snapshot(snap);
             if !auto {
-                s.set_status("Monerium OAuth callback verified — unlock All modes and click Complete Sign-In.");
+                s.set_status(
+                    "Monerium OAuth callback verified — use Normal Web and click Complete Sign-In.",
+                );
             }
         });
         if auto {
@@ -650,8 +652,8 @@ impl WorkspaceWindow {
         match act {
             A::UnlockProd => {
                 let errs = (
-                    "Unlocking Monerium Production requires All modes and Private Funds Tor.",
-                    "Unlocking Monerium Production requires unlocked All modes.",
+                    "Unlocking Monerium Production requires Normal Web and Private Funds Tor.",
+                    "Unlocking Monerium Production requires Normal Web.",
                 );
                 if self.mon_check_transport(errs, cx).is_none() {
                     return Ok(());
@@ -972,8 +974,8 @@ impl WorkspaceWindow {
 
     fn monerium_complete_oauth_action(&self, cx: &mut Context<Self>) {
         let errs = (
-            "Monerium OAuth completion requires unlocked All modes with Private Funds Tor.",
-            "Monerium OAuth completion requires unlocked All modes.",
+            "Monerium OAuth completion requires Normal Web with Private Funds Tor.",
+            "Monerium OAuth completion requires Normal Web.",
         );
         let Some((sgen, epoch, tor)) = self.mon_check_transport(errs, cx) else {
             return;
@@ -1015,8 +1017,8 @@ impl WorkspaceWindow {
 
     fn monerium_sync_action(&self, order: Option<String>, cx: &mut Context<Self>) {
         let errs = (
-            "Start Private Funds Tor in All modes to sync Monerium.",
-            "Switch to All modes and unlock Cloak to sync Monerium.",
+            "Start Private Funds Tor in Normal Web to sync Monerium.",
+            "Switch to Normal Web and unlock Private to sync Monerium.",
         );
         let Some((sgen, epoch, tor)) = self.mon_check_transport(errs, cx) else {
             return;
@@ -1083,8 +1085,8 @@ impl WorkspaceWindow {
         cx: &mut Context<Self>,
     ) {
         let errs = (
-            "SEPA order submission requires unlocked All modes with Private Funds Tor.",
-            "SEPA order submission requires unlocked All modes.",
+            "SEPA order submission requires Normal Web with Private Funds Tor.",
+            "SEPA order submission requires Normal Web.",
         );
         let Some((sgen, epoch, tor)) = self.mon_check_transport(errs, cx) else {
             return;
@@ -1198,7 +1200,7 @@ impl WorkspaceWindow {
         use {AccKind::*, Chain::*, MoneriumAct as A, MoneriumEnvironment::*, RecipKind::*};
         let (st, sess) = (panel.state, panel.session);
         let (m, snap) = (&st.monerium, st.monerium.snapshot.as_ref());
-        let off = sess.locked
+        let off = sess.private_locked()
             || sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly;
         if !off && m.orders == OrderSnapshot::Pending && m.busy_gen.is_none() {
@@ -1349,7 +1351,7 @@ impl WorkspaceWindow {
         let oauth_acts = if connected {
             let b1 =
                 A::Sync(None).btn_as("monerium-sync", sync_lbl, Btn::Primary, busy || !t_ok, cx);
-            Btn::pair(b1, A::Disconnect.ghost(busy || sess.locked, cx))
+            Btn::pair(b1, A::Disconnect.ghost(busy || sess.private_locked(), cx))
         } else {
             let no_man = !cb_ready
                 && (m.oauth_code_draft.trim().is_empty() || m.oauth_state_draft.trim().is_empty());

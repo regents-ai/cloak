@@ -1530,8 +1530,8 @@ impl WorkspaceWindow {
         let custom_inp = ui.engines.inputs.custom_endpoint.clone();
         let profile_note = Format::pick(
             sess.offline_session_enforced || sess.security_profile == SecurityProfile::LocalOnly,
-            "Numeric loopback only (127.0.0.1 / [::1]) — safe offline.",
-            "Numeric loopback only (127.0.0.1 / [::1]) — zero external egress.",
+            "This computer only (127.0.0.1) — safe offline.",
+            "This computer only (127.0.0.1) — no internet access.",
         );
         let ports_hint = WELL_KNOWN_LOCAL_SERVERS
             .iter()

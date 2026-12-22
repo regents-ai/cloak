@@ -100,7 +100,10 @@ impl AsyncSlot {
 }
 
 pub(crate) fn session_online_unlocked(s: &ServiceSnapshot) -> bool {
-    !s.locked && !s.offline_session_enforced && s.security_profile != SecurityProfile::LocalOnly
+    !s.locked
+        && s.private_unlocked
+        && !s.offline_session_enforced
+        && s.security_profile != SecurityProfile::LocalOnly
 }
 
 pub(crate) fn session_fence_matches(

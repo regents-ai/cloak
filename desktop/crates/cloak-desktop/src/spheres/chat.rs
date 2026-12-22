@@ -1913,7 +1913,7 @@ fn render_shield_mcp_popover(
     };
     let eff = effective_route(t);
     let route = if eff == "local" {
-        "On this device · zero network egress".into()
+        "On this device · offline".into()
     } else {
         format!("Route: {eff}")
     };

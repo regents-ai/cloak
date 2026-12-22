@@ -314,8 +314,10 @@ impl WorkspaceWindow {
                         .service
                         .handle_lifecycle_event(LifecycleEvent::SystemSleep);
                     self.active_review = None;
-                    SettingsGlobal::on_hard_lock(cx);
                     self.refresh_all_stores(cx);
+                    if self.session.read(cx).locked {
+                        SettingsGlobal::on_hard_lock(cx);
+                    }
                     cx.notify();
                 }
             }
@@ -452,7 +454,7 @@ impl WorkspaceWindow {
                 } else if !gate.check_allowed {
                     (
                         format!("Updates paused under {prof_name}"),
-                        "Switch Connections to All modes to check over HTTPS.",
+                        "Switch Connections to Normal Web to check for updates.",
                     )
                 } else if self.service.is_fixture_mode() || is_headless_cli_probe() {
                     (
@@ -835,20 +837,9 @@ impl WorkspaceWindow {
         let in_break = break_mode != BM::Normal;
         let dis = sess.locked || in_break;
         let (prof_name, prof_note) = match eff {
-            SP::LocalOnly => (
-                "Local only",
-                "Use on-device models and local apps. Cloud providers and account links are unavailable.",
-            ),
-            SP::AnonCloud => (
-                "Anon only",
-                "Use local models and zkAPI with Tor, cover traffic and prompt rewriting. \
-                 Account-linked cloud providers are unavailable.",
-            ),
-            SP::PrivateCloud => (
-                "All modes",
-                "Use local models, anonymous routes and account-linked cloud providers. \
-                 Select a provider in Chat to see how it handles requests.",
-            ),
+            SP::LocalOnly => ("Local only", "Everything stays on this computer."),
+            SP::AnonCloud => ("Anon only", "Cloud AI routed through Tor."),
+            SP::PrivateCloud => ("Normal Web", "Local AI and private cloud providers."),
         };
         let (can_cloud, all_modes) = (eff != SP::LocalOnly, eff == SP::PrivateCloud);
         let embedded = matches!(self.settings_presentation, super::Presentation::Inline);
@@ -879,9 +870,9 @@ impl WorkspaceWindow {
             .flex_wrap()
             .children(
                 [
-                    (SP::LocalOnly, "settings-prof-local", "Local only"),
+                    (SP::PrivateCloud, "settings-prof-private", "Normal Web"),
                     (SP::AnonCloud, "settings-prof-anon", "Anon only"),
-                    (SP::PrivateCloud, "settings-prof-private", "All modes"),
+                    (SP::LocalOnly, "settings-prof-local", "Local only"),
                 ]
                 .map(|(prof, id, lbl)| {
                     Btn::v_choice(
@@ -1004,7 +995,7 @@ impl WorkspaceWindow {
             Format::pick(
                 can_cloud,
                 "Tor is managed together with the Connected Apps server.",
-                "Turn on Anon only or All modes above to use Tor.",
+                "Turn on Anon only or Normal Web above to use Tor.",
             ),
             true,
         );
@@ -1088,7 +1079,7 @@ impl WorkspaceWindow {
         let acc_help = Format::pick(
             all_modes,
             "Link this device to your Regents account or view linked devices. You can use Cloak without an account.",
-            "To link an account, switch Connections to All modes.",
+            "To link an account, switch Connections to Normal Web.",
         );
         p.sec(
             "settings-regents-account",
@@ -1240,7 +1231,7 @@ impl WorkspaceWindow {
                 voice.speech_output_capability.unavailable_reason.clone()
             }
             VoicePackState::NotInstalled | VoicePackState::Paused { .. } if !can_dl => {
-                Some("Choose All modes and turn off Offline Session to download the voice.".into())
+                Some("Choose Normal Web and turn off Offline Session to download the voice.".into())
             }
             _ => None,
         } {
@@ -1978,7 +1969,7 @@ fn host_row_summary(
             Format::pick(
                 offline,
                 "Unavailable during an offline session.",
-                "Choose All modes in General to connect to remote hosts.",
+                "Choose Normal Web in General to connect to remote hosts.",
             )
             .to_owned()
         })
@@ -1989,7 +1980,7 @@ fn host_row_summary(
     };
     let mut tooltip = format!("{}\n{}\n{meta}", h.name, h.address);
     if blocked && !offline {
-        tooltip.push_str("\nChoose All modes in General to connect.");
+        tooltip.push_str("\nChoose Normal Web in General to connect.");
     }
     HostRowSummary {
         title,

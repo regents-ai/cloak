@@ -405,7 +405,7 @@ impl WorkspaceWindow {
             ("Offline Session", T::LocalOnly)
         } else if sess.security_profile == SecurityProfile::LocalOnly {
             ("Local Only", T::LocalOnly)
-        } else if sess.locked {
+        } else if sess.private_locked() {
             ("Locked", T::Caution)
         } else {
             let all_modes = sess.security_profile == SecurityProfile::PrivateCloud;
@@ -413,10 +413,10 @@ impl WorkspaceWindow {
                 P::MandatoryTor if sess.tor_available => ("Private Funds Tor", T::AnonymousTor),
                 P::MandatoryTor => ("Tor Required", T::Caution),
                 P::HoprMixnetIndependent if all_modes => ("HOPR Mixnet", T::PrivateCloud),
-                P::HoprMixnetIndependent => ("All Modes Required", T::Caution),
+                P::HoprMixnetIndependent => ("Normal Web Required", T::Caution),
                 P::AllModesOnly if st.active_rail == PrivateFundsRailId::Monerium => {
                     if !all_modes {
-                        ("All Modes Required", T::Caution)
+                        ("Normal Web Required", T::Caution)
                     } else if st.monerium_snapshot().is_some_and(|s| !s.use_tor) {
                         ("Direct HTTPS", T::PrivateCloud)
                     } else if sess.tor_available {
@@ -425,11 +425,11 @@ impl WorkspaceWindow {
                         ("Tor Required", T::Caution)
                     }
                 }
-                P::AllModesOnly => ("All Modes Policy", T::PrivateCloud),
+                P::AllModesOnly => ("Normal Web", T::PrivateCloud),
                 P::OfflineDevnetPreview => ("Offline Devnet", T::Neutral),
             }
         };
-        let restricted = sess.locked
+        let restricted = sess.private_locked()
             || sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly;
         if restricted {
@@ -495,7 +495,7 @@ impl WorkspaceWindow {
             .child(StatusPill::privacy(pill_text, pill_tone, cx));
 
         use ActivePrivateModal as M;
-        let locked = sess.locked;
+        let locked = sess.private_locked();
         let modals = [
             (
                 "private-open-seed-recovery",
@@ -661,14 +661,14 @@ impl WorkspaceWindow {
     ) -> impl IntoElement {
         let tone = if posture.requires_hard_teardown {
             NoticeTone::ErrorRed
-        } else if sess.locked || !posture.network_allowed {
+        } else if sess.private_locked() || !posture.network_allowed {
             NoticeTone::SecurityOrange
         } else if posture.uses_private_funds_tor {
             NoticeTone::LiveGreen
         } else {
             NoticeTone::InfoBlue
         };
-        let action = if sess.locked {
+        let action = if sess.private_locked() {
             let w = sess.os_auth_in_progress;
             Some(Btn::v_primary(
                 "private-unlock-fresh",
@@ -710,7 +710,7 @@ impl WorkspaceWindow {
                 action,
                 cx,
             ))
-            .when(sess.locked, |c| {
+            .when(sess.private_locked(), |c| {
                 c.child(UiSurface::quiet(
                     "Read-only specs stay visible while keys remain sealed.",
                     cx,

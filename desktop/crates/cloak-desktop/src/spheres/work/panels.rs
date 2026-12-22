@@ -253,7 +253,7 @@ impl WorkWorkbenchView {
                 ("malibu", "Malibu local inspection failed"),
                 (
                     "Malibu Local Status Not Loaded",
-                    "Inspect read-only Malibu disclosures, egress posture, and local host state (zero writes).",
+                    "Inspect read-only Malibu details and local status.",
                 ),
                 (None, None),
                 Self::load_malibu_state,

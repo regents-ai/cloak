@@ -1944,7 +1944,7 @@ impl<'a, 'c> RailCx<'a, '_, 'c> {
                     ("Network Boundary", bound.into()),
                 ];
                 let msg = "Gnosis VPN HOPR mixnet tunnel requires signed gnosis_vpn-{ctl,root,worker} \
-                           daemon binaries and All modes posture; Private Funds Tor remains independent.";
+                           daemon binaries and Normal Web; Private Funds Tor remains independent.";
                 (msg, r, None)
             }
             _ => {

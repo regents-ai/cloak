@@ -699,7 +699,7 @@ impl WorkspaceWindow {
         use AztecCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let a = &st.aztec;
-        let online_unlocked = !sess.locked
+        let online_unlocked = !sess.private_locked()
             && !sess.offline_session_enforced
             && sess.security_profile != SecurityProfile::LocalOnly;
         if online_unlocked && !a.snapshot_loaded && a.busy_gen.is_none() {

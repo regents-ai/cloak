@@ -975,7 +975,7 @@ impl AppsUiState {
             )
         } else if !stamp.private_cloud_online() {
             format!(
-                "Download requires Private cloud (All modes) — fetches the {sz} model directly over HTTPS with SHA-256 verification."
+                "Download requires Normal Web — fetches the {sz} model directly with SHA-256 verification."
             )
         } else {
             format!(

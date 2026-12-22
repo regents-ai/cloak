@@ -82,12 +82,12 @@ impl DispatchFaultInjector {
 
 impl ServiceInner {
     pub(super) fn require_wallet_unlocked(&self) -> Result<(), ServiceError> {
-        if self.meta.locked {
+        if !self.is_private_unlocked() {
             let reason = self
                 .meta
                 .lock_reason
                 .clone()
-                .unwrap_or_else(|| "Locked".into());
+                .unwrap_or_else(|| "Unlock Private to continue.".into());
             return Err(ServiceError::Locked(reason));
         }
         Ok(())
@@ -183,7 +183,7 @@ impl ServiceInner {
                 profile: wire_to_profile(&self.meta.security_profile),
                 offline_enforced: self.meta.offline_session_enforced,
                 private_funds_tor_available: self.meta.tor_available,
-                locked: self.meta.locked,
+                locked: !self.is_private_unlocked(),
                 lock_reason: self.meta.lock_reason.as_deref(),
                 monerium_is_production,
                 monerium_prod_opted_in,
@@ -353,7 +353,7 @@ impl DesktopService {
     pub(crate) fn wallet_posture_meta(&self) -> (bool, SecurityProfile, bool, u64, u64) {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
-            g.meta.locked,
+            !g.is_private_unlocked(),
             wire_to_profile(&g.meta.security_profile),
             g.meta.offline_session_enforced,
             g.meta.service_generation,
@@ -2014,7 +2014,7 @@ impl DesktopService {
         }
         let (locked, sgen) = {
             let g = self.wallet_lock();
-            (g.meta.locked, g.meta.service_generation)
+            (!g.is_private_unlocked(), g.meta.service_generation)
         };
         if locked {
             return 0;
@@ -2587,13 +2587,13 @@ pub mod private_funds_policy {
             "zama-sepolia",
             "Zama (v1 Sepolia)",
             "Zama",
-            "Sepolia Preview · All Modes",
+            "Sepolia Preview · Normal Web",
             AllModesOnly,
             ZAMA_MAINNET_LOCKED,
             "Testnet preview for confidential token balances with hidden amounts.",
-            "Amounts stay encrypted while wallet addresses stay public; requires All modes.",
+            "Amounts stay encrypted while wallet addresses stay public; requires Normal Web.",
             "Zama fhEVM v1 Sepolia: confidential ERC-20 wrap, 2-phase unwrap reconciliation, \
-             and 3-category ACL grants; requires PrivateCloud (All modes).",
+             and 3-category ACL grants; requires Normal Web.",
             Some("Confidential Operations & Access Grants"),
             "No Zama operations or grants recorded"
         ),
@@ -2606,7 +2606,7 @@ pub mod private_funds_policy {
             AllModesOnly,
             false,
             "Connect a self-custody euro IBAN to move between bank transfers and on-chain EURe.",
-            "Identity-linked bank account requires All modes and Private Funds Tor; defaults to Sandbox until you opt into Live.",
+            "Identity-linked bank account requires Normal Web and Private Funds Tor; defaults to Sandbox until you opt into Live.",
             "Monerium API v2: OAuth PKCE + SIWE over mandatory Tor, IBAN MOD-97 validation, \
              exact EUR cents, durable daily cap, and ERC-7730 clear-signing.",
             Some("SEPA Instant Orders & Reconciliation"),
@@ -2621,7 +2621,7 @@ pub mod private_funds_policy {
             HoprMixnetIndependent,
             false,
             "Route traffic through the decentralized HOPR mixnet using a verified local client.",
-            "HOPR mixnet is separate from Cloak Tor, requires All modes, and stops when Offline.",
+            "HOPR mixnet is separate from Cloak Tor, requires Normal Web, and stops when Offline.",
             "SHA-256 pinned gnosis_vpn-{ctl,root,worker} sidecars, HOPR exit selection, \
              Safe/wxHOPR/PIX funding checks, independent of Cloak Tor.",
             Some("HOPR Mixnet Exit Destinations"),
@@ -3836,6 +3836,7 @@ pub mod seal_backend {
     ) -> Option<ServiceSnapshot> {
         svc.snapshot().ok().filter(|s| {
             !s.locked
+                && s.private_unlocked
                 && (s.service_generation, s.policy_epoch) == (sgen, epoch)
                 && (!is_net
                     || (!s.offline_session_enforced

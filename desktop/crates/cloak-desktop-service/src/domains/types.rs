@@ -24,6 +24,8 @@ use crate::host_readonly::HostReadOnlyError;
 use crate::ledger::LedgerError;
 
 pub const DEFAULT_EVENT_QUEUE_CAPACITY: usize = 64;
+/// Private Money stays unlocked for 60 minutes after each verified unlock.
+pub const PRIVATE_UNLOCK_TTL_SECS: i64 = 60 * 60;
 
 pub const STREAM_CHUNKS: &[&str] = &[
     "Checking local workspace status and verifying offline fixture integrity... ",
@@ -302,6 +304,10 @@ pub struct ServiceSnapshot {
     pub tor_available: bool,
     pub locked: bool,
     pub lock_reason: Option<String>,
+    #[serde(default)]
+    pub private_unlocked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_unlocked_until_unix: Option<i64>,
     pub os_auth_in_progress: bool,
     pub clipboard_has_owned_secret: bool,
     pub inbox: Vec<InboxProposalRef>,

@@ -1674,7 +1674,7 @@ impl WorkspaceWindow {
         )
         .view_action(
             "Strict Offline Session",
-            "Blocks all external network egress across models, packs, websites, and cloud routes immediately.",
+            "Blocks all internet connections across models, packs, websites, and cloud services.",
             (
                 "local-access-toggle-offline",
                 Fmt::pick(

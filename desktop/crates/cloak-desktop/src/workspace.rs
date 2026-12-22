@@ -407,7 +407,7 @@ pub struct WorkspaceWindow {
     context_prompt_restore: Option<(uuid::Uuid, FocusHandle)>,
     pub(crate) chat_input: Entity<TextareaState>,
     pub(crate) saved_work: Entity<SavedWork>,
-    last_locked_title_cleared: bool,
+    pub(crate) last_locked_title_cleared: bool,
     lock_teardown_applied: bool,
     pub(crate) amount_input: Entity<InputState>,
     pub(crate) candidate_input: Entity<InputState>,
@@ -426,6 +426,7 @@ pub struct WorkspaceWindow {
     pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
     pub(crate) presence_request_gen: u64,
     pub(crate) pending_presence_task: Option<Task<()>>,
+    pub(crate) private_unlock: unlock::PrivateUnlockState,
     unlock_failed: bool,
     pub(crate) rail_peek_open: bool,
     rail_peek_focus: FocusHandle,
@@ -574,7 +575,9 @@ impl WorkspaceWindow {
         let close_sub = bind_workspace_close_sub(my_win_id, &window_id, &service, cx);
         let shortcuts = Self::listen_for_shortcuts(my_win_id, window_id.clone(), cx);
         cx.observe_window_activation(window, |ws, w, cx| {
-            if !w.is_window_active() && matches!(ws.settings_presentation, Presentation::Inline) {
+            if w.is_window_active() {
+                ws.on_window_activated_check_private_unlock(cx);
+            } else if matches!(ws.settings_presentation, Presentation::Inline) {
                 ws.cancel_shortcut_recording(cx);
             }
         })
@@ -629,7 +632,7 @@ impl WorkspaceWindow {
             .then(|| service.active_context_permission_prompt())
             .flatten();
 
-        Self {
+        let mut ws = Self {
             service,
             window_id,
             settings_presentation: Default::default(),
@@ -668,6 +671,7 @@ impl WorkspaceWindow {
             boundless_ui: Default::default(),
             presence_request_gen: 0,
             pending_presence_task: None,
+            private_unlock: unlock::PrivateUnlockState::new(initial_sphere),
             unlock_failed: false,
             rail_peek_open: false,
             rail_peek_focus: cx.focus_handle(),
@@ -686,7 +690,9 @@ impl WorkspaceWindow {
             door_rewrite_gen: 0,
             _subscriptions: vec![amount_sub, close_sub, shortcuts],
             _stream_task: Some(stream_task),
-        }
+        };
+        ws.sync_private_unlock_expiry_timer(snap.private_unlocked_until_unix, cx);
+        ws
     }
 
     pub(crate) fn sync_native_tray_state(&self, cx: &mut App) {
@@ -1260,6 +1266,7 @@ impl WorkspaceWindow {
 
     fn apply_snapshot_to_stores(&mut self, snap: &ServiceSnapshot, cx: &mut Context<Self>) {
         self.cancel_presence_if_session_changed(snap.service_generation, snap.locked, cx);
+        self.sync_private_unlock_expiry_timer(snap.private_unlocked_until_unix, cx);
         self.session.update(cx, |s, cx| {
             s.apply_snapshot(snap);
             cx.notify();
@@ -1814,7 +1821,7 @@ impl WorkspaceWindow {
             match sess.security_profile {
                 SecurityProfile::LocalOnly => ("Local", green),
                 SecurityProfile::AnonCloud => ("Anon", purple),
-                SecurityProfile::PrivateCloud => ("All", cx.theme().primary),
+                SecurityProfile::PrivateCloud => ("Normal", cx.theme().primary),
             }
         };
         let rail_color = |sel| {
@@ -2170,16 +2177,16 @@ impl WorkspaceWindow {
         let port = door.bound_port.unwrap_or(door.configured_port);
         let in_break = self.is_any_break_ui_active(cx);
         let profile_name = if door.paranoid.enabled && sess.offline_session_enforced {
-            "Paranoid Mode armed · Strict Offline Session (zero network egress)"
+            "Paranoid Mode · Offline (no internet)"
         } else if door.paranoid.enabled {
-            "Paranoid Mode · Anonymous cloud (Tor), Cover Traffic & Review Rewriter locked on"
+            "Paranoid Mode · Anon only (Tor), Cover Traffic & Prompt Rewriter"
         } else if sess.offline_session_enforced {
-            "Strict Offline Session (zero network egress)"
+            "Offline Session (no internet)"
         } else {
             match sess.security_profile {
-                SecurityProfile::LocalOnly => "Local only (localhost loopback only)",
-                SecurityProfile::AnonCloud => "Anonymous cloud (Tor-routed anonymous inference)",
-                SecurityProfile::PrivateCloud => "Private cloud (configured providers allowed)",
+                SecurityProfile::LocalOnly => "Local only (this computer only)",
+                SecurityProfile::AnonCloud => "Anon only (cloud routed through Tor)",
+                SecurityProfile::PrivateCloud => "Normal Web (local AI and private cloud)",
             }
         };
         let door_state = if door.running {
@@ -2634,39 +2641,6 @@ impl WorkspaceWindow {
         }
     }
 
-    fn sync_locked_window_title(
-        &mut self,
-        locked: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.last_locked_title_cleared == locked {
-            return;
-        }
-        self.last_locked_title_cleared = locked;
-        if locked {
-            window.set_window_title("Cloak");
-            window.close_all_dialogs(cx);
-        } else {
-            let title = cx
-                .try_global::<crate::updater::AppBundleIdentity>()
-                .map(|id| id.display_name.clone())
-                .unwrap_or_else(|| "Cloak".into());
-            window.set_window_title(&title);
-            window.focus(&self.window_focus, cx);
-            if matches!(self.settings_presentation, Presentation::AfterUnlock) {
-                cx.defer_in(window, |ws, w, cx| {
-                    ws.show_settings_window(w, cx);
-                });
-            }
-            if self.onboarding.has_pending_after_unlock() {
-                cx.defer_in(window, |ws, w, cx| {
-                    ws.resume_onboarding_after_unlock(w, cx);
-                });
-            }
-        }
-    }
-
     fn handle_onboarding_modal_key(
         &mut self,
         ev: &KeyDownEvent,
@@ -3006,6 +2980,7 @@ fn bind_workspace_close_sub(
             let _ = weak.update(cx, |this, cx| {
                 this._stream_task = None;
                 this.resync_retry_task = None;
+                this.private_unlock.clear_timer();
                 this.cancel_pending_presence_task(None);
                 this.teardown_private_funds_on_leave(cx);
                 this.purge_shell_overlays_on_lock_event(cx);

@@ -338,6 +338,8 @@ pub struct AppSession {
     pub tor_available: bool,
     pub locked: bool,
     pub lock_reason: Option<String>,
+    pub private_unlocked: bool,
+    pub private_unlocked_until_unix: Option<i64>,
     pub os_auth_in_progress: bool,
     pub display_locale: DisplayLocale,
     pub last_announcement: String,
@@ -357,6 +359,8 @@ impl AppSession {
             tor_available: snap.tor_available,
             locked: snap.locked,
             lock_reason: snap.lock_reason.clone(),
+            private_unlocked: snap.private_unlocked,
+            private_unlocked_until_unix: snap.private_unlocked_until_unix,
             os_auth_in_progress: snap.os_auth_in_progress,
             display_locale: DisplayLocale::EnUs,
             last_announcement: "Offline fixture pilot ready.".into(),
@@ -375,7 +379,13 @@ impl AppSession {
         self.tor_available = snap.tor_available;
         self.locked = snap.locked;
         self.lock_reason = snap.lock_reason.clone();
+        self.private_unlocked = snap.private_unlocked;
+        self.private_unlocked_until_unix = snap.private_unlocked_until_unix;
         self.os_auth_in_progress = snap.os_auth_in_progress;
+    }
+
+    pub fn private_locked(&self) -> bool {
+        self.locked || !self.private_unlocked
     }
 }
 

@@ -775,7 +775,7 @@ impl WorkspaceWindow {
             let reason = Format::pick(
                 offline,
                 "Turn off Offline Session to use Cloud Chat.",
-                "Choose Anon only or All modes in Connections to use Cloud Chat.",
+                "Choose Anon only or Normal Web in Connections to use Cloud Chat.",
             );
             self.record_shell_hud_notice(
                 "cloak.chat.cloud_blocked",

@@ -315,12 +315,13 @@ impl WorkspaceWindow {
             return;
         };
         if live.locked
+            || !live.private_unlocked
             || live.offline_session_enforced
             || live.security_profile != SecurityProfile::PrivateCloud
         {
             return self.pf_update(cx, |s| {
                 s.set_error(
-                    "Zama requires unlocked All modes (blocked in Local only, Offline, or Anonymous cloud).",
+                    "Zama requires unlocked Normal Web (blocked in Local only, Offline, or Anon only).",
                 )
             });
         }
@@ -467,7 +468,7 @@ impl WorkspaceWindow {
         use ZamaCmd as C;
         let (st, sess) = (panel.state, panel.session);
         let z = &st.zama;
-        let policy_ok = !sess.locked
+        let policy_ok = !sess.private_locked()
             && !sess.offline_session_enforced
             && sess.security_profile == SecurityProfile::PrivateCloud;
         if policy_ok && !z.snapshot_loaded && z.busy_gen.is_none() {
@@ -850,7 +851,7 @@ impl WorkspaceWindow {
                     visible. Decrypted amounts stay strictly in volatile memory and off cloud \
                     prompts/logs.";
         let anon_b = "Zama encrypts balances and amounts, while addresses and transactions \
-                      stay public on Sepolia. Switch to All modes (with Tor) to run live \
+                      stay public on Sepolia. Switch to Normal Web (with Tor) to run live \
                       Zama operations.";
         let w_ttl = "Onchain Wrapper Verification";
         FormPageBuilder::new("zama-panel")

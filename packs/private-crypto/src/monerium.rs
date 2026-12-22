@@ -119,9 +119,9 @@ pub fn posture_banner(
 ) -> (ViewTone, &'static str, String) {
     if !transport_ok {
         let title = if use_tor {
-            "Private Funds Tor & All Modes Boundary"
+            "Private Funds Tor & Normal Web Boundary"
         } else {
-            "All Modes Boundary"
+            "Normal Web Boundary"
         };
         (ViewTone::SecurityOrange, title, fallback_detail.to_owned())
     } else if use_tor {

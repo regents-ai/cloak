@@ -42,6 +42,8 @@ pub struct ServiceMeta {
     pub chain_instance_gen: String,
     pub locked: bool,
     pub lock_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_unlocked_until_unix: Option<i64>,
     pub owned_clipboard_token: Option<String>,
 }
 
@@ -58,6 +60,7 @@ impl Default for ServiceMeta {
             chain_instance_gen: "fixture-local-anvil-gen-1".into(),
             locked: false,
             lock_reason: None,
+            private_unlocked_until_unix: None,
             owned_clipboard_token: None,
         }
     }

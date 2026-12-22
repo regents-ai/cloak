@@ -217,7 +217,8 @@ pub type SearchHit = (
 );
 
 const SEARCH_ROWS: &[&str] = &[
-    "search.profile|Connections & Security Profile|Choose Local only, Anon only or All modes|connections|security profile local anon cloud",
+    "search.profile|Connections & Security Profile|Choose Normal Web, Anon only, or Local only\
+     |connections|security profile local anon cloud normal web",
     "search.offline|Offline Session|Pause network connections and remote hosts|offline|security network cloud strict",
     "search.tor|Tor|Check proxy status and manage the Connected Apps server|tor|connections privacy onion",
     "search.firewall|Firewall|Inspect the current level and open firewall rules|firewall|rules secrets security",
@@ -454,6 +455,8 @@ pub struct PersistedSettings {
     pub onboarding_completed: bool,
     #[serde(default)]
     pub tour_dismissed: bool,
+    #[serde(default)]
+    pub shortcuts_seen: bool,
 }
 
 impl Default for PersistedSettings {
@@ -494,6 +497,7 @@ impl Default for PersistedSettings {
             shortcuts: default_shortcuts(),
             onboarding_completed: false,
             tour_dismissed: false,
+            shortcuts_seen: false,
         }
     }
 }
@@ -1073,10 +1077,15 @@ impl SettingsUiState {
     }
 
     pub fn restore_defaults(&mut self, prefs: &mut PersistedSettings) -> bool {
-        let (done, tour) = (prefs.onboarding_completed, prefs.tour_dismissed);
+        let (done, tour, sc_seen) = (
+            prefs.onboarding_completed,
+            prefs.tour_dismissed,
+            prefs.shortcuts_seen,
+        );
         *prefs = PersistedSettings {
             onboarding_completed: done,
             tour_dismissed: tour,
+            shortcuts_seen: sc_seen,
             model_preferences: Some(Default::default()),
             ..Default::default()
         };

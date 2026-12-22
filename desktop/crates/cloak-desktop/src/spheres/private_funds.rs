@@ -400,6 +400,13 @@ impl WorkspaceWindow {
             s.sync_with_session(&sess);
             s.clone()
         });
+        if sess.private_locked() && self.break_ui_mode(cx) == BreakUiMode::Normal {
+            return div()
+                .id("private-funds-surface")
+                .size_full()
+                .child(self.render_private_unlock(cx))
+                .into_any_element();
+        }
         let terms_accepted = st.terms_accepted;
         let weak_ws = cx.weak_entity();
         let mount = WindowStore::mount_hook(move |window, cx| {
@@ -464,7 +471,7 @@ impl WorkspaceWindow {
         let posture = st.rail_read_posture(&self.service, st.active_rail);
         let locked_or_off = sess.offline_session_enforced
             || sess.security_profile == SecurityProfile::LocalOnly
-            || sess.locked;
+            || sess.private_locked();
         let show_sidebar = !st.sidebar_hidden && window.viewport_size().width >= px(900.);
         let (spec, mode) = (st.active_rail.spec(), self.break_ui_mode(cx));
         let shared_list = spec.list_heading.filter(|_| !locked_or_off).map(|heading| {
@@ -518,7 +525,7 @@ impl WorkspaceWindow {
         )))
         .notices(notice_els)
         .maybe_modal(
-            (!sess.locked)
+            (!sess.private_locked())
                 .then(|| {
                     self.render_active_private_modal(&st, sess.tor_available, locked_or_off, cx)
                 })

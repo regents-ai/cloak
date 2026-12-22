@@ -198,7 +198,7 @@ fn map_monerium_err(err: MoneriumError) -> ServiceError {
 
 #[cfg(feature = "pack-private-crypto")]
 fn production_unlocked_for(g: &ServiceInner) -> bool {
-    !g.meta.locked
+    g.is_private_unlocked()
         && !g.meta.offline_session_enforced
         && wire_to_profile(&g.meta.security_profile) == SecurityProfile::PrivateCloud
         && g.monerium_prod_unlocked_fence
@@ -440,7 +440,7 @@ impl DesktopService {
         let (has_pending_oauth_callback, loopback_listening, last_oauth_error) = {
             let g = self.inner.lock().expect("service lock");
             (
-                !g.meta.locked
+                g.is_private_unlocked()
                     && !g.meta.offline_session_enforced
                     && g.pending_oauth_callbacks.contains_key("monerium"),
                 g.monerium_loopback_task
@@ -677,7 +677,7 @@ impl DesktopService {
                 if let Ok(mut g) = inner.lock() {
                     match res {
                         Ok((code, state))
-                            if !g.meta.locked
+                            if g.is_private_unlocked()
                                 && !g.meta.offline_session_enforced
                                 && g.meta.service_generation == sgen =>
                         {

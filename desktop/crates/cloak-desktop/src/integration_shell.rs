@@ -128,7 +128,7 @@ pub fn check_posture(
         PostureRequirement::OnlinePrivateCloud => {
             if sess.security_profile != SecurityProfile::PrivateCloud {
                 Err(format!(
-                    "Switch Connections to All modes before {action_label}."
+                    "Switch Connections to Normal Web before {action_label}."
                 ))
             } else {
                 Ok(())
@@ -137,7 +137,7 @@ pub fn check_posture(
         PostureRequirement::OnlinePrivateCloudTor => {
             if sess.security_profile != SecurityProfile::PrivateCloud {
                 Err(format!(
-                    "Switch Connections to All modes before {action_label}."
+                    "Switch Connections to Normal Web before {action_label}."
                 ))
             } else if !sess.tor_available {
                 Err(format!(

@@ -3571,7 +3571,7 @@ impl WorkspaceWindow {
                 cx,
             ),
             Row::sub(
-                "Residency check & $0 local egress preview",
+                "Region check & local privacy preview",
                 "Live HTTPS /models check against the pinned host, or preview Privacy Shield with 0 bytes sent.",
                 Btn::pair(
                     Btn::view(

@@ -10,7 +10,8 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_desktop_service::domains::door_gateway::DoorGatewaySnapshot;
 use cloak_platform::chrome::{CloakDestination, RegentsSubRoute};
 use cloak_ui_kit::{
-    Btn, ConfirmSheet, Format, NoticeTone, PostureBanner, StatusPill, ThemeTokens, UiSurface,
+    BrandMark, Btn, ConfirmSheet, Format, LucideIcon, NoticeTone, PostureBanner, StatusPill,
+    ThemeTokens, UiSurface,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -64,9 +65,11 @@ impl OnboardingState {
             && !init.locked
             && !init.break_ui_active
             && !init.prefs_load_error;
+        let modal_open = allow_auto && !init.completed;
         Self {
-            modal_open: allow_auto && !init.completed,
+            modal_open,
             tour_open: allow_auto && init.completed && !init.tour_dismissed,
+            selected_profile: modal_open.then_some(SecurityProfile::PrivateCloud),
             ..Self::default()
         }
     }
@@ -130,7 +133,6 @@ impl OnboardingState {
 struct TourRouteSpec {
     sphere: CloakSphere,
     name: &'static str,
-    headline: &'static str,
     example: &'static str,
 }
 
@@ -154,53 +156,37 @@ const TOUR_ROUTES: &[TourRouteSpec] = &[
     TourRouteSpec {
         sphere: CloakSphere::Chat,
         name: "Chat",
-        headline: "Private Chat & Project Agent",
-        example: "Ask a model to review a project folder — staged edits wait in a diff for your \
-                  approval before writing to disk, and your first message locks the route so history \
-                  stays isolated.",
+        example: "Chat privately with local or cloud AI. File edits always wait for your approval.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Local,
-        name: "Local",
-        headline: "Models, Files, Voice & Offline Packs",
-        example: "Download a hardware-matched GGUF or MLX model, sync verified Model Swarm snapshots, \
-                  or import an offline model file to run chats and voice at $0 without internet.",
+        name: "Local AI",
+        example: "Run AI models and voice directly on your computer — fast, private, and free.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Cloud,
-        name: "Cloud",
-        headline: "Cloud Providers & Credits",
-        example: "Compare NEAR AI, Venice, Phala, zkAPI, Orbio, and other routes side by side, check \
-                  exact spend caps, and add keys or credits only when you choose to step beyond local.",
+        name: "Confidential Cloud",
+        example: "Use private cloud models with built-in spend limits whenever you want extra power.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Apps,
-        name: "Apps",
-        headline: "Connected Apps & Agent Home",
-        example: "Route Claude Code, Codex, or other coding tools through CloakDoor on \
-                  127.0.0.1:{port}. Secrets are blocked before sending, and agent proposals wait in \
-                  one inbox.",
+        name: "Agent Assistance",
+        example: "Connect your coding tools through Cloak on port {port} with automatic secret blocking.",
     },
     TourRouteSpec {
         sphere: CloakSphere::PrivateFunds,
-        name: "Private Funds",
-        headline: "Shielded Balances & Clear Signing",
-        example: "Inspect opt-in shielded wallets and confirm exact human-readable amounts before \
-                  signing. Optional prover packs download over Tor, and leaving clears active QR slots.",
+        name: "Private Money",
+        example: "Review clear amounts before signing. Unlock stays active for 60 minutes.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Work,
-        name: "Work",
-        headline: "Supervised Work & Research",
-        example: "Track Taskmarket tasks, Yukon research runs, or other supported work surfaces where \
-                  agents prepare drafts and every external action stays gated behind your review.",
+        name: "Work & Earn",
+        example: "Earn and run supervised tasks where every external action waits for your approval.",
     },
     TourRouteSpec {
         sphere: CloakSphere::Regents,
-        name: "Regents",
-        headline: "All Apps, Identities & Mobile Pairing",
-        example: "Browse Regents apps, check agent identities, and pair Regents Mobile to monitor \
-                  active runs or approve sensitive actions from your phone.",
+        name: "Regents Apps",
+        example: "Browse Regents apps and pair your phone to monitor or approve actions.",
     },
 ];
 
@@ -230,64 +216,102 @@ struct ModeChoice {
 
 const MODE_CHOICES: &[ModeChoice] = &[
     ModeChoice {
-        profile: SecurityProfile::LocalOnly,
-        id: "onboarding-mode-local",
-        title: "Local only",
+        profile: SecurityProfile::PrivateCloud,
+        id: "onboarding-mode-all",
+        title: "Normal Web",
         badge: "Default",
-        summary: "Zero external egress. Local models, files, and voice stay on this computer, and \
-                  CloakDoor only accepts loopback traffic on 127.0.0.1.",
+        summary: "Local AI and private cloud providers.",
     },
     ModeChoice {
         profile: SecurityProfile::AnonCloud,
         id: "onboarding-mode-anon",
         title: "Anon only",
         badge: "Tor",
-        summary: "Tor-routed anonymous cloud with optional prompt rewriting and bounded cover traffic \
-                  (turned on automatically by Paranoid Mode). Requires Tor to be running (and \
-                  supported routes) before cloud requests can send.",
+        summary: "Cloud AI routed through Tor.",
     },
     ModeChoice {
-        profile: SecurityProfile::PrivateCloud,
-        id: "onboarding-mode-all",
-        title: "All modes",
-        badge: "Cloud + Local",
-        summary: "Allows local AI, configured private cloud providers, and opt-in private funds. \
-                  Nothing bills or connects automatically until you pick a route or add keys.",
+        profile: SecurityProfile::LocalOnly,
+        id: "onboarding-mode-local",
+        title: "Local only",
+        badge: "Offline",
+        summary: "Everything stays on this computer.",
     },
 ];
 
-fn mode_title(profile: SecurityProfile) -> &'static str {
-    MODE_CHOICES
-        .iter()
-        .find(|choice| choice.profile == profile)
-        .map_or("Local only", |choice| choice.title)
+struct GalleryCard {
+    sphere: CloakSphere,
+    id: &'static str,
+    title: &'static str,
+    top_hex: u32,
+    bot_hex: u32,
+    icon: Option<LucideIcon>,
 }
+
+const GALLERY_CARDS: &[GalleryCard] = &[
+    GalleryCard {
+        sphere: CloakSphere::Local,
+        id: "onboarding-card-local",
+        title: "Local AI",
+        top_hex: 0x3b82f6,
+        bot_hex: 0x2563eb,
+        icon: Some(LucideIcon::Laptop),
+    },
+    GalleryCard {
+        sphere: CloakSphere::Cloud,
+        id: "onboarding-card-cloud",
+        title: "Confidential Cloud",
+        top_hex: 0x0ea5e9,
+        bot_hex: 0x0284c7,
+        icon: Some(LucideIcon::Cloud),
+    },
+    GalleryCard {
+        sphere: CloakSphere::PrivateFunds,
+        id: "onboarding-card-private",
+        title: "Private Money",
+        top_hex: 0x10b981,
+        bot_hex: 0x059669,
+        icon: Some(LucideIcon::ShieldLock),
+    },
+    GalleryCard {
+        sphere: CloakSphere::Work,
+        id: "onboarding-card-work",
+        title: "Work & Earn",
+        top_hex: 0xf59e0b,
+        bot_hex: 0xd97706,
+        icon: Some(LucideIcon::Briefcase),
+    },
+    GalleryCard {
+        sphere: CloakSphere::Regents,
+        id: "onboarding-card-regents",
+        title: "Regents Apps",
+        top_hex: 0x8b5cf6,
+        bot_hex: 0x6d28d9,
+        icon: None,
+    },
+    GalleryCard {
+        sphere: CloakSphere::Apps,
+        id: "onboarding-card-apps",
+        title: "Agent Assistance",
+        top_hex: 0xf97316,
+        bot_hex: 0xea580c,
+        icon: Some(LucideIcon::Plug),
+    },
+];
 
 const STEPS: &[(&str, &str, &str)] = &[
     (
-        "STEP 1 OF 3 · WELCOME & SECURITY",
-        "Choose your allowed connections",
-        "One switch governs Chat, connected coding tools, and background checks. \
-         You can change it anytime from the sidebar pill or Settings.",
+        "STEP 1 OF 2",
+        "Choose how Cloak connects",
+        "Change this anytime in Settings.",
     ),
-    (
-        "STEP 2 OF 3 · ROUTE TOUR",
-        "Seven spheres, one calm workspace",
-        "Pick any sphere below to jump straight there with a non-blocking tour bar, \
-         or press Next for keyboard shortcuts.",
-    ),
-    (
-        "STEP 3 OF 3 · READY TO GO",
-        "Quick keyboard shortcuts",
-        "Move around Cloak without leaving the keyboard. Replay this walkthrough anytime \
-         from Settings → Status & Proofs or the Cloak Guide header.",
-    ),
+    ("STEP 2 OF 2", "Explore Cloak", "Pick anywhere to start."),
 ];
 const TOTAL_STEPS: usize = STEPS.len();
 
 #[derive(Clone, Copy)]
 enum Finish {
     Tour(usize),
+    Sphere(CloakSphere),
     PairPhone,
     GetStarted,
 }
@@ -447,7 +471,7 @@ impl WorkspaceWindow {
                 locked_now.then_some(PendingOnboardingResume::Tour(idx))
             }
             Finish::PairPhone => locked_now.then_some(PendingOnboardingResume::PairPhone),
-            Finish::GetStarted => None,
+            Finish::Sphere(_) | Finish::GetStarted => None,
         };
         self.persist_onboarding_flags_inner(Some(true), Some(dismiss_tour), staged.is_some(), cx);
         match finish {
@@ -458,6 +482,12 @@ impl WorkspaceWindow {
                 let _ = self.navigate_destination(dest, window, cx);
             }
             Finish::Tour(_) if !locked_now => self.navigate_tour_route(window, cx),
+            Finish::Sphere(sphere) if !locked_now => {
+                self.return_link = None;
+                self.close_transient_popovers();
+                let dest = Self::default_destination_for_sphere(sphere);
+                let _ = self.navigate_destination(dest, window, cx);
+            }
             _ => window.focus(&self.window_focus, cx),
         }
         cx.notify();
@@ -689,11 +719,9 @@ impl WorkspaceWindow {
         }
         let step = self.onboarding.step.min(TOTAL_STEPS - 1);
         let (eyebrow, step_title, step_sub) = STEPS[step];
-        let door_port = door.bound_port.unwrap_or(door.configured_port);
         let body = match step {
             0 => self.render_onboarding_step_modes(door, cx),
-            1 => self.render_onboarding_step_routes(door_port, cx),
-            _ => self.render_onboarding_step_shortcuts(cx),
+            _ => self.render_onboarding_step_gallery(cx),
         };
         let dots = h_flex().gap_1p5().children((0..TOTAL_STEPS).map(|index| {
             let active = index == step;
@@ -725,7 +753,7 @@ impl WorkspaceWindow {
             .id("onboarding-modal-card")
             .track_focus(&self.onboarding_focus)
             .w_full()
-            .max_w(px(580.))
+            .max_w(px(620.))
             .max_h_full()
             .min_w_0()
             .rounded(px(ThemeTokens::RADIUS_MODAL))
@@ -846,20 +874,14 @@ impl WorkspaceWindow {
             .staged_profile(sess.security_profile)
             .filter(|_| !disabled);
         let chosen = staged.unwrap_or(sess.security_profile);
-        let pending_note = staged.map(|profile| {
-            format!(
-                "Switching to {} applies when you finish setup, locks Cloak once to refresh \
-                 session security, and resumes your chosen next step after unlock.",
-                mode_title(profile)
-            )
-        });
         let tor_note = (chosen == SecurityProfile::AnonCloud).then_some(Format::pick(
             door.cover_traffic.tor_available,
-            "Tor status: SOCKS5 connected.",
-            "Tor status: not running — Tor-routed cloud requests are blocked until Tor is running.",
+            "Tor connected.",
+            "Tor will start when needed.",
         ));
 
         UiSurface::col()
+            .gap_2()
             .children(MODE_CHOICES.iter().map(|choice| {
                 let profile = choice.profile;
                 let selected = chosen == profile;
@@ -888,7 +910,6 @@ impl WorkspaceWindow {
                     .chain(tor_note)
                     .map(|note| UiSurface::quiet(note, cx)),
             )
-            .children(pending_note.map(|note| UiSurface::quiet(note, cx)))
             .children(
                 self.onboarding
                     .mode_error
@@ -897,106 +918,64 @@ impl WorkspaceWindow {
             )
     }
 
-    fn render_onboarding_step_routes(&self, door_port: u16, cx: &mut Context<Self>) -> Div {
+    fn render_onboarding_step_gallery(&self, cx: &mut Context<Self>) -> Div {
+        let tokens = ThemeTokens::of(cx);
         let hidden = self.settings_hidden_spheres(cx);
-        let modifiers = self
-            .service
-            .platform_capabilities()
-            .sphere_shortcut_prefix();
-        // Keep original shortcut numbers when hidden spheres are skipped. Chat is always visible.
-        let routes = TOUR_ROUTES
+        let cards = GALLERY_CARDS
             .iter()
-            .enumerate()
-            .filter(|(_, route)| route.visible(&hidden));
-        UiSurface::col()
-            .gap_1p5()
-            .children(routes.map(|(index, route)| {
-                let phone_id =
-                    (route.sphere == CloakSphere::Regents).then_some("onboarding-pair-phone-step2");
-                let slug = route.sphere.id().trim_start_matches("sphere-");
-                let actions = finish_actions(phone_id, cx).child(finish_button(
-                    format!("onboarding-go-{slug}"),
-                    format!("Go to {}", route.name),
-                    Finish::Tour(index),
-                    cx,
-                ));
-                choice_row(
-                    format!("{} · {}", route.name, route.headline),
-                    format!("{modifiers}{}", index + 1),
-                    route.example_for_port(door_port),
-                    actions,
-                    cx,
-                )
-            }))
-    }
-
-    fn render_onboarding_step_shortcuts(&self, cx: &mut Context<Self>) -> Div {
-        let db_path = self.service.db_path();
-        let mut shortcut = |action: &str| {
-            crate::spheres::settings::shortcut_display_for(&self.window_id, &db_path, action, cx)
-        };
-        let popout_key = shortcut("pop_out_chat");
-        let quick_bar_key = shortcut("quick_bar");
-        let wheel_key = shortcut("command_wheel");
-        let (spheres_key, nav_key) = self
-            .service
-            .platform_capabilities()
-            .onboarding_shortcut_labels();
-        let rows = [
-            (
-                spheres_key.to_owned(),
-                "Switch spheres",
-                "Jump between Chat, Local, Cloud, Apps, Private Funds, Work, and Regents.",
-            ),
-            (
-                "F1".to_owned(),
-                "Offline Help",
-                "Open the bundled Cloak Guide offline anytime with instant search.",
-            ),
-            (
-                popout_key,
-                "Pop-Out Chat",
-                "Open the active conversation in a separate window, or dock it back.",
-            ),
-            (
-                format!("{quick_bar_key} · {wheel_key}"),
-                "Quick Bar & Command Wheel",
-                "Launch quick actions or the 6-sector wheel (customize in Settings → Shortcuts).",
-            ),
-            (
-                nav_key.to_owned(),
-                "Back, Settings & Dismiss",
-                "Follow return links, open Settings, or close open popovers and modals.",
-            ),
-        ];
-        let live_profile = self.session.read(cx).security_profile;
-        let pending_note = self.onboarding.staged_profile(live_profile).map(|profile| {
-            format!(
-                "Finishing applies {} (locking Cloak once to refresh session security, then \
-                 resuming Tour or Phone Pairing after unlock). Skip keeps {}.",
-                mode_title(profile),
-                mode_title(live_profile)
-            )
-        });
-        UiSurface::col()
-            .gap_1p5()
-            .children(rows.into_iter().map(|(keys, title, desc)| {
-                let keycap = div()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_0p5()
-                    .rounded(px(ThemeTokens::RADIUS_INPUT))
-                    .bg(cx.theme().background)
+            .filter(|card| !hidden.contains(card.sphere.id()));
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_2p5()
+            .children(cards.map(|card| {
+                let sphere = card.sphere;
+                let badge = match card.icon {
+                    Some(icon) => BrandMark::squircle(icon, card.top_hex, card.bot_hex, 36.),
+                    None => div()
+                        .size(px(36.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(9.))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(rgb(card.top_hex), 0.),
+                            linear_color_stop(rgb(card.bot_hex), 1.),
+                        ))
+                        .child(BrandMark::crown(20., rgb(0xffffff).into())),
+                };
+                div()
+                    .id(card.id)
+                    .flex_1()
+                    .min_w(px(156.))
+                    .px_3p5()
+                    .py_4()
+                    .rounded(px(ThemeTokens::RADIUS_CARD))
+                    .bg(tokens.card_surface)
                     .border_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .font_medium()
-                    .child(keys);
-                guide_row(UiSurface::heading_xs(title), desc, keycap, cx)
-                    .px_3()
-                    .py_2()
-                    .gap_3()
+                    .border_color(tokens.border_subtle)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(cx.theme().primary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.finish_onboarding(Finish::Sphere(sphere), window, cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2p5()
+                            .child(badge)
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(cx.theme().foreground)
+                                    .text_center()
+                                    .child(card.title),
+                            ),
+                    )
             }))
-            .children(pending_note.map(|note| UiSurface::quiet(note, cx)))
     }
 }

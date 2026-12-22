@@ -6,12 +6,12 @@ use cloak_core::security_profile::SecurityProfile;
 use cloak_core::state::{CURRENT_WALLET_TERMS_VERSION, CloakConfig};
 use cloak_core::storage::{reject_symlink_path, with_file_lock};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::domains::door_gateway::{DoorLifecycleAction, load_readonly_cloak_config};
 use crate::domains::types::{
-    LifecycleEvent, PresenceEvidence, ProverLeaseHandle, ServiceError, ServiceEvent,
-    ServiceEventKind, TeardownAck,
+    LifecycleEvent, PRIVATE_UNLOCK_TTL_SECS, PresenceEvidence, ProverLeaseHandle, ServiceError,
+    ServiceEvent, ServiceEventKind, TeardownAck,
 };
 use crate::domains::wallet_review::custody_bridge::{OWNED_CLIPBOARD_MARKER, wipe_string};
 use crate::domains::workspace_agent::runtime::OffRuntimeServiceHandle;
@@ -95,16 +95,48 @@ impl ServiceInner {
         self.abort_monerium_loopback();
     }
 
+    pub(crate) fn is_private_unlocked(&self) -> bool {
+        if self.fixture_mode {
+            return !self.meta.locked;
+        }
+        if self.meta.locked {
+            return false;
+        }
+        let now_unix = Utc::now().timestamp();
+        self.private_unlock_monotonic
+            .is_some_and(|deadline| Instant::now() < deadline)
+            && self
+                .meta
+                .private_unlocked_until_unix
+                .is_some_and(|until| now_unix < until)
+    }
+
+    pub(crate) fn effective_private_unlocked_until_unix(&self) -> Option<i64> {
+        self.is_private_unlocked()
+            .then_some(self.meta.private_unlocked_until_unix)
+            .flatten()
+    }
+
+    fn clear_private_unlock(&mut self) {
+        self.private_unlock_monotonic = None;
+        self.meta.private_unlocked_until_unix = None;
+    }
+
     fn unlock_session(&mut self) -> Result<(), ServiceError> {
         self.meta.locked = false;
         self.meta.lock_reason = None;
+        let now_unix = Utc::now().timestamp();
+        self.meta.private_unlocked_until_unix =
+            Some(now_unix.saturating_add(PRIVATE_UNLOCK_TTL_SECS));
+        self.private_unlock_monotonic =
+            Some(Instant::now() + Duration::from_secs(PRIVATE_UNLOCK_TTL_SECS as u64));
         self.meta.service_generation = self.meta.service_generation.saturating_add(1);
         self.invalidate_presence();
         self.save_lifecycle_meta()?;
         let live_gen = self.meta.service_generation;
         self.audit_system(
             "session_unlocked",
-            &format!("Fresh authorized session started at gen {live_gen}."),
+            &format!("Private unlocked for 60 minutes at gen {live_gen}."),
         );
         Ok(())
     }
@@ -126,6 +158,37 @@ impl ServiceInner {
 }
 
 impl DesktopService {
+    /// Expires a 60-minute Private unlock window once its deadline has passed.
+    pub fn expire_private_unlock_if_due(&self) -> bool {
+        let expired = {
+            let mut g = self.inner.lock().expect("service lock");
+            if g.fixture_mode || g.is_private_unlocked() {
+                false
+            } else if g.meta.private_unlocked_until_unix.is_some()
+                || g.private_unlock_monotonic.is_some()
+            {
+                g.clear_private_unlock();
+                g.meta.lock_reason = Some("Private locked after 60 minutes.".into());
+                g.invalidate_presence();
+                let _ = g.save_lifecycle_meta();
+                g.audit_system(
+                    "private_unlock_expired",
+                    "Private unlock expired after 60m.",
+                );
+                g.broadcast_presence();
+                true
+            } else {
+                false
+            }
+        };
+        if expired {
+            self.teardown_custody_sidecars("Private unlock expired after 60 minutes");
+            self.teardown_aztec_runtime("Private unlock expired after 60 minutes");
+            self.teardown_zama_runtime("Private unlock expired after 60 minutes");
+        }
+        expired
+    }
+
     pub fn set_owned_clipboard_secret(
         &self,
         mut token: Option<String>,
@@ -606,144 +669,174 @@ impl DesktopService {
                 preserved_claimed = g.claimed_attempt_ids()?;
                 "Private details cleared.".into()
             }
+            LifecycleEvent::SecurityProfileChanged(prof) => {
+                let rank = |p: SecurityProfile| match p {
+                    SecurityProfile::LocalOnly => 0u8,
+                    SecurityProfile::AnonCloud => 1u8,
+                    SecurityProfile::PrivateCloud => 2u8,
+                };
+                let cur = wire_to_profile(&g.meta.security_profile);
+                if g.meta.locked && rank(prof) > rank(cur) {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "Unlock Cloak before widening Security Profile.".into(),
+                    ));
+                }
+                if g.meta.offline_session_enforced && prof != SecurityProfile::LocalOnly {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "Disable Offline Session before selecting a cloud Security Profile.".into(),
+                    ));
+                }
+                if g.door_gateway.is_paranoid_locked_against(prof) {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "Connections are locked to Anon only (Tor) while Paranoid Mode is on. Turn off Paranoid Mode first."
+                            .into(),
+                    ));
+                }
+                g.meta.security_profile = profile_to_wire(prof).to_owned();
+                g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
+                if prof != SecurityProfile::PrivateCloud {
+                    g.pending_oauth_callbacks.clear();
+                    g.abort_monerium_loopback();
+                }
+                if prof == SecurityProfile::LocalOnly {
+                    custody_teardown_reason = Some("Local only security profile");
+                }
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+                g.save_lifecycle_meta()?;
+                door_action = Some(DoorLifecycleAction::ProfileChanged(prof));
+                preserved_claimed = g.claimed_attempt_ids()?;
+                let cur_off = g.meta.offline_session_enforced;
+                let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
+                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
+                    false,
+                    prof,
+                    cur_off,
+                    paranoid_enabled,
+                );
+                if prof == SecurityProfile::LocalOnly {
+                    let _ = g.skycloak.emergency_stop_locked("local_only_profile");
+                }
+                format!("Connections set to {}.", prof.short_title())
+            }
+            LifecycleEvent::OfflineEnforced(true) => {
+                g.meta.offline_session_enforced = true;
+                g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
+                g.pending_oauth_callbacks.clear();
+                g.abort_monerium_loopback();
+                crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
+                g.save_lifecycle_meta()?;
+                door_action = Some(DoorLifecycleAction::OfflineChanged(true));
+                custody_teardown_reason = Some("Offline Session enforced");
+                preserved_claimed = g.claimed_attempt_ids()?;
+                let cur_prof = wire_to_profile(&g.meta.security_profile);
+                let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
+                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
+                    false,
+                    cur_prof,
+                    true,
+                    paranoid_enabled,
+                );
+                let _ = g.skycloak.emergency_stop_locked("offline_session_enforced");
+                "Offline Session enabled.".into()
+            }
             LifecycleEvent::WindowHidden
             | LifecycleEvent::WindowMinimized
             | LifecycleEvent::WindowClosed
             | LifecycleEvent::PreparingForExit
             | LifecycleEvent::SystemSleep
-            | LifecycleEvent::ScreenSleep
-            | LifecycleEvent::SessionLock
-            | LifecycleEvent::UserSwitch
-            | LifecycleEvent::EmergencyLockdown
-            | LifecycleEvent::OfflineEnforced(true)
-            | LifecycleEvent::SecurityProfileChanged(_) => {
-                if let LifecycleEvent::SecurityProfileChanged(prof) = event {
-                    let rank = |p: SecurityProfile| match p {
-                        SecurityProfile::LocalOnly => 0u8,
-                        SecurityProfile::AnonCloud => 1u8,
-                        SecurityProfile::PrivateCloud => 2u8,
-                    };
-                    let cur = wire_to_profile(&g.meta.security_profile);
-                    if g.meta.locked && rank(prof) > rank(cur) {
-                        return Err(ServiceError::ExecutionBlocked(
-                            "Unlock Cloak before widening Security Profile.".into(),
-                        ));
-                    }
-                    if g.meta.offline_session_enforced && prof != SecurityProfile::LocalOnly {
-                        return Err(ServiceError::ExecutionBlocked(
-                            "Disable Offline Session before selecting a cloud Security Profile."
-                                .into(),
-                        ));
-                    }
-                    if g.door_gateway.is_paranoid_locked_against(prof) {
-                        return Err(ServiceError::ExecutionBlocked(
-                            "Connections are locked to Anonymous cloud (Tor) while Paranoid Mode is on. Turn off Paranoid Mode first."
-                                .into(),
-                        ));
-                    }
+            | LifecycleEvent::ScreenSleep => {
+                clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
+                g.pending_oauth_callbacks.clear();
+                g.abort_monerium_loopback();
+                let custody_msg = match event {
+                    LifecycleEvent::PreparingForExit => "application exit",
+                    LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep => "system sleep",
+                    _ => "workspace hidden or closed",
+                };
+                custody_teardown_reason = Some(custody_msg);
+                if matches!(event, LifecycleEvent::PreparingForExit) {
+                    door_action = Some(DoorLifecycleAction::HardSuspend(
+                        "Connected Apps stopped on exit.",
+                    ));
+                    wait_agent_exit = true;
+                    let cur_prof = wire_to_profile(&g.meta.security_profile);
+                    let cur_off = g.meta.offline_session_enforced;
+                    let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
+                    displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
+                        true,
+                        cur_prof,
+                        cur_off,
+                        paranoid_enabled,
+                    );
+                    let _ = g.skycloak.emergency_stop_locked("preparing_for_exit");
                 }
-                hard_locked = true;
+                if clipboard_cleared {
+                    g.save_lifecycle_meta()?;
+                }
+                preserved_claimed = g.claimed_attempt_ids()?;
+                format!("Sensitive state cleared ({custody_msg}).")
+            }
+            LifecycleEvent::SessionLock
+            | LifecycleEvent::UserSwitch
+            | LifecycleEvent::EmergencyLockdown => {
                 g.pending_oauth_callbacks.clear();
                 g.abort_monerium_loopback();
                 clipboard_cleared = g.meta.owned_clipboard_token.take().is_some();
-                let reason = match event {
-                    LifecycleEvent::WindowHidden
-                    | LifecycleEvent::WindowMinimized
-                    | LifecycleEvent::WindowClosed
-                    | LifecycleEvent::PreparingForExit
-                    | LifecycleEvent::SystemSleep
-                    | LifecycleEvent::ScreenSleep
-                    | LifecycleEvent::SessionLock
-                    | LifecycleEvent::UserSwitch
-                    | LifecycleEvent::EmergencyLockdown => {
-                        let (door_msg, custody_msg, lock_msg) = match event {
-                            LifecycleEvent::WindowHidden
-                            | LifecycleEvent::WindowMinimized
-                            | LifecycleEvent::WindowClosed => (
-                                "Unlock Cloak to resume Connected Apps.",
-                                "workspace hidden or closed",
-                                "Locked when the workspace closed or hid",
-                            ),
-                            LifecycleEvent::PreparingForExit => (
-                                "Connected Apps stopped. Unlock Cloak to resume.",
-                                "application exit",
-                                "Locked when Cloak quit",
-                            ),
-                            LifecycleEvent::SystemSleep | LifecycleEvent::ScreenSleep => (
-                                "CloakDoor stopped on system sleep. Unlock to restart.",
-                                "system sleep",
-                                "Locked when system went to sleep",
-                            ),
-                            LifecycleEvent::SessionLock => (
-                                "CloakDoor stopped on OS session lock. Unlock to restart.",
-                                "OS session lock",
-                                "Locked on OS session lock",
-                            ),
-                            LifecycleEvent::UserSwitch => (
-                                "CloakDoor stopped on OS user switch. Unlock to restart.",
-                                "OS user switch",
-                                "Locked on OS user switch",
-                            ),
-                            _ => (
-                                "CloakDoor stopped by Emergency Lockdown. Unlock to restart.",
-                                "emergency lockdown",
-                                "Locked by Emergency Lockdown",
-                            ),
-                        };
-                        door_action = Some(DoorLifecycleAction::HardSuspend(door_msg));
-                        custody_teardown_reason = Some(custody_msg);
-                        lock_msg.to_owned()
-                    }
-                    LifecycleEvent::OfflineEnforced(true) => {
-                        g.meta.offline_session_enforced = true;
-                        door_action = Some(DoorLifecycleAction::OfflineChanged(true));
-                        custody_teardown_reason = Some("Offline Session enforced");
-                        "Locked because Offline Session is enforced".to_owned()
-                    }
-                    LifecycleEvent::SecurityProfileChanged(prof) => {
-                        g.meta.security_profile = profile_to_wire(prof).to_owned();
-                        door_action = Some(DoorLifecycleAction::ProfileChanged(prof));
-                        if prof == SecurityProfile::LocalOnly {
-                            custody_teardown_reason = Some("Local only security profile");
-                            "Locked in Local only security profile".to_owned()
-                        } else {
-                            "Locked after security profile change".to_owned()
-                        }
-                    }
-                    _ => "Locked".to_owned(),
+                let (door_msg, custody_msg, lock_msg) = match event {
+                    LifecycleEvent::SessionLock => (
+                        "CloakDoor stopped on OS session lock. Unlock to restart.",
+                        "OS session lock",
+                        "Private locked. Unlock to view Private Money.",
+                    ),
+                    LifecycleEvent::UserSwitch => (
+                        "CloakDoor stopped on OS user switch. Unlock to restart.",
+                        "OS user switch",
+                        "Private locked after user switch.",
+                    ),
+                    _ => (
+                        "CloakDoor stopped by Emergency Lockdown. Unlock to restart.",
+                        "emergency lockdown",
+                        "Private locked.",
+                    ),
                 };
-                g.meta.locked = true;
-                g.meta.lock_reason = Some(reason.clone());
+                custody_teardown_reason = Some(custody_msg);
+                g.clear_private_unlock();
+                g.meta.lock_reason = Some(lock_msg.to_owned());
                 g.meta.service_generation = g.meta.service_generation.saturating_add(1);
                 g.meta.policy_epoch = g.meta.policy_epoch.saturating_add(1);
                 g.invalidate_presence();
                 crate::domains::boundless_sessions::invalidate_boundless_in(&mut g);
-                crate::domains::preferences::clear_all_chat_notes(&mut g);
-                g.save_lifecycle_meta()?;
-                #[cfg(any(test, feature = "fixture-pilot"))]
-                {
-                    let new_gen = g.meta.service_generation;
-                    if let Some(worker) = g.worker.as_mut() {
-                        let _ = worker.fence_session(new_gen);
+                if g.fixture_mode {
+                    hard_locked = true;
+                    g.meta.locked = true;
+                    door_action = Some(DoorLifecycleAction::HardSuspend(door_msg));
+                    crate::domains::preferences::clear_all_chat_notes(&mut g);
+                    #[cfg(any(test, feature = "fixture-pilot"))]
+                    {
+                        let new_gen = g.meta.service_generation;
+                        if let Some(worker) = g.worker.as_mut() {
+                            let _ = worker.fence_session(new_gen);
+                        }
                     }
+                    let cur_prof = wire_to_profile(&g.meta.security_profile);
+                    let cur_off = g.meta.offline_session_enforced;
+                    let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
+                    displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
+                        true,
+                        cur_prof,
+                        cur_off,
+                        paranoid_enabled,
+                    );
+                    let _ = g.skycloak.emergency_stop_locked("hard_lock_teardown");
                 }
+                g.save_lifecycle_meta()?;
                 preserved_claimed = g.claimed_attempt_ids()?;
                 let live_gen = g.meta.service_generation;
                 let live_epoch = g.meta.policy_epoch;
-                let cur_prof = wire_to_profile(&g.meta.security_profile);
-                let cur_off = g.meta.offline_session_enforced;
-                let paranoid_enabled = g.door_gateway.is_paranoid_enabled();
-                wait_agent_exit = matches!(event, LifecycleEvent::PreparingForExit);
-                displaced_agent_sessions = g.workspace_agent.enforce_lifecycle_boundary(
-                    true,
-                    cur_prof,
-                    cur_off,
-                    paranoid_enabled,
-                );
-                let _ = g.skycloak.emergency_stop_locked("hard_lock_teardown");
-                let lock_msg = format!("Hard lock teardown at gen {live_gen} epoch {live_epoch}.");
-                g.audit_system("hard_lock_teardown", &lock_msg);
-                reason
+                let lock_audit =
+                    format!("Private lock teardown at gen {live_gen} epoch {live_epoch}.");
+                g.audit_system("private_lock_teardown", &lock_audit);
+                lock_msg.to_owned()
             }
             LifecycleEvent::OfflineEnforced(false) => {
                 if g.meta.locked {

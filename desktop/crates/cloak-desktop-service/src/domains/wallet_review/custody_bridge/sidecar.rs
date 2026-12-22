@@ -628,7 +628,7 @@ pub(super) struct CustodyPosture {
 impl CustodyPosture {
     fn read(g: &ServiceInner) -> Self {
         Self {
-            locked: g.meta.locked,
+            locked: !g.is_private_unlocked(),
             offline: g.meta.offline_session_enforced,
             profile: wire_to_profile(&g.meta.security_profile),
             profile_wire: g.meta.security_profile.clone(),

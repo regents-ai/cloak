@@ -422,7 +422,7 @@ pub fn check_model_transfer_allowed(
             }
             if !matches!(profile, SecurityProfile::PrivateCloud) {
                 return Err(format!(
-                    "{action} uses public peer-to-peer networking and is only available when Allowed connections is set to All modes (blocked in '{}').",
+                    "{action} uses peer-to-peer networking and requires Connections set to Normal Web (blocked in '{}').",
                     profile.short_title()
                 ));
             }
@@ -436,7 +436,7 @@ pub fn check_model_transfer_allowed(
 ///
 /// `LocalOnly` enforces strict zero external egress everywhere (local imports remain allowed),
 /// and `AnonCloud` blocks direct HTTPS egress so traffic stays Tor-only. Only `PrivateCloud`
-/// (`All modes`) with `offline_session_enforced == false` allows direct HTTPS provisioning.
+/// (`Normal Web`) with `offline_session_enforced == false` allows direct HTTPS provisioning.
 pub fn check_provisioning_allowed(
     profile: SecurityProfile,
     offline_session_enforced: bool,
@@ -449,12 +449,12 @@ pub fn check_provisioning_allowed(
     }
     if matches!(profile, SecurityProfile::LocalOnly) {
         return Err(format!(
-            "{action} is blocked in Local only mode (zero external egress). Switch Allowed connections to All modes to download from Hugging Face, or import a local file instead."
+            "{action} isn't available in Local only mode. Switch Connections to Normal Web to download, or import a local file instead."
         ));
     }
     if matches!(profile, SecurityProfile::AnonCloud) {
         return Err(format!(
-            "{action} connects directly over HTTPS and is paused under Anon only (Tor-only). Switch Allowed connections to All modes to download, or import a local file."
+            "{action} is paused in Anon only mode. Switch Connections to Normal Web to download, or import a local file."
         ));
     }
     Ok(())

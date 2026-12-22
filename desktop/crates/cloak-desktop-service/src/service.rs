@@ -47,6 +47,7 @@ pub(crate) struct ServiceInner {
     #[cfg(any(test, feature = "fixture-pilot"))]
     pub(crate) worker: Option<FakeCustodyWorker>,
     pub(crate) meta: ServiceMeta,
+    pub(crate) private_unlock_monotonic: Option<std::time::Instant>,
     pub(crate) ledger_was_fresh: bool,
     pub(crate) fixture_mode: bool,
     pub(crate) os_auth_in_progress: bool,
@@ -205,8 +206,41 @@ impl DesktopService {
             .transpose()
             .map_err(|err| ServiceError::Worker(err.to_string()))?;
         let mut meta = ledger.load_meta()?;
+        let now_unix = Utc::now().timestamp();
+        let mut meta_dirty = false;
+        if !fixture_mode && is_fresh {
+            meta.security_profile = profile_to_wire(SecurityProfile::PrivateCloud).to_owned();
+            meta_dirty = true;
+        }
+        if !fixture_mode && meta.locked {
+            meta.locked = false;
+            meta.lock_reason = None;
+            meta_dirty = true;
+        }
+        let private_unlock_monotonic = if fixture_mode {
+            None
+        } else if let Some(until) = meta.private_unlocked_until_unix {
+            let rem = until.saturating_sub(now_unix);
+            if rem > 0 {
+                let capped = rem.min(crate::domains::types::PRIVATE_UNLOCK_TTL_SECS);
+                if capped != rem {
+                    meta.private_unlocked_until_unix = Some(now_unix.saturating_add(capped));
+                    meta_dirty = true;
+                }
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(capped as u64))
+            } else {
+                meta.private_unlocked_until_unix = None;
+                meta_dirty = true;
+                None
+            }
+        } else {
+            None
+        };
         if !fixture_mode && !is_fresh {
             meta.service_generation = meta.service_generation.saturating_add(1);
+            meta_dirty = true;
+        }
+        if meta_dirty {
             ledger.save_meta(&meta)?;
         }
         let preferences = ledger.load_preferences()?;
@@ -242,6 +276,7 @@ impl DesktopService {
             #[cfg(any(test, feature = "fixture-pilot"))]
             worker,
             meta,
+            private_unlock_monotonic,
             ledger_was_fresh: is_fresh,
             fixture_mode,
             os_auth_in_progress: false,
@@ -632,6 +667,8 @@ pub(crate) fn build_snapshot_locked(g: &ServiceInner) -> Result<ServiceSnapshot,
         tor_available: g.meta.tor_available,
         locked: g.meta.locked,
         lock_reason: g.meta.lock_reason.clone(),
+        private_unlocked: g.is_private_unlocked(),
+        private_unlocked_until_unix: g.effective_private_unlocked_until_unix(),
         os_auth_in_progress: g.os_auth_in_progress,
         clipboard_has_owned_secret: g.meta.owned_clipboard_token.is_some(),
         inbox,
