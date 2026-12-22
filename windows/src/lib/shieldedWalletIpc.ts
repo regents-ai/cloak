@@ -27,6 +27,7 @@ export const shieldedWalletIpc = {
     eip1559SignAndBroadcast: r1<SW.Eip1559SignAndBroadcastRequestDto, SW.Eip1559SignAndBroadcastResponseDto>(),
     safeState: r1<{ safeAddress: string }, SW.SafeStateResponseDto>(),
     safeTxExecute: r1<Record<string, unknown>, SW.SafeTxExecuteResponseDto>(),
+    hardwareSignTx: r1<Record<string, unknown>, SW.HardwareSignTxResponseDto>(),
     defiReadState: r1<Record<string, unknown>, SW.DefiReadStateResponseDto>(),
     defiBuildPlan: r1<Record<string, unknown>, SW.DefiBuildPlanResponseDto>(),
   }),

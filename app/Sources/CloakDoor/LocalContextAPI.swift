@@ -506,7 +506,8 @@ enum LocalContextAPI {
                 || sci.hasPrefix("cloak_darkbloom_")
                 || sci.hasPrefix("cloak_swarm_")
                 || sci.hasPrefix("cloak_visa_")
-                || sci.hasPrefix("cloak_siwa_"):
+                || sci.hasPrefix("cloak_siwa_")
+                || sci.hasPrefix("cloak_wallet_"):
                 outcome = await domainToolData(op: "app_platform.mcp_call", name: sci, args: args, isRemote: remoteLease != nil, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
             case let pack where pack.hasPrefix("cloak_pack_"):
                 outcome = await domainToolData(op: "agent_home.mcp_call", name: pack, args: args, isRemote: remoteLease != nil, purpose: purpose, endpoint: endpoint, app: app, pc: pc, snapshot: snapshot)
@@ -888,7 +889,8 @@ enum LocalContextAPI {
             || name.hasPrefix("cloak_swarm_")
             || name.hasPrefix("cloak_visa_")
             || name.hasPrefix("cloak_siwa_")
-            || name.hasPrefix("cloak_gnosis_vpn_")) {
+            || name.hasPrefix("cloak_gnosis_vpn_")
+            || name.hasPrefix("cloak_wallet_")) {
             return .failure(APIError(status: 403, code: "remote_mcp_tool_forbidden", message: "Tool '\(name)' is not permitted over Remote MCP Bridge."))
         }
         let scopes: [AgentPermissionScope] = switch name {
@@ -906,7 +908,7 @@ enum LocalContextAPI {
              "cloak_visa_draft_save", "cloak_visa_propose_submission",
              "cloak_siwa_propose_grant": [.writeDrafts]
         case "cloak_zama_propose_payment", "cloak_monerium_draft_sepa_order",
-             "cloak_gnosis_vpn_propose_switch": [.writeDrafts]
+             "cloak_gnosis_vpn_propose_switch", "cloak_wallet_propose_tx": [.writeDrafts]
         case let n where n.hasPrefix("cloak_notebook_") && !["cloak_notebook_list", "cloak_notebook_get", "cloak_notebook_get_cells", "cloak_notebook_get_outputs"].contains(n): [.writeDrafts]
         default: [.readProjects]
         }

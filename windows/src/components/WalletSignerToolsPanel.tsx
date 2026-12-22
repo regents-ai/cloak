@@ -137,6 +137,8 @@ export function WalletSignerToolsPanel({
   const [section, setSection] = useState<SubSection>("allowances");
   const [allowances, setAllowances] = useState<WalletAllowanceEntryDto[]>([]);
   const [scanned, setScanned] = useState(false);
+  const [customToken, setCustomToken] = useState("");
+  const [customSpender, setCustomSpender] = useState("");
   const [outcome, setOutcome] = useState<OutcomeState | null>(null);
   const [review, setReview] = useState<ReviewPayload | null>(null);
   const act = useKeyedAsync();
@@ -168,12 +170,28 @@ export function WalletSignerToolsPanel({
         ? "CoW standing orders require Gnosis Safe Vault mode (ERC-1271). Enable Safe Vault mode and enter your Safe address first."
         : null;
 
-  const scanAllowances = () =>
+  const scanAllowances = (
+    targets?: Array<{
+      token: string;
+      spender: string;
+      spenderLabel?: string;
+    }>,
+  ) =>
     act.run("scan", async () => {
-      const res = await shieldedWalletIpc.allowanceScan({ owner: publicAddress ?? undefined });
+      const res = await shieldedWalletIpc.allowanceScan({
+        owner: publicAddress ?? undefined,
+        ...(targets && targets.length > 0 ? { targets } : {}),
+      });
       setAllowances(res.allowances);
       setScanned(true);
     });
+
+  const scanCustomAllowancePair = () => {
+    const token = customToken.trim();
+    const spender = customSpender.trim();
+    if (!token || !spender) return;
+    void scanAllowances([{ token, spender, spenderLabel: "Custom Spender" }]);
+  };
 
   const prepareRevoke = (entry: WalletAllowanceEntryDto) =>
     act.run(`revoke:${entry.token}:${entry.spender}`, async () => {
@@ -309,6 +327,30 @@ export function WalletSignerToolsPanel({
             />
           }
         >
+          <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+            <input
+              type="text"
+              className="cloak-input font-mono-cloak text-[12px]"
+              placeholder="Custom ERC-20 token (0x…)"
+              value={customToken}
+              onChange={(e) => setCustomToken(e.target.value)}
+            />
+            <input
+              type="text"
+              className="cloak-input font-mono-cloak text-[12px]"
+              placeholder="Custom spender (0x…)"
+              value={customSpender}
+              onChange={(e) => setCustomSpender(e.target.value)}
+            />
+            <button
+              type="button"
+              className="cloak-btn-secondary text-[12px]"
+              disabled={!canRunTor || act.busy || !customToken.trim() || !customSpender.trim()}
+              onClick={scanCustomAllowancePair}
+            >
+              Scan Custom Pair
+            </button>
+          </div>
           {!allowances.length ? (
             <p className="text-[12.5px] text-sec">
               {scanned
@@ -467,7 +509,56 @@ export function WalletSignerToolsPanel({
           policyNotice={review.kind === "safe" ? (review.safePreview.policyDecision?.reason ?? null) : null}
           onCopy={(t, l) => onCopyText(t, l, false)}
           onClose={() => setReview(null)}
-          onConfirm={async ({ allowMainnet, riskAcknowledged }) => {
+          onConfirm={async ({ allowMainnet, riskAcknowledged, signerMode, usbDevice }) => {
+            if (signerMode === "usb_hardware") {
+              if (!usbDevice || !usbDevice.versionAllowed) {
+                throw new Error("Connect an allowed USB Ledger or Trezor device first.");
+              }
+              if (!publicAddress) {
+                throw new Error("Open a spend-capable wallet first.");
+              }
+              const hw = await shieldedWalletIpc.hardwareSignTx({
+                vendor: usbDevice.vendor,
+                model: usbDevice.model,
+                transport: usbDevice.transport,
+                firmwareVersion: usbDevice.firmwareVersion ?? "",
+                appVersion: usbDevice.appVersion,
+                accountIndex: 0,
+                deviceAddress: publicAddress,
+                binding: review.kind === "safe" ? review.safePreview.binding : review.preview.binding,
+                ...(review.kind === "safe" ? { safeTx: review.safeTx } : { tx: review.tx }),
+                deviceId: usbDevice.deviceId,
+                executeOverUsb: true,
+              });
+              if (!hw.signatureVerified || !hw.signatureHex || !hw.verifiedSigner) {
+                throw new Error("USB device did not return a verified signature.");
+              }
+              const res =
+                review.kind === "safe"
+                  ? await shieldedWalletIpc.safeTxExecute({
+                      safeTx: review.safeTx,
+                      binding: review.safePreview.binding,
+                      signatures: [{ kind: "eoa", signer: hw.verifiedSigner, signatureHex: hw.signatureHex }],
+                      allowMainnet,
+                      riskAcknowledged,
+                    })
+                  : await (review.kind === "revoke"
+                      ? shieldedWalletIpc.allowanceRevokeBroadcast
+                      : shieldedWalletIpc.eip1559SignAndBroadcast)({
+                      tx: review.tx,
+                      binding: review.preview.binding,
+                      allowMainnet,
+                      riskAcknowledged,
+                      hardwareSignatureHex: hw.signatureHex,
+                      hardwareSignerAddress: hw.verifiedSigner,
+                    });
+              setOutcome({ status: res.status, summary: res.actionSummary, txHash: res.txHash, viaTor: res.routedViaTor });
+              onAnnounce(`${review.kind === "safe" ? "Safe transaction" : "Transaction"} ${res.status}`);
+              if (review.kind === "revoke" && res.status === "confirmed") {
+                void scanAllowances();
+              }
+              return;
+            }
             const res =
               review.kind === "safe"
                 ? await shieldedWalletIpc.safeTxExecute({

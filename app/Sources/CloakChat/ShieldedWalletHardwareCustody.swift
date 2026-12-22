@@ -386,4 +386,258 @@ public enum ShieldedSecureEnclaveWrapper {
         guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &createErr) else { throw ShieldedWalletProblem.keychain }
         return key
     }
+
+    public struct SafePasskeyStatus: Equatable, Sendable {
+        public let available: Bool
+        public let keyEnrolled: Bool
+        public let hardwareEnclave: Bool
+        public let keyTag: String
+        public let qxHex: String?
+        public let qyHex: String?
+        public let detail: String
+    }
+
+    public struct SafeWebAuthnAssertion: Equatable, Sendable {
+        public let qxHex: String
+        public let qyHex: String
+        public let rHex: String
+        public let sHex: String
+        public let hardwareEnclave: Bool
+        public let signatureDataHex: String
+    }
+
+    public static let defaultSafePasskeyTag = "sh.regents.cloak.safe.webauthn.p256.v1"
+    public static let safeWebAuthnSignerFactoryV021 = "0x1d31F259eE307358a26dFb23EB365939E8641195"
+    private static let safeWebAuthnRpId = "cloak.regents.sh"
+    private static let safeWebAuthnOrigin = "https://cloak.regents.sh"
+
+    private static let p256Order: [UInt8] = [
+        0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84, 0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51,
+    ]
+    private static let p256HalfOrder: [UInt8] = [
+        0x7F, 0xFF, 0xFF, 0xFF, 0x80, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xDE, 0x73, 0x7D, 0x56, 0xD3, 0x8B, 0xCF, 0x42, 0x79, 0xDC, 0xE5, 0x61, 0x7E, 0x31, 0x92, 0xA8,
+    ]
+
+    public static func safePasskeyStatus(tag: String = defaultSafePasskeyTag) -> SafePasskeyStatus {
+        guard isHardwareSecureEnclaveAvailable else {
+            return SafePasskeyStatus(
+                available: false,
+                keyEnrolled: false,
+                hardwareEnclave: false,
+                keyTag: tag,
+                qxHex: nil,
+                qyHex: nil,
+                detail: "Apple Secure Enclave is unavailable on this Mac."
+            )
+        }
+        if let priv = loadExistingSecureEnclaveKey(tag: tag),
+           let (qx, qy) = extractP256Coords(from: priv)
+        {
+            return SafePasskeyStatus(
+                available: true,
+                keyEnrolled: true,
+                hardwareEnclave: true,
+                keyTag: tag,
+                qxHex: hex0x(qx),
+                qyHex: hex0x(qy),
+                detail: "Apple Secure Enclave P-256 passkey enrolled (Touch ID protected)."
+            )
+        }
+        return SafePasskeyStatus(
+            available: true,
+            keyEnrolled: false,
+            hardwareEnclave: true,
+            keyTag: tag,
+            qxHex: nil,
+            qyHex: nil,
+            detail: "Secure Enclave ready. Click Enroll Passkey to create your Safe P-256 owner key."
+        )
+    }
+
+    public static func ensureSafePasskey(tag: String = defaultSafePasskeyTag) throws -> SafePasskeyStatus {
+        guard isHardwareSecureEnclaveAvailable else {
+            throw ShieldedWalletProblem(message: "Apple Secure Enclave is unavailable on this Mac.")
+        }
+        let priv = try loadOrCreateSecureEnclaveKey(tag: tag)
+        guard let (qx, qy) = extractP256Coords(from: priv) else {
+            throw ShieldedWalletProblem(message: "Could not read P-256 public coordinates from Secure Enclave.")
+        }
+        return SafePasskeyStatus(
+            available: true,
+            keyEnrolled: true,
+            hardwareEnclave: true,
+            keyTag: tag,
+            qxHex: hex0x(qx),
+            qyHex: hex0x(qy),
+            detail: "Apple Secure Enclave P-256 passkey enrolled (Touch ID protected)."
+        )
+    }
+
+    public static func signSafeTxHashWithPasskey(
+        safeTxHashHex: String,
+        tag: String = defaultSafePasskeyTag
+    ) throws -> SafeWebAuthnAssertion {
+        guard let hashBytes = WalletClearSignGuard.decodeHex(safeTxHashHex), hashBytes.count == 32 else {
+            throw ShieldedWalletProblem(message: "Safe transaction hash must be exactly 32 bytes.")
+        }
+        guard isHardwareSecureEnclaveAvailable else {
+            throw ShieldedWalletProblem(message: "Apple Secure Enclave is unavailable on this Mac.")
+        }
+        let priv = try loadOrCreateSecureEnclaveKey(tag: tag)
+        guard let (qx, qy) = extractP256Coords(from: priv) else {
+            throw ShieldedWalletProblem(message: "Could not read P-256 public key coordinates.")
+        }
+        var authData = Data(SHA256.hash(data: Data(safeWebAuthnRpId.utf8)))
+        authData.append(0x05)
+        authData.append(contentsOf: [0, 0, 0, 0])
+        let challenge = Data(hashBytes)
+            .base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let clientDataFields = "\"origin\":\"\(safeWebAuthnOrigin)\""
+        let clientDataJSON = "{\"type\":\"webauthn.get\",\"challenge\":\"\(challenge)\",\(clientDataFields)}"
+        let clientHash = Data(SHA256.hash(data: Data(clientDataJSON.utf8)))
+        var preimage = authData
+        preimage.append(clientHash)
+        let digest = Data(SHA256.hash(data: preimage))
+        var err: Unmanaged<CFError>?
+        guard let der = SecKeyCreateSignature(
+            priv,
+            .ecdsaSignatureDigestX962SHA256,
+            digest as CFData,
+            &err
+        ) as Data? else {
+            throw ShieldedWalletProblem.authenticationCancelled
+        }
+        let (r, s) = try parseDerP256LowS(der)
+        let encoded = abiEncodeSafeWebAuthnSig(
+            authData: authData,
+            clientDataFields: clientDataFields,
+            r: r,
+            s: s
+        )
+        return SafeWebAuthnAssertion(
+            qxHex: hex0x(qx),
+            qyHex: hex0x(qy),
+            rHex: hex0x(r),
+            sHex: hex0x(s),
+            hardwareEnclave: true,
+            signatureDataHex: hex0x(encoded)
+        )
+    }
+
+    private static func extractP256Coords(from priv: SecKey) -> ([UInt8], [UInt8])? {
+        guard let pub = SecKeyCopyPublicKey(priv) else { return nil }
+        var err: Unmanaged<CFError>?
+        guard let raw = SecKeyCopyExternalRepresentation(pub, &err) as Data?,
+              raw.count == 65,
+              raw[0] == 0x04
+        else {
+            return nil
+        }
+        return (Array(raw[1..<33]), Array(raw[33..<65]))
+    }
+
+    private static func parseDerP256LowS(_ der: Data) throws -> ([UInt8], [UInt8]) {
+        let bytes = Array(der)
+        guard bytes.count >= 8, bytes[0] == 0x30 else {
+            throw ShieldedWalletProblem(message: "Invalid P-256 signature header.")
+        }
+        var pos = 2
+        if bytes[1] & 0x80 != 0 {
+            let lenBytes = Int(bytes[1] & 0x7F)
+            guard lenBytes > 0, lenBytes <= 2, 2 + lenBytes < bytes.count else {
+                throw ShieldedWalletProblem(message: "Invalid P-256 signature length.")
+            }
+            pos = 2 + lenBytes
+        }
+        func readScalar() throws -> [UInt8] {
+            guard pos + 2 <= bytes.count, bytes[pos] == 0x02 else {
+                throw ShieldedWalletProblem(message: "Missing P-256 signature integer.")
+            }
+            let len = Int(bytes[pos + 1])
+            pos += 2
+            guard len > 0, pos + len <= bytes.count else {
+                throw ShieldedWalletProblem(message: "Truncated P-256 signature integer.")
+            }
+            var slice = bytes[pos..<(pos + len)]
+            pos += len
+            while slice.count > 32, slice.first == 0 {
+                slice = slice.dropFirst()
+            }
+            guard slice.count <= 32 else {
+                throw ShieldedWalletProblem(message: "P-256 signature integer exceeds 32 bytes.")
+            }
+            var out = [UInt8](repeating: 0, count: 32)
+            out.replaceSubrange((32 - slice.count)..<32, with: slice)
+            return out
+        }
+        let r = try readScalar()
+        let rawS = try readScalar()
+        let s = normalizeP256LowS(rawS)
+        guard r.contains(where: { $0 != 0 }), s.contains(where: { $0 != 0 }) else {
+            throw ShieldedWalletProblem(message: "Secure Enclave returned a zero P-256 scalar.")
+        }
+        return (r, s)
+    }
+
+    private static func normalizeP256LowS(_ s: [UInt8]) -> [UInt8] {
+        guard !s.lexicographicallyPrecedes(p256HalfOrder), s != p256HalfOrder else {
+            return s
+        }
+        var out = [UInt8](repeating: 0, count: 32)
+        var borrow: UInt16 = 0
+        for i in stride(from: 31, through: 0, by: -1) {
+            let nVal = UInt16(p256Order[i])
+            let sVal = UInt16(s[i]) + borrow
+            if nVal >= sVal {
+                out[i] = UInt8(nVal - sVal)
+                borrow = 0
+            } else {
+                out[i] = UInt8(nVal + 256 - sVal)
+                borrow = 1
+            }
+        }
+        return out
+    }
+
+    private static func abiEncodeSafeWebAuthnSig(
+        authData: Data,
+        clientDataFields: String,
+        r: [UInt8],
+        s: [UInt8]
+    ) -> [UInt8] {
+        func pad32(_ n: Int) -> Int { ((n + 31) / 32) * 32 }
+        func appendU64(_ out: inout [UInt8], _ value: UInt64) {
+            var word = [UInt8](repeating: 0, count: 32)
+            var be = value.bigEndian
+            withUnsafeBytes(of: &be) { bytes in
+                word.replaceSubrange(24..<32, with: bytes)
+            }
+            out.append(contentsOf: word)
+        }
+        let cdfBytes = Array(clientDataFields.utf8)
+        let authPad = pad32(authData.count)
+        let cdfPad = pad32(cdfBytes.count)
+        var out: [UInt8] = []
+        out.reserveCapacity(128 + 64 + authPad + cdfPad)
+        appendU64(&out, 128)
+        appendU64(&out, UInt64(128 + 32 + authPad))
+        out.append(contentsOf: r)
+        out.append(contentsOf: s)
+        appendU64(&out, UInt64(authData.count))
+        out.append(contentsOf: authData)
+        out.append(contentsOf: [UInt8](repeating: 0, count: authPad - authData.count))
+        appendU64(&out, UInt64(cdfBytes.count))
+        out.append(contentsOf: cdfBytes)
+        out.append(contentsOf: [UInt8](repeating: 0, count: cdfPad - cdfBytes.count))
+        return out
+    }
+
+    private static func hex0x(_ bytes: [UInt8]) -> String {
+        "0x" + bytes.map { String(format: "%02x", $0) }.joined()
+    }
 }

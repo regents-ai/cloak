@@ -208,3 +208,17 @@ export interface DefiBuildPlanResponseDto {
   safeTx?: SafeTxInputDto | null; safePreview?: SafeTxPreviewResponseDto | null;
   orderHashHex?: string | null; notes: string[];
 }
+export interface HardwareSignTxResponseDto {
+  vendor: string;
+  model: string;
+  transport: string;
+  derivationPath: string;
+  signingKind: string;
+  signingHashHex: string;
+  reviewBindingDigestHex: string;
+  hidPacketsHex: string[];
+  signatureVerified: boolean;
+  verifiedSigner?: string | null;
+  signatureHex?: string | null;
+  disclosureSummary: string;
+}

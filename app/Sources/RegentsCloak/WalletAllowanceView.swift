@@ -61,15 +61,20 @@ struct WalletAllowanceView: View {
     @State private var allowances: [WalletAllowanceEntry] = []
     @State private var scanning = false
     @State private var scannedOnce = false
+    @State private var scanSeq = 0
+    @State private var customToken = ""
+    @State private var customSpender = ""
     @State private var busyActionId: String?
     @State private var reviewItem: ReviewSheetItem?
     @State private var outcome: OutcomeBanner?
     @State private var errorMessage: String?
 
-    // Safe Vault state
+    // Safe Vault & Secure Enclave P-256 Passkey state
     @State private var safeAddress = ""
     @State private var safeState: SafeStateResponse?
     @State private var safeUseMode = false
+    @State private var safePasskeySignerAddress = ""
+    @State private var passkeyStatus = ShieldedSecureEnclaveWrapper.safePasskeyStatus()
 
     // Local DeFi state
     @State private var defiKind: DefiKind = .stakeEth
@@ -236,6 +241,22 @@ struct WalletAllowanceView: View {
                 .disabled(!canRunNetworkChecks || scanning)
                 .fixedSize()
             }
+            TextField("Custom ERC-20 token address (0x…)", text: $customToken)
+                .font(.callout.monospaced())
+            TextField("Custom spender address (0x…)", text: $customSpender)
+                .font(.callout.monospaced())
+            HStack {
+                Text("Inspect any arbitrary token and spender pair over Tor.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(scanning ? "Scanning…" : "Scan Custom Pair") {
+                    Task { await scanCustomAllowancePair() }
+                }
+                .controlSize(.small)
+                .disabled(!canRunNetworkChecks || scanning || !hasCustomAllowanceInput)
+                .fixedSize()
+            }
         } header: {
             Text("Active Token Approvals")
         }
@@ -308,6 +329,41 @@ struct WalletAllowanceView: View {
                     }
                 }
             }
+        }
+
+        Section("Hardware Passkey Signer (P-256 · EIP-1271)") {
+            ResponsiveActionRow(alignment: .center, minWidth: 160, idealWidth: 200, hSpacing: 10, vSpacing: 6) {
+                Text(passkeyStatus.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } actions: {
+                Button(passkeyStatus.keyEnrolled ? "Refresh Passkey" : "Enroll Passkey") {
+                    enrollOrRefreshPasskey()
+                }
+                .controlSize(.small)
+                .disabled(!passkeyStatus.available)
+                .fixedSize()
+            }
+            if let qx = passkeyStatus.qxHex, let qy = passkeyStatus.qyHex {
+                LabeledContent("P-256 qx") {
+                    HStack(spacing: 6) {
+                        Text(qx).font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle)
+                        ShieldedCopyButton(text: qx, sensitive: false, label: "Copy").fixedSize()
+                    }
+                }
+                LabeledContent("P-256 qy") {
+                    HStack(spacing: 6) {
+                        Text(qy).font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle)
+                        ShieldedCopyButton(text: qy, sensitive: false, label: "Copy").fixedSize()
+                    }
+                }
+            }
+            TextField("Deployed SafeWebAuthnSigner owner (optional 0x…)", text: $safePasskeySignerAddress)
+                .font(.callout.monospaced())
+            Text("Factory v0.2.1: \(ShieldedSecureEnclaveWrapper.safeWebAuthnSignerFactoryV021)")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
         }
 
         Section("Safe Guardrails & Modules") {
@@ -435,7 +491,8 @@ struct WalletAllowanceView: View {
                 tx: payload.tx,
                 preview: payload.preview,
                 isOffline: wallet.isTransportOffline,
-                isPreviewOnly: false
+                isPreviewOnly: false,
+                onScanUSBDevices: { await scanUSBHardwareDevices() }
             ) { signer, usbDevice, allowMainnet, riskAck in
                 try await handleEip1559Confirm(
                     tx: payload.tx,
@@ -452,7 +509,8 @@ struct WalletAllowanceView: View {
                 tx: tx,
                 preview: preview,
                 isOffline: wallet.isTransportOffline,
-                isPreviewOnly: false
+                isPreviewOnly: false,
+                onScanUSBDevices: { await scanUSBHardwareDevices() }
             ) { signer, usbDevice, allowMainnet, riskAck in
                 try await handleEip1559Confirm(
                     tx: tx,
@@ -478,7 +536,8 @@ struct WalletAllowanceView: View {
                 preview: previewAdapter,
                 isOffline: wallet.isTransportOffline,
                 isPreviewOnly: false,
-                initialSigner: .safeSecureEnclave
+                initialSigner: .safeSecureEnclave,
+                onScanUSBDevices: { await scanUSBHardwareDevices() }
             ) { signer, usbDevice, allowMainnet, riskAck in
                 try await handleSafeConfirm(
                     safeTx: safeTx,
@@ -534,15 +593,41 @@ struct WalletAllowanceView: View {
                     accountIndex: 0,
                     deviceAddress: publicAddress,
                     binding: preview.binding,
-                    tx: tx
+                    tx: tx,
+                    deviceId: device.deviceId,
+                    executeOverUsb: true
                 )
             )
-            outcome = OutcomeBanner(
-                kind: .preview,
-                title: "USB HID packets prepared (not broadcast)",
-                detail: "Prepared \(hwResp.hidPacketsHex.count) USB HID packet(s) for \(device.vendor.capitalized) \(device.model). \(ShieldedHardwareDisclosure.txSigningNotice)",
-                txHash: nil
-            )
+            if hwResp.signatureVerified,
+               let sigHex = hwResp.signatureHex,
+               let verifiedSigner = hwResp.verifiedSigner
+            {
+                let req = Eip1559SignAndBroadcastRequest(
+                    tx: tx,
+                    binding: preview.binding,
+                    allowMainnet: allowMainnet,
+                    riskAcknowledged: riskAck,
+                    hardwareSignatureHex: sigHex,
+                    hardwareSignerAddress: verifiedSigner,
+                    securityProfile: wallet.securityProfile.rawValue
+                )
+                let resp = isRevoke
+                    ? try await wallet.broadcastAllowanceRevoke(req)
+                    : try await wallet.signAndBroadcastEip1559(req)
+                setOutcome(status: resp.status, summary: resp.actionSummary, txHash: resp.txHash, viaTor: resp.routedViaTor)
+                if isRevoke && resp.status == "confirmed" {
+                    await scanAllowances()
+                }
+            } else {
+                let detail = "Prepared \(hwResp.hidPacketsHex.count) USB HID packet(s) for \(device.displayName). "
+                    + ShieldedHardwareDisclosure.txSigningNotice
+                outcome = OutcomeBanner(
+                    kind: .preview,
+                    title: "USB HID packets prepared (not broadcast)",
+                    detail: detail,
+                    txHash: nil
+                )
+            }
         case .safeSecureEnclave:
             throw WalletToolError.useSafeTab
         }
@@ -556,6 +641,7 @@ struct WalletAllowanceView: View {
         allowMainnet: Bool,
         riskAck: Bool
     ) async throws {
+        var signatures: [SafeSignatureInputModel] = [.localWallet]
         if signer == .usbHardware {
             guard let device = usbDevice, device.versionAllowed else {
                 throw WalletToolError.noAllowedHardwareDevice
@@ -573,22 +659,42 @@ struct WalletAllowanceView: View {
                     accountIndex: 0,
                     deviceAddress: publicAddress,
                     binding: safePreview.binding,
-                    safeTx: safeTx
+                    safeTx: safeTx,
+                    deviceId: device.deviceId,
+                    executeOverUsb: true
                 )
             )
-            outcome = OutcomeBanner(
-                kind: .preview,
-                title: "Safe EIP-712 USB HID packets prepared (not broadcast)",
-                detail: "Prepared \(hwResp.hidPacketsHex.count) EIP-712 USB HID packet(s) for Safe hash \(safePreview.safeTxHashHex.prefix(14))…. \(ShieldedHardwareDisclosure.txSigningNotice)",
-                txHash: nil
-            )
-            return
+            if hwResp.signatureVerified,
+               let sigHex = hwResp.signatureHex,
+               let verifiedSigner = hwResp.verifiedSigner
+            {
+                signatures = [.eoa(signer: verifiedSigner, signatureHex: sigHex)]
+            } else {
+                let detail = "Prepared \(hwResp.hidPacketsHex.count) EIP-712 USB HID packet(s) for Safe hash "
+                    + "\(safePreview.safeTxHashHex.prefix(14))…. \(ShieldedHardwareDisclosure.txSigningNotice)"
+                outcome = OutcomeBanner(
+                    kind: .preview,
+                    title: "Safe EIP-712 USB HID packets prepared (not broadcast)",
+                    detail: detail,
+                    txHash: nil
+                )
+                return
+            }
+        } else if signer == .safeSecureEnclave {
+            let passkeySigner = safePasskeySignerAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !passkeySigner.isEmpty {
+                let assertion = try ShieldedSecureEnclaveWrapper.signSafeTxHashWithPasskey(
+                    safeTxHashHex: safePreview.safeTxHashHex
+                )
+                passkeyStatus = ShieldedSecureEnclaveWrapper.safePasskeyStatus()
+                signatures = [.contractEip1271(signer: passkeySigner, signatureDataHex: assertion.signatureDataHex)]
+            }
         }
         let resp = try await wallet.executeSafeTx(
             SafeTxExecuteRequest(
                 safeTx: safeTx,
                 binding: safePreview.binding,
-                signatures: [.localWallet],
+                signatures: signatures,
                 allowMainnet: allowMainnet,
                 riskAcknowledged: riskAck,
                 securityProfile: wallet.securityProfile.rawValue
@@ -626,18 +732,52 @@ struct WalletAllowanceView: View {
         }
     }
 
-    private func scanAllowances() async {
+    private var hasCustomAllowanceInput: Bool {
+        !customToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !customSpender.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func scanUSBHardwareDevices() async -> [HardwareDeviceInfo] {
+        (try? await wallet.queryHardwareDevices(accountIndex: 0).devices) ?? []
+    }
+
+    private func enrollOrRefreshPasskey() {
+        errorMessage = nil
+        do {
+            passkeyStatus = try ShieldedSecureEnclaveWrapper.ensureSafePasskey()
+        } catch {
+            errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
+            passkeyStatus = ShieldedSecureEnclaveWrapper.safePasskeyStatus()
+        }
+    }
+
+    private func scanAllowances(targets: [WalletAllowanceTargetSpec] = []) async {
+        scanSeq += 1
+        let seq = scanSeq
         scanning = true
         errorMessage = nil
         defer {
-            scanning = false
-            scannedOnce = true
+            if scanSeq == seq {
+                scanning = false
+                scannedOnce = true
+            }
         }
         do {
-            allowances = try await wallet.scanAllowances().allowances
+            let found = try await wallet.scanAllowances(targets: targets).allowances
+            guard scanSeq == seq else { return }
+            allowances = found
         } catch {
+            guard scanSeq == seq else { return }
             errorMessage = ShieldedWallet.message(for: error) ?? error.localizedDescription
         }
+    }
+
+    private func scanCustomAllowancePair() async {
+        let token = customToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let spender = customSpender.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, !spender.isEmpty else { return }
+        let target = WalletAllowanceTargetSpec(token: token, spender: spender, spenderLabel: "Custom Spender")
+        await scanAllowances(targets: [target])
     }
 
     private func prepareRevoke(_ entry: WalletAllowanceEntry) async {

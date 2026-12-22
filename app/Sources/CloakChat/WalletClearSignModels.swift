@@ -132,6 +132,12 @@ public struct WalletAllowanceTargetSpec: ShieldedRPCModel, Equatable, Sendable {
     public let token: String
     public let spender: String
     public let spenderLabel: String?
+
+    public init(token: String, spender: String, spenderLabel: String? = nil) {
+        self.token = token
+        self.spender = spender
+        self.spenderLabel = spenderLabel
+    }
 }
 
 public struct WalletAllowanceScanRequest: ShieldedRPCModel, Equatable, Sendable {
@@ -380,6 +386,14 @@ public struct SafeSignatureInputModel: ShieldedRPCModel, Equatable, Sendable {
     public static var localWallet: Self {
         Self(kind: "local_wallet", signer: nil, signatureHex: nil, signatureDataHex: nil)
     }
+
+    public static func eoa(signer: String, signatureHex: String) -> Self {
+        Self(kind: "eoa", signer: signer, signatureHex: signatureHex, signatureDataHex: nil)
+    }
+
+    public static func contractEip1271(signer: String, signatureDataHex: String) -> Self {
+        Self(kind: "contract_eip1271", signer: signer, signatureHex: nil, signatureDataHex: signatureDataHex)
+    }
 }
 
 public struct SafeTxExecuteRequest: ShieldedRPCModel, Equatable, Sendable {
@@ -572,6 +586,8 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
     public let tx: ClearSignUnsignedTx?
     public let safeTx: SafeTxInputModel?
     public let signatureHex: String?
+    public let deviceId: String?
+    public let executeOverUsb: Bool
 
     public init(
         vendor: String,
@@ -584,7 +600,9 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
         binding: ClearSignReviewBinding,
         tx: ClearSignUnsignedTx? = nil,
         safeTx: SafeTxInputModel? = nil,
-        signatureHex: String? = nil
+        signatureHex: String? = nil,
+        deviceId: String? = nil,
+        executeOverUsb: Bool = false
     ) {
         self.vendor = vendor
         self.model = model
@@ -597,6 +615,8 @@ public struct HardwareSignTxRequest: ShieldedRPCModel, Equatable, Sendable {
         self.tx = tx
         self.safeTx = safeTx
         self.signatureHex = signatureHex
+        self.deviceId = deviceId
+        self.executeOverUsb = executeOverUsb
     }
 }
 
@@ -611,6 +631,7 @@ public struct HardwareSignTxResponse: ShieldedRPCModel, Equatable, Sendable {
     public let hidPacketsHex: [String]
     public let signatureVerified: Bool
     public let verifiedSigner: String?
+    public let signatureHex: String?
     public let disclosureSummary: String
 }
 
