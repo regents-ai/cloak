@@ -1156,7 +1156,7 @@ fn render_chat_workbench(
         .as_ref()
         .or_else(|| t.and_then(|t| t.staged_patch.as_ref()));
     let recovery = t.and_then(|t| match t.review_state.as_ref() {
-        Some(ReviewState::Uncertain(rows)) => Some((t.id.as_str(), rows.as_slice())),
+        Some(ReviewState::Uncertain(rows)) => Some(rows.as_slice()),
         _ => None,
     });
     let reviewing = patch.is_some() || recovery.is_some();
@@ -1207,11 +1207,9 @@ fn render_chat_workbench(
             render_virtualized_transcript(data, t, vc, cx).when(reviewing, |el| el.min_h(px(148.))),
         );
     }
-    if let Some((tid, rows)) = recovery {
-        scroll =
-            scroll.child(render_uncertain_recovery_banner(tid, rows, &ctx, cx).flex_shrink_0());
-    }
-    if let Some((p, tr)) = patch.zip(t) {
+    if let Some((tr, rows)) = data.active_thread.as_ref().zip(recovery) {
+        scroll = scroll.child(render_uncertain_recovery_banner(tr, rows, &ctx, cx).flex_shrink_0());
+    } else if let Some((p, tr)) = patch.zip(data.active_thread.as_ref()) {
         scroll = scroll
             .child(
                 render_review_card(tr, p, g, vc, cx)
@@ -1360,17 +1358,29 @@ fn collect_guidance_items(
                 c.prompt_path_into_input(opts, fb.clone(), w, cx);
             },
         );
+        let scope = vc.saved_work.read(cx).current_scope().cloned();
         let grant = ctx.act(
             "chat-folder-grant-submit",
             "Grant folder",
             Btn::Primary,
-            move |c, w, cx| match c.service.workspace_grant_folder_path(&fs.read(cx).value()) {
-                Ok(_) => {
-                    fs.update(cx, |s, cx| s.set_value("", w, cx));
-                    c.ui.update(cx, |u, _| u.s.folder_picker_open = false);
-                    c.toast("Granted scoped folder access.", cx);
+            move |c, w, cx| {
+                let Some(scope) = scope
+                    .as_ref()
+                    .filter(|s| c.saved_work.read(cx).current_scope() == Some(*s))
+                else {
+                    return c.toast("Choose a chat first.", cx);
+                };
+                match c
+                    .service
+                    .workspace_grant_folder_path_scoped(scope, &fs.read(cx).value())
+                {
+                    Ok(_) => {
+                        fs.update(cx, |s, cx| s.set_value("", w, cx));
+                        c.ui.update(cx, |u, _| u.s.folder_picker_open = false);
+                        c.toast("Granted scoped folder access.", cx);
+                    }
+                    Err(e) => c.toast(format!("Folder grant refused: {e}"), cx),
                 }
-                Err(e) => c.toast(format!("Folder grant refused: {e}"), cx),
             },
         );
         items.push(

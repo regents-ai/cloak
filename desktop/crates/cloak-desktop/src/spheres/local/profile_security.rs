@@ -2870,9 +2870,9 @@ fn render_offline_pack_group(
                 cx,
             );
             let foot = Fmt::pick(
-                spec.requires_tor,
-                "Transport: Over Tor only (opt-in · SHA-256 verified)",
-                "Signed runtime bundle (SHA-256 verified before activation)",
+                policy.requires_tor_for(spec),
+                "Download via Tor only",
+                "Checked against the app’s manifest before use",
             );
             (
                 pack_title(pack, spec.title, &view.status_label),

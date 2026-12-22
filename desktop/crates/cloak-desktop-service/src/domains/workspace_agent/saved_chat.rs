@@ -1022,7 +1022,7 @@ pub(crate) fn matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
         .is_some_and(|t| scope_for_thread(g, t) == *scope)
 }
 
-fn unlocked_matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
+pub(super) fn unlocked_matches_scope(g: &ServiceInner, scope: &SaveAckScope) -> bool {
     !g.meta.locked && matches_scope(g, scope)
 }
 
@@ -1147,7 +1147,11 @@ fn pending_save_targets_locked(g: &ServiceInner) -> Vec<FlushSaveTarget> {
         .collect()
 }
 
-fn unresolved_ops(wa: &WorkspaceAgentState, id: &str, mut ops: Vec<String>) -> Vec<String> {
+pub(super) fn unresolved_ops(
+    wa: &WorkspaceAgentState,
+    id: &str,
+    mut ops: Vec<String>,
+) -> Vec<String> {
     if let Some(reconciled) = wa.reconciled_intent_ops.get(id) {
         ops.extend_from_slice(reconciled);
     }

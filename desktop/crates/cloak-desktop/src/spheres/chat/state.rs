@@ -697,10 +697,7 @@ impl ChatCtx {
         let rx = cx.prompt_for_paths(opts);
         let ctx = self.clone();
         w.spawn(cx, async move |cx| {
-            let Ok(Ok(Some(mut paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.pop() else { return };
+            let result = rx.await;
             let _ = cx.update(|w, cx| {
                 let p = ctx.parent.read(cx);
                 let ok = !p.session.read(cx).locked
@@ -709,8 +706,17 @@ impl ChatCtx {
                         .service
                         .snapshot()
                         .is_ok_and(|s| !s.locked && Some(s.service_generation) == cap_gen);
-                if ok {
-                    on_pick(path, &ctx, w, cx);
+                if !ok {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(mut paths))) => {
+                        if let Some(path) = paths.pop() {
+                            on_pick(path, &ctx, w, cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => ctx.toast("Couldn’t open the file picker.", cx),
                 }
             });
         })

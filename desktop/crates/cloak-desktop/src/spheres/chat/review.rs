@@ -31,6 +31,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::sync::Arc;
 
 const STALE_TITLE: &str = "Previous check · Selection, options, files or access changed";
 const STALE_WHY: &str = "no longer matches the current selection, disk files, or folder access.";
@@ -117,7 +118,7 @@ without overwriting external edits."
 }
 
 pub(crate) fn render_review_card(
-    t: &ConversationThread,
+    t: &Arc<ConversationThread>,
     p: &StagedPatch,
     g: Option<&ProjectGrant>,
     vc: &ChatViewCtx<'_>,
@@ -158,7 +159,7 @@ pub(crate) fn render_review_card(
         let open = ba_path == Some(e.rel_path.as_str());
         UiSurface::col()
             .gap_1()
-            .child(staged_file_row(ix, e, open, vc, cx))
+            .child(staged_file_row(t, ix, e, open, vc, cx))
             .when(open, |r| r.child(before_after_panel(e, cx)))
     });
     UiSurface::titled_card(
@@ -181,6 +182,7 @@ pub(crate) fn render_review_card(
 }
 
 fn staged_file_row(
+    t: &Arc<ConversationThread>,
     ix: usize,
     e: &StagedFileEdit,
     open: bool,
@@ -188,12 +190,16 @@ fn staged_file_row(
     cx: &App,
 ) -> Stateful<Div> {
     let (path, prev_p, ctx) = (e.rel_path.clone(), e.rel_path.clone(), vc.ctx());
+    let shown = Arc::clone(t);
     let chk = Checkbox::new(format!("chat-staged-chk-{ix}"))
         .checked(e.selected)
         .disabled(e.status != StagedFileStatus::Pending)
         .on_change(move |_, _, cx| {
-            let _ = ctx.service.workspace_toggle_staged_file(&path);
-            ctx.notify(cx);
+            ctx.toast_result(
+                ctx.service.workspace_toggle_staged_file(&shown, &path),
+                None,
+                cx,
+            );
         });
     let sub = format!(
         "{} · {}",
@@ -289,51 +295,52 @@ enum ReviewAct {
     SimEdit,
 }
 
-fn run_review_act(act: ReviewAct, tid: &str, rg: u64, ctx: &ChatCtx, cx: &mut App) {
+fn run_review_act(act: ReviewAct, shown: &Arc<ConversationThread>, ctx: &ChatCtx, cx: &mut App) {
     let s = &ctx.service;
-    match act {
-        ReviewAct::Apply => ctx.toast(
-            patch_message(s.workspace_apply_staged_patch(), "Apply refused"),
-            cx,
-        ),
-        ReviewAct::Undo => ctx.toast(
-            patch_message(s.workspace_undo_last_apply(), "Undo refused"),
-            cx,
-        ),
-        ReviewAct::SimEdit => ctx.toast(
-            match s.workspace_simulate_external_edit() {
-                Ok(_) => {
-                    "Modified index.md externally — click Apply to test conflict refusal.".into()
-                }
-                Err(e) => format!("Could not simulate external edit: {e}"),
-            },
-            cx,
-        ),
+    let result = match act {
+        ReviewAct::Apply => s.workspace_apply_staged_patch(shown),
+        ReviewAct::Undo => s.workspace_undo_last_apply(shown),
+        ReviewAct::SimEdit => {
+            return ctx.toast(
+                match s.workspace_simulate_external_edit(shown) {
+                    Ok(()) => "Changed index.md in the sample project.".into(),
+                    Err(e) => format!("Could not simulate external edit: {e}"),
+                },
+                cx,
+            );
+        }
         ReviewAct::RunChecks => {
-            let _ = s.workspace_request_guest_check_for(tid, rg);
-            ctx.notify(cx);
+            return ctx.toast_result(s.workspace_request_guest_check_for(shown), None, cx);
         }
         ReviewAct::Discard => {
-            let _ = s.workspace_discard_staged_patch();
-            ctx.notify(cx);
+            return ctx.toast_result(s.workspace_discard_staged_patch(shown), None, cx);
         }
         ReviewAct::ReviewAgain => {
-            let _ = s.workspace_review_again();
-            ctx.notify(cx);
+            return ctx.toast_result(s.workspace_review_again(shown), None, cx);
         }
-    }
+    };
+    ctx.toast(
+        match result {
+            Ok(AgentRunState::Verified { summary }) => summary,
+            Ok(AgentRunState::NeedsReview { reason }) => reason,
+            Ok(AgentRunState::Stopped) => "Operation stopped.".into(),
+            Ok(_) => "Review updated.".into(),
+            Err(e) => e.to_string(),
+        },
+        cx,
+    );
 }
 
 fn review_action_bar(
     ctx: &ChatCtx,
-    t: &ConversationThread,
+    t: &Arc<ConversationThread>,
     (sel, can_apply, undo, again, sim): (usize, bool, bool, bool, bool),
     cx: &App,
 ) -> Stateful<Div> {
     let mk = |id: &'static str, lbl: &'static str, kind: Btn, dis: bool, act: ReviewAct| {
-        let (tid, rg) = (t.id.clone(), t.active_run_generation);
+        let shown = Arc::clone(t);
         ctx.btn(id, lbl, kind, dis, move |c, _, cx| {
-            run_review_act(act, &tid, rg, c, cx)
+            run_review_act(act, &shown, c, cx)
         })
     };
     let extras = [
@@ -663,55 +670,49 @@ fn before_after_panel(e: &StagedFileEdit, cx: &App) -> Stateful<Div> {
         .child(pane("chat-ba-after", "After", &e.proposed_text))
 }
 
-fn patch_message(
-    res: Result<cloak_desktop_service::WorkspaceAgentSnapshot, cloak_desktop_service::ServiceError>,
-    prefix: &str,
-) -> String {
-    match res {
-        Ok(snap) => match snap.active_thread.as_deref().map(|t| &t.run_state) {
-            Some(AgentRunState::Verified { summary }) => summary.clone(),
-            Some(AgentRunState::NeedsReview { reason }) => reason.clone(),
-            Some(AgentRunState::Stopped) => "Operation stopped.".into(),
-            _ => "Review updated.".into(),
-        },
-        Err(e) => format!("{prefix}: {e}"),
-    }
-}
-
 pub(crate) fn render_uncertain_recovery_banner(
-    tid: &str,
+    t: &Arc<ConversationThread>,
     statuses: &[FileRecoveryStatus],
     ctx: &ChatCtx,
     cx: &App,
 ) -> Stateful<Div> {
-    let tid = tid.to_owned();
+    let tid = t.id.clone();
+    let ops = ctx
+        .service
+        .chat_get_thread(&tid)
+        .map(|v| v.unresolved_op_ids)
+        .unwrap_or_default();
+    let dismiss_ops = ops.clone();
     let reconcile = ctx.act(
         "chat-review-reconcile-uncertain",
         "Re-check files on disk",
         Btn::Primary,
         move |c, _, cx| {
-            if !tid.is_empty() && !c.parent.read(cx).is_any_break_ui_active(cx) {
-                let ops = c
-                    .service
-                    .chat_get_thread(&tid)
-                    .map(|v| v.unresolved_op_ids)
-                    .unwrap_or_default();
-                if let Err(e) = c
+            if !tid.is_empty()
+                && !c.parent.read(cx).is_any_break_ui_active(cx)
+                && let Err(e) = c
                     .service
                     .workspace_reconcile_uncertain_review_for_thread(&tid, &ops)
-                {
-                    c.toast(format!("Disk re-check failed: {e}"), cx);
-                    return;
-                }
+            {
+                c.toast(format!("Disk re-check failed: {e}"), cx);
+                return;
             }
             c.notify(cx);
         },
     );
-    let dismiss = ctx.svc_act(
+    let shown = Arc::clone(t);
+    let dismiss = ctx.act(
         "chat-review-dismiss-uncertain",
         "Acknowledge & dismiss",
         Btn::Ghost,
-        |s| s.workspace_dismiss_uncertain_review(),
+        move |c, _, cx| {
+            c.toast_result(
+                c.service
+                    .workspace_dismiss_uncertain_review(&shown, &dismiss_ops),
+                None,
+                cx,
+            )
+        },
     );
     let rows = statuses.iter().enumerate().map(|(ix, r)| {
         let fg = match r.state {
@@ -817,7 +818,7 @@ fn exec_out_card(
 }
 
 pub(crate) fn render_guest_check_comparison_card(
-    t: &ConversationThread,
+    t: &Arc<ConversationThread>,
     p: &StagedPatch,
     g: Option<&ProjectGrant>,
     find_inp: &Entity<InputState>,
@@ -854,16 +855,26 @@ Unselected project files and external dependencies are excluded.",
                 Format::plural(p.selected_count(), "file", "files")
             )
         });
+    let shown = Arc::clone(t);
     let cmp_btn = ctx.choice(
         "chat-guest-toggle-compare",
         Format::pick(cmp_on, "Comparing both", "Proposed only"),
         cmp_on,
         move |c, _, cx| {
-            let _ = c.service.workspace_set_guest_check_options(recipe, !cmp_on);
-            c.notify(cx);
+            c.toast_result(
+                c.service.workspace_set_guest_check_options(
+                    &shown,
+                    recipe,
+                    &shown.check_search_term,
+                    !cmp_on,
+                ),
+                None,
+                cx,
+            );
         },
     );
     let recipes = CheckRecipe::ALL.iter().copied().map(|r| {
+        let shown = Arc::clone(t);
         let inc = (r.uses_node() && !has_js) || (r == CheckRecipe::Notebook && !has_nb);
         let b = ctx.btn(
             format!("chat-guest-recipe-{r:?}"),
@@ -871,8 +882,16 @@ Unselected project files and external dependencies are excluded.",
             Btn::active_kind(recipe == r),
             inc,
             move |c, _, cx| {
-                let _ = c.service.workspace_set_guest_check_options(r, cmp_on);
-                c.notify(cx);
+                c.toast_result(
+                    c.service.workspace_set_guest_check_options(
+                        &shown,
+                        r,
+                        &shown.check_search_term,
+                        cmp_on,
+                    ),
+                    None,
+                    cx,
+                );
             },
         );
         b.when(inc, |b| {
@@ -931,15 +950,22 @@ Unselected project files and external dependencies are excluded.",
     .child(UiSurface::bar().gap_1().children(recipes));
     if recipe == CheckRecipe::Find {
         let inp = find_inp.clone();
+        let shown = Arc::clone(t);
         let apply = ctx.act(
             "chat-guest-find-term-apply",
             "Set term",
             Btn::Ghost,
             move |c, _, cx| {
-                let _ = c
-                    .service
-                    .workspace_set_guest_check_search_term(&inp.read(cx).value());
-                c.notify(cx);
+                c.toast_result(
+                    c.service.workspace_set_guest_check_options(
+                        &shown,
+                        recipe,
+                        &inp.read(cx).value(),
+                        cmp_on,
+                    ),
+                    None,
+                    cx,
+                );
             },
         );
         card = card.child(

@@ -31,10 +31,16 @@ pub(crate) fn connect_project_folder(ctx: &ChatCtx, w: &mut Window, cx: &mut App
         multiple: false,
         prompt: Some("Connect a project folder".into()),
     };
-    ctx.prompt_path(opts, w, cx, |path, c, _, cx| {
+    let Some(scope) = ctx.saved_work.read(cx).current_scope().cloned() else {
+        return ctx.toast("Choose a chat first.", cx);
+    };
+    ctx.prompt_path(opts, w, cx, move |path, c, _, cx| {
+        if c.saved_work.read(cx).current_scope() != Some(&scope) {
+            return c.toast("Chat changed. Choose the folder again.", cx);
+        }
         match c
             .service
-            .workspace_grant_folder_path(&path.to_string_lossy())
+            .workspace_grant_folder_path_scoped(&scope, &path.to_string_lossy())
         {
             Ok(_) => {
                 c.ui.update(cx, |u, _| u.s.folder_picker_open = false);

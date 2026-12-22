@@ -1418,15 +1418,6 @@ impl WorkspaceAgentState {
         id
     }
 
-    pub(crate) fn clear_thread_commit_intents(&mut self, thread_id: &str) {
-        let _ = self.commit_intents.clear_intents_for_thread(thread_id);
-        if let Some(ops) = self.reconciled_intent_ops.remove(thread_id) {
-            for op in ops {
-                let _ = self.commit_intents.clear_intent(&op);
-            }
-        }
-    }
-
     pub(crate) fn cancel_guest_check_for_thread(&mut self, thread_id: &str, reason: &str) {
         if let Some(guest) = self.active_guest_cancels.get(thread_id) {
             guest.request_stop();
@@ -1613,11 +1604,6 @@ impl WorkspaceAgentState {
 
     fn project_grant(&self, thread: &ConversationThread) -> Option<&ProjectGrant> {
         self.grants.get(thread.project_grant_id.as_ref()?)
-    }
-
-    fn active_project_grant(&self) -> Option<&ProjectGrant> {
-        self.project_grant(self.active_thread()?)
-            .filter(|grant| !grant.revoked)
     }
 
     pub(crate) fn bump_search_revision(&mut self) {
@@ -2718,6 +2704,22 @@ fn active_data_dir(g: &ServiceInner) -> PathBuf {
         .unwrap_or_else(|| g.workspace_agent.workspace_root.clone())
 }
 
+// The rendered thread is copy-on-write. Each review action belongs to that
+// revision, even when another window changes the workspace selection.
+fn current_review(g: &ServiceInner, shown: &Arc<ConversationThread>) -> Result<(), ServiceError> {
+    if g.meta.locked
+        || !g
+            .workspace_agent
+            .thread_arc(&shown.id)
+            .is_some_and(|t| Arc::ptr_eq(t, shown))
+    {
+        return Err(ServiceError::ExecutionBlocked(
+            "This review changed. Check the latest version.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn finish_ws_update(g: &mut ServiceInner, tid: Option<String>) -> WorkspaceAgentSnapshot {
     broadcast_workspace_update(g, tid);
     let mut snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
@@ -2964,19 +2966,19 @@ impl ActivePatchPending {
 
 fn bind_project_grant_locked(
     g: &mut ServiceInner,
+    thread_id: &str,
     grant: ProjectGrant,
     thread_title: Option<&str>,
     log_msg: String,
 ) -> Option<Arc<AgentService>> {
-    let active_id = g.workspace_agent.active_thread_id.clone();
-    let displaced = g.workspace_agent.take_agent_session(&active_id);
+    let displaced = g.workspace_agent.take_agent_session(thread_id);
     let stopping = g
         .workspace_agent
-        .halt_thread_run(&active_id, "project_changed");
+        .halt_thread_run(thread_id, "project_changed");
     let grant_id = grant.id.clone();
     g.workspace_agent.grants.insert(grant_id.clone(), grant);
     let mut title_changed = false;
-    if let Some(t) = g.workspace_agent.active_thread_mut() {
+    if let Some(t) = g.workspace_agent.thread_mut_by_id(thread_id) {
         t.mode = ChatMode::Agent;
         if let Some(title) = thread_title
             && t.title != title
@@ -4030,6 +4032,22 @@ impl DesktopService {
         &self,
         raw_path: &str,
     ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
+        let scope = {
+            let g = self.lock_inner();
+            let t = g
+                .workspace_agent
+                .active_thread()
+                .ok_or_else(|| ServiceError::ExecutionBlocked("Choose a chat first.".into()))?;
+            saved_chat::scope_for_thread(&g, t)
+        };
+        self.workspace_grant_folder_path_scoped(&scope, raw_path)
+    }
+
+    pub fn workspace_grant_folder_path_scoped(
+        &self,
+        scope: &SaveAckScope,
+        raw_path: &str,
+    ) -> Result<WorkspaceAgentSnapshot, ServiceError> {
         let trimmed = raw_path.trim();
         let path = PathBuf::from(trimmed);
         if trimmed.is_empty() || !path.is_dir() {
@@ -4047,6 +4065,11 @@ impl DesktopService {
         let name = opened.name;
 
         let mut g = self.lock_inner();
+        if !saved_chat::unlocked_matches_scope(&g, scope) {
+            return Err(ServiceError::ExecutionBlocked(
+                "The chat changed. Choose the folder again.".into(),
+            ));
+        }
         let grant = new_project_grant(
             short_id("grant", 8),
             name.clone(),
@@ -4057,11 +4080,12 @@ impl DesktopService {
         );
         let displaced = bind_project_grant_locked(
             &mut g,
+            &scope.thread_id,
             grant,
             None,
             format!("Granted explicit scoped access to folder '{name}' (secret files excluded)."),
         );
-        let snap = g.workspace_agent.snapshot(g.meta.policy_epoch);
+        let snap = finish_ws_update(&mut g, Some(scope.thread_id.clone()));
         drop(g);
         self.dispose_opt_agent_session(displaced);
         Ok(snap)
@@ -4138,6 +4162,7 @@ impl DesktopService {
         );
         let displaced = bind_project_grant_locked(
             &mut g,
+            &id,
             grant,
             Some("Juniper Pottery · Workshop Update"),
             "Granted scoped access to disposable sample folder 'Juniper Pottery'.".into(),
@@ -5369,17 +5394,16 @@ impl DesktopService {
     /// `self.inner.lock()`, rebuilding fresh base hashes, unified diffs, and `ApprovalBindingV3`
     /// while strictly preserving already-saved `StagedFileStatus::Applied` entries,
     /// `undo_records`, and `applied_operation_id`.
-    pub fn workspace_review_again(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
+    pub fn workspace_review_again(&self, t: &Arc<ConversationThread>) -> Result<(), ServiceError> {
         let g = self.lock_inner();
-        let policy_epoch = g.meta.policy_epoch;
-        if g.meta.locked {
-            return Ok(g.workspace_agent.snapshot(policy_epoch));
-        }
-        let active_id = g.workspace_agent.active_thread_id.clone();
-        let t = g.workspace_agent.require_thread(&active_id)?;
+        current_review(&g, t)?;
         if t.run_state.is_active() {
-            return Ok(g.workspace_agent.snapshot(policy_epoch));
+            return Err(ServiceError::ExecutionBlocked(
+                "Wait for the current task to finish.".into(),
+            ));
         }
+        let policy_epoch = g.meta.policy_epoch;
+        let active_id = t.id.clone();
         let grant = g
             .workspace_agent
             .project_grant(t)
@@ -5493,7 +5517,9 @@ impl DesktopService {
                     && t.staged_patch == existing_patch
             })
         {
-            return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
+            return Err(ServiceError::ExecutionBlocked(
+                "This review changed. Check the latest version.".into(),
+            ));
         }
         let policy_snap = build_policy_snapshot(&g.meta)?;
         if g.workspace_agent
@@ -5577,7 +5603,8 @@ impl DesktopService {
                 ops.retain(|id| id != &op);
             }
         }
-        Ok(finish_ws_update(&mut g, Some(active_id)))
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(())
     }
 
     pub fn workspace_stop_active_run(&self) -> WorkspaceAgentSnapshot {
@@ -5604,22 +5631,22 @@ impl DesktopService {
     }
 
     /// Toggles selection of one staged file and invalidates any prior guest check or approval!
-    pub fn workspace_toggle_staged_file(&self, rel_path: &str) -> WorkspaceAgentSnapshot {
+    pub fn workspace_toggle_staged_file(
+        &self,
+        shown: &Arc<ConversationThread>,
+        rel_path: &str,
+    ) -> Result<(), ServiceError> {
         let mut g = self.lock_inner();
-        let policy_epoch = g.meta.policy_epoch;
-        if g.meta.locked
-            || g.workspace_agent
-                .active_thread()
-                .is_some_and(|t| t.run_state.is_active())
-        {
-            return g.workspace_agent.snapshot(policy_epoch);
+        current_review(&g, shown)?;
+        if shown.run_state.is_active() {
+            return Ok(());
         }
+        let policy_epoch = g.meta.policy_epoch;
         let policy_snap = build_policy_snapshot(&g.meta).ok();
-        let active_id = g.workspace_agent.active_thread_id.clone();
-        let grant_opt = g
-            .workspace_agent
-            .thread_by_id(&active_id)
-            .and_then(|t| t.staged_patch.as_ref())
+        let active_id = shown.id.clone();
+        let grant_opt = shown
+            .staged_patch
+            .as_ref()
             .and_then(|p| g.workspace_agent.grants.get(&p.grant_id).cloned());
         let mut digest_changed = false;
         if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id)
@@ -5659,55 +5686,36 @@ impl DesktopService {
             g.workspace_agent
                 .cancel_guest_check_for_thread(&active_id, "selection_changed");
         }
-        g.workspace_agent.snapshot(policy_epoch)
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(())
     }
 
     pub fn workspace_set_guest_check_options(
         &self,
+        shown: &Arc<ConversationThread>,
         recipe: CheckRecipe,
+        term: &str,
         compare_original: bool,
-    ) -> WorkspaceAgentSnapshot {
-        self.workspace_update_guest_check_config(Some(recipe), None, Some(compare_original))
-    }
-
-    pub fn workspace_set_guest_check_search_term(&self, term: &str) -> WorkspaceAgentSnapshot {
-        self.workspace_update_guest_check_config(None, Some(term), None)
-    }
-
-    fn workspace_update_guest_check_config(
-        &self,
-        recipe: Option<CheckRecipe>,
-        term: Option<&str>,
-        compare_original: Option<bool>,
-    ) -> WorkspaceAgentSnapshot {
-        let (active_id, generation, recipe, term, compare_original, patch_info) =
-            self.with_inner(|g| {
-                let wa = &g.workspace_agent;
-                let (r, t, c) = wa
-                    .active_thread()
-                    .map(ConversationThread::guest_options)
-                    .unwrap_or_else(|| (CheckRecipe::Find, String::new(), true));
-                (
-                    wa.active_thread_id.clone(),
-                    wa.active_thread().map(|t| t.active_run_generation),
-                    recipe.unwrap_or(r),
-                    term.map(str::to_owned).unwrap_or(t),
-                    compare_original.unwrap_or(c),
-                    wa.active_thread()
-                        .and_then(|t| ActivePatchPending::capture(wa, t.staged_patch.as_ref()?)),
-                )
-            });
+    ) -> Result<(), ServiceError> {
+        let patch_info = {
+            let g = self.lock_inner();
+            current_review(&g, shown)?;
+            shown
+                .staged_patch
+                .as_ref()
+                .and_then(|p| ActivePatchPending::capture(&g.workspace_agent, p))
+        };
         let preview = patch_info.and_then(|info| {
-            let plan = info.plan_off_lock(recipe, &term, compare_original).ok()?;
+            let plan = info.plan_off_lock(recipe, term, compare_original).ok()?;
             Some((info.patch_id, plan.summary()))
         });
         let mut g = self.lock_inner();
-        if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id)
-            && Some(t.active_run_generation) == generation
+        current_review(&g, shown)?;
+        if let Some(t) = g.workspace_agent.thread_mut_by_id(&shown.id)
             && !t.run_state.is_active()
         {
             t.check_recipe = recipe;
-            t.check_search_term = term;
+            t.check_search_term = term.to_owned();
             t.check_compare_original = compare_original;
             if let Some((patch_id, summary)) = preview
                 && let Some(patch) = t.staged_patch.as_mut()
@@ -5723,39 +5731,38 @@ impl DesktopService {
                 t.cancel_pending_guest_check(false);
             }
         }
-        finish_ws_update(&mut g, Some(active_id))
+        broadcast_workspace_update(&mut g, Some(shown.id.clone()));
+        Ok(())
     }
 
     pub fn workspace_request_guest_check_for(
         &self,
-        thread_id: &str,
-        expected_gen: u64,
-    ) -> WorkspaceAgentSnapshot {
-        let active_id = thread_id.to_owned();
+        shown: &Arc<ConversationThread>,
+    ) -> Result<(), ServiceError> {
+        let thread_id = shown.id.as_str();
+        let active_id = shown.id.clone();
         let (run_gen, backend_label, info, (recipe, term, compare_original)) = {
             let mut g = self.lock_inner();
+            current_review(&g, shown)?;
             let wa = &g.workspace_agent;
-            let Some(thread) = wa.thread_by_id(thread_id).filter(|t| {
-                !g.meta.locked
-                    && t.mode == ChatMode::Agent
-                    && t.active_run_generation == expected_gen
-                    && !t.has_pending_work()
-                    && t.pending_cloud_prompt.is_none()
-                    && !wa.active_cancels.contains_key(thread_id)
-            }) else {
-                return wa.snapshot(g.meta.policy_epoch);
-            };
-            let Some(info) = thread
+            if shown.mode != ChatMode::Agent
+                || shown.has_pending_work()
+                || shown.pending_cloud_prompt.is_some()
+                || wa.active_cancels.contains_key(thread_id)
+            {
+                return Ok(());
+            }
+            let Some(info) = shown
                 .staged_patch
                 .as_ref()
                 .and_then(|patch| ActivePatchPending::capture(wa, patch))
                 .filter(|info| !info.pending.is_empty())
             else {
-                return wa.snapshot(g.meta.policy_epoch);
+                return Ok(());
             };
             let label = wa.execution_guest.backend().display_name.to_owned();
-            let options = thread.guest_options();
-            let run_gen = expected_gen.saturating_add(1);
+            let options = shown.guest_options();
+            let run_gen = shown.active_run_generation.saturating_add(1);
             // A Stop during file preflight retires this review before it can launch anything.
             let t = g
                 .workspace_agent
@@ -5807,7 +5814,8 @@ impl DesktopService {
                 }
             }
         }
-        finish_ws_update(&mut g, Some(active_id))
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(())
     }
 
     /// Launches the approved isolated Linux guest check strictly through `ExecutionGuestController`
@@ -6150,26 +6158,32 @@ impl DesktopService {
     /// Atomically applies selected staged edits via capability-scoped `ProjectCommit`
     /// (`cap_std` + `RenameFlags::EXCHANGE` + durable SQLite intent + `ReviewState::Uncertain`)
     /// without holding `self.inner.lock()` across disk I/O.
-    pub fn workspace_apply_staged_patch(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        self.commit_staged_patch(false)
+    pub fn workspace_apply_staged_patch(
+        &self,
+        shown: &Arc<ConversationThread>,
+    ) -> Result<AgentRunState, ServiceError> {
+        self.commit_staged_patch(shown, false)
     }
 
-    /// Atomically reverts applied files via `ProjectCommit` without holding `self.inner.lock()` across disk I/O.
-    pub fn workspace_undo_last_apply(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        self.commit_staged_patch(true)
+    /// Revert the saved files represented in the original review.
+    pub fn workspace_undo_last_apply(
+        &self,
+        shown: &Arc<ConversationThread>,
+    ) -> Result<AgentRunState, ServiceError> {
+        self.commit_staged_patch(shown, true)
     }
 
-    fn commit_staged_patch(&self, undo: bool) -> Result<WorkspaceAgentSnapshot, ServiceError> {
+    fn commit_staged_patch(
+        &self,
+        shown: &Arc<ConversationThread>,
+        undo: bool,
+    ) -> Result<AgentRunState, ServiceError> {
         let mut g = self.lock_inner();
-        if g.meta.locked {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before changing project files.".into(),
-            ));
-        }
+        current_review(&g, shown)?;
         let policy_epoch = g.meta.policy_epoch;
         let wa = &mut g.workspace_agent;
-        let active_id = wa.active_thread_id.clone();
-        let thread = wa.require_thread(&active_id)?;
+        let active_id = shown.id.clone();
+        let thread = shown;
         let patch = thread
             .staged_patch
             .as_ref()
@@ -6180,7 +6194,7 @@ impl DesktopService {
             .cloned()
             .ok_or_else(|| ServiceError::NotFound("project grant".into()))?;
         if thread.run_state.is_active() {
-            return Ok(wa.snapshot(policy_epoch));
+            return Ok(thread.run_state.clone());
         }
         let mut records = Vec::new();
         let mut pending_edits = Vec::new();
@@ -6189,7 +6203,7 @@ impl DesktopService {
                 return Err(ServiceError::GrantRevoked);
             }
             if patch.undo_records.is_empty() {
-                return Ok(wa.snapshot(policy_epoch));
+                return Ok(thread.run_state.clone());
             }
             records.clone_from(&patch.undo_records);
         } else {
@@ -6197,9 +6211,10 @@ impl DesktopService {
                 patch.apply_preflight(&grant, policy_epoch, &wa.applied_patch_outcomes)
             {
                 if let Some(thread) = wa.thread_mut_by_id(&active_id) {
-                    thread.run_state = status;
+                    thread.run_state = status.clone();
                 }
-                return Ok(wa.snapshot(policy_epoch));
+                broadcast_workspace_update(&mut g, Some(active_id));
+                return Ok(status);
             }
             pending_edits.extend(selected_pending(&patch.edits).cloned());
             pending_edits.sort_by(|left, right| left.rel_path.cmp(&right.rel_path));
@@ -6422,9 +6437,17 @@ impl DesktopService {
                 }
             }
         } else {
-            return Ok(g.workspace_agent.snapshot(g.meta.policy_epoch));
+            return Err(ServiceError::ExecutionBlocked(
+                "Check the latest file status before continuing.".into(),
+            ));
         }
-        Ok(finish_ws_update(&mut g, Some(active_id)))
+        let result = g
+            .workspace_agent
+            .require_thread(&active_id)?
+            .run_state
+            .clone();
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(result)
     }
 
     /// Re-checks unresolved commit intents on disk strictly read-only for an explicit `thread_id`
@@ -6592,14 +6615,34 @@ impl DesktopService {
     }
 
     /// Explicitly acknowledges and dismisses an uncertain commit banner after manual disk review.
-    pub fn workspace_dismiss_uncertain_review(&self) -> WorkspaceAgentSnapshot {
+    pub fn workspace_dismiss_uncertain_review(
+        &self,
+        shown: &Arc<ConversationThread>,
+        expected_ops: &[String],
+    ) -> Result<(), ServiceError> {
         let mut g = self.lock_inner();
-        let active_id = g.workspace_agent.active_thread_id.clone();
-        g.workspace_agent.clear_thread_commit_intents(&active_id);
-        if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
-            if matches!(t.review_state, Some(ReviewState::Uncertain(_))) {
-                t.review_state = None;
-            }
+        current_review(&g, shown)?;
+        if !matches!(shown.review_state, Some(ReviewState::Uncertain(_))) {
+            return Ok(());
+        }
+        let active_id = shown.id.clone();
+        let wa = &mut g.workspace_agent;
+        let pending = wa
+            .commit_intents
+            .cached_unresolved_ops_for_thread(&active_id);
+        if saved_chat::unresolved_ops(wa, &active_id, pending) != expected_ops {
+            return Err(ServiceError::ExecutionBlocked(
+                "Review the updated file changes first.".into(),
+            ));
+        }
+        for op in expected_ops {
+            wa.commit_intents
+                .clear_intent(op)
+                .map_err(ServiceError::Runtime)?;
+        }
+        wa.reconciled_intent_ops.remove(&active_id);
+        if let Some(t) = wa.thread_mut_by_id(&active_id) {
+            t.review_state = None;
             if matches!(t.run_state, AgentRunState::NeedsReview { .. }) {
                 t.run_state = if t.staged_patch.is_some() {
                     AgentRunState::ReviewReady
@@ -6613,17 +6656,22 @@ impl DesktopService {
             );
             t.updated_at = short_now();
         }
-        finish_ws_update(&mut g, Some(active_id))
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(())
     }
 
-    pub fn workspace_discard_staged_patch(&self) -> WorkspaceAgentSnapshot {
+    pub fn workspace_discard_staged_patch(
+        &self,
+        shown: &Arc<ConversationThread>,
+    ) -> Result<(), ServiceError> {
         let mut g = self.lock_inner();
-        let active_id = g.workspace_agent.active_thread_id.clone();
+        current_review(&g, shown)?;
+        let active_id = shown.id.clone();
         let stopping = g
             .workspace_agent
             .halt_thread_run(&active_id, "patch_discarded");
         // Discarding a proposal does not resolve outstanding file recovery records.
-        if let Some(t) = g.workspace_agent.active_thread_mut() {
+        if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
             t.clear_staged_review();
             t.review_state = Some(ReviewState::Discarded);
             if !stopping {
@@ -6636,18 +6684,24 @@ impl DesktopService {
             &active_id,
             "User discarded the proposed changes. No project files were modified.".into(),
         );
-        finish_ws_update(&mut g, Some(active_id))
+        broadcast_workspace_update(&mut g, Some(active_id));
+        Ok(())
     }
 
     /// Simulates an external editor touching `index.md` on the disposable sample without holding
     /// `self.inner.lock()` across disk I/O.
-    pub fn workspace_simulate_external_edit(&self) -> Result<WorkspaceAgentSnapshot, ServiceError> {
-        let sample_root = self
-            .lock_inner()
-            .workspace_agent
-            .active_project_grant()
-            .filter(|grant| grant.disposable_sample)
-            .map(|grant| grant.root_path.clone());
+    pub fn workspace_simulate_external_edit(
+        &self,
+        shown: &Arc<ConversationThread>,
+    ) -> Result<(), ServiceError> {
+        let sample_root = {
+            let g = self.lock_inner();
+            current_review(&g, shown)?;
+            g.workspace_agent
+                .project_grant(shown)
+                .filter(|grant| grant.disposable_sample && !grant.revoked)
+                .map(|grant| grant.root_path.clone())
+        };
         if let Some(root) = sample_root {
             let target =
                 validate_scoped_rel_path(&root, "index.md").map_err(ServiceError::Runtime)?;
@@ -6658,13 +6712,12 @@ impl DesktopService {
             )
             .map_err(|e| ServiceError::Runtime(e.to_string()))?;
             let mut g = self.lock_inner();
-            let active_id = g.workspace_agent.active_thread_id.clone();
-            if let Some(t) = g.workspace_agent.thread_mut_by_id(&active_id) {
+            if let Some(t) = g.workspace_agent.thread_mut_by_id(&shown.id) {
                 t.mark_staged_sources_changed();
             }
-            return Ok(finish_ws_update(&mut g, Some(active_id)));
+            broadcast_workspace_update(&mut g, Some(shown.id.clone()));
         }
-        Ok(self.workspace_agent_snapshot())
+        Ok(())
     }
 
     pub fn workspace_export_markdown(&self, thread_id: &str) -> Option<String> {
