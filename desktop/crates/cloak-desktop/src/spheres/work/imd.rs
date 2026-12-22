@@ -1,36 +1,37 @@
 //! Window-local IMD explorer, disclosure review and owner-approved Ethereum requests.
 
+use super::pick;
 use super::schema::WorkTabId;
 use super::shell::app_shell::{
-    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, choice_set,
+    WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, capped_field, choice_set,
     spawn_blocking_guarded, work_subview_visible,
 };
 use super::state::WorkWorkbenchView;
 use crate::spheres::settings::SettingsAnchor;
+use crate::spheres::shared_integration::{default_struct, open_external_url_confirm_dialog};
 use crate::state::{AppSession, CancelTask, CloakSphere, GuardToken, spawn_guarded};
 use crate::workspace::WorkspaceWindow;
 use chrono::{DateTime, Utc};
 use cloak_core::credentials::to_eip55_checksum;
-use cloak_core::imd::eip712::{
-    IMD_CANONICAL_PAY_TO, IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, IMD_MAINNET_TOKEN_DECIMALS,
-    IMD_PERMIT2_CONTRACT, PayerAccountKind, ReviewedPaymentInput, format_atomic_units,
-    parse_nonzero_address, parse_u256_be, u256_is_unlimited_approval,
-};
-use cloak_core::imd::journal::{
-    ImdTokenCapRule, ImdTokenSpendPolicy, OrderAdmissionTrack as Admission,
-    OrderPaymentTrack as Payment,
-};
-use cloak_core::imd::models::{
-    ImdCapabilityMatrix, ImdFactRow, ImdListRow, ImdPageSection, ImdPageView, ImdProgress,
-    ImdRoute, ImdTone, ImdWatchEntry, MIN_VALID_UNIX_SECS, parse_imd_lookup,
-};
-use cloak_core::imd::paid_flow::{
-    CLOAK_TESTED_MAX_GOAL_STEPS, ImdOrderStatusSummary, ImdPreparedQuote, ImdProposalState,
-    ImdRemotePreflightResult, ImdRequestProposal,
-};
-use cloak_core::imd::wallet::{ImdLocalWalletStatus, ImdOnChainWalletStatus};
 use cloak_core::imd::{
     CachedImdSnapshot, ImdActionGraph, ImdController, ImdDraftCheckReply, ImdInspectReply,
+    eip712::{
+        IMD_CANONICAL_PAY_TO, IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, IMD_MAINNET_TOKEN_DECIMALS,
+        IMD_PERMIT2_CONTRACT, PayerAccountKind, ReviewedPaymentInput, format_atomic_units,
+        parse_nonzero_address, parse_u256_be, u256_is_unlimited_approval,
+    },
+    journal::{
+        ImdTokenCapRule, ImdTokenSpendPolicy, OrderAdmissionTrack as Adm, OrderPaymentTrack as Pay,
+    },
+    models::{
+        ImdCapabilityMatrix, ImdFactRow, ImdListRow, ImdPageSection, ImdPageView, ImdProgress,
+        ImdRoute, ImdTone, ImdWatchEntry, MIN_VALID_UNIX_SECS, parse_imd_lookup,
+    },
+    paid_flow::{
+        CLOAK_TESTED_MAX_GOAL_STEPS, ImdOrderStatusSummary as Order, ImdPreparedQuote,
+        ImdProposalState, ImdRemotePreflightResult, ImdRequestProposal,
+    },
+    wallet::{ImdLocalWalletStatus, ImdOnChainWalletStatus},
 };
 use cloak_core::storage::{SecretBacking, SecretBackingStatus};
 use cloak_desktop_service::{
@@ -39,39 +40,127 @@ use cloak_desktop_service::{
     imd_decimal_to_atomic_string, imd_format_atomic_display, imd_parse_watch_batch,
 };
 use cloak_ui_kit::{
-    BreakUiMode, Btn, NoticeTone, TextareaCapGuard, WORST_CJK_RTL, WORST_HASH, WORST_MARKUP,
-    WORST_NAME, WORST_URL, WORST_ZWJ_EMOJI, break_ui_mode_for, btn, cap_textarea_entity,
-    capped_input, card_box, choice_strip, col, empty_state_card, end_truncate,
-    external_confirm_bar, format_bytes, grouped_rows, human_plural, kv_sub, labeled_checkbox,
-    metrics_rows, middle_truncate, notice_banner, progress_bar, quiet_value, section_heading_sm,
-    section_heading_xs, selectable_mono, selectable_text, status_pill, v_scroll,
-    virtual_list_frame, vlist_row, wrap_bar,
+    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState,
+    FormPageBuilder, Format, InputCap, MeterCard, MetricStrip, NoticeTone, PostureBanner, Row,
+    SearchInput, SectionTabs, StatusPill, TextareaCapGuard, UiSurface, VirtualList,
 };
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    v_virtual_list,
+    input::{InputEvent, InputState, TextareaState},
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::ops::Index;
 use std::time::Duration;
 use uuid::Uuid;
 
 type Cx<'a> = Context<'a, ImdPanelView>;
 type Field = Entity<InputState>;
-type Order = ImdOrderStatusSummary;
-const DECIMALS: u8 = IMD_MAINNET_TOKEN_DECIMALS;
+type Snap = ImdServiceSnapshot;
+
+const DEC: u8 = IMD_MAINNET_TOKEN_DECIMALS;
 const OUTPUTS: &[(&str, &str)] = &[
     ("report", "Report"),
     ("website", "Website"),
     ("research_goal", "Research Goal"),
 ];
+const STEPS: &[(u32, &str)] = &[
+    (1, "1"),
+    (2, "2"),
+    (3, "3"),
+    (4, "4"),
+    (5, "5"),
+    (6, "6"),
+    (7, "7"),
+    (8, "8"),
+];
+const PF_IDS: [&str; 12] = [
+    "imd-pf-0",
+    "imd-pf-1",
+    "imd-pf-2",
+    "imd-pf-3",
+    "imd-pf-4",
+    "imd-pf-5",
+    "imd-pf-6",
+    "imd-pf-7",
+    "imd-pf-8",
+    "imd-pf-9",
+    "imd-pf-10",
+    "imd-pf-11",
+];
+const SPECS: [(&str, usize); 9] = [
+    ("#17, 0x…, job ID or explorer.imd.fun link", 256),
+    ("0x…, #17, #42", 2_500),
+    ("Optional label", 64),
+    ("https://…", 1_024),
+    ("https://…", 1_024),
+    ("0x…", 42),
+    ("5", 80),
+    ("25", 80),
+    ("10", 80),
+];
+const SEC_TABS: [(Sec, &str); 4] = [
+    (Sec::Workers, "Workers"),
+    (Sec::Request, "Request"),
+    (Sec::Activity, "Activity"),
+    (Sec::Settings, "Wallet & Settings"),
+];
+const ACT_TABS: [(ActFlt, &str); 3] = [
+    (ActFlt::Network, "Network"),
+    (ActFlt::Watching, "Watching"),
+    (ActFlt::Mine, "Mine"),
+];
+const ORD_TABS: [(OrdFlt, &str); 4] = [
+    (OrdFlt::All, "All"),
+    (OrdFlt::ActionNeeded, "Action needed"),
+    (OrdFlt::Active, "Active"),
+    (OrdFlt::Settled, "Settled"),
+];
+const IDENTS: [(&str, &str, &str); 4] = [
+    (
+        "Watched targets",
+        "Public 0x addresses and #seat IDs. Watching grants no control.",
+        "Read-only",
+    ),
+    (
+        "Seat ownership",
+        "Only the owner can manage a seat on explorer.imd.fun.",
+        "External",
+    ),
+    (
+        "Requester wallet",
+        "Pays for IMD work separately from your other wallets.",
+        "Dedicated",
+    ),
+    (
+        "Managed local workers",
+        "Unavailable pending a license.",
+        "Unavailable",
+    ),
+];
+const POLICY_FIELDS: [(&str, &str, F); 3] = [
+    ("Recipient (payTo)", "imd-recip-in", F::Recip),
+    ("Per-request cap in IMD", "imd-per-req-in", F::PerReq),
+    ("Cumulative cap in IMD", "imd-cum-in", F::Cum),
+];
+
+#[derive(Clone, Copy)]
+enum F {
+    Lookup,
+    Targets,
+    Label,
+    Source,
+    Rpc,
+    Recip,
+    PerReq,
+    Cum,
+    Permit,
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ImdSection {
+enum Sec {
     #[default]
     Workers,
     Request,
@@ -80,7 +169,7 @@ enum ImdSection {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ImdActivityFilter {
+enum ActFlt {
     #[default]
     Network,
     Watching,
@@ -88,7 +177,7 @@ enum ImdActivityFilter {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum ImdOrderFilter {
+enum OrdFlt {
     #[default]
     All,
     ActionNeeded,
@@ -96,224 +185,177 @@ enum ImdOrderFilter {
     Settled,
 }
 
-enum ImdLocalAccountReadiness {
-    Corrupted,
-    NotCreated,
-    CreatedUnchecked,
-    ContractUnsupported,
-    NeedsFunding {
-        missing_imd: bool,
-        missing_gas: bool,
-    },
-    NeedsSpendPolicy,
-    LockedByUncertainOrders(usize),
-    UnlimitedPermit2,
-    NeedsPermit2,
-    Ready,
-}
-
-enum WatchPortfolio {
-    Empty,
-    WalletsOnly(usize),
-    SeatsOnly(usize),
-    Both { wallets: usize, seats: usize },
-}
-
 #[derive(Default)]
-enum SeatOwnership {
+enum Seats {
     #[default]
     Unchecked,
     NoneOwned,
-    OwnsSeats(Vec<u64>),
+    Owns(Vec<u64>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
-    Local,
-    Inspect,
-    Wallet,
-    Paid,
-    LocalNft,
-    Watch,
+    Local = 0,
+    Inspect = 1,
+    Wallet = 2,
+    Paid = 3,
+    LocalNft = 4,
+    Watch = 5,
 }
 
 struct Inputs {
-    lookup: Field,
-    targets: Field,
-    label: Field,
-    watch_filter: Field,
-    proposal_filter: Field,
-    order_search: Field,
-    findings: Field,
-    blockers: Field,
-    suggestions: Field,
-    quarantine: Field,
-    unknown_actions: Field,
-    page_filters: BTreeMap<usize, Field>,
-    source: Field,
-    last_source: String,
+    f: Vec<Field>,
+    last_src: String,
     brief: Entity<TextareaState>,
     last_brief: String,
     brief_cap: TextareaCapGuard,
-    _brief_subscription: Subscription,
-    rpc: Field,
-    recipient: Field,
-    per_request: Field,
-    cumulative: Field,
-    permit: Field,
-    last_hydrated: Option<ImdTokenSpendPolicy>,
+    _sub: Subscription,
+    hydrated: Option<ImdTokenSpendPolicy>,
 }
 
-fn field(w: &mut Window, cx: &mut Cx, hint: &'static str, cap: usize) -> Field {
-    let input = cx.new(|cx| capped_input(w, cx, hint, cap));
-    cx.subscribe(&input, |v, input, e: &InputEvent, cx| {
-        if matches!(e, InputEvent::Change)
-            && let Some(i) = &mut v.ui.inputs
-        {
-            if input == i.source {
-                if v.break_mode != BreakUiMode::Normal {
-                    return;
-                }
-                let cur = i.source.read(cx).value().to_string();
-                if cur != i.last_source {
-                    i.last_source = cur;
-                    v.edit_draft();
-                }
-            } else if input == i.rpc {
-                v.clear_balance();
-            }
-            cx.notify();
-        }
-    })
-    .detach();
-    input
-}
-
-fn value(input: &Field, cx: &App) -> String {
-    input.read(cx).value().trim().to_owned()
-}
-
-fn set(input: &Field, text: impl Into<String>, w: &mut Window, cx: &mut App) {
-    let text = text.into();
-    input.update(cx, |i, cx| i.set_value(text, w, cx));
+impl Index<F> for Inputs {
+    type Output = Field;
+    fn index(&self, k: F) -> &Field {
+        &self.f[k as usize]
+    }
 }
 
 impl Inputs {
     fn new(w: &mut Window, cx: &mut Cx) -> Self {
+        let ph = "Describe the result you want from the swarm.";
         let brief = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .rows(5)
                 .soft_wrap(true)
-                .placeholder("Describe the result you want from the swarm.")
+                .placeholder(ph)
         });
         let weak = cx.weak_entity();
-        let (subscription, brief_cap) =
-            cap_textarea_entity(&brief, 8_000, w, cx, move |too_long, cx| {
-                let _ = weak.update(cx, |v, cx| {
-                    if v.break_mode != BreakUiMode::Normal {
+        let (_sub, brief_cap) = InputCap::cap_textarea(&brief, 8_000, w, cx, move |over, cx| {
+            let _ = weak.update(cx, |v, cx| {
+                if v.mode != BreakUiMode::Normal {
+                    return;
+                }
+                let Some(i) = &mut v.ui.inputs else { return };
+                let cur = i.brief.read(cx).value().to_string();
+                if cur != i.last_brief {
+                    i.last_brief = cur;
+                    v.edit_draft();
+                }
+                if over {
+                    v.ui.notices
+                        .fail("Keep the request brief within 8,000 characters.");
+                }
+                cx.notify();
+            });
+        });
+        let f = SPECS
+            .iter()
+            .map(|&(hint, cap)| {
+                let inp = capped_field(w, cx, hint, cap);
+                cx.subscribe(&inp, |v, ed, e: &InputEvent, cx| {
+                    if !matches!(e, InputEvent::Change) {
                         return;
                     }
-                    let Some(i) = &mut v.ui.inputs else { return };
-                    let cur = i.brief.read(cx).value().to_string();
-                    if cur != i.last_brief {
-                        i.last_brief = cur;
+                    let (mut src, mut rpc) = (false, false);
+                    if let Some(i) = &mut v.ui.inputs {
+                        if ed == i[F::Source] {
+                            if v.mode != BreakUiMode::Normal {
+                                return;
+                            }
+                            let cur = i[F::Source].read(cx).value().to_string();
+                            if cur != i.last_src {
+                                i.last_src = cur;
+                                src = true;
+                            }
+                        } else if ed == i[F::Rpc] {
+                            rpc = true;
+                        }
+                    }
+                    if src {
                         v.edit_draft();
                     }
-                    if too_long {
-                        v.ui.notices
-                            .fail("Keep the request brief within 8,000 characters.");
+                    if rpc {
+                        v.clear_bal();
                     }
                     cx.notify();
-                });
-            });
+                })
+                .detach();
+                inp
+            })
+            .collect();
         Self {
-            lookup: field(w, cx, "#17, 0x…, job ID or explorer.imd.fun link", 256),
-            targets: field(w, cx, "0x…, #17, #42", 2_500),
-            label: field(w, cx, "Optional label", 64),
-            watch_filter: field(w, cx, "Filter wallets, seats and labels", 128),
-            proposal_filter: field(w, cx, "Filter proposals", 128),
-            order_search: field(w, cx, "Search orders, payments and recipients", 128),
-            findings: field(w, cx, "Filter disclosure findings", 128),
-            blockers: field(w, cx, "Filter blockers", 128),
-            suggestions: field(w, cx, "Filter suggestions", 128),
-            quarantine: field(w, cx, "Filter quarantined files", 128),
-            unknown_actions: field(w, cx, "Filter server actions", 128),
-            page_filters: BTreeMap::new(),
-            source: field(w, cx, "https://…", 1_024),
-            last_source: String::new(),
+            f,
+            last_src: String::new(),
             brief,
             last_brief: String::new(),
             brief_cap,
-            _brief_subscription: subscription,
-            rpc: field(w, cx, "https://…", 1_024),
-            recipient: field(w, cx, "0x…", 42),
-            per_request: field(w, cx, "5", 80),
-            cumulative: field(w, cx, "25", 80),
-            permit: field(w, cx, "10", 80),
-            last_hydrated: None,
+            _sub,
+            hydrated: None,
         }
     }
 
-    fn set_draft(&mut self, proposal: &ImdRequestProposal, w: &mut Window, cx: &mut App) {
-        self.last_brief.clone_from(&proposal.brief);
-        self.last_source = proposal.public_source_url.clone().unwrap_or_default();
+    fn get(&self, k: F, cx: &App) -> String {
+        self[k].read(cx).value().trim().to_owned()
+    }
+
+    fn set(&self, k: F, text: impl Into<String>, w: &mut Window, cx: &mut App) {
+        let t = text.into();
+        self[k].update(cx, |i, cx| i.set_value(t, w, cx));
+    }
+
+    fn dec(&self, k: F, cx: &App) -> Option<String> {
+        let t = self.get(k, cx);
+        t.bytes()
+            .all(|c| c.is_ascii_digit() || c == b'.')
+            .then(|| imd_decimal_to_atomic_string(&t, DEC))
+            .flatten()
+    }
+
+    fn rpc(&self, cx: &App) -> Option<String> {
+        let u = self.get(F::Rpc, cx);
+        (!u.is_empty()).then_some(u)
+    }
+
+    fn set_draft(&mut self, p: &ImdRequestProposal, w: &mut Window, cx: &mut App) {
+        self.last_brief.clone_from(&p.brief);
+        self.last_src = p.public_source_url.clone().unwrap_or_default();
         self.brief_cap
             .set_value(&self.brief, self.last_brief.clone(), w, cx);
-        set(&self.source, self.last_source.clone(), w, cx);
+        self.set(F::Source, self.last_src.clone(), w, cx);
     }
 
-    fn rpc_url(&self, cx: &App) -> Option<String> {
-        let url = value(&self.rpc, cx);
-        (!url.is_empty()).then_some(url)
-    }
-
-    fn policy_input(&self, required: bool, cx: &App) -> Option<ImdSpendPolicyInput> {
-        let recipient = value(&self.recipient, cx);
+    fn policy_input(&self, req: bool, cx: &App) -> Option<ImdSpendPolicyInput> {
+        let recipient = self.get(F::Recip, cx);
         parse_nonzero_address(&recipient).ok()?;
-        let per = decimal(&self.per_request, cx)?;
-        let total = decimal(&self.cumulative, cx)?;
-        (!imd_compare_atomic(&per, &total).is_gt()).then_some(ImdSpendPolicyInput {
+        let (per, tot) = (self.dec(F::PerReq, cx)?, self.dec(F::Cum, cx)?);
+        (!imd_compare_atomic(&per, &tot).is_gt()).then_some(ImdSpendPolicyInput {
             recipient,
             per_request_cap_atomic: per,
-            cumulative_cap_atomic: total,
-            mainnet_opt_in_required: required,
+            cumulative_cap_atomic: tot,
+            mainnet_opt_in_required: req,
         })
     }
 }
 
-fn decimal(input: &Field, cx: &App) -> Option<String> {
-    let text = value(input, cx);
-    if !text.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
-        return None;
-    }
-    imd_decimal_to_atomic_string(&text, DECIMALS)
-}
-
-// The shared compact formatter shows six fractional digits. Never lose a smaller unit
-// when reviewing a payment or loading an editable limit.
-fn amount(atomic: &str, symbol: &str) -> String {
-    let compact = imd_format_atomic_display(atomic, DECIMALS, "", false);
-    if imd_decimal_to_atomic_string(&compact, DECIMALS).as_deref() == Some(atomic) {
-        imd_format_atomic_display(atomic, DECIMALS, symbol, !symbol.is_empty())
+fn amt(atomic: &str, sym: &str) -> String {
+    let c = imd_format_atomic_display(atomic, DEC, "", false);
+    if imd_decimal_to_atomic_string(&c, DEC).as_deref() == Some(atomic) {
+        imd_format_atomic_display(atomic, DEC, sym, !sym.is_empty())
     } else {
-        format_atomic_units(atomic, DECIMALS, symbol)
+        format_atomic_units(atomic, DEC, sym)
             .map(|s| s.trim_end().to_owned())
             .unwrap_or_else(|_| format!("{atomic} atomic units"))
     }
 }
 
-fn imd(atomic: &str) -> String {
-    amount(atomic, "IMD")
-}
-
-fn rule(policy: &ImdTokenSpendPolicy) -> Option<&ImdTokenCapRule> {
-    policy.rules.get(&ImdTokenCapRule::key(
+fn cap_rule(p: &ImdTokenSpendPolicy) -> Option<&ImdTokenCapRule> {
+    p.rules.get(&ImdTokenCapRule::key(
         IMD_MAINNET_CHAIN_ID,
         IMD_MAINNET_TOKEN,
     ))
 }
 
-fn payer(s: &ImdServiceSnapshot) -> Option<&str> {
+fn payer(s: &Snap) -> Option<&str> {
     s.wallet_status
         .as_ref()
         .filter(|w| w.configured)?
@@ -321,115 +363,118 @@ fn payer(s: &ImdServiceSnapshot) -> Option<&str> {
         .as_deref()
 }
 
-fn policy_ready(s: &ImdServiceSnapshot) -> bool {
+fn pol_ready(s: &Snap) -> bool {
     s.policy
         .as_ref()
-        .is_some_and(|p| !p.allowed_recipients.is_empty() && rule(p).is_some())
+        .is_some_and(|p| !p.allowed_recipients.is_empty() && cap_rule(p).is_some())
 }
 
-fn mainnet_opt_in_needed(s: &ImdServiceSnapshot) -> bool {
-    s.policy.as_ref().is_none_or(|p| p.mainnet_opt_in_required)
-}
-
-fn quote_seconds(q: &ImdPreparedQuote) -> u64 {
-    let expiry = q.review.expires_at;
-    if expiry < MIN_VALID_UNIX_SECS as u64 {
-        return 0;
-    }
-    expiry.saturating_sub(Utc::now().timestamp().max(0) as u64)
+fn quote_secs(q: &ImdPreparedQuote) -> u64 {
+    let e = q.review.expires_at;
+    pick(
+        e < MIN_VALID_UNIX_SECS as u64,
+        0,
+        e.saturating_sub(Utc::now().timestamp().max(0) as u64),
+    )
 }
 
 fn owned_seats(page: &ImdPageView) -> Vec<u64> {
-    let mut seats: Vec<_> = page
+    let mut s: Vec<_> = page
         .sections
         .iter()
         .flat_map(|s| &s.rows)
-        .filter_map(|row| match &row.target {
+        .filter_map(|r| match &r.target {
             Some(ImdRoute::Worker(id)) => Some(*id),
             _ => None,
         })
         .collect();
-    seats.sort_unstable();
-    seats.dedup();
-    seats
+    s.sort_unstable();
+    s.dedup();
+    s
 }
 
-#[derive(Default)]
-struct ImdUi {
-    section: ImdSection,
-    activity_filter: ImdActivityFilter,
-    order_filter: ImdOrderFilter,
-    route_stack: Vec<ImdRoute>,
-    current_route: Option<ImdRoute>,
-    inputs: Option<Inputs>,
-    clear_watch_inputs: bool,
-    snapshot: Option<ImdServiceSnapshot>,
-    reply: Option<ImdInspectReply>,
-    notices: WorkNotices,
-    rate_limit_until: Option<DateTime<Utc>>,
-    discovered_wallet_seats: BTreeMap<String, Vec<u64>>,
-    local_wallet_seats: SeatOwnership,
-    onchain_status: Option<ImdOnChainWalletStatus>,
-    contract_unsupported: bool,
-    mainnet_opt_in_required: bool,
-    permit2_mainnet_opt_in: bool,
-    request_mainnet_opt_in: bool,
-    output_kind: &'static str,
-    goal_steps: u32,
-    active_proposal_id: Option<String>,
-    draft_check: Option<ImdDraftCheckReply>,
-    remote_preflight: Option<ImdRemotePreflightResult>,
-    prepared_quote: Option<ImdPreparedQuote>,
-    confirm_browser_handoff: bool,
-    pending_presence: Option<Lane>,
-    tracking_draft: bool,
-    submitting: bool,
+default_struct! {
+    struct ImdUi {
+        section: Sec,
+        act_flt: ActFlt,
+        ord_flt: OrdFlt,
+        stack: Vec<ImdRoute>,
+        route: Option<ImdRoute> = Some(ImdRoute::Workers),
+        inputs: Option<Inputs>,
+        clear_watch: bool,
+        search_gen: u64,
+        snap: Option<Snap>,
+        reply: Option<ImdInspectReply>,
+        notices: WorkNotices,
+        rate_until: Option<DateTime<Utc>>,
+        wallet_seats: BTreeMap<String, Vec<u64>>,
+        local_seats: Seats,
+        onchain: Option<ImdOnChainWalletStatus>,
+        contract_bad: bool,
+        req_opt_in_pol: bool = true,
+        permit_opt_in: bool,
+        req_opt_in: bool,
+        kind: &'static str = "report",
+        steps: u32 = 4,
+        proposal_id: Option<String>,
+        draft_check: Option<ImdDraftCheckReply>,
+        preflight: Option<ImdRemotePreflightResult>,
+        quote: Option<ImdPreparedQuote>,
+        presence_lane: Option<Lane>,
+        tracking_draft: bool,
+        submitting: bool,
+    }
 }
 
 impl ImdUi {
-    fn new() -> Self {
-        Self {
-            current_route: Some(ImdRoute::Workers),
-            output_kind: "report",
-            goal_steps: 4,
-            mainnet_opt_in_required: true,
-            ..Self::default()
-        }
-    }
-
     fn page(&self) -> Option<&ImdPageView> {
-        let route = self.current_route.as_ref()?;
-        if let Some(reply) = self.reply.as_ref().filter(|r| &r.route == route) {
-            return Some(&reply.page);
-        }
-        self.cached().map(|c| &c.page)
+        let r = self.route.as_ref()?;
+        self.reply
+            .as_ref()
+            .filter(|x| &x.route == r)
+            .map(|x| &x.page)
+            .or_else(|| self.cached().map(|c| &c.page))
     }
 
     fn cached(&self) -> Option<&CachedImdSnapshot> {
-        let route = self.current_route.as_ref()?;
-        self.snapshot
-            .as_ref()?
-            .cached_pages
-            .get(&route.cache_key())
-            .filter(|c| &c.route == route)
+        let r = self.route.as_ref()?;
+        let c = self.snap.as_ref()?.cached_pages.get(&r.cache_key())?;
+        (&c.route == r).then_some(c)
     }
 
     fn cooldown(&self) -> i64 {
-        self.rate_limit_until.map_or(0, |until| {
-            ((until - Utc::now()).num_milliseconds() + 999).max(0) / 1000
+        self.rate_until.map_or(0, |u| {
+            ((u - Utc::now()).num_milliseconds() + 999).max(0) / 1000
         })
     }
 
-    fn record_error(&mut self, message: String) {
-        if let Some(until) = message
+    fn record_err(&mut self, msg: String) {
+        let parsed = msg
             .split_once("until ")
-            .and_then(|(_, tail)| tail.split_once(')'))
-            .and_then(|(date, _)| DateTime::parse_from_rfc3339(date).ok())
-        {
-            self.rate_limit_until = self.rate_limit_until.max(Some(until.with_timezone(&Utc)));
+            .and_then(|(_, t)| t.split_once(')'))
+            .and_then(|(d, _)| DateTime::parse_from_rfc3339(d).ok());
+        if let Some(u) = parsed {
+            self.rate_until = self.rate_until.max(Some(u.with_timezone(&Utc)));
         } else {
-            self.notices.fail(message);
+            self.notices.fail(msg);
         }
+    }
+
+    fn clear_transient(&mut self) {
+        (
+            self.quote,
+            self.presence_lane,
+            self.preflight,
+            self.draft_check,
+            self.reply,
+        ) = (None, None, None, None, None);
+        (
+            self.tracking_draft,
+            self.submitting,
+            self.req_opt_in,
+            self.permit_opt_in,
+        ) = (false, false, false, false);
+        self.notices.clear();
     }
 }
 
@@ -442,16 +487,11 @@ struct ImdPanelView {
     close: Option<Subscription>,
     posture: WorkPosture,
     visible: bool,
-    break_mode: BreakUiMode,
+    mode: BreakUiMode,
     via_tor: bool,
-    local_slot: WorkAsyncSlot,
-    inspect_slot: WorkAsyncSlot,
-    wallet_slot: WorkAsyncSlot,
-    paid_slot: WorkAsyncSlot,
-    local_nft_slot: WorkAsyncSlot,
-    watch_slot: WorkAsyncSlot,
+    slots: [WorkAsyncSlot; 6],
     tick: Option<Task<()>>,
-    tick_generation: u64,
+    tick_gen: u64,
     ui: ImdUi,
 }
 
@@ -463,13 +503,10 @@ impl WorkWorkbenchView {
     ) -> impl IntoElement {
         if s.locked {
             suspend_imd_panel(&self.window_id, true, cx);
-            return notice_banner(
-                NoticeTone::Neutral,
-                "Unlock Cloak to inspect IMD state or manage requests.",
-                None,
-                cx,
-            )
-            .into_any_element();
+            let msg = "Unlock Cloak to inspect IMD state or manage requests.";
+            return PostureBanner::new(NoticeTone::Neutral, msg)
+                .render(cx)
+                .into_any_element();
         }
         let owner = cx.weak_entity();
         WindowPanelRegistry::get_or_insert(&self.window_id, cx, |cx| {
@@ -480,15 +517,14 @@ impl WorkWorkbenchView {
 }
 
 pub(super) fn refresh_imd_panel(window_id: &str, cx: &mut App) {
-    if let Some(panel) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
-        // The workbench is being updated. Read its visibility after that update returns.
-        cx.defer(move |cx| panel.update(cx, |v, cx| v.refresh(cx)));
+    if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
+        cx.defer(move |cx| p.update(cx, |v, cx| v.refresh(cx)));
     }
 }
 
 pub(super) fn suspend_imd_panel(window_id: &str, locked: bool, cx: &mut App) {
-    if let Some(panel) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
-        panel.update(cx, |v, _| v.suspend(locked));
+    if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
+        p.update(cx, |v, _| v.suspend(locked));
     }
 }
 
@@ -516,28 +552,20 @@ impl ImdPanelView {
             close: None,
             posture: WorkPosture::from_session(work.session.read(cx)),
             visible: false,
-            break_mode: BreakUiMode::Normal,
+            mode: BreakUiMode::Normal,
             via_tor: true,
-            local_slot: WorkAsyncSlot::default(),
-            inspect_slot: WorkAsyncSlot::default(),
-            wallet_slot: WorkAsyncSlot::default(),
-            paid_slot: WorkAsyncSlot::default(),
-            local_nft_slot: WorkAsyncSlot::default(),
-            watch_slot: WorkAsyncSlot::default(),
+            slots: Default::default(),
             tick: None,
-            tick_generation: 0,
-            ui: ImdUi::new(),
+            tick_gen: 0,
+            ui: ImdUi::default(),
         }
     }
 
     fn cancel_all(&mut self) {
-        self.local_slot.cancel();
-        self.inspect_slot.cancel();
-        self.wallet_slot.cancel();
-        self.paid_slot.cancel();
-        self.local_nft_slot.cancel();
-        self.watch_slot.cancel();
-        self.tick_generation = self.tick_generation.saturating_add(1);
+        for s in &mut self.slots {
+            s.cancel();
+        }
+        self.tick_gen = self.tick_gen.saturating_add(1);
         self.tick = None;
     }
 
@@ -545,77 +573,63 @@ impl ImdPanelView {
         self.cancel_all();
         self.visible = false;
         if reset {
-            self.ui = ImdUi::new();
+            let g = self.ui.search_gen.wrapping_add(1);
+            self.ui = ImdUi {
+                search_gen: g,
+                ..Default::default()
+            };
             self.via_tor = true;
         } else {
-            self.ui.prepared_quote = None;
-            self.ui.pending_presence = None;
-            self.ui.confirm_browser_handoff = false;
-            self.ui.remote_preflight = None;
-            self.ui.draft_check = None;
-            self.ui.tracking_draft = false;
-            self.ui.submitting = false;
-            self.ui.request_mainnet_opt_in = false;
-            self.ui.permit2_mainnet_opt_in = false;
-            self.ui.reply = None;
-            self.ui.notices.clear();
+            self.ui.clear_transient();
         }
     }
 
-    fn is_visible(&self, cx: &App) -> bool {
+    fn is_vis(&self, cx: &App) -> bool {
         self.workspace.upgrade().is_some()
             && self.work_view.upgrade().is_some()
             && work_subview_visible(&self.workspace, &self.work_view, WorkTabId::Imd, cx)
     }
 
     fn sync(&mut self, cx: &mut Cx) {
-        let posture = WorkPosture::from_session(self.session.read(cx));
-        let mode = break_ui_mode_for(&self.window_id, cx);
-        let visible = !posture.locked && self.is_visible(cx);
-        if self.visible == visible && self.posture == posture && self.break_mode == mode {
+        let (p, m) = (
+            WorkPosture::from_session(self.session.read(cx)),
+            BreakUiHarness::mode_for(&self.window_id, cx),
+        );
+        let vis = !p.locked && self.is_vis(cx);
+        if (self.visible, self.posture, self.mode) == (vis, p, m) {
             return;
         }
-        self.suspend(
-            posture.locked
-                || self.posture.service_generation != posture.service_generation
-                || self.break_mode != mode,
-        );
-        self.posture = posture;
-        self.visible = visible;
-        self.break_mode = mode;
-        if visible {
-            if mode == BreakUiMode::Normal {
-                let root = matches!(
-                    self.ui.current_route,
-                    Some(ImdRoute::Workers | ImdRoute::Activity)
-                );
-                self.reload(root && self.ui.snapshot.is_none(), cx);
+        let reset =
+            p.locked || self.posture.service_generation != p.service_generation || self.mode != m;
+        self.suspend(reset);
+        (self.posture, self.visible, self.mode) = (p, vis, m);
+        if vis {
+            if m == BreakUiMode::Normal {
+                let root = matches!(self.ui.route, Some(ImdRoute::Workers | ImdRoute::Activity));
+                self.reload(root && self.ui.snap.is_none(), cx);
             } else {
-                self.ui = preview(mode);
+                self.ui = preview(m);
             }
         }
         cx.notify();
     }
 
     fn guard(&self, lane: Lane, cx: &App) -> Option<GuardToken> {
-        let session = self.session.read(cx);
-        if !self.visible
-            || !self.is_visible(cx)
-            || self.break_mode != BreakUiMode::Normal
-            || break_ui_mode_for(&self.window_id, cx) != BreakUiMode::Normal
-            || WorkPosture::from_session(session) != self.posture
-        {
-            return None;
-        }
-        let slot = match lane {
-            Lane::Local => &self.local_slot,
-            Lane::Inspect => &self.inspect_slot,
-            Lane::Wallet => &self.wallet_slot,
-            Lane::Paid => &self.paid_slot,
-            Lane::LocalNft => &self.local_nft_slot,
-            Lane::Watch => &self.watch_slot,
-        };
-        GuardToken::from_session(session, slot.gen_id, Some("imd"), self.via_tor)
+        let s = self.session.read(cx);
+        let ok = self.visible
+            && self.is_vis(cx)
+            && self.mode == BreakUiMode::Normal
+            && BreakUiHarness::mode_for(&self.window_id, cx) == BreakUiMode::Normal
+            && WorkPosture::from_session(s) == self.posture;
+        ok.then(|| {
+            GuardToken::from_session(
+                s,
+                self.slots[lane as usize].gen_id,
+                Some("imd"),
+                self.via_tor,
+            )
+        })
+        .flatten()
     }
 
     fn live(&self, cx: &App) -> bool {
@@ -627,11 +641,11 @@ impl ImdPanelView {
     }
 
     fn online(&self) -> bool {
-        self.break_mode == BreakUiMode::Normal
+        self.mode == BreakUiMode::Normal
             && self.visible
             && self.posture.is_online()
             && self.ui.cooldown() == 0
-            && self.ui.snapshot.as_ref().is_some_and(|s| {
+            && self.ui.snap.as_ref().is_some_and(|s| {
                 (!self.via_tor || (self.posture.tor_available && s.tor_endpoint_ready))
                     && s.capabilities.public_reads_allowed
                     && s.service_generation == self.posture.service_generation
@@ -640,28 +654,34 @@ impl ImdPanelView {
     }
 
     fn busy(&self) -> bool {
-        self.break_mode != BreakUiMode::Normal
-            || self.local_slot.busy
-            || self.wallet_slot.busy
-            || self.paid_slot.busy
-    }
-
-    fn slot(&mut self, lane: Lane) -> &mut WorkAsyncSlot {
-        match lane {
-            Lane::Local => &mut self.local_slot,
-            Lane::Inspect => &mut self.inspect_slot,
-            Lane::Wallet => &mut self.wallet_slot,
-            Lane::Paid => &mut self.paid_slot,
-            Lane::LocalNft => &mut self.local_nft_slot,
-            Lane::Watch => &mut self.watch_slot,
-        }
+        self.mode != BreakUiMode::Normal
+            || [Lane::Local, Lane::Wallet, Lane::Paid]
+                .iter()
+                .any(|l| self.slots[*l as usize].busy)
     }
 
     fn start(&mut self, lane: Lane) -> crate::state::AbortSlot {
-        let slot = self.slot(lane);
-        slot.cancel();
-        slot.busy = true;
-        slot.abort.clone()
+        let s = &mut self.slots[lane as usize];
+        s.cancel();
+        s.busy = true;
+        s.abort.clone()
+    }
+
+    fn done_lane(&mut self, lane: Lane, aborted: bool) {
+        self.slots[lane as usize].finish();
+        if aborted && self.ui.presence_lane == Some(lane) {
+            self.ui.presence_lane = None;
+        }
+        if lane == Lane::Paid {
+            self.ui.tracking_draft = false;
+            if aborted {
+                self.ui.submitting = false;
+            }
+        }
+    }
+
+    fn clear_bal(&mut self) {
+        (self.ui.onchain, self.ui.contract_bad, self.ui.quote) = (None, false, None);
     }
 
     fn local<T: Send + 'static>(
@@ -671,28 +691,19 @@ impl ImdPanelView {
         work: impl FnOnce(DesktopService) -> Result<T, ServiceError> + Send + 'static,
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
     ) {
-        let abort = self.start(lane);
-        let service = self.service.clone();
-        let started = spawn_blocking_guarded(
+        let (abort, svc) = (self.start(lane), self.service.clone());
+        let ok = spawn_blocking_guarded(
             self,
             cx,
             &self.service,
             &abort,
             move |v, cx| v.guard(lane, cx),
-            move |cancel| {
-                if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                    return None;
-                }
-                Some(work(service))
-            },
-            move |v, result, cx| {
-                v.slot(lane).finish();
-                if lane == Lane::Paid {
-                    v.ui.tracking_draft = false;
-                }
-                match result.flatten() {
-                    Some(Ok(output)) => apply(v, output, cx),
-                    Some(Err(e)) => v.ui.record_error(e.to_string()),
+            move |c| (!c.load(std::sync::atomic::Ordering::Acquire)).then(|| work(svc)),
+            move |v, res, cx| {
+                v.done_lane(lane, false);
+                match res.flatten() {
+                    Some(Ok(out)) => apply(v, out, cx),
+                    Some(Err(e)) => v.ui.record_err(e.to_string()),
                     None => {
                         v.ui.notices
                             .fail("The local IMD operation stopped. Refresh to check its status.")
@@ -701,11 +712,8 @@ impl ImdPanelView {
                 cx.notify();
             },
         );
-        if !started {
-            self.slot(lane).finish();
-            if lane == Lane::Paid {
-                self.ui.tracking_draft = false;
-            }
+        if !ok {
+            self.done_lane(lane, true);
         }
         cx.notify();
     }
@@ -719,614 +727,1101 @@ impl ImdPanelView {
         apply: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Cx) + 'static,
     ) {
         let abort = self.start(lane);
-        let started = spawn_guarded(
+        let ok = spawn_guarded(
             self,
             cx,
             &self.service,
             (&abort, cancel),
             move |v, cx| v.guard(lane, cx),
             work,
-            move |v, result, cx| {
-                v.slot(lane).finish();
-                if let Err(e) = &result {
-                    v.ui.record_error(e.to_string());
+            move |v, res, cx| {
+                v.slots[lane as usize].finish();
+                if let Err(e) = &res {
+                    v.ui.record_err(e.to_string());
                 }
-                apply(v, result, cx);
+                apply(v, res, cx);
                 cx.notify();
             },
         );
-        if !started {
-            self.slot(lane).finish();
-            if self.ui.pending_presence == Some(lane) {
-                self.ui.pending_presence = None;
-            }
-            if lane == Lane::Paid {
-                self.ui.submitting = false;
-                self.ui.tracking_draft = false;
-            }
+        if !ok {
+            self.done_lane(lane, true);
         }
         cx.notify();
     }
 
+    fn net<T: Send + 'static, Fut: Future<Output = Result<T, ServiceError>> + Send + 'static>(
+        &mut self,
+        lane: Lane,
+        cx: &mut Cx,
+        mk: impl FnOnce(DesktopService, bool) -> Fut,
+        apply: impl FnOnce(&mut Self, Result<T, ServiceError>, &mut Cx) + 'static,
+    ) {
+        if !self.online() || self.busy() {
+            return;
+        }
+        let (svc, via) = (self.service.clone(), self.via_tor);
+        self.run(lane, None, cx, mk(svc, via), apply);
+    }
+
     fn reload(&mut self, fetch: bool, cx: &mut Cx) {
-        let via = self.via_tor;
-        let requested = self.ui.current_route.clone().filter(|_| fetch);
-        let inspect_gen = self.inspect_slot.gen_id;
+        let (via, req, igen) = (
+            self.via_tor,
+            self.ui.route.clone().filter(|_| fetch),
+            self.slots[Lane::Inspect as usize].gen_id,
+        );
         self.local(
             Lane::Local,
             cx,
             move |svc| svc.imd_local_snapshot(via),
-            move |v, snapshot, cx| {
-                if snapshot.service_generation != v.posture.service_generation
-                    || snapshot.policy_epoch != v.posture.policy_epoch
+            move |v, snap, cx| {
+                if snap.service_generation != v.posture.service_generation
+                    || snap.policy_epoch != v.posture.policy_epoch
                 {
                     return;
                 }
-                let old = v.ui.snapshot.as_ref();
-                let policy_changed =
-                    old.and_then(|s| s.policy.as_ref()) != snapshot.policy.as_ref();
-                if old.and_then(payer) != payer(&snapshot) {
-                    v.clear_balance();
-                    v.ui.local_wallet_seats = SeatOwnership::Unchecked;
+                let payer_chg = v.ui.snap.as_ref().and_then(payer) != payer(&snap);
+                let pol_chg =
+                    v.ui.snap.as_ref().and_then(|s| s.policy.as_ref()) != snap.policy.as_ref();
+                if payer_chg {
+                    v.clear_bal();
+                    v.ui.local_seats = Seats::Unchecked;
                 }
-                if policy_changed
-                    || snapshot.has_uncertain_orders
-                    || snapshot.journal_load_error.is_some()
-                {
-                    v.ui.prepared_quote = None;
+                if pol_chg || snap.has_uncertain_orders || snap.journal_load_error.is_some() {
+                    v.ui.quote = None;
                 }
-                if let Some(id) = &v.ui.active_proposal_id
-                    && !snapshot
+                if let Some(id) = &v.ui.proposal_id
+                    && !snap
                         .proposals
                         .iter()
                         .any(|p| p.proposal_id == *id && p.state == ImdProposalState::Prepared)
                 {
                     v.edit_draft();
                 }
-                for cached in snapshot.cached_pages.values() {
-                    if let ImdRoute::Wallet(address) = &cached.route {
-                        v.ui.discovered_wallet_seats
-                            .insert(address.to_ascii_lowercase(), owned_seats(&cached.page));
+                for c in snap.cached_pages.values() {
+                    if let ImdRoute::Wallet(a) = &c.route {
+                        v.ui.wallet_seats
+                            .insert(a.to_ascii_lowercase(), owned_seats(&c.page));
                     }
                 }
-                v.ui.snapshot = Some(snapshot);
-                if let Some(route) = requested
-                    && v.inspect_slot.gen_id == inspect_gen
-                    && v.ui.current_route.as_ref() == Some(&route)
+                v.ui.snap = Some(snap);
+                if let Some(r) = req
+                    && v.slots[Lane::Inspect as usize].gen_id == igen
+                    && v.ui.route.as_ref() == Some(&r)
                     && v.online()
                 {
-                    v.inspect(route, false, cx);
+                    v.inspect(r, false, cx);
                 }
             },
         );
     }
 
     fn refresh(&mut self, cx: &mut Cx) {
-        if self.inspect_slot.busy {
-            self.inspect_slot.cancel();
+        if self.slots[Lane::Inspect as usize].busy {
+            self.slots[Lane::Inspect as usize].cancel();
             self.ui.reply = None;
             cx.notify();
-        } else if self.live(cx) && !self.busy() && !self.watch_slot.busy {
+        } else if self.live(cx) && !self.busy() && !self.slots[Lane::Watch as usize].busy {
             self.ui.notices.clear();
             self.reload(true, cx);
         }
     }
 
-    fn clear_balance(&mut self) {
-        self.ui.onchain_status = None;
-        self.ui.contract_unsupported = false;
-        self.ui.prepared_quote = None;
+    fn toggle_tor(&mut self, cx: &mut Cx) {
+        if self.live(cx) {
+            self.cancel_all();
+            self.ui.clear_transient();
+            self.via_tor = !self.via_tor;
+            self.reload(false, cx);
+        }
+    }
+
+    fn create_wallet(&mut self, cx: &mut Cx) {
+        self.local(
+            Lane::Wallet,
+            cx,
+            |svc| svc.imd_create_wallet(),
+            |v, _, cx| {
+                v.ui.notices
+                    .succeed("Dedicated IMD wallet created. Save a new .cloakvault backup.");
+                v.reload(false, cx);
+            },
+        );
+    }
+
+    fn check_local_seats(&mut self, cx: &mut Cx) {
+        if let Some(a) = self.ui.snap.as_ref().and_then(payer) {
+            self.inspect(ImdRoute::Wallet(a.to_ascii_lowercase()), true, cx);
+        }
     }
 
     fn inspect(&mut self, route: ImdRoute, local_nft: bool, cx: &mut Cx) {
         if !self.online()
             || self
                 .ui
-                .snapshot
+                .snap
                 .as_ref()
                 .is_none_or(|s| s.watchlist_load_error.is_some())
         {
             return;
         }
-        let via = self.via_tor;
-        let lane = if local_nft {
-            Lane::LocalNft
-        } else {
-            Lane::Inspect
-        };
-        let req_id = format!("gpui-imd-{}", Uuid::new_v4());
-        let cid = req_id.clone();
+        let (lane, via, svc) = (
+            pick(local_nft, Lane::LocalNft, Lane::Inspect),
+            self.via_tor,
+            self.service.clone(),
+        );
+        let rid = format!("gpui-imd-{}", Uuid::new_v4());
+        let cid = rid.clone();
         let cancel: CancelTask = Box::new(move || ImdController::cancel(&cid));
-        let service = self.service.clone();
-        let work = async move { service.imd_inspect_route(route, via, Some(req_id)).await };
-        self.run(lane, Some(cancel), cx, work, move |v, result, _| {
-            let Ok(reply) = result else {
+        let fut = async move { svc.imd_inspect_route(route, via, Some(rid)).await };
+        self.run(lane, Some(cancel), cx, fut, move |v, res, _| {
+            let Ok(rep) = res else {
                 if !local_nft {
                     v.ui.reply = None;
                 }
                 return;
             };
-            if let ImdRoute::Wallet(address) = &reply.route {
-                let seats = owned_seats(&reply.page);
-                v.ui.discovered_wallet_seats
-                    .insert(address.to_ascii_lowercase(), seats.clone());
-                if local_nft
-                    && !reply.from_cache
-                    && v.ui
-                        .snapshot
+            if let ImdRoute::Wallet(a) = &rep.route {
+                let seats = owned_seats(&rep.page);
+                v.ui.wallet_seats
+                    .insert(a.to_ascii_lowercase(), seats.clone());
+                let is_payer =
+                    v.ui.snap
                         .as_ref()
                         .and_then(payer)
-                        .is_some_and(|p| p.eq_ignore_ascii_case(address))
-                {
-                    v.ui.local_wallet_seats = if seats.is_empty() {
-                        SeatOwnership::NoneOwned
+                        .is_some_and(|p| p.eq_ignore_ascii_case(a));
+                if local_nft && !rep.from_cache && is_payer {
+                    v.ui.local_seats = if seats.is_empty() {
+                        Seats::NoneOwned
                     } else {
-                        SeatOwnership::OwnsSeats(seats)
+                        Seats::Owns(seats)
                     };
                 }
             }
-            if let Some(s) = &mut v.ui.snapshot {
-                s.capabilities = reply.capabilities.clone();
-                s.cached_pages.insert(
-                    reply.route.cache_key(),
-                    CachedImdSnapshot {
-                        route: reply.route.clone(),
-                        page: reply.page.clone(),
-                        previous_summary: reply.previous_summary.clone(),
-                        received_at: reply.received_at.clone(),
-                        as_of: reply.as_of.clone(),
-                        version_commit: reply.version_commit.clone(),
-                    },
-                );
+            if let Some(s) = &mut v.ui.snap {
+                s.capabilities = rep.capabilities.clone();
+                let cached = CachedImdSnapshot {
+                    route: rep.route.clone(),
+                    page: rep.page.clone(),
+                    previous_summary: rep.previous_summary.clone(),
+                    received_at: rep.received_at.clone(),
+                    as_of: rep.as_of.clone(),
+                    version_commit: rep.version_commit.clone(),
+                };
+                s.cached_pages.insert(rep.route.cache_key(), cached);
             }
             if !local_nft {
-                v.ui.reply = Some(reply);
+                v.ui.reply = Some(rep);
             }
         });
     }
 
-    fn check_seats(&mut self, cx: &mut Cx) {
-        if let Some(address) = self.ui.snapshot.as_ref().and_then(payer) {
-            self.inspect(ImdRoute::Wallet(address.to_ascii_lowercase()), true, cx);
-        }
-    }
-
     fn route(&mut self, next: ImdRoute, cx: &mut Cx) {
-        self.inspect_slot.cancel();
-        let activity = matches!(
+        self.slots[Lane::Inspect as usize].cancel();
+        let act = matches!(
             next,
             ImdRoute::Activity | ImdRoute::Job(_) | ImdRoute::Goal(_)
         );
-        self.ui.section = if activity {
-            ImdSection::Activity
-        } else {
-            ImdSection::Workers
-        };
-        self.ui.activity_filter = ImdActivityFilter::Network;
-        let root = if activity {
-            ImdRoute::Activity
-        } else {
-            ImdRoute::Workers
-        };
+        (self.ui.section, self.ui.act_flt) =
+            (pick(act, Sec::Activity, Sec::Workers), ActFlt::Network);
+        let root = pick(act, ImdRoute::Activity, ImdRoute::Workers);
         if next == root {
-            self.ui.route_stack.clear();
-        } else if let Some(index) = self.ui.route_stack.iter().position(|r| r == &next) {
-            self.ui.route_stack.truncate(index);
-        } else if self.ui.current_route.as_ref() != Some(&next) {
-            if self.ui.route_stack.first() == Some(&root) {
-                if let Some(previous) = self.ui.current_route.take() {
-                    self.ui.route_stack.push(previous);
+            self.ui.stack.clear();
+        } else if let Some(ix) = self.ui.stack.iter().position(|r| r == &next) {
+            self.ui.stack.truncate(ix);
+        } else if self.ui.route.as_ref() != Some(&next) {
+            if self.ui.stack.first() == Some(&root) {
+                if let Some(prev) = self.ui.route.take() {
+                    self.ui.stack.push(prev);
                 }
             } else {
-                self.ui.route_stack = vec![root];
+                self.ui.stack = vec![root];
             }
         }
-        self.ui.current_route = Some(next.clone());
-        self.ui.reply = None;
-        if let Some(inputs) = &mut self.ui.inputs {
-            inputs.page_filters.clear();
-        }
+        (self.ui.route, self.ui.reply) = (Some(next.clone()), None);
+        self.ui.search_gen = self.ui.search_gen.wrapping_add(1);
         self.inspect(next, false, cx);
         cx.notify();
     }
 
-    fn section(&mut self, next: ImdSection, cx: &mut Cx) {
-        self.inspect_slot.cancel();
-        self.ui.confirm_browser_handoff = false;
-        self.ui.route_stack.clear();
-        self.ui.current_route = None;
-        self.ui.reply = None;
-        self.ui.section = next;
+    fn section(&mut self, next: Sec, cx: &mut Cx) {
+        self.slots[Lane::Inspect as usize].cancel();
+        self.ui.stack.clear();
+        (self.ui.route, self.ui.reply, self.ui.section) = (None, None, next);
         match next {
-            ImdSection::Workers => self.route(ImdRoute::Workers, cx),
-            ImdSection::Activity if self.ui.activity_filter == ImdActivityFilter::Network => {
-                self.route(ImdRoute::Activity, cx);
+            Sec::Workers => self.route(ImdRoute::Workers, cx),
+            Sec::Activity if self.ui.act_flt == ActFlt::Network => {
+                self.route(ImdRoute::Activity, cx)
             }
             _ => cx.notify(),
         }
     }
 
-    fn mine(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(i) = &self.ui.inputs {
-            set(&i.order_search, "", w, cx);
-        }
-        self.ui.activity_filter = ImdActivityFilter::Mine;
-        self.ui.order_filter = ImdOrderFilter::ActionNeeded;
-        self.section(ImdSection::Activity, cx);
+    fn mine(&mut self, cx: &mut Cx) {
+        self.ui.search_gen = self.ui.search_gen.wrapping_add(1);
+        (self.ui.act_flt, self.ui.ord_flt) = (ActFlt::Mine, OrdFlt::ActionNeeded);
+        self.section(Sec::Activity, cx);
     }
 
-    fn draft_chat(&self, window: &mut Window, cx: &mut Cx) {
-        if !self.live(cx) {
-            return;
-        }
-        let Some(route) = &self.ui.current_route else {
+    fn draft_chat(&self, w: &mut Window, cx: &mut Cx) {
+        let Some(r) = self.ui.route.as_ref().filter(|_| self.live(cx)) else {
             return;
         };
-        let draft = if let Some(reply) = self.ui.reply.as_ref().filter(|r| &r.route == route) {
-            if reply.from_cache {
-                reply.safe_chat_draft_stale.clone()
-            } else {
-                reply.safe_chat_draft_fresh.clone()
-            }
-        } else if let Some(cache) = self.ui.cached() {
-            cache
-                .page
-                .safe_chat_draft(route, &cache.as_of, true, cache.previous_summary.as_deref())
+        let draft = if let Some(rep) = self.ui.reply.as_ref().filter(|x| &x.route == r) {
+            pick(
+                rep.from_cache,
+                &rep.safe_chat_draft_stale,
+                &rep.safe_chat_draft_fresh,
+            )
+            .clone()
+        } else if let Some(c) = self.ui.cached() {
+            c.page
+                .safe_chat_draft(r, &c.as_of, true, c.previous_summary.as_deref())
         } else {
             return;
         };
         self.service
-            .workspace_open_isolated_work_thread("imd", &route.cache_key(), &draft);
-        if let Some(workspace) = self.workspace.upgrade() {
-            workspace.update(cx, |w, cx| w.select_sphere(CloakSphere::Chat, window, cx));
+            .workspace_open_isolated_work_thread("imd", &r.cache_key(), &draft);
+        if let Some(ws) = self.workspace.upgrade() {
+            ws.update(cx, |win, cx| win.select_sphere(CloakSphere::Chat, w, cx));
         }
     }
 
-    fn watch(
-        &mut self,
-        raw: String,
-        label: Option<String>,
-        remove: Option<ImdWatchEntry>,
-        cx: &mut Cx,
-    ) {
-        if self.watch_slot.busy
+    fn watch(&mut self, raw: String, lbl: Option<String>, rm: Option<ImdWatchEntry>, cx: &mut Cx) {
+        if self.slots[Lane::Watch as usize].busy
             || self
                 .ui
-                .snapshot
+                .snap
                 .as_ref()
                 .is_none_or(|s| s.watchlist_load_error.is_some())
         {
             return;
         }
-        let adding = remove.is_none();
-        self.local(
-            Lane::Watch,
-            cx,
-            move |svc| {
-                if let Some(entry) = remove {
-                    svc.imd_remove_watch_target(&entry.kind, &entry.value)
-                } else {
-                    svc.imd_add_watch_target(&raw, label.as_deref())
-                }
-            },
-            move |v, list, _| {
-                if let Some(s) = &mut v.ui.snapshot {
-                    s.watchlist = list;
-                }
-                if adding {
-                    v.ui.clear_watch_inputs = true;
-                }
-                v.ui.notices.succeed("Watchlist updated.");
-            },
-        );
+        let add = rm.is_none();
+        let work = move |svc: DesktopService| match rm {
+            Some(e) => svc.imd_remove_watch_target(&e.kind, &e.value),
+            None => svc.imd_add_watch_target(&raw, lbl.as_deref()),
+        };
+        self.local(Lane::Watch, cx, work, move |v, list, _| {
+            if let Some(s) = &mut v.ui.snap {
+                s.watchlist = list;
+            }
+            v.ui.clear_watch |= add;
+            v.ui.notices.succeed("Watchlist updated.");
+        });
     }
 
     fn mount(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.close.is_none() {
+            let wid = w.window_handle().window_id();
             self.close = Some(WindowPanelRegistry::bind_close(
                 self.window_id.clone(),
-                w.window_handle().window_id(),
+                wid,
                 cx.weak_entity(),
                 cx,
                 Self::cancel_all,
             ));
         }
         self.sync(cx);
-        if !self.visible {
+        let Some(s) = self.ui.snap.as_ref().filter(|_| self.visible) else {
             return;
-        }
-        let page_sections: Vec<_> = self
-            .ui
-            .page()
-            .into_iter()
-            .flat_map(|p| p.sections.iter().enumerate())
-            .filter_map(|(index, sec)| (!sec.rows.is_empty()).then_some(index))
-            .collect();
-        let Some(s) = &self.ui.snapshot else { return };
-        let inputs = self.ui.inputs.get_or_insert_with(|| Inputs::new(w, cx));
-        if std::mem::take(&mut self.ui.clear_watch_inputs) {
-            set(&inputs.targets, "", w, cx);
-            set(&inputs.label, "", w, cx);
-        }
-        for (empty, field) in [
-            (s.watchlist.is_empty(), &inputs.watch_filter),
-            (
-                !s.proposals
-                    .iter()
-                    .any(|p| p.state == ImdProposalState::Prepared),
-                &inputs.proposal_filter,
-            ),
-            (s.orders.is_empty(), &inputs.order_search),
-            (s.quarantined_items.is_empty(), &inputs.quarantine),
-            (
-                s.capabilities.unknown_server_actions.is_empty(),
-                &inputs.unknown_actions,
-            ),
-            (
-                self.ui
-                    .draft_check
-                    .as_ref()
-                    .is_none_or(|d| d.disclosure_scan.findings.is_empty()),
-                &inputs.findings,
-            ),
-            (
-                self.ui
-                    .remote_preflight
-                    .as_ref()
-                    .is_none_or(|p| p.blockers.is_empty()),
-                &inputs.blockers,
-            ),
-            (
-                self.ui
-                    .remote_preflight
-                    .as_ref()
-                    .is_none_or(|p| p.suggestions.is_empty()),
-                &inputs.suggestions,
-            ),
-        ] {
-            if empty && !field.read(cx).value().is_empty() {
-                set(field, "", w, cx);
-            }
+        };
+        let i = self.ui.inputs.get_or_insert_with(|| Inputs::new(w, cx));
+        if std::mem::take(&mut self.ui.clear_watch) {
+            i.set(F::Targets, "", w, cx);
+            i.set(F::Label, "", w, cx);
         }
         if s.orders.is_empty() {
-            self.ui.order_filter = ImdOrderFilter::All;
+            self.ui.ord_flt = OrdFlt::All;
         }
-        inputs
-            .page_filters
-            .retain(|index, _| page_sections.contains(index));
-        for index in page_sections {
-            inputs
-                .page_filters
-                .entry(index)
-                .or_insert_with(|| field(w, cx, "Filter these results", 128));
-        }
-        if let Some(policy) = &s.policy
-            && inputs.last_hydrated.as_ref() != Some(policy)
+        if let Some(pol) = &s.policy
+            && i.hydrated.as_ref() != Some(pol)
         {
-            inputs.last_hydrated = Some(policy.clone());
-            self.ui.mainnet_opt_in_required = policy.mainnet_opt_in_required;
-            set(
-                &inputs.recipient,
-                policy
-                    .allowed_recipients
-                    .first()
-                    .cloned()
-                    .unwrap_or_default(),
+            i.hydrated = Some(pol.clone());
+            self.ui.req_opt_in_pol = pol.mainnet_opt_in_required;
+            i.set(
+                F::Recip,
+                pol.allowed_recipients.first().cloned().unwrap_or_default(),
                 w,
                 cx,
             );
-            if let Some(r) = rule(policy) {
-                set(
-                    &inputs.per_request,
-                    amount(&r.per_request_cap_atomic, ""),
-                    w,
-                    cx,
-                );
-                set(
-                    &inputs.cumulative,
-                    amount(&r.cumulative_cap_atomic, ""),
-                    w,
-                    cx,
-                );
+            if let Some(r) = cap_rule(pol) {
+                i.set(F::PerReq, amt(&r.per_request_cap_atomic, ""), w, cx);
+                i.set(F::Cum, amt(&r.cumulative_cap_atomic, ""), w, cx);
             }
         }
-        if self.break_mode != BreakUiMode::Normal
-            && self.break_mode != BreakUiMode::Empty
-            && inputs.brief.read(cx).value().is_empty()
+        if !matches!(self.mode, BreakUiMode::Normal | BreakUiMode::Empty)
+            && i.brief.read(cx).value().is_empty()
             && let Some(p) = s.proposals.first()
         {
-            inputs.set_draft(p, w, cx);
+            i.set_draft(p, w, cx);
         }
         self.schedule_tick(cx);
     }
 
     fn schedule_tick(&mut self, cx: &mut Cx) {
+        let live_q = self.ui.quote.as_ref().is_some_and(|q| quote_secs(q) > 0);
         if self.tick.is_some()
-            || self.break_mode != BreakUiMode::Normal
-            || (self.ui.cooldown() == 0
-                && self
-                    .ui
-                    .prepared_quote
-                    .as_ref()
-                    .is_none_or(|q| quote_seconds(q) == 0))
+            || self.mode != BreakUiMode::Normal
+            || (self.ui.cooldown() == 0 && !live_q)
         {
             return;
         }
-        self.tick_generation = self.tick_generation.saturating_add(1);
-        let generation = self.tick_generation;
+        self.tick_gen = self.tick_gen.saturating_add(1);
+        let g = self.tick_gen;
         self.tick = Some(cx.spawn(async move |weak, cx| {
-            let next_second = 1_000 - u64::from(Utc::now().timestamp_subsec_millis());
-            smol::Timer::after(Duration::from_millis(next_second)).await;
+            let ms = 1_000 - u64::from(Utc::now().timestamp_subsec_millis());
+            smol::Timer::after(Duration::from_millis(ms)).await;
             let _ = weak.update(cx, |v, cx| {
-                if generation == v.tick_generation && v.live(cx) {
+                if g == v.tick_gen && v.live(cx) {
                     v.tick = None;
                     cx.notify();
                 }
             });
         }));
     }
+
+    fn edit_draft(&mut self) {
+        if self.ui.tracking_draft {
+            self.slots[Lane::Paid as usize].cancel();
+            (self.ui.tracking_draft, self.ui.presence_lane) = (false, None);
+        }
+        (self.ui.draft_check, self.ui.preflight, self.ui.quote) = (None, None, None);
+        (self.ui.proposal_id, self.ui.req_opt_in) = (None, false);
+    }
+
+    fn review(&mut self, p: &ImdRequestProposal, w: &mut Window, cx: &mut Cx) {
+        if self.busy() || !self.live(cx) || p.state != ImdProposalState::Prepared {
+            return;
+        }
+        let Some(&(kind, _)) = OUTPUTS.iter().find(|(k, _)| *k == p.output_kind) else {
+            self.ui
+                .notices
+                .fail("This proposal uses an unsupported output format.");
+            return cx.notify();
+        };
+        let steps = p.goal_bounds.as_ref().map_or(4, |b| b.max_steps);
+        let bad_url = p
+            .public_source_url
+            .as_ref()
+            .is_some_and(|u| u.chars().count() > 1_024 || u.contains(['\n', '\r']));
+        let bad = !(1..=CLOAK_TESTED_MAX_GOAL_STEPS).contains(&steps)
+            || p.goal_bounds
+                .as_ref()
+                .is_some_and(|b| b.allow_purchased_child_jobs)
+            || p.brief.chars().count() > 8_000
+            || bad_url;
+        if bad {
+            let m = "This proposal exceeds the supported request limits. Ask the agent for a new proposal.";
+            self.ui.notices.fail(m);
+            return cx.notify();
+        }
+        self.edit_draft();
+        let Some(i) = &mut self.ui.inputs else { return };
+        i.set_draft(p, w, cx);
+        (self.ui.kind, self.ui.steps, self.ui.proposal_id) =
+            (kind, steps, Some(p.proposal_id.clone()));
+        self.check_draft(cx);
+    }
+
+    fn dismiss(&mut self, id: String, cx: &mut Cx) {
+        if self.busy() {
+            return;
+        }
+        if self.ui.proposal_id.as_ref() == Some(&id) {
+            self.edit_draft();
+        }
+        let work = move |svc: DesktopService| svc.imd_dismiss_proposal(&id, "Dismissed by owner");
+        self.local(Lane::Paid, cx, work, |v, ps, _| {
+            if let Some(s) = &mut v.ui.snap {
+                s.proposals = ps;
+            }
+            v.ui.notices.succeed("Proposal dismissed.");
+        });
+    }
+
+    fn check_draft(&mut self, cx: &mut Cx) {
+        let Some(i) = self.ui.inputs.as_ref().filter(|_| !self.busy()) else {
+            return;
+        };
+        let (brief, src, kind) = (
+            i.brief.read(cx).value().to_string(),
+            i.get(F::Source, cx),
+            self.ui.kind,
+        );
+        self.ui.notices.clear();
+        (
+            self.ui.draft_check,
+            self.ui.preflight,
+            self.ui.quote,
+            self.ui.tracking_draft,
+        ) = (None, None, None, true);
+        let work = move |svc: DesktopService| {
+            svc.imd_check_draft_disclosure(kind, &brief, (!src.is_empty()).then_some(src.as_str()))
+        };
+        self.local(Lane::Paid, cx, work, |v, check, _| {
+            (v.ui.tracking_draft, v.ui.draft_check) = (false, Some(check))
+        });
+    }
+
+    fn handoff(&mut self, w: &mut Window, cx: &mut Cx) {
+        let ok = self
+            .ui
+            .draft_check
+            .as_ref()
+            .filter(|c| c.disclosure_scan.passed && self.live(cx));
+        if let Some(c) = ok {
+            let url = c.browser_handoff_url.clone();
+            open_external_url_confirm_dialog(
+                &self.service,
+                self.window_id.clone(),
+                "imd-browser",
+                url,
+                w,
+                cx,
+            );
+        }
+    }
+
+    fn preflight(&mut self, cx: &mut Cx) {
+        let (Some(c), Some(i)) = (&self.ui.draft_check, &self.ui.inputs) else {
+            return;
+        };
+        if !c.disclosure_scan.passed {
+            return;
+        }
+        let inp = ImdPreflightInput {
+            output_kind: self.ui.kind.into(),
+            brief: i.brief.read(cx).value().to_string(),
+            public_source_url: c.public_source_url.clone(),
+            draft_check_token: c.draft_check_token.clone(),
+            requested_goal_steps: (self.ui.kind == "research_goal").then_some(self.ui.steps),
+            via_tor: self.via_tor,
+        };
+        (self.ui.preflight, self.ui.quote, self.ui.tracking_draft) = (None, None, true);
+        self.net(
+            Lane::Paid,
+            cx,
+            move |svc, _| async move { svc.imd_run_remote_preflight(inp).await },
+            |v, res, _| {
+                (v.ui.tracking_draft, v.ui.preflight) = (false, res.ok());
+            },
+        );
+    }
+
+    fn can_quote(&self, s: &Snap) -> bool {
+        let opt_need = s.policy.as_ref().is_none_or(|p| p.mainnet_opt_in_required);
+        self.online()
+            && !self.busy()
+            && payer(s).is_some()
+            && pol_ready(s)
+            && s.wallet_load_error.is_none()
+            && s.journal_load_error.is_none()
+            && !s.has_uncertain_orders
+            && (!opt_need || self.ui.req_opt_in)
+            && self
+                .ui
+                .draft_check
+                .as_ref()
+                .is_some_and(|d| d.disclosure_scan.passed)
+            && self.ui.preflight.as_ref().is_some_and(|p| {
+                p.blockers.is_empty()
+                    && !p.proposes_purchased_child_jobs
+                    && p.kind == self.ui.kind
+                    && !p.normalized_input_hash.is_empty()
+            })
+    }
+
+    fn quote(&mut self, cx: &mut Cx) {
+        let (Some(s), Some(i), Some(c), Some(pre)) = (
+            &self.ui.snap,
+            &self.ui.inputs,
+            &self.ui.draft_check,
+            &self.ui.preflight,
+        ) else {
+            return;
+        };
+        if !self.can_quote(s) {
+            return;
+        }
+        let inp = ImdQuoteInput {
+            output_kind: self.ui.kind.into(),
+            brief: i.brief.read(cx).value().to_string(),
+            public_source_url: c.public_source_url.clone(),
+            normalized_input_hash: pre.normalized_input_hash.clone(),
+            requested_goal_steps: (self.ui.kind == "research_goal").then_some(self.ui.steps),
+            mainnet_opt_in: self.ui.req_opt_in,
+            via_tor: self.via_tor,
+        };
+        (self.ui.quote, self.ui.tracking_draft) = (None, true);
+        self.net(
+            Lane::Paid,
+            cx,
+            move |svc, _| async move { svc.imd_request_paid_quote(inp).await },
+            |v, res, cx| {
+                (v.ui.tracking_draft, v.ui.quote) = (false, res.ok());
+                v.schedule_tick(cx);
+            },
+        );
+    }
+
+    fn presence(
+        &mut self,
+        lane: Lane,
+        why: String,
+        cx: &mut Cx,
+        ok: impl FnOnce(&mut Self, PresenceEvidence, &mut Cx) + 'static,
+    ) {
+        if self.busy() || !self.online() || !self.live(cx) {
+            return;
+        }
+        let sgen = self.posture.service_generation;
+        self.ui.presence_lane = Some(lane);
+        self.ui.tracking_draft = lane == Lane::Paid;
+        let rx = self.service.request_owner_presence_async(why, sgen);
+        let fut = async move {
+            rx.recv()
+                .await
+                .map_err(|_| ServiceError::Runtime("System confirmation was interrupted.".into()))?
+        };
+        self.run(lane, None, cx, fut, move |v, res, cx| {
+            if v.ui.presence_lane.take() != Some(lane) {
+                return;
+            }
+            v.ui.tracking_draft = false;
+            if let Ok(ev) = res
+                && v.online()
+                && v.live(cx)
+            {
+                ok(v, ev, cx);
+            }
+        });
+    }
+
+    fn shortfalls(&self, q: &ImdPreparedQuote) -> Vec<&'static str> {
+        if self.ui.contract_bad {
+            return vec!["This wallet is a contract. IMD requires an EOA or EIP-7702 account."];
+        }
+        let Some(st) = &self.ui.onchain else {
+            return vec!["Refresh balances to check the payer, IMD, gas and Permit2 allowance."];
+        };
+        let a = &q.review.amount_atomic;
+        [
+            (
+                !st.payer_address.eq_ignore_ascii_case(&q.review.payer),
+                "Refresh balances for the wallet named in the quote.",
+            ),
+            (
+                imd_compare_atomic(&st.token_balance_atomic, a).is_lt(),
+                "The IMD balance is below the quoted amount.",
+            ),
+            (
+                imd_compare_atomic(&st.permit2_allowance_atomic, a).is_lt(),
+                "The Permit2 allowance is below the quoted amount.",
+            ),
+            (!st.has_minimum_gas, "Add ETH for gas before paying."),
+            (
+                st.unlimited_allowance_detected,
+                "Revoke the unlimited allowance and set a bounded amount.",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(b, m)| b.then_some(m))
+        .collect()
+    }
+
+    fn can_pay(&self, s: &Snap, q: &ImdPreparedQuote) -> bool {
+        self.can_quote(s)
+            && quote_secs(q) > 0
+            && self.shortfalls(q).is_empty()
+            && q.review.chain_id == IMD_MAINNET_CHAIN_ID
+            && q.review
+                .token_address
+                .eq_ignore_ascii_case(IMD_MAINNET_TOKEN)
+            && payer(s).is_some_and(|p| p.eq_ignore_ascii_case(&q.review.payer))
+            && self
+                .ui
+                .preflight
+                .as_ref()
+                .is_some_and(|p| p.normalized_input_hash == q.review.normalized_input_hash)
+    }
+
+    fn approve_quote(&mut self, cx: &mut Cx) {
+        let (Some(s), Some(q), Some(i)) = (&self.ui.snap, &self.ui.quote, &self.ui.inputs) else {
+            return;
+        };
+        if !self.can_pay(s, q) {
+            return;
+        }
+        let why = format!(
+            "Pay {} on Ethereum Mainnet to {} for IMD order {}.",
+            amt(&q.review.amount_atomic, "IMD"),
+            q.review.pay_to,
+            q.order_id
+        );
+        let inp = ImdSubmitQuoteInput {
+            prepared: q.clone(),
+            expected_reviewed_payload_hash: q.reviewed_payload_hash.clone(),
+            mainnet_opt_in: self.ui.req_opt_in,
+            proposal_id: self.ui.proposal_id.clone(),
+            via_tor: self.via_tor,
+            rpc_url_override: i.rpc(cx),
+            expected_service_generation: s.service_generation,
+            expected_policy_epoch: s.policy_epoch,
+        };
+        self.presence(Lane::Paid, why, cx, move |v, ev, cx| {
+            let (Some(s), Some(q)) = (&v.ui.snap, &v.ui.quote) else {
+                return;
+            };
+            if q != &inp.prepared || !v.can_pay(s, q) {
+                v.ui.notices
+                    .fail("The quote expired or changed. Request a fresh quote.");
+                v.ui.quote = None;
+                return;
+            }
+            v.ui.submitting = true;
+            let svc = v.service.clone();
+            let fut = async move { svc.imd_submit_approved_quote(inp, &ev).await };
+            v.run(Lane::Paid, None, cx, fut, |v, res, cx| {
+                (v.ui.submitting, v.ui.quote, v.ui.req_opt_in, v.ui.onchain) =
+                    (false, None, false, None);
+                if let Ok(o) = res {
+                    v.ui.notices.succeed(order_status(&o));
+                    (v.ui.proposal_id, v.ui.preflight) = (None, None);
+                }
+                v.reload(false, cx);
+            });
+        });
+    }
+
+    fn recover(&mut self, cx: &mut Cx) {
+        self.net(
+            Lane::Paid,
+            cx,
+            |svc, via| async move { svc.imd_recover_orders_by_payer(via).await },
+            |v, res, cx| {
+                if let Ok(n) = res {
+                    v.ui.notices.succeed(format!(
+                        "Recovered {}.",
+                        Format::plural(n, "order", "orders")
+                    ));
+                }
+                v.reload(false, cx);
+            },
+        );
+    }
+
+    fn reconcile(&mut self, op: String, cx: &mut Cx) {
+        self.net(
+            Lane::Paid,
+            cx,
+            move |svc, via| async move { svc.imd_reconcile_order(&op, via).await },
+            |v, res, cx| {
+                if let Ok(o) = res {
+                    v.ui.notices.succeed(order_status(&o));
+                }
+                v.reload(false, cx);
+            },
+        );
+    }
+
+    fn balances(&mut self, cx: &mut Cx) {
+        let Some(rpc) = self.ui.inputs.as_ref().map(|i| i.rpc(cx)) else {
+            return;
+        };
+        let mk = move |svc: DesktopService, via| async move {
+            svc.imd_fetch_onchain_status(via, rpc).await
+        };
+        self.net(Lane::Wallet, cx, mk, |v, res, _| match res {
+            Ok(st)
+                if v.ui
+                    .snap
+                    .as_ref()
+                    .and_then(payer)
+                    .is_some_and(|p| p.eq_ignore_ascii_case(&st.payer_address)) =>
+            {
+                (v.ui.contract_bad, v.ui.onchain) = (false, Some(st));
+            }
+            Ok(_) => {
+                v.clear_bal();
+                v.ui.notices
+                    .fail("The wallet changed. Refresh IMD before continuing.");
+            }
+            Err(e) => {
+                v.clear_bal();
+                v.ui.contract_bad = e.to_string().contains("contract wallets are unsupported");
+            }
+        });
+    }
+
+    fn save_policy(&mut self, inp: ImdSpendPolicyInput, cx: &mut Cx) {
+        if self.busy()
+            || self
+                .ui
+                .snap
+                .as_ref()
+                .is_none_or(|s| s.journal_load_error.is_some())
+        {
+            return;
+        }
+        self.ui.quote = None;
+        self.local(
+            Lane::Wallet,
+            cx,
+            move |svc| svc.imd_save_spend_policy(inp),
+            |v, pol, cx| {
+                if let Some(s) = &mut v.ui.snap {
+                    s.policy = Some(pol);
+                }
+                v.ui.notices.succeed("IMD spending limits saved.");
+                v.reload(false, cx);
+            },
+        );
+    }
+
+    fn grant(&self, s: &Snap, i: &Inputs, cx: &App) -> Option<String> {
+        let tot = &cap_rule(s.policy.as_ref()?)?.cumulative_cap_atomic;
+        let a = i.dec(F::Permit, cx)?;
+        let w = parse_u256_be(&a).ok()?;
+        (a != "0" && !u256_is_unlimited_approval(&w) && !imd_compare_atomic(&a, tot).is_gt())
+            .then_some(a)
+    }
+
+    fn permit_ok(&self, s: &Snap) -> bool {
+        !self.busy()
+            && self.online()
+            && !s.has_uncertain_orders
+            && s.journal_load_error.is_none()
+            && s.wallet_load_error.is_none()
+            && payer(s).is_some()
+            && !self.ui.contract_bad
+            && self.ui.onchain.as_ref().is_none_or(|st| st.has_minimum_gas)
+    }
+
+    fn permit(&mut self, revoke: bool, cx: &mut Cx) {
+        let (Some(s), Some(i)) = (&self.ui.snap, &self.ui.inputs) else {
+            return;
+        };
+        let Some(addr) = payer(s).filter(|_| self.permit_ok(s)) else {
+            return;
+        };
+        let opt_need = s.policy.as_ref().is_none_or(|p| p.mainnet_opt_in_required);
+        let amount_atomic = if revoke {
+            "0".to_owned()
+        } else if opt_need && !self.ui.permit_opt_in {
+            return;
+        } else if let Some(g) = self.grant(s, i, cx) {
+            g
+        } else {
+            return;
+        };
+        let why = format!(
+            "Set the Ethereum Mainnet Permit2 allowance to {} for {}. Spender {IMD_PERMIT2_CONTRACT}.",
+            amt(&amount_atomic, "IMD"),
+            addr
+        );
+        let inp = ImdPermit2Input {
+            expected_payer: addr.to_owned(),
+            amount_atomic,
+            mainnet_opt_in: !revoke && self.ui.permit_opt_in,
+            via_tor: self.via_tor,
+            rpc_url_override: i.rpc(cx),
+            expected_service_generation: s.service_generation,
+            expected_policy_epoch: s.policy_epoch,
+        };
+        self.presence(Lane::Wallet, why, cx, move |v, ev, cx| {
+            let Some(s) = &v.ui.snap else { return };
+            let need = s.policy.as_ref().is_none_or(|p| p.mainnet_opt_in_required);
+            let bad = !v.permit_ok(s)
+                || (!revoke && need && !v.ui.permit_opt_in)
+                || !payer(s).is_some_and(|a| a.eq_ignore_ascii_case(&inp.expected_payer));
+            if bad {
+                return;
+            }
+            v.clear_bal();
+            v.ui.permit_opt_in = false;
+            let svc = v.service.clone();
+            let fut = async move { svc.imd_approve_permit2(inp, &ev).await };
+            v.run(Lane::Wallet, None, cx, fut, |v, res, cx| {
+                if let Ok(r) = res {
+                    v.ui.notices
+                        .succeed(format!("Permit2 transaction submitted · {}", r.tx_hash));
+                    v.balances(cx);
+                }
+            });
+        });
+    }
 }
 
-fn filter_visible(count: usize, query: &str) -> bool {
-    count > 0 && (count > 5 || !query.trim().is_empty())
+fn has_q(q: &str, parts: &[&str]) -> bool {
+    q.is_empty() || parts.iter().any(|s| s.to_lowercase().contains(q))
 }
 
-fn matches_filter(query: &str, parts: &[&str]) -> bool {
-    query.is_empty() || parts.iter().any(|s| s.to_lowercase().contains(query))
-}
-
-fn list(
-    id: impl Into<String>,
-    indices: Vec<usize>,
-    height: f32,
-    cx: &Cx,
-    row: impl Fn(&ImdPanelView, usize, &Cx) -> Option<AnyElement> + 'static,
+fn vrow(
+    id: impl Into<ElementId>,
+    h: f32,
+    ttl: impl Into<SharedString>,
+    sub: Option<SharedString>,
+    r: impl IntoElement,
+    cx: &App,
 ) -> AnyElement {
-    if indices.is_empty() {
-        return quiet_value("No matches. Clear the filter to see all results.", cx)
-            .into_any_element();
-    }
-    let id = id.into();
-    let frame_height = (height * indices.len() as f32).min(420.);
-    let sizes = Rc::new(vec![size(px(0.), px(height)); indices.len()]);
-    let body = v_virtual_list(
+    VirtualList::row(id, h, cx.theme().border, ttl, sub, r, cx).into_any_element()
+}
+
+fn vlist(
+    id: impl Into<SharedString>,
+    ixs: Vec<usize>,
+    h: f32,
+    cx: &Cx,
+    f: impl Fn(&ImdPanelView, usize, &Cx) -> Option<AnyElement> + 'static,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let empty = EmptyState::new(
+        id.clone(),
+        "No matching records",
+        "No matches. Clear the filter to see all results.",
+    );
+    VirtualList::uniform_or_empty(
+        id,
         cx.entity(),
-        format!("{id}-list"),
-        sizes,
-        move |v, range, _, cx| {
-            range
-                .filter_map(|index| row(v, *indices.get(index)?, cx))
-                .collect()
+        (ixs.len(), h, 420.0),
+        None,
+        empty,
+        move |v, i, _, cx| {
+            ixs.get(i)
+                .and_then(|&n| f(v, n, cx))
+                .unwrap_or_else(|| div().into_any_element())
         },
+        cx,
     )
-    .size_full();
-    virtual_list_frame(id, frame_height, body, cx)
-        .flex_shrink_0()
-        .into_any_element()
 }
 
-fn copy_button(id: String, label: impl Into<SharedString>, text: String, preview: bool) -> Button {
-    btn(id, label, Btn::Ghost, preview, move |_, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    })
+fn search_box(
+    id: &'static str,
+    ph: &'static str,
+    count: usize,
+    g: u64,
+    w: &mut Window,
+    cx: &mut App,
+) -> (String, Option<Div>) {
+    let (st, field) = SearchInput::keyed(id, ph, g, w, cx);
+    let q = st.read(cx).value().trim().to_lowercase();
+    (
+        q.clone(),
+        (count > 0 && (count > 5 || !q.is_empty())).then_some(field),
+    )
 }
 
-fn field_row(label: &'static str, input: &Field, disabled: bool) -> Div {
-    col()
-        .gap_1()
-        .child(section_heading_xs(label))
-        .child(Input::new(input).aria_label(label).disabled(disabled))
+fn notes_ui(
+    spec: (&'static str, &'static str, &'static str),
+    lines: &[String],
+    g: u64,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> Option<Div> {
+    if lines.is_empty() {
+        return None;
+    }
+    let (id, ttl, ph) = spec;
+    let (q, flt) = search_box(id, ph, lines.len(), g, w, cx);
+    let rows: Vec<_> = lines.iter().filter(|t| has_q(&q, &[t])).cloned().collect();
+    let list = vlist(id, (0..rows.len()).collect(), 60., cx, move |_, n, cx| {
+        Some(vrow(
+            format!("{id}-{n}"),
+            60.,
+            rows.get(n)?.clone(),
+            None,
+            div(),
+            cx,
+        ))
+    });
+    Some(
+        UiSurface::col()
+            .child(UiSurface::heading_xs(ttl))
+            .children(flt)
+            .child(list),
+    )
 }
 
-fn warning(msg: impl Into<SharedString>, cx: &App) -> Div {
-    notice_banner(NoticeTone::SecurityOrange, msg, None, cx)
-}
-
-fn address_line(id: &str, label: &str, text: &str, preview: bool, cx: &App) -> Div {
-    col()
-        .gap_1()
-        .child(
-            wrap_bar()
-                .justify_between()
-                .child(section_heading_xs(label.to_owned()))
-                .child(copy_button(
-                    format!("{id}-copy"),
-                    "Copy",
-                    text.to_owned(),
-                    preview,
-                )),
-        )
-        .child(selectable_mono(id.to_owned(), text.to_owned(), cx))
-}
-
-fn watch_route(entry: &ImdWatchEntry) -> Option<ImdRoute> {
-    match entry.kind.as_str() {
-        "wallet" => Some(ImdRoute::Wallet(entry.value.clone())),
-        "seat" => Some(ImdRoute::Worker(entry.value.parse().ok()?)),
-        _ => None,
+fn add_notes(
+    p: FormPageBuilder,
+    spec: (&'static str, &'static str, &'static str),
+    lines: &[String],
+    g: u64,
+    w: &mut Window,
+    cx: &mut Cx,
+) -> FormPageBuilder {
+    match notes_ui(spec, lines, g, w, cx) {
+        Some(blk) => p.standalone(blk, cx),
+        None => p,
     }
 }
 
-fn watch_value(route: &ImdRoute) -> Option<String> {
-    match route {
-        ImdRoute::Wallet(addr) => Some(addr.clone()),
-        ImdRoute::Worker(seat) => Some(format!("#{seat}")),
-        _ => None,
-    }
+fn warn(msg: impl Into<SharedString>, cx: &App) -> Div {
+    PostureBanner::new(NoticeTone::SecurityOrange, msg).render(cx)
 }
 
-fn watched<'a>(s: &'a ImdServiceSnapshot, route: &ImdRoute) -> Option<&'a ImdWatchEntry> {
-    s.watchlist.iter().find(|e| match route {
-        ImdRoute::Wallet(addr) => e.kind == "wallet" && e.value.eq_ignore_ascii_case(addr),
-        ImdRoute::Worker(seat) => e.kind == "seat" && e.value.parse::<u64>().ok() == Some(*seat),
+fn copy_row(id: &str, lbl: &str, text: &str, dis: bool, cx: &App) -> AnyElement {
+    let b = CopySecretButton::labeled(format!("{id}-copy"), "Copy", text.to_owned(), dis);
+    Row::selectable(id.to_owned(), lbl.to_owned(), text.to_owned(), true, b, cx)
+}
+
+fn add_check(
+    p: FormPageBuilder,
+    spec: (&'static str, &'static str, &'static str),
+    state: (bool, bool),
+    set: fn(&mut ImdUi, bool),
+    cx: &Cx,
+) -> FormPageBuilder {
+    let cb = cx.listener(move |v, yes: &bool, _, cx| {
+        set(&mut v.ui, *yes);
+        cx.notify();
+    });
+    p.check(spec.0, "", (spec.1, spec.2, state.0, state.1), cb, cx)
+}
+
+fn watched<'a>(s: &'a Snap, r: &ImdRoute) -> Option<&'a ImdWatchEntry> {
+    s.watchlist.iter().find(|e| match r {
+        ImdRoute::Wallet(a) => e.kind == "wallet" && e.value.eq_ignore_ascii_case(a),
+        ImdRoute::Worker(n) => e.kind == "seat" && e.value.parse::<u64>().ok() == Some(*n),
         _ => false,
     })
 }
 
-fn seat_summary(ids: &[u64]) -> String {
-    let count = human_plural(ids.len(), "Seat NFT", "Seat NFTs");
-    let names = ids
+fn seat_sum(ids: &[u64]) -> String {
+    let c = Format::plural(ids.len(), "Seat NFT", "Seat NFTs");
+    let ns = ids
         .iter()
         .take(6)
         .map(|id| format!("#{id}"))
         .collect::<Vec<_>>()
         .join(", ");
-    if names.is_empty() {
-        count
+    if ns.is_empty() {
+        c
     } else {
-        format!("{count} · {names}")
+        format!("{c} · {ns}")
     }
 }
 
-fn portfolio(watches: &[ImdWatchEntry]) -> String {
-    let wallets = watches.iter().filter(|e| e.kind == "wallet").count();
-    let seats = watches.iter().filter(|e| e.kind == "seat").count();
-    let state = match (wallets, seats) {
-        (0, 0) => WatchPortfolio::Empty,
-        (n, 0) => WatchPortfolio::WalletsOnly(n),
-        (0, n) => WatchPortfolio::SeatsOnly(n),
-        _ => WatchPortfolio::Both { wallets, seats },
-    };
-    match state {
-        WatchPortfolio::Empty => "No watched wallets or seats yet.".into(),
-        WatchPortfolio::WalletsOnly(n) => human_plural(n, "wallet", "wallets"),
-        WatchPortfolio::SeatsOnly(n) => human_plural(n, "seat", "seats"),
-        WatchPortfolio::Both { wallets, seats } => format!(
+fn portfolio(ws: &[ImdWatchEntry]) -> String {
+    let w = ws.iter().filter(|e| e.kind == "wallet").count();
+    let s = ws.iter().filter(|e| e.kind == "seat").count();
+    match (w, s) {
+        (0, 0) => "No watched wallets or seats yet.".into(),
+        (n, 0) => Format::plural(n, "wallet", "wallets"),
+        (0, n) => Format::plural(n, "seat", "seats"),
+        _ => format!(
             "{} · {}",
-            human_plural(wallets, "wallet", "wallets"),
-            human_plural(seats, "seat", "seats")
+            Format::plural(w, "wallet", "wallets"),
+            Format::plural(s, "seat", "seats")
         ),
     }
 }
 
-impl Render for ImdPanelView {
-    fn render(&mut self, window: &mut Window, cx: &mut Cx) -> impl IntoElement {
-        self.mount(window, cx);
-        if !self.visible {
-            return col();
+fn pay_text(t: &Pay) -> (String, Option<&str>) {
+    match t {
+        Pay::NotRequired => ("Not required".into(), None),
+        Pay::Quoted => ("Quoted".into(), None),
+        Pay::SignedPending => ("Signed, pending confirmation".into(), None),
+        Pay::Confirmed { tx_hash, .. } => ("Confirmed".into(), tx_hash.as_deref()),
+        Pay::Refunded { tx_hash } => ("Refunded".into(), tx_hash.as_deref()),
+        Pay::Uncertain { reason } => (format!("Uncertain · {reason}"), None),
+        Pay::Failed { reason } => (format!("Failed · {reason}"), None),
+    }
+}
+
+fn adm_text(t: &Adm) -> String {
+    match t {
+        Adm::NotSubmitted => "Not submitted".into(),
+        Adm::Pending => "Pending".into(),
+        Adm::Expired => "Expired".into(),
+        Adm::Accepted { job_id, goal_id } => {
+            let mut s = "Accepted".to_owned();
+            if let Some(id) = job_id {
+                s.push_str(&format!(" · Job {id}"));
+            }
+            if let Some(id) = goal_id {
+                s.push_str(&format!(" · Goal {id}"));
+            }
+            s
         }
-        let mut body = col()
+        Adm::RefusedAfterPayment {
+            reason,
+            refund_status,
+        } => {
+            format!("Refused after payment · Refund {refund_status} · {reason}")
+        }
+    }
+}
+
+fn order_status(o: &Order) -> String {
+    let id = o.order_id.as_deref().unwrap_or(&o.operation_id);
+    format!(
+        "Order {id} · Payment {} · Admission {}",
+        pay_text(&o.payment_track).0,
+        adm_text(&o.admission_track)
+    )
+}
+
+fn settled(o: &Order) -> bool {
+    let acc = matches!(&o.admission_track, Adm::Accepted { job_id, goal_id } if job_id.is_some() || goal_id.is_some());
+    matches!(o.payment_track, Pay::Refunded { .. })
+        || (matches!(o.payment_track, Pay::Confirmed { .. }) && acc)
+}
+
+impl OrdFlt {
+    fn includes(self, o: &Order) -> bool {
+        match self {
+            Self::All => true,
+            Self::ActionNeeded => {
+                !settled(o)
+                    && (matches!(
+                        o.payment_track,
+                        Pay::SignedPending
+                            | Pay::Uncertain { .. }
+                            | Pay::Confirmed { .. }
+                            | Pay::Failed { .. }
+                    ) || matches!(o.admission_track, Adm::RefusedAfterPayment { .. }))
+            }
+            Self::Active => {
+                matches!(o.payment_track, Pay::Quoted | Pay::SignedPending)
+                    || matches!(o.admission_track, Adm::Pending)
+            }
+            Self::Settled => {
+                matches!(
+                    o.payment_track,
+                    Pay::Confirmed { .. } | Pay::Refunded { .. }
+                ) || matches!(o.admission_track, Adm::Accepted { .. })
+            }
+        }
+    }
+}
+
+impl Render for ImdPanelView {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.mount(w, cx);
+        if !self.visible {
+            return UiSurface::col();
+        }
+        let mut body = UiSurface::col()
             .flex_shrink_0()
             .child(self.header(cx))
             .children(self.ui.notices.banners(cx));
-        let seconds = self.ui.cooldown();
-        if seconds > 0 {
-            body = body.child(warning(
-                format!("IMD paused network requests. Retry in {seconds} seconds."),
+        let secs = self.ui.cooldown();
+        if secs > 0 {
+            body = body.child(warn(
+                format!("IMD paused network requests. Retry in {secs} seconds."),
                 cx,
             ));
         }
-        let (Some(s), Some(i)) = (&self.ui.snapshot, &self.ui.inputs) else {
-            return body.child(quiet_value(
-                if self.local_slot.busy {
-                    "Reading saved IMD records…"
-                } else {
-                    "Refresh to read saved IMD records."
-                },
-                cx,
-            ));
+        let Some(s) = self.ui.snap.clone().filter(|_| self.ui.inputs.is_some()) else {
+            let m = pick(
+                self.slots[Lane::Local as usize].busy,
+                "Reading saved IMD records…",
+                "Refresh to read saved IMD records.",
+            );
+            return body.child(UiSurface::quiet(m, cx));
         };
-        for (error, title) in [
+        let errs = [
             (
                 &s.wallet_load_error,
                 "Wallet unavailable. Check access to your keychain or restore your .cloakvault backup.",
@@ -1343,403 +1838,446 @@ impl Render for ImdPanelView {
                 &s.watchlist_load_error,
                 "Watchlist or cache unavailable. Restore the saved files before making changes.",
             ),
-        ] {
-            if let Some(detail) = error {
-                body = body.child(notice_banner(
-                    NoticeTone::ErrorRed,
-                    title,
-                    Some(detail.clone().into()),
-                    cx,
-                ));
+        ];
+        for (err, ttl) in errs {
+            if let Some(d) = err {
+                body = body.child(
+                    PostureBanner::new(NoticeTone::ErrorRed, ttl)
+                        .body(d.clone())
+                        .render(cx),
+                );
             }
         }
-        if self.break_mode == BreakUiMode::Normal && !self.online() && seconds == 0 {
-            let reason = s
-                .capabilities
-                .blocked_reason
-                .as_deref()
-                .unwrap_or("Check your connection and refresh IMD to resume network requests.");
+        if self.mode == BreakUiMode::Normal && !self.online() && secs == 0 {
+            let def = "Check your connection and refresh IMD to resume network requests.";
+            let why = s.capabilities.blocked_reason.as_deref().unwrap_or(def);
+            let sb = Btn::ghost(
+                "imd-settings",
+                "Open Settings",
+                cx.listener(|v, _, w, cx| {
+                    let a = pick(
+                        v.posture.offline,
+                        SettingsAnchor::OfflineSession,
+                        SettingsAnchor::Connections,
+                    );
+                    let _ = v
+                        .work_view
+                        .update(cx, |wk, cx| wk.open_global_settings(a, w, cx));
+                }),
+            );
             body = body.child(
-                wrap_bar()
-                    .child(quiet_value(reason.to_owned(), cx))
-                    .child(btn(
-                        "imd-settings",
-                        "Open Settings",
-                        Btn::Ghost,
-                        false,
-                        cx.listener(|v, _, w, cx| {
-                            let anchor = if v.posture.offline {
-                                SettingsAnchor::OfflineSession
-                            } else {
-                                SettingsAnchor::Connections
-                            };
-                            let _ = v
-                                .work_view
-                                .update(cx, |work, cx| work.open_global_settings(anchor, w, cx));
-                        }),
-                    )),
+                PostureBanner::new(NoticeTone::Neutral, why.to_owned())
+                    .action(sb)
+                    .render(cx),
             );
         }
-        if self.ui.pending_presence.is_some() {
-            body = body.child(quiet_value("Waiting for system confirmation…", cx));
-        } else if self.wallet_slot.busy || self.paid_slot.busy {
-            body = body.child(quiet_value("Updating IMD…", cx));
+        if self.ui.presence_lane.is_some() {
+            body = body.child(UiSurface::quiet("Waiting for system confirmation…", cx));
+        } else if self.slots[Lane::Wallet as usize].busy || self.slots[Lane::Paid as usize].busy {
+            body = body.child(UiSurface::quiet("Updating IMD…", cx));
         }
-        body.child(match self.ui.section {
-            ImdSection::Workers => col()
-                .child(self.guidance(s, cx))
-                .child(self.watchlist(s, i, cx))
-                .child(self.explorer(s, i, cx)),
-            ImdSection::Request => self.request(s, i, cx),
-            ImdSection::Activity => self.activity(s, i, cx),
-            ImdSection::Settings => self.settings(s, i, cx),
-        })
+        let tab: AnyElement = match self.ui.section {
+            Sec::Workers => UiSurface::col()
+                .child(self.guidance(&s, cx))
+                .child(self.watchlist(&s, w, cx))
+                .child(self.explorer(&s, w, cx))
+                .into_any_element(),
+            Sec::Request => self.request(&s, w, cx).into_any_element(),
+            Sec::Activity => self.activity(&s, w, cx).into_any_element(),
+            Sec::Settings => self.settings(&s, w, cx).into_any_element(),
+        };
+        body.child(tab)
     }
 }
 
 impl ImdPanelView {
-    fn header(&self, cx: &Cx) -> Div {
-        let tabs = choice_set(
-            "imd-section",
-            &[
-                (ImdSection::Workers, "Workers"),
-                (ImdSection::Request, "Request"),
-                (ImdSection::Activity, "Activity"),
-                (ImdSection::Settings, "Wallet & Settings"),
-            ],
-            self.ui.section,
-            Self::section,
-            cx,
-        );
-        let via = if self.via_tor {
-            "IMD: Tor"
-        } else {
-            "IMD: Direct HTTPS"
-        };
-        let cancel = self.inspect_slot.busy;
-        let mut bar = wrap_bar()
-            .child(btn(
-                "imd-transport",
-                via,
-                Btn::Ghost,
-                self.busy() || self.watch_slot.busy,
-                cx.listener(|v, _, _, cx| {
-                    if !v.live(cx) {
-                        return;
-                    }
-                    v.local_slot.cancel();
-                    v.inspect_slot.cancel();
-                    v.wallet_slot.cancel();
-                    v.paid_slot.cancel();
-                    v.local_nft_slot.cancel();
-                    v.watch_slot.cancel();
-                    v.ui.reply = None;
-                    v.ui.remote_preflight = None;
-                    v.ui.prepared_quote = None;
-                    v.ui.pending_presence = None;
-                    v.ui.tracking_draft = false;
-                    v.ui.submitting = false;
-                    v.ui.notices.clear();
-                    v.via_tor = !v.via_tor;
-                    v.reload(false, cx);
-                }),
-            ))
-            .child(btn(
-                "imd-refresh",
-                if cancel { "Cancel" } else { "Refresh" },
-                Btn::Ghost,
-                !cancel && (self.busy() || self.watch_slot.busy),
-                cx.listener(|v, _, _, cx| v.refresh(cx)),
-            ));
-        let (status, tone) = match self.ui.reply.as_ref() {
-            Some(reply) if !reply.from_cache && self.online() => {
-                ("Live".to_owned(), NoticeTone::LiveGreen)
-            }
-            Some(_) => ("Last known".into(), NoticeTone::Neutral),
-            None => ("Cached".into(), NoticeTone::Neutral),
-        };
-        bar = bar.child(status_pill(status, tone, cx));
-        if let Some(page) = self.ui.cached() {
-            bar = bar.child(quiet_value(format!("As of {}", page.as_of), cx));
-        }
-        if let Some(parent) = self.ui.route_stack.last().cloned() {
-            bar = bar.child(btn(
-                "imd-back",
-                "Back",
-                Btn::Ghost,
-                false,
-                cx.listener(move |v, _, _, cx| v.route(parent.clone(), cx)),
-            ));
-            if let Some(route) = &self.ui.current_route {
-                bar = bar.child(selectable_mono("imd-route", route.cache_key(), cx).flex_1());
-            }
-        }
-        col().child(tabs).child(bar)
-    }
-
-    fn readiness(&self, s: &ImdServiceSnapshot) -> ImdLocalAccountReadiness {
-        use ImdLocalAccountReadiness::*;
-        if s.wallet_load_error.is_some() || s.journal_load_error.is_some() {
-            return Corrupted;
-        }
-        if payer(s).is_none() {
-            return NotCreated;
-        }
-        if s.has_uncertain_orders {
-            return LockedByUncertainOrders(s.action_graph.uncertain_order_count);
-        }
-        if !policy_ready(s) {
-            return NeedsSpendPolicy;
-        }
-        if self.ui.contract_unsupported {
-            return ContractUnsupported;
-        }
-        let Some(status) = &self.ui.onchain_status else {
-            return CreatedUnchecked;
-        };
-        if status.unlimited_allowance_detected {
-            return UnlimitedPermit2;
-        }
-        let missing_imd = !imd_compare_atomic(&status.token_balance_atomic, "0").is_gt();
-        let missing_gas = !status.has_minimum_gas;
-        if missing_imd || missing_gas {
-            return NeedsFunding {
-                missing_imd,
-                missing_gas,
-            };
-        }
-        if !imd_compare_atomic(&status.permit2_allowance_atomic, "0").is_gt() {
-            return NeedsPermit2;
-        }
-        Ready
-    }
-
-    fn wallet_link(&self, cx: &Cx) -> Button {
-        btn(
-            "imd-wallet-link",
-            "Open Wallet & Settings",
+    fn bg(
+        &self,
+        s: (impl Into<ElementId>, &'static str, bool),
+        f: impl Fn(&mut Self, &mut Cx) + 'static,
+        cx: &Cx,
+    ) -> Button {
+        Btn::of(
+            s.0,
+            s.1,
             Btn::Ghost,
-            false,
-            cx.listener(|v, _, _, cx| v.section(ImdSection::Settings, cx)),
+            s.2,
+            cx.listener(move |v, _, _, cx| f(v, cx)),
         )
     }
 
-    fn unblock(&self, s: &ImdServiceSnapshot, cx: &Cx) -> Div {
-        use ImdLocalAccountReadiness::*;
-        let mut bar = wrap_bar();
-        let state = self.readiness(s);
-        let note = match state {
-            Corrupted => "Restore access to the wallet and payment history before you pay.",
-            NotCreated => "Create a separate wallet to pay for IMD requests.",
-            CreatedUnchecked => "Check the IMD balance, ETH for gas and Permit2 allowance.",
-            ContractUnsupported => {
-                "IMD does not support contract wallets. Use an EOA or EIP-7702 account."
-            }
-            NeedsFunding {
-                missing_imd,
-                missing_gas,
-            } => match (missing_imd, missing_gas) {
-                (true, true) => "Add IMD and ETH for gas on Ethereum Mainnet.",
-                (true, false) => "Add IMD on Ethereum Mainnet.",
-                _ => "Add ETH for gas on Ethereum Mainnet.",
-            },
-            NeedsSpendPolicy => "Choose a recipient and spending limits before requesting a quote.",
-            LockedByUncertainOrders(n) => {
-                return bar.child(warning(format!(
-                    "{} awaiting confirmation. Reconcile before paying or changing Permit2.", human_plural(n, "order", "orders")
-                ), cx)).child(btn("imd-reconcile-link", "Reconcile Orders", Btn::Primary, false,
-                    cx.listener(|v, _, w, cx| v.mine(w, cx))));
-            }
-            UnlimitedPermit2 => "The Permit2 allowance is unlimited. Revoke it and choose a limit.",
-            NeedsPermit2 => "Set a bounded Permit2 allowance to pay the swarm.",
-            Ready => "Wallet checks passed. Review the exact amount before paying.",
-        };
-        bar = bar.child(quiet_value(note, cx));
-        match state {
-            NotCreated => bar.child(self.create_button("Create IMD Wallet", cx)),
-            NeedsSpendPolicy => {
-                bar.child(self.preset_button("Trust IMD Treasury (5 / 25 IMD)", s, cx))
-            }
-            CreatedUnchecked => bar.child(self.balance_button(cx)),
-            Ready => bar,
-            _ => bar.child(self.wallet_link(cx)),
-        }
+    fn bp(
+        &self,
+        s: (impl Into<ElementId>, &'static str, bool),
+        f: impl Fn(&mut Self, &mut Cx) + 'static,
+        cx: &Cx,
+    ) -> Button {
+        Btn::of(
+            s.0,
+            s.1,
+            Btn::Primary,
+            s.2,
+            cx.listener(move |v, _, _, cx| f(v, cx)),
+        )
     }
 
-    fn guidance(&self, s: &ImdServiceSnapshot, cx: &Cx) -> Div {
-        let mut card = card_box("imd-guidance", cx)
-            .child(section_heading_sm("What you can do right now"))
-            .child(quiet_value(
-                "You can hire the swarm without a Seat NFT. Keep seats in your external wallet and watch its 0x address or #seat IDs.",
+    fn route_btn(&self, id: String, l: &'static str, r: ImdRoute, cx: &Cx) -> Button {
+        let ok = self.ui.snap.as_ref().is_some_and(|s| {
+            (self.online() && s.watchlist_load_error.is_none())
+                || s.cached_pages.contains_key(&r.cache_key())
+        });
+        self.bg(
+            (id, l, !ok || self.mode != BreakUiMode::Normal),
+            move |v, cx| v.route(r.clone(), cx),
+            cx,
+        )
+    }
+
+    fn watch_dis(&self, s: &Snap) -> bool {
+        self.busy() || self.slots[Lane::Watch as usize].busy || s.watchlist_load_error.is_some()
+    }
+
+    fn create_btn(&self, l: &'static str, cx: &Cx) -> Button {
+        let can = self.ui.snap.as_ref().is_some_and(|s| {
+            s.wallet_load_error.is_none() && s.wallet_status.as_ref().is_some_and(|w| !w.configured)
+        });
+        self.bp(
+            ("imd-create", l, self.busy() || !can),
+            Self::create_wallet,
+            cx,
+        )
+    }
+
+    fn bal_btn(&self, cx: &Cx) -> Button {
+        self.bg(
+            (
+                "imd-balances",
+                "Refresh Balances",
+                self.busy() || !self.online(),
+            ),
+            Self::balances,
+            cx,
+        )
+    }
+
+    fn preset_btn(&self, l: &'static str, s: &Snap, cx: &Cx) -> Button {
+        let dis = self.busy() || s.journal_load_error.is_some();
+        Btn::of(
+            "imd-preset",
+            l,
+            Btn::Ghost,
+            dis,
+            cx.listener(|v, _, w, cx| {
+                let Some(i) = &v.ui.inputs else { return };
+                i.set(F::Recip, IMD_CANONICAL_PAY_TO, w, cx);
+                i.set(F::PerReq, "5", w, cx);
+                i.set(F::Cum, "25", w, cx);
+                v.ui.req_opt_in_pol = true;
+                if let Some(inp) = i.policy_input(true, cx) {
+                    v.save_policy(inp, cx);
+                }
+            }),
+        )
+    }
+
+    fn order_lock(&self, s: &Snap, cx: &Cx) -> Option<Div> {
+        let msg = "A payment was interrupted. Permit2 changes are locked until you reconcile the uncertain orders.";
+        s.has_uncertain_orders.then(|| {
+            let b = self.bp(
+                ("imd-uncertain-orders", "Go to Activity → Mine", false),
+                Self::mine,
+                cx,
+            );
+            PostureBanner::new(NoticeTone::SecurityOrange, msg)
+                .action(b)
+                .render(cx)
+        })
+    }
+
+    fn header(&self, cx: &Cx) -> Div {
+        let tabs = choice_set("imd-section", &SEC_TABS, self.ui.section, Self::section, cx);
+        let cancel = self.slots[Lane::Inspect as usize].busy;
+        let locked = self.busy() || self.slots[Lane::Watch as usize].busy;
+        let (st, tone) = match self.ui.reply.as_ref() {
+            Some(r) if !r.from_cache && self.online() => ("Live", NoticeTone::LiveGreen),
+            Some(_) => ("Last known", NoticeTone::Neutral),
+            None => ("Cached", NoticeTone::Neutral),
+        };
+        let lead = UiSurface::row_wrap()
+            .child(StatusPill::label(st, tone, cx))
+            .when_some(self.ui.cached(), |r, p| {
+                r.child(UiSurface::quiet(format!("As of {}", p.as_of), cx))
+            });
+        let tl = pick(self.via_tor, "IMD: Tor", "IMD: Direct HTTPS");
+        let tr = self.bg(("imd-transport", tl, locked), Self::toggle_tor, cx);
+        let rf = self.bg(
+            (
+                "imd-refresh",
+                pick(cancel, "Cancel", "Refresh"),
+                !cancel && locked,
+            ),
+            Self::refresh,
+            cx,
+        );
+        let bar = ActionBar::new("imd-header-actions")
+            .leading(lead)
+            .secondary(tr)
+            .secondary(rf)
+            .render(cx);
+        let back = self.ui.stack.last().cloned().map(|par| {
+            let b = self.bg(
+                ("imd-back", "Back", false),
+                move |v, cx| v.route(par.clone(), cx),
+                cx,
+            );
+            UiSurface::bar()
+                .child(b)
+                .when_some(self.ui.route.as_ref(), |el, r| {
+                    el.child(UiSurface::selectable_mono("imd-route", r.cache_key(), cx).flex_1())
+                })
+        });
+        UiSurface::col().child(tabs).child(bar).children(back)
+    }
+
+    fn unblock(&self, s: &Snap, cx: &Cx) -> AnyElement {
+        if s.has_uncertain_orders {
+            let n = Format::plural(s.action_graph.uncertain_order_count, "order", "orders");
+            let msg =
+                format!("{n} awaiting confirmation. Reconcile before paying or changing Permit2.");
+            let b = self.bp(
+                ("imd-reconcile-link", "Reconcile Orders", false),
+                Self::mine,
+                cx,
+            );
+            return PostureBanner::new(NoticeTone::SecurityOrange, msg)
+                .action(b)
+                .render(cx)
+                .into_any_element();
+        }
+        let wl = || {
+            Some(self.bg(
+                ("imd-wallet-link", "Open Wallet & Settings", false),
+                |v, cx| v.section(Sec::Settings, cx),
                 cx,
             ))
-            .child(quiet_value(portfolio(&s.watchlist), cx))
-            .child(self.unblock(s, cx))
-            .child(btn("imd-open-request", "Open Request", Btn::Primary, false,
-                cx.listener(|v, _, _, cx| v.section(ImdSection::Request, cx))));
-        if payer(s).is_some() {
-            card = card.child(self.seats(s, cx));
-        }
-        col().child(card)
+        };
+        let (note, act) = if s.wallet_load_error.is_some() || s.journal_load_error.is_some() {
+            (
+                "Restore access to the wallet and payment history before you pay.",
+                wl(),
+            )
+        } else if payer(s).is_none() {
+            (
+                "Create a separate wallet to pay for IMD requests.",
+                Some(self.create_btn("Create IMD Wallet", cx)),
+            )
+        } else if !pol_ready(s) {
+            (
+                "Choose a recipient and spending limits before requesting a quote.",
+                Some(self.preset_btn("Trust IMD Treasury (5 / 25 IMD)", s, cx)),
+            )
+        } else if self.ui.contract_bad {
+            (
+                "IMD does not support contract wallets. Use an EOA or EIP-7702 account.",
+                wl(),
+            )
+        } else if let Some(st) = &self.ui.onchain {
+            let (no_i, no_g) = (
+                !imd_compare_atomic(&st.token_balance_atomic, "0").is_gt(),
+                !st.has_minimum_gas,
+            );
+            if st.unlimited_allowance_detected {
+                (
+                    "The Permit2 allowance is unlimited. Revoke it and set a bounded amount.",
+                    wl(),
+                )
+            } else if no_i || no_g {
+                let m = match (no_i, no_g) {
+                    (true, true) => "Add IMD and ETH for gas on Ethereum Mainnet.",
+                    (true, false) => "Add IMD on Ethereum Mainnet.",
+                    _ => "Add ETH for gas on Ethereum Mainnet.",
+                };
+                (m, wl())
+            } else if !imd_compare_atomic(&st.permit2_allowance_atomic, "0").is_gt() {
+                ("Set a bounded Permit2 allowance to pay the swarm.", wl())
+            } else {
+                (
+                    "Wallet checks passed. Review the exact amount before paying.",
+                    None,
+                )
+            }
+        } else {
+            (
+                "Check the IMD balance, ETH for gas and Permit2 allowance.",
+                Some(self.bal_btn(cx)),
+            )
+        };
+        let r = act.map_or_else(|| div().into_any_element(), IntoElement::into_any_element);
+        Row::custom("Readiness", Some(note.into()), r, cx).into_any_element()
     }
 
-    fn seats(&self, s: &ImdServiceSnapshot, cx: &Cx) -> Div {
-        let text = match &self.ui.local_wallet_seats {
-            SeatOwnership::Unchecked => "Checking shares the requester address with IMD.".into(),
-            SeatOwnership::NoneOwned => "No Seat NFTs found in the requester wallet.".into(),
-            SeatOwnership::OwnsSeats(ids) => format!("Requester wallet · {}", seat_summary(ids)),
+    fn seats_row(&self, s: &Snap, cx: &Cx) -> AnyElement {
+        let txt = match &self.ui.local_seats {
+            Seats::Unchecked => "Checking shares the requester address with IMD.".into(),
+            Seats::NoneOwned => "No Seat NFTs found in the requester wallet.".into(),
+            Seats::Owns(ids) => format!("Requester wallet · {}", seat_sum(ids)),
         };
-        wrap_bar().child(quiet_value(text, cx)).child(btn(
-            "imd-check-seats",
-            if self.local_nft_slot.busy {
-                "Checking…"
-            } else {
-                "Check Local Seat NFTs"
+        let busy = self.slots[Lane::LocalNft as usize].busy;
+        let dis = !self.online() || busy || s.watchlist_load_error.is_some();
+        let lbl = pick(busy, "Checking…", "Check Local Seat NFTs");
+        let b = self.bg(("imd-check-seats", lbl, dis), Self::check_local_seats, cx);
+        Row::sub("Local Seat NFTs", txt, b, cx)
+    }
+
+    fn guidance(&self, s: &Snap, cx: &Cx) -> Stateful<Div> {
+        let open = self.bp(
+            ("imd-open-request", "Open Request", false),
+            |v, cx| v.section(Sec::Request, cx),
+            cx,
+        );
+        let sub = concat!(
+            "You can hire the swarm without a Seat NFT. ",
+            "Keep seats in your external wallet and watch its 0x address or #seat IDs.",
+        );
+        FormPageBuilder::new("imd-guidance-wrap")
+            .section_sub("imd-guidance", "What you can do right now", sub, cx)
+            .kv("Watchlist", "", portfolio(&s.watchlist), cx)
+            .row(self.unblock(s, cx))
+            .when(payer(s).is_some(), |p| p.row(self.seats_row(s, cx)))
+            .action_bar(ActionBar::new("imd-guidance-act").primary(open), cx)
+            .finish(cx)
+    }
+
+    fn watchlist(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Stateful<Div> {
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::card("imd-watches", cx);
+        };
+        let (raw, lbl) = (i.get(F::Targets, cx), i.get(F::Label, cx));
+        let (dis, valid) = (self.watch_dis(s), imd_parse_watch_batch(&raw).is_some());
+        let bad = !raw.is_empty() && !valid;
+        let add = self.bp(
+            ("imd-watch-add", "Add to Watchlist", dis || !valid),
+            move |v, cx| {
+                v.watch(
+                    raw.clone(),
+                    (!lbl.is_empty()).then(|| lbl.clone()),
+                    None,
+                    cx,
+                );
             },
-            Btn::Ghost,
-            !self.online() || self.local_nft_slot.busy || s.watchlist_load_error.is_some(),
-            cx.listener(|v, _, _, cx| v.check_seats(cx)),
+            cx,
+        );
+        let (q, flt) = search_box(
+            "imd-watch-flt",
+            "Filter wallets, seats and labels",
+            s.watchlist.len(),
+            self.ui.search_gen,
+            w,
+            cx,
+        );
+        let rows: Vec<_> = s
+            .watchlist
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, e)| {
+                let parts = [e.label.as_deref().unwrap_or_default(), &e.kind, &e.value];
+                has_q(q.trim_start_matches('#'), &parts).then_some(ix)
+            })
+            .collect();
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::card("imd-watches", cx);
+        };
+        let t_sub = "Up to 50 addresses or seat IDs, separated by commas, spaces or semicolons";
+        let mut p = FormPageBuilder::new("imd-watches-wrap")
+            .section_sub(
+                "imd-watches",
+                "Watched wallets and seats",
+                portfolio(&s.watchlist),
+                cx,
+            )
+            .input("Targets", t_sub, "imd-targets-in", &i[F::Targets], dis, cx)
+            .input(
+                "Label (optional)",
+                "",
+                "imd-label-in",
+                &i[F::Label],
+                dis,
+                cx,
+            );
+        if bad {
+            p = p.row(EmptyState::padded_quiet(
+                "Check each 0x address and numeric seat ID.",
+                cx,
+            ));
+        }
+        p = p.action_bar(ActionBar::new("imd-watch-act").primary(add), cx);
+        if let Some(f) = flt {
+            p = p.row(div().px_3().py_2().child(f));
+        }
+        if !s.watchlist.is_empty() {
+            p = p.standalone(
+                vlist("imd-watches-frame", rows, 76., cx, Self::watch_row),
+                cx,
+            );
+        }
+        p.finish(cx)
+    }
+
+    fn watch_row(&self, ix: usize, cx: &Cx) -> Option<AnyElement> {
+        let s = self.ui.snap.as_ref()?;
+        let e = s.watchlist.get(ix)?.clone();
+        let wal = e.kind == "wallet";
+        let ttl = if wal {
+            Format::middle_truncate(&e.value, 24)
+        } else {
+            format!("#{}", e.value)
+        };
+        let mut det = e.label.clone().unwrap_or_default();
+        if wal && let Some(ids) = self.ui.wallet_seats.get(&e.value.to_ascii_lowercase()) {
+            det = format!("{det}  {}", seat_sum(ids));
+        }
+        let route = match e.kind.as_str() {
+            "wallet" => Some(ImdRoute::Wallet(e.value.clone())),
+            "seat" => e.value.parse().ok().map(ImdRoute::Worker),
+            _ => None,
+        };
+        let rm = self.bg(
+            (("imd-remove", ix), "Remove", self.watch_dis(s)),
+            move |v, cx| v.watch(String::new(), None, Some(e.clone()), cx),
+            cx,
+        );
+        let pill = StatusPill::label(pick(wal, "Wallet", "Seat"), NoticeTone::Neutral, cx);
+        let acts = UiSurface::row_wrap()
+            .child(pill)
+            .when_some(route, |a, r| {
+                a.child(self.route_btn(format!("imd-inspect-{ix}"), "Inspect", r, cx))
+            })
+            .child(rm);
+        Some(vrow(
+            ("imd-watch", ix),
+            76.,
+            ttl,
+            Some(det.into()),
+            acts,
+            cx,
         ))
     }
 
-    fn watchlist(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let raw = value(&i.targets, cx);
-        let label = value(&i.label, cx);
-        let disabled = self.watch_disabled(s);
-        let valid = imd_parse_watch_batch(&raw).is_some();
-        let query = value(&i.watch_filter, cx).to_lowercase();
-        let mut card = card_box("imd-watches", cx)
-            .child(section_heading_sm("Watched wallets and seats"))
-            .child(quiet_value(portfolio(&s.watchlist), cx))
-            .child(field_row(
-                "Up to 50 addresses or seat IDs, separated by commas, spaces or semicolons",
-                &i.targets,
-                disabled,
-            ))
-            .child(field_row("Label (optional)", &i.label, disabled))
-            .when(!raw.is_empty() && !valid, |b| {
-                b.child(quiet_value(
-                    "Check each 0x address and numeric seat ID.",
-                    cx,
-                ))
-            })
-            .child(btn(
-                "imd-watch-add",
-                "Add to Watchlist",
-                Btn::Primary,
-                disabled || !valid,
-                cx.listener(move |v, _, _, cx| {
-                    v.watch(
-                        raw.clone(),
-                        (!label.is_empty()).then(|| label.clone()),
-                        None,
-                        cx,
-                    )
-                }),
-            ));
-        if filter_visible(s.watchlist.len(), &query) {
-            card = card.child(Input::new(&i.watch_filter).aria_label("Filter watched targets"));
-        }
-        if !s.watchlist.is_empty() {
-            let rows = s
-                .watchlist
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    let label = entry.label.as_deref().unwrap_or_default();
-                    matches_filter(
-                        query.trim_start_matches('#'),
-                        &[label, &entry.kind, &entry.value],
-                    )
-                    .then_some(index)
-                })
-                .collect();
-            card = card.child(list("imd-watches-frame", rows, 76., cx, Self::watch_row));
-        }
-        col().child(card)
-    }
-
-    fn watch_disabled(&self, s: &ImdServiceSnapshot) -> bool {
-        self.busy() || self.watch_slot.busy || s.watchlist_load_error.is_some()
-    }
-
-    fn inspect_button(&self, id: String, label: &'static str, route: ImdRoute, cx: &Cx) -> Button {
-        let available = self.ui.snapshot.as_ref().is_some_and(|s| {
-            (self.online() && s.watchlist_load_error.is_none())
-                || s.cached_pages.contains_key(&route.cache_key())
-        });
-        btn(
-            id,
-            label,
-            Btn::Ghost,
-            !available || self.break_mode != BreakUiMode::Normal,
-            cx.listener(move |v, _, _, cx| v.route(route.clone(), cx)),
-        )
-    }
-
-    fn watch_row(&self, index: usize, cx: &Cx) -> Option<AnyElement> {
-        let s = self.ui.snapshot.as_ref()?;
-        let entry = s.watchlist.get(index)?.clone();
-        let wallet = entry.kind == "wallet";
-        let kind = if wallet { "Wallet" } else { "Seat" };
-        let title = if wallet {
-            middle_truncate(&entry.value, 24)
-        } else {
-            format!("#{}", entry.value)
+    fn explorer(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::col();
         };
-        let mut detail = entry.label.clone().unwrap_or_default();
-        if wallet
-            && let Some(ids) = self
-                .ui
-                .discovered_wallet_seats
-                .get(&entry.value.to_ascii_lowercase())
-        {
-            detail = format!("{detail}  {}", seat_summary(ids));
-        }
-        let mut actions = wrap_bar()
-            .w_auto()
-            .child(status_pill(kind, NoticeTone::Neutral, cx));
-        if let Some(route) = watch_route(&entry) {
-            actions = actions.child(self.inspect_button(
-                format!("imd-inspect-{index}"),
-                "Inspect",
-                route,
-                cx,
-            ));
-        }
-        actions = actions.child(btn(
-            ("imd-remove", index),
-            "Remove",
-            Btn::Ghost,
-            self.watch_disabled(s),
-            cx.listener(move |v, _, _, cx| v.watch(String::new(), None, Some(entry.clone()), cx)),
+        let input = i.get(F::Lookup, cx);
+        let mut bar = UiSurface::bar().child(UiSurface::flex_input(
+            "imd-lookup-in",
+            180.,
+            &i[F::Lookup],
+            false,
         ));
-        Some(
-            vlist_row(
-                ("imd-watch", index),
-                76.,
-                cx.theme().border,
-                title,
-                Some(detail.into()),
-                actions,
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn explorer(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let input = value(&i.lookup, cx);
-        let lookup = parse_imd_lookup(&input);
-        let mut bar = wrap_bar().child(
-            Input::new(&i.lookup)
-                .aria_label("Find an IMD record")
-                .flex_1(),
-        );
-        if let Some(route) = lookup {
-            bar = bar.child(self.inspect_button("imd-lookup".into(), "Inspect", route, cx));
+        if let Some(r) = parse_imd_lookup(&input) {
+            bar = bar.child(self.route_btn("imd-lookup".into(), "Inspect", r, cx));
             if let Ok(id) = Uuid::parse_str(&input) {
-                bar = bar.child(self.inspect_button(
+                bar = bar.child(self.route_btn(
                     "imd-lookup-goal".into(),
                     "Inspect Goal",
                     ImdRoute::Goal(id),
@@ -1747,1696 +2285,1059 @@ impl ImdPanelView {
                 ));
             }
         } else {
-            bar = bar.child(btn("imd-lookup", "Inspect", Btn::Ghost, true, |_, _, _| {}));
+            bar = bar.child(Btn::of(
+                "imd-lookup",
+                "Inspect",
+                Btn::Ghost,
+                true,
+                |_, _, _| {},
+            ));
         }
-        let mut body = col()
-            .child(section_heading_sm("Find a seat, wallet, job or goal"))
-            .child(bar)
-            .child(quiet_value(
-                "Use a #seat, 0x address, job or goal UUID, or an explorer.imd.fun link.",
+        let hint = "Use a #seat, 0x address, job or goal UUID, or an explorer.imd.fun link.";
+        let mut body = UiSurface::col()
+            .child(UiSurface::section_header(
+                "Find a seat, wallet, job or goal",
+                Some(hint.into()),
                 cx,
-            ));
-        let (Some(page), Some(route)) = (self.ui.page(), &self.ui.current_route) else {
-            return body.child(empty_state_card(
-                "imd-no-page",
-                "No results saved for this view",
-                "Refresh when connected to IMD, or inspect a saved wallet or seat.",
-                None,
-                cx,
-            ));
+            ))
+            .child(bar);
+        let (Some(page), Some(route)) = (self.ui.page().cloned(), self.ui.route.clone()) else {
+            let msg = "Refresh when connected to IMD, or inspect a saved wallet or seat.";
+            return body.child(
+                EmptyState::new("imd-no-page", "No results saved for this view", msg).render(cx),
+            );
         };
-        let mut actions = wrap_bar().child(btn(
+        let chat = Btn::of(
             "imd-chat",
             "Draft in Chat",
             Btn::Ghost,
-            self.break_mode != BreakUiMode::Normal,
+            self.mode != BreakUiMode::Normal,
             cx.listener(|v, _, w, cx| v.draft_chat(w, cx)),
-        ));
-        if let Some(raw) = watch_value(route) {
-            let existing = watched(s, route).cloned();
-            let title = if existing.is_some() {
-                "Watching ✓"
-            } else {
-                "Add to Watchlist"
-            };
-            actions = actions.child(btn(
-                "imd-watch-current",
-                title,
-                Btn::Ghost,
-                self.watch_disabled(s),
-                cx.listener(move |v, _, _, cx| v.watch(raw.clone(), None, existing.clone(), cx)),
+        );
+        let mut act = ActionBar::new("imd-explorer-act").secondary(chat);
+        let raw = match &route {
+            ImdRoute::Wallet(a) => Some(a.clone()),
+            ImdRoute::Worker(n) => Some(format!("#{n}")),
+            _ => None,
+        };
+        if let Some(raw) = raw {
+            let ex = watched(s, &route).cloned();
+            let l = pick(ex.is_some(), "Watching ✓", "Add to Watchlist");
+            act = act.secondary(self.bg(
+                ("imd-watch-current", l, self.watch_dis(s)),
+                move |v, cx| v.watch(raw.clone(), None, ex.clone(), cx),
+                cx,
             ));
         }
         body = body
-            .child(selectable_text("imd-summary", page.summary.clone(), cx))
-            .child(actions);
-        for (index, sec) in page.sections.iter().enumerate() {
-            body = body.child(self.page_section(index, sec, i, cx));
-        }
-        body
+            .child(UiSurface::selectable_text(
+                "imd-summary",
+                page.summary.clone(),
+                cx,
+            ))
+            .child(act.render(cx));
+        page.sections.iter().enumerate().fold(body, |b, (ix, sec)| {
+            b.child(self.page_section(ix, sec, w, cx))
+        })
     }
 
     fn page_section(
         &self,
-        index: usize,
+        ix: usize,
         sec: &ImdPageSection,
-        i: &Inputs,
-        cx: &Cx,
+        w: &mut Window,
+        cx: &mut Cx,
     ) -> Stateful<Div> {
         let mut card =
-            card_box(("imd-page", index), cx).child(section_heading_sm(sec.title.clone()));
-        if let Some(headline) = &sec.headline {
-            card = card.child(selectable_text(
-                format!("imd-headline-{index}"),
-                headline.clone(),
+            UiSurface::card(("imd-page", ix), cx).child(UiSurface::heading_sm(sec.title.clone()));
+        if let Some(h) = &sec.headline {
+            card = card.child(UiSurface::selectable_text(
+                format!("imd-headline-{ix}"),
+                h.clone(),
                 cx,
             ));
         }
         if let Some(p) = &sec.progress {
             let pct = (u128::from(p.accepted) * 100 / u128::from(p.total.max(1))).min(100) as u64;
-            card = card
-                .child(quiet_value(
-                    format!("{} of {} {}", p.accepted, p.total, p.unit),
-                    cx,
-                ))
-                .child(progress_bar(pct, cx));
+            let lbl = format!("{} of {} {}", p.accepted, p.total, p.unit);
+            card = card.child(UiSurface::quiet(lbl, cx)).child(MeterCard::bar(
+                pct,
+                NoticeTone::InfoBlue,
+                cx,
+            ));
         }
         if !sec.facts.is_empty() {
-            let rows = sec.facts.iter().enumerate().map(|(n, fact)| {
-                let id = format!("imd-fact-{index}-{n}");
-                if fact.copyable {
-                    address_line(
-                        &id,
-                        &fact.label,
-                        &fact.value,
-                        self.break_mode != BreakUiMode::Normal,
-                        cx,
-                    )
-                    .into_any_element()
+            let dis = self.mode != BreakUiMode::Normal;
+            let rows = sec.facts.iter().enumerate().map(|(n, f)| {
+                if f.copyable {
+                    copy_row(&format!("imd-fact-{ix}-{n}"), &f.label, &f.value, dis, cx)
                 } else {
-                    kv_sub(fact.label.clone(), "", fact.value.clone(), cx)
+                    Row::kv_sub(f.label.clone(), "", f.value.clone(), cx)
                 }
             });
-            card = card.child(grouped_rows(("imd-facts", index), rows, cx));
+            card = card.child(UiSurface::group_rows(("imd-facts", ix), rows, cx));
         }
         if sec.rows.is_empty() {
-            if let Some(empty) = &sec.empty_text {
-                card = card.child(quiet_value(empty.clone(), cx));
+            if let Some(e) = &sec.empty_text {
+                card = card.child(UiSurface::quiet(e.clone(), cx));
             }
-        } else if let Some(filter) = i.page_filters.get(&index) {
-            let query = value(filter, cx).to_lowercase();
-            if filter_visible(sec.rows.len(), &query) {
-                card = card.child(Input::new(filter).aria_label("Filter results"));
-            }
+        } else {
+            let key = PF_IDS.get(ix).copied().unwrap_or("imd-pf-11");
+            let (q, flt) = search_box(
+                key,
+                "Filter these results",
+                sec.rows.len(),
+                self.ui.search_gen,
+                w,
+                cx,
+            );
             let rows = sec
                 .rows
                 .iter()
                 .enumerate()
-                .filter_map(|(n, r)| {
-                    matches_filter(&query, &[&r.title, &r.detail, &r.status]).then_some(n)
-                })
+                .filter_map(|(n, r)| has_q(&q, &[&r.title, &r.detail, &r.status]).then_some(n))
                 .collect();
-            card = card.child(list(
-                format!("imd-page-rows-{index}"),
+            let list = vlist(
+                format!("imd-page-rows-{ix}"),
                 rows,
                 76.,
                 cx,
-                move |v, n, cx| v.page_row(index, n, cx),
-            ));
+                move |v, n, cx| v.page_row(ix, n, cx),
+            );
+            card = card.children(flt).child(list);
         }
-        if let Some(footer) = &sec.footer {
-            card = card.child(quiet_value(footer.clone(), cx));
-        }
-        card
+        card.when_some(sec.footer.as_ref(), |c, f| {
+            c.child(UiSurface::quiet(f.clone(), cx))
+        })
     }
 
-    fn page_row(&self, index: usize, n: usize, cx: &Cx) -> Option<AnyElement> {
-        let row = self.ui.page()?.sections.get(index)?.rows.get(n)?;
-        let s = self.ui.snapshot.as_ref()?;
-        let id = format!("imd-page-{index}-{n}");
-        let mut actions = wrap_bar().w_auto();
-        if let Some(target) = &row.target {
-            if matches!(self.ui.current_route, Some(ImdRoute::Wallet(_)))
-                && let ImdRoute::Worker(seat) = target
+    fn page_row(&self, ix: usize, n: usize, cx: &Cx) -> Option<AnyElement> {
+        let row = self.ui.page()?.sections.get(ix)?.rows.get(n)?;
+        let s = self.ui.snap.as_ref()?;
+        let id = format!("imd-page-{ix}-{n}");
+        let mut acts = UiSurface::row_wrap();
+        if let Some(tgt) = &row.target {
+            if matches!(self.ui.route, Some(ImdRoute::Wallet(_)))
+                && let ImdRoute::Worker(seat) = tgt
             {
-                let raw = format!("#{seat}");
-                let pinned = watched(s, target).is_some();
-                actions = actions.child(btn(
-                    format!("{id}-pin"),
-                    if pinned { "Pinned" } else { "Pin Seat" },
-                    Btn::Ghost,
-                    pinned || self.watch_disabled(s),
-                    cx.listener(move |v, _, _, cx| v.watch(raw.clone(), None, None, cx)),
-                ));
+                let (raw, pin) = (format!("#{seat}"), watched(s, tgt).is_some());
+                let lbl = pick(pin, "Pinned", "Pin Seat");
+                let b = self.bg(
+                    (format!("{id}-pin"), lbl, pin || self.watch_dis(s)),
+                    move |v, cx| v.watch(raw.clone(), None, None, cx),
+                    cx,
+                );
+                acts = acts.child(b);
             }
-            actions = actions.child(self.inspect_button(
-                format!("{id}-inspect"),
-                "Inspect",
-                target.clone(),
-                cx,
-            ));
+            acts = acts.child(self.route_btn(format!("{id}-inspect"), "Inspect", tgt.clone(), cx));
         }
         if let Some(copy) = &row.copy_value {
-            actions = actions.child(copy_button(
+            let lbl = row.copy_label.clone().unwrap_or_else(|| "Copy".into());
+            acts = acts.child(CopySecretButton::labeled(
                 format!("{id}-copy"),
-                row.copy_label.clone().unwrap_or_else(|| "Copy".into()),
+                lbl,
                 copy.clone(),
-                self.break_mode != BreakUiMode::Normal,
+                self.mode != BreakUiMode::Normal,
             ));
         }
-        let detail = format!("{} · {}", row.status, row.detail);
-        Some(
-            vlist_row(
-                id,
-                76.,
-                cx.theme().border,
-                row.title.clone(),
-                Some(detail.into()),
-                actions,
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-}
-
-fn order_lock(s: &ImdServiceSnapshot, cx: &Cx) -> Option<Div> {
-    s.has_uncertain_orders.then(|| col()
-        .child(warning("A payment was interrupted. Permit2 changes are locked until you reconcile the uncertain orders.", cx))
-        .child(btn("imd-uncertain-orders", "Go to Activity → Mine", Btn::Primary, false,
-            cx.listener(|v, _, w, cx| v.mine(w, cx)))))
-}
-
-fn notes(id: &'static str, title: &'static str, lines: &[String], filter: &Field, cx: &Cx) -> Div {
-    let query = value(filter, cx).to_lowercase();
-    let mut body = col().child(section_heading_xs(title));
-    if filter_visible(lines.len(), &query) {
-        body = body.child(Input::new(filter).aria_label("Filter results"));
-    }
-    let rows: Vec<_> = lines
-        .iter()
-        .filter(|text| matches_filter(&query, &[text]))
-        .cloned()
-        .collect();
-    body.child(list(
-        id,
-        (0..rows.len()).collect(),
-        60.,
-        cx,
-        move |_, n, cx| {
-            Some(
-                vlist_row(
-                    format!("{id}-{n}"),
-                    60.,
-                    cx.theme().border,
-                    rows.get(n)?.clone(),
-                    None,
-                    div(),
-                    cx,
-                )
-                .into_any_element(),
-            )
-        },
-    ))
-}
-
-impl ImdPanelView {
-    fn edit_draft(&mut self) {
-        if self.ui.tracking_draft {
-            self.paid_slot.cancel();
-            self.ui.tracking_draft = false;
-            self.ui.pending_presence = None;
-        }
-        self.ui.draft_check = None;
-        self.ui.remote_preflight = None;
-        self.ui.prepared_quote = None;
-        self.ui.confirm_browser_handoff = false;
-        self.ui.active_proposal_id = None;
-        self.ui.request_mainnet_opt_in = false;
-    }
-
-    fn review(&mut self, proposal: &ImdRequestProposal, w: &mut Window, cx: &mut Cx) {
-        if self.busy() || !self.live(cx) || proposal.state != ImdProposalState::Prepared {
-            return;
-        }
-        let Some(&(kind, _)) = OUTPUTS
-            .iter()
-            .find(|(kind, _)| *kind == proposal.output_kind)
-        else {
-            self.ui
-                .notices
-                .fail("This proposal uses an unsupported output format.");
-            cx.notify();
-            return;
-        };
-        let steps = proposal.goal_bounds.as_ref().map_or(4, |b| b.max_steps);
-        if !(1..=CLOAK_TESTED_MAX_GOAL_STEPS).contains(&steps)
-            || proposal
-                .goal_bounds
-                .as_ref()
-                .is_some_and(|b| b.allow_purchased_child_jobs)
-            || proposal.brief.chars().count() > 8_000
-            || proposal
-                .public_source_url
-                .as_ref()
-                .is_some_and(|url| url.chars().count() > 1_024 || url.contains(['\n', '\r']))
-        {
-            self.ui.notices.fail("This proposal exceeds the supported request limits. Ask the agent for a new proposal.");
-            cx.notify();
-            return;
-        }
-        self.edit_draft();
-        let Some(i) = &mut self.ui.inputs else { return };
-        i.set_draft(proposal, w, cx);
-        self.ui.output_kind = kind;
-        self.ui.goal_steps = steps;
-        self.ui.active_proposal_id = Some(proposal.proposal_id.clone());
-        self.check_draft(cx);
-    }
-
-    fn dismiss(&mut self, id: String, cx: &mut Cx) {
-        if self.busy() {
-            return;
-        }
-        if self.ui.active_proposal_id.as_ref() == Some(&id) {
-            self.edit_draft();
-        }
-        self.local(
-            Lane::Paid,
+        Some(vrow(
+            id,
+            76.,
+            row.title.clone(),
+            Some(format!("{} · {}", row.status, row.detail).into()),
+            acts,
             cx,
-            move |svc| svc.imd_dismiss_proposal(&id, "Dismissed by owner"),
-            |v, proposals, _| {
-                if let Some(s) = &mut v.ui.snapshot {
-                    s.proposals = proposals;
-                }
-                v.ui.notices.succeed("Proposal dismissed.");
-            },
-        );
+        ))
     }
 
-    fn check_draft(&mut self, cx: &mut Cx) {
-        if self.busy() {
-            return;
-        }
-        let Some(i) = &self.ui.inputs else { return };
-        let brief = i.brief.read(cx).value().to_string();
-        let source = value(&i.source, cx);
-        let kind = self.ui.output_kind;
-        self.ui.notices.clear();
-        self.ui.draft_check = None;
-        self.ui.confirm_browser_handoff = false;
-        self.ui.remote_preflight = None;
-        self.ui.prepared_quote = None;
-        self.ui.tracking_draft = true;
-        self.local(
-            Lane::Paid,
-            cx,
-            move |svc| {
-                svc.imd_check_draft_disclosure(
-                    kind,
-                    &brief,
-                    (!source.is_empty()).then_some(source.as_str()),
-                )
-            },
-            |v, check, _| {
-                v.ui.tracking_draft = false;
-                v.ui.draft_check = Some(check);
-            },
-        );
-    }
-
-    fn handoff(&mut self, cx: &mut Cx) {
-        if !self.live(cx) || !std::mem::take(&mut self.ui.confirm_browser_handoff) {
-            return;
-        }
-        if let Some(check) = &self.ui.draft_check
-            && check.disclosure_scan.passed
-            && self
-                .service
-                .snapshot()
-                .is_ok_and(|s| WorkPosture::from_snapshot(&s).links_allowed())
-        {
-            let handoff_url = &check.browser_handoff_url;
-            cx.open_url(handoff_url);
-        }
-        cx.notify();
-    }
-
-    fn steps(&self) -> Option<u32> {
-        (self.ui.output_kind == "research_goal").then_some(self.ui.goal_steps)
-    }
-
-    fn preflight(&mut self, cx: &mut Cx) {
-        if !self.online() || self.busy() {
-            return;
-        }
-        let (Some(check), Some(i)) = (&self.ui.draft_check, &self.ui.inputs) else {
-            return;
-        };
-        if !check.disclosure_scan.passed {
-            return;
-        }
-        let input = ImdPreflightInput {
-            output_kind: self.ui.output_kind.into(),
-            brief: i.brief.read(cx).value().to_string(),
-            public_source_url: check.public_source_url.clone(),
-            draft_check_token: check.draft_check_token.clone(),
-            requested_goal_steps: self.steps(),
-            via_tor: self.via_tor,
-        };
-        self.ui.remote_preflight = None;
-        self.ui.prepared_quote = None;
-        self.ui.confirm_browser_handoff = false;
-        self.ui.tracking_draft = true;
-        let service = self.service.clone();
-        self.run(
-            Lane::Paid,
-            None,
-            cx,
-            async move { service.imd_run_remote_preflight(input).await },
-            |v, result, _| {
-                v.ui.tracking_draft = false;
-                v.ui.remote_preflight = result.ok();
-            },
-        );
-    }
-
-    fn can_quote(&self, s: &ImdServiceSnapshot) -> bool {
-        self.online()
-            && !self.busy()
-            && payer(s).is_some()
-            && policy_ready(s)
-            && s.wallet_load_error.is_none()
-            && s.journal_load_error.is_none()
-            && !s.has_uncertain_orders
-            && (!mainnet_opt_in_needed(s) || self.ui.request_mainnet_opt_in)
-            && self
-                .ui
-                .draft_check
-                .as_ref()
-                .is_some_and(|d| d.disclosure_scan.passed)
-            && self.ui.remote_preflight.as_ref().is_some_and(|p| {
-                p.blockers.is_empty()
-                    && !p.proposes_purchased_child_jobs
-                    && p.kind == self.ui.output_kind
-                    && !p.normalized_input_hash.is_empty()
-            })
-    }
-
-    fn quote(&mut self, cx: &mut Cx) {
-        let (Some(s), Some(i), Some(check), Some(pre)) = (
-            &self.ui.snapshot,
-            &self.ui.inputs,
-            &self.ui.draft_check,
-            &self.ui.remote_preflight,
-        ) else {
-            return;
-        };
-        if !self.can_quote(s) {
-            return;
-        }
-        let input = ImdQuoteInput {
-            output_kind: self.ui.output_kind.into(),
-            brief: i.brief.read(cx).value().to_string(),
-            public_source_url: check.public_source_url.clone(),
-            normalized_input_hash: pre.normalized_input_hash.clone(),
-            requested_goal_steps: self.steps(),
-            mainnet_opt_in: self.ui.request_mainnet_opt_in,
-            via_tor: self.via_tor,
-        };
-        self.ui.prepared_quote = None;
-        self.ui.tracking_draft = true;
-        let service = self.service.clone();
-        self.run(
-            Lane::Paid,
-            None,
-            cx,
-            async move { service.imd_request_paid_quote(input).await },
-            |v, result, _| {
-                v.ui.tracking_draft = false;
-                v.ui.prepared_quote = result.ok();
-            },
-        );
-    }
-
-    fn presence(
-        &mut self,
-        lane: Lane,
-        reason: String,
-        cx: &mut Cx,
-        approved: impl FnOnce(&mut Self, PresenceEvidence, &mut Cx) + 'static,
-    ) {
-        if !self.online() || self.busy() || !self.live(cx) {
-            return;
-        }
-        let service = self.service.clone();
-        let generation = self.posture.service_generation;
-        self.ui.pending_presence = Some(lane);
-        self.ui.tracking_draft = lane == Lane::Paid;
-        self.run(
-            lane,
-            None,
-            cx,
-            async move {
-                service
-                    .request_owner_presence_async(reason, generation)
-                    .recv()
-                    .await
-                    .map_err(|_| {
-                        ServiceError::Runtime("System confirmation was interrupted.".into())
-                    })?
-            },
-            move |v, result, cx| {
-                if v.ui.pending_presence.take() != Some(lane) {
-                    return;
-                }
-                v.ui.tracking_draft = false;
-                if let Ok(evidence) = result
-                    && v.online()
-                    && v.live(cx)
-                {
-                    approved(v, evidence, cx);
-                }
-            },
-        );
-    }
-
-    fn shortfalls(&self, quote: &ImdPreparedQuote) -> Vec<&'static str> {
-        let mut issues = Vec::new();
-        if self.ui.contract_unsupported {
-            issues.push("This wallet is a contract. IMD requires an EOA or EIP-7702 account.");
-        } else if let Some(status) = &self.ui.onchain_status {
-            let total = &quote.review.amount_atomic;
-            if !status
-                .payer_address
-                .eq_ignore_ascii_case(&quote.review.payer)
-            {
-                issues.push("Refresh balances for the wallet named in the quote.");
-            }
-            if imd_compare_atomic(&status.token_balance_atomic, total).is_lt() {
-                issues.push("The IMD balance is below the quoted amount.");
-            }
-            if imd_compare_atomic(&status.permit2_allowance_atomic, total).is_lt() {
-                issues.push("The Permit2 allowance is below the quoted amount.");
-            }
-            if !status.has_minimum_gas {
-                issues.push("Add ETH for gas before paying.");
-            }
-            if status.unlimited_allowance_detected {
-                issues.push("Revoke the unlimited allowance and set a bounded amount.");
-            }
-        } else {
-            issues.push("Refresh balances to check the payer, IMD, gas and Permit2 allowance.");
-        }
-        issues
-    }
-
-    fn can_pay(&self, s: &ImdServiceSnapshot, q: &ImdPreparedQuote) -> bool {
-        self.can_quote(s)
-            && quote_seconds(q) > 0
-            && self.shortfalls(q).is_empty()
-            && q.review.chain_id == IMD_MAINNET_CHAIN_ID
-            && q.review
-                .token_address
-                .eq_ignore_ascii_case(IMD_MAINNET_TOKEN)
-            && payer(s).is_some_and(|p| p.eq_ignore_ascii_case(&q.review.payer))
-            && self
-                .ui
-                .remote_preflight
-                .as_ref()
-                .is_some_and(|pre| pre.normalized_input_hash == q.review.normalized_input_hash)
-    }
-
-    fn approve_quote(&mut self, cx: &mut Cx) {
-        let (Some(s), Some(q), Some(i)) =
-            (&self.ui.snapshot, &self.ui.prepared_quote, &self.ui.inputs)
-        else {
-            return;
-        };
-        if !self.can_pay(s, q) {
-            return;
-        }
-        let reason = format!(
-            "Pay {} on Ethereum Mainnet to {} for IMD order {}.",
-            imd(&q.review.amount_atomic),
-            q.review.pay_to,
-            q.order_id
-        );
-        let input = ImdSubmitQuoteInput {
-            prepared: q.clone(),
-            expected_reviewed_payload_hash: q.reviewed_payload_hash.clone(),
-            mainnet_opt_in: self.ui.request_mainnet_opt_in,
-            proposal_id: self.ui.active_proposal_id.clone(),
-            via_tor: self.via_tor,
-            rpc_url_override: i.rpc_url(cx),
-            expected_service_generation: s.service_generation,
-            expected_policy_epoch: s.policy_epoch,
-        };
-        self.presence(Lane::Paid, reason, cx, move |v, evidence, cx| {
-            let (Some(s), Some(q)) = (&v.ui.snapshot, &v.ui.prepared_quote) else {
-                return;
-            };
-            if q != &input.prepared || !v.can_pay(s, q) {
-                v.ui.notices
-                    .fail("The quote expired or changed. Request a fresh quote.");
-                v.ui.prepared_quote = None;
-                return;
-            }
-            v.ui.submitting = true;
-            let service = v.service.clone();
-            v.run(
-                Lane::Paid,
-                None,
-                cx,
-                async move { service.imd_submit_approved_quote(input, &evidence).await },
-                |v, result, cx| {
-                    v.ui.submitting = false;
-                    v.ui.prepared_quote = None;
-                    v.ui.request_mainnet_opt_in = false;
-                    v.ui.onchain_status = None;
-                    if let Ok(order) = result {
-                        v.ui.notices.succeed(order_status(&order));
-                        v.ui.active_proposal_id = None;
-                        v.ui.remote_preflight = None;
-                    }
-                    v.reload(false, cx);
-                },
-            );
-        });
-    }
-
-    fn proposals(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let query = value(&i.proposal_filter, cx).to_lowercase();
-        let pending: Vec<_> = s
+    fn proposals(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let pend: Vec<_> = s
             .proposals
             .iter()
             .enumerate()
             .filter(|(_, p)| p.state == ImdProposalState::Prepared)
             .collect();
-        if pending.is_empty() {
-            return col();
+        if pend.is_empty() {
+            return UiSurface::col();
         }
-        let mut body = col().child(section_heading_sm("Pending agent proposals"));
-        if filter_visible(pending.len(), &query) {
-            body = body.child(Input::new(&i.proposal_filter).aria_label("Filter proposals"));
-        }
-        let rows = pending
-            .into_iter()
-            .filter_map(|(n, p)| {
-                matches_filter(&query, &[&p.brief, &p.output_kind, &p.created_at]).then_some(n)
+        let (q, flt) = search_box(
+            "imd-prop-flt",
+            "Filter proposals",
+            pend.len(),
+            self.ui.search_gen,
+            w,
+            cx,
+        );
+        let rows = pend
+            .iter()
+            .filter_map(|&(n, p)| {
+                has_q(&q, &[&p.brief, &p.output_kind, &p.created_at]).then_some(n)
             })
             .collect();
-        body.child(list("imd-proposals", rows, 76., cx, |v, n, cx| {
-            let p = v.ui.snapshot.as_ref()?.proposals.get(n)?.clone();
-            let id = p.proposal_id.clone();
-            let title = format!("{} · {}", p.output_kind, p.created_at);
-            let brief = end_truncate(&p.brief, 160);
-            let actions = wrap_bar()
-                .w_auto()
-                .child(btn(
-                    ("imd-review", n),
-                    "Review",
-                    Btn::Primary,
-                    v.busy(),
-                    cx.listener(move |v, _, w, cx| v.review(&p, w, cx)),
-                ))
-                .child(btn(
-                    ("imd-dismiss", n),
-                    "Dismiss",
-                    Btn::Ghost,
-                    v.busy(),
-                    cx.listener(move |v, _, _, cx| v.dismiss(id.clone(), cx)),
-                ));
-            Some(
-                vlist_row(
-                    ("imd-proposal", n),
-                    76.,
-                    cx.theme().border,
-                    title,
-                    Some(brief.into()),
-                    actions,
-                    cx,
-                )
-                .into_any_element(),
-            )
-        }))
+        let list = vlist("imd-proposals", rows, 76., cx, |v, n, cx| {
+            let p = v.ui.snap.as_ref()?.proposals.get(n)?.clone();
+            let (ttl, brief, id) = (
+                format!("{} · {}", p.output_kind, p.created_at),
+                Format::end_truncate(&p.brief, 160),
+                p.proposal_id.clone(),
+            );
+            let rev = Btn::primary(
+                ("imd-review", n),
+                "Review",
+                v.busy(),
+                cx.listener(move |v, _, w, cx| v.review(&p, w, cx)),
+            );
+            let dis = v.bg(
+                (("imd-dismiss", n), "Dismiss", v.busy()),
+                move |v, cx| v.dismiss(id.clone(), cx),
+                cx,
+            );
+            Some(vrow(
+                ("imd-proposal", n),
+                76.,
+                ttl,
+                Some(brief.into()),
+                Btn::pair(rev, dis),
+                cx,
+            ))
+        });
+        UiSurface::col()
+            .child(UiSurface::heading_sm("Pending agent proposals"))
+            .children(flt)
+            .child(list)
     }
 
-    fn request(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let frozen = self.break_mode != BreakUiMode::Normal || self.ui.submitting;
-        let weak = cx.weak_entity();
-        let mut composer = card_box("imd-compose", cx).child(section_heading_sm("Request output"));
-        if frozen {
-            let title = OUTPUTS
-                .iter()
-                .find(|(kind, _)| *kind == self.ui.output_kind)
-                .map_or(self.ui.output_kind, |(_, title)| *title);
-            composer = composer.child(quiet_value(title, cx));
+    fn request(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::col();
+        };
+        let frozen = self.mode != BreakUiMode::Normal || self.ui.submitting;
+        let url = i.get(F::Source, cx);
+        let (bad_url, empty_b) = (
+            !url.is_empty() && !url.starts_with("https://"),
+            i.brief.read(cx).value().trim().is_empty(),
+        );
+        let klbl = OUTPUTS
+            .iter()
+            .find(|(k, _)| *k == self.ui.kind)
+            .map_or(self.ui.kind, |(_, t)| *t);
+        let kind_el: AnyElement = if frozen {
+            UiSurface::quiet(klbl, cx).into_any_element()
         } else {
-            composer = composer.child(choice_strip(
+            SectionTabs::view_choices(
                 "imd-kind",
                 OUTPUTS,
-                self.ui.output_kind,
-                move |kind, _, cx| {
-                    let _ = weak.update(cx, |v, cx| {
-                        v.edit_draft();
-                        v.ui.output_kind = kind;
-                        cx.notify();
-                    });
-                },
-            ));
-        }
-        if self.ui.output_kind == "research_goal" {
-            let steps = [
-                (1, "1"),
-                (2, "2"),
-                (3, "3"),
-                (4, "4"),
-                (5, "5"),
-                (6, "6"),
-                (7, "7"),
-                (8, "8"),
-            ];
-            composer = composer.child(section_heading_xs("Maximum research steps"))
-                .when(!frozen, |el| el.child(choice_set("imd-steps", &steps, self.ui.goal_steps, |v, steps, cx| {
+                self.ui.kind,
+                |v: &mut Self, k, cx| {
                     v.edit_draft();
-                    v.ui.goal_steps = steps.clamp(1, CLOAK_TESTED_MAX_GOAL_STEPS);
+                    v.ui.kind = k;
                     cx.notify();
-                }, cx)))
-                .child(quiet_value("Purchased child jobs, schedules, claims and deployments are disabled in Cloak v1.", cx));
-        }
-        let url = value(&i.source, cx);
-        let invalid_url = !url.is_empty() && !url.starts_with("https://");
-        composer = composer
-            .child(field_row("Public source URL (optional)", &i.source, frozen))
-            .when(invalid_url, |el| {
-                el.child(quiet_value(
-                    "Use a public https:// URL without credentials.",
-                    cx,
-                ))
-            })
-            .child(section_heading_xs("Request brief · up to 8,000 characters"))
-            .child(
-                Textarea::new(&i.brief)
-                    .aria_label("Request brief")
-                    .h(px(128.))
-                    .disabled(frozen),
+                },
+                cx,
             )
-            .child(btn(
+            .into_any_element()
+        };
+        let disc = self.bp(
+            (
                 "imd-disclosure",
                 "Run Disclosure Check",
-                Btn::Primary,
-                self.busy() || invalid_url || i.brief.read(cx).value().trim().is_empty(),
-                cx.listener(|v, _, _, cx| v.check_draft(cx)),
-            ));
-        let mut body = col()
-            .children(order_lock(s, cx))
-            .child(self.proposals(s, i, cx))
-            .when(self.ui.active_proposal_id.is_some(), |el| {
-                el.child(quiet_value(
-                    "Reviewing an agent proposal. Editing it creates a separate request.",
+                self.busy() || bad_url || empty_b,
+            ),
+            Self::check_draft,
+            cx,
+        );
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::col();
+        };
+        let u_sub = pick(
+            bad_url,
+            "Use a public https:// URL without credentials.",
+            "",
+        );
+        let mut comp = FormPageBuilder::new("imd-compose-wrap")
+            .section("imd-compose", "Request output", cx)
+            .sub("Output format", "", kind_el, cx);
+        if self.ui.kind == "research_goal" {
+            let note =
+                "Purchased child jobs, schedules, claims and deployments are disabled in Cloak v1.";
+            comp = if frozen {
+                comp.kv(
+                    "Maximum research steps",
+                    note,
+                    self.ui.steps.to_string(),
                     cx,
-                ))
-            })
-            .child(composer);
-        if let Some(check) = &self.ui.draft_check {
-            let passed = check.disclosure_scan.passed;
-            let (tone, title) = if passed {
-                (NoticeTone::LiveGreen, "Disclosure check passed")
+                )
             } else {
-                (
-                    NoticeTone::SecurityOrange,
-                    "Disclosure blocked. Edit the brief or URL and check again.",
+                comp.view_choices(
+                    "Maximum research steps",
+                    note,
+                    ("imd-steps", STEPS, self.ui.steps),
+                    |v: &mut Self, n, cx| {
+                        v.edit_draft();
+                        v.ui.steps = n.clamp(1, CLOAK_TESTED_MAX_GOAL_STEPS);
+                        cx.notify();
+                    },
+                    cx,
                 )
             };
-            body = body.child(notice_banner(
-                tone,
-                title,
-                Some(check.boundary_notice.clone().into()),
+        }
+        let comp = comp
+            .input(
+                "Public source URL (optional)",
+                u_sub,
+                "imd-source-in",
+                &i[F::Source],
+                frozen,
+                cx,
+            )
+            .textarea(
+                "Request brief · up to 8,000 characters",
+                "",
+                ("imd-brief-in", 128., frozen),
+                &i.brief,
+                cx,
+            )
+            .action_bar(ActionBar::new("imd-compose-act").primary(disc), cx)
+            .finish(cx);
+        let mut body = UiSurface::col()
+            .children(self.order_lock(s, cx))
+            .child(self.proposals(s, w, cx));
+        if self.ui.proposal_id.is_some() {
+            body = body.child(UiSurface::quiet(
+                "Reviewing an agent proposal. Editing it creates a separate request.",
                 cx,
             ));
-            if !check.disclosure_scan.findings.is_empty() {
-                body = body.child(notes(
-                    "imd-findings",
-                    "Disclosure findings",
-                    &check.disclosure_scan.findings,
-                    &i.findings,
-                    cx,
-                ));
-            }
-            if passed {
-                let disabled = self.busy() || !self.posture.links_allowed();
-                body = body.child(btn(
+        }
+        body = body.child(comp);
+        if let Some(chk) = self.ui.draft_check.clone() {
+            let ok = chk.disclosure_scan.passed;
+            let tone = pick(ok, NoticeTone::LiveGreen, NoticeTone::SecurityOrange);
+            let ttl = pick(
+                ok,
+                "Disclosure check passed",
+                "Disclosure blocked. Edit the brief or URL and check again.",
+            );
+            let act = ok.then(|| {
+                let dis = self.busy() || !self.posture.links_allowed();
+                Btn::of(
                     "imd-open-explorer",
                     "Open on explorer.imd.fun ↗",
                     Btn::Ghost,
-                    disabled,
-                    cx.listener(|v, _, _, cx| {
-                        v.ui.confirm_browser_handoff = true;
-                        cx.notify();
-                    }),
-                ));
-                if self.ui.confirm_browser_handoff {
-                    body = body.child(external_confirm_bar(
-                        "imd-browser",
-                        "Open the IMD request page outside Cloak?",
-                        check.browser_handoff_url.clone(),
-                        (
-                            "imd-browser-cancel",
-                            cx.listener(|v, _, _, cx| {
-                                v.ui.confirm_browser_handoff = false;
-                                cx.notify();
-                            }),
-                        ),
-                        (
-                            "imd-browser-confirm",
-                            disabled,
-                            cx.listener(|v, _, _, cx| v.handoff(cx)),
-                        ),
-                        cx,
-                    ));
-                }
-            }
+                    dis,
+                    cx.listener(|v, _, w, cx| v.handoff(w, cx)),
+                )
+                .into_any_element()
+            });
+            body = body.child(
+                PostureBanner::new(tone, ttl)
+                    .body(chk.boundary_notice)
+                    .maybe_action(act)
+                    .render(cx),
+            );
+            let spec = (
+                "imd-findings",
+                "Disclosure findings",
+                "Filter disclosure findings",
+            );
+            body = body.children(notes_ui(
+                spec,
+                &chk.disclosure_scan.findings,
+                self.ui.search_gen,
+                w,
+                cx,
+            ));
         }
-        body.child(self.checkout(s, i, cx))
+        body.child(self.checkout(s, w, cx))
     }
 
-    fn checkout(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let checked = self
+    fn checkout(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let ok = self
             .ui
             .draft_check
             .as_ref()
             .is_some_and(|d| d.disclosure_scan.passed);
-        let mut card = card_box("imd-paid", cx)
-            .child(section_heading_sm("Paid request"))
-            .when(!s.has_uncertain_orders, |el| el.child(self.unblock(s, cx)))
-            .child(quiet_value(
-                "Preflight sends the checked brief and public URL to IMD. Payment requires a separate system confirmation.",
-                cx,
-            ))
-            .child(labeled_checkbox("imd-request-opt", "Allow Ethereum Mainnet IMD spend for this request",
-                self.ui.request_mainnet_opt_in, self.busy(), cx.listener(|v, on, _, cx| {
-                    v.ui.request_mainnet_opt_in = *on;
-                    v.ui.prepared_quote = None;
-                    cx.notify();
-                })))
-            .child(wrap_bar()
-                .child(btn("imd-preflight", "Check Preflight", Btn::Ghost, self.busy() || !self.online() || !checked,
-                    cx.listener(|v, _, _, cx| v.preflight(cx))))
-                .child(btn("imd-quote", "Request Quote", Btn::Primary, !self.can_quote(s),
-                    cx.listener(|v, _, _, cx| v.quote(cx)))));
-        if let Some(pre) = &self.ui.remote_preflight {
+        let pre_b = self.bg(
+            (
+                "imd-preflight",
+                "Check Preflight",
+                self.busy() || !self.online() || !ok,
+            ),
+            Self::preflight,
+            cx,
+        );
+        let q_b = self.bp(
+            ("imd-quote", "Request Quote", !self.can_quote(s)),
+            Self::quote,
+            cx,
+        );
+        let sub = concat!(
+            "Preflight sends the checked brief and public URL to IMD. ",
+            "Payment requires a separate system confirmation.",
+        );
+        let mut p =
+            FormPageBuilder::new("imd-paid-wrap").section_sub("imd-paid", "Paid request", sub, cx);
+        if !s.has_uncertain_orders {
+            p = p.row(self.unblock(s, cx));
+        }
+        let chk = (
+            "Mainnet confirmation",
+            "imd-request-opt",
+            "Allow Ethereum Mainnet IMD spend for this request",
+        );
+        p = add_check(
+            p,
+            chk,
+            (self.ui.req_opt_in, self.busy()),
+            |u, on| {
+                u.req_opt_in = on;
+                u.quote = None;
+            },
+            cx,
+        )
+        .action_bar(
+            ActionBar::new("imd-paid-act").secondary(pre_b).primary(q_b),
+            cx,
+        );
+        if let Some(pre) = self.ui.preflight.clone() {
             let ready = pre.blockers.is_empty()
                 && !pre.proposes_purchased_child_jobs
-                && pre.kind == self.ui.output_kind;
-            card = card.child(section_heading_xs(if ready {
-                "Preflight ready"
-            } else {
-                "Preflight blocked"
-            }));
-            if let Some(summary) = &pre.plan_summary {
-                card = card.child(selectable_text("imd-plan", summary.clone(), cx));
+                && pre.kind == self.ui.kind;
+            let st = pre
+                .effective_max_steps
+                .map_or_else(String::new, |n| format!("Up to {n} research steps"));
+            p = p.kv(
+                pick(ready, "Preflight ready", "Preflight blocked"),
+                st,
+                "",
+                cx,
+            );
+            if let Some(sum) = pre.plan_summary {
+                p = p.row(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .child(UiSurface::selectable_text("imd-plan", sum, cx)),
+                );
             }
-            if let Some(n) = pre.effective_max_steps {
-                card = card.child(quiet_value(format!("Up to {n} research steps"), cx));
-            }
-            if !pre.blockers.is_empty() {
-                card = card.child(notes(
-                    "imd-blockers",
-                    "Blockers",
-                    &pre.blockers,
-                    &i.blockers,
-                    cx,
-                ));
-            }
-            if !pre.suggestions.is_empty() {
-                card = card.child(notes(
-                    "imd-suggestions",
-                    "Suggestions",
-                    &pre.suggestions,
-                    &i.suggestions,
-                    cx,
-                ));
-            }
+            p = add_notes(
+                p,
+                ("imd-blockers", "Blockers", "Filter blockers"),
+                &pre.blockers,
+                self.ui.search_gen,
+                w,
+                cx,
+            );
+            p = add_notes(
+                p,
+                ("imd-suggestions", "Suggestions", "Filter suggestions"),
+                &pre.suggestions,
+                self.ui.search_gen,
+                w,
+                cx,
+            );
         }
-        let mut body = col().child(card);
-        if let Some(q) = &self.ui.prepared_quote {
-            body = body.child(self.quote_card(s, q, cx));
-        }
-        body
+        UiSurface::col()
+            .child(p.finish(cx))
+            .when_some(self.ui.quote.as_ref(), |el, q| {
+                el.child(self.quote_card(s, q, cx))
+            })
     }
 
-    fn quote_card(&self, s: &ImdServiceSnapshot, q: &ImdPreparedQuote, cx: &Cx) -> Div {
-        let preview = self.break_mode != BreakUiMode::Normal;
-        let r = &q.review;
-        let seconds = quote_seconds(q);
-        let mut card = card_box("imd-quote-review", cx)
-            .child(section_heading_sm(format!("Review payment · {}", imd(&r.amount_atomic))))
-            .child(quiet_value("Ethereum Mainnet (eip155:1)", cx))
-            .child(selectable_text("imd-action", format!("{} · Order {}", r.action, q.order_id), cx))
-            .child(address_line("imd-pay-to", "Recipient", &r.pay_to, preview, cx))
-            .when(!r.pay_to.eq_ignore_ascii_case(IMD_CANONICAL_PAY_TO), |el| {
-                el.child(warning("This recipient differs from the verified IMD treasury. Check the address before paying.", cx))
-            })
-            .child(address_line("imd-payer", "From", &r.payer, preview, cx))
-            .child(address_line("imd-quote-id", "Quote ID", &r.quote_id, preview, cx))
-            .child(address_line("imd-hash", "Reviewed payload hash", &q.reviewed_payload_hash, preview, cx));
-        if seconds == 0 {
-            card = card.child(warning(
+    fn quote_card(&self, s: &Snap, q: &ImdPreparedQuote, cx: &Cx) -> Stateful<Div> {
+        let (prev, r, secs) = (self.mode != BreakUiMode::Normal, &q.review, quote_secs(q));
+        let exp = if secs == 0 {
+            "Expired".into()
+        } else if prev {
+            "Preview quote · expires January 1, 2100".into()
+        } else {
+            format!("Expires in {secs} seconds")
+        };
+        let rows = [
+            ("imd-pay-to", "Recipient", r.pay_to.as_str()),
+            ("imd-payer", "From", r.payer.as_str()),
+            ("imd-quote-id", "Quote ID", r.quote_id.as_str()),
+            (
+                "imd-hash",
+                "Reviewed payload hash",
+                q.reviewed_payload_hash.as_str(),
+            ),
+        ]
+        .map(|(id, l, t)| copy_row(id, l, t, prev, cx));
+        let close = cx.listener(|v, _, _, cx| {
+            v.ui.quote = None;
+            cx.notify();
+        });
+        let ttl = format!("Review payment · {}", amt(&r.amount_atomic, "IMD"));
+        let mut sheet = ConfirmSheet::clear_sign("imd-quote-review", ttl, "imd-quote-close", close)
+            .subtitle(format!("Ethereum Mainnet (eip155:1) · {exp}"))
+            .extra(UiSurface::selectable_text(
+                "imd-action",
+                format!("{} · Order {}", r.action, q.order_id),
+                cx,
+            ))
+            .extra(UiSurface::group_rows("imd-quote-details", rows, cx));
+        if !r.pay_to.eq_ignore_ascii_case(IMD_CANONICAL_PAY_TO) {
+            let m = "This recipient differs from the verified IMD treasury. Check the address before paying.";
+            sheet = sheet.warning(NoticeTone::SecurityOrange, m, None);
+        }
+        if secs == 0 {
+            sheet = sheet.extra(warn(
                 "Quote expired. Request a fresh quote to continue.",
                 cx,
             ));
-        } else if preview {
-            card = card.child(quiet_value("Preview quote · expires January 1, 2100", cx));
-        } else {
-            card = card.child(quiet_value(format!("Expires in {seconds} seconds"), cx));
         }
-        let shortfalls = self.shortfalls(q);
-        if !shortfalls.is_empty() {
-            for issue in shortfalls {
-                card = card.child(warning(issue, cx));
-            }
-            card = card.child(wrap_bar().child(self.balance_button(cx)).child(btn(
-                "imd-quote-wallet",
-                "Open Wallet & Settings",
-                Btn::Ghost,
-                false,
-                cx.listener(|v, _, _, cx| v.section(ImdSection::Settings, cx)),
-            )));
+        let issues = self.shortfalls(q);
+        for issue in &issues {
+            sheet = sheet.extra(warn(*issue, cx));
         }
-        col().child(card.child(btn(
-            "imd-pay",
-            "Approve & Pay",
-            Btn::Primary,
-            !self.can_pay(s, q),
-            cx.listener(|v, _, _, cx| v.approve_quote(cx)),
-        )))
-    }
-}
-
-fn payment_text(track: &Payment) -> (String, Option<&str>) {
-    match track {
-        Payment::NotRequired => ("Not required".into(), None),
-        Payment::Quoted => ("Quoted".into(), None),
-        Payment::SignedPending => ("Signed, pending confirmation".into(), None),
-        Payment::Confirmed { tx_hash, .. } => ("Confirmed".into(), tx_hash.as_deref()),
-        Payment::Refunded { tx_hash } => ("Refunded".into(), tx_hash.as_deref()),
-        Payment::Uncertain { reason } => (format!("Uncertain · {reason}"), None),
-        Payment::Failed { reason } => (format!("Failed · {reason}"), None),
-    }
-}
-
-fn admission_text(track: &Admission) -> String {
-    match track {
-        Admission::NotSubmitted => "Not submitted".into(),
-        Admission::Pending => "Pending".into(),
-        Admission::Expired => "Expired".into(),
-        Admission::Accepted { job_id, goal_id } => {
-            let mut text = "Accepted".to_owned();
-            if let Some(id) = job_id {
-                text.push_str(&format!(" · Job {id}"));
-            }
-            if let Some(id) = goal_id {
-                text.push_str(&format!(" · Goal {id}"));
-            }
-            text
-        }
-        Admission::RefusedAfterPayment {
-            reason,
-            refund_status,
-        } => {
-            format!("Refused after payment · Refund {refund_status} · {reason}")
-        }
-    }
-}
-
-fn order_status(o: &Order) -> String {
-    format!(
-        "Order {} · Payment {} · Admission {}",
-        o.order_id.as_deref().unwrap_or(&o.operation_id),
-        payment_text(&o.payment_track).0,
-        admission_text(&o.admission_track)
-    )
-}
-
-fn fully_settled_terminal(o: &Order) -> bool {
-    matches!(o.payment_track, Payment::Refunded { .. })
-        || (matches!(o.payment_track, Payment::Confirmed { .. })
-            && matches!(&o.admission_track, Admission::Accepted { job_id, goal_id } if job_id.is_some() || goal_id.is_some()))
-}
-
-impl ImdOrderFilter {
-    fn includes(self, o: &Order) -> bool {
-        match self {
-            Self::All => true,
-            Self::ActionNeeded => {
-                !fully_settled_terminal(o)
-                    && (matches!(
-                        o.payment_track,
-                        Payment::SignedPending
-                            | Payment::Uncertain { .. }
-                            | Payment::Confirmed { .. }
-                            | Payment::Failed { .. }
-                    ) || matches!(o.admission_track, Admission::RefusedAfterPayment { .. }))
-            }
-            Self::Active => {
-                matches!(o.payment_track, Payment::Quoted | Payment::SignedPending)
-                    || matches!(o.admission_track, Admission::Pending)
-            }
-            Self::Settled => {
-                matches!(
-                    o.payment_track,
-                    Payment::Confirmed { .. } | Payment::Refunded { .. }
-                ) || matches!(o.admission_track, Admission::Accepted { .. })
-            }
-        }
-    }
-}
-
-impl ImdPanelView {
-    fn recover(&mut self, cx: &mut Cx) {
-        if !self.online() || self.busy() {
-            return;
-        }
-        let via = self.via_tor;
-        let svc = self.service.clone();
-        self.run(
-            Lane::Paid,
-            None,
+        let pay = self.bp(
+            ("imd-pay", "Approve & Pay", !self.can_pay(s, q)),
+            Self::approve_quote,
             cx,
-            async move { svc.imd_recover_orders_by_payer(via).await },
-            |v, result, cx| {
-                if let Ok(n) = result {
-                    v.ui.notices
-                        .succeed(format!("Recovered {}.", human_plural(n, "order", "orders")));
-                }
-                v.reload(false, cx);
-            },
         );
-    }
-
-    fn reconcile(&mut self, operation: String, cx: &mut Cx) {
-        if !self.online() || self.busy() {
-            return;
+        let mut bar = ActionBar::new("imd-quote-actions").primary(pay);
+        if !issues.is_empty() {
+            let wl = self.bg(
+                ("imd-quote-wallet", "Open Wallet & Settings", false),
+                |v, cx| v.section(Sec::Settings, cx),
+                cx,
+            );
+            bar = bar.secondary(self.bal_btn(cx)).secondary(wl);
         }
-        let via = self.via_tor;
-        let svc = self.service.clone();
-        self.run(
-            Lane::Paid,
-            None,
-            cx,
-            async move { svc.imd_reconcile_order(&operation, via).await },
-            |v, result, cx| {
-                if let Ok(o) = result {
-                    v.ui.notices.succeed(order_status(&o));
-                }
-                v.reload(false, cx);
-            },
-        );
+        sheet.action_bar(bar, cx).render(cx)
     }
 
-    fn activity(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        use ImdActivityFilter::*;
+    fn activity(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
         let tabs = choice_set(
             "imd-activity",
-            &[(Network, "Network"), (Watching, "Watching"), (Mine, "Mine")],
-            self.ui.activity_filter,
-            |v, filter, cx| {
-                v.ui.activity_filter = filter;
-                v.section(ImdSection::Activity, cx);
+            &ACT_TABS,
+            self.ui.act_flt,
+            |v, f, cx| {
+                v.ui.act_flt = f;
+                v.section(Sec::Activity, cx);
             },
             cx,
         );
-        col().child(tabs).child(match self.ui.activity_filter {
-            Network => self.explorer(s, i, cx),
-            Watching => self.watchlist(s, i, cx),
-            Mine => self.orders(s, i, cx),
-        })
+        let body: AnyElement = match self.ui.act_flt {
+            ActFlt::Network => self.explorer(s, w, cx).into_any_element(),
+            ActFlt::Watching => self.watchlist(s, w, cx).into_any_element(),
+            ActFlt::Mine => self.orders(s, w, cx).into_any_element(),
+        };
+        UiSurface::col().child(tabs).child(body)
     }
 
-    fn orders(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        use ImdOrderFilter::*;
-        let mut body = col()
-            .child(wrap_bar().child(section_heading_sm("My orders")).child(btn(
-                "imd-recover",
-                "Recover Past Orders",
-                Btn::Ghost,
-                self.busy()
-                    || !self.online()
-                    || payer(s).is_none()
-                    || s.journal_load_error.is_some(),
-                cx.listener(|v, _, _, cx| v.recover(cx)),
-            )))
-            .child(choice_set(
-                "imd-orders-filter",
-                &[
-                    (All, "All"),
-                    (ActionNeeded, "Action needed"),
-                    (Active, "Active"),
-                    (Settled, "Settled"),
-                ],
-                self.ui.order_filter,
-                |v, filter, cx| {
-                    v.ui.order_filter = filter;
-                    cx.notify();
-                },
-                cx,
-            ));
+    fn orders(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let dis =
+            self.busy() || !self.online() || payer(s).is_none() || s.journal_load_error.is_some();
+        let rec = self.bg(
+            ("imd-recover", "Recover Past Orders", dis),
+            Self::recover,
+            cx,
+        );
+        let head = ActionBar::new("imd-orders-head")
+            .leading(UiSurface::heading_sm("My orders"))
+            .secondary(rec)
+            .render(cx);
+        let flts = choice_set(
+            "imd-orders-filter",
+            &ORD_TABS,
+            self.ui.ord_flt,
+            |v, f, cx| {
+                v.ui.ord_flt = f;
+                cx.notify();
+            },
+            cx,
+        );
+        let body = UiSurface::col().child(head).child(flts);
         if s.orders.is_empty() {
-            return body.child(empty_state_card(
-                "imd-no-orders",
-                "No orders saved",
-                "Recover past orders with the requester wallet, or start a new request.",
-                None,
-                cx,
-            ));
+            let m = "Recover past orders with the requester wallet, or start a new request.";
+            return body.child(EmptyState::new("imd-no-orders", "No orders saved", m).render(cx));
         }
-        let query = value(&i.order_search, cx).to_lowercase();
-        if filter_visible(s.orders.len(), &query) {
-            body = body.child(Input::new(&i.order_search).aria_label("Search orders"));
-        }
+        let ph = "Search orders, payments and recipients";
+        let (q, search) = search_box("imd-ord-flt", ph, s.orders.len(), self.ui.search_gen, w, cx);
         let rows = s
             .orders
             .iter()
             .enumerate()
             .filter_map(|(n, o)| {
-                if !self.ui.order_filter.includes(o) {
+                if !self.ui.ord_flt.includes(o) {
                     return None;
                 }
-                if query.is_empty() {
+                if q.is_empty() {
                     return Some(n);
                 }
-                let (payment, tx) = payment_text(&o.payment_track);
-                matches_filter(
-                    &query,
-                    &[
-                        &o.operation_id,
-                        o.order_id.as_deref().unwrap_or_default(),
-                        &o.pay_to,
-                        &payment,
-                        tx.unwrap_or_default(),
-                        &admission_text(&o.admission_track),
-                        &imd(&o.amount_atomic),
-                    ],
-                )
-                .then_some(n)
+                let (pay, tx) = pay_text(&o.payment_track);
+                let parts = [
+                    o.operation_id.as_str(),
+                    o.order_id.as_deref().unwrap_or_default(),
+                    o.pay_to.as_str(),
+                    pay.as_str(),
+                    tx.unwrap_or_default(),
+                    &adm_text(&o.admission_track),
+                    &amt(&o.amount_atomic, "IMD"),
+                ];
+                has_q(&q, &parts).then_some(n)
             })
             .collect();
-        body.child(list("imd-orders", rows, 298., cx, Self::order_row))
+        body.children(search)
+            .child(vlist("imd-orders", rows, 298., cx, Self::order_row))
     }
 
     fn order_row(&self, n: usize, cx: &Cx) -> Option<AnyElement> {
-        let o = self.ui.snapshot.as_ref()?.orders.get(n)?;
-        let id = format!("imd-order-{n}");
-        let (payment, tx) = payment_text(&o.payment_track);
-        let preview = self.break_mode != BreakUiMode::Normal;
-        let mut actions = wrap_bar();
-        if let Admission::Accepted { job_id, goal_id } = &o.admission_track {
-            if let Some(job) = job_id {
-                actions = actions.child(self.inspect_button(
+        let o = self.ui.snap.as_ref()?.orders.get(n)?;
+        let (id, (pay, tx), prev) = (
+            format!("imd-order-{n}"),
+            pay_text(&o.payment_track),
+            self.mode != BreakUiMode::Normal,
+        );
+        let mut acts = UiSurface::row_wrap();
+        if let Adm::Accepted { job_id, goal_id } = &o.admission_track {
+            if let Some(j) = job_id {
+                acts = acts.child(self.route_btn(
                     format!("{id}-job"),
                     "Inspect Job",
-                    ImdRoute::Job(*job),
+                    ImdRoute::Job(*j),
                     cx,
                 ));
             }
-            if let Some(goal) = goal_id {
-                actions = actions.child(self.inspect_button(
+            if let Some(g) = goal_id {
+                acts = acts.child(self.route_btn(
                     format!("{id}-goal"),
                     "Inspect Goal",
-                    ImdRoute::Goal(*goal),
+                    ImdRoute::Goal(*g),
                     cx,
                 ));
             }
         }
-        if !fully_settled_terminal(o) {
-            let operation = o.operation_id.clone();
-            actions = actions.child(btn(
-                format!("{id}-reconcile"),
-                "Reconcile",
-                Btn::Ghost,
-                !self.online() || self.busy(),
-                cx.listener(move |v, _, _, cx| v.reconcile(operation.clone(), cx)),
+        if !settled(o) {
+            let (op, dis) = (o.operation_id.clone(), !self.online() || self.busy());
+            acts = acts.child(self.bg(
+                (format!("{id}-reconcile"), "Reconcile", dis),
+                move |v, cx| v.reconcile(op.clone(), cx),
+                cx,
             ));
         }
-        let mut details = col()
+        let oid = o.order_id.as_deref().unwrap_or("awaiting ID");
+        let lines = [
+            ("op", format!("Operation {}", o.operation_id), true),
+            (
+                "value",
+                format!("{} → {}", amt(&o.amount_atomic, "IMD"), o.pay_to),
+                true,
+            ),
+            ("payment", format!("Payment · {pay}"), false),
+            (
+                "admission",
+                format!("Admission · {}", adm_text(&o.admission_track)),
+                false,
+            ),
+        ];
+        let mut det = UiSurface::col()
             .gap_1()
             .flex_shrink_0()
-            .child(section_heading_sm(format!(
-                "Order {}",
-                o.order_id.as_deref().unwrap_or("awaiting ID")
-            )))
-            .child(selectable_mono(
-                format!("{id}-op"),
-                format!("Operation {}", o.operation_id),
-                cx,
-            ))
-            .child(quiet_value(
+            .child(UiSurface::heading_sm(format!("Order {oid}")))
+            .child(UiSurface::quiet(
                 format!("Created {} · Updated {}", o.created_at, o.updated_at),
                 cx,
-            ))
-            .child(selectable_mono(
-                format!("{id}-value"),
-                format!("{} → {}", imd(&o.amount_atomic), o.pay_to),
-                cx,
-            ))
-            .child(selectable_text(
-                format!("{id}-payment"),
-                format!("Payment · {payment}"),
-                cx,
-            ))
-            .child(selectable_text(
-                format!("{id}-admission"),
-                format!("Admission · {}", admission_text(&o.admission_track)),
-                cx,
             ));
-        if let Some(hash) = tx {
-            details = details.child(
-                wrap_bar()
-                    .child(selectable_mono(format!("{id}-tx"), hash.to_owned(), cx).flex_1())
-                    .child(copy_button(
-                        format!("{id}-copy"),
-                        "Copy transaction",
-                        hash.to_owned(),
-                        preview,
-                    )),
+        for (sfx, txt, mono) in lines {
+            let lid = format!("{id}-{sfx}");
+            det = det.child(if mono {
+                UiSurface::selectable_mono(lid, txt, cx)
+            } else {
+                UiSurface::selectable_text(lid, txt, cx)
+            });
+        }
+        if let Some(h) = tx {
+            let cp = CopySecretButton::labeled(
+                format!("{id}-copy"),
+                "Copy transaction",
+                h.to_owned(),
+                prev,
             );
+            let tx_el = UiSurface::selectable_mono(format!("{id}-tx"), h.to_owned(), cx).flex_1();
+            det = det.child(UiSurface::bar().child(tx_el).child(cp));
         }
-        let card = col()
-            .h(px(298.))
-            .gap_1()
-            .p_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_scroll(format!("{id}-details"))
-                    .flex_1()
-                    .min_h_0()
-                    .child(details),
-            )
-            .child(actions.flex_shrink_0());
-        Some(card.into_any_element())
-    }
-
-    fn create_button(&self, label: &'static str, cx: &Cx) -> Button {
-        let can_create = self.ui.snapshot.as_ref().is_some_and(|s| {
-            s.wallet_load_error.is_none() && s.wallet_status.as_ref().is_some_and(|w| !w.configured)
-        });
-        btn(
-            "imd-create",
-            label,
-            Btn::Primary,
-            self.busy() || !can_create,
-            cx.listener(|v, _, _, cx| {
-                v.local(
-                    Lane::Wallet,
-                    cx,
-                    |svc| svc.imd_create_wallet(),
-                    |v, _, cx| {
-                        v.ui.notices.succeed(
-                            "Dedicated IMD wallet created. Save a new .cloakvault backup.",
-                        );
-                        v.reload(false, cx);
-                    },
-                );
-            }),
+        let scr = UiSurface::v_scroll(format!("{id}-details"))
+            .flex_1()
+            .min_h_0()
+            .child(det);
+        Some(
+            UiSurface::col()
+                .h(px(298.))
+                .gap_1()
+                .p_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(scr)
+                .child(acts.flex_shrink_0())
+                .into_any_element(),
         )
     }
 
-    fn balance_button(&self, cx: &Cx) -> Button {
-        btn(
-            "imd-balances",
-            "Refresh Balances",
-            Btn::Ghost,
-            self.busy() || !self.online(),
-            cx.listener(|v, _, _, cx| v.balances(cx)),
-        )
-    }
-
-    fn balances(&mut self, cx: &mut Cx) {
-        if !self.online() || self.busy() {
-            return;
-        }
-        let Some(i) = &self.ui.inputs else { return };
-        let via = self.via_tor;
-        let rpc = i.rpc_url(cx);
-        let svc = self.service.clone();
-        self.run(
-            Lane::Wallet,
-            None,
-            cx,
-            async move { svc.imd_fetch_onchain_status(via, rpc).await },
-            |v, result, _| match result {
-                Ok(status)
-                    if v.ui
-                        .snapshot
-                        .as_ref()
-                        .and_then(payer)
-                        .is_some_and(|p| p.eq_ignore_ascii_case(&status.payer_address)) =>
-                {
-                    v.ui.contract_unsupported = false;
-                    v.ui.onchain_status = Some(status);
-                }
-                Ok(_) => {
-                    v.clear_balance();
-                    v.ui.notices
-                        .fail("The wallet changed. Refresh IMD before continuing.");
-                }
-                Err(e) => {
-                    v.clear_balance();
-                    v.ui.contract_unsupported =
-                        e.to_string().contains("contract wallets are unsupported");
-                }
-            },
-        );
-    }
-
-    fn save_policy(&mut self, input: ImdSpendPolicyInput, cx: &mut Cx) {
-        if self.busy()
-            || self
-                .ui
-                .snapshot
-                .as_ref()
-                .is_none_or(|s| s.journal_load_error.is_some())
-        {
-            return;
-        }
-        self.ui.prepared_quote = None;
-        self.local(
-            Lane::Wallet,
-            cx,
-            move |svc| svc.imd_save_spend_policy(input),
-            |v, policy, cx| {
-                if let Some(s) = &mut v.ui.snapshot {
-                    s.policy = Some(policy);
-                }
-                v.ui.notices.succeed("IMD spending limits saved.");
-                v.reload(false, cx);
-            },
-        );
-    }
-
-    fn preset_button(&self, title: &'static str, s: &ImdServiceSnapshot, cx: &Cx) -> Button {
-        btn(
-            "imd-preset",
-            title,
-            Btn::Ghost,
+    fn settings(&self, s: &Snap, w: &mut Window, cx: &mut Cx) -> Div {
+        let Some(i) = &self.ui.inputs else {
+            return UiSurface::col();
+        };
+        let (prev, dis, can_ch) = (
+            self.mode != BreakUiMode::Normal,
             self.busy() || s.journal_load_error.is_some(),
-            cx.listener(|v, _, w, cx| {
-                let Some(i) = &v.ui.inputs else { return };
-                set(&i.recipient, IMD_CANONICAL_PAY_TO, w, cx);
-                set(&i.per_request, "5", w, cx);
-                set(&i.cumulative, "25", w, cx);
-                v.ui.mainnet_opt_in_required = true;
-                if let Some(input) = i.policy_input(true, cx) {
-                    v.save_policy(input, cx);
-                }
-            }),
-        )
-    }
-
-    fn grant(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &App) -> Option<String> {
-        let total = &rule(s.policy.as_ref()?)?.cumulative_cap_atomic;
-        let atomic = decimal(&i.permit, cx)?;
-        let word = parse_u256_be(&atomic).ok()?;
-        (atomic != "0"
-            && !u256_is_unlimited_approval(&word)
-            && !imd_compare_atomic(&atomic, total).is_gt())
-        .then_some(atomic)
-    }
-
-    fn permit_allowed(&self, s: &ImdServiceSnapshot) -> bool {
-        !self.busy()
-            && self.online()
-            && !s.has_uncertain_orders
-            && s.journal_load_error.is_none()
-            && s.wallet_load_error.is_none()
-            && payer(s).is_some()
-            && !self.ui.contract_unsupported
-            && self
-                .ui
-                .onchain_status
-                .as_ref()
-                .is_none_or(|status| status.has_minimum_gas)
-    }
-
-    fn permit(&mut self, revoke: bool, cx: &mut Cx) {
-        let (Some(s), Some(i)) = (&self.ui.snapshot, &self.ui.inputs) else {
-            return;
-        };
-        if !self.permit_allowed(s) {
-            return;
-        }
-        let Some(address) = payer(s) else { return };
-        let amount_atomic = if revoke {
-            "0".to_owned()
-        } else {
-            if mainnet_opt_in_needed(s) && !self.ui.permit2_mainnet_opt_in {
-                return;
-            }
-            let Some(grant) = self.grant(s, i, cx) else {
-                return;
-            };
-            grant
-        };
-        let reason = format!(
-            "Set the Ethereum Mainnet Permit2 allowance to {} for {}. Spender {}.",
-            imd(&amount_atomic),
-            address,
-            IMD_PERMIT2_CONTRACT
+            self.permit_ok(s),
         );
-        let input = ImdPermit2Input {
-            expected_payer: address.to_owned(),
-            amount_atomic,
-            mainnet_opt_in: !revoke && self.ui.permit2_mainnet_opt_in,
-            via_tor: self.via_tor,
-            rpc_url_override: i.rpc_url(cx),
-            expected_service_generation: s.service_generation,
-            expected_policy_epoch: s.policy_epoch,
-        };
-        self.presence(Lane::Wallet, reason, cx, move |v, evidence, cx| {
-            let Some(s) = &v.ui.snapshot else { return };
-            if !v.permit_allowed(s)
-                || (!revoke && mainnet_opt_in_needed(s) && !v.ui.permit2_mainnet_opt_in)
-                || !payer(s).is_some_and(|addr| addr.eq_ignore_ascii_case(&input.expected_payer))
-            {
-                return;
-            }
-            v.clear_balance();
-            v.ui.permit2_mainnet_opt_in = false;
-            let svc = v.service.clone();
-            v.run(
-                Lane::Wallet,
-                None,
-                cx,
-                async move { svc.imd_approve_permit2(input, &evidence).await },
-                |v, result, cx| {
-                    if let Ok(receipt) = result {
-                        v.ui.notices.succeed(format!(
-                            "Permit2 transaction submitted · {}",
-                            receipt.tx_hash
-                        ));
-                        v.balances(cx);
-                    }
-                },
-            );
-        });
-    }
-
-    fn wallet_card(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let preview = self.break_mode != BreakUiMode::Normal;
-        let mut card = card_box("imd-wallet", cx).child(section_heading_sm("Dedicated IMD requester wallet"))
-            .child(quiet_value("This Ethereum wallet pays for requests. Include it in your next .cloakvault backup.", cx));
-        if let Some(address) = payer(s) {
-            let checksum = parse_nonzero_address(address)
-                .map(|bytes| to_eip55_checksum(&bytes))
-                .unwrap_or_else(|_| address.into());
-            card = card.child(address_line(
+        let (pol_in, grant) = (
+            i.policy_input(self.ui.req_opt_in_pol, cx),
+            self.grant(s, i, cx),
+        );
+        let pol_none = pol_in.is_none();
+        let save_pol = self.bp(
+            ("imd-save-policy", "Save Spend Policy", dis || pol_none),
+            move |v, cx| {
+                if let Some(inp) = &pol_in {
+                    v.save_policy(inp.clone(), cx);
+                }
+            },
+            cx,
+        );
+        let opt_need = s.policy.as_ref().is_none_or(|p| p.mainnet_opt_in_required);
+        let perm_dis = !can_ch || grant.is_none() || (opt_need && !self.ui.permit_opt_in);
+        let rev_b = self.bg(
+            ("imd-revoke", "Revoke Permit2 (0)", !can_ch),
+            |v, cx| v.permit(true, cx),
+            cx,
+        );
+        let app_b = self.bp(
+            ("imd-permit", "Approve Permit2", perm_dis),
+            |v, cx| v.permit(false, cx),
+            cx,
+        );
+        let w_sub =
+            "This Ethereum wallet pays for requests. Include it in your next .cloakvault backup.";
+        let mut p = FormPageBuilder::new("imd-settings-page").section_sub(
+            "imd-wallet",
+            "Dedicated IMD requester wallet",
+            w_sub,
+            cx,
+        );
+        if let Some(addr) = payer(s) {
+            let chk = parse_nonzero_address(addr)
+                .map(|b| to_eip55_checksum(&b))
+                .unwrap_or_else(|_| addr.into());
+            p = p.row(copy_row(
                 "imd-wallet-address",
                 "Ethereum address",
-                &checksum,
-                preview,
+                &chk,
+                prev,
                 cx,
             ));
-            if let Some(wallet) = &s.wallet_status {
-                let backing = &wallet.backing;
-                if backing.is_os_managed {
-                    card = card.child(status_pill(
-                        format!("OS Keychain · {}", backing.label),
-                        NoticeTone::Neutral,
+            if let Some(ws) = &s.wallet_status {
+                let b = &ws.backing;
+                p = if b.is_os_managed {
+                    p.sub(
+                        "Key backing",
+                        "",
+                        StatusPill::label(
+                            format!("OS Keychain · {}", b.label),
+                            NoticeTone::Neutral,
+                            cx,
+                        ),
                         cx,
-                    ));
+                    )
                 } else {
-                    card = card.child(warning(
-                        format!("{} · {}", backing.label, backing.description),
-                        cx,
-                    ));
-                }
+                    p.row(
+                        PostureBanner::new(
+                            NoticeTone::SecurityOrange,
+                            format!("{} · {}", b.label, b.description),
+                        )
+                        .padded(cx),
+                    )
+                };
             }
-            card = card
-                .child(field_row(
+            p = p
+                .input(
                     "Secondary Ethereum RPC URL (optional)",
-                    &i.rpc,
+                    "",
+                    "imd-rpc-in",
+                    &i[F::Rpc],
                     self.busy(),
-                ))
-                .child(self.balance_button(cx))
-                .child(self.seats(s, cx));
+                    cx,
+                )
+                .action_bar(
+                    ActionBar::new("imd-wallet-act").secondary(self.bal_btn(cx)),
+                    cx,
+                )
+                .row(self.seats_row(s, cx));
         } else if s.wallet_load_error.is_none() {
-            card = card.child(self.create_button("Create Dedicated IMD Wallet", cx));
+            let cb = self.create_btn("Create Dedicated IMD Wallet", cx);
+            p = p.action_bar(ActionBar::new("imd-wallet-create").primary(cb), cx);
         }
-        if self.ui.contract_unsupported {
-            card = card.child(warning(
-                "Contract wallets are unsupported. Use an EOA or an EIP-7702 wallet.",
-                cx,
-            ));
+        if self.ui.contract_bad {
+            let m = "Contract wallets are unsupported. Use an EOA or an EIP-7702 wallet.";
+            p = p.banner(NoticeTone::SecurityOrange, m, None, cx);
         }
-        if let Some(status) = &self.ui.onchain_status {
-            let account = match status.payer_kind {
+        if let Some(st) = &self.ui.onchain {
+            let acct = match st.payer_kind {
                 PayerAccountKind::Eoa => "EOA",
                 PayerAccountKind::Eip7702Delegated => "EIP-7702",
             };
-            card = card.child(metrics_rows(
-                [
-                    (
-                        "IMD Balance",
-                        imd(&status.token_balance_atomic),
-                        "Ethereum Mainnet",
-                    ),
-                    (
-                        "ETH Gas Balance",
-                        amount(&status.eth_balance_wei, "ETH"),
-                        "For transaction fees",
-                    ),
-                    (
-                        "Permit2 Allowance",
-                        imd(&status.permit2_allowance_atomic),
-                        "Current limit",
-                    ),
-                    ("Account Type", account.to_owned(), "Requester wallet"),
-                ],
-                cx,
-            ));
-            if !status.has_minimum_gas {
-                card = card.child(warning("Low gas balance. Add ETH on Ethereum Mainnet.", cx));
-            }
-            if status.unlimited_allowance_detected {
-                card = card.child(warning(
-                    "Unlimited Permit2 allowance detected. Revoke it and set a bounded amount.",
-                    cx,
-                ));
-            }
-        }
-        col().child(card)
-    }
-
-    fn limits(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let disabled = self.busy() || s.journal_load_error.is_some();
-        let input = i.policy_input(self.ui.mainnet_opt_in_required, cx);
-        let grant = self.grant(s, i, cx);
-        let can_change = self.permit_allowed(s);
-        let card = card_box("imd-limits", cx)
-            .child(section_heading_sm("Spending limits"))
-            .children(order_lock(s, cx))
-            .child(self.preset_button("Use Verified IMD Treasury (5 / 25 IMD)", s, cx))
-            .child(field_row("Recipient (payTo)", &i.recipient, disabled))
-            .child(field_row("Per-request cap in IMD", &i.per_request, disabled))
-            .child(field_row("Cumulative cap in IMD", &i.cumulative, disabled))
-            .child(labeled_checkbox("imd-required", "Require explicit Mainnet opt-in", self.ui.mainnet_opt_in_required, disabled,
-                cx.listener(|v, on, _, cx| {
-                    v.ui.mainnet_opt_in_required = *on;
-                    cx.notify();
-                })))
-            .when(input.is_none(), |el| el.child(quiet_value(
-                "Enter a nonzero 0x recipient and decimal caps. The per-request cap cannot exceed the cumulative cap.", cx)))
-            .child(btn("imd-save-policy", "Save Spend Policy", Btn::Primary, disabled || input.is_none(),
-                cx.listener(move |v, _, _, cx| {
-                    if let Some(input) = &input { v.save_policy(input.clone(), cx); }
-                })))
-            .child(section_heading_sm("Bounded Permit2 allowance"))
-            .child(quiet_value("Approval and revocation are Ethereum transactions and cost ETH for gas.", cx))
-            .child(selectable_mono("imd-spender", format!("Spender {IMD_PERMIT2_CONTRACT}"), cx))
-            .child(field_row("Allowance in IMD", &i.permit, disabled))
-            .when(grant.is_none(), |el| el.child(quiet_value(
-                "Choose a positive, bounded allowance within your saved cumulative cap.", cx)))
-            .child(labeled_checkbox("imd-permit-opt", "Allow this Ethereum Mainnet Permit2 approval",
-                self.ui.permit2_mainnet_opt_in, disabled, cx.listener(|v, on, _, cx| {
-                    v.ui.permit2_mainnet_opt_in = *on;
-                    cx.notify();
-                })))
-            .child(wrap_bar()
-                .child(btn("imd-permit", "Approve Permit2", Btn::Primary,
-                    !can_change || grant.is_none() || (mainnet_opt_in_needed(s) && !self.ui.permit2_mainnet_opt_in),
-                    cx.listener(|v, _, _, cx| v.permit(false, cx))))
-                .child(btn("imd-revoke", "Revoke Permit2 (0)", Btn::Ghost, !can_change,
-                    cx.listener(|v, _, _, cx| v.permit(true, cx)))));
-        col().child(card)
-    }
-
-    fn settings(&self, s: &ImdServiceSnapshot, i: &Inputs, cx: &Cx) -> Div {
-        let identities = card_box("imd-identities", cx)
-            .child(section_heading_sm("Four IMD identities"))
-            .child(quiet_value("Watched targets are public 0x addresses and #seat IDs. Watching grants no control.", cx))
-            .child(quiet_value("Only the owner can manage a seat on explorer.imd.fun.", cx))
-            .child(quiet_value("The dedicated requester wallet pays for IMD work separately from your other wallets.", cx))
-            .child(quiet_value("Managed local workers are unavailable pending a license.", cx));
-        let tor = if s.tor_endpoint_ready {
-            "Ready"
-        } else {
-            "Unavailable"
-        };
-        let mut diagnostics = card_box("imd-diagnostics", cx)
-            .child(section_heading_sm("Protocol and capabilities"))
-            .child(selectable_text(
-                "imd-capabilities",
-                s.capabilities.summary.clone(),
-                cx,
-            ))
-            .child(quiet_value(
-                format!(
-                    "{} cached pages · {} quarantined files · Tor endpoint {tor}",
-                    s.cached_pages.len(),
-                    s.quarantined_items.len()
+            let tiles = [
+                (
+                    "IMD Balance",
+                    amt(&st.token_balance_atomic, "IMD"),
+                    "Ethereum Mainnet",
                 ),
-                cx,
-            ));
-        if !s.capabilities.unknown_server_actions.is_empty() {
-            diagnostics = diagnostics.child(notes(
-                "imd-unknown-actions",
-                "Unknown server actions",
-                &s.capabilities.unknown_server_actions,
-                &i.unknown_actions,
-                cx,
-            ));
+                (
+                    "ETH Gas Balance",
+                    amt(&st.eth_balance_wei, "ETH"),
+                    "For transaction fees",
+                ),
+                (
+                    "Permit2 Allowance",
+                    amt(&st.permit2_allowance_atomic, "IMD"),
+                    "Current limit",
+                ),
+                ("Account Type", acct.to_owned(), "Requester wallet"),
+            ];
+            p = p.standalone(MetricStrip::tuples(tiles, cx), cx);
+            let w1 = "Low gas balance. Add ETH on Ethereum Mainnet.";
+            let w2 = "Unlimited Permit2 allowance detected. Revoke it and set a bounded amount.";
+            for (bad, msg) in [
+                (!st.has_minimum_gas, w1),
+                (st.unlimited_allowance_detected, w2),
+            ] {
+                if bad {
+                    p = p.banner(NoticeTone::SecurityOrange, msg, None, cx);
+                }
+            }
         }
-        if !s.quarantined_items.is_empty() {
-            let files = s
-                .quarantined_items
-                .iter()
-                .map(|(name, bytes)| format!("{name} · {}", format_bytes(*bytes)))
-                .collect::<Vec<_>>();
-            diagnostics = diagnostics.child(notes(
-                "imd-quarantine",
-                "Quarantine · file names and sizes only",
-                &files,
-                &i.quarantine,
-                cx,
-            ));
+        if let Some(lk) = self.order_lock(s, cx) {
+            p = p.standalone(lk, cx);
         }
-        col()
-            .child(self.wallet_card(s, i, cx))
-            .child(self.limits(s, i, cx))
-            .child(self.watchlist(s, i, cx))
-            .child(identities)
-            .child(diagnostics)
+        let preset = self.preset_btn("Use Verified IMD Treasury (5 / 25 IMD)", s, cx);
+        p = p
+            .section(
+                "imd-limits",
+                "Spending limits & Bounded Permit2 allowance",
+                cx,
+            )
+            .action_bar(ActionBar::new("imd-preset-act").secondary(preset), cx);
+        for (l, id, f) in POLICY_FIELDS {
+            p = p.input(l, "", id, &i[f], dis, cx);
+        }
+        let c1 = (
+            "Mainnet opt-in",
+            "imd-required",
+            "Require explicit Mainnet opt-in",
+        );
+        p = add_check(
+            p,
+            c1,
+            (self.ui.req_opt_in_pol, dis),
+            |u, on| u.req_opt_in_pol = on,
+            cx,
+        );
+        if pol_none {
+            let m = "Enter a nonzero 0x recipient and decimal caps. The per-request cap cannot exceed the cumulative cap.";
+            p = p.row(EmptyState::padded_quiet(m, cx));
+        }
+        let g_hint = pick(
+            grant.is_none(),
+            "Choose a positive, bounded allowance within your saved cumulative cap.",
+            "",
+        );
+        let gas_n = "Approval and revocation are Ethereum transactions and cost ETH for gas.";
+        p = p
+            .action_bar(ActionBar::new("imd-save-pol-act").primary(save_pol), cx)
+            .kv("Permit2 gas note", gas_n, "", cx)
+            .selectable(
+                "imd-spender",
+                "Permit2 Spender",
+                format!("Spender {IMD_PERMIT2_CONTRACT}"),
+                true,
+                div(),
+                cx,
+            )
+            .input(
+                "Allowance in IMD",
+                g_hint,
+                "imd-permit-in",
+                &i[F::Permit],
+                dis,
+                cx,
+            );
+        let c2 = (
+            "Permit2 confirmation",
+            "imd-permit-opt",
+            "Allow this Ethereum Mainnet Permit2 approval",
+        );
+        p = add_check(
+            p,
+            c2,
+            (self.ui.permit_opt_in, dis),
+            |u, on| u.permit_opt_in = on,
+            cx,
+        );
+        let cache_s = format!(
+            "{} cached pages · {} quarantined files · Tor endpoint {}",
+            s.cached_pages.len(),
+            s.quarantined_items.len(),
+            pick(s.tor_endpoint_ready, "Ready", "Unavailable"),
+        );
+        p = p
+            .action_bar(
+                ActionBar::new("imd-permit-act")
+                    .secondary(rev_b)
+                    .primary(app_b),
+                cx,
+            )
+            .standalone(self.watchlist(s, w, cx), cx)
+            .section("imd-identities", "Four IMD identities", cx)
+            .kv_rows(IDENTS, cx)
+            .section("imd-diagnostics", "Protocol and capabilities", cx)
+            .selectable(
+                "imd-capabilities",
+                "Capabilities",
+                s.capabilities.summary.clone(),
+                false,
+                div(),
+                cx,
+            )
+            .kv("Cache & Tor", cache_s, "", cx);
+        let unk = (
+            "imd-unknown-actions",
+            "Unknown server actions",
+            "Filter server actions",
+        );
+        p = add_notes(
+            p,
+            unk,
+            &s.capabilities.unknown_server_actions,
+            self.ui.search_gen,
+            w,
+            cx,
+        );
+        let files: Vec<_> = s
+            .quarantined_items
+            .iter()
+            .map(|(n, sz)| format!("{n} · {}", Format::bytes(*sz)))
+            .collect();
+        let qr = (
+            "imd-quarantine",
+            "Quarantine · file names and sizes only",
+            "Filter quarantined files",
+        );
+        p = add_notes(p, qr, &files, self.ui.search_gen, w, cx);
+        UiSurface::col().child(p.finish(cx))
     }
 }
 
 // Preview data never opens a profile, contacts IMD or asks the OS for wallet access.
 fn preview(mode: BreakUiMode) -> ImdUi {
     const WHEN: &str = "2026-12-21T12:00:00Z";
-    const ADDRESS: &str = "0x1111111111111111111111111111111111111111";
+    const ADDR: &str = "0x1111111111111111111111111111111111111111";
     const MAX: &str =
         "115792089237316195423570985008687907853269984665640564039457584007913129639935";
-    let count: usize = match mode {
+    let n_rows = match mode {
         BreakUiMode::Normal | BreakUiMode::Empty => 0,
         BreakUiMode::One => 1,
         BreakUiMode::WorstCase => 8,
         BreakUiMode::Huge => 1_000,
     };
-    let worst = mode == BreakUiMode::WorstCase;
-    let configured = count > 0;
-    let atomic = if worst { MAX } else { "2500000000000000000" };
-    let label = if worst { WORST_NAME } else { "Research team" };
+    let (worst, cfg, h) = (
+        mode == BreakUiMode::WorstCase,
+        n_rows > 0,
+        BreakUiHarness::WORST_HASH,
+    );
+    let (atomic, label) = (
+        pick(worst, MAX, "2500000000000000000"),
+        pick(worst, BreakUiHarness::WORST_NAME, "Research team"),
+    );
     let detail = if worst {
-        format!("{WORST_CJK_RTL} · {WORST_MARKUP} · {WORST_ZWJ_EMOJI}")
+        format!(
+            "{} · {} · {}",
+            BreakUiHarness::WORST_CJK_RTL,
+            BreakUiHarness::WORST_MARKUP,
+            BreakUiHarness::WORST_ZWJ_EMOJI
+        )
     } else {
         "Summarize the public research notes.".into()
     };
     let mut cached_pages = BTreeMap::new();
     for route in [ImdRoute::Workers, ImdRoute::Activity] {
-        let workers = route == ImdRoute::Workers;
-        let title = if workers {
-            "Workers"
-        } else {
-            "Network activity"
-        };
-        let rows = (0..count)
+        let wkr = route == ImdRoute::Workers;
+        let ttl = pick(wkr, "Workers", "Network activity");
+        let rows = (0..n_rows)
             .map(|n| {
-                let seat = if worst && n == 0 {
-                    u64::MAX
-                } else {
-                    n as u64 + 1
-                };
-                let target = if workers {
-                    ImdRoute::Worker(seat)
-                } else {
-                    ImdRoute::Job(Uuid::from_u128(seat.into()))
-                };
+                let s = pick(worst && n == 0, u64::MAX, n as u64 + 1);
+                let tgt = pick(
+                    wkr,
+                    ImdRoute::Worker(s),
+                    ImdRoute::Job(Uuid::from_u128(s.into())),
+                );
                 ImdListRow::new(
-                    format!("{label} · #{seat}"),
+                    format!("{label} · #{s}"),
                     &detail,
                     "Working",
                     ImdTone::Working,
-                    Some(target),
+                    Some(tgt),
                 )
             })
             .collect();
-        let mut section = ImdPageSection::with_rows(title, rows, Some("No records to display."));
+        let mut sec = ImdPageSection::with_rows(ttl, rows, Some("No records to display."));
         if worst {
-            section.headline = Some(WORST_CJK_RTL.into());
-            section.progress = Some(ImdProgress {
+            sec.headline = Some(BreakUiHarness::WORST_CJK_RTL.into());
+            sec.progress = Some(ImdProgress {
                 unit: "steps".into(),
                 accepted: u64::MAX - 1,
                 total: u64::MAX,
             });
-            section.facts.push(ImdFactRow {
-                label: WORST_ZWJ_EMOJI.into(),
-                value: WORST_HASH.into(),
+            sec.facts.push(ImdFactRow {
+                label: BreakUiHarness::WORST_ZWJ_EMOJI.into(),
+                value: h.into(),
                 tone: None,
                 copyable: true,
             });
         }
-        if configured {
-            cached_pages.insert(
-                route.cache_key(),
-                CachedImdSnapshot {
-                    route,
-                    page: ImdPageView {
-                        summary: format!("{title} · {count}"),
-                        sections: vec![section],
-                        ..Default::default()
-                    },
-                    previous_summary: None,
-                    received_at: WHEN.into(),
-                    as_of: WHEN.into(),
-                    version_commit: None,
-                },
-            );
+        if cfg {
+            let page = ImdPageView {
+                summary: format!("{ttl} · {n_rows}"),
+                sections: vec![sec],
+                ..Default::default()
+            };
+            let c = CachedImdSnapshot {
+                route: route.clone(),
+                page,
+                previous_summary: None,
+                received_at: WHEN.into(),
+                as_of: WHEN.into(),
+                version_commit: None,
+            };
+            cached_pages.insert(route.cache_key(), c);
         }
     }
-    let watchlist = (0..count)
+    let watchlist = (0..n_rows)
         .map(|n| {
-            let wallet = n % 2 == 1;
+            let w = n % 2 == 1;
+            let value = if w {
+                format!("0x{n:040x}")
+            } else if worst && n == 0 {
+                u64::MAX.to_string()
+            } else {
+                (n + 1).to_string()
+            };
             ImdWatchEntry {
-                kind: if wallet { "wallet" } else { "seat" }.into(),
-                value: if wallet {
-                    format!("0x{n:040x}")
-                } else if worst && n == 0 {
-                    u64::MAX.to_string()
-                } else {
-                    (n + 1).to_string()
-                },
+                kind: pick(w, "wallet", "seat").into(),
+                value,
                 label: Some(label.into()),
                 added_at: WHEN.into(),
             }
         })
         .collect();
-    let proposals = (0..count)
+    let proposals = (0..n_rows)
         .map(|n| ImdRequestProposal {
             proposal_id: format!("preview-proposal-{n}"),
             output_kind: "report".into(),
             brief: format!("{detail} · {}", n + 1),
-            public_source_url: worst.then(|| WORST_URL.into()),
+            public_source_url: worst.then(|| BreakUiHarness::WORST_URL.into()),
             goal_bounds: None,
             draft_check_token: String::new(),
             boundary_notice: "Preview only".into(),
@@ -3445,40 +3346,37 @@ fn preview(mode: BreakUiMode) -> ImdUi {
             updated_at: WHEN.into(),
         })
         .collect();
-    let orders = (0..count)
+    let mk_conf = || Pay::Confirmed {
+        tx_hash: Some(h.into()),
+        amount_atomic: atomic.into(),
+        payer: ADDR.into(),
+    };
+    let orders = (0..n_rows)
         .map(|n| {
             let (payment_track, admission_track) = match n % 4 {
                 0 if worst => (
-                    Payment::Confirmed {
-                        tx_hash: Some(WORST_HASH.into()),
-                        amount_atomic: atomic.into(),
-                        payer: ADDRESS.into(),
-                    },
-                    Admission::RefusedAfterPayment {
-                        reason: WORST_MARKUP.into(),
+                    mk_conf(),
+                    Adm::RefusedAfterPayment {
+                        reason: BreakUiHarness::WORST_MARKUP.into(),
                         refund_status: "unverified".into(),
                     },
                 ),
                 1 => (
-                    Payment::Uncertain {
+                    Pay::Uncertain {
                         reason: "Confirmation interrupted".into(),
                     },
-                    Admission::Pending,
+                    Adm::Pending,
                 ),
-                2 => (Payment::Quoted, Admission::NotSubmitted),
+                2 => (Pay::Quoted, Adm::NotSubmitted),
                 3 => (
-                    Payment::Refunded {
-                        tx_hash: Some(WORST_HASH.into()),
+                    Pay::Refunded {
+                        tx_hash: Some(h.into()),
                     },
-                    Admission::Expired,
+                    Adm::Expired,
                 ),
                 _ => (
-                    Payment::Confirmed {
-                        tx_hash: Some(WORST_HASH.into()),
-                        amount_atomic: atomic.into(),
-                        payer: ADDRESS.into(),
-                    },
-                    Admission::Accepted {
+                    mk_conf(),
+                    Adm::Accepted {
                         job_id: Some(Uuid::from_u128(n as u128 + 1)),
                         goal_id: None,
                     },
@@ -3498,7 +3396,7 @@ fn preview(mode: BreakUiMode) -> ImdUi {
             }
         })
         .collect();
-    let policy = if configured {
+    let policy = if cfg {
         ImdTokenSpendPolicy::with_mainnet_imd_caps(
             IMD_CANONICAL_PAY_TO,
             "5000000000000000000",
@@ -3508,70 +3406,69 @@ fn preview(mode: BreakUiMode) -> ImdUi {
     } else {
         Some(ImdTokenSpendPolicy::default())
     };
-    let snapshot = ImdServiceSnapshot {
-        watchlist,
-        watchlist_load_error: None,
-        cached_pages,
-        quarantined_items: if worst {
-            vec![(WORST_NAME.into(), u64::MAX)]
-        } else {
-            Vec::new()
-        },
-        wallet_status: Some(ImdLocalWalletStatus {
-            configured,
-            address: configured.then(|| ADDRESS.into()),
-            backing: SecretBackingStatus::from_backing(SecretBacking::MacosKeychain),
-        }),
-        wallet_load_error: worst
-            .then(|| "The saved IMD wallet is corrupted and could not be read.".into()),
-        policy,
-        orders,
-        has_uncertain_orders: count > 1,
-        journal_load_error: None,
-        proposals,
-        proposals_load_error: None,
-        capabilities: ImdCapabilityMatrix {
-            public_reads_allowed: false,
-            unknown_server_actions: if worst {
-                vec![WORST_MARKUP.into()]
-            } else {
-                vec![]
+    let mut ui = ImdUi {
+        snap: Some(Snap {
+            watchlist,
+            watchlist_load_error: None,
+            cached_pages,
+            quarantined_items: worst
+                .then(|| (BreakUiHarness::WORST_NAME.into(), u64::MAX))
+                .into_iter()
+                .collect(),
+            wallet_status: Some(ImdLocalWalletStatus {
+                configured: cfg,
+                address: cfg.then(|| ADDR.into()),
+                backing: SecretBackingStatus::from_backing(SecretBacking::MacosKeychain),
+            }),
+            wallet_load_error: worst
+                .then(|| "The saved IMD wallet is corrupted and could not be read.".into()),
+            policy,
+            orders,
+            has_uncertain_orders: n_rows > 1,
+            journal_load_error: None,
+            proposals,
+            proposals_load_error: None,
+            capabilities: ImdCapabilityMatrix {
+                public_reads_allowed: false,
+                unknown_server_actions: worst
+                    .then(|| BreakUiHarness::WORST_MARKUP.into())
+                    .into_iter()
+                    .collect(),
+                summary: "Preview only. No IMD connection.".into(),
+                blocked_reason: None,
             },
-            summary: "Preview only. No IMD connection.".into(),
-            blocked_reason: None,
-        },
-        action_graph: ImdActionGraph {
-            network_ready: false,
-            local_wallet_configured: configured,
-            wallet_corrupted: worst,
-            spend_policy_configured: configured,
-            journal_corrupted: false,
-            watched_wallets_count: count / 2,
-            watched_seats_count: count.div_ceil(2),
-            pending_proposal_count: count,
-            uncertain_order_count: count / 4,
-            canonical_pay_to: IMD_CANONICAL_PAY_TO.into(),
-            ownership_boundary: String::new(),
-            actions: Vec::new(),
-        },
-        tor_endpoint_ready: false,
-        service_generation: 0,
-        policy_epoch: 0,
+            action_graph: ImdActionGraph {
+                network_ready: false,
+                local_wallet_configured: cfg,
+                wallet_corrupted: worst,
+                spend_policy_configured: cfg,
+                journal_corrupted: false,
+                watched_wallets_count: n_rows / 2,
+                watched_seats_count: n_rows.div_ceil(2),
+                pending_proposal_count: n_rows,
+                uncertain_order_count: n_rows / 4,
+                canonical_pay_to: IMD_CANONICAL_PAY_TO.into(),
+                ownership_boundary: String::new(),
+                actions: Vec::new(),
+            },
+            tor_endpoint_ready: false,
+            service_generation: 0,
+            policy_epoch: 0,
+        }),
+        ..Default::default()
     };
-    let mut ui = ImdUi::new();
-    ui.snapshot = Some(snapshot);
-    if configured {
-        ui.onchain_status = Some(ImdOnChainWalletStatus {
+    if cfg {
+        ui.onchain = Some(ImdOnChainWalletStatus {
             chain_id: 1,
-            payer_address: ADDRESS.into(),
+            payer_address: ADDR.into(),
             payer_kind: PayerAccountKind::Eoa,
             token_address: IMD_MAINNET_TOKEN.into(),
             token_symbol: "IMD".into(),
-            token_decimals: DECIMALS,
+            token_decimals: DEC,
             token_balance_atomic: atomic.into(),
-            token_balance_display: imd(atomic),
+            token_balance_display: amt(atomic, "IMD"),
             permit2_allowance_atomic: atomic.into(),
-            permit2_allowance_display: imd(atomic),
+            permit2_allowance_display: amt(atomic, "IMD"),
             unlimited_allowance_detected: worst,
             eth_balance_wei: "1000000000000000".into(),
             eth_balance_display: "0.001 ETH".into(),
@@ -3588,16 +3485,16 @@ fn preview(mode: BreakUiMode) -> ImdUi {
             public_source_url: None,
             boundary_notice: "Synthetic disclosure result. Nothing was sent.".into(),
         });
-        ui.remote_preflight = Some(ImdRemotePreflightResult {
+        ui.preflight = Some(ImdRemotePreflightResult {
             kind: "report".into(),
-            normalized_input_hash: WORST_HASH.into(),
+            normalized_input_hash: h.into(),
             blockers: Vec::new(),
             suggestions: vec![detail],
             plan_summary: Some(label.into()),
             effective_max_steps: None,
             proposes_purchased_child_jobs: false,
         });
-        ui.prepared_quote = Some(ImdPreparedQuote {
+        ui.quote = Some(ImdPreparedQuote {
             operation_id: "preview-operation".into(),
             request_key: String::new(),
             order_id: "preview-order".into(),
@@ -3606,18 +3503,18 @@ fn preview(mode: BreakUiMode) -> ImdUi {
             requester_scope_hash: String::new(),
             policy_version: String::new(),
             valid_after: 0,
-            reviewed_payload_hash: WORST_HASH.into(),
+            reviewed_payload_hash: h.into(),
             review: ReviewedPaymentInput {
-                normalized_input_hash: WORST_HASH.into(),
-                payer: ADDRESS.into(),
+                normalized_input_hash: h.into(),
+                payer: ADDR.into(),
                 quote_id: "preview-quote".into(),
-                quote_hash: WORST_HASH.into(),
+                quote_hash: h.into(),
                 action: "job.open".into(),
                 chain_id: 1,
                 token_address: IMD_MAINNET_TOKEN.into(),
                 amount_atomic: atomic.into(),
                 pay_to: IMD_CANONICAL_PAY_TO.into(),
-                expires_at: if worst { 0 } else { 4_102_444_800 },
+                expires_at: pick(worst, 0, 4_102_444_800),
             },
         });
     }
