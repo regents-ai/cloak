@@ -424,6 +424,7 @@ pub struct WorkspaceWindow {
     pending_resync_retry: bool,
     resync_retry_task: Option<Task<()>>,
     pub(crate) boundless_ui: crate::spheres::cloud::BoundlessUi,
+    pub(crate) openrouter_credits_ui: crate::spheres::cloud::OpenRouterCreditsUi,
     pub(crate) presence_request_gen: u64,
     pub(crate) pending_presence_task: Option<Task<()>>,
     pub(crate) private_unlock: unlock::PrivateUnlockState,
@@ -669,6 +670,7 @@ impl WorkspaceWindow {
             pending_resync_retry: false,
             resync_retry_task: None,
             boundless_ui: Default::default(),
+            openrouter_credits_ui: Default::default(),
             presence_request_gen: 0,
             pending_presence_task: None,
             private_unlock: unlock::PrivateUnlockState::new(initial_sphere),
@@ -3291,6 +3293,7 @@ impl Render for WorkspaceWindow {
             self.sync_candidate_input(window, cx);
         }
         self.sync_boundless_review(window, cx);
+        self.sync_openrouter_credits_posture(cx);
         self.sync_chat_unread_state(None, cx);
         self.frame_count = self.frame_count.saturating_add(1);
         if self.frame_count == 1

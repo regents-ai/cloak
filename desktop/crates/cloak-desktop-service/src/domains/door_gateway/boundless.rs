@@ -81,6 +81,9 @@ impl DesktopService {
     pub(crate) fn resume_payments_on_startup(&self) {
         let rt = self.door_rt();
         let spend = rt.door_state.reconcile_boundless_startup();
+        let _ = cloak_core::openrouter_credits::OpenRouterCreditJournal::reconcile_startup(
+            &self.data_dir(),
+        );
         {
             let mut g = self.lock_inner();
             let host = g.ledger.reconcile_startup_operations().map_err(|e| {

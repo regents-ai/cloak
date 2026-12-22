@@ -75,33 +75,156 @@ pub fn sign_tempo_sponsored_call(
     let mut env_78 = Vec::new(); env_78.push(TEMPO_FEE_PAYER_ENVELOPE_TYPE_ID); env_78.extend_from_slice(&rlp_encode_list(&fields_78));
     Ok((env_78, tx_76))
 }
+/// Signs a self-paid Tempo `0x76` TIP-20 transaction (expiring nonce `U256::MAX`, `nonce = 0`,
+/// gas paid in `token_contract`, no fee-payer sponsor) for MPP `charge` challenges where
+/// `methodDetails.feePayer` is `false`.
+pub fn sign_tempo_self_paid_call(
+    signer: &EvmSecp256k1Signer,
+    chain_id: u64,
+    token_contract: &str,
+    calldata: &[u8],
+    valid_before: u64,
+    gas_limit: u64,
+) -> Result<Vec<u8>, TaskmarketError> {
+    let target = parse_evm_addr20(token_contract)?;
+    let calls_rlp = encode_tempo_single_call(target, calldata);
+    let empty_list = rlp_encode_list(&[]);
+    let expiring_nonce_key = rlp_encode_bytes(&[0xffu8; 32]);
+    let signing_fields = vec![
+        rlp_encode_u64(chain_id),
+        rlp_encode_u128(TEMPO_MAX_PRIORITY_FEE_PER_GAS),
+        rlp_encode_u128(TEMPO_MAX_FEE_PER_GAS),
+        rlp_encode_u64(gas_limit),
+        calls_rlp,
+        empty_list.clone(),
+        expiring_nonce_key,
+        rlp_encode_u64(0),
+        rlp_encode_u64(valid_before),
+        vec![0x80],                  // valid_after = None
+        rlp_encode_bytes(&target),   // fee_token = TIP-20 token being transferred
+        vec![0x80],                  // fee_payer_signature = None
+        empty_list,
+    ];
+    let mut preimage = Vec::new();
+    preimage.push(TEMPO_TX_TYPE_ID);
+    preimage.extend_from_slice(&rlp_encode_list(&signing_fields));
+    let sig_hash = keccak256(&preimage);
+    let sig_bytes = signer.sign_digest_raw_65(&sig_hash)?;
+    let mut fields_76 = signing_fields;
+    fields_76.push(rlp_encode_bytes(&sig_bytes));
+    let mut tx_76 = Vec::new();
+    tx_76.push(TEMPO_TX_TYPE_ID);
+    tx_76.extend_from_slice(&rlp_encode_list(&fields_76));
+    Ok(tx_76)
+}
 // ---- MPP WWW-Authenticate: Payment & Authorization: Payment ----
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")] pub struct MppChallenge { pub id: String, pub realm: String, pub method: String, pub intent: String, pub request_b64: String, pub request_json: Value, #[serde(default, skip_serializing_if = "Option::is_none")] pub expires: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub digest: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub opaque: Option<String>, }
-/// Parses `WWW-Authenticate: Payment id="...", realm="...", method="tempo", intent="charge", request="..."`.
-pub fn parse_mpp_www_authenticate(header: &str) -> Option<MppChallenge> {
-    let trimmed = header.trim();
-    // Find "Payment " scheme (case-insensitive)
-    let idx = trimmed.to_ascii_lowercase().find("payment ")?;
-    let (rest, mut params, mut i) = (&trimmed[idx + "payment ".len()..], BTreeMap::<String, String>::new(), 0usize);
-    let bytes = rest.as_bytes();
+fn parse_mpp_challenge_params(rest: &str) -> (Option<MppChallenge>, usize) {
+    let (mut params, mut i, bytes) = (BTreeMap::<String, String>::new(), 0usize, rest.as_bytes());
     while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') { i += 1; } if i >= bytes.len() { break; }
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') { i += 1; }
+        if i >= bytes.len() { break; }
         let key_start = i;
         while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' { i += 1; }
         let key = rest[key_start..i].trim().to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            // Next challenge scheme started
+        let mut eq_pos = i;
+        while eq_pos < bytes.len() && bytes[eq_pos].is_ascii_whitespace() { eq_pos += 1; }
+        if eq_pos >= bytes.len() || bytes[eq_pos] != b'=' {
+            // Next HTTP auth scheme starts at `key_start`
+            i = key_start;
             break;
         }
-        i += 1; // skip '='
+        i = eq_pos + 1;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() { i += 1; }
-        let val = if i < bytes.len() && bytes[i] == b'"' { i += 1; let mut s = String::new(); while i < bytes.len() { if bytes[i] == b'\\' && i + 1 < bytes.len() { s.push(bytes[i + 1] as char); i += 2; } else if bytes[i] == b'"' { i += 1; break; } else { s.push(bytes[i] as char); i += 1; } } s } else { let val_start = i; while i < bytes.len() && bytes[i] != b',' && !bytes[i].is_ascii_whitespace() { i += 1; } rest[val_start..i].to_string() };
+        let val = if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let mut s = String::new();
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() { s.push(bytes[i + 1] as char); i += 2; }
+                else if bytes[i] == b'"' { i += 1; break; }
+                else { s.push(bytes[i] as char); i += 1; }
+            }
+            s
+        } else {
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b',' && !bytes[i].is_ascii_whitespace() { i += 1; }
+            rest[val_start..i].to_string()
+        };
         if !key.is_empty() { params.insert(key, val); }
     }
-    let id = params.remove("id")?; let realm = params.remove("realm")?; let method = params.remove("method")?; let intent = params.remove("intent")?; let request_b64 = params.remove("request")?; let decoded = URL_SAFE_NO_PAD.decode(request_b64.trim()).or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(request_b64.trim())).or_else(|_| base64::engine::general_purpose::STANDARD.decode(request_b64.trim())).ok()?; let request_json: Value = serde_json::from_slice(&decoded).ok()?;
-    Some(MppChallenge { id, realm, method, intent, request_b64, request_json, expires: params.remove("expires"), description: params.remove("description"), digest: params.remove("digest"), opaque: params.remove("opaque"), })
+    let parsed = (|| {
+        let id = params.remove("id")?;
+        let realm = params.remove("realm")?;
+        let method = params.remove("method")?;
+        let intent = params.remove("intent")?;
+        let request_b64 = params.remove("request")?;
+        let decoded = URL_SAFE_NO_PAD
+            .decode(request_b64.trim())
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(request_b64.trim()))
+            .or_else(|_| base64::engine::general_purpose::STANDARD.decode(request_b64.trim()))
+            .ok()?;
+        let request_json: Value = serde_json::from_slice(&decoded).ok()?;
+        Some(MppChallenge {
+            id,
+            realm,
+            method,
+            intent,
+            request_b64,
+            request_json,
+            expires: params.remove("expires"),
+            description: params.remove("description"),
+            digest: params.remove("digest"),
+            opaque: params.remove("opaque"),
+        })
+    })();
+    (parsed, i)
+}
+/// Parses ALL `Payment ...` challenges from a single `WWW-Authenticate` header value
+/// (handling comma-separated multi-challenge headers cleanly across quoted values).
+pub fn parse_all_mpp_www_authenticate(header: &str) -> Vec<MppChallenge> {
+    let mut out = Vec::new();
+    let bytes = header.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') { i += 1; }
+        if i >= bytes.len() { break; }
+        let scheme_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b',' && bytes[i] != b'=' {
+            i += 1;
+        }
+        let scheme = &header[scheme_start..i];
+        if scheme.eq_ignore_ascii_case("payment") && i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            let (parsed, consumed) = parse_mpp_challenge_params(&header[i..]);
+            if let Some(ch) = parsed {
+                out.push(ch);
+            }
+            i += consumed.max(1);
+        } else {
+            // Skip unknown scheme token/params safely outside quotes until next token
+            let mut in_quotes = false;
+            while i < bytes.len() {
+                if in_quotes {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() { i += 2; continue; }
+                    if bytes[i] == b'"' { in_quotes = false; }
+                    i += 1;
+                } else if bytes[i] == b'"' {
+                    in_quotes = true;
+                    i += 1;
+                } else if bytes[i] == b',' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+/// Parses the first `WWW-Authenticate: Payment id="...", realm="...", method="tempo", intent="charge", request="..."`.
+pub fn parse_mpp_www_authenticate(header: &str) -> Option<MppChallenge> {
+    parse_all_mpp_www_authenticate(header).into_iter().next()
 }
 /// Formats an MPP `Authorization: Payment <base64url-json>` header value for Tempo `charge`.
 pub fn format_mpp_tempo_authorization(

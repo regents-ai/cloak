@@ -92,7 +92,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "openrouter",
         "OpenRouter",
-        "Multi-model router with OAuth PKCE & pinned ZDR (no fallbacks).",
+        "Multi-model router with OAuth PKCE, pinned ZDR, & Tempo MPP credits.",
     ),
     (
         "engy",

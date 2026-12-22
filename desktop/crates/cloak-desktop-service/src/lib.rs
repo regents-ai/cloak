@@ -80,6 +80,7 @@ pub use domains::muse_inference::{
     SpawnedMuseInference, detect_muse_inference_readonly, export_supports_vision_video,
     spawn_managed_muse_inference,
 };
+pub use domains::openrouter_credits::{OpenRouterCreditsServiceSnapshot, OpenRouterLiveBalances};
 pub use domains::secrets_broker_ops::SecretsBrokerPolicyUpdate;
 pub use domains::skycloak::SkycloakSnapshot;
 pub use domains::taskmarket::{TaskmarketTapAction, TaskmarketWalletSetup};

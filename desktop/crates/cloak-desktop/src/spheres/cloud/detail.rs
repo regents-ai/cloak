@@ -1158,7 +1158,7 @@ impl WorkspaceWindow {
         });
     }
 
-    fn cloud_sw(
+    pub(super) fn cloud_sw(
         &self,
         id: &'static str,
         title: &'static str,
@@ -2864,16 +2864,7 @@ impl WorkspaceWindow {
                 }
                 ("gray-panel", r)
             }
-            K::OpenRouter => (
-                "openrouter-panel",
-                vec![Sw(
-                    "openrouter-zdr-switch",
-                    "Require ZDR endpoints (allow_fallbacks: false)",
-                    "Disables plugins and fallbacks. Verify Safety Retention is off in your OpenRouter account.",
-                    ui.openrouter_require_zdr,
-                    |st, v| st.openrouter_require_zdr = v,
-                )],
-            ),
+            K::OpenRouter => return self.render_openrouter_panel(ui, stamp, cx),
             K::Engy => (
                 "engy-panel",
                 vec![
@@ -2895,13 +2886,13 @@ impl WorkspaceWindow {
             ),
         };
         let mut rows = self.build_cloud_rows(specs, cx);
-        if matches!(key, K::Orbio | K::OpenRouter) {
+        if key == K::Orbio {
             self.append_oauth_rows(&mut rows, key, ui, stamp, cx);
         }
         UiSurface::group_rows(group_id, rows, cx).into_any_element()
     }
 
-    fn append_oauth_rows(
+    pub(super) fn append_oauth_rows(
         &self,
         rows: &mut Vec<AnyElement>,
         key: CloudProviderKey,

@@ -7,6 +7,8 @@ mod boundless;
 pub(crate) use boundless::BoundlessUi;
 mod break_ui;
 mod detail;
+mod openrouter_credits;
+pub(crate) use openrouter_credits::OpenRouterCreditsUi;
 mod overview;
 mod schema;
 mod state;

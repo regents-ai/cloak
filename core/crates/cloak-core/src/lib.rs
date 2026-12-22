@@ -93,6 +93,7 @@ pub mod neural_pii;
 pub mod notebooks;
 pub mod observation_receipt;
 pub mod opengradient;
+pub mod openrouter_credits;
 pub mod orbio;
 pub mod paranoid;
 pub mod pearl;
