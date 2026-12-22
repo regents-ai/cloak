@@ -5,6 +5,7 @@ All notable changes to Cloak are documented in this file.
 ## Unreleased
 
 - Keep folder access and file reviews with the chat you chose, even when another window is open.
+- Refresh expired reviews before saving. Undo now shows which changes were restored, and review messages stay in their chat.
 - Reopen an existing Zcash testnet wallet with its 24 words. Setup now follows the installed pack’s verification status.
 - Keep the original wallet key when two windows start setup together.
 - Keep new preference suggestions in memory until you save them. A note marked “Just this chat” stays with the chat you picked.
