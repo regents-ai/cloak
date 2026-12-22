@@ -914,6 +914,27 @@ impl ShieldedWalletManager {
         let (mut client, _) = self.spawn_engine_for_network(rt, None, false).await?;
         run_blocking(label, move || { let r = f(&mut client); client.stop(); r }).await?
     }
+    pub(crate) async fn active_public_address(&self) -> Option<String> {
+        self.session.lock().await.as_ref().and_then(|l| l.opened.public_address.clone())
+    }
+    pub(crate) async fn personal_sign_message(
+        &self,
+        rt: &CloakRuntime,
+        message: String,
+        expected_address: Option<String>,
+        purpose: &str,
+    ) -> Result<String, AppError> {
+        let body = json!({ "message": message, "expectedAddress": expected_address, "purpose": purpose });
+        let val = self
+            .run_live_op(rt, "Monerium personal sign", false, move |l| {
+                Ok(l.client.call_op("personalSignMessage", &body, None)?)
+            })
+            .await?;
+        val.get("signatureHex")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::Runtime("Wallet sidecar returned no signatureHex.".into()))
+    }
 }
 
 async fn run_blocking<T: Send + 'static>(label: &str, f: impl FnOnce() -> T + Send + 'static) -> Result<T, AppError> {

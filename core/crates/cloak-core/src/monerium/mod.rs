@@ -13,9 +13,13 @@ pub mod policy;
 pub mod types;
 
 pub use client::{
-    MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_LOOPBACK_CALLBACK_PORT, MONERIUM_LOOPBACK_REDIRECT_URI,
-    MoneriumCallPosture, MoneriumClient, MoneriumOAuthStart, MoneriumSessionStatus,
-    MoneriumSyncSnapshot, StartOAuthRequest, SubmitRedeemOrderRequest,
+    MONERIUM_CLOAK_REDIRECT_URI, MONERIUM_CONFIG_SCHEMA_VERSION, MONERIUM_LOOPBACK_CALLBACK_PORT,
+    MONERIUM_LOOPBACK_REDIRECT_URI, MONERIUM_PRODUCTION_CLIENT_ID_ENV,
+    MONERIUM_SANDBOX_CLIENT_ID_ENV, MoneriumCallPosture, MoneriumClient, MoneriumConfig,
+    MoneriumOAuthStart, MoneriumSessionStatus, MoneriumSyncSnapshot, StartOAuthRequest,
+    SubmitRedeemOrderRequest, default_monerium_config_path, env_or_bundled_monerium_client_id,
+    load_monerium_config_read_only, resolved_monerium_client_id, save_monerium_client_id,
+    save_monerium_use_tor, validate_monerium_client_id,
 };
 pub use journal::{
     BeginMoneriumExecutionInput, DEFAULT_PRODUCTION_DAILY_LIMIT_CENTS,
@@ -44,8 +48,9 @@ pub use types::{
     MoneriumChain, MoneriumClearSignField, MoneriumClearSignPreview, MoneriumCounterpart,
     MoneriumCounterpartDetails, MoneriumCounterpartIdentifier, MoneriumEnvironment, MoneriumError,
     MoneriumIban, MoneriumOrder, MoneriumOrderKind, MoneriumOrderState, MoneriumProfileSummary,
-    MoneriumRiskFlag, MoneriumRiskSeverity, MoneriumSiweChallenge, build_clear_sign_preview,
-    build_eip4361_siwe_message, build_place_order_message, eip191_message_digest_hex,
-    format_eur_cents, format_iban_display, parse_eur_to_cents, validate_and_normalize_iban,
-    validate_evm_address,
+    MoneriumRecipientKind, MoneriumRiskFlag, MoneriumRiskSeverity, MoneriumSiweChallenge,
+    build_clear_sign_preview, build_counterpart_details_json, build_eip4361_siwe_message,
+    build_place_order_message, eip191_message_digest_bytes, eip191_message_digest_hex,
+    format_eur_cents, format_iban_display, parse_eur_to_cents, resolve_recipient_country,
+    validate_and_normalize_iban, validate_evm_address, verify_eoa_eip191_signature,
 };

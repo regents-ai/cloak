@@ -144,6 +144,10 @@ pub enum Op {
     SafeTxExecute,
     #[serde(alias = "hardware_sign_tx")]
     HardwareSignTx,
+    #[serde(alias = "personal_sign_message")]
+    PersonalSignMessage,
+    #[serde(alias = "hardware_sign_message")]
+    HardwareSignMessage,
     #[serde(alias = "defi_read_state")]
     DefiReadState,
     #[serde(alias = "defi_build_plan")]
@@ -947,6 +951,8 @@ pub enum Reply {
     SafeState(crate::safe_vault::SafeStateResponse),
     SafeTxExecute(crate::safe_vault::SafeTxExecuteResponse),
     HardwareSignTx(crate::hardware::HardwareSignTxResponse),
+    PersonalSignMessage(crate::hardware::PersonalSignMessageResponse),
+    HardwareSignMessage(crate::hardware::HardwareSignMessageResponse),
     DefiReadState(crate::defi_modules::DefiReadStateResponse),
     DefiBuildPlan(Box<crate::defi_modules::DefiBuildPlanResponse>),
 }

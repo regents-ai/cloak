@@ -55,14 +55,69 @@ public enum MoneriumChain: String, CaseIterable, Identifiable, Codable, Sendable
         }
     }
 
-    public func eureContractAddress(for env: MoneriumEnvironment) -> String? {
-        guard env == .production else { return nil }
-        switch self {
-        case .gnosis: return "0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430"
-        case .base: return "0xbf6e2966A9C3D99C9E4D069E04f7Bdb9C8aa762C"
-        case .ethereum: return "0x39b8B6385416f4cA36a20319F70D28621895279D"
-        case .polygon: return "0xE0aEa583266584DafBB3f9C3211d5588c73fEa8d"
+    public func wireName(for env: MoneriumEnvironment) -> String {
+        switch (self, env) {
+        case (.gnosis, .production): "gnosis"
+        case (.base, .production): "base"
+        case (.ethereum, .production): "ethereum"
+        case (.polygon, .production): "polygon"
+        case (.gnosis, .sandbox): "chiado"
+        case (.base, .sandbox): "basesepolia"
+        case (.ethereum, .sandbox): "sepolia"
+        case (.polygon, .sandbox): "amoy"
         }
+    }
+
+    public func eureContractAddress(for env: MoneriumEnvironment) -> String? {
+        switch (self, env) {
+        case (.gnosis, .production): "0x420CA0f9B9b604cE0fd9C18EF134C705e5Fa3430"
+        case (.base, .production): "0xbf6e2966A9C3D99C9E4D069E04f7Bdb9C8aa762C"
+        case (.ethereum, .production): "0x39b8B6385416f4cA36a20319F70D28621895279D"
+        case (.polygon, .production): "0xE0aEa583266584DafBB3f9C3211d5588c73fEa8d"
+        case (.gnosis, .sandbox): "0x7a47605930002CC2Cd2c3c408D1F33fc2a18aB71"
+        case (.base, .sandbox): "0x29F37F6adCa168B79B8d9567eab9BE3fBF21db85"
+        case (.ethereum, .sandbox): "0x67b34b93ac295c985e856E5B8A20D83026b580Eb"
+        case (.polygon, .sandbox): "0xeD5D0B6C5BEFfDd607639094397C223536B0Bae7"
+        }
+    }
+}
+
+public enum MoneriumRecipientKind: String, CaseIterable, Identifiable, Codable, Sendable {
+    case company
+    case individual
+
+    public var id: Self { self }
+
+    public var displayName: String {
+        switch self {
+        case .company: "Company"
+        case .individual: "Individual"
+        }
+    }
+}
+
+public enum MoneriumCounterpartValidator {
+    public static func validate(
+        kind: MoneriumRecipientKind,
+        name: String,
+        country: String,
+        normalizedIban: String
+    ) -> String? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty || clean.count > 140 {
+            return "Recipient name must be 1–140 characters."
+        }
+        let cc = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !cc.isEmpty && (cc.count != 2 || !cc.utf8.allSatisfy({ $0 >= 65 && $0 <= 90 })) {
+            return "Recipient country must be a 2-letter ISO code (e.g. DE, FR, IS)."
+        }
+        if cc.isEmpty && normalizedIban.prefix(2).utf8.count < 2 {
+            return "Enter a 2-letter ISO recipient country code."
+        }
+        if kind == .individual && clean.split(whereSeparator: \.isWhitespace).count < 2 {
+            return "Individual recipients require first and last name (or choose Company)."
+        }
+        return nil
     }
 }
 
@@ -432,6 +487,8 @@ public struct MoneriumOrderIntentDTO: Codable, Equatable, Identifiable, Sendable
     public let accountKind: String
     public let sourceAddress: String
     public let recipientName: String
+    public let recipientKind: String?
+    public let recipientCountry: String?
     public let recipientIban: String
     public let amountCents: UInt64
     public let memo: String?
@@ -453,6 +510,8 @@ public struct MoneriumOrderDraftDTO: Codable, Equatable, Identifiable, Sendable 
     public let accountKind: String
     public let sourceAddress: String
     public let recipientName: String
+    public let recipientKind: String?
+    public let recipientCountry: String?
     public let recipientIban: String
     public let amountCents: UInt64
     public let memo: String?
@@ -501,6 +560,11 @@ public struct MoneriumStatusDTO: Codable, Equatable, Sendable {
     public let environment: String
     public let apiBase: String
     public let apiVersionHeader: String
+    public let configuredClientId: String?
+    public let clientIdSource: String?
+    public let useTor: Bool?
+    public let loopbackListening: Bool?
+    public let lastOauthError: String?
     public let egress: MoneriumEgressDTO
     public let session: MoneriumSessionDTO
     public let journal: MoneriumJournalDTO

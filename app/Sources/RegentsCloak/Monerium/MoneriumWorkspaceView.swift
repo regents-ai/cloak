@@ -42,9 +42,11 @@ struct MoneriumWorkspaceView: View {
     // Send SEPA form inputs
     @State private var sourceAddressInput = ""
     @State private var recipientNameInput = ""
+    @State private var recipientCountryInput = ""
     @State private var recipientIbanInput = ""
     @State private var amountEurInput = ""
     @State private var memoInput = ""
+    @State private var dailyLimitInput = ""
     @State private var reviewSignatureInput = ""
     @State private var reviewRiskAck = false
     @State private var reviewProductionAck = false
@@ -53,8 +55,20 @@ struct MoneriumWorkspaceView: View {
     @State private var activityFilter = ""
     @State private var copiedTag: String?
 
-    private var ibanValid: Bool {
-        MoneriumIbanValidator.validate(recipientIbanInput) != nil
+    private var normalizedIban: String? {
+        MoneriumIbanValidator.validate(recipientIbanInput)
+    }
+
+    private var ibanValid: Bool { normalizedIban != nil }
+
+    private var counterpartError: String? {
+        guard let iban = normalizedIban else { return nil }
+        return MoneriumCounterpartValidator.validate(
+            kind: store.selectedRecipientKind,
+            name: recipientNameInput,
+            country: recipientCountryInput,
+            normalizedIban: iban
+        )
     }
 
     private var amountCents: UInt64? {
@@ -83,6 +97,10 @@ struct MoneriumWorkspaceView: View {
 
             if let err = store.lastError {
                 Section { ShieldedWalletProblemText(message: err) }
+            }
+
+            if !store.isConnected, let oauthErr = store.status?.lastOauthError, !oauthErr.isEmpty {
+                Section { ShieldedWalletProblemText(message: "OAuth callback: \(oauthErr)") }
             }
 
             if let note = store.lastAttentionNotice {
@@ -120,8 +138,15 @@ struct MoneriumWorkspaceView: View {
         .onChange(of: store.sessionToken.generation) { _, _ in
             activeSheet = nil
             confirmExternalURL = nil
+            oauthClientID = ""
             reviewRiskAck = false
             reviewProductionAck = false
+        }
+        .onChange(of: store.status?.configuredClientId) { _, next in
+            if oauthClientID.isEmpty, let next, !next.isEmpty { oauthClientID = next }
+        }
+        .onChange(of: store.linkedAddressInput) { _, next in
+            if sourceAddressInput.isEmpty && !next.isEmpty { sourceAddressInput = next }
         }
         .onChange(of: store.pendingReview != nil) { _, hasReview in
             if hasReview {
@@ -381,6 +406,21 @@ struct MoneriumWorkspaceView: View {
                         LabeledContent("Linked Wallet") {
                             ShieldedWalletAddress(address: iban.address, sensitive: false, copyLabel: "Copy wallet address")
                         }
+                        if store.isConnected && store.liveAllowed {
+                            let targetAddr = store.linkedAddressInput.isEmpty
+                                ? sourceAddressInput : store.linkedAddressInput
+                            let needsMove = !targetAddr.isEmpty && (
+                                iban.chain.caseInsensitiveCompare(store.selectedChain.wireName(for: store.environment)) != .orderedSame
+                                || iban.address.caseInsensitiveCompare(targetAddr) != .orderedSame
+                            )
+                            if needsMove {
+                                Button("Move IBAN to \(store.selectedChain.displayName) (Touch ID)") {
+                                    Task { await store.moveIban(iban: iban.iban, address: targetAddr) }
+                                }
+                                .controlSize(.small)
+                                .disabled(store.busy || store.signing)
+                            }
+                        }
                     }
                     .padding(.vertical, 2)
                 }
@@ -423,6 +463,19 @@ struct MoneriumWorkspaceView: View {
             Section("Durable Daily Outflow Limit") {
                 LabeledContent("Used Today (\(daily.utcDay))", value: daily.usedFormatted)
                 LabeledContent("Remaining Today", value: "\(daily.remainingFormatted) of \(daily.limitFormatted)")
+                HStack(spacing: 8) {
+                    TextField("New daily EUR cap (e.g. 2500.00)", text: $dailyLimitInput)
+                        .font(.system(.callout, design: .monospaced))
+                    Button("Update Cap (Touch ID)") {
+                        let raw = dailyLimitInput
+                        Task {
+                            await store.updateDailyLimit(limitEur: raw)
+                            if store.lastError == nil { dailyLimitInput = "" }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(store.signing || MoneriumAmountParser.parseEurToCents(dailyLimitInput) == nil)
+                }
             }
         }
     }
@@ -444,8 +497,11 @@ struct MoneriumWorkspaceView: View {
                         } trailing: {
                             HStack(spacing: 6) {
                                 Button("Review & Sign…") {
+                                    let kind = MoneriumRecipientKind(rawValue: draft.recipientKind ?? "") ?? .company
+                                    store.selectRecipientKind(kind)
                                     sourceAddressInput = draft.sourceAddress
                                     recipientNameInput = draft.recipientName
+                                    recipientCountryInput = draft.recipientCountry ?? ""
                                     recipientIbanInput = draft.recipientIban
                                     amountEurInput = draft.preview.amountEurDecimal
                                     memoInput = draft.memo ?? ""
@@ -453,6 +509,8 @@ struct MoneriumWorkspaceView: View {
                                         await store.prepareSepaOrder(
                                             sourceAddress: draft.sourceAddress,
                                             recipientName: draft.recipientName,
+                                            recipientKind: kind,
+                                            recipientCountry: draft.recipientCountry,
                                             recipientIban: draft.recipientIban,
                                             amountEur: draft.preview.amountEurDecimal,
                                             memo: draft.memo,
@@ -501,7 +559,30 @@ struct MoneriumWorkspaceView: View {
 
             TextField("Source EVM / Safe Address (0x…)", text: $sourceAddressInput)
                 .font(.system(.callout, design: .monospaced))
-            TextField("Recipient Name", text: $recipientNameInput)
+            Picker(
+                "Recipient Type",
+                selection: Binding(
+                    get: { store.selectedRecipientKind },
+                    set: { store.selectRecipientKind($0) }
+                )
+            ) {
+                ForEach(MoneriumRecipientKind.allCases) { kind in
+                    Text(kind.displayName).tag(kind)
+                }
+            }
+            .pickerStyle(.segmented)
+            TextField(
+                store.selectedRecipientKind == .individual
+                    ? "Recipient First & Last Name" : "Recipient Company Name",
+                text: $recipientNameInput
+            )
+            TextField("Recipient Country (2-letter ISO, optional — defaults to IBAN)", text: $recipientCountryInput)
+                .font(.system(.callout, design: .monospaced))
+            if let cerr = counterpartError, !recipientNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(cerr)
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 TextField("Recipient SEPA IBAN", text: $recipientIbanInput)
                     .font(.system(.callout, design: .monospaced))
@@ -531,6 +612,8 @@ struct MoneriumWorkspaceView: View {
                         await store.prepareSepaOrder(
                             sourceAddress: sourceAddressInput.trimmingCharacters(in: .whitespacesAndNewlines),
                             recipientName: recipientNameInput,
+                            recipientKind: store.selectedRecipientKind,
+                            recipientCountry: recipientCountryInput,
                             recipientIban: recipientIbanInput,
                             amountEur: amountEurInput,
                             memo: memoInput
@@ -541,6 +624,7 @@ struct MoneriumWorkspaceView: View {
                 .disabled(
                     store.busy
                         || !ibanValid
+                        || counterpartError != nil
                         || amountCents == nil
                         || recipientNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         || sourceAddressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -649,8 +733,38 @@ struct MoneriumWorkspaceView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
-                TextField("Monerium OAuth Client ID (optional)", text: $oauthClientID)
-                    .textFieldStyle(.roundedBorder)
+                HStack(spacing: 8) {
+                    TextField("Monerium OAuth Client ID", text: $oauthClientID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.callout, design: .monospaced))
+                    Button("Save") {
+                        Task { await store.saveClientId(oauthClientID) }
+                    }
+                    .controlSize(.small)
+                    .disabled(store.busy)
+                    Button("Portal ↗") {
+                        let portal = store.environment.isProduction
+                            ? "https://monerium.app" : "https://monerium.dev"
+                        confirmExternalURL = URL(string: portal)
+                    }
+                    .controlSize(.small)
+                }
+                if let src = store.status?.clientIdSource {
+                    Text("Client ID source: \(src)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Picker(
+                    "OAuth Callback",
+                    selection: Binding(
+                        get: { store.useLoopbackOAuth },
+                        set: { store.setUseLoopbackOAuth($0) }
+                    )
+                ) {
+                    Text("cloak:// Deep Link").tag(false)
+                    Text("127.0.0.1:47814 Loopback").tag(true)
+                }
+                .pickerStyle(.segmented)
                 TextField("Pre-fill Email (optional)", text: $oauthEmail)
                     .textFieldStyle(.roundedBorder)
 
@@ -704,11 +818,25 @@ struct MoneriumWorkspaceView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.callout, design: .monospaced))
 
-                Button("Generate SIWE & Ownership Message") {
-                    Task { await store.buildSiweChallenge(address: siweAddressInput) }
+                HStack(spacing: 8) {
+                    if store.activeWalletMatches(siweAddressInput) {
+                        Button("Sign & Link with Cloak Wallet (Touch ID)") {
+                            let pid = store.status?.session.defaultProfile ?? ""
+                            Task {
+                                await store.signAndLinkWithCloakWallet(profileId: pid, address: siweAddressInput)
+                                if store.lastError == nil { activeSheet = nil }
+                            }
+                        }
+                        .buttonStyle(.cloakProminent)
+                        .controlSize(.small)
+                        .disabled(store.signing || (store.status?.session.defaultProfile ?? "").isEmpty)
+                    }
+                    Button("Generate SIWE & Ownership Message") {
+                        Task { await store.buildSiweChallenge(address: siweAddressInput) }
+                    }
+                    .controlSize(.small)
+                    .disabled(siweAddressInput.isEmpty || store.busy)
                 }
-                .controlSize(.small)
-                .disabled(siweAddressInput.isEmpty || store.busy)
 
                 if let ch = store.pendingSiwe {
                     GroupBox("Ownership Proof Message") {
@@ -793,9 +921,18 @@ struct MoneriumWorkspaceView: View {
                         Toggle("I verified the recipient name, IBAN, and EUR amount", isOn: $reviewRiskAck)
                     }
 
-                    TextField("Wallet EIP-191 / Safe Signature (0x…)", text: $reviewSignatureInput)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(.callout, design: .monospaced))
+                    let useCloakWallet = review.intent.accountKind == "selfCustodyEoa"
+                        && store.activeWalletMatches(review.intent.sourceAddress)
+                        && reviewSignatureInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                    TextField(
+                        useCloakWallet
+                            ? "External / Safe Signature Override (optional — Cloak Wallet ready)"
+                            : "Wallet EIP-191 / Safe Signature (0x…)",
+                        text: $reviewSignatureInput
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.callout, design: .monospaced))
 
                     HStack {
                         Spacer()
@@ -803,13 +940,14 @@ struct MoneriumWorkspaceView: View {
                             store.cancelPendingReview()
                             activeSheet = nil
                         }
-                        Button("Approve & Send (Touch ID)") {
+                        Button(useCloakWallet ? "Sign & Send with Cloak Wallet (Touch ID)" : "Approve & Send (Touch ID)") {
                             Task {
                                 await store.approveAndExecutePendingOrder(
                                     signatureHex: reviewSignatureInput,
                                     riskAcknowledged: reviewRiskAck || !preview.requiresRiskAck,
                                     productionConfirmed: reviewProductionAck || !preview.requiresProductionOptIn,
-                                    submitRemote: true
+                                    submitRemote: true,
+                                    signWithCloakWallet: useCloakWallet
                                 )
                                 if store.pendingReview == nil { activeSheet = nil }
                             }
@@ -817,7 +955,8 @@ struct MoneriumWorkspaceView: View {
                         .buttonStyle(.cloakProminent)
                         .disabled(
                             store.signing
-                                || reviewSignatureInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || (!useCloakWallet
+                                    && reviewSignatureInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 || (preview.requiresRiskAck && !reviewRiskAck)
                                 || (preview.requiresProductionOptIn && !reviewProductionAck)
                         )

@@ -933,6 +933,18 @@ final class ShieldedWallet {
         try await runStateless { try await $0.hardwareSignTx(req) }
     }
 
+    func personalSignMessage(
+        message: String,
+        expectedAddress: String?,
+        purpose: String
+    ) async throws -> String {
+        try await engine().personalSignMessage(
+            message: message,
+            expectedAddress: expectedAddress,
+            purpose: purpose
+        ).signatureHex
+    }
+
     func readDefiState(_ req: DefiReadStateRequest) async throws -> DefiReadStateResponse {
         guard online else { throw ShieldedWalletProblem.offline }
         guard canRunTorAllowanceRPC else { throw ShieldedWalletProblem.torUnavailable }
