@@ -6,6 +6,7 @@
 //! `spawn_owner_presence_op`.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
 
 use cloak_core::spend_guard::parse_usd_to_micro;
@@ -19,14 +20,16 @@ use cloak_desktop_service::{
     DesktopService, PresenceEvidence, ServiceError, TaskmarketTapAction, TaskmarketWalletSetup,
 };
 use cloak_platform::chrome::{CloakDestination, PrivateFundsSubRoute, WorkSubRoute};
-use cloak_ui_kit::{BreakUiMode, capped_input, format_usd_micros, human_plural};
+use cloak_ui_kit::{BreakUiMode, Format, InputCap};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::schema::WorkTabId;
-use super::shell::app_shell::{WorkAsyncSlot, spawn_path_picker};
+use super::shell::app_shell::{
+    WorkAsyncSlot, capped_field, read_textarea_opt, read_trimmed_opt, spawn_path_picker, vs,
+};
 use super::state::{Cx, WorkWorkbenchView};
 use crate::spheres::shared_integration::spawn_owner_presence_op;
 use crate::state::spawn_guarded;
@@ -95,34 +98,17 @@ impl TaskmarketWorkbenchState {
     }
 
     pub(crate) fn clear_on_lock(&mut self) {
-        self.cancel();
-        self.snapshot = None;
-        self.snapshot_loaded = false;
-        self.cloak_wallets.clear();
-        self.balance = None;
-        self.legal_status = None;
-        self.legal_doc = None;
-        self.legal_confirmed = false;
-        self.tap_status = None;
-        self.workspace_task_id = None;
-        self.workspace_files.clear();
-        self.selected_artifacts.clear();
-        self.submissions_task_id = None;
-        self.submissions.clear();
-        self.quarantined_report = None;
-        self.action_queue.clear();
-        self.recent_events.clear();
-        self.show_legal_text = false;
-        self.focused_op_id = None;
-        self.withdraw_addr_input = None;
-        self.withdraw_usd_input = None;
-        self.bid_usd_input = None;
-        self.pitch_note_input = None;
-        self.post_title_input = None;
-        self.post_desc_input = None;
-        self.post_tags_input = None;
-        self.post_reward_input = None;
-        self.post_private_terms_input = None;
+        let next_gen = self.op_slot.cancel();
+        *self = Self {
+            op_slot: WorkAsyncSlot::new(next_gen),
+            show_setup: self.show_setup,
+            show_post_task: self.show_post_task,
+            show_submissions: self.show_submissions,
+            show_queue_events: self.show_queue_events,
+            post_mode: self.post_mode,
+            post_terms: self.post_terms,
+            ..Self::default()
+        };
     }
 
     pub(crate) fn active_chain_id(&self) -> u64 {
@@ -180,85 +166,40 @@ impl TaskmarketWorkbenchState {
     }
 }
 
+fn json_items<'a>(val: &'a Value, keys: &[&str]) -> &'a [Value] {
+    keys.iter()
+        .find_map(|k| val.get(*k)?.as_array())
+        .or_else(|| val.as_array())
+        .map_or(&[], Vec::as_slice)
+}
+
 fn parse_submission_rows(val: &Value) -> Vec<TaskmarketSubmissionRow> {
-    let arr = val
-        .get("submissions")
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array());
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-    items
+    json_items(val, &["submissions"])
         .iter()
         .filter_map(|item| {
-            let sid = item
-                .get("submissionId")
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)?
-                .trim()
-                .to_owned();
-            if sid.is_empty() {
-                return None;
-            }
-            let worker_address = item
-                .get("workerAddress")
-                .or_else(|| item.get("worker"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let status = item
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("submitted")
-                .to_owned();
-            let reference_code = item
-                .get("referenceCode")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
             Some(TaskmarketSubmissionRow {
-                submission_id: sid,
-                worker_address,
-                status,
-                reference_code,
+                submission_id: vs(item, &["submissionId", "id"])?,
+                worker_address: vs(item, &["workerAddress", "worker"]),
+                status: vs(item, &["status"]).unwrap_or_else(|| "submitted".into()),
+                reference_code: vs(item, &["referenceCode"]),
             })
         })
         .collect()
 }
 
 fn parse_action_queue_items(val: &Value) -> Vec<TaskmarketQueueItem> {
-    let arr = val
-        .get("items")
-        .or_else(|| val.get("actions"))
-        .or_else(|| val.get("pendingActions"))
-        .and_then(Value::as_array)
-        .or_else(|| val.as_array());
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-    items
+    json_items(val, &["items", "actions", "pendingActions"])
         .iter()
         .take(25)
         .map(|item| {
-            let kind = item
-                .get("action")
-                .or_else(|| item.get("kind"))
-                .or_else(|| item.get("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("Pending action");
-            let task_id = item
-                .get("taskId")
-                .or_else(|| item.get("task_id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let detail = item
-                .get("reason")
-                .or_else(|| item.get("summary"))
-                .or_else(|| item.get("status"))
-                .and_then(Value::as_str)
-                .unwrap_or("Awaiting action on Taskmarket")
-                .to_owned();
+            let kind =
+                vs(item, &["action", "kind", "type"]).unwrap_or_else(|| "Pending action".into());
+            let task_id = vs(item, &["taskId", "task_id"]);
+            let detail = vs(item, &["reason", "summary", "status"])
+                .unwrap_or_else(|| "Awaiting action on Taskmarket".into());
             let title = match &task_id {
                 Some(tid) => format!("{kind} · {tid}"),
-                None => kind.to_owned(),
+                None => kind,
             };
             TaskmarketQueueItem {
                 title,
@@ -290,50 +231,79 @@ pub(crate) fn chain_display_name(chain_id: u64) -> &'static str {
         .map_or("Unknown chain", |n| n.display_name)
 }
 
+pub(super) fn prep_req(
+    kind: OpKind,
+    task_id: Option<String>,
+    body: Value,
+    fee_ceiling_micro_usd: u64,
+) -> PrepareOpRequest {
+    PrepareOpRequest {
+        kind,
+        task_id,
+        worker_address: None,
+        submission_id: None,
+        artifact_id: None,
+        artifact_ids: Vec::new(),
+        body,
+        escrow_micro_usd: 0,
+        fee_ceiling_micro_usd,
+    }
+}
+
+fn split_csv(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 impl WorkWorkbenchView {
     pub(crate) fn ensure_taskmarket_inputs(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.active_tab != WorkTabId::Taskmarket || self.session.read(cx).locked {
             return;
         }
-        let wb = &mut self.tm.wb;
-        if wb.withdraw_addr_input.is_none() && wb.show_setup {
-            wb.withdraw_addr_input =
-                Some(cx.new(|cx| capped_input(w, cx, "0x… withdrawal destination address", 96)));
-            wb.withdraw_usd_input =
-                Some(cx.new(|cx| capped_input(w, cx, "Amount USD (e.g. 5.00)", 24)));
+        if self.tm.wb.withdraw_addr_input.is_none() && self.tm.wb.show_setup {
+            self.tm.wb.withdraw_addr_input = Some(capped_field(
+                w,
+                cx,
+                "0x… withdrawal destination address",
+                96,
+            ));
+            self.tm.wb.withdraw_usd_input = Some(capped_field(w, cx, "Amount USD (e.g. 5.00)", 24));
         }
-        if wb.bid_usd_input.is_none() {
-            wb.bid_usd_input = Some(cx.new(|cx| capped_input(w, cx, "Bid USD (e.g. 10.00)", 24)));
-            wb.pitch_note_input =
-                Some(cx.new(|cx| capped_input(w, cx, "Short pitch or submission note", 480)));
+        if self.tm.wb.bid_usd_input.is_none() {
+            self.tm.wb.bid_usd_input = Some(capped_field(w, cx, "Bid USD (e.g. 10.00)", 24));
+            self.tm.wb.pitch_note_input =
+                Some(capped_field(w, cx, "Short pitch or submission note", 480));
         }
-        if wb.post_title_input.is_none() && wb.show_post_task {
-            wb.post_title_input = Some(cx.new(|cx| capped_input(w, cx, "Task title", 140)));
-            wb.post_desc_input = Some(cx.new(|cx| {
+        if self.tm.wb.post_title_input.is_none() && self.tm.wb.show_post_task {
+            self.tm.wb.post_title_input = Some(capped_field(w, cx, "Task title", 140));
+            self.tm.wb.post_desc_input = Some(cx.new(|cx| {
                 TextareaState::new(w, cx)
                     .soft_wrap(true)
                     .rows(4)
                     .placeholder("Describe deliverables, format, and acceptance checks…")
             }));
-            wb.post_tags_input =
-                Some(cx.new(|cx| capped_input(w, cx, "Tags (e.g. video, research, json)", 180)));
-            wb.post_reward_input =
-                Some(cx.new(|cx| capped_input(w, cx, "Reward USD (e.g. 25.00)", 24)));
-            wb.post_private_terms_input = Some(cx.new(|cx| {
-                capped_input(
-                    w,
-                    cx,
-                    "Optional private terms to block (comma-separated)",
-                    240,
-                )
-            }));
+            self.tm.wb.post_tags_input = Some(capped_field(
+                w,
+                cx,
+                "Tags (e.g. video, research, json)",
+                180,
+            ));
+            self.tm.wb.post_reward_input = Some(capped_field(w, cx, "Reward USD (e.g. 25.00)", 24));
+            self.tm.wb.post_private_terms_input = Some(capped_field(
+                w,
+                cx,
+                "Optional private terms to block (comma-separated)",
+                240,
+            ));
         }
     }
 
     fn spawn_tm_service_op<T: Send + 'static>(
         &mut self,
         via_tor: bool,
-        work: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
         apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
     ) {
@@ -367,6 +337,32 @@ impl WorkWorkbenchView {
         cx.notify();
     }
 
+    fn spawn_tm_snap_op<T: Send + 'static, Fut>(
+        &mut self,
+        use_tor: bool,
+        work: impl FnOnce(DesktopService, bool) -> Fut + Send + 'static,
+        apply: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
+        cx: &mut Cx,
+    ) where
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let svc = self.service.clone();
+        let via_tor = use_tor && self.taskmarket_via_tor;
+        self.spawn_tm_service_op(
+            via_tor,
+            async move {
+                let res = work(svc.clone(), via_tor).await?;
+                let snap = svc.taskmarket_snapshot_readonly()?;
+                Ok((res, snap))
+            },
+            move |view, (res, snap), cx| {
+                view.tm.wb.snapshot = Some(snap);
+                apply(view, res, cx);
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn refresh_taskmarket_workbench(&mut self, force: bool, cx: &mut Cx) {
         if self.session.read(cx).locked
             || self.break_ui_mode(cx) != BreakUiMode::Normal
@@ -395,7 +391,7 @@ impl WorkWorkbenchView {
                     .await
                     .map_err(|e| e.to_string())?
             },
-            |view, (snap, wallets, scanned_id, ws_files), cx| {
+            |view, (snap, wallets, scanned_id, ws_files), _| {
                 let first_load = !view.tm.wb.snapshot_loaded;
                 view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.snapshot_loaded = true;
@@ -407,7 +403,6 @@ impl WorkWorkbenchView {
                 if first_load && view.tm.wb.needs_onboarding() {
                     view.tm.wb.show_setup = true;
                 }
-                let _ = cx;
             },
             cx,
         );
@@ -416,7 +411,8 @@ impl WorkWorkbenchView {
     pub(super) fn tm_toggle_import_key(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.tm.wb.import_key_input.take().is_none() {
             self.tm.wb.import_key_input = Some(cx.new(|cx| {
-                capped_input(w, cx, "0x… 64-hex private key (sealed locally)", 140).masked(true)
+                InputCap::capped_input(w, cx, "0x… 64-hex private key (sealed locally)", 140)
+                    .masked(true)
             }));
         }
         cx.notify();
@@ -443,10 +439,10 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_import_wallet_from_input(&mut self, cx: &mut Cx) {
-        let Some(inp) = self.tm.wb.import_key_input.clone() else {
+        if self.tm.wb.import_key_input.is_none() {
             return;
-        };
-        let key = inp.read(cx).value().trim().to_owned();
+        }
+        let key = read_trimmed_opt(&self.tm.wb.import_key_input, cx);
         if key.is_empty() {
             return self.fail("Paste a 64-hex private key to import.", cx);
         }
@@ -475,15 +471,14 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_refresh_balance(&mut self, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
+        let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_wallet_balance(via_tor).await },
             |view, bal, cx| {
                 let msg = format!(
                     "Taskmarket balance: {} {} ({})",
-                    format_usd_micros(bal.stable_micro_usd),
+                    Format::usd_micros(bal.stable_micro_usd),
                     bal.stable_symbol,
                     chain_display_name(bal.chain_id)
                 );
@@ -495,18 +490,11 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_pin_withdrawal(&mut self, cx: &mut Cx) {
-        let addr = self
-            .tm
-            .wb
-            .withdraw_addr_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
+        let addr = read_trimmed_opt(&self.tm.wb.withdraw_addr_input, cx);
         if addr.is_empty() {
             return self.fail("Enter a 0x withdrawal address to pin.", cx);
         }
-        let chain_id = self.tm.wb.active_chain_id();
-        let svc = self.service.clone();
+        let (chain_id, svc) = (self.tm.wb.active_chain_id(), self.service.clone());
         self.spawn_tm_service_op(
             false,
             async move { svc.taskmarket_pin_withdrawal(chain_id, addr).await },
@@ -519,20 +507,8 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_prepare_withdraw(&mut self, cx: &mut Cx) {
-        let addr = self
-            .tm
-            .wb
-            .withdraw_addr_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        let usd = self
-            .tm
-            .wb
-            .withdraw_usd_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
+        let addr = read_trimmed_opt(&self.tm.wb.withdraw_addr_input, cx);
+        let usd = read_trimmed_opt(&self.tm.wb.withdraw_usd_input, cx);
         let Some(micros) = parse_usd_to_micro(&usd).filter(|&v| v > 0) else {
             return self.fail("Enter a valid positive USD withdrawal amount.", cx);
         };
@@ -551,23 +527,12 @@ impl WorkWorkbenchView {
         if to.is_empty() {
             return self.fail("Pin or enter a destination 0x address first.", cx);
         }
-        let req = PrepareOpRequest {
-            kind: OpKind::Withdraw,
-            task_id: None,
-            worker_address: None,
-            submission_id: None,
-            artifact_id: None,
-            artifact_ids: Vec::new(),
-            body: json!({ "to": to, "amountMicroUsd": micros }),
-            escrow_micro_usd: 0,
-            fee_ceiling_micro_usd: 25_000,
-        };
-        self.tm_prepare_op(req, cx);
+        let body = json!({ "to": to, "amountMicroUsd": micros });
+        self.tm_prepare_op(prep_req(OpKind::Withdraw, None, body, 25_000), cx);
     }
 
     pub(crate) fn tm_load_legal(&mut self, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
+        let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move {
@@ -594,18 +559,11 @@ impl WorkWorkbenchView {
                 cx,
             );
         }
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
-        self.spawn_tm_service_op(
-            via_tor,
-            async move {
-                let st = svc.taskmarket_legal_accept(via_tor, true).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((st, snap))
-            },
-            |view, (st, snap), cx| {
+        self.spawn_tm_snap_op(
+            true,
+            |svc, via_tor| async move { svc.taskmarket_legal_accept(via_tor, true).await },
+            |view, st, cx| {
                 view.tm.wb.legal_status = Some(st);
-                view.tm.wb.snapshot = Some(snap);
                 view.tm.wb.show_legal_text = false;
                 view.succeed("Accepted Taskmarket legal terms with your wallet.", cx);
             },
@@ -614,15 +572,13 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_run_tap(&mut self, action: TaskmarketTapAction, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
+        let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_tap_action(action, via_tor).await },
             |view, tap, cx| {
-                let pending = tap.pending_session.is_some() && !tap.ready_to_sign;
                 view.tm.tap_ready = tap.ready_to_sign;
-                view.tm.tap_pending = pending;
+                view.tm.tap_pending = tap.pending_session.is_some() && !tap.ready_to_sign;
                 if let Some(h) = &mut view.tm.active_handoff {
                     h.tap_ready = tap.ready_to_sign;
                 }
@@ -680,7 +636,7 @@ impl WorkWorkbenchView {
             move |view, files, cx| {
                 let msg = format!(
                     "Found {} in the isolated workspace.",
-                    human_plural(files.len(), "deliverable file", "deliverable files")
+                    Format::plural(files.len(), "deliverable file", "deliverable files")
                 );
                 view.tm.wb.workspace_task_id = Some(task_id);
                 view.tm.wb.workspace_files = files;
@@ -728,23 +684,20 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_stage_file(&mut self, task_id: String, source_path: PathBuf, cx: &mut Cx) {
-        let svc = self.service.clone();
         let tid = task_id.clone();
         let source = (task_id.clone(), source_path.clone());
         // A failed or cancelled replacement must never leave the old bytes selected.
         self.tm.wb.selected_artifacts.remove(&source);
-        self.spawn_tm_service_op(
+        self.spawn_tm_snap_op(
             false,
-            async move {
+            move |svc, _| async move {
                 let art = svc
                     .taskmarket_stage_file(&tid, source_path, "final", true)
                     .await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
                 let files = svc.taskmarket_scan_workspace(&tid).unwrap_or_default();
-                Ok((art, snap, files))
+                Ok((art, files))
             },
-            move |view, (art, snap, files), cx| {
-                view.tm.wb.snapshot = Some(snap);
+            move |view, (art, files), cx| {
                 view.tm.wb.workspace_task_id = Some(task_id);
                 view.tm.wb.workspace_files = files;
                 if art.leak_scan.secret_count > 0 || !art.leak_scan.private_term_hits.is_empty() {
@@ -773,17 +726,11 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_prepare_op(&mut self, req: PrepareOpRequest, cx: &mut Cx) {
-        let svc = self.service.clone();
-        self.spawn_tm_service_op(
+        self.spawn_tm_snap_op(
             false,
-            async move {
-                let op = svc.taskmarket_prepare_op(req).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((op, snap))
-            },
-            |view, (op, snap), cx| {
+            move |svc, _| async move { svc.taskmarket_prepare_op(req).await },
+            |view, op, cx| {
                 view.tm.wb.focused_op_id = Some(op.op_id);
-                view.tm.wb.snapshot = Some(snap);
                 view.succeed(
                     format!(
                         "Prepared {} — review below and approve with Owner Presence.",
@@ -801,94 +748,39 @@ impl WorkWorkbenchView {
         if artifact_ids.is_empty() {
             return self.fail("Stage at least one clean deliverable file first.", cx);
         }
-        let note = self
-            .tm
-            .wb
-            .pitch_note_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .filter(|s| !s.is_empty());
-        let body = match note {
-            Some(summary) => json!({ "summary": summary }),
-            None => json!({}),
+        let note = read_trimmed_opt(&self.tm.wb.pitch_note_input, cx);
+        let body = if note.is_empty() {
+            json!({})
+        } else {
+            json!({ "summary": note })
         };
-        let first = artifact_ids.first().cloned();
-        self.tm_prepare_op(
-            PrepareOpRequest {
-                kind: OpKind::SubmitWork,
-                task_id: Some(task_id),
-                worker_address: None,
-                submission_id: None,
-                artifact_id: first,
-                artifact_ids,
-                body,
-                escrow_micro_usd: 0,
-                fee_ceiling_micro_usd: 50_000,
-            },
-            cx,
-        );
+        let mut req = prep_req(OpKind::SubmitWork, Some(task_id), body, 50_000);
+        req.artifact_id = artifact_ids.first().cloned();
+        req.artifact_ids = artifact_ids;
+        self.tm_prepare_op(req, cx);
     }
 
     pub(crate) fn tm_prepare_bid(&mut self, task_id: String, cx: &mut Cx) {
-        let usd = self
-            .tm
-            .wb
-            .bid_usd_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
+        let usd = read_trimmed_opt(&self.tm.wb.bid_usd_input, cx);
         let Some(price) = parse_usd_to_micro(&usd).filter(|&v| v > 0) else {
             return self.fail("Enter a positive USD bid amount first.", cx);
         };
-        let note = self
-            .tm
-            .wb
-            .pitch_note_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        self.tm_prepare_op(
-            PrepareOpRequest {
-                kind: OpKind::SubmitBid,
-                task_id: Some(task_id),
-                worker_address: None,
-                submission_id: None,
-                artifact_id: None,
-                artifact_ids: Vec::new(),
-                body: json!({ "priceMicroUsd": price, "proposal": note }),
-                escrow_micro_usd: 0,
-                fee_ceiling_micro_usd: 25_000,
-            },
-            cx,
-        );
+        let note = read_trimmed_opt(&self.tm.wb.pitch_note_input, cx);
+        let body = json!({ "priceMicroUsd": price, "proposal": note });
+        self.tm_prepare_op(prep_req(OpKind::SubmitBid, Some(task_id), body, 25_000), cx);
     }
 
     pub(crate) fn tm_prepare_pitch(&mut self, task_id: String, cx: &mut Cx) {
-        let pitch = self
-            .tm
-            .wb
-            .pitch_note_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
+        let pitch = read_trimmed_opt(&self.tm.wb.pitch_note_input, cx);
         if pitch.is_empty() {
             return self.fail(
                 "Enter a short pitch before preparing a pitch submission.",
                 cx,
             );
         }
+        let body = json!({ "pitch": pitch });
         self.tm_prepare_op(
-            PrepareOpRequest {
-                kind: OpKind::SubmitPitch,
-                task_id: Some(task_id),
-                worker_address: None,
-                submission_id: None,
-                artifact_id: None,
-                artifact_ids: Vec::new(),
-                body: json!({ "pitch": pitch }),
-                escrow_micro_usd: 0,
-                fee_ceiling_micro_usd: 25_000,
-            },
+            prep_req(OpKind::SubmitPitch, Some(task_id), body, 25_000),
             cx,
         );
     }
@@ -916,9 +808,11 @@ impl WorkWorkbenchView {
                 cx,
             );
         }
-        let sgen = sess.service_generation;
-        let epoch = sess.policy_epoch;
-        let via_tor = self.taskmarket_via_tor;
+        let (sgen, epoch, via_tor) = (
+            sess.service_generation,
+            sess.policy_epoch,
+            self.taskmarket_via_tor,
+        );
         let op_gen = self.tm.wb.op_slot.cancel();
         self.tm.wb.presence_busy = true;
         let prompt = format!("Confirm it is you to execute Taskmarket action: {summary}");
@@ -950,8 +844,7 @@ impl WorkWorkbenchView {
                 true
             },
             move |svc: DesktopService, presence: PresenceEvidence| {
-                let handle = svc.runtime_bridge().handle();
-                handle.block_on(async move {
+                svc.runtime_bridge().handle().block_on(async move {
                     let op = svc
                         .taskmarket_approve_and_execute_op(
                             op_id,
@@ -994,34 +887,19 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_cancel_op(&mut self, op_id: Uuid, cx: &mut Cx) {
-        let svc = self.service.clone();
-        self.spawn_tm_service_op(
+        self.spawn_tm_snap_op(
             false,
-            async move {
-                let op = svc.taskmarket_cancel_op(op_id).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((op, snap))
-            },
-            |view, (op, snap), cx| {
-                view.tm.wb.snapshot = Some(snap);
-                view.succeed(format!("Cancelled {:?}.", op.kind), cx);
-            },
+            move |svc, _| async move { svc.taskmarket_cancel_op(op_id).await },
+            |view, op, cx| view.succeed(format!("Cancelled {:?}.", op.kind), cx),
             cx,
         );
     }
 
     pub(crate) fn tm_reconcile_op(&mut self, op_id: Uuid, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
-        self.spawn_tm_service_op(
-            via_tor,
-            async move {
-                let op = svc.taskmarket_reconcile_op(op_id, via_tor).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((op, snap))
-            },
-            |view, (op, snap), cx| {
-                view.tm.wb.snapshot = Some(snap);
+        self.spawn_tm_snap_op(
+            true,
+            move |svc, via_tor| async move { svc.taskmarket_reconcile_op(op_id, via_tor).await },
+            |view, op, cx| {
                 view.succeed(
                     format!("Reconciled {:?}: {}.", op.kind, op_phase_label(op.phase)),
                     cx,
@@ -1032,23 +910,16 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_reconcile_all_ops(&mut self, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
-        self.spawn_tm_service_op(
-            via_tor,
-            async move {
-                let ops = svc.taskmarket_reconcile_all(via_tor).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((ops, snap))
-            },
-            |view, (ops, snap), cx| {
-                view.tm.wb.snapshot = Some(snap);
+        self.spawn_tm_snap_op(
+            true,
+            |svc, via_tor| async move { svc.taskmarket_reconcile_all(via_tor).await },
+            |view, ops, cx| {
                 let msg = if ops.is_empty() {
                     "No Taskmarket operations awaiting reconciliation.".into()
                 } else {
                     format!(
                         "Reconciled {} via GET /api/intents.",
-                        human_plural(ops.len(), "Taskmarket operation", "Taskmarket operations")
+                        Format::plural(ops.len(), "Taskmarket operation", "Taskmarket operations")
                     )
                 };
                 view.succeed(msg, cx);
@@ -1058,9 +929,11 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_load_submissions(&mut self, task_id: String, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
-        let tid = task_id.clone();
+        let (svc, via_tor, tid) = (
+            self.service.clone(),
+            self.taskmarket_via_tor,
+            task_id.clone(),
+        );
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_list_submissions(&tid, via_tor).await },
@@ -1068,7 +941,7 @@ impl WorkWorkbenchView {
                 let rows = parse_submission_rows(&raw);
                 let msg = format!(
                     "Loaded {} for this task.",
-                    human_plural(rows.len(), "submission", "submissions")
+                    Format::plural(rows.len(), "submission", "submissions")
                 );
                 view.tm.wb.show_submissions = true;
                 view.tm.wb.submissions_task_id = Some(task_id);
@@ -1086,8 +959,7 @@ impl WorkWorkbenchView {
         submission_id: String,
         cx: &mut Cx,
     ) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
+        let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move {
@@ -1098,16 +970,8 @@ impl WorkWorkbenchView {
                 let msg = format!(
                     "Quarantined review: {} file(s), hashes {}, checks {}, risk {}.",
                     rep.files.len(),
-                    if rep.all_hashes_matched {
-                        "matched"
-                    } else {
-                        "mismatch"
-                    },
-                    if rep.all_checks_passed {
-                        "passed"
-                    } else {
-                        "failed"
-                    },
+                    Format::pick(rep.all_hashes_matched, "matched", "mismatch"),
+                    Format::pick(rep.all_checks_passed, "passed", "failed"),
                     rep.safety_risk_level
                 );
                 view.tm.wb.quarantined_report = Some(rep);
@@ -1118,8 +982,7 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_load_action_queue(&mut self, cx: &mut Cx) {
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
+        let (svc, via_tor) = (self.service.clone(), self.taskmarket_via_tor);
         self.spawn_tm_service_op(
             via_tor,
             async move { svc.taskmarket_action_queue(via_tor).await },
@@ -1127,7 +990,7 @@ impl WorkWorkbenchView {
                 let items = parse_action_queue_items(&raw);
                 let msg = format!(
                     "Action queue: {}.",
-                    human_plural(items.len(), "item", "items")
+                    Format::plural(items.len(), "item", "items")
                 );
                 view.tm.wb.show_queue_events = true;
                 view.tm.wb.action_queue = items;
@@ -1139,23 +1002,18 @@ impl WorkWorkbenchView {
 
     pub(crate) fn tm_poll_events(&mut self, cx: &mut Cx) {
         let tracked: Vec<String> = self.selected_row(cx).map(|r| r.id).into_iter().collect();
-        let svc = self.service.clone();
-        let via_tor = self.taskmarket_via_tor;
-        self.spawn_tm_service_op(
-            via_tor,
-            async move {
-                let added = svc.taskmarket_poll_events(tracked, via_tor).await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((added, snap))
-            },
-            |view, (added, snap), cx| {
+        self.spawn_tm_snap_op(
+            true,
+            move |svc, via_tor| async move { svc.taskmarket_poll_events(tracked, via_tor).await },
+            |view, added, cx| {
                 view.tm.wb.show_queue_events = true;
-                view.tm.wb.recent_events = snap.events.iter().rev().take(20).cloned().collect();
-                view.tm.wb.snapshot = Some(snap);
+                if let Some(snap) = &view.tm.wb.snapshot {
+                    view.tm.wb.recent_events = snap.events.iter().rev().take(20).cloned().collect();
+                }
                 view.succeed(
                     format!(
                         "Polled Taskmarket events ({} new).",
-                        human_plural(added.len(), "event", "events")
+                        Format::plural(added.len(), "event", "events")
                     ),
                     cx,
                 );
@@ -1165,44 +1023,26 @@ impl WorkWorkbenchView {
     }
 
     pub(crate) fn tm_draft_and_prepare_task(&mut self, cx: &mut Cx) {
-        let read = |opt: &Option<Entity<InputState>>| {
-            opt.as_ref()
-                .map(|e| e.read(cx).value().trim().to_owned())
-                .unwrap_or_default()
-        };
-        let title = read(&self.tm.wb.post_title_input);
-        let description = self
-            .tm
-            .wb
-            .post_desc_input
-            .as_ref()
-            .map(|e| e.read(cx).value().trim().to_owned())
-            .unwrap_or_default();
-        let reward_raw = read(&self.tm.wb.post_reward_input);
+        let title = read_trimmed_opt(&self.tm.wb.post_title_input, cx);
+        let description = read_textarea_opt(&self.tm.wb.post_desc_input, cx);
+        let reward_raw = read_trimmed_opt(&self.tm.wb.post_reward_input, cx);
         if title.is_empty() || description.is_empty() {
             return self.fail("Enter a task title and description first.", cx);
         }
         let Some(reward_micro_usd) = parse_usd_to_micro(&reward_raw).filter(|&v| v > 0) else {
             return self.fail("Enter a positive USD reward amount (e.g. 25.00).", cx);
         };
-        let tags: Vec<String> = read(&self.tm.wb.post_tags_input)
-            .split(',')
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
-            .collect();
-        let priv_terms = read(&self.tm.wb.post_private_terms_input);
-        let chain_id = self.tm.wb.active_chain_id();
-        let mode = Some(self.tm.wb.effective_post_mode().to_owned());
-        let terms_preset = Some(self.tm.wb.effective_post_terms().to_owned());
+        let tags = split_csv(&read_trimmed_opt(&self.tm.wb.post_tags_input, cx));
+        let extra_terms = split_csv(&read_trimmed_opt(&self.tm.wb.post_private_terms_input, cx));
         let input = DraftTaskRequestInput {
             title,
             description,
             tags,
             reward_micro_usd,
             duration_secs: 86_400 * 3,
-            chain_id: Some(chain_id),
-            mode,
-            terms_preset,
+            chain_id: Some(self.tm.wb.active_chain_id()),
+            mode: Some(self.tm.wb.effective_post_mode().to_owned()),
+            terms_preset: Some(self.tm.wb.effective_post_terms().to_owned()),
             checks: Vec::new(),
             attachments: Vec::new(),
             clean_room_id: None,
@@ -1210,23 +1050,13 @@ impl WorkWorkbenchView {
             holdout_pass_threshold_pct: None,
             mode_extra: None,
         };
-        let extra_terms: Vec<String> = priv_terms
-            .split(',')
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
-            .collect();
-        let svc = self.service.clone();
-        self.spawn_tm_service_op(
+        self.spawn_tm_snap_op(
             false,
-            async move {
-                let (draft, op) = svc
-                    .taskmarket_draft_and_prepare_task(input, 50_000, extra_terms)
-                    .await?;
-                let snap = svc.taskmarket_snapshot_readonly()?;
-                Ok((draft, op, snap))
+            move |svc, _| async move {
+                svc.taskmarket_draft_and_prepare_task(input, 50_000, extra_terms)
+                    .await
             },
-            |view, (draft, op, snap), cx| {
-                view.tm.wb.snapshot = Some(snap);
+            |view, (draft, op), cx| {
                 if let Some(op) = op {
                     view.tm.wb.focused_op_id = Some(op.op_id);
                     view.tm.wb.show_post_task = false;

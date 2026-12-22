@@ -8,7 +8,6 @@ pub(super) mod app_shell;
 
 use self::app_shell::action_banner;
 use super::darkbloom::is_apple_silicon_host;
-use super::pick;
 use super::schema::{
     ActionBlocker, BlockerSeverity, ReadinessActionKind, WORK_TAB_SPECS, WorkCategory, WorkItemRow,
     WorkProposalDrawer, WorkTabId, WorkTabSpec, platform_honesty_notice,
@@ -17,11 +16,9 @@ use super::state::{Cx, TaskDetailIntent, WorkWorkbenchView};
 use crate::state::AppSession;
 use crate::workspace::LayoutTier;
 use cloak_ui_kit::{
-    BrandLogo, BreakUiMode, Btn, LucideIcon, NoticeTone, act_btn, adaptive_row, brand_logo,
-    brand_logo_sized, btn, choice_btn, dev_preview_banner, empty_state_card, end_truncate,
-    grouped_rows, human_plural, kv_row, lucide_icon, middle_truncate, modal_frame, notice_banner,
-    quiet_value, selectable_vlist_row, sidebar_rail, status_dot, toggle_btn, virtual_list_frame,
-    vlist_flex_frame, wrap_bar,
+    ActionBar, BrandLogo, BrandMark, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState,
+    Format, LedgerWorkbench, LucideIcon, NavRow, NoticeTone, PostureBanner, Row, SectionTabs,
+    SidebarShell, StatusPill, ThemeTokens, UiSurface, VirtualList,
 };
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::{
@@ -54,10 +51,9 @@ fn work_tab_brand_logo(tab: WorkTabId) -> Option<BrandLogo> {
 }
 
 pub(super) fn work_tab_mark(tab: WorkTabId, size_px: f32, cx: &App) -> AnyElement {
-    let is_dark = cx.theme().is_dark();
     match work_tab_brand_logo(tab) {
-        Some(logo) => brand_logo(logo, size_px, is_dark),
-        None => lucide_icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
+        Some(logo) => BrandMark::logo(logo, size_px, cx.theme().is_dark()),
+        None => BrandMark::icon(LucideIcon::LayoutGrid, size_px).into_any_element(),
     }
 }
 
@@ -67,10 +63,6 @@ fn work_tab_ax_label(label: &str, is_live: bool) -> String {
     } else {
         label.to_owned()
     }
-}
-
-fn work_live_dot(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    status_dot(NoticeTone::LiveGreen, 7.0, cx).id(id)
 }
 
 impl Render for WorkWorkbenchView {
@@ -89,8 +81,7 @@ impl Render for WorkWorkbenchView {
         let spec = self.active_tab.spec();
         let blockers = self.active_blockers(&sess, cx);
         let filtered = self.filtered_rows(cx);
-        let shown = filtered.len();
-        let total = self.total_tab_row_count();
+        let (shown, total) = (filtered.len(), self.total_tab_row_count());
         let caps = self.service.platform_capabilities();
         let honesty = platform_honesty_notice(self.active_tab, &caps);
         let vp = window.viewport_size();
@@ -121,12 +112,13 @@ impl Render for WorkWorkbenchView {
         // Full panels own their search, refresh and empty states.
         let visa = self.active_tab == WorkTabId::Visa && break_mode == BreakUiMode::Normal;
         let full_panel = visa || self.active_tab == WorkTabId::Imd;
-        let r_btn = btn(
+        let r_btn = Btn::view(
             "work-refresh-btn",
-            pick(busy, "Refreshing...", "Refresh"),
+            Format::pick(busy, "Refreshing...", "Refresh"),
             Btn::Ghost,
             dis,
-            cx.listener(|this, _, _, cx| this.trigger_refresh(cx)),
+            Self::trigger_refresh,
+            cx,
         );
         let hdr_acts = h_flex()
             .id("work-header-actions")
@@ -134,7 +126,7 @@ impl Render for WorkWorkbenchView {
             .max_w_full()
             .gap_1()
             .items_center()
-            .when(compact, cloak_ui_kit::horizontal_scroll)
+            .when(compact, SectionTabs::horizontal_scroll)
             .when(!compact, |r| r.flex_wrap())
             .when(!full_panel, |r| r.child(div().flex_shrink_0().child(r_btn)))
             .into_any_element();
@@ -149,61 +141,72 @@ impl Render for WorkWorkbenchView {
         } else {
             self.render_split_body(filtered, compact, rem_scale, &sess, cx)
         };
-        let tools = pick(
+        let tools = Format::pick(
             spec.mcp_tools_csv.is_empty(),
             "overview read-only",
             spec.mcp_tools_csv,
         );
         let foot = format!("MCP domain: {} · Tools: {tools}", spec.mcp_domain);
-        let b_msg = "Showing synthetic preview rows — switch to Live for real workspace state.";
-        let sub = (!short).then(|| spec.subtitle.into());
-        let main_pane = v_flex()
-            .id("work-main-pane")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .when(compact, |el| el.p_2().gap_1p5())
-            .when(!compact, |el| el.p_4().gap_3())
-            .overflow_y_scroll()
-            .when(compact, |col| {
-                col.child(self.render_compact_tab_bar(&sess, cx))
-            })
-            .child(self.render_work_header(spec, sub, hdr_acts, &sess, cx))
-            .when(break_mode != BreakUiMode::Normal, |el| {
-                let bn = if short {
-                    let t = format!("BreakUI Preview ({})", break_mode.label());
-                    notice_banner(NoticeTone::InfoBlue, t, None, cx)
-                } else {
-                    dev_preview_banner(break_mode, b_msg, cx)
-                };
-                el.child(bn)
-            })
-            .when_some(honesty, |el, (t, b)| {
-                let d = (!short).then(|| b.into());
-                el.child(notice_banner(NoticeTone::Neutral, t, d, cx))
-            })
-            .when_some(blockers.first().cloned(), |el, mut p| {
-                if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
-                    p.cta_label = None;
-                    p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
-                }
-                let rem = blockers.len().saturating_sub(1);
-                el.child(self.render_action_graph_strip(&p, rem, short, &sess, cx))
-            })
-            .children(self.notices.banners(cx))
-            .when(!full_panel, |el| {
-                el.child(self.render_filter_bar(shown, total, compact, &sess, cx))
-            })
-            .child(body)
-            .child(quiet_value(foot, cx));
+        let mut notices: Vec<AnyElement> = Vec::new();
+        if break_mode != BreakUiMode::Normal {
+            let bn = if short {
+                PostureBanner::new(
+                    NoticeTone::InfoBlue,
+                    format!("BreakUI Preview ({})", break_mode.label()),
+                )
+                .render(cx)
+            } else {
+                BreakUiHarness::preview_banner(
+                    break_mode,
+                    "Showing synthetic preview rows — switch to Live for real workspace state.",
+                    cx,
+                )
+            };
+            notices.push(bn.into_any_element());
+        }
+        if let Some((t, b)) = honesty {
+            notices.push(
+                PostureBanner::new(NoticeTone::Neutral, t)
+                    .maybe_body((!short).then(|| b.into()))
+                    .render(cx)
+                    .into_any_element(),
+            );
+        }
+        if let Some(mut p) = blockers.first().cloned() {
+            if visa && p.cta_kind == ReadinessActionKind::ClearCollision {
+                p.cta_label = None;
+                p.detail = "Check existing Visa submissions in Activity. Their tasks remain reserved in Taskmarket.".into();
+            }
+            let rem = blockers.len().saturating_sub(1);
+            notices.push(
+                self.render_action_graph_strip(&p, rem, short, &sess, cx)
+                    .into_any_element(),
+            );
+        }
+        notices.extend(
+            self.notices
+                .banners(cx)
+                .into_iter()
+                .map(IntoElement::into_any_element),
+        );
 
-        h_flex()
-            .id("work-workbench-shell")
-            .size_full()
-            .min_w_0()
-            .overflow_hidden()
-            .when(!compact, |row| row.child(self.render_tab_rail(&sess, cx)))
-            .child(main_pane)
+        let mut wb = LedgerWorkbench::new("work-workbench-shell", "work-main-pane", compact)
+            .sidebar(self.render_tab_rail(&sess, cx))
+            .compact_bar(self.render_compact_tab_bar(&sess, cx))
+            .header(self.render_work_header(
+                spec,
+                (!short).then(|| spec.subtitle.into()),
+                hdr_acts,
+                &sess,
+                cx,
+            ))
+            .notices(notices)
+            .child(body)
+            .footer(UiSurface::quiet(foot, cx));
+        if !full_panel {
+            wb = wb.toolbar(self.render_filter_bar(shown, total, compact, &sess, cx));
+        }
+        wb.render()
     }
 }
 
@@ -294,8 +297,8 @@ impl WorkWorkbenchView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(brand_logo(BrandLogo::Darkbloom, 22.0, is_dark))
-                .child(brand_logo_sized(
+                .child(BrandMark::logo(BrandLogo::Darkbloom, 22.0, is_dark))
+                .child(BrandMark::logo_sized(
                     BrandLogo::DarkbloomWordmark,
                     136.0,
                     20.0,
@@ -305,8 +308,8 @@ impl WorkWorkbenchView {
                 .min_w_0()
                 .items_center()
                 .gap_2()
-                .child(brand_logo(BrandLogo::Bio, 20.0, is_dark))
-                .child(brand_logo(BrandLogo::Molecule, 18.0, is_dark))
+                .child(BrandMark::logo(BrandLogo::Bio, 20.0, is_dark))
+                .child(BrandMark::logo(BrandLogo::Molecule, 18.0, is_dark))
                 .child(div().text_lg().font_semibold().child(spec.label)),
             _ => h_flex()
                 .min_w_0()
@@ -316,29 +319,29 @@ impl WorkWorkbenchView {
                 .child(div().text_lg().font_semibold().child(spec.label)),
         }
         .when(is_live, |row| {
-            row.child(work_live_dot(format!("work-header-live-{}", spec.slug), cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(rgb(NoticeTone::LiveGreen.border_hex(is_dark)))
-                        .child("Running"),
-                )
+            row.child(
+                StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx)
+                    .id(format!("work-header-live-{}", spec.slug)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(rgb(NoticeTone::LiveGreen.border_hex(is_dark)))
+                    .child("Running"),
+            )
         });
         let left = v_flex()
             .flex_1()
             .min_w_0()
             .gap_0p5()
             .child(title_row)
-            .when_some(subtitle, |el, s| el.child(quiet_value(s, cx)));
-        h_flex()
+            .when_some(subtitle, |el, s| el.child(UiSurface::quiet(s, cx)));
+        UiSurface::bar()
             .id("work-active-header")
-            .w_full()
-            .min_w_0()
             .gap_3()
             .items_start()
             .justify_between()
-            .flex_wrap()
             .child(left)
             .child(
                 h_flex()
@@ -349,57 +352,40 @@ impl WorkWorkbenchView {
             )
     }
 
-    fn render_tab_item(
-        &self,
-        spec: &WorkTabSpec,
-        (btn_id, dot_id): (String, String),
-        notify_prefix: &str,
-        compact: bool,
-        sess: &AppSession,
-        cx: &Cx,
-    ) -> Div {
-        let tab = spec.id;
-        let selected = self.active_tab == tab;
-        let is_live = self.is_work_tab_live_running(tab, sess, cx);
-        let lbl = div()
-            .text_xs()
-            .font_medium()
-            .when(!compact, |d| d.flex_1().min_w_0().truncate())
-            .child(spec.label);
-        let inner = h_flex()
-            .items_center()
-            .when(compact, |r| r.gap_1p5())
-            .when(!compact, |r| r.w_full().min_w_0().gap_2())
-            .child(work_tab_mark(tab, pick(compact, 15.0, 16.0), cx))
-            .child(lbl)
-            .when(is_live, |r| r.child(work_live_dot(dot_id, cx)));
-        let b = Button::new(btn_id)
-            .xsmall()
-            .when(!compact, |b| b.flex_1().min_w_0().justify_start())
-            .accessibility_label(work_tab_ax_label(spec.label, is_live))
-            .on_click(cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)))
-            .child(inner);
-        h_flex()
-            .items_center()
-            .when(compact, |r| r.flex_shrink_0())
-            .when(!compact, |r| r.w_full().gap_1())
-            .child(cloak_ui_kit::sidebar_button(b, selected, cx))
-            .children(self.render_notify_dot(spec, notify_prefix, cx))
-    }
-
     fn render_compact_tab_bar(&self, sess: &AppSession, cx: &mut Cx) -> impl IntoElement {
+        let tokens = ThemeTokens::of(cx);
         let tabs = WORK_TAB_SPECS.iter().enumerate().map(|(ix, spec)| {
-            self.render_tab_item(
-                spec,
-                (
-                    format!("work-ctab-{ix}"),
-                    format!("work-clive-dot-{}", spec.slug),
-                ),
-                "work-compact",
-                true,
-                sess,
-                cx,
-            )
+            let tab = spec.id;
+            let selected = self.active_tab == tab;
+            let is_live = self.is_work_tab_live_running(tab, sess, cx);
+            let inner = h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(work_tab_mark(tab, 15.0, cx))
+                .child(div().text_xs().font_medium().child(spec.label))
+                .when(is_live, |r| {
+                    r.child(
+                        StatusPill::dot(NoticeTone::LiveGreen, 7.0, cx)
+                            .id(format!("work-clive-dot-{}", spec.slug)),
+                    )
+                });
+            let mut b = Button::new(format!("work-ctab-{ix}"))
+                .ghost()
+                .xsmall()
+                .aria_selected(selected)
+                .accessibility_label(work_tab_ax_label(spec.label, is_live))
+                .on_click(cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)))
+                .child(inner);
+            b = if selected {
+                b.bg(tokens.nav_active_bg).text_color(tokens.nav_active_fg)
+            } else {
+                b.text_color(tokens.nav_muted_fg)
+            };
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .child(b)
+                .children(self.render_notify_dot(spec, "work-compact", cx))
         });
         h_flex()
             .id("work-compact-tabs")
@@ -409,7 +395,7 @@ impl WorkWorkbenchView {
             .flex_shrink_0()
             .items_center()
             .gap_1()
-            .map(cloak_ui_kit::horizontal_scroll)
+            .map(SectionTabs::horizontal_scroll)
             .children(tabs)
     }
 
@@ -418,52 +404,52 @@ impl WorkWorkbenchView {
             .workspace
             .read_with(cx, |ws, cx| ws.command_wheel_state(cx).pinned_sphere_apps)
             .unwrap_or_default();
-        let mut pinned = WORK_TAB_SPECS
+        let pinned: Vec<_> = WORK_TAB_SPECS
             .iter()
             .filter(|spec| {
                 spec.id != WorkTabId::Overview
                     && (pins.contains(&format!("work.{}", spec.slug))
                         || (spec.id == WorkTabId::Arkhai && pins.contains("work.arkhai scm")))
             })
-            .peekable();
-        let section = |title: &'static str| {
-            v_flex().w_full().flex_shrink_0().gap_0p5().pb_2().child(
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(title),
-            )
-        };
+            .collect();
         let rail_tab = |spec: &WorkTabSpec, prefix: &str| {
-            self.render_tab_item(
-                spec,
-                (
-                    format!("{prefix}-tab-{}", spec.slug),
-                    format!("{prefix}-live-dot-{}", spec.slug),
-                ),
-                prefix,
-                false,
-                sess,
-                cx,
+            let tab = spec.id;
+            let is_live = self.is_work_tab_live_running(tab, sess, cx);
+            let mut row = NavRow::new(
+                format!("{prefix}-tab-{}", spec.slug),
+                spec.label,
+                cx.listener(move |this, _, w, cx| this.select_tab(tab, w, cx)),
             )
+            .icon(work_tab_mark(tab, 16.0, cx))
+            .selected(self.active_tab == tab)
+            .a11y(work_tab_ax_label(spec.label, is_live));
+            if is_live {
+                row = row.live_dot_id(
+                    format!("{prefix}-live-dot-{}", spec.slug),
+                    NoticeTone::LiveGreen,
+                );
+            }
+            if let Some(dot) = self.render_notify_dot(spec, prefix, cx) {
+                row = row.trailing(dot);
+            }
+            row.render(cx).into_any_element()
         };
-        let mut categories = WorkCategory::ALL.iter().map(|&cat| {
+        let mut shell = SidebarShell::new("work-tab-rail").width(196.0);
+        for (ix, &cat) in WorkCategory::ALL.iter().enumerate() {
             let tabs = WORK_TAB_SPECS
                 .iter()
                 .filter(|spec| spec.category == cat)
                 .map(|spec| rail_tab(spec, "work"));
-            section(cat.label()).children(tabs)
-        });
-        sidebar_rail("work-tab-rail", 196.0, cx)
-            .p_2p5()
-            .children(categories.next()) // Summary contains Overview.
-            .when(pinned.peek().is_some(), |rail| {
-                rail.child(section("Pinned").children(pinned.map(|s| rail_tab(s, "work-pinned"))))
-            })
-            .children(categories)
+            shell = shell.section(Some(cat.label()), tabs, cx);
+            if ix == 0 && !pinned.is_empty() {
+                shell = shell.section(
+                    Some("Pinned"),
+                    pinned.iter().map(|s| rail_tab(s, "work-pinned")),
+                    cx,
+                );
+            }
+        }
+        shell.render(cx)
     }
 
     fn render_notify_dot(&self, spec: &WorkTabSpec, prefix: &str, cx: &Cx) -> Option<Button> {
@@ -480,12 +466,7 @@ impl WorkWorkbenchView {
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, w, cx| this.open_first_pending(tab, w, cx)))
-                .child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()))),
-                )
+                .child(StatusPill::dot(NoticeTone::InfoBlue, 7.0, cx))
         })
     }
 
@@ -495,7 +476,6 @@ impl WorkWorkbenchView {
         if tab == WorkTabId::Arkhai {
             self.sync_tab_rows(tab, cx);
         }
-        // Prefer a reviewable proposal, then a pending record to inspect.
         let Some((index, row)) = self
             .rows_by_tab
             .get(&tab)
@@ -538,7 +518,7 @@ impl WorkWorkbenchView {
         sess: &AppSession,
         cx: &mut Cx,
     ) -> impl IntoElement {
-        let pfx = pick(
+        let pfx = Format::pick(
             b.severity == BlockerSeverity::Blocking,
             "Action needed",
             "Readiness",
@@ -574,7 +554,7 @@ impl WorkWorkbenchView {
                 }
                 ReadinessActionKind::None => {}
             });
-            btn(id, lbl, Btn::Primary, dis, cb).into_any_element()
+            Btn::primary(id, lbl, dis, cb).into_any_element()
         });
         action_banner(
             "work-action-graph-strip",
@@ -598,27 +578,29 @@ impl WorkWorkbenchView {
         let spec = self.active_tab.spec();
         let is_tm = self.active_tab == WorkTabId::Taskmarket;
         let online = self.is_network_allowed(sess);
-        let plur = human_plural(total, spec.item_nouns.0, spec.item_nouns.1);
-        let count = pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
+        let plur = Format::plural(total, spec.item_nouns.0, spec.item_nouns.1);
+        let count = super::pick(shown == total, plur.clone(), format!("{shown} of {plur}"));
         let facets = h_flex()
             .id("work-facet-strip")
             .min_w_0()
             .gap_1()
-            .when(compact, |r| cloak_ui_kit::horizontal_scroll(r.w_full()))
+            .when(compact, |r| SectionTabs::horizontal_scroll(r.w_full()))
             .when(!compact, |r| r.flex_wrap())
             .children(spec.facets_pipe.split('|').map(|f| {
                 let owned = f.to_owned();
-                let id = format!("work-facet-{}-{f}", spec.slug);
                 let cb = cx.listener(move |this, _, _, cx| {
                     this.active_facet = owned.clone();
                     this.reset_scroll();
                     cx.notify();
                 });
-                div()
-                    .flex_shrink_0()
-                    .child(choice_btn(id, f, self.active_facet == f, cb))
+                div().flex_shrink_0().child(Btn::choice(
+                    format!("work-facet-{}-{f}", spec.slug),
+                    f,
+                    self.active_facet == f,
+                    cb,
+                ))
             }));
-        wrap_bar()
+        UiSurface::bar()
             .id("work-filter-bar")
             .gap_1p5()
             .when_some(self.search_input.as_ref(), |el, inp| {
@@ -634,30 +616,33 @@ impl WorkWorkbenchView {
             .when(is_tm, |row| {
                 let has_lookup =
                     super::taskmarket::extract_task_lookup(&self.filter_query).is_some();
-                let action = pick(has_lookup, "Open Task", "Search");
-                let sl = pick(self.refresh_busy, "Loading…", action);
-                let sb = btn(
+                let sl = Format::pick(
+                    self.refresh_busy,
+                    "Loading…",
+                    Format::pick(has_lookup, "Open Task", "Search"),
+                );
+                let sb = Btn::v_primary(
                     "tm-search-submit-btn",
                     sl,
-                    Btn::Primary,
                     self.refresh_busy || (!has_lookup && (!online || sess.locked)),
-                    cx.listener(|t, _, _, cx| t.submit_taskmarket_search(cx)),
+                    Self::submit_taskmarket_search,
+                    cx,
                 );
-                let tl = pick(self.taskmarket_via_tor, "Tor: On", "Tor: Direct");
-                let tb = toggle_btn(
+                let tb = Btn::v_toggle(
                     "tm-link-tor-toggle",
-                    tl,
+                    Format::pick(self.taskmarket_via_tor, "Tor: On", "Tor: Direct"),
                     self.taskmarket_via_tor,
-                    cx.listener(|t, _, _, cx| {
+                    |t, cx| {
                         t.taskmarket_via_tor = !t.taskmarket_via_tor;
                         t.invalidate_in_flight();
                         cx.notify();
-                    }),
+                    },
+                    cx,
                 );
                 row.child(sb).child(tb)
             })
             .child(facets)
-            .child(div().flex_shrink_0().child(quiet_value(count, cx)))
+            .child(div().flex_shrink_0().child(UiSurface::quiet(count, cx)))
     }
 
     fn render_virtualized_list(
@@ -692,9 +677,11 @@ impl WorkWorkbenchView {
                     }
                     cx.notify();
                 });
-                act_btn("work-clear-filters", "Clear filters", Btn::Ghost, cb).into_any_element()
+                Btn::ghost("work-clear-filters", "Clear filters", cb).into_any_element()
             });
-            return empty_state_card("work-empty-list", t, b, act, cx)
+            return EmptyState::new("work-empty-list", t, b)
+                .maybe_action(act)
+                .render(cx)
                 .flex_1()
                 .into_any_element();
         }
@@ -703,7 +690,7 @@ impl WorkWorkbenchView {
         let sizes = Rc::new(vec![size(px(0.), px(row_h)); rows.len()]);
         let rows_rc = Rc::new(rows);
         let sel_id = self.selected_item_id.clone();
-        let (tcap, scap, icap) = pick(compact, (32, 38, 18), (72, 84, 32));
+        let (tcap, scap, icap) = super::pick(compact, (32, 38, 18), (72, 84, 32));
         let vid = format!("work-vlist-{}", self.active_tab.slug());
         let vlist = v_virtual_list(cx.entity(), vid, sizes, move |_this, range, _, cx| {
             range
@@ -714,10 +701,9 @@ impl WorkWorkbenchView {
                     let on_sel = cx.listener(move |t, _, w, cx| {
                         t.open_taskmarket_row(r2.clone(), TaskDetailIntent::Inspect, w, cx);
                     });
-                    let mut btns = h_flex().gap_1().child(act_btn(
+                    let mut btns = h_flex().gap_1().child(Btn::ghost(
                         format!("work-select-{ix}-{}", row.id),
-                        pick(sel, "Selected", "Inspect"),
-                        Btn::Ghost,
+                        Format::pick(sel, "Selected", "Inspect"),
                         on_sel,
                     ));
                     if row.proposal_operation_id.is_some() {
@@ -725,10 +711,9 @@ impl WorkWorkbenchView {
                             t.select_row_id(r3.id.clone(), cx);
                             t.open_proposal_for_row(&r3, cx);
                         });
-                        btns = btns.child(act_btn(
+                        btns = btns.child(Btn::ghost(
                             format!("work-review-{ix}-{}", row.id),
                             "Review…",
-                            Btn::Ghost,
                             cb,
                         ));
                     }
@@ -741,19 +726,19 @@ impl WorkWorkbenchView {
                         .child(btns);
                     let meta = format!(
                         "{} · {}",
-                        middle_truncate(&row.identifier, icap),
+                        Format::middle_truncate(&row.identifier, icap),
                         row.status_label
                     );
                     let texts = (
-                        end_truncate(&row.title, tcap).into(),
+                        Format::end_truncate(&row.title, tcap).into(),
                         (!row.subtitle.is_empty())
-                            .then(|| end_truncate(&row.subtitle, scap).into()),
+                            .then(|| Format::end_truncate(&row.subtitle, scap).into()),
                         Some(meta.into()),
                     );
                     let on_row = cx.listener(move |t, _, w, cx| {
                         t.open_taskmarket_row(r1.clone(), TaskDetailIntent::Inspect, w, cx);
                     });
-                    Some(selectable_vlist_row(
+                    Some(VirtualList::selectable_row(
                         format!("work-row-{ix}-{}", row.id),
                         84.0,
                         sel,
@@ -768,11 +753,10 @@ impl WorkWorkbenchView {
         .track_scroll(&self.scroll_handle)
         .size_full();
 
-        let id = "work-virtual-list-shell";
         if fixed_h > 0.0 {
-            virtual_list_frame(id, fixed_h, vlist, cx).into_any_element()
+            VirtualList::fixed("work-virtual-list-shell", fixed_h, vlist, cx).into_any_element()
         } else {
-            vlist_flex_frame(id, 240.0, vlist, cx)
+            VirtualList::flex("work-virtual-list-shell", 240.0, vlist, cx)
                 .h_full()
                 .into_any_element()
         }
@@ -785,31 +769,30 @@ impl WorkWorkbenchView {
             .pending_detail_retry
             .as_ref()
             .is_some_and(|r| r.row.id == row.id);
-        let mut bar = wrap_bar().px_3().py_2();
+        let mut bar = UiSurface::bar().px_3().py_2();
         if row.supports_isolated_draft && !row.flagged_untrusted {
             let cb = cx.listener(move |t, _, w, cx| t.launch_isolated_taskmarket_draft(&rd, w, cx));
-            bar = bar.child(act_btn(
+            bar = bar.child(Btn::primary(
                 "detail-isolated-draft",
                 "Open Isolated Local Chat",
-                Btn::Primary,
+                false,
                 cb,
             ));
         }
         if retry {
             let cb = cx.listener(|t, _, w, cx| t.retry_pending_taskmarket_detail(w, cx));
-            bar = bar.child(act_btn("detail-tm-retry-btn", "Retry", Btn::Primary, cb));
+            bar = bar.child(Btn::primary("detail-tm-retry-btn", "Retry", false, cb));
         }
         if row.proposal_operation_id.is_some() {
             let cb = cx.listener(move |t, _, _, cx| t.open_proposal_for_row(&rr, cx));
-            bar = bar.child(act_btn(
+            bar = bar.child(Btn::ghost(
                 "detail-open-proposal",
                 "Open ApprovalBindingV3 Review",
-                Btn::Ghost,
                 cb,
             ));
         }
         let mut items = vec![
-            kv_row(
+            Row::kv(
                 row.title.clone(),
                 Some(row.identifier.clone().into()),
                 row.status_label.clone(),
@@ -820,9 +803,9 @@ impl WorkWorkbenchView {
         items.extend(
             row.detail_notes
                 .iter()
-                .map(|(k, v)| kv_row(k.clone(), None, end_truncate(v, 52), cx)),
+                .map(|(k, v)| Row::kv(k.clone(), None, Format::end_truncate(v, 52), cx)),
         );
-        grouped_rows("work-selected-detail", items, cx).flex_shrink_0()
+        UiSurface::group_rows("work-selected-detail", items, cx).flex_shrink_0()
     }
 
     fn render_proposal_drawer(
@@ -835,32 +818,21 @@ impl WorkWorkbenchView {
         let summary = if d.operation_id.starts_with("arkhai.erc7730_") {
             d.summary.clone()
         } else {
-            end_truncate(&d.summary, 64)
+            Format::end_truncate(&d.summary, 64)
         };
-        let proposal = middle_truncate(&d.proposal_id, 28);
-        let sub = format!("Proposal {proposal} · {summary}");
+        let sub = format!(
+            "Proposal {} · {summary}",
+            Format::middle_truncate(&d.proposal_id, 28)
+        );
         let op_l = format!(
             "Op: {} · Epoch {} · Gen {} · Rev {} · Effect {}",
             d.operation_id,
             d.posture.policy_epoch,
             d.posture.service_generation,
             d.bound_revision,
-            middle_truncate(&d.effect_digest_sha256, 24)
+            Format::middle_truncate(&d.effect_digest_sha256, 24)
         );
-        let pos_l = format!("Posture: {}", middle_truncate(&d.posture_hash, 36));
-        let on_x = cx.listener(|t, _, _, cx| {
-            t.proposal_drawer = None;
-            cx.notify();
-        });
-        let on_ack = cx.listener(|t, ck: &bool, _, cx| {
-            if let Some(dr) = t.proposal_drawer.as_mut() {
-                dr.ack_checked = *ck;
-                cx.notify();
-            }
-        });
-        let on_dec = cx.listener(|t, _, _, cx| t.decline_staged_proposal(cx));
-        let on_ok = cx.listener(|t, _, _, cx| t.approve_staged_proposal(cx));
-        let dec = act_btn("work-proposal-decline", "Decline", Btn::Ghost, on_dec);
+        let pos_l = format!("Posture: {}", Format::middle_truncate(&d.posture_hash, 36));
         let app_lbl = match d.operation_id.as_str() {
             "poidh.review_prepared_tx.v3" if self.break_ui_mode(cx) == BreakUiMode::Normal => {
                 "Approve & Sign (V3)"
@@ -871,43 +843,59 @@ impl WorkWorkbenchView {
             "arkhai.approve_agent_proposal.v3" => "Approve & Stage",
             _ => "Stage Preview (V3)",
         };
-        let app = btn("work-proposal-approve", app_lbl, Btn::Primary, !ok, on_ok);
-        let bc = rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark()));
-        modal_frame(
+        let mut sheet = ConfirmSheet::clear_sign(
             "work-proposal-drawer",
             d.title.clone(),
-            Some(sub.into()),
             "work-proposal-close",
-            on_x,
-            cx,
-        )
-        .border_color(bc)
-        .when_some(d.stale_reason.clone(), |el, r| {
-            el.child(notice_banner(NoticeTone::SecurityOrange, r, None, cx))
-        })
-        .when_some(d.outcome_status.clone(), |el, o| {
-            el.child(notice_banner(NoticeTone::InfoBlue, o, None, cx))
-        })
-        .child(quiet_value(op_l, cx))
-        .child(quiet_value(pos_l, cx))
-        .children(
-            d.clear_sign_lines.iter().map(|(k, v)| {
-                adaptive_row(k.clone(), None, quiet_value(end_truncate(v, 44), cx), cx)
+            cx.listener(|t, _, _, cx| {
+                t.proposal_drawer = None;
+                cx.notify();
             }),
         )
-        .child(
+        .subtitle(sub)
+        .fields(
+            d.clear_sign_lines
+                .iter()
+                .map(|(k, v)| (k.clone(), Format::end_truncate(v, 44))),
+        )
+        .extra(UiSurface::quiet(op_l, cx))
+        .extra(UiSurface::quiet(pos_l, cx))
+        .check(
             Checkbox::new("work-proposal-ack")
                 .checked(d.ack_checked)
                 .label(d.required_ack_text.clone())
-                .on_click(on_ack),
+                .on_click(cx.listener(|t, ck: &bool, _, cx| {
+                    if let Some(dr) = t.proposal_drawer.as_mut() {
+                        dr.ack_checked = *ck;
+                        cx.notify();
+                    }
+                })),
         )
-        .child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .justify_end()
-                .child(dec)
-                .child(app),
-        )
+        .action_bar(
+            ActionBar::new("work-proposal-actions")
+                .secondary(Btn::v_ghost(
+                    "work-proposal-decline",
+                    "Decline",
+                    Self::decline_staged_proposal,
+                    cx,
+                ))
+                .primary(Btn::v_primary(
+                    "work-proposal-approve",
+                    app_lbl,
+                    !ok,
+                    Self::approve_staged_proposal,
+                    cx,
+                )),
+            cx,
+        );
+        if let Some(r) = d.stale_reason.clone() {
+            sheet = sheet.warning(NoticeTone::SecurityOrange, r, None);
+        }
+        if let Some(o) = d.outcome_status.clone() {
+            sheet = sheet.extra(PostureBanner::new(NoticeTone::InfoBlue, o).render(cx));
+        }
+        sheet
+            .render(cx)
+            .border_color(rgb(NoticeTone::InfoBlue.border_hex(cx.theme().is_dark())))
     }
 }
