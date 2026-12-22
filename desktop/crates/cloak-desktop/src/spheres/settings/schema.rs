@@ -1672,8 +1672,11 @@ pub(crate) fn reload_persisted_settings_if_healthy(db: &Path, cx: &mut App) {
     if let Some(p) = cx.global::<SettingsGlobal>().prefs_by_path.get(&pk) {
         p.appearance().apply(cx);
     }
-    for p in peers {
-        let _ = p.update(cx, |_, cx| cx.notify());
+    // The importing window is already updating. Notify it without borrowing it again.
+    for peer in peers {
+        if let Some(window) = peer.upgrade() {
+            cx.notify(window.entity_id());
+        }
     }
 }
 
