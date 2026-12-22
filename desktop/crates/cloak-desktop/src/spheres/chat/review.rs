@@ -6,7 +6,7 @@ use super::state::{ChatCtx, ChatUiState, ChatViewCtx, banner, inset_box};
 use crate::runtime_packs::pack_supported_on_host;
 use crate::spheres::local::local_ui_entity;
 use cloak_desktop_service::domains::workspace_agent::execution_guest::{
-    CheckOutcome, CheckRecipe, CheckReport, current_host_has_execution_backend,
+    CheckOutcome, CheckReceipt, CheckRecipe, CheckReport, current_host_has_execution_backend,
     current_host_supports_isolated_checks, format_command_line, is_javascript,
 };
 use cloak_desktop_service::domains::workspace_agent::project_commit::{
@@ -31,6 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const STALE_TITLE: &str = "Previous check · Selection, options, files or access changed";
+const STALE_WHY: &str = "no longer matches the current selection, disk files, or folder access.";
 
 fn ui_toggle(
     ui: &Entity<ChatUiState>,
@@ -47,6 +48,10 @@ fn ui_toggle(
     })
 }
 
+fn note_banner(tone: NoticeTone, title: impl Into<SharedString>, body: String, cx: &App) -> Div {
+    banner(tone, title, Some(body), None, cx)
+}
+
 fn review_status_banner(
     t: &ConversationThread,
     p: &StagedPatch,
@@ -54,6 +59,7 @@ fn review_status_banner(
     cx: &App,
 ) -> Div {
     let dig = Format::middle_truncate(&p.candidate_digest, 16);
+    let fl = |n| Format::plural(n, "file", "files");
     let (tone, title, detail) = match (&t.run_state, &t.review_state) {
         (AgentRunState::Verified { summary }, _) => (
             NoticeTone::LiveGreen,
@@ -79,19 +85,17 @@ fn review_status_banner(
                 "File changed externally — earlier saved files still have Undo",
                 "File changed externally — nothing was saved",
             ),
-            concat!(
-                "Click Review again to re-read remaining disk files ",
-                "without overwriting external edits."
-            )
-            .into(),
+            "Click Review again to re-read remaining disk files \
+without overwriting external edits."
+                .into(),
         ),
         _ if undo && pend => (
             NoticeTone::InfoBlue,
             "Partial save active — review remaining changes",
             format!(
                 "{} already saved (Undo available) · {} remaining selected · digest {dig}.",
-                Format::plural(p.undo_records.len(), "file", "files"),
-                Format::plural(sel, "file", "files")
+                fl(p.undo_records.len()),
+                fl(sel)
             ),
         ),
         _ if undo => (
@@ -99,7 +103,7 @@ fn review_status_banner(
             "Saved & verified on disk",
             format!(
                 "{} saved (Undo available) · no pending edits remain.",
-                Format::plural(p.undo_records.len(), "file", "files")
+                fl(p.undo_records.len())
             ),
         ),
         _ => (
@@ -107,11 +111,11 @@ fn review_status_banner(
             "Nothing was saved yet — review before applying",
             format!(
                 "{} selected · digest {dig} · review never times out into consent.",
-                Format::plural(sel, "file", "files")
+                fl(sel)
             ),
         ),
     };
-    banner(tone, title, Some(detail), None, cx)
+    note_banner(tone, title, detail, cx)
 }
 
 pub(crate) fn render_review_card(
@@ -121,16 +125,15 @@ pub(crate) fn render_review_card(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let ui = vc.ui;
-    let ctx = vc.ctx();
-    let st = ui.read(cx);
-    let show_exact = st.s.show_exact_diff;
-    let ba_path = st.s.before_after_path.as_deref();
+    let (ui, ctx, st) = (vc.ui, vc.ctx(), vc.ui.read(cx));
+    let (show_exact, ba_path) = (st.s.show_exact_diff, st.s.before_after_path.as_deref());
     let sel = p.selected_count();
     let has = |s| p.edits.iter().any(|e| e.status == s);
-    let conflict = has(StagedFileStatus::ConflictStale);
-    let pend = has(StagedFileStatus::Pending);
-    let undo = !p.undo_records.is_empty();
+    let (conflict, pend, undo) = (
+        has(StagedFileStatus::ConflictStale),
+        has(StagedFileStatus::Pending),
+        !p.undo_records.is_empty(),
+    );
     let can_apply = sel > 0 && !conflict && p.approval_binding.is_some();
     let again = conflict
         || matches!(t.run_state, AgentRunState::NeedsReview { .. })
@@ -140,14 +143,12 @@ pub(crate) fn render_review_card(
     let sources = if p.citations.is_empty() {
         "Sources: Granted project files".into()
     } else {
-        format!(
-            "Sources: {}",
-            p.citations
-                .iter()
-                .map(|c| Format::middle_truncate(c, 36))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        )
+        let joined: Vec<_> = p
+            .citations
+            .iter()
+            .map(|c| Format::middle_truncate(c, 36))
+            .collect();
+        format!("Sources: {}", joined.join(" · "))
     };
     let toggle = ui_toggle(
         ui,
@@ -188,9 +189,7 @@ fn staged_file_row(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let path = e.rel_path.clone();
-    let prev_p = e.rel_path.clone();
-    let ctx = vc.ctx();
+    let (path, prev_p, ctx) = (e.rel_path.clone(), e.rel_path.clone(), vc.ctx());
     let chk = Checkbox::new(format!("chat-staged-chk-{ix}"))
         .checked(e.selected)
         .disabled(e.status != StagedFileStatus::Pending)
@@ -198,30 +197,18 @@ fn staged_file_row(
             let _ = ctx.service.workspace_toggle_staged_file(&path);
             ctx.notify(cx);
         });
-    let info = v_flex()
-        .flex_1()
-        .min_w_0()
-        .child(
-            div()
-                .text_xs()
-                .font_medium()
-                .child(Format::middle_truncate(&e.rel_path, 34)),
-        )
-        .child(UiSurface::quiet(
-            format!(
-                "{} · {}",
-                Format::middle_truncate(&e.summary, 42),
-                e.status.label()
-            ),
-            cx,
-        ));
+    let sub = format!(
+        "{} · {}",
+        Format::middle_truncate(&e.summary, 42),
+        e.status.label()
+    );
     let ba_btn = ui_toggle(
         vc.ui,
         format!("chat-staged-ba-{ix}"),
         Format::pick(open, "Hide before/after", "Before / After"),
         move |s| {
-            s.s.before_after_path =
-                (s.s.before_after_path.as_deref() != Some(prev_p.as_str())).then(|| prev_p.clone());
+            let same = s.s.before_after_path.as_deref() == Some(prev_p.as_str());
+            s.s.before_after_path = (!same).then(|| prev_p.clone());
         },
     );
     let left = h_flex()
@@ -231,7 +218,18 @@ fn staged_file_row(
         .gap_2()
         .items_center()
         .child(chk)
-        .child(info);
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .child(Format::middle_truncate(&e.rel_path, 34)),
+                )
+                .child(UiSurface::quiet(sub, cx)),
+        );
     inset_box(cx)
         .id(format!("chat-staged-file-{ix}"))
         .py_1p5()
@@ -240,9 +238,7 @@ fn staged_file_row(
 
 fn exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> {
     let st = ui.read(cx);
-    let wrap_on = st.diff_soft_wrap;
-    let diff_st = st.diff_state.clone();
-    let ui_m = ui.clone();
+    let (wrap_on, diff_st, ui_m) = (st.diff_soft_wrap, st.diff_state.clone(), ui.clone());
     let modes = SectionTabs::choices(
         "chat-diff-mode",
         &[(DiffMode::Unified, "Unified"), (DiffMode::Split, "Split")],
@@ -273,14 +269,15 @@ fn exact_diff_panel(ui: &Entity<ChatUiState>, cx: &App) -> Stateful<Div> {
                 .line_number(true)
                 .soft_wrap(wrap_on),
         );
-    let hdr = UiSurface::bar()
-        .justify_between()
-        .child(UiSurface::heading_xs("Exact changes"))
-        .child(UiSurface::row_wrap().gap_1().child(modes).child(wrap));
     UiSurface::col()
         .id("chat-exact-diff-container")
         .gap_1p5()
-        .child(hdr)
+        .child(
+            UiSurface::bar()
+                .justify_between()
+                .child(UiSurface::heading_xs("Exact changes"))
+                .child(UiSurface::row_wrap().gap_1().child(modes).child(wrap)),
+        )
         .child(diff)
 }
 
@@ -295,29 +292,18 @@ enum ReviewAct {
 }
 
 fn run_review_act(act: ReviewAct, tid: &str, rg: u64, ctx: &ChatCtx, cx: &mut App) {
+    let s = &ctx.service;
     match act {
         ReviewAct::Apply => ctx.toast(
-            patch_message(ctx.service.workspace_apply_staged_patch(), "Apply refused"),
+            patch_message(s.workspace_apply_staged_patch(), "Apply refused"),
             cx,
         ),
-        ReviewAct::RunChecks => {
-            let _ = ctx.service.workspace_request_guest_check_for(tid, rg);
-            ctx.notify(cx);
-        }
-        ReviewAct::Discard => {
-            let _ = ctx.service.workspace_discard_staged_patch();
-            ctx.notify(cx);
-        }
         ReviewAct::Undo => ctx.toast(
-            patch_message(ctx.service.workspace_undo_last_apply(), "Undo refused"),
+            patch_message(s.workspace_undo_last_apply(), "Undo refused"),
             cx,
         ),
-        ReviewAct::ReviewAgain => {
-            let _ = ctx.service.workspace_review_again();
-            ctx.notify(cx);
-        }
         ReviewAct::SimEdit => ctx.toast(
-            match ctx.service.workspace_simulate_external_edit() {
+            match s.workspace_simulate_external_edit() {
                 Ok(_) => {
                     "Modified index.md externally — click Apply to test conflict refusal.".into()
                 }
@@ -325,6 +311,18 @@ fn run_review_act(act: ReviewAct, tid: &str, rg: u64, ctx: &ChatCtx, cx: &mut Ap
             },
             cx,
         ),
+        ReviewAct::RunChecks => {
+            let _ = s.workspace_request_guest_check_for(tid, rg);
+            ctx.notify(cx);
+        }
+        ReviewAct::Discard => {
+            let _ = s.workspace_discard_staged_patch();
+            ctx.notify(cx);
+        }
+        ReviewAct::ReviewAgain => {
+            let _ = s.workspace_review_again();
+            ctx.notify(cx);
+        }
     }
 }
 
@@ -335,12 +333,53 @@ fn review_action_bar(
     cx: &App,
 ) -> Stateful<Div> {
     let mk = |id: &'static str, lbl: &'static str, kind: Btn, dis: bool, act: ReviewAct| {
-        let tid = t.id.clone();
-        let rg = t.active_run_generation;
+        let (tid, rg) = (t.id.clone(), t.active_run_generation);
         ctx.btn(id, lbl, kind, dis, move |c, _, cx| {
             run_review_act(act, &tid, rg, c, cx)
         })
     };
+    let extras = [
+        (
+            "chat-review-run-checks",
+            "Run checks",
+            Btn::Ghost,
+            sel == 0 || t.has_pending_work(),
+            ReviewAct::RunChecks,
+            true,
+        ),
+        (
+            "chat-review-discard",
+            "Discard",
+            Btn::Ghost,
+            false,
+            ReviewAct::Discard,
+            true,
+        ),
+        (
+            "chat-review-undo",
+            "Undo",
+            Btn::Ghost,
+            false,
+            ReviewAct::Undo,
+            undo,
+        ),
+        (
+            "chat-review-again",
+            "Review again",
+            Btn::Primary,
+            false,
+            ReviewAct::ReviewAgain,
+            again,
+        ),
+        (
+            "chat-review-sim-external-edit",
+            "Simulate external edit",
+            Btn::Ghost,
+            false,
+            ReviewAct::SimEdit,
+            sim,
+        ),
+    ];
     let mut bar = ActionBar::new("chat-review-actions")
         .bordered_top(true)
         .primary(mk(
@@ -349,47 +388,11 @@ fn review_action_bar(
             Btn::Primary,
             !can_apply,
             ReviewAct::Apply,
-        ))
-        .secondary(mk(
-            "chat-review-run-checks",
-            "Run checks",
-            Btn::Ghost,
-            sel == 0 || t.has_pending_work(),
-            ReviewAct::RunChecks,
-        ))
-        .secondary(mk(
-            "chat-review-discard",
-            "Discard",
-            Btn::Ghost,
-            false,
-            ReviewAct::Discard,
         ));
-    if undo {
-        bar = bar.secondary(mk(
-            "chat-review-undo",
-            "Undo",
-            Btn::Ghost,
-            false,
-            ReviewAct::Undo,
-        ));
-    }
-    if again {
-        bar = bar.secondary(mk(
-            "chat-review-again",
-            "Review again",
-            Btn::Primary,
-            false,
-            ReviewAct::ReviewAgain,
-        ));
-    }
-    if sim {
-        bar = bar.secondary(mk(
-            "chat-review-sim-external-edit",
-            "Simulate external edit",
-            Btn::Ghost,
-            false,
-            ReviewAct::SimEdit,
-        ));
+    for (id, lbl, kind, dis, act, show) in extras {
+        if show {
+            bar = bar.secondary(mk(id, lbl, kind, dis, act));
+        }
     }
     bar.render(cx)
 }
@@ -427,20 +430,14 @@ fn guest_unavailable_footer(
             .into_any_element();
     }
     let pre = if arm_mac {
-        concat!(
-            "Use a signed Cloak app bundle with Apple Silicon Virtualization ",
-            "helpers to run isolated checks."
-        )
+        "Use a signed Cloak app bundle with Apple Silicon Virtualization \
+helpers to run isolated checks."
     } else if host_os.eq_ignore_ascii_case("linux") {
-        concat!(
-            "Linux (x86_64/aarch64) runs isolated checks via KVM (/dev/kvm) and a pinned ",
-            "Firecracker VM with network off (no host shell fallback)."
-        )
+        "Linux (x86_64/aarch64) runs isolated checks via KVM (/dev/kvm) and a pinned \
+Firecracker VM with network off (no host shell fallback)."
     } else if host_os.eq_ignore_ascii_case("windows") {
-        concat!(
-            "Windows (x64) runs isolated checks via Hyper-V HCS (computecore.dll) and AF_HYPERV ",
-            "using a verified helper with network off (no host shell fallback; WSL2 untouched)."
-        )
+        "Windows (x64) runs isolated checks via Hyper-V HCS (computecore.dll) and AF_HYPERV \
+using a verified helper with network off (no host shell fallback; WSL2 untouched)."
     } else if host_os.eq_ignore_ascii_case("macos") {
         "On macOS, isolated Linux checks require Apple Silicon (arm64) Virtualization support."
     } else {
@@ -453,6 +450,12 @@ fn guest_unavailable_footer(
     .into_any_element()
 }
 
+fn is_report_stale(t: &ConversationThread, p: &StagedPatch, g: Option<&ProjectGrant>) -> bool {
+    t.check_report
+        .as_ref()
+        .is_some_and(|r| is_check_report_stale(t, p, g, r))
+}
+
 fn guest_check_section(
     t: &ConversationThread,
     p: &StagedPatch,
@@ -460,10 +463,7 @@ fn guest_check_section(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let stale = t
-        .check_report
-        .as_ref()
-        .is_some_and(|r| is_check_report_stale(t, p, g, r))
+    let stale = is_report_stale(t, p, g)
         || g.is_none_or(|g| g.revoked || g.generation != p.grant_generation)
         || p.edits.iter().any(|e| {
             matches!(
@@ -471,9 +471,7 @@ fn guest_check_section(
                 StagedFileStatus::ConflictStale | StagedFileStatus::Reverted
             )
         });
-    let ctx = vc.ctx();
-    let id = t.id.clone();
-    let rg = t.active_run_generation;
+    let (ctx, id, rg) = (vc.ctx(), t.id.clone(), t.active_run_generation);
     let stop_btn = |bid: &'static str, lbl: &'static str, k: Btn| {
         let id = id.clone();
         ctx.svc_act(bid, lbl, k, move |s| {
@@ -481,16 +479,13 @@ fn guest_check_section(
         })
     };
     let mut footer: Option<AnyElement> = None;
-    let stale_note = "no longer matches the current selection, disk files, or folder access.";
     let (tone, title, detail): (NoticeTone, String, String) = match &p.guest_check {
         GuestCheckState::NotRun => (
             NoticeTone::Neutral,
             "Isolated Linux check · Not run".into(),
-            concat!(
-                "Runs against the staged copy only with network off. ",
-                "Click Run checks to inspect command scope."
-            )
-            .into(),
+            "Runs against the staged copy only with network off. \
+Click Run checks to inspect command scope."
+                .into(),
         ),
         GuestCheckState::AwaitingApproval {
             command,
@@ -505,19 +500,20 @@ fn guest_check_section(
                 Btn::Primary,
                 move |s| s.workspace_approve_and_run_guest_check_for(&id_a, rg),
             );
-            let cancel = stop_btn("chat-guest-cancel-run", "Cancel", Btn::Ghost);
-            footer = Some(Btn::pair(app, cancel).into_any_element());
-            let dig = Format::middle_truncate(candidate_digest, 16);
-            let det = format!(
-                "Backend: {host_backend} · Network: OFF · \
-Changes cannot write back automatically.\n\
-Command: `{command}` · Copied: {} · Candidate: {dig}",
-                files_copied.join(", ")
+            footer = Some(
+                Btn::pair(app, stop_btn("chat-guest-cancel-run", "Cancel", Btn::Ghost))
+                    .into_any_element(),
             );
+            let dig = Format::middle_truncate(candidate_digest, 16);
             (
                 NoticeTone::SecurityOrange,
                 "Run the project checks in an isolated Linux environment?".into(),
-                det,
+                format!(
+                    "Backend: {host_backend} · Network: OFF · \
+Changes cannot write back automatically.\n\
+Command: `{command}` · Copied: {} · Candidate: {dig}",
+                    files_copied.join(", ")
+                ),
             )
         }
         GuestCheckState::Running {
@@ -533,11 +529,13 @@ Command: `{command}` · Copied: {} · Candidate: {dig}",
                 AgentRunState::NeedsReview { .. } => "Isolated check needs review",
                 _ => "Running in isolated networkless Linux guest...",
             };
-            let dig = Format::middle_truncate(candidate_digest, 16);
             (
                 NoticeTone::Neutral,
                 head.into(),
-                format!("Command: `{command}` · Candidate: {dig}"),
+                format!(
+                    "Command: `{command}` · Candidate: {}",
+                    Format::middle_truncate(candidate_digest, 16)
+                ),
             )
         }
         GuestCheckState::Passed {
@@ -548,11 +546,14 @@ Command: `{command}` · Copied: {} · Candidate: {dig}",
         } => {
             let d = Format::middle_truncate(candidate_digest, 16);
             if stale {
-                let msg = format!(
-                    "Prior pass (`{command}`, candidate {d}) {stale_note} \
+                (
+                    NoticeTone::SecurityOrange,
+                    STALE_TITLE.into(),
+                    format!(
+                        "Prior pass (`{command}`, candidate {d}) {STALE_WHY} \
 Run checks again before relying on it.\n{summary} · Output: {stdout}"
-                );
-                (NoticeTone::SecurityOrange, STALE_TITLE.into(), msg)
+                    ),
+                )
             } else {
                 (
                     NoticeTone::LiveGreen,
@@ -569,11 +570,14 @@ Run checks again before relying on it.\n{summary} · Output: {stdout}"
         } => {
             let d = Format::middle_truncate(candidate_digest, 16);
             if stale {
-                let msg = format!(
-                    "Prior failure (exit {exit_code}, `{command}`, candidate {d}) \
-{stale_note} Run checks again.\nOutput: {stdout}"
-                );
-                (NoticeTone::SecurityOrange, STALE_TITLE.into(), msg)
+                (
+                    NoticeTone::SecurityOrange,
+                    STALE_TITLE.into(),
+                    format!(
+                        "Prior failure (exit {exit_code}, `{command}`, candidate {d}) \
+{STALE_WHY} Run checks again.\nOutput: {stdout}"
+                    ),
+                )
             } else {
                 (
                     NoticeTone::ErrorRed,
@@ -587,14 +591,14 @@ Run checks again before relying on it.\n{summary} · Output: {stdout}"
             "Isolated Linux check cancelled".into(),
             "No changes were applied to the project.".into(),
         ),
-        GuestCheckState::Stale { prior_digest } => {
-            let d = Format::middle_truncate(prior_digest, 16);
-            (
-                NoticeTone::SecurityOrange,
-                STALE_TITLE.into(),
-                format!("Prior digest {d} {stale_note} Run checks again if needed."),
-            )
-        }
+        GuestCheckState::Stale { prior_digest } => (
+            NoticeTone::SecurityOrange,
+            STALE_TITLE.into(),
+            format!(
+                "Prior digest {} {STALE_WHY} Run checks again if needed.",
+                Format::middle_truncate(prior_digest, 16)
+            ),
+        ),
         GuestCheckState::Unavailable {
             host_os,
             reason,
@@ -717,40 +721,38 @@ pub(crate) fn render_uncertain_recovery_banner(
             FileDiskState::Unchanged => cx.theme().muted_foreground,
             FileDiskState::NeedsReview => cx.theme().danger,
         };
-        let bar = UiSurface::bar()
-            .justify_between()
-            .child(
-                div()
-                    .text_xs()
-                    .font_medium()
-                    .child(Format::middle_truncate(&r.path, 38)),
-            )
-            .child(div().text_xs().text_color(fg).child(format!(
-                "{} · {}",
-                r.state.label(),
-                r.detail
-            )));
         inset_box(cx)
             .id(format!("chat-uncertain-file-{ix}"))
             .py_1()
-            .child(bar)
+            .child(
+                UiSurface::bar()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_medium()
+                            .child(Format::middle_truncate(&r.path, 38)),
+                    )
+                    .child(div().text_xs().text_color(fg).child(format!(
+                        "{} · {}",
+                        r.state.label(),
+                        r.detail
+                    ))),
+            )
     });
-    let note = concat!(
-        "An interrupted save or partial rollback could not verify every file. ",
-        "Nothing else will be written automatically until you inspect disk contents."
-    );
-    let top = banner(
-        NoticeTone::ErrorRed,
-        "Uncertain disk state — verify files before writing",
-        Some(note.into()),
-        Some(Btn::pair(reconcile, dismiss).into_any_element()),
-        cx,
-    );
+    let note = "An interrupted save or partial rollback could not verify every file. \
+Nothing else will be written automatically until you inspect disk contents.";
     UiSurface::card("chat-review-uncertain-banner", cx)
         .p_2p5()
         .gap_1p5()
         .border_color(cx.theme().danger)
-        .child(top)
+        .child(banner(
+            NoticeTone::ErrorRed,
+            "Uncertain disk state — verify files before writing",
+            Some(note.into()),
+            Some(Btn::pair(reconcile, dismiss).into_any_element()),
+            cx,
+        ))
         .child(
             v_flex()
                 .id("chat-uncertain-file-list")
@@ -792,14 +794,28 @@ fn guest_out_card(
         )
 }
 
-fn fmt_out(out: &str, trunc: bool) -> String {
-    if out.trim().is_empty() {
+fn exec_out_card(
+    ids: (&'static str, &'static str),
+    side: &str,
+    rec: &CheckReceipt,
+    recipe: CheckRecipe,
+    sub: String,
+    cx: &App,
+) -> Stateful<Div> {
+    let ttl = format!(
+        "{side} · {} · Exit {} · {} ms",
+        rec.label(recipe),
+        rec.exit_code,
+        rec.elapsed_ms
+    );
+    let body = if rec.output.trim().is_empty() {
         "(no output)".into()
-    } else if trunc {
-        format!("{out}\n[Output shortened]")
+    } else if rec.truncated {
+        format!("{}\n[Output shortened]", rec.output)
     } else {
-        out.into()
-    }
+        rec.output.clone()
+    };
+    guest_out_card(ids, ttl, Some(sub), body, false, cx)
 }
 
 pub(crate) fn render_guest_check_comparison_card(
@@ -810,8 +826,7 @@ pub(crate) fn render_guest_check_comparison_card(
     ctx: &ChatCtx,
     cx: &App,
 ) -> Stateful<Div> {
-    let recipe = t.check_recipe;
-    let cmp_on = t.check_compare_original;
+    let (recipe, cmp_on) = (t.check_recipe, t.check_compare_original);
     let has_js = p
         .edits
         .iter()
@@ -823,9 +838,8 @@ pub(crate) fn render_guest_check_comparison_card(
                 .is_some_and(|n| n == "notebook.py")
     });
     let binding = compute_check_binding(p, g);
-    let stale = t.check_report.as_ref().is_some_and(|r| {
-        matches!(p.guest_check, GuestCheckState::Stale { .. }) || is_check_report_stale(t, p, g, r)
-    });
+    let stale = t.check_report.is_some()
+        && (matches!(p.guest_check, GuestCheckState::Stale { .. }) || is_report_stale(t, p, g));
     let awaiting = matches!(p.guest_check, GuestCheckState::AwaitingApproval { .. });
     let plan = t
         .check_plan_preview
@@ -837,10 +851,8 @@ pub(crate) fn render_guest_check_comparison_card(
         .or_else(|| plan.map(|pl| pl.scope.summary.clone()))
         .unwrap_or_else(|| {
             format!(
-                concat!(
-                    "Selected files only ({} copied into /work). ",
-                    "Unselected project files and external dependencies are excluded."
-                ),
+                "Selected files only ({} copied into /work). \
+Unselected project files and external dependencies are excluded.",
                 Format::plural(p.selected_count(), "file", "files")
             )
         });
@@ -855,29 +867,28 @@ pub(crate) fn render_guest_check_comparison_card(
     );
     let recipes = CheckRecipe::ALL.iter().copied().map(|r| {
         let inc = (r.uses_node() && !has_js) || (r == CheckRecipe::Notebook && !has_nb);
+        let k = if recipe == r {
+            Btn::Primary
+        } else {
+            Btn::Ghost
+        };
         let b = ctx.btn(
             format!("chat-guest-recipe-{r:?}"),
             r.label(),
-            if recipe == r {
-                Btn::Primary
-            } else {
-                Btn::Ghost
-            },
+            k,
             inc,
             move |c, _, cx| {
                 let _ = c.service.workspace_set_guest_check_options(r, cmp_on);
                 c.notify(cx);
             },
         );
-        if inc {
+        b.when(inc, |b| {
             b.tooltip(Format::pick(
                 r.uses_node(),
                 "Requires a selected JavaScript file (.js, .mjs, .cjs).",
                 "Requires a selected notebook.py file.",
             ))
-        } else {
-            b
-        }
+        })
     });
     let mut body = v_flex()
         .id("chat-guest-check-comparison-body")
@@ -895,13 +906,15 @@ pub(crate) fn render_guest_check_comparison_card(
                 .child(UiSurface::heading_xs(lbl))
                 .child(UiSurface::quiet(cmd, cx))
         };
-        let mut bar = UiSurface::bar()
-            .id("chat-guest-plan-comparison")
-            .items_start();
-        if let Some(orig) = &pl.original_command {
-            bar = bar.child(pane("Original", orig.clone()));
-        }
-        body = body.child(bar.child(pane("Proposed", pl.proposed_command.clone())));
+        body = body.child(
+            UiSurface::bar()
+                .id("chat-guest-plan-comparison")
+                .items_start()
+                .when_some(pl.original_command.clone(), |b, o| {
+                    b.child(pane("Original", o))
+                })
+                .child(pane("Proposed", pl.proposed_command.clone())),
+        );
     }
     if let Some(rep) = &t.check_report {
         body = body.child(report_excerpts(
@@ -966,27 +979,21 @@ fn report_excerpts(rep: &CheckReport, stale: bool, show_scope: bool, cx: &App) -
     let t = cx.theme();
     let mut bx = UiSurface::col().id("chat-guest-check-report-box").gap_1p5();
     if rep.sources_changed {
-        let note = concat!(
-            "Disk files drifted after this snapshot was prepared. ",
-            "Click Review again before applying."
-        );
-        bx = bx.child(banner(
+        bx = bx.child(note_banner(
             NoticeTone::SecurityOrange,
             "Project files changed after this check snapshot was prepared",
-            Some(note.into()),
-            None,
+            "Disk files drifted after this snapshot was prepared. \
+Click Review again before applying."
+                .into(),
             cx,
         ));
     } else if stale {
-        let note = concat!(
-            "Kept for reference only. Run checks again to evaluate ",
-            "the current selection and folder access."
-        );
-        bx = bx.child(banner(
+        bx = bx.child(note_banner(
             NoticeTone::SecurityOrange,
             STALE_TITLE,
-            Some(note.into()),
-            None,
+            "Kept for reference only. Run checks again to evaluate \
+the current selection and folder access."
+                .into(),
             cx,
         ));
     }
@@ -1003,44 +1010,29 @@ fn report_excerpts(rep: &CheckReport, stale: bool, show_scope: bool, cx: &App) -
     }
     let mut row = UiSurface::bar().items_start();
     if let Some((argv, rec)) = &rep.original {
-        let ttl = format!(
-            "Original · {} · Exit {} · {} ms",
-            rec.label(rep.recipe),
-            rec.exit_code,
-            rec.elapsed_ms
-        );
-        row = row.child(guest_out_card(
+        row = row.child(exec_out_card(
             ("chat-guest-original-card", "chat-guest-original-output"),
-            ttl,
-            Some(format_command_line(argv)),
-            fmt_out(&rec.output, rec.truncated),
-            false,
+            "Original",
+            rec,
+            rep.recipe,
+            format_command_line(argv),
             cx,
         ));
     }
     let proposed = match &rep.outcome {
-        CheckOutcome::Complete(p) => {
-            let ttl = format!(
-                "Proposed · {} · Exit {} · {} ms",
-                p.label(rep.recipe),
-                p.exit_code,
-                p.elapsed_ms
-            );
-            let sub = format!(
+        CheckOutcome::Complete(p) => exec_out_card(
+            ("chat-guest-proposed-card", "chat-guest-proposed-output"),
+            "Proposed",
+            p,
+            rep.recipe,
+            format!(
                 "{} · snap {} · img {}",
                 format_command_line(&rep.proposed_argv),
                 Format::middle_truncate(&p.snapshot_sha256, 12),
                 Format::middle_truncate(&p.image_sha256, 12)
-            );
-            guest_out_card(
-                ("chat-guest-proposed-card", "chat-guest-proposed-output"),
-                ttl,
-                Some(sub),
-                fmt_out(&p.output, p.truncated),
-                false,
-                cx,
-            )
-        }
+            ),
+            cx,
+        ),
         CheckOutcome::Stopped => guest_out_card(
             ("chat-guest-stopped-card", "chat-guest-stopped-output"),
             "Proposed · Stopped".into(),

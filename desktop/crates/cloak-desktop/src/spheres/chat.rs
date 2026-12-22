@@ -96,6 +96,12 @@ const PICKER_SPEC: AgentDetailsSpec = AgentDetailsSpec {
     mcp_tools: &["cloak_models_matrix", "cloak_models_adopt_scan"],
 };
 
+fn effective_route(t: Option<&ConversationThread>) -> &str {
+    t.and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
+        .or_else(|| t.map(|t| t.selected_route_id.as_str()))
+        .unwrap_or("local")
+}
+
 impl WorkspaceWindow {
     pub(crate) fn render_chat_sphere(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ChatSphereSurface {
@@ -129,9 +135,7 @@ impl ChatSphereSurface {
         work: impl FnOnce() -> T + Send + 'static,
         apply: impl FnOnce(&mut ChatUiState, T) -> bool + 'static,
     ) {
-        let w_ui = ui.downgrade();
-        let w_sess = self.session.downgrade();
-        let wh = w.window_handle();
+        let (w_ui, w_sess, wh) = (ui.downgrade(), self.session.downgrade(), w.window_handle());
         let cap_gen = self.session.read(cx).service_generation;
         cx.spawn(async move |cx| {
             let res = cx.background_executor().spawn(async move { work() }).await;
@@ -195,8 +199,7 @@ impl ChatSphereSurface {
         if empty {
             return;
         }
-        let svc = self.service.clone();
-        let tid = ws.active_thread_id.clone();
+        let (svc, tid) = (self.service.clone(), ws.active_thread_id.clone());
         self.spawn_sync(
             ui,
             false,
@@ -226,6 +229,11 @@ impl ChatSphereSurface {
         if let Some(gen_id) = ui.read(cx).dictation_generation {
             let cur = self.chat_input.read(cx).value().to_string();
             let last = ui.read(cx).s.last_synced_dictated_draft.clone();
+            let apply_draft = |next: String, w: &mut Window, cx: &mut App| {
+                self.saved_work
+                    .update(cx, |e, cx| e.set_draft(next.clone(), w, cx));
+                ui.update(cx, |u, _| u.s.last_synced_dictated_draft = next);
+            };
             match &voice.dictation_state {
                 DictationState::Listening {
                     composed_draft,
@@ -236,10 +244,7 @@ impl ChatSphereSurface {
                         self.service.voice_sync_live_draft(gen_id, &cur);
                         ui.update(cx, |u, _| u.s.last_synced_dictated_draft = cur);
                     } else if composed_draft != &last {
-                        let next = composed_draft.clone();
-                        self.saved_work
-                            .update(cx, |e, cx| e.set_draft(next.clone(), w, cx));
-                        ui.update(cx, |u, _| u.s.last_synced_dictated_draft = next);
+                        apply_draft(composed_draft.clone(), w, cx);
                     }
                 }
                 DictationState::Error { reason } => {
@@ -255,10 +260,7 @@ impl ChatSphereSurface {
                         && cur == last
                         && fd != &last
                     {
-                        let next = fd.clone();
-                        self.saved_work
-                            .update(cx, |e, cx| e.set_draft(next.clone(), w, cx));
-                        ui.update(cx, |u, _| u.s.last_synced_dictated_draft = next);
+                        apply_draft(fd.clone(), w, cx);
                     }
                     ui.update(cx, |u, _| u.dictation_generation = None);
                 }
@@ -308,8 +310,7 @@ impl ChatSphereSurface {
             next
         });
         let Some(g) = active else { return };
-        let root = g.root_path.clone();
-        let excl = g.excluded_patterns.clone();
+        let (root, excl) = (g.root_path.clone(), g.excluded_patterns.clone());
         self.spawn_sync(
             ui,
             true,
@@ -409,12 +410,10 @@ impl RenderOnce for ChatSphereSurface {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let win_id = self.parent.read(cx).window_id.clone();
         let (saved_sb, saved_rail) = load_pane_prefs(&win_id, w, cx);
-        let vp = w.viewport_size();
+        let (vp, fs) = (w.viewport_size(), cx.theme().font_size);
         let narrow_320 = is_chat_narrow_320(&win_id, cx);
-        let compact = narrow_320
-            || vp.width < px(626.) + cx.theme().font_size * 18.
-            || vp.height < cx.theme().font_size * 33.;
-        let tight = narrow_320 || vp.width < px(72.) + cx.theme().font_size * 28.;
+        let compact = narrow_320 || vp.width < px(626.) + fs * 18. || vp.height < fs * 33.;
+        let tight = narrow_320 || vp.width < px(72.) + fs * 28.;
         let wide_rail = should_auto_show_project_rail(f32::from(vp.width), compact, narrow_320);
         let live_seq = self.parent.read(cx).chat_sidebar_toggle_seq;
 
@@ -473,9 +472,11 @@ impl RenderOnce for ChatSphereSurface {
                 InputCap::NAME,
             )
         });
-        let ws = self.service.workspace_agent_snapshot();
-        let voice = self.service.voice_snapshot();
-        let sess = self.session.read(cx).clone();
+        let (ws, voice, sess) = (
+            self.service.workspace_agent_snapshot(),
+            self.service.voice_snapshot(),
+            self.session.read(cx).clone(),
+        );
         let prev_gen = ui.read(cx).last_service_generation;
         if sess.locked || (prev_gen != 0 && prev_gen != sess.service_generation) {
             ui.update(cx, |u, cx| {
@@ -563,10 +564,11 @@ impl RenderOnce for ChatSphereSurface {
             service: &self.service,
             parent: &self.parent,
         };
-        let top_bar = render_top_workspace_bar(active_t, active_g, &vc, compact, cx);
-        let prefs_hdr = self.prefs_header;
-        let dictate = dictation_toggle(&vc);
-
+        let (top_bar, prefs_hdr, dictate) = (
+            render_top_workspace_bar(active_t, active_g, &vc, compact, cx),
+            self.prefs_header,
+            dictation_toggle(&vc),
+        );
         let mk_sb = |fw| {
             render_thread_sidebar(&data.thread_summaries, active_t, fw, &vc, cx).into_any_element()
         };
@@ -752,12 +754,6 @@ fn build_live_announcement(t: Option<&ConversationThread>) -> String {
     }
 }
 
-fn effective_route(t: Option<&ConversationThread>) -> &str {
-    t.and_then(|t| t.locked_route.as_ref().map(|l| l.route_id.as_str()))
-        .or_else(|| t.map(|t| t.selected_route_id.as_str()))
-        .unwrap_or("local")
-}
-
 fn render_top_workspace_bar(
     t: Option<&ConversationThread>,
     grant: Option<&ProjectGrant>,
@@ -765,12 +761,12 @@ fn render_top_workspace_bar(
     compact: bool,
     cx: &mut App,
 ) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let sess = vc.sess;
-    let ui = vc.ui.read(cx);
+    let (ctx, sess, ui) = (vc.ctx(), vc.sess, vc.ui.read(cx));
     let (det_open, sb_open, rail_open) = (ui.details_open, ui.sidebar_open, ui.project_rail_open);
-    let win_id = vc.parent.read(cx).window_id.clone();
-    let door = vc.service.door_gateway_snapshot();
+    let (win_id, door) = (
+        vc.parent.read(cx).window_id.clone(),
+        vc.service.door_gateway_snapshot(),
+    );
     let (ptxt, ptone) = build_posture_summary_for(
         t,
         grant,
@@ -791,14 +787,16 @@ fn render_top_workspace_bar(
                 .unwrap_or_else(|| "No local model".into())
         });
     let in_break = BreakUiHarness::mode_for(&win_id, cx) != BreakUiMode::Normal;
-    let paranoid = door.paranoid.enabled;
-    let locked = sess.locked;
+    let (paranoid, locked) = (door.paranoid.enabled, sess.locked);
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
     let popped = !tid.is_empty() && popout::is_thread_popped_out(&tid, cx);
     let db = vc.service.db_path();
     let tips = !locked && WorkspaceWindow::settings_show_agent_tooltips_for(&win_id, &db, cx);
     let port = door.bound_port.unwrap_or(door.configured_port);
-    let models_ep = format!("http://127.0.0.1:{port}/v1/models");
+    let (models_ep, cap_ep) = (
+        format!("http://127.0.0.1:{port}/v1/models"),
+        format!("http://127.0.0.1:{port}/v1/context/capabilities"),
+    );
     let pop_hk = crate::spheres::settings::shortcut_display_for(&win_id, &db, "pop_out_chat", cx);
     let cloud_ok = !sess.offline_session_enforced && sess.security_profile.allows_any_cloud();
     let proj_lbl = grant
@@ -806,9 +804,8 @@ fn render_top_workspace_bar(
         .map(|g| format!("Project: {}", Format::end_truncate(&g.name, 16)))
         .unwrap_or_else(|| "No Project".into());
     let (usage_lbl, credits_lbl) = toolbar_usage_credits(t, cloud_ok);
-    let wid_sb = win_id.clone();
+    let (wid_sb, ctx_p) = (win_id.clone(), ctx.clone());
 
-    let ctx_p = ctx.clone();
     let picker = marked_btn(
         "chat-open-model-picker",
         chat_route_brand_mark(&eff, 14.0, cx),
@@ -835,7 +832,6 @@ fn render_top_workspace_bar(
             }
         },
     );
-    let cap_ep = format!("http://127.0.0.1:{port}/v1/context/capabilities");
     let left = UiSurface::row_wrap()
         .child(sb_btn)
         .child(ctx.nav_tip(
@@ -969,17 +965,6 @@ fn render_top_workspace_bar(
             },
         )
         .tooltip("Show or hide the Project Files rail");
-    let det = ctx.ui_act(
-        "chat-details-toggle",
-        "Details",
-        if det_open { Btn::Primary } else { Btn::Ghost },
-        |u| u.details_open = !u.details_open,
-    );
-    let mode_tip = Format::pick(
-        is_cloud,
-        "Manage Cloud route settings and credentials",
-        "Manage Local Models and on-device engines",
-    );
     let right = UiSurface::row_wrap()
         .child(usage)
         .child(ctx.nav_tip(
@@ -1004,11 +989,20 @@ fn render_top_workspace_bar(
             "chat-toolbar-mode-settings",
             "Mode Settings",
             mode_dest,
-            mode_tip,
+            Format::pick(
+                is_cloud,
+                "Manage Cloud route settings and credentials",
+                "Manage Local Models and on-device engines",
+            ),
         ))
         .child(para)
         .child(rail)
-        .child(det)
+        .child(ctx.ui_act(
+            "chat-details-toggle",
+            "Details",
+            if det_open { Btn::Primary } else { Btn::Ghost },
+            |u| u.details_open = !u.details_open,
+        ))
         .when(SHOW_BREAK_UI, |r| {
             r.child(
                 ctx.svc_act("chat-composer-demo-run", "Test Stop", Btn::Ghost, |s| {
@@ -1117,11 +1111,12 @@ fn render_chat_workbench(
     tight: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let u = vc.ui.read(cx);
-    let picker_open = u.s.picker_open;
-    let folder_open = u.s.folder_picker_open;
-    let hovered = u.s.hovered_link.clone();
+    let (ctx, u) = (vc.ctx(), vc.ui.read(cx));
+    let (picker_open, folder_open, hovered) = (
+        u.s.picker_open,
+        u.s.folder_picker_open,
+        u.s.hovered_link.clone(),
+    );
     let in_break = vc.parent.read(cx).is_any_break_ui_active(cx);
     let patch = data
         .huge_patch_override
@@ -1226,8 +1221,7 @@ struct GuidanceFlags {
 
 fn cloud_disclosure_card(t: &ConversationThread, ctx: &ChatCtx, cx: &App) -> Option<AnyElement> {
     let prev = t.cloud_inspector.as_ref()?;
-    let pending = t.pending_cloud_prompt.clone();
-    let rg = t.active_run_generation;
+    let (pending, rg) = (t.pending_cloud_prompt.clone(), t.active_run_generation);
     let (id1, id2, id3) = (t.id.clone(), t.id.clone(), t.id.clone());
     let approve = ctx.svc_act(
         "chat-cloud-approve-send",
@@ -1305,10 +1299,16 @@ fn collect_guidance_items(
 ) -> Vec<AnyElement> {
     let ctx = vc.ctx();
     let mut items: Vec<AnyElement> = Vec::new();
+    let push_b = |out: &mut Vec<AnyElement>,
+                  tone,
+                  title: String,
+                  body: Option<String>,
+                  act: Option<AnyElement>| {
+        out.push(banner(tone, title, body, act, cx).into_any_element());
+    };
     if f.folder_open {
         let inp = vc.ui.read(cx).folder_input.clone();
-        let fb = inp.clone();
-        let fs = inp.clone();
+        let (fb, fs) = (inp.clone(), inp.clone());
         let browse = ctx.btn(
             "chat-folder-browse-btn",
             "Browse…",
@@ -1382,27 +1382,21 @@ fn collect_guidance_items(
                 ),
             ),
         };
-        items.push(
-            banner(
-                tone,
-                format!("Paranoid Mode · {}", p.status.pill_label),
-                Some(body),
-                None,
-                cx,
-            )
-            .into_any_element(),
+        push_b(
+            &mut items,
+            tone,
+            format!("Paranoid Mode · {}", p.status.pill_label),
+            Some(body),
+            None,
         );
     }
     if let Some(err) = vc.ws.storage_load_error.clone() {
-        items.push(
-            banner(
-                NoticeTone::SecurityOrange,
-                "Could not load one or more earlier saved chats from disk",
-                Some(err),
-                None,
-                cx,
-            )
-            .into_any_element(),
+        push_b(
+            &mut items,
+            NoticeTone::SecurityOrange,
+            "Could not load one or more earlier saved chats from disk".into(),
+            Some(err),
+            None,
         );
     }
     if let Some(tr) = t.filter(|t| t.exclude_personal_context || t.return_destination.is_some()) {
@@ -1431,8 +1425,7 @@ fn collect_guidance_items(
     if let Some(tr) = t
         && let Some(note) = tr.pending_mode_upgrade_prompt.clone()
     {
-        let id = tr.id.clone();
-        let rg = tr.active_run_generation;
+        let (id, rg) = (tr.id.clone(), tr.active_run_generation);
         let btn = ctx
             .svc_act(
                 "chat-upgrade-to-agent",
@@ -1441,15 +1434,12 @@ fn collect_guidance_items(
                 move |s| s.workspace_accept_mode_upgrade_for(&id, rg),
             )
             .into_any_element();
-        items.push(
-            banner(
-                NoticeTone::InfoBlue,
-                "Switch to Agent to inspect files and propose edits?",
-                Some(note),
-                Some(btn),
-                cx,
-            )
-            .into_any_element(),
+        push_b(
+            &mut items,
+            NoticeTone::InfoBlue,
+            "Switch to Agent to inspect files and propose edits?".into(),
+            Some(note),
+            Some(btn),
         );
     }
     if let Some(el) = t.and_then(|tr| cloud_disclosure_card(tr, &ctx, cx)) {
@@ -1463,15 +1453,12 @@ fn collect_guidance_items(
         );
     }
     if let Some(sum) = t.and_then(|t| t.compacted_summary.clone()) {
-        items.push(
-            banner(
-                NoticeTone::Neutral,
-                "Conversation compacted",
-                Some(sum),
-                None,
-                cx,
-            )
-            .into_any_element(),
+        push_b(
+            &mut items,
+            NoticeTone::Neutral,
+            "Conversation compacted".into(),
+            Some(sum),
+            None,
         );
     }
     if let Some(AgentRunState::NeedsReview { reason }) =
@@ -1504,15 +1491,12 @@ fn collect_guidance_items(
             "Antseed verifier or buyer needs attention (draft preserved)",
             "Needs review",
         );
-        items.push(
-            banner(
-                NoticeTone::SecurityOrange,
-                ttl,
-                Some(reason.clone()),
-                cta,
-                cx,
-            )
-            .into_any_element(),
+        push_b(
+            &mut items,
+            NoticeTone::SecurityOrange,
+            ttl.into(),
+            Some(reason.clone()),
+            cta,
         );
     }
     if vc.ws.missing_local_model && t.is_none_or(|t| t.selected_route_id == "local") {
@@ -1525,8 +1509,7 @@ fn collect_guidance_items(
 }
 
 fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let missing = vc.ws.missing_local_model;
+    let (ctx, missing) = (vc.ctx(), vc.ws.missing_local_model);
     let sample = ctx
         .act(
             "chat-try-sample-juniper",
@@ -1571,11 +1554,9 @@ fn render_empty_welcome_state(vc: &ChatViewCtx<'_>, tight: bool, cx: &App) -> St
                 move |s| s.workspace_set_missing_local_model(!missing),
             ))
         });
-    let desc = concat!(
-        "Your personal AI, under your control. Ask a question or grant a folder ",
-        "so Agent can read files, propose exact diffs, and run isolated checks ",
-        "before anything is saved."
-    );
+    let desc = "Your personal AI, under your control. Ask a question or grant a folder \
+so Agent can read files, propose exact diffs, and run isolated checks \
+before anything is saved.";
     EmptyState::new("chat-empty-state", "What would you like to work on?", desc)
         .centered()
         .action(acts)
@@ -1594,8 +1575,7 @@ fn tts_spec(
     ok: bool,
     err: Option<&str>,
 ) -> (&'static str, String, bool, bool) {
-    let active = synth || play;
-    let rt_miss = inst && !ok;
+    let (active, rt_miss) = (synth || play, inst && !ok);
     let lbl = match (synth, play, dl, rt_miss) {
         (true, ..) => "Synthesizing...",
         (_, true, ..) => "Stop",
@@ -1623,15 +1603,19 @@ fn render_virtualized_transcript(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let sc_st = vc.ui.read(cx).scroller.state.clone();
-    let is_huge = data.is_huge_virtual_10k;
+    let (sc_st, is_huge) = (
+        vc.ui.read(cx).scroller.state.clone(),
+        data.is_huge_virtual_10k,
+    );
     let msgs: Arc<[WorkspaceMessage]> = t
         .map(|t| Arc::clone(&t.messages))
         .unwrap_or_else(|| Arc::from(Vec::new()));
     let traces = t.map(|t| t.work_traces.clone()).unwrap_or_default();
-    let exp = vc.ui.read(cx).s.expanded_work_traces.clone();
-    let ui_tr = vc.ui.clone();
-    let ui_hv = vc.ui.downgrade();
+    let (exp, ui_tr, ui_hv) = (
+        vc.ui.read(cx).s.expanded_work_traces.clone(),
+        vc.ui.clone(),
+        vc.ui.downgrade(),
+    );
     let hover: LinkHoverCallback = Arc::new(move |href, _, cx| {
         let next = href.cloned();
         let _ = ui_hv.update(cx, |u, cx| {
@@ -1642,14 +1626,19 @@ fn render_virtualized_transcript(
         });
     });
     let tid = t.map(|t| t.id.clone()).unwrap_or_default();
-    let live = vc.ws.active_thread.clone().filter(|t| t.id == tid);
-    let ctx = vc.ctx();
-    let dl = matches!(vc.voice.pack_state, VoicePackState::Downloading { .. });
-    let inst = vc.voice.pack_installed;
-    let s_ok = vc.voice.synthesis_available;
-    let s_err = vc.voice.speech_output_capability.unavailable_reason.clone();
-    let pb = vc.voice.playback_state.clone();
-
+    let (live, ctx) = (
+        vc.ws.active_thread.clone().filter(|t| t.id == tid),
+        vc.ctx(),
+    );
+    let (dl, inst, s_ok) = (
+        matches!(vc.voice.pack_state, VoicePackState::Downloading { .. }),
+        vc.voice.pack_installed,
+        vc.voice.synthesis_available,
+    );
+    let (s_err, pb) = (
+        vc.voice.speech_output_capability.unavailable_reason.clone(),
+        vc.voice.playback_state.clone(),
+    );
     v_flex()
         .id("chat-virtual-transcript-wrap")
         .flex_1()
@@ -1658,133 +1647,115 @@ fn render_virtualized_transcript(
         .w_full()
         .gap_1()
         .when(is_huge, |el| {
-            let lbl = format!(
-                "Virtualized transcript: {} (zero pagination footers)",
-                Format::plural(data.virtual_message_count, "message", "messages")
-            );
-            el.child(UiSurface::quiet(lbl, cx))
+            el.child(UiSurface::quiet(
+                format!(
+                    "Virtualized transcript: {} (zero pagination footers)",
+                    Format::plural(data.virtual_message_count, "message", "messages")
+                ),
+                cx,
+            ))
         })
-        .child(render_message_scroller(
-            "chat-message-scroller",
-            sc_st,
-            move |ix, _, cx| {
-                let preview = is_huge.then(|| synth_huge_message(ix));
-                let Some(msg) = preview.as_ref().or_else(|| msgs.get(ix)) else {
-                    return div().into_any_element();
-                };
-                let is_user = msg.role == "user";
-                let mid = msg.id;
-                let turn_id = format!("{tid}:{mid}");
-                let synth =
-                    matches!(&pb, PlaybackState::Synthesizing { turn_id: t } if t == &turn_id);
-                let play = matches!(&pb, PlaybackState::Playing { turn_id: t } if t == &turn_id);
-                let text_tts = SharedString::from(&msg.content);
-                let mut acts = h_flex().flex_shrink_0().gap_1().items_center();
-                if !is_user && !is_huge && !text_tts.trim().is_empty() {
-                    let (lbl, tip, active, dis) =
-                        tts_spec(synth, play, dl, inst, s_ok, s_err.as_deref());
-                    let kind = if active { Btn::Primary } else { Btn::Ghost };
-                    let b = ctx
-                        .btn(
-                            format!("chat-read-aloud-{mid}"),
-                            lbl,
-                            kind,
-                            dis,
-                            move |c, _, cx| {
-                                if active {
-                                    let _ = c.service.voice_stop_playback();
-                                    c.notify(cx);
-                                } else if !inst {
-                                    c.toast(
-                                        concat!(
-                                            "Install Supertonic 3 in Local -> Voice ",
-                                            "to read replies aloud offline."
-                                        ),
-                                        cx,
-                                    );
-                                } else {
-                                    c.toast_result(
-                                        c.service.voice_toggle_speak(&turn_id, &text_tts),
-                                        None,
-                                        cx,
-                                    );
-                                }
-                            },
-                        )
-                        .tooltip(tip);
-                    acts = acts.child(b);
-                }
-                if !is_huge && !tid.is_empty() {
-                    let tf = tid.clone();
-                    acts = acts.child(ctx.svc_act(
-                        format!("chat-fork-msg-{mid}"),
-                        "Fork from here",
-                        Btn::Ghost,
-                        move |s| s.workspace_fork_thread(&tf, Some(mid)),
-                    ));
-                }
-                let trace = (!is_user && !is_huge)
-                    .then(|| traces.get(&mid))
-                    .flatten()
-                    .filter(|tr| tr.has_visible_work())
-                    .map(|tr| {
-                        let key = (tid.clone(), mid);
-                        let uc = ui_tr.clone();
-                        render_work_trace_section(
-                            "chat",
-                            mid,
-                            tr,
-                            exp.contains(&key),
-                            move |_, _, cx| {
-                                uc.update(cx, |u, cx| {
-                                    if !u.s.expanded_work_traces.remove(&key) {
-                                        u.s.expanded_work_traces.insert(key.clone());
-                                    }
-                                    u.scroller
-                                        .state
-                                        .update(cx, |sc, cx| sc.remeasure_items(ix..ix + 1, cx));
-                                    cx.notify();
-                                });
-                            },
-                            cx,
-                        )
-                    });
-                let det = trace.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
-                render_message_card(
-                    "chat",
-                    msg,
-                    is_huge,
-                    Some(acts.into_any_element()),
-                    det,
-                    Some(hover.clone()),
-                    cx,
-                )
-            },
-        ))
+        .child(render_message_scroller("chat-message-scroller", sc_st, move |ix, _, cx| {
+            let preview = is_huge.then(|| synth_huge_message(ix));
+            let Some(msg) = preview.as_ref().or_else(|| msgs.get(ix)) else {
+                return div().into_any_element();
+            };
+            let (is_user, mid) = (msg.role == "user", msg.id);
+            let turn_id = format!("{tid}:{mid}");
+            let synth = matches!(&pb, PlaybackState::Synthesizing { turn_id: t } if t == &turn_id);
+            let play = matches!(&pb, PlaybackState::Playing { turn_id: t } if t == &turn_id);
+            let text_tts = SharedString::from(&msg.content);
+            let mut acts = h_flex().flex_shrink_0().gap_1().items_center();
+            if !is_user && !is_huge && !text_tts.trim().is_empty() {
+                let (lbl, tip, active, dis) = tts_spec(synth, play, dl, inst, s_ok, s_err.as_deref());
+                let kind = if active { Btn::Primary } else { Btn::Ghost };
+                acts = acts.child(
+                    ctx.btn(format!("chat-read-aloud-{mid}"), lbl, kind, dis, move |c, _, cx| {
+                        if active {
+                            let _ = c.service.voice_stop_playback();
+                            c.notify(cx);
+                        } else if !inst {
+                            c.toast("Install Supertonic 3 in Local -> Voice to read replies aloud offline.", cx);
+                        } else {
+                            c.toast_result(c.service.voice_toggle_speak(&turn_id, &text_tts), None, cx);
+                        }
+                    })
+                    .tooltip(tip),
+                );
+            }
+            if !is_huge && !tid.is_empty() {
+                let tf = tid.clone();
+                acts = acts.child(ctx.svc_act(format!("chat-fork-msg-{mid}"), "Fork from here", Btn::Ghost, move |s| {
+                    s.workspace_fork_thread(&tf, Some(mid))
+                }));
+            }
+            let trace = (!is_user && !is_huge)
+                .then(|| traces.get(&mid))
+                .flatten()
+                .filter(|tr| tr.has_visible_work())
+                .map(|tr| {
+                    let (key, uc) = ((tid.clone(), mid), ui_tr.clone());
+                    render_work_trace_section("chat", mid, tr, exp.contains(&key), move |_, _, cx| {
+                        uc.update(cx, |u, cx| {
+                            if !u.s.expanded_work_traces.remove(&key) {
+                                u.s.expanded_work_traces.insert(key.clone());
+                            }
+                            u.scroller.state.update(cx, |sc, cx| sc.remeasure_items(ix..ix + 1, cx));
+                            cx.notify();
+                        });
+                    }, cx)
+                });
+            let det = trace.or_else(|| live.as_deref().and_then(|t| sent_files(t, msg, cx)));
+            render_message_card("chat", msg, is_huge, Some(acts.into_any_element()), det, Some(hover.clone()), cx)
+        }))
+}
+
+fn finish_dictation(
+    c: &ChatCtx,
+    draft: Option<String>,
+    clear: bool,
+    msg: &str,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(d) = &draft {
+        c.saved_work
+            .update(cx, |e, cx| e.set_draft(d.clone(), w, cx));
+    }
+    c.ui.update(cx, |u, _| {
+        u.dictation_generation = None;
+        if clear {
+            u.s.last_synced_dictated_draft.clear();
+        } else if let Some(d) = draft {
+            u.s.last_synced_dictated_draft = d;
+        }
+    });
+    c.toast(msg, cx);
 }
 
 fn dictation_toggle(vc: &ChatViewCtx<'_>) -> impl Fn(&mut Window, &mut App) + use<> {
-    let ctx = vc.ctx();
-    let inp = vc.chat_input.clone();
+    let (ctx, inp) = (vc.ctx(), vc.chat_input.clone());
     move |w, cx| {
         let ws = ctx.parent.read(cx);
         if ws.session.read(cx).locked || ws.is_any_break_ui_active(cx) || ws.is_quick_bar_open(cx) {
             return;
         }
         let voice = ctx.service.voice_snapshot();
-        let msg = if let DictationState::Listening { generation, .. } = voice.dictation_state {
-            if ctx.ui.read(cx).dictation_generation != Some(generation) {
-                return;
+        if let DictationState::Listening { generation, .. } = voice.dictation_state {
+            if ctx.ui.read(cx).dictation_generation == Some(generation) {
+                let draft = ctx.service.voice_stop_dictation();
+                finish_dictation(
+                    &ctx,
+                    Some(draft),
+                    false,
+                    "Stopped on-device dictation. Draft preserved.",
+                    w,
+                    cx,
+                );
             }
-            let draft = ctx.service.voice_stop_dictation();
-            ctx.saved_work
-                .update(cx, |e, cx| e.set_draft(draft.clone(), w, cx));
-            ctx.ui.update(cx, |u, _| {
-                u.dictation_generation = None;
-                u.s.last_synced_dictated_draft = draft;
-            });
-            "Stopped on-device dictation. Draft preserved.".into()
-        } else if !voice.live_mic_available {
+            return;
+        }
+        let msg = if !voice.live_mic_available {
             voice
                 .dictation_capability
                 .unavailable_reason
@@ -1861,15 +1832,16 @@ fn render_shield_mcp_popover(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Popover {
-    let ctx = vc.ctx();
-    let door = vc.service.door_gateway_snapshot();
+    let (ctx, door) = (vc.ctx(), vc.service.door_gateway_snapshot());
     let builtin = if t.is_some_and(|t| t.mode == ChatMode::Agent) {
         vc.ws.worker_contract.allowed_tools.len()
     } else {
         0
     };
-    let total = builtin.saturating_add(tools.tools.len());
-    let p = &door.active_policy;
+    let (total, p) = (
+        builtin.saturating_add(tools.tools.len()),
+        &door.active_policy,
+    );
     let prof = if door.paranoid.enabled {
         "Paranoid Mode"
     } else if vc.sess.offline_session_enforced {
@@ -1895,15 +1867,10 @@ fn render_shield_mcp_popover(
     } else {
         "Shield".into()
     };
-    let ic = if on {
-        LucideIcon::ShieldCheck
+    let (ic, fg) = if on {
+        (LucideIcon::ShieldCheck, cx.theme().primary)
     } else {
-        LucideIcon::Shield
-    };
-    let fg = if on {
-        cx.theme().primary
-    } else {
-        cx.theme().muted_foreground
+        (LucideIcon::Shield, cx.theme().muted_foreground)
     };
     let trig = Button::new("chat-composer-shield-mcp-btn")
         .xsmall()
@@ -2027,20 +1994,16 @@ fn render_reasoning_effort_popover(
     let ctx_p = ctx.clone();
     Popover::new("chat-effort-popover").trigger(trig).content(move |_, w, cx| {
         let rows = ReasoningEffort::ALL.iter().copied().map(|lvl| {
-            let sel = lvl == eff;
-            let tc = tid.clone();
-            let cc = ctx_p.clone();
+            let (sel, tc, cc) = (lvl == eff, tid.clone(), ctx_p.clone());
             let left = v_flex()
                 .flex_1()
                 .min_w_0()
                 .items_start()
                 .child(div().text_xs().font_medium().child(lvl.label()))
                 .child(UiSurface::quiet(lvl.detail(), cx));
-            let inner = h_between(8.).child(left).when(sel, |r| {
-                r.child(
-                    BrandMark::icon(LucideIcon::CircleCheck, 13.).text_color(cx.theme().primary),
-                )
-            });
+            let inner = h_between(8.)
+                .child(left)
+                .when(sel, |r| r.child(BrandMark::icon(LucideIcon::CircleCheck, 13.).text_color(cx.theme().primary)));
             let b = Button::new(format!("chat-effort-opt-{}", lvl.wire_value()))
                 .xsmall()
                 .w_full()
@@ -2053,9 +2016,15 @@ fn render_reasoning_effort_popover(
                 });
             if sel { b.primary() } else { b.ghost() }
         });
-        v_flex().id("chat-effort-popover-body").w((w.viewport_size().width - px(32.)).min(px(260.))).gap_1()
+        v_flex()
+            .id("chat-effort-popover-body")
+            .w((w.viewport_size().width - px(32.)).min(px(260.)))
+            .gap_1()
             .child(UiSurface::heading_xs("Reasoning Effort"))
-            .child(UiSurface::quiet("Saved per conversation. Controls local thinking budget and cloud reasoning effort.", cx))
+            .child(UiSurface::quiet(
+                "Saved per conversation. Controls local thinking budget and cloud reasoning effort.",
+                cx,
+            ))
             .children(rows)
     })
 }
@@ -2068,8 +2037,7 @@ fn render_composer_footer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let eff = effective_route(t);
+    let (ctx, eff) = (vc.ctx(), effective_route(t));
     let mname = t
         .filter(|t| !t.selected_model.trim().is_empty())
         .map(|t| Format::end_truncate(&t.selected_model, if tight { 14 } else { 24 }))
@@ -2142,37 +2110,38 @@ fn dictation_banner(is_chat_dict: bool, ctx: &ChatCtx, cx: &App) -> Stateful<Div
         Btn::Primary,
         move |c, w, cx| {
             let draft = c.service.voice_stop_dictation();
-            if is_chat_dict {
-                c.saved_work
-                    .update(cx, |e, cx| e.set_draft(draft.clone(), w, cx));
-            }
-            c.ui.update(cx, |u, _| {
-                u.dictation_generation = None;
-                if is_chat_dict {
-                    u.s.last_synced_dictated_draft = draft;
-                }
-            });
-            c.toast("Dictation stopped; draft preserved.", cx);
+            finish_dictation(
+                c,
+                is_chat_dict.then_some(draft),
+                false,
+                "Dictation stopped; draft preserved.",
+                w,
+                cx,
+            );
         },
     );
-    let mut acts = h_flex().flex_shrink_0().gap_1().child(stop);
-    if is_chat_dict {
-        acts = acts.child(ctx.act(
-            "chat-dictation-cancel-btn",
-            "Cancel",
-            Btn::Ghost,
-            |c, w, cx| {
-                let restored = c.service.voice_cancel_dictation();
-                c.saved_work
-                    .update(cx, |e, cx| e.set_draft(restored, w, cx));
-                c.ui.update(cx, |u, _| {
-                    u.dictation_generation = None;
-                    u.s.last_synced_dictated_draft.clear();
-                });
-                c.toast("Dictation cancelled; original draft restored.", cx);
-            },
-        ));
-    }
+    let acts = h_flex()
+        .flex_shrink_0()
+        .gap_1()
+        .child(stop)
+        .when(is_chat_dict, |r| {
+            r.child(ctx.act(
+                "chat-dictation-cancel-btn",
+                "Cancel",
+                Btn::Ghost,
+                |c, w, cx| {
+                    let restored = c.service.voice_cancel_dictation();
+                    finish_dictation(
+                        c,
+                        Some(restored),
+                        true,
+                        "Dictation cancelled; original draft restored.",
+                        w,
+                        cx,
+                    );
+                },
+            ))
+        });
     let msg = Format::pick(
         is_chat_dict,
         "Listening on this device — appending to your current draft.",
@@ -2195,17 +2164,18 @@ fn render_unified_composer(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Stateful<Div> {
-    let ctx = vc.ctx();
-    let mode = t.map_or(ChatMode::Ask, |t| t.mode);
+    let (ctx, mode) = (vc.ctx(), t.map_or(ChatMode::Ask, |t| t.mode));
     let target = t.and_then(|t| vc.saved_work.read(cx).attachment_target(t, cx));
     let par = vc.parent.read(cx);
     let in_break = par.is_any_break_ui_active(cx);
     let files_dis = par.session.read(cx).locked || in_break || target.is_none();
     let owned_gen = vc.ui.read(cx).dictation_generation;
     let is_chat_dict = matches!(vc.voice.dictation_state, DictationState::Listening { generation, .. } if owned_gen == Some(generation));
-    let is_any_dict = matches!(vc.voice.dictation_state, DictationState::Listening { .. });
-    let dict_ok = vc.voice.live_mic_available;
-    let dictate = dictation_toggle(vc);
+    let (is_any_dict, dict_ok, dictate) = (
+        matches!(vc.voice.dictation_state, DictationState::Listening { .. }),
+        vc.voice.live_mic_available,
+        dictation_toggle(vc),
+    );
     let dict_lbl = if is_chat_dict {
         "Stop Dictation"
     } else if dict_ok {
@@ -2235,8 +2205,7 @@ fn render_unified_composer(
             c.notify(cx);
         })
     };
-    let ctx_f = ctx.clone();
-    let ctx_a = ctx.clone();
+    let (ctx_f, ctx_a) = (ctx.clone(), ctx.clone());
     let mcp = t
         .map(|t| vc.service.workspace_ask_mcp_tools(&t.id))
         .unwrap_or_default();
@@ -2306,7 +2275,7 @@ fn render_unified_composer(
     } else {
         vc.saved_work.clone().into_any_element()
     };
-    let mut card = UiSurface::card("chat-unified-composer", cx)
+    UiSurface::card("chat-unified-composer", cx)
         .flex_shrink_0()
         .max_h(relative(0.82))
         .overflow_y_scroll()
@@ -2317,22 +2286,23 @@ fn render_unified_composer(
                 el.p_2p5().gap_2()
             }
         })
-        .child(UiSurface::bar().justify_between().child(row));
-    if is_any_dict {
-        card = card.child(dictation_banner(is_chat_dict, &ctx, cx));
-    }
-    if let Some(b) = t.and_then(|t| render_boundless_composer_bar(t, mode, tight, in_break, vc, cx))
-    {
-        card = card.child(b);
-    }
-    card.child(editor).child(render_composer_footer_bar(
-        t,
-        mcp.schema_tokens,
-        tight,
-        in_break,
-        vc,
-        cx,
-    ))
+        .child(UiSurface::bar().justify_between().child(row))
+        .when(is_any_dict, |c| {
+            c.child(dictation_banner(is_chat_dict, &ctx, cx))
+        })
+        .when_some(
+            t.and_then(|t| render_boundless_composer_bar(t, mode, tight, in_break, vc, cx)),
+            |c, b| c.child(b),
+        )
+        .child(editor)
+        .child(render_composer_footer_bar(
+            t,
+            mcp.schema_tokens,
+            tight,
+            in_break,
+            vc,
+            cx,
+        ))
 }
 
 fn toast_boundless_grant(
@@ -2365,10 +2335,8 @@ fn render_boundless_composer_bar(
     vc: &ChatViewCtx<'_>,
     cx: &App,
 ) -> Option<AnyElement> {
-    let eff = effective_route(Some(t));
-    let rail = BoundlessRailKind::from_route_id(eff)?;
-    let ctx = vc.ctx();
-    let bs = vc.service.boundless_snapshot();
+    let rail = BoundlessRailKind::from_route_id(effective_route(Some(t)))?;
+    let (ctx, bs) = (vc.ctx(), vc.service.boundless_snapshot());
     let locked = vc.sess.locked || in_break || vc.sess.offline_session_enforced;
     let mode_lbl = Format::pick(mode == ChatMode::Agent, "Nanocode", "Chat");
     if rail == BoundlessRailKind::ApiKey {
@@ -2456,8 +2424,10 @@ fn render_boundless_composer_bar(
         .iter()
         .copied()
         .map(|cap| {
-            let over = bs.max_session_budget_micro_usd.is_some_and(|m| cap > m);
-            let sc = scope.clone();
+            let (over, sc) = (
+                bs.max_session_budget_micro_usd.is_some_and(|m| cap > m),
+                scope.clone(),
+            );
             ctx.btn(
                 format!("chat-boundless-preset-{cap}"),
                 format_micro_usd(cap),
