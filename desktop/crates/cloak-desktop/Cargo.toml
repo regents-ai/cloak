@@ -8,18 +8,33 @@ publish = false
 description = "Cross-platform GPUI Kit 1.1 desktop shell for Regents Cloak."
 
 [features]
-default = ["pack-science-notebooks"]
+default = [
+    "pack-science-notebooks",
+    "pack-work-markets",
+    "pack-p2p-serving",
+    "pack-regents-network",
+]
 pack-science-notebooks = ["dep:cloak-pack-science-notebooks"]
+pack-work-markets = ["dep:cloak-pack-work-markets"]
+pack-p2p-serving = ["dep:cloak-pack-p2p-serving"]
+pack-regents-network = ["dep:cloak-pack-regents-network"]
 # Dev-only offline fixture pilot mode. Unreachable in production builds without this feature.
-fixture-pilot = ["cloak-desktop-service/fixture-pilot", "cloak-ui-kit/fixture-pilot"]
+fixture-pilot = [
+    "cloak-desktop-service/fixture-pilot",
+    "cloak-ui-kit/fixture-pilot",
+    "cloak-pack-regents-network?/fixture-pilot",
+]
 
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
 cloak-core.workspace = true
 cloak-desktop-service = { path = "../cloak-desktop-service" }
+cloak-pack-p2p-serving = { workspace = true, optional = true }
+cloak-pack-regents-network = { workspace = true, optional = true }
 cloak-pack-science-notebooks = { workspace = true, optional = true }
 cloak-pack-sdk.workspace = true
+cloak-pack-work-markets = { workspace = true, optional = true }
 cloak-platform.workspace = true
 cloak-preferences.workspace = true
 cloak-ui-kit.workspace = true

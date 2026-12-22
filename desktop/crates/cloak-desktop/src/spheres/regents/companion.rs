@@ -1,5 +1,7 @@
 //! Regents Account (OAuth PKCE + Techtree deliveries), Regents Agents (SIWA),
 //! and Phone Companion (`cloak-handoff` UI + async controllers).
+//!
+//! All disk/subprocess/network runtime work delegates to `cloak_pack_regents_network`.
 
 use std::future::Future;
 use std::path::Path;
@@ -7,12 +9,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cloak_core::diagnostics::redact_diagnostic_text;
-use cloak_core::regents_account::{DeviceLinkPollStatus, RegentsAccountManager};
-use cloak_core::regents_work::{self, AgentRequest};
+use cloak_core::regents_account::DeviceLinkPollStatus;
+use cloak_core::regents_work::AgentRequest;
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::storage::{SecretStore, read_bounded_regular_file_if_present, reject_symlink_path};
 use cloak_desktop_service::discover_managed_tor_endpoint_in as discover_regents_tor_proxy;
 use cloak_desktop_service::{DesktopService, ServiceSnapshot};
+use cloak_pack_regents_network::account::{
+    MAX_ACCOUNT_STATE_BYTES, account_manager, disconnect_account, download_techtree_order_package,
+    fetch_techtree_orders, poll_device_link, run_siwa_agent, start_device_link,
+};
 use cloak_ui_kit::{
     BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder, Format, NoticeTone,
     PostureBanner, QrCard, QrMatrix, Row, UiSurface,
@@ -23,61 +28,29 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::spheres::shared_integration::{
-    ensure, format_countdown_secs, qr_detail_row, read_opt_input, redacted_error, set_opt_input,
-    spawn_slot_tokio,
+    ensure, format_countdown_secs, qr_detail_row, read_opt_input, set_opt_input, spawn_slot_tokio,
 };
 use crate::state::{AppSession, CloakSphere};
 
 use super::handoff_bridge::{
-    CompanionInvite, CompanionStatusOutcome, GuardianStatus, HandoffBridge, HandoffWireStatus,
+    CompanionInvite, GuardianStatus, HandoffBridge, HandoffWireStatus, drain_companion_callbacks,
 };
 use super::schema::{
     CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
     PkceDeviceLinkState, SiwaAgentIdentity, connected_account, format_account_label,
-    map_siwa_records, map_techtree_order, nonblank, regents_online_allowed,
+    map_siwa_records, regents_online_allowed, validate_siwa_agent_name,
 };
 use super::state::{RegentsWorkbenchView, request_allowed};
-
-const MAX_STATE_BYTES: u64 = 4 * 1024 * 1024;
-
-fn acct_mgr(dir: &Path) -> Result<RegentsAccountManager, String> {
-    RegentsAccountManager::new(dir, SecretStore::new(dir)).map_err(redacted_error)
-}
-
-pub(super) fn load_readonly_account(dir: &Path, prof: SecurityProfile) -> PkceDeviceLinkState {
-    let sealed = dir.join("regents-account.sealed");
-    let present = read_bounded_regular_file_if_present(&sealed, MAX_STATE_BYTES, "regents-account")
-        .is_ok_and(|v| v.is_some());
-    if !present {
-        return PkceDeviceLinkState::Disconnected;
-    }
-    let Some(st) = acct_mgr(dir)
-        .ok()
-        .and_then(|m| m.status(prof).ok())
-        .filter(|s| s.connected)
-    else {
-        return PkceDeviceLinkState::Disconnected;
-    };
-    let Some(acct) = st.account else {
-        return PkceDeviceLinkState::Disconnected;
-    };
-    connected_account(
-        st.device_id.unwrap_or_else(|| "desktop".into()),
-        &acct,
-        format_account_label(&acct),
-        st.session_expires_at_unix.unwrap_or(0),
-    )
-}
 
 pub(super) fn load_siwa_in(dir: &Path) -> Vec<SiwaAgentIdentity> {
     map_siwa_records(cloak_desktop_service::list_readonly_siwa_identities_in(
         dir,
-        MAX_STATE_BYTES,
+        MAX_ACCOUNT_STATE_BYTES,
     ))
 }
 
 pub(super) fn load_siwa(svc: &DesktopService) -> Vec<SiwaAgentIdentity> {
-    map_siwa_records(svc.list_readonly_siwa_identities(MAX_STATE_BYTES))
+    map_siwa_records(svc.list_readonly_siwa_identities(MAX_ACCOUNT_STATE_BYTES))
 }
 
 fn labeled(el: Div, id: &'static str, role: Role, lbl: impl Into<SharedString>) -> Stateful<Div> {
@@ -147,23 +120,12 @@ impl RegentsWorkbenchView {
             self.service.platform_capabilities().os,
             self.service.clone(),
         );
-        let lbl = format!("Cloak Desktop ({plat})");
         spawn_slot_tokio(
             self,
             cx,
             &svc,
             |v| &mut v.st.account_slot,
-            async move {
-                acct_mgr(&dir)?
-                    .start_device_link(
-                        SecurityProfile::PrivateCloud,
-                        &lbl,
-                        plat,
-                        env!("CARGO_PKG_VERSION"),
-                    )
-                    .await
-                    .map_err(redacted_error)
-            },
+            async move { start_device_link(&dir, plat, env!("CARGO_PKG_VERSION")).await },
             move |t, op_gen, res, cx| {
                 if t.st.regents_via_tor || !t.session_allows_request(true) {
                     return cx.notify();
@@ -181,7 +143,10 @@ impl RegentsWorkbenchView {
                         };
                         t.st.pending_device_link = Some(p);
                         t.start_pkce_poll_loop(op_gen, cx);
-                        t.ok_note(format!("Live PKCE device link ready (code {code}). Approve on regents.sh or Regents Mobile."), cx);
+                        t.ok_note(
+                            format!("Live PKCE device link ready (code {code}). Approve on regents.sh or Regents Mobile."),
+                            cx,
+                        );
                     }
                     Err(e) => {
                         t.fail_device_link(format!("Could not start Regents Account link: {e}"), cx)
@@ -209,7 +174,7 @@ impl RegentsWorkbenchView {
         self.st.account_poll_task = Some(cx.spawn(async move |weak, cx| {
             let Ok(raw) = cx
                 .background_executor()
-                .spawn(async move { acct_mgr(&dir) })
+                .spawn(async move { account_manager(&dir) })
                 .await
             else {
                 let _ = weak.update(cx, |t, cx| {
@@ -249,20 +214,7 @@ impl RegentsWorkbenchView {
                     break;
                 }
                 let (m, pc) = (Arc::clone(&mgr), p.clone());
-                let join = bridge.spawn(async move {
-                    let st = m
-                        .poll_device_link(SecurityProfile::PrivateCloud, &pc)
-                        .await
-                        .map_err(redacted_error)?;
-                    let exp = matches!(st, DeviceLinkPollStatus::Approved { .. })
-                        .then(|| {
-                            m.status(SecurityProfile::PrivateCloud)
-                                .ok()
-                                .and_then(|s| s.session_expires_at_unix)
-                        })
-                        .flatten();
-                    Ok::<_, String>((st, exp))
-                });
+                let join = bridge.spawn(async move { poll_device_link(&m, &pc).await });
                 let ah = join.abort_handle();
                 slot.arm(move || ah.abort());
                 let res = join.await;
@@ -354,12 +306,7 @@ impl RegentsWorkbenchView {
             cx,
             &svc,
             |v| &mut v.st.account_slot,
-            async move {
-                acct_mgr(&dir)?
-                    .disconnect(prof)
-                    .await
-                    .map_err(redacted_error)
-            },
+            async move { disconnect_account(&dir, prof).await },
             move |t, _, res, cx| match res {
                 Ok(rev) => {
                     t.account_state = PkceDeviceLinkState::Disconnected;
@@ -386,24 +333,17 @@ impl RegentsWorkbenchView {
                 cx,
             );
         }
-        let ok = self.require_account_ready(
+        if !self.require_account_ready(
             "Unlock Cloak before fetching Techtree orders.",
             "Techtree order sync requires Cloud allowed with Offline Session off.",
             Some("Connect a Regents Account above before syncing Techtree orders."),
             cx,
-        );
-        if !ok {
+        ) {
             return;
         }
         let dir = self.service.data_dir();
         self.spawn_order_req(
-            async move {
-                let raw = acct_mgr(&dir)?
-                    .fetch_techtree_orders(SecurityProfile::PrivateCloud)
-                    .await
-                    .map_err(redacted_error)?;
-                Ok(raw.into_iter().map(map_techtree_order).collect::<Vec<_>>())
-            },
+            async move { fetch_techtree_orders(&dir).await },
             "Could not fetch Techtree orders",
             |t, orders, cx| {
                 let n = Format::plural(orders.len(), "order", "orders");
@@ -421,13 +361,12 @@ impl RegentsWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let off = "Techtree package downloads are blocked under Local only, Anonymous cloud, or Offline Session.";
-        let ok = self.require_account_ready(
+        if !self.require_account_ready(
             "Unlock Cloak before downloading Techtree packages.",
             off,
             Some("Connect a Regents Account before downloading packages."),
             cx,
-        );
-        if !ok {
+        ) {
             return;
         }
         let Some(o) = self
@@ -439,25 +378,15 @@ impl RegentsWorkbenchView {
             return;
         };
         let (oid, dir) = (o.id.clone(), self.service.data_dir());
-        let dest = dir.join("techtree-downloads");
-        if let Err(e) = reject_symlink_path(&dest) {
-            return self.fail(
-                format!("Refusing symlinked download folder: {}", redacted_error(e)),
-                cx,
-            );
-        }
         self.spawn_order_req(
             async move {
-                acct_mgr(&dir)?
-                    .download_techtree_order_package(
-                        SecurityProfile::PrivateCloud,
-                        &o.id,
-                        o.package_sha256.as_deref(),
-                        o.package_filename.as_deref(),
-                        &dest,
-                    )
-                    .await
-                    .map_err(redacted_error)
+                download_techtree_order_package(
+                    &dir,
+                    &o.id,
+                    o.package_sha256.as_deref(),
+                    o.package_filename.as_deref(),
+                )
+                .await
             },
             "Techtree package download failed",
             move |t, dl, cx| {
@@ -483,16 +412,10 @@ impl RegentsWorkbenchView {
         if self.session.read(cx).locked {
             return self.fail("Unlock Cloak before creating a SIWA identity.", cx);
         }
-        let raw = read_opt_input(&self.st.inputs.siwa_name, cx);
-        let clean = cloak_core::PrivacyShield::strip_invisible_smuggling_chars(&raw)
-            .trim()
-            .to_owned();
-        if clean.is_empty() || clean.chars().count() > 80 {
-            return self.fail("Enter an agent name between 1 and 80 characters.", cx);
-        }
-        if !cloak_core::PrivacyShield::detect_secrets(&clean).is_empty() {
-            return self.fail("Agent name contains secret-like text and was blocked.", cx);
-        }
+        let clean = match validate_siwa_agent_name(&read_opt_input(&self.st.inputs.siwa_name, cx)) {
+            Ok(name) => name,
+            Err(msg) => return self.fail(msg, cx),
+        };
         set_opt_input(&self.st.inputs.siwa_name, "", w, cx);
         self.run_siwa_req(
             AgentRequest::Create { input: clean },
@@ -507,12 +430,14 @@ impl RegentsWorkbenchView {
         };
         if !request_allowed(&snap, true) {
             self.clear_secret_inputs(w, cx);
-            let msg = if snap.locked {
-                "Unlock Cloak before pairing a SIWA identity."
-            } else {
-                "Pairing requires Cloud allowed with Offline Session off."
-            };
-            return self.fail(msg, cx);
+            return self.fail(
+                if snap.locked {
+                    "Unlock Cloak before pairing a SIWA identity."
+                } else {
+                    "Pairing requires Cloud allowed with Offline Session off."
+                },
+                cx,
+            );
         }
         let code = read_opt_input(&self.st.inputs.siwa_code, cx)
             .trim()
@@ -525,12 +450,12 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn check_selected_siwa_status(&mut self, cx: &mut Context<Self>) {
-        let ok = self.require_online_unlocked(
+        if self.require_online_unlocked(
             "Unlock Cloak before checking remote SIWA status.",
             "Remote SIWA status check requires Cloud allowed with Offline Session off.",
             cx,
-        );
-        if ok && let Ok(snap) = self.service.snapshot() {
+        ) && let Ok(snap) = self.service.snapshot()
+        {
             self.run_selected_siwa(&snap, None, cx);
         }
     }
@@ -542,12 +467,14 @@ impl RegentsWorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let Some(id) = self.selected_siwa_id.as_deref() else {
-            let msg = if code.is_some() {
-                "Select a local SIWA identity first."
-            } else {
-                "Select a SIWA identity first."
-            };
-            return self.fail(msg, cx);
+            return self.fail(
+                if code.is_some() {
+                    "Select a local SIWA identity first."
+                } else {
+                    "Select a SIWA identity first."
+                },
+                cx,
+            );
         };
         let Ok(input) = uuid::Uuid::parse_str(id) else {
             return self.fail(
@@ -608,20 +535,7 @@ impl RegentsWorkbenchView {
             cx,
             &svc,
             |v| &mut v.st.siwa_slot,
-            async move {
-                let rep =
-                    regents_work::agent(prof, off, via_tor, proxy.as_deref(), req, &dir).await?;
-                if !status {
-                    return Ok::<_, String>(None);
-                }
-                let v = serde_json::to_value(&rep).map_err(|e| e.to_string())?;
-                let f = |k| v.pointer(k).and_then(Value::as_str);
-                let t = f("/items/0/title").unwrap_or("SIWA identity");
-                let k = f("/items/0/kind").unwrap_or("Checked");
-                Ok(Some(format!(
-                    "{t}: {k} (RFC 9421 verified against regents.sh)."
-                )))
-            },
+            async move { run_siwa_agent(prof, off, via_tor, proxy.as_deref(), req, &dir).await },
             move |t, _, res, cx| {
                 let ok = if local {
                     !t.session.read(cx).locked
@@ -714,32 +628,7 @@ impl RegentsWorkbenchView {
         self.spawn_companion_op(
             busy,
             true,
-            move |b, ep| {
-                if let Some(cmd) = &pre {
-                    b.exchange_at_epoch(ep, cmd, spawn)?;
-                }
-                let (lan, fp) = (
-                    b.lan_origin(CLOAK_HANDOFF_DEFAULT_PORT),
-                    b.fingerprint(false).ok(),
-                );
-                let wire = if spawn || b.has_peer() {
-                    let raw = b.exchange_at_epoch(
-                        ep,
-                        &json!({ "command": "status", "policyEpoch": policy_epoch }),
-                        spawn,
-                    )?;
-                    serde_json::from_value(raw)
-                        .map_err(|e| format!("Invalid companion status payload: {e}"))?
-                } else {
-                    HandoffWireStatus::default()
-                };
-                Ok(CompanionStatusOutcome {
-                    action: pre,
-                    lan_origin: lan,
-                    fingerprint: fp,
-                    wire,
-                })
-            },
+            move |b, ep| b.run_status_command(ep, pre, spawn, policy_epoch),
             move |t, op_gen, out, cx| {
                 if let Some(cmd) = out.action
                     && let Some(id) = cmd["id"].as_str()
@@ -790,12 +679,14 @@ impl RegentsWorkbenchView {
         };
         if !request_allowed(&snap, true) {
             self.companion.teardown();
-            let msg = if snap.locked {
-                "Unlock Cloak to inspect Phone Companion."
-            } else {
-                "Phone Companion requires Cloud allowed with Offline Session off."
-            };
-            self.companion.error = Some(msg.into());
+            self.companion.error = Some(
+                if snap.locked {
+                    "Unlock Cloak to inspect Phone Companion."
+                } else {
+                    "Phone Companion requires Cloud allowed with Offline Session off."
+                }
+                .into(),
+            );
             return cx.notify();
         }
         self.companion.available = self.companion.bridge.available();
@@ -816,11 +707,9 @@ impl RegentsWorkbenchView {
     }
 
     pub(crate) fn start_companion_pairing_invite(&mut self, cx: &mut Context<Self>) {
-        let off =
-            "Switch global Settings to Cloud allowed (with Offline Session off) to pair a phone.";
         if !self.require_online_unlocked(
             "Unlock Cloak before creating a Phone Companion pairing QR.",
-            off,
+            "Switch global Settings to Cloud allowed (with Offline Session off) to pair a phone.",
             cx,
         ) {
             return;
@@ -836,38 +725,24 @@ impl RegentsWorkbenchView {
         self.companion.data.pending_request_id = None;
         let saved_ts = self.companion.data.tailscale_origin.clone();
         self.spawn_companion_op(
-            "Starting cloak-handoff & generating 5m QR…", true,
+            "Starting cloak-handoff & generating 5m QR…",
+            true,
             move |b, ep| {
-                let lan = b.lan_origin(CLOAK_HANDOFF_DEFAULT_PORT);
-                let ts = saved_ts.or_else(|| b.saved_tailscale_origin());
-                let net_err = "Connect to Wi-Fi / LAN (or configure an HTTPS Tailscale address) before generating a pairing QR.";
-                ensure!(lan.is_some() || ts.is_some(), net_err);
-                ensure!(b.current_epoch() == ep, "Phone Companion session changed before generating pairing QR.");
-                let fp = b.fingerprint(true)?;
-                let mut cmd = json!({ "command": "invite", "fingerprint": fp });
-                if let Some(ref u) = lan { cmd["lan"] = Value::String(u.clone()); }
-                if let Some(ref u) = ts { cmd["server"] = Value::String(u.clone()); }
-                let raw = b.exchange_at_epoch(ep, &cmd, true)?;
-                let sf = |k: &str| raw.get(k).and_then(Value::as_str).map(str::to_owned);
-                let url = nonblank(raw.get("url").and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .ok_or("Pairing URL missing from `cloak-handoff` response.")?;
-                let qr = QrCard::encode(url.as_bytes())
+                let (data, fp) = b.create_pairing_invite(ep, saved_ts)?;
+                let qr = QrCard::encode(data.url.as_bytes())
                     .ok_or("Pairing URL from `cloak-handoff` exceeded scannable QR capacity.")?;
-                let exp = raw.get("expiresAt").and_then(Value::as_str)
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|d| d.timestamp())
-                    .ok_or("Pairing invitation has no valid expiration. Generate a new QR.")?;
-                let inv = CompanionInvite {
-                    url, qr_matrix: Some(qr), spki_pin: sf("spkiPin"),
-                    lan_origin: sf("lan").or(lan), tailscale_origin: sf("server").or(ts), expires_at_unix: exp,
-                };
-                Ok((inv, fp))
+                Ok((
+                    CompanionInvite {
+                        data,
+                        qr_matrix: Some(qr),
+                    },
+                    fp,
+                ))
             },
             |t, op_gen, (inv, fp), cx| {
-                t.companion.data.lan_origin = inv.lan_origin.clone();
+                t.companion.data.lan_origin = inv.data.lan_origin.clone();
                 t.companion.data.fingerprint = Some(fp);
-                t.companion.data.invite_deadline = Some(inv.expires_at_unix);
+                t.companion.data.invite_deadline = Some(inv.data.expires_at_unix);
                 t.companion.data.invite = Some(inv);
                 t.start_companion_invite_ticker(op_gen, cx);
                 cx.notify();
@@ -943,7 +818,7 @@ impl RegentsWorkbenchView {
                                 cx,
                             );
                         } else if !inviting && let Some(inv) = t.companion.data.invite.as_mut() {
-                            inv.expires_at_unix = 0;
+                            inv.data.expires_at_unix = 0;
                             inv.qr_matrix = None;
                         }
                         cx.notify();
@@ -983,7 +858,7 @@ impl RegentsWorkbenchView {
                 let (pb, s) = (Arc::clone(&bridge), svc.clone());
                 if cx
                     .background_executor()
-                    .spawn(async move { pb.drain_companion_callbacks(ep, &s) })
+                    .spawn(async move { drain_companion_callbacks(&pb, ep, &s) })
                     .await
                     > 0
                 {
@@ -1025,13 +900,13 @@ impl RegentsWorkbenchView {
             return;
         }
         if let Some(inv) = &self.companion.data.invite {
-            if chrono::Utc::now().timestamp() >= inv.expires_at_unix {
+            if chrono::Utc::now().timestamp() >= inv.data.expires_at_unix {
                 return self.fail(
                     "Pairing QR expired — click Regenerate for a fresh link.",
                     cx,
                 );
             }
-            cx.write_to_clipboard(ClipboardItem::new_string(inv.url.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(inv.data.url.clone()));
             self.ok_note("Copied Phone Companion pairing link to clipboard.", cx);
         }
     }
@@ -1041,10 +916,9 @@ impl RegentsWorkbenchView {
         approve: bool,
         cx: &mut Context<Self>,
     ) {
-        let off = "Switch global Settings to Cloud allowed (with Offline Session off) to manage pairings.";
         if !self.require_online_unlocked(
             "Unlock Cloak before approving or denying a phone pairing request.",
-            off,
+            "Switch global Settings to Cloud allowed (with Offline Session off) to manage pairings.",
             cx,
         ) {
             return;
@@ -1141,7 +1015,10 @@ impl RegentsWorkbenchView {
             || !self.companion.available
         {
             if device_id.is_some() {
-                return self.fail("Reconnect Phone Companion to unpair one phone, or use Unpair All on this computer.", cx);
+                return self.fail(
+                    "Reconnect Phone Companion to unpair one phone, or use Unpair All on this computer.",
+                    cx,
+                );
             }
             self.companion.teardown();
             self.st.status_notice = None;
@@ -1215,51 +1092,44 @@ impl RegentsWorkbenchView {
         let net_blk = !allowed || sess.locked || self.st.regents_via_tor;
         let ord_dis = net_blk || self.st.orders_slot.busy;
         let sync_btn = |id: &'static str, lbl: &'static str, cx: &mut Context<Self>| {
-            let text = if self.st.orders_slot.busy {
-                "Syncing…"
-            } else {
-                lbl
-            };
             Btn::view(
                 id,
-                text,
+                if self.st.orders_slot.busy {
+                    "Syncing…"
+                } else {
+                    lbl
+                },
                 Btn::Ghost,
                 ord_dis || !conn,
                 Self::refresh_techtree_orders,
                 cx,
             )
         };
-        let tor_sub = concat!(
-            "Optional Tor circuit for regents.sh public reads & SIWA RFC 9421 checks. ",
-            "While on, direct-HTTPS Regents Account / Techtree order sync is blocked (zero clearnet bypass)."
-        );
-        let paused_body = concat!(
-            "Switch global Settings to Cloud allowed (with Offline Session off) ",
-            "to link an account or download Techtree packages."
-        );
-        let acct_sub = concat!(
-            "OAuth PKCE device link across web and Regents Mobile. ",
-            "Local AI, Library, Anonymous Cloud, and local wallets need no account."
-        );
         let mut page = FormPageBuilder::new("regents-account-card")
             .gap(8.)
             .when(!allowed, |b| {
                 b.banner(
                     NoticeTone::SecurityOrange,
                     "Regents Account network sync paused by global privacy mode",
-                    Some(paused_body.into()),
+                    Some(
+                        "Switch global Settings to Cloud allowed (with Offline Session off) \
+                         to link an account or download Techtree packages."
+                            .into(),
+                    ),
                     cx,
                 )
             })
             .section_sub(
                 "regents-acct-group",
                 "Regents Account & Techtree Deliveries",
-                acct_sub,
+                "OAuth PKCE device link across web and Regents Mobile. Local AI, Library, \
+                 Anonymous Cloud, and local wallets need no account.",
                 cx,
             )
             .view_switch(
                 "Route Regents lookups & SIWA over Tor",
-                tor_sub,
+                "Optional Tor circuit for regents.sh public reads & SIWA RFC 9421 checks. While \
+                 on, direct-HTTPS Regents Account / Techtree order sync is blocked (zero clearnet bypass).",
                 ("regents-tor-switch", self.st.regents_via_tor, sess.locked),
                 |t, on, cx| {
                     if !t.service.snapshot().is_ok_and(|s| !s.locked) {
@@ -1276,26 +1146,22 @@ impl RegentsWorkbenchView {
                 cx,
             );
         page = match &self.account_state {
-            PkceDeviceLinkState::Disconnected => {
-                let lbl = if self.st.account_slot.busy {
-                    "Starting Link…"
-                } else {
-                    "Connect Regents Account…"
-                };
-                let act = (
+            PkceDeviceLinkState::Disconnected => page.view_action(
+                "Link Regents Account",
+                "Not connected · Single-use RFC 7636 PKCE S256 + Ed25519 device link",
+                (
                     "regents-start-pkce",
-                    lbl,
+                    if self.st.account_slot.busy {
+                        "Starting Link…"
+                    } else {
+                        "Connect Regents Account…"
+                    },
                     Btn::Primary,
                     net_blk || self.st.account_slot.busy,
-                );
-                page.view_action(
-                    "Link Regents Account",
-                    "Not connected · Single-use RFC 7636 PKCE S256 + Ed25519 device link",
-                    act,
-                    Self::start_pkce_device_link,
-                    cx,
-                )
-            }
+                ),
+                Self::start_pkce_device_link,
+                cx,
+            ),
             PkceDeviceLinkState::Pending {
                 link_id,
                 short_code,
@@ -1352,7 +1218,7 @@ impl RegentsWorkbenchView {
                     cx,
                 );
                 if rem > 0 {
-                    let qr = Self::copy_qr_row(
+                    p.row(Self::copy_qr_row(
                         ("regents-pkce-qr-card", self.pkce_qr_matrix.clone(), 148.0),
                         "Scan with Regents Mobile or open in browser",
                         qr_url,
@@ -1362,8 +1228,7 @@ impl RegentsWorkbenchView {
                             "Copied PKCE device link to clipboard.",
                         ),
                         cx,
-                    );
-                    p.row(qr)
+                    ))
                 } else {
                     p
                 }
@@ -1381,37 +1246,39 @@ impl RegentsWorkbenchView {
                     Format::plural(*linked_device_count, "device", "devices"),
                     Format::plural(*linked_wallet_count, "linked wallet", "linked wallets")
                 );
-                let lbl = if self.st.account_slot.busy {
-                    "Disconnecting…"
-                } else {
-                    "Disconnect"
-                };
                 let disc = Btn::view(
                     "regents-disconnect-acct",
-                    lbl,
+                    if self.st.account_slot.busy {
+                        "Disconnecting…"
+                    } else {
+                        "Disconnect"
+                    },
                     Btn::Danger,
                     sess.locked || self.st.account_slot.busy,
                     Self::disconnect_regents_account,
                     cx,
                 );
-                let right = Btn::pair(
-                    sync_btn("regents-refresh-orders-acct", "Refresh Orders", cx),
-                    disc,
-                );
-                page.sub(format!("Connected: {account_label}"), sub, right, cx)
+                page.sub(
+                    format!("Connected: {account_label}"),
+                    sub,
+                    Btn::pair(
+                        sync_btn("regents-refresh-orders-acct", "Refresh Orders", cx),
+                        disc,
+                    ),
+                    cx,
+                )
             }
         };
-        let ord_right = Btn::pair(
-            UiSurface::quiet(
-                Format::plural(self.techtree_orders.len(), "order", "orders"),
-                cx,
-            ),
-            sync_btn("regents-refresh-orders", "Sync Live Orders", cx),
-        );
         page = page.bare_section("regents-techtree-orders", cx).sub(
             "Techtree Skill & Environment Uplift Orders",
             "Live authenticated orders from regents.sh with verified SHA-256 .tar.gz downloads.",
-            ord_right,
+            Btn::pair(
+                UiSurface::quiet(
+                    Format::plural(self.techtree_orders.len(), "order", "orders"),
+                    cx,
+                ),
+                sync_btn("regents-refresh-orders", "Sync Live Orders", cx),
+            ),
             cx,
         );
         for o in &self.techtree_orders {
@@ -1424,14 +1291,13 @@ impl RegentsWorkbenchView {
             }
             let right = if o.package_ready {
                 let oid = o.id.clone();
-                let lbl = if self.st.orders_slot.busy {
-                    "Downloading…"
-                } else {
-                    "Download & Verify"
-                };
                 Btn::v_primary(
                     format!("tt-download-{oid}"),
-                    lbl,
+                    if self.st.orders_slot.busy {
+                        "Downloading…"
+                    } else {
+                        "Download & Verify"
+                    },
                     ord_dis,
                     move |t, cx| t.verify_and_download_techtree_order(&oid, cx),
                     cx,
@@ -1467,7 +1333,10 @@ impl RegentsWorkbenchView {
             sess.locked || comp.busy.is_some(),
             !local_only && !(sess.locked || comp.busy.is_some()),
         );
-        let invite = data.invite.as_ref().map(|i| (i, i.expires_at_unix - now));
+        let invite = data
+            .invite
+            .as_ref()
+            .map(|i| (i, i.data.expires_at_unix - now));
         let inv_btn = |id, lbl, k, cx: &mut Context<Self>| {
             Btn::view(
                 id,
@@ -1564,23 +1433,24 @@ impl RegentsWorkbenchView {
                 cx,
             );
             if exp {
-                let msg = "This 5-minute pairing invitation expired. Generate a fresh QR to pair your phone.";
                 rows.push(Row::sub(
                     "Pairing QR Expired",
-                    msg,
+                    "This 5-minute pairing invitation expired. Generate a fresh QR to pair your phone.",
                     Btn::pair(regen, cancel),
                     cx,
                 ));
             } else {
                 let pin = inv
+                    .data
                     .spki_pin
                     .as_deref()
                     .map(|p| format!(" · TLS pin {p:.12}…"))
                     .unwrap_or_default();
                 let addr = inv
+                    .data
                     .lan_origin
                     .as_deref()
-                    .or(inv.tailscale_origin.as_deref())
+                    .or(inv.data.tailscale_origin.as_deref())
                     .unwrap_or("LAN");
                 let copy = CopySecretButton::ephemeral(
                     "phone-copy-qr-link",
@@ -1594,7 +1464,7 @@ impl RegentsWorkbenchView {
                     ("phone-companion-qr-canvas", inv.qr_matrix.clone(), 196.0),
                     head.clone(),
                     Some(format!("{addr}{pin} · Single-use invitation").into()),
-                    Some(&inv.url),
+                    Some(&inv.data.url),
                     Btn::pair(copy, regen).gap_1().child(cancel),
                     cx,
                 );
@@ -1626,13 +1496,12 @@ impl RegentsWorkbenchView {
                     cx,
                 ),
             );
-            let det = format!(
-                "Request ID {} · Verify device name matches your phone before allowing.",
-                Format::middle_truncate(req.unwrap_or("pending"), 18)
-            );
             rows.push(Row::sub(
                 format!("Pending Phone Request: {pending}"),
-                det,
+                format!(
+                    "Request ID {} · Verify device name matches your phone before allowing.",
+                    Format::middle_truncate(req.unwrap_or("pending"), 18)
+                ),
                 pair_acts,
                 cx,
             ));
@@ -1682,16 +1551,15 @@ impl RegentsWorkbenchView {
                     "token"
                 }
             );
-            let act = (
-                format!("phone-unpair-{did:.8}"),
-                "Unpair",
-                Btn::Ghost,
-                !can_pair,
-            );
             rows.push(Row::view_action(
                 format!("{} ({kind})", dev.name),
                 det,
-                act,
+                (
+                    format!("phone-unpair-{did:.8}"),
+                    "Unpair",
+                    Btn::Ghost,
+                    !can_pair,
+                ),
                 move |t, cx| t.unpair_companion_device(Some(did.clone()), cx),
                 cx,
             ));
@@ -1733,16 +1601,15 @@ impl RegentsWorkbenchView {
             };
             let spki = &p.spki_sha256_pin[..12.min(p.spki_sha256_pin.len())];
             let ed = &p.ed25519_pubkey_hex[..12.min(p.ed25519_pubkey_hex.len())];
-            let act = (
-                format!("mesh-unpair-{pid}"),
-                "Remove",
-                Btn::Ghost,
-                sess.locked,
-            );
             rows.push(Row::view_action(
                 format!("{} ({})", p.name, p.id),
                 format!("{} · spki:{spki}… · ed25519:{ed}… · {st}", p.base_url),
-                act,
+                (
+                    format!("mesh-unpair-{pid}"),
+                    "Remove",
+                    Btn::Ghost,
+                    sess.locked,
+                ),
                 move |t, cx| t.unpair_mesh_peer(&pid, cx),
                 cx,
             ));
@@ -1959,11 +1826,6 @@ impl RegentsWorkbenchView {
                 Format::middle_truncate(&a.address, 18),
                 a.active_grants_summary
             );
-            let lbl = if busy {
-                "Checking…"
-            } else {
-                "Check Remote SIWA Status"
-            };
             el.child(
                 UiSurface::outlined_card("siwa-selected-agent-panel", cx)
                     .p_2p5()
@@ -1972,7 +1834,11 @@ impl RegentsWorkbenchView {
                     .child(UiSurface::quiet(sub, cx))
                     .child(Btn::view(
                         "siwa-check-status-btn",
-                        lbl,
+                        if busy {
+                            "Checking…"
+                        } else {
+                            "Check Remote SIWA Status"
+                        },
                         Btn::Ghost,
                         !online || sess.locked || busy,
                         Self::check_selected_siwa_status,

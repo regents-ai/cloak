@@ -614,8 +614,11 @@ impl WorkWorkbenchView {
                 )
             })
             .when(is_tm, |row| {
+                #[cfg(feature = "pack-work-markets")]
                 let has_lookup =
                     super::taskmarket::extract_task_lookup(&self.filter_query).is_some();
+                #[cfg(not(feature = "pack-work-markets"))]
+                let has_lookup = false;
                 let sl = Format::pick(
                     self.refresh_busy,
                     "Loading…",
@@ -667,6 +670,7 @@ impl WorkWorkbenchView {
                 let cb = cx.listener(|this, _, w, cx| {
                     this.filter_query.clear();
                     this.submitted_query.clear();
+                    #[cfg(feature = "pack-p2p-serving")]
                     if this.active_tab == WorkTabId::Antseed {
                         this.antseed_nav_mut().network_query.clear();
                     }

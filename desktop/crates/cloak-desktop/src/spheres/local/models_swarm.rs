@@ -13,13 +13,15 @@ use crate::spheres::local::model_download::{
     delete_curated_model_on_disk, pinned_unfiltered_lora_rows, resolve_downloadable_model_spec,
     scan_local_models_dir_readonly, spawn_model_download, validate_model_download_request,
 };
+#[cfg(feature = "pack-p2p-serving")]
+use crate::spheres::local::registry::LocalPage;
 use crate::spheres::local::registry::{
-    LocalPage, blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
+    blocked_download_reason, direct_downloads_allowed, render_inline_mode_switch_bar,
     render_virtual_rows, render_wrapped_url_row,
 };
-use crate::spheres::local::state::{
-    LocalUiState, StudioTaskAbort, StudioToolTab, SwarmTransportMode, local_ui_entity,
-};
+#[cfg(feature = "pack-p2p-serving")]
+use crate::spheres::local::state::SwarmTransportMode;
+use crate::spheres::local::state::{LocalUiState, StudioTaskAbort, StudioToolTab, local_ui_entity};
 use crate::state::CloakSphere;
 use crate::workspace::WorkspaceWindow;
 use cloak_core::local_models_studio::{
@@ -33,17 +35,18 @@ use cloak_core::models::{
 };
 use cloak_core::security_profile::SecurityProfile;
 use cloak_core::storage::default_data_dir;
+use cloak_desktop_service::domains::model_share::available_volume_bytes;
+#[cfg(feature = "pack-p2p-serving")]
 use cloak_desktop_service::domains::model_share::{
     AdoptedSwarmModel, CommittedInstallRecord, CrossSeedScanResult, DownloadTransportMode,
     HfCacheExportResult, LiveTransferStatus, ModelShareService, NostrFaceCatalogResponse,
-    OfflineSha256LookupResult, OllamaExportResult, OpenFaceAuditedItem, OpenFaceBrowseQuery,
-    OpenFaceBrowseResponse, OpenFaceEndangeredResponse, OpenFaceError, OpenFaceSelection,
-    PACKING_VERSION_V1_1, PirateFaceHomeResponse, PirateFaceRepoLookup, SeedingPolicyConfig,
-    SeedingPolicyPreset, Sha256ProvenanceResponse, ShareRuntimeSnapshot, SnapshotSyncResult,
-    SwarmDownloadProposal, SwarmInspectResult, SwarmNostrFaceStartInput, SwarmOpenFaceStartInput,
-    SwarmPirateFaceStartInput, SwarmSeedStartInput, VerifiedNostrFaceEvent,
-    VerifiedServerlessPointer, WeightDedupeReport, WorkerSandboxPosture, available_volume_bytes,
-    is_active_transfer_phase,
+    OfflineSha256LookupResult, OllamaExportResult, OpenFaceBrowseQuery, OpenFaceBrowseResponse,
+    OpenFaceEndangeredResponse, OpenFaceError, OpenFaceSelection, PirateFaceHomeResponse,
+    PirateFaceRepoLookup, SeedingPolicyConfig, SeedingPolicyPreset, Sha256ProvenanceResponse,
+    ShareRuntimeSnapshot, SnapshotSyncResult, SwarmDownloadProposal, SwarmInspectResult,
+    SwarmNostrFaceStartInput, SwarmOpenFaceStartInput, SwarmPirateFaceStartInput,
+    SwarmSeedStartInput, VerifiedNostrFaceEvent, VerifiedServerlessPointer, WeightDedupeReport,
+    WorkerSandboxPosture, is_active_transfer_phase,
 };
 use cloak_desktop_service::{
     DesktopService, KvCacheMode, KvCacheRuntimeSnapshot, LocalInferencePolicy,
@@ -58,13 +61,19 @@ use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, input::InputState, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "pack-p2p-serving")]
+use std::collections::BTreeSet;
+#[cfg(feature = "pack-p2p-serving")]
 use std::future::Future;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+#[cfg(all(test, feature = "pack-p2p-serving"))]
+pub(super) use cloak_pack_p2p_serving::swarm::format_swarm_catalog_row_meta;
+
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Debug, Clone)]
 pub(super) enum PendingSwarmTarget {
     OpenFaceSelection(Box<OpenFaceSelection>),
@@ -77,6 +86,7 @@ pub(super) enum PendingSwarmTarget {
     },
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl PendingSwarmTarget {
     pub(super) fn nostrface(e: &VerifiedNostrFaceEvent) -> Self {
         Self::NostrFaceEvent {
@@ -112,12 +122,14 @@ impl PendingSwarmTarget {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Debug, Clone, Copy)]
 struct SwarmTeardownEffect {
     sync_backend: bool,
     downgraded_active: bool,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(usize)]
 pub(super) enum SwarmGen {
@@ -151,6 +163,7 @@ pub(super) enum SwarmGen {
     PolicySave = 27,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl SwarmGen {
     const COUNT: usize = 28;
     const BROWSING: &[Self] = &[
@@ -171,6 +184,7 @@ impl SwarmGen {
     ];
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Clone, Copy)]
 pub(super) enum SeedSetting {
     UploadCap,
@@ -179,6 +193,7 @@ pub(super) enum SeedSetting {
 }
 
 /// Per-window live Swarm runtime state stored outside `LocalUiState`.
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Default)]
 pub(super) struct SwarmUiState {
     pub(super) bound_window_id: Option<WindowId>,
@@ -230,6 +245,7 @@ pub(super) struct SwarmUiState {
     pub(super) last_online_allowed: bool,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 pub(super) fn catalog_notice(
     name: &str,
     result: Result<usize, OpenFaceError>,
@@ -244,6 +260,7 @@ pub(super) fn catalog_notice(
     (Some(msg), false)
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn same_file_set<'a>(
     expected: &BTreeSet<(&str, &str)>,
     files: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
@@ -251,6 +268,7 @@ fn same_file_set<'a>(
     files.len() == expected.len() && files.collect::<BTreeSet<_>>() == *expected
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn endangered_install(
     share: &ModelShareService,
     catalog: Option<&NostrFaceCatalogResponse>,
@@ -314,6 +332,7 @@ fn endangered_install(
     })
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 pub(super) fn remaining_seed_budget(budget: u64, transfers: &[LiveTransferStatus]) -> u64 {
     transfers
         .iter()
@@ -321,10 +340,12 @@ pub(super) fn remaining_seed_budget(budget: u64, transfers: &[LiveTransferStatus
         .fold(budget, |left, tr| left.saturating_sub(tr.total_bytes))
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn has_live_transfers(transfers: &[LiveTransferStatus]) -> bool {
     transfers.iter().any(|t| is_active_transfer_phase(&t.phase))
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl SwarmUiState {
     pub(super) fn is_busy(&self, slot: SwarmGen) -> bool {
         self.busy.contains(&slot) || self.is_armed(slot)
@@ -538,14 +559,17 @@ impl SwarmUiState {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Default)]
 struct SwarmUiGlobal {
     windows: BTreeMap<String, Entity<SwarmUiState>>,
     last_policy_write: Option<smol::channel::Receiver<()>>,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl Global for SwarmUiGlobal {}
 
+#[cfg(feature = "pack-p2p-serving")]
 pub(super) fn swarm_ui_entity(window_id: &str, cx: &mut App) -> Entity<SwarmUiState> {
     let g = cx.default_global::<SwarmUiGlobal>();
     if let Some(existing) = g.windows.get(window_id).cloned() {
@@ -558,6 +582,7 @@ pub(super) fn swarm_ui_entity(window_id: &str, cx: &mut App) -> Entity<SwarmUiSt
     created
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 pub(super) fn bind_swarm_window_lifecycle(
     window_id: &str,
     live_win_id: Option<WindowId>,
@@ -598,45 +623,20 @@ pub(super) fn bind_swarm_window_lifecycle(
 }
 
 fn reveal_overrides(svc: &DesktopService, fixture: Option<fn(&Command) -> bool>) -> String {
-    use cloak_core::storage::{
-        create_new_owner_only_file, make_owner_only_dir, reject_symlink_path,
-    };
     let path = if svc.is_fixture_mode() {
         svc.disposable_apps_home()
             .join(".config/regents-cloak/models.user.toml")
     } else {
         cloak_core::default_user_overrides_path()
     };
-    let prepare = || -> std::io::Result<()> {
-        reject_symlink_path(&path)?;
-        if !path.try_exists()? {
-            make_owner_only_dir(path.parent().unwrap())?;
-            let tpl = b"# [models.my-model]\n# gguf_path = \"/path/to/model.gguf\"\n";
-            create_new_owner_only_file(&path)?.write_all(tpl)?;
-        }
-        Ok(())
-    };
-    if !path.is_absolute() || prepare().is_err() || !path.is_file() {
-        return format!("Check file permissions and try again. {}", path.display());
-    }
-    let run = |cmd: &mut Command| {
-        if svc.is_fixture_mode() {
-            fixture.is_some_and(|reveal| reveal(cmd))
-        } else {
-            cmd.status().is_ok_and(|s| s.success())
-        }
-    };
-    let opened = cloak_platform::PlatformCapabilities::current()
-        .reveal_file_command(&path)
-        .is_some_and(|(program, args)| run(Command::new(program).args(args)));
-    if opened {
-        path.display().to_string()
-    } else {
-        format!(
-            "Couldn’t show the file. Open this path or try again. {}",
-            path.display()
-        )
-    }
+    let reveal_cmd = cloak_platform::PlatformCapabilities::current().reveal_file_command(&path);
+    cloak_pack_sdk::path_safety::prepare_and_reveal_file(
+        &path,
+        b"# [models.my-model]\n# gguf_path = \"/path/to/model.gguf\"\n",
+        reveal_cmd,
+        svc.is_fixture_mode(),
+        fixture,
+    )
 }
 
 impl WorkspaceWindow {
@@ -645,6 +645,7 @@ impl WorkspaceWindow {
         self.update_local_ui(cx, |s| s.fixture_revealer = Some(f));
     }
 
+    #[cfg(feature = "pack-p2p-serving")]
     pub(crate) fn open_local_models_with_return(
         &mut self,
         return_label: &'static str,
@@ -1343,28 +1344,38 @@ impl WorkspaceWindow {
             }
             let blocked = live.locked
                 || !direct_downloads_allowed(live.security_profile, live.offline_session_enforced);
-            let existing_swarm = cx
-                .try_global::<SwarmUiGlobal>()
-                .and_then(|g| g.windows.get(&this.window_id))
-                .cloned();
-            if let Some(swarm_ent) = existing_swarm {
-                let effect = swarm_ent.update(cx, |sw, cx| {
-                    if live.locked {
-                        sw.cancel_window_tasks();
+            #[cfg(feature = "pack-p2p-serving")]
+            {
+                let existing_swarm = cx
+                    .try_global::<SwarmUiGlobal>()
+                    .and_then(|g| g.windows.get(&this.window_id))
+                    .cloned();
+                if let Some(swarm_ent) = existing_swarm {
+                    let effect = swarm_ent.update(cx, |sw, cx| {
+                        if live.locked {
+                            sw.cancel_window_tasks();
+                        }
+                        let effect = sw.enforce_policy_teardown(
+                            live.policy_epoch,
+                            live.security_profile,
+                            live.offline_session_enforced,
+                            live.locked,
+                        );
+                        cx.notify();
+                        effect
+                    });
+                    if effect.sync_backend {
+                        this.sync_swarm_policy_and_refresh_async(effect.downgraded_active, cx);
                     }
-                    let effect = sw.enforce_policy_teardown(
-                        live.policy_epoch,
+                } else if blocked {
+                    this.service.model_share_enforce_policy_teardown_async(
                         live.security_profile,
                         live.offline_session_enforced,
-                        live.locked,
                     );
-                    cx.notify();
-                    effect
-                });
-                if effect.sync_backend {
-                    this.sync_swarm_policy_and_refresh_async(effect.downgraded_active, cx);
                 }
-            } else if blocked {
+            }
+            #[cfg(not(feature = "pack-p2p-serving"))]
+            if blocked {
                 this.service.model_share_enforce_policy_teardown_async(
                     live.security_profile,
                     live.offline_session_enforced,
@@ -2004,7 +2015,10 @@ impl WorkspaceWindow {
         })
         .detach();
     }
+}
 
+#[cfg(feature = "pack-p2p-serving")]
+impl WorkspaceWindow {
     pub(super) fn is_swarm_visible(&self, cx: &App) -> bool {
         !self.session.read(cx).locked
             && !self.is_any_break_ui_active(cx)
@@ -3361,6 +3375,7 @@ impl WorkspaceWindow {
     }
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn stop_owned_transfer(svc: &DesktopService, id: String) {
     let service = svc.clone();
     drop(svc.runtime_bridge().spawn(async move {
@@ -3371,6 +3386,7 @@ fn stop_owned_transfer(svc: &DesktopService, id: String) {
     }));
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 fn set_weak_ui_notice(weak_ui: &WeakEntity<LocalUiState>, msg: String, cx: &mut AsyncApp) {
     let _ = weak_ui.update(cx, |u, cx| {
         u.status_notice = Some(msg);
@@ -3378,12 +3394,14 @@ fn set_weak_ui_notice(weak_ui: &WeakEntity<LocalUiState>, msg: String, cx: &mut 
     });
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 struct SwarmTask {
     state: WeakEntity<SwarmUiState>,
     slot: SwarmGen,
     generation: u64,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl SwarmTask {
     fn update<T>(
         &self,
@@ -3690,6 +3708,7 @@ fn render_high_ram_abliterated_mlx_card(
     )))
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 #[derive(Clone, Copy)]
 pub(super) struct SwarmDownloads {
     pub(super) name_limit: usize,
@@ -3699,6 +3718,7 @@ pub(super) struct SwarmDownloads {
     pub(super) starting: bool,
 }
 
+#[cfg(feature = "pack-p2p-serving")]
 impl SwarmDownloads {
     pub(super) fn p2p_allowed(self) -> bool {
         self.online_ok && self.posture_p2p_allowed
@@ -3732,70 +3752,6 @@ impl SwarmDownloads {
         )
         .tooltip(repo)
     }
-}
-
-pub(super) fn swarm_warnings(
-    typo: Option<&str>,
-    pickles: usize,
-    python: bool,
-    issue: Option<&str>,
-) -> String {
-    let mut warnings = String::new();
-    if let Some(target) = typo {
-        warnings.push_str(&format!(
-            " · ⚠ Possible typosquat of {}",
-            Format::middle_truncate(target, 28)
-        ));
-    }
-    if pickles > 0 {
-        warnings.push_str(&format!(
-            " · ⚠ Pickle warning ({})",
-            Format::plural(pickles, "file", "files")
-        ));
-    }
-    if python {
-        warnings.push_str(" · ⚠ Contains Python code");
-    }
-    if let Some(issue) = issue {
-        warnings.push_str(&format!(" · ⚠ {issue}"));
-    }
-    warnings
-}
-
-pub(super) fn format_swarm_catalog_row_meta(
-    it: &OpenFaceAuditedItem,
-    url: &str,
-    warn_suffix: &str,
-    narrow_320: bool,
-) -> String {
-    let witness_lbl = if it.locally_verified_witnesses > 0 {
-        format!(
-            "{} Ed25519 verified",
-            Format::plural(it.locally_verified_witnesses, "witness", "witnesses")
-        )
-    } else {
-        "Unverified witness (P2P blocked)".into()
-    };
-    let mut extra = String::new();
-    if it.packing_version == PACKING_VERSION_V1_1 {
-        extra.push_str(" · Packing v1.1");
-    }
-    if it.auxiliary_gguf_filtered_count > 0 {
-        let files = Format::plural(
-            it.auxiliary_gguf_filtered_count,
-            "auxiliary GGUF",
-            "auxiliary GGUFs",
-        );
-        extra.push_str(&format!(" · {files} filtered"));
-    }
-    format!(
-        "rev {} · {} · {} · {}{extra} · {witness_lbl} · {}{warn_suffix}",
-        Format::middle_truncate(&it.revision, if narrow_320 { 8 } else { 14 }),
-        Format::bytes(it.total_size_bytes),
-        Format::plural(it.seeder_count as usize, "peer", "peers"),
-        it.health,
-        Format::middle_truncate(url, if narrow_320 { 22 } else { 44 })
-    )
 }
 
 fn model_progress(prog: &ModelDownloadProgress) -> (u64, String, String, bool) {

@@ -8,6 +8,7 @@ publish = false
 description = "Lean declarative PackManifestV1 contract and shared safety helpers for optional Regents Cloak packs."
 
 [dependencies]
+cap-std.workspace = true
 cloak-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

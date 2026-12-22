@@ -1,81 +1,88 @@
 //! Window-local IMD explorer, disclosure review and owner-approved Ethereum requests.
 
+#[cfg(feature = "pack-work-markets")]
 use super::pick;
+#[cfg(feature = "pack-work-markets")]
 use super::schema::WorkTabId;
+#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkNotices, WorkPosture, capped_field, choice_set,
     spawn_blocking_guarded, work_subview_visible,
 };
 use super::state::WorkWorkbenchView;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::shared_integration::{default_struct, open_external_url_confirm_dialog};
-use crate::state::{AppSession, CancelTask, CloakSphere, GuardToken, spawn_guarded};
+use crate::state::AppSession;
+#[cfg(feature = "pack-work-markets")]
+use crate::state::{CancelTask, CloakSphere, GuardToken, spawn_guarded};
+#[cfg(feature = "pack-work-markets")]
 use crate::workspace::WorkspaceWindow;
+#[cfg(feature = "pack-work-markets")]
 use chrono::{DateTime, Utc};
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::credentials::to_eip55_checksum;
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::imd::{
-    CachedImdSnapshot, ImdActionGraph, ImdController, ImdDraftCheckReply, ImdInspectReply,
+    CachedImdSnapshot, ImdController, ImdDraftCheckReply, ImdInspectReply,
     eip712::{
-        IMD_CANONICAL_PAY_TO, IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, IMD_MAINNET_TOKEN_DECIMALS,
-        IMD_PERMIT2_CONTRACT, PayerAccountKind, ReviewedPaymentInput, format_atomic_units,
-        parse_nonzero_address, parse_u256_be, u256_is_unlimited_approval,
+        IMD_CANONICAL_PAY_TO, IMD_MAINNET_CHAIN_ID, IMD_MAINNET_TOKEN, IMD_PERMIT2_CONTRACT,
+        PayerAccountKind, format_atomic_units, parse_nonzero_address, parse_u256_be,
+        u256_is_unlimited_approval,
     },
-    journal::{
-        ImdTokenCapRule, ImdTokenSpendPolicy, OrderAdmissionTrack as Adm, OrderPaymentTrack as Pay,
-    },
-    models::{
-        ImdCapabilityMatrix, ImdFactRow, ImdListRow, ImdPageSection, ImdPageView, ImdProgress,
-        ImdRoute, ImdTone, ImdWatchEntry, MIN_VALID_UNIX_SECS, parse_imd_lookup,
-    },
+    journal::{ImdTokenSpendPolicy, OrderAdmissionTrack as Adm, OrderPaymentTrack as Pay},
+    models::{ImdPageSection, ImdPageView, ImdRoute, ImdWatchEntry, parse_imd_lookup},
     paid_flow::{
         CLOAK_TESTED_MAX_GOAL_STEPS, ImdOrderStatusSummary as Order, ImdPreparedQuote,
         ImdProposalState, ImdRemotePreflightResult, ImdRequestProposal,
     },
-    wallet::{ImdLocalWalletStatus, ImdOnChainWalletStatus},
+    wallet::ImdOnChainWalletStatus,
 };
-use cloak_core::storage::{SecretBacking, SecretBackingStatus};
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::{
     DesktopService, ImdPermit2Input, ImdPreflightInput, ImdQuoteInput, ImdServiceSnapshot,
     ImdSpendPolicyInput, ImdSubmitQuoteInput, PresenceEvidence, ServiceError, imd_compare_atomic,
     imd_decimal_to_atomic_string, imd_format_atomic_display, imd_parse_watch_batch,
 };
-use cloak_ui_kit::{
-    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, EmptyState,
-    FormPageBuilder, Format, InputCap, MeterCard, MetricStrip, NoticeTone, PostureBanner, Row,
-    SearchInput, SectionTabs, StatusPill, TextareaCapGuard, UiSurface, VirtualList,
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::imd::{
+    DEC, IDENTS, ImdPreviewSeed, OUTPUTS, STEPS, build_preview_bundle, cap_rule, owned_seats,
+    parse_rate_limit_until, quote_secs,
 };
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::{
+    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, CopySecretButton, FormPageBuilder,
+    Format, InputCap, MeterCard, MetricStrip, NoticeTone, PostureBanner, Row, SearchInput,
+    SectionTabs, StatusPill, TextareaCapGuard, VirtualList,
+};
+use cloak_ui_kit::{EmptyState, UiSurface};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
     input::{InputEvent, InputState, TextareaState},
 };
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+#[cfg(feature = "pack-work-markets")]
 use std::collections::BTreeMap;
+#[cfg(feature = "pack-work-markets")]
 use std::ops::Index;
+#[cfg(feature = "pack-work-markets")]
 use std::time::Duration;
+#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
+#[cfg(feature = "pack-work-markets")]
 type Cx<'a> = Context<'a, ImdPanelView>;
+#[cfg(feature = "pack-work-markets")]
 type Field = Entity<InputState>;
+#[cfg(feature = "pack-work-markets")]
 type Snap = ImdServiceSnapshot;
 
-const DEC: u8 = IMD_MAINNET_TOKEN_DECIMALS;
-const OUTPUTS: &[(&str, &str)] = &[
-    ("report", "Report"),
-    ("website", "Website"),
-    ("research_goal", "Research Goal"),
-];
-const STEPS: &[(u32, &str)] = &[
-    (1, "1"),
-    (2, "2"),
-    (3, "3"),
-    (4, "4"),
-    (5, "5"),
-    (6, "6"),
-    (7, "7"),
-    (8, "8"),
-];
+#[cfg(feature = "pack-work-markets")]
 const PF_IDS: [&str; 12] = [
     "imd-pf-0",
     "imd-pf-1",
@@ -90,6 +97,7 @@ const PF_IDS: [&str; 12] = [
     "imd-pf-10",
     "imd-pf-11",
 ];
+#[cfg(feature = "pack-work-markets")]
 const SPECS: [(&str, usize); 9] = [
     ("#17, 0x…, job ID or explorer.imd.fun link", 256),
     ("0x…, #17, #42", 2_500),
@@ -101,51 +109,34 @@ const SPECS: [(&str, usize); 9] = [
     ("25", 80),
     ("10", 80),
 ];
+#[cfg(feature = "pack-work-markets")]
 const SEC_TABS: [(Sec, &str); 4] = [
     (Sec::Workers, "Workers"),
     (Sec::Request, "Request"),
     (Sec::Activity, "Activity"),
     (Sec::Settings, "Wallet & Settings"),
 ];
+#[cfg(feature = "pack-work-markets")]
 const ACT_TABS: [(ActFlt, &str); 3] = [
     (ActFlt::Network, "Network"),
     (ActFlt::Watching, "Watching"),
     (ActFlt::Mine, "Mine"),
 ];
+#[cfg(feature = "pack-work-markets")]
 const ORD_TABS: [(OrdFlt, &str); 4] = [
     (OrdFlt::All, "All"),
     (OrdFlt::ActionNeeded, "Action needed"),
     (OrdFlt::Active, "Active"),
     (OrdFlt::Settled, "Settled"),
 ];
-const IDENTS: [(&str, &str, &str); 4] = [
-    (
-        "Watched targets",
-        "Public 0x addresses and #seat IDs. Watching grants no control.",
-        "Read-only",
-    ),
-    (
-        "Seat ownership",
-        "Only the owner can manage a seat on explorer.imd.fun.",
-        "External",
-    ),
-    (
-        "Requester wallet",
-        "Pays for IMD work separately from your other wallets.",
-        "Dedicated",
-    ),
-    (
-        "Managed local workers",
-        "Unavailable pending a license.",
-        "Unavailable",
-    ),
-];
+#[cfg(feature = "pack-work-markets")]
 const POLICY_FIELDS: [(&str, &str, F); 3] = [
     ("Recipient (payTo)", "imd-recip-in", F::Recip),
     ("Per-request cap in IMD", "imd-per-req-in", F::PerReq),
     ("Cumulative cap in IMD", "imd-cum-in", F::Cum),
 ];
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy)]
 enum F {
     Lookup,
@@ -159,6 +150,7 @@ enum F {
     Permit,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Sec {
     #[default]
@@ -168,6 +160,7 @@ enum Sec {
     Settings,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ActFlt {
     #[default]
@@ -176,6 +169,7 @@ enum ActFlt {
     Mine,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum OrdFlt {
     #[default]
@@ -185,6 +179,7 @@ enum OrdFlt {
     Settled,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 enum Seats {
     #[default]
@@ -193,6 +188,7 @@ enum Seats {
     Owns(Vec<u64>),
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
     Local = 0,
@@ -203,6 +199,7 @@ enum Lane {
     Watch = 5,
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct Inputs {
     f: Vec<Field>,
     last_src: String,
@@ -213,6 +210,7 @@ struct Inputs {
     hydrated: Option<ImdTokenSpendPolicy>,
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Index<F> for Inputs {
     type Output = Field;
     fn index(&self, k: F) -> &Field {
@@ -220,6 +218,7 @@ impl Index<F> for Inputs {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Inputs {
     fn new(w: &mut Window, cx: &mut Cx) -> Self {
         let ph = "Describe the result you want from the swarm.";
@@ -337,6 +336,7 @@ impl Inputs {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn amt(atomic: &str, sym: &str) -> String {
     let c = imd_format_atomic_display(atomic, DEC, "", false);
     if imd_decimal_to_atomic_string(&c, DEC).as_deref() == Some(atomic) {
@@ -348,13 +348,7 @@ fn amt(atomic: &str, sym: &str) -> String {
     }
 }
 
-fn cap_rule(p: &ImdTokenSpendPolicy) -> Option<&ImdTokenCapRule> {
-    p.rules.get(&ImdTokenCapRule::key(
-        IMD_MAINNET_CHAIN_ID,
-        IMD_MAINNET_TOKEN,
-    ))
-}
-
+#[cfg(feature = "pack-work-markets")]
 fn payer(s: &Snap) -> Option<&str> {
     s.wallet_status
         .as_ref()
@@ -363,36 +357,14 @@ fn payer(s: &Snap) -> Option<&str> {
         .as_deref()
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn pol_ready(s: &Snap) -> bool {
     s.policy
         .as_ref()
         .is_some_and(|p| !p.allowed_recipients.is_empty() && cap_rule(p).is_some())
 }
 
-fn quote_secs(q: &ImdPreparedQuote) -> u64 {
-    let e = q.review.expires_at;
-    pick(
-        e < MIN_VALID_UNIX_SECS as u64,
-        0,
-        e.saturating_sub(Utc::now().timestamp().max(0) as u64),
-    )
-}
-
-fn owned_seats(page: &ImdPageView) -> Vec<u64> {
-    let mut s: Vec<_> = page
-        .sections
-        .iter()
-        .flat_map(|s| &s.rows)
-        .filter_map(|r| match &r.target {
-            Some(ImdRoute::Worker(id)) => Some(*id),
-            _ => None,
-        })
-        .collect();
-    s.sort_unstable();
-    s.dedup();
-    s
-}
-
+#[cfg(feature = "pack-work-markets")]
 default_struct! {
     struct ImdUi {
         section: Sec,
@@ -426,6 +398,7 @@ default_struct! {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl ImdUi {
     fn page(&self) -> Option<&ImdPageView> {
         let r = self.route.as_ref()?;
@@ -449,12 +422,8 @@ impl ImdUi {
     }
 
     fn record_err(&mut self, msg: String) {
-        let parsed = msg
-            .split_once("until ")
-            .and_then(|(_, t)| t.split_once(')'))
-            .and_then(|(d, _)| DateTime::parse_from_rfc3339(d).ok());
-        if let Some(u) = parsed {
-            self.rate_until = self.rate_until.max(Some(u.with_timezone(&Utc)));
+        if let Some(u) = parse_rate_limit_until(&msg) {
+            self.rate_until = self.rate_until.max(Some(u));
         } else {
             self.notices.fail(msg);
         }
@@ -478,6 +447,7 @@ impl ImdUi {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct ImdPanelView {
     workspace: WeakEntity<WorkspaceWindow>,
     work_view: WeakEntity<WorkWorkbenchView>,
@@ -495,6 +465,31 @@ struct ImdPanelView {
     ui: ImdUi,
 }
 
+#[cfg(not(feature = "pack-work-markets"))]
+impl WorkWorkbenchView {
+    pub(super) fn render_imd_panel(
+        &self,
+        _s: &AppSession,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        UiSurface::col().child(
+            EmptyState::new(
+                "imd-pack-disabled",
+                "Work Markets pack not installed",
+                "Enable the optional `pack-work-markets` feature to use IMD.",
+            )
+            .render(cx),
+        )
+    }
+}
+
+#[cfg(not(feature = "pack-work-markets"))]
+pub(super) fn refresh_imd_panel(_window_id: &str, _cx: &mut App) {}
+
+#[cfg(not(feature = "pack-work-markets"))]
+pub(super) fn suspend_imd_panel(_window_id: &str, _locked: bool, _cx: &mut App) {}
+
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_imd_panel(
         &self,
@@ -516,24 +511,28 @@ impl WorkWorkbenchView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn refresh_imd_panel(window_id: &str, cx: &mut App) {
     if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
         cx.defer(move |cx| p.update(cx, |v, cx| v.refresh(cx)));
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 pub(super) fn suspend_imd_panel(window_id: &str, locked: bool, cx: &mut App) {
     if let Some(p) = WindowPanelRegistry::<ImdPanelView>::get(window_id, cx) {
         p.update(cx, |v, _| v.suspend(locked));
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Drop for ImdPanelView {
     fn drop(&mut self) {
         self.cancel_all();
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl ImdPanelView {
     fn new(work: &WorkWorkbenchView, owner: WeakEntity<WorkWorkbenchView>, cx: &mut Cx) -> Self {
         cx.observe(&work.session, |v, _, cx| v.sync(cx)).detach();
@@ -1552,10 +1551,12 @@ impl ImdPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn has_q(q: &str, parts: &[&str]) -> bool {
     q.is_empty() || parts.iter().any(|s| s.to_lowercase().contains(q))
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn vrow(
     id: impl Into<ElementId>,
     h: f32,
@@ -1567,6 +1568,7 @@ fn vrow(
     VirtualList::row(id, h, cx.theme().border, ttl, sub, r, cx).into_any_element()
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn vlist(
     id: impl Into<SharedString>,
     ixs: Vec<usize>,
@@ -1595,6 +1597,7 @@ fn vlist(
     )
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn search_box(
     id: &'static str,
     ph: &'static str,
@@ -1611,6 +1614,7 @@ fn search_box(
     )
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn notes_ui(
     spec: (&'static str, &'static str, &'static str),
     lines: &[String],
@@ -1642,6 +1646,7 @@ fn notes_ui(
     )
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn add_notes(
     p: FormPageBuilder,
     spec: (&'static str, &'static str, &'static str),
@@ -1656,15 +1661,18 @@ fn add_notes(
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn warn(msg: impl Into<SharedString>, cx: &App) -> Div {
     PostureBanner::new(NoticeTone::SecurityOrange, msg).render(cx)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn copy_row(id: &str, lbl: &str, text: &str, dis: bool, cx: &App) -> AnyElement {
     let b = CopySecretButton::labeled(format!("{id}-copy"), "Copy", text.to_owned(), dis);
     Row::selectable(id.to_owned(), lbl.to_owned(), text.to_owned(), true, b, cx)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn add_check(
     p: FormPageBuilder,
     spec: (&'static str, &'static str, &'static str),
@@ -1679,6 +1687,7 @@ fn add_check(
     p.check(spec.0, "", (spec.1, spec.2, state.0, state.1), cb, cx)
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn watched<'a>(s: &'a Snap, r: &ImdRoute) -> Option<&'a ImdWatchEntry> {
     s.watchlist.iter().find(|e| match r {
         ImdRoute::Wallet(a) => e.kind == "wallet" && e.value.eq_ignore_ascii_case(a),
@@ -1687,6 +1696,7 @@ fn watched<'a>(s: &'a Snap, r: &ImdRoute) -> Option<&'a ImdWatchEntry> {
     })
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn seat_sum(ids: &[u64]) -> String {
     let c = Format::plural(ids.len(), "Seat NFT", "Seat NFTs");
     let ns = ids
@@ -1702,6 +1712,7 @@ fn seat_sum(ids: &[u64]) -> String {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn portfolio(ws: &[ImdWatchEntry]) -> String {
     let w = ws.iter().filter(|e| e.kind == "wallet").count();
     let s = ws.iter().filter(|e| e.kind == "seat").count();
@@ -1717,6 +1728,7 @@ fn portfolio(ws: &[ImdWatchEntry]) -> String {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn pay_text(t: &Pay) -> (String, Option<&str>) {
     match t {
         Pay::NotRequired => ("Not required".into(), None),
@@ -1729,6 +1741,7 @@ fn pay_text(t: &Pay) -> (String, Option<&str>) {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn adm_text(t: &Adm) -> String {
     match t {
         Adm::NotSubmitted => "Not submitted".into(),
@@ -1753,6 +1766,7 @@ fn adm_text(t: &Adm) -> String {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn order_status(o: &Order) -> String {
     let id = o.order_id.as_deref().unwrap_or(&o.operation_id);
     format!(
@@ -1762,12 +1776,14 @@ fn order_status(o: &Order) -> String {
     )
 }
 
+#[cfg(feature = "pack-work-markets")]
 fn settled(o: &Order) -> bool {
     let acc = matches!(&o.admission_track, Adm::Accepted { job_id, goal_id } if job_id.is_some() || goal_id.is_some());
     matches!(o.payment_track, Pay::Refunded { .. })
         || (matches!(o.payment_track, Pay::Confirmed { .. }) && acc)
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl OrdFlt {
     fn includes(self, o: &Order) -> bool {
         match self {
@@ -1796,6 +1812,7 @@ impl OrdFlt {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Render for ImdPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.mount(w, cx);
@@ -1890,6 +1907,7 @@ impl Render for ImdPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl ImdPanelView {
     fn bg(
         &self,
@@ -3231,292 +3249,49 @@ impl ImdPanelView {
 }
 
 // Preview data never opens a profile, contacts IMD or asks the OS for wallet access.
+#[cfg(feature = "pack-work-markets")]
 fn preview(mode: BreakUiMode) -> ImdUi {
-    const WHEN: &str = "2026-12-21T12:00:00Z";
-    const ADDR: &str = "0x1111111111111111111111111111111111111111";
-    const MAX: &str =
-        "115792089237316195423570985008687907853269984665640564039457584007913129639935";
     let n_rows = match mode {
         BreakUiMode::Normal | BreakUiMode::Empty => 0,
         BreakUiMode::One => 1,
         BreakUiMode::WorstCase => 8,
         BreakUiMode::Huge => 1_000,
     };
-    let (worst, cfg, h) = (
-        mode == BreakUiMode::WorstCase,
-        n_rows > 0,
-        BreakUiHarness::WORST_HASH,
-    );
-    let (atomic, label) = (
-        pick(worst, MAX, "2500000000000000000"),
-        pick(worst, BreakUiHarness::WORST_NAME, "Research team"),
-    );
-    let detail = if worst {
-        format!(
-            "{} · {} · {}",
-            BreakUiHarness::WORST_CJK_RTL,
-            BreakUiHarness::WORST_MARKUP,
-            BreakUiHarness::WORST_ZWJ_EMOJI
-        )
-    } else {
-        "Summarize the public research notes.".into()
+    let seed = ImdPreviewSeed {
+        n_rows,
+        worst: mode == BreakUiMode::WorstCase,
+        worst_name: BreakUiHarness::WORST_NAME,
+        worst_hash: BreakUiHarness::WORST_HASH,
+        worst_cjk: BreakUiHarness::WORST_CJK_RTL,
+        worst_markup: BreakUiHarness::WORST_MARKUP,
+        worst_emoji: BreakUiHarness::WORST_ZWJ_EMOJI,
+        worst_url: BreakUiHarness::WORST_URL,
     };
-    let mut cached_pages = BTreeMap::new();
-    for route in [ImdRoute::Workers, ImdRoute::Activity] {
-        let wkr = route == ImdRoute::Workers;
-        let ttl = pick(wkr, "Workers", "Network activity");
-        let rows = (0..n_rows)
-            .map(|n| {
-                let s = pick(worst && n == 0, u64::MAX, n as u64 + 1);
-                let tgt = pick(
-                    wkr,
-                    ImdRoute::Worker(s),
-                    ImdRoute::Job(Uuid::from_u128(s.into())),
-                );
-                ImdListRow::new(
-                    format!("{label} · #{s}"),
-                    &detail,
-                    "Working",
-                    ImdTone::Working,
-                    Some(tgt),
-                )
-            })
-            .collect();
-        let mut sec = ImdPageSection::with_rows(ttl, rows, Some("No records to display."));
-        if worst {
-            sec.headline = Some(BreakUiHarness::WORST_CJK_RTL.into());
-            sec.progress = Some(ImdProgress {
-                unit: "steps".into(),
-                accepted: u64::MAX - 1,
-                total: u64::MAX,
-            });
-            sec.facts.push(ImdFactRow {
-                label: BreakUiHarness::WORST_ZWJ_EMOJI.into(),
-                value: h.into(),
-                tone: None,
-                copyable: true,
-            });
-        }
-        if cfg {
-            let page = ImdPageView {
-                summary: format!("{ttl} · {n_rows}"),
-                sections: vec![sec],
-                ..Default::default()
-            };
-            let c = CachedImdSnapshot {
-                route: route.clone(),
-                page,
-                previous_summary: None,
-                received_at: WHEN.into(),
-                as_of: WHEN.into(),
-                version_commit: None,
-            };
-            cached_pages.insert(route.cache_key(), c);
-        }
-    }
-    let watchlist = (0..n_rows)
-        .map(|n| {
-            let w = n % 2 == 1;
-            let value = if w {
-                format!("0x{n:040x}")
-            } else if worst && n == 0 {
-                u64::MAX.to_string()
-            } else {
-                (n + 1).to_string()
-            };
-            ImdWatchEntry {
-                kind: pick(w, "wallet", "seat").into(),
-                value,
-                label: Some(label.into()),
-                added_at: WHEN.into(),
-            }
-        })
-        .collect();
-    let proposals = (0..n_rows)
-        .map(|n| ImdRequestProposal {
-            proposal_id: format!("preview-proposal-{n}"),
-            output_kind: "report".into(),
-            brief: format!("{detail} · {}", n + 1),
-            public_source_url: worst.then(|| BreakUiHarness::WORST_URL.into()),
-            goal_bounds: None,
-            draft_check_token: String::new(),
-            boundary_notice: "Preview only".into(),
-            state: ImdProposalState::Prepared,
-            created_at: WHEN.into(),
-            updated_at: WHEN.into(),
-        })
-        .collect();
-    let mk_conf = || Pay::Confirmed {
-        tx_hash: Some(h.into()),
-        amount_atomic: atomic.into(),
-        payer: ADDR.into(),
-    };
-    let orders = (0..n_rows)
-        .map(|n| {
-            let (payment_track, admission_track) = match n % 4 {
-                0 if worst => (
-                    mk_conf(),
-                    Adm::RefusedAfterPayment {
-                        reason: BreakUiHarness::WORST_MARKUP.into(),
-                        refund_status: "unverified".into(),
-                    },
-                ),
-                1 => (
-                    Pay::Uncertain {
-                        reason: "Confirmation interrupted".into(),
-                    },
-                    Adm::Pending,
-                ),
-                2 => (Pay::Quoted, Adm::NotSubmitted),
-                3 => (
-                    Pay::Refunded {
-                        tx_hash: Some(h.into()),
-                    },
-                    Adm::Expired,
-                ),
-                _ => (
-                    mk_conf(),
-                    Adm::Accepted {
-                        job_id: Some(Uuid::from_u128(n as u128 + 1)),
-                        goal_id: None,
-                    },
-                ),
-            };
-            Order {
-                operation_id: format!("preview-operation-{n}"),
-                order_id: Some(format!("preview-order-{n}")),
-                chain_id: 1,
-                token_address: IMD_MAINNET_TOKEN.into(),
-                amount_atomic: atomic.into(),
-                pay_to: IMD_CANONICAL_PAY_TO.into(),
-                payment_track,
-                admission_track,
-                created_at: WHEN.into(),
-                updated_at: WHEN.into(),
-            }
-        })
-        .collect();
-    let policy = if cfg {
-        ImdTokenSpendPolicy::with_mainnet_imd_caps(
-            IMD_CANONICAL_PAY_TO,
-            "5000000000000000000",
-            "25000000000000000000",
-        )
-        .ok()
-    } else {
-        Some(ImdTokenSpendPolicy::default())
-    };
-    let mut ui = ImdUi {
+    let b = build_preview_bundle(&seed, amt);
+    ImdUi {
         snap: Some(Snap {
-            watchlist,
+            watchlist: b.watchlist,
             watchlist_load_error: None,
-            cached_pages,
-            quarantined_items: worst
-                .then(|| (BreakUiHarness::WORST_NAME.into(), u64::MAX))
-                .into_iter()
-                .collect(),
-            wallet_status: Some(ImdLocalWalletStatus {
-                configured: cfg,
-                address: cfg.then(|| ADDR.into()),
-                backing: SecretBackingStatus::from_backing(SecretBacking::MacosKeychain),
-            }),
-            wallet_load_error: worst
-                .then(|| "The saved IMD wallet is corrupted and could not be read.".into()),
-            policy,
-            orders,
-            has_uncertain_orders: n_rows > 1,
+            cached_pages: b.cached_pages,
+            quarantined_items: b.quarantined_items,
+            wallet_status: b.wallet_status,
+            wallet_load_error: b.wallet_load_error,
+            policy: b.policy,
+            orders: b.orders,
+            has_uncertain_orders: b.has_uncertain_orders,
             journal_load_error: None,
-            proposals,
+            proposals: b.proposals,
             proposals_load_error: None,
-            capabilities: ImdCapabilityMatrix {
-                public_reads_allowed: false,
-                unknown_server_actions: worst
-                    .then(|| BreakUiHarness::WORST_MARKUP.into())
-                    .into_iter()
-                    .collect(),
-                summary: "Preview only. No IMD connection.".into(),
-                blocked_reason: None,
-            },
-            action_graph: ImdActionGraph {
-                network_ready: false,
-                local_wallet_configured: cfg,
-                wallet_corrupted: worst,
-                spend_policy_configured: cfg,
-                journal_corrupted: false,
-                watched_wallets_count: n_rows / 2,
-                watched_seats_count: n_rows.div_ceil(2),
-                pending_proposal_count: n_rows,
-                uncertain_order_count: n_rows / 4,
-                canonical_pay_to: IMD_CANONICAL_PAY_TO.into(),
-                ownership_boundary: String::new(),
-                actions: Vec::new(),
-            },
+            capabilities: b.capabilities,
+            action_graph: b.action_graph,
             tor_endpoint_ready: false,
             service_generation: 0,
             policy_epoch: 0,
         }),
+        onchain: b.onchain,
+        draft_check: b.draft_check,
+        preflight: b.preflight,
+        quote: b.quote,
         ..Default::default()
-    };
-    if cfg {
-        ui.onchain = Some(ImdOnChainWalletStatus {
-            chain_id: 1,
-            payer_address: ADDR.into(),
-            payer_kind: PayerAccountKind::Eoa,
-            token_address: IMD_MAINNET_TOKEN.into(),
-            token_symbol: "IMD".into(),
-            token_decimals: DEC,
-            token_balance_atomic: atomic.into(),
-            token_balance_display: amt(atomic, "IMD"),
-            permit2_allowance_atomic: atomic.into(),
-            permit2_allowance_display: amt(atomic, "IMD"),
-            unlimited_allowance_detected: worst,
-            eth_balance_wei: "1000000000000000".into(),
-            eth_balance_display: "0.001 ETH".into(),
-            has_minimum_gas: true,
-        });
-        ui.draft_check = Some(ImdDraftCheckReply {
-            output_kind: "report".into(),
-            draft_check_token: String::new(),
-            disclosure_scan: cloak_core::taskmarket::ArtifactLeakScan {
-                passed: true,
-                ..Default::default()
-            },
-            browser_handoff_url: "https://explorer.imd.fun/requests/new".into(),
-            public_source_url: None,
-            boundary_notice: "Synthetic disclosure result. Nothing was sent.".into(),
-        });
-        ui.preflight = Some(ImdRemotePreflightResult {
-            kind: "report".into(),
-            normalized_input_hash: h.into(),
-            blockers: Vec::new(),
-            suggestions: vec![detail],
-            plan_summary: Some(label.into()),
-            effective_max_steps: None,
-            proposes_purchased_child_jobs: false,
-        });
-        ui.quote = Some(ImdPreparedQuote {
-            operation_id: "preview-operation".into(),
-            request_key: String::new(),
-            order_id: "preview-order".into(),
-            bearer_secret_id: String::new(),
-            resource: String::new(),
-            requester_scope_hash: String::new(),
-            policy_version: String::new(),
-            valid_after: 0,
-            reviewed_payload_hash: h.into(),
-            review: ReviewedPaymentInput {
-                normalized_input_hash: h.into(),
-                payer: ADDR.into(),
-                quote_id: "preview-quote".into(),
-                quote_hash: h.into(),
-                action: "job.open".into(),
-                chain_id: 1,
-                token_address: IMD_MAINNET_TOKEN.into(),
-                amount_atomic: atomic.into(),
-                pay_to: IMD_CANONICAL_PAY_TO.into(),
-                expires_at: pick(worst, 0, 4_102_444_800),
-            },
-        });
     }
-    ui
 }

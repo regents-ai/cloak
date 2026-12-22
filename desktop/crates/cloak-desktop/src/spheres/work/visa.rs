@@ -1,355 +1,66 @@
 //! Window-local Visa setup, screened work, local drafting, and owner-confirmed submissions.
 
+#[cfg(feature = "pack-work-markets")]
 use super::pick;
+#[cfg(feature = "pack-work-markets")]
 use super::schema::{VisaDraft, VisaLocalResult, WorkTabId, visa_local_action};
+#[cfg(feature = "pack-work-markets")]
 use super::shell::app_shell::{
     WindowPanelRegistry, WorkAsyncSlot, WorkPosture, work_subview_visible,
 };
 use super::state::WorkWorkbenchView;
+#[cfg(feature = "pack-work-markets")]
 use crate::spheres::settings::SettingsAnchor;
-use crate::state::{AppSession, CloakSphere, GuardToken, spawn_guarded};
+use crate::state::AppSession;
+#[cfg(feature = "pack-work-markets")]
+use crate::state::{CloakSphere, GuardToken, spawn_guarded};
+#[cfg(feature = "pack-work-markets")]
 use cloak_core::security_profile::SecurityProfile;
-use cloak_core::visa::{self, Brief, Command, Command::*, Request, VisaProposal};
+#[cfg(feature = "pack-work-markets")]
+use cloak_core::visa::{self, Brief, Command, Command::*, Request};
+#[cfg(feature = "pack-work-markets")]
 use cloak_desktop_service::DesktopService;
-use cloak_platform::chrome::{AppsSubRoute, CloakDestination, CloudSubRoute, WorkSubRoute};
-use cloak_ui_kit::{
-    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, EmptyState, FormPageBuilder as Fpb,
-    Format, InputCap, MetricStrip, NoticeTone as NT, PostureBanner, Row, SectionTabs,
-    UiSurface as Ui, VirtualList,
+#[cfg(feature = "pack-work-markets")]
+use cloak_pack_work_markets::visa::{
+    AGENTS, CONSOLE, DOCS, MCP_PROMPT, VisaAccount, VisaAction, VisaAction::*, VisaConfirm,
+    VisaInspection, VisaNavTarget, VisaOutcome, VisaPage, VisaRuntimeState, VisaSnapshot, WALLET,
+    format_ousd, format_plain_ousd, is_static_visa_url, next_step, online_cmd, parse_ousd_micros,
+    timestamp,
 };
+#[cfg(feature = "pack-work-markets")]
+use cloak_platform::chrome::{AppsSubRoute, CloakDestination, CloudSubRoute, WorkSubRoute};
+#[cfg(feature = "pack-work-markets")]
+use cloak_ui_kit::{
+    ActionBar, BreakUiHarness, BreakUiMode, Btn, ConfirmSheet, FormPageBuilder as Fpb, Format,
+    InputCap, MetricStrip, NoticeTone as NT, PostureBanner, Row, SectionTabs, VirtualList,
+};
+use cloak_ui_kit::{EmptyState, UiSurface as Ui};
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
 };
+#[cfg(feature = "pack-work-markets")]
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, Styled as _, WeakEntity, Window, WindowId, div,
-    px,
+    AnyElement, App, AppContext as _, ClipboardItem, Entity, PathPromptOptions, Render,
+    Styled as _, WeakEntity, Window, WindowId, div, px,
 };
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use gpui_kit::{Context, IntoElement, ParentElement as _};
+#[cfg(feature = "pack-work-markets")]
 use std::path::PathBuf;
+#[cfg(feature = "pack-work-markets")]
 use std::rc::Rc;
+#[cfg(feature = "pack-work-markets")]
 use std::sync::Arc;
+#[cfg(feature = "pack-work-markets")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "pack-work-markets")]
 use std::time::Instant;
+#[cfg(feature = "pack-work-markets")]
 use uuid::Uuid;
 
-#[derive(Debug, PartialEq, Eq, Copy, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum VisaRuntimeState {
-    Ready,
-    NotInstalled,
-    NodeMissing,
-    NodeUnverified,
-    WrongVersion,
-    EntryMismatch,
-    DependenciesDrifted,
-    UnsupportedPlatform,
-    #[serde(other)]
-    Error,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VisaInspection {
-    state: VisaRuntimeState,
-    version: Option<String>,
-    expected_version: String,
-    fingerprint: Option<String>,
-    can_install: bool,
-    ready: bool,
-    detail: String,
-}
-
-#[derive(Deserialize)]
-struct VisaAccount {
-    agent: String,
-    name: String,
-    wallet: String,
-    #[serde(default)]
-    directory: String,
-    refreshed: Option<i64>,
-    balance: Option<u64>,
-    allowance: Option<u64>,
-}
-
-impl VisaAccount {
-    fn ready_to_submit(&self) -> bool {
-        let dir_ok = matches!(
-            self.directory.as_str(),
-            "production" | "https://agenticdirectory.visa.com"
-        );
-        dir_ok && cloak_core::vault::is_valid_evm_address(&self.wallet)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VisaListing {
-    task: Brief,
-    deposit: Option<u64>,
-    fee_cap: Option<u64>,
-    eligible: bool,
-}
-
-impl VisaListing {
-    fn free(&self) -> bool {
-        let live = self
-            .task
-            .due
-            .is_some_and(|t| t > chrono::Utc::now().timestamp());
-        self.eligible && self.deposit == Some(0) && self.fee_cap == Some(0) && live
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VisaWorkspaceData {
-    drafts: BTreeMap<String, VisaDraft>,
-    #[serde(default)]
-    recorded_payouts: BTreeMap<Uuid, u64>,
-    results: Vec<VisaListing>,
-    alternative: bool,
-    #[serde(default)]
-    partial: bool,
-    #[serde(default)]
-    unrestricted: bool,
-    searched: Option<i64>,
-    query: String,
-}
-
-#[derive(Deserialize)]
-struct VisaEvent {
-    title: String,
-    time: i64,
-}
-
-#[derive(Deserialize)]
-struct VisaSubmission {
-    id: Uuid,
-    task: String,
-    title: String,
-    outcome: VisaOutcome,
-    #[serde(default, rename = "matchesAccount")]
-    matches_account: bool,
-    revision: Option<u64>,
-    terms: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum VisaOutcome {
-    Waiting,
-    Submitted,
-    Declined,
-    #[serde(other)]
-    Unknown,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VisaSnapshot {
-    enabled: bool,
-    disclosure: Option<u32>,
-    account: Option<VisaAccount>,
-    workspace: VisaWorkspaceData,
-    submissions: Vec<VisaSubmission>,
-    activity: Vec<VisaEvent>,
-    proposals: Vec<VisaProposal>,
-    policy_epoch: u64,
-    posture_hash: Option<String>,
-    setting_up: bool,
-    link: Option<String>,
-    inspection: Option<VisaInspection>,
-    message: Option<String>,
-}
-
-impl VisaSnapshot {
-    fn enabled(&self) -> bool {
-        self.enabled && self.disclosure == Some(1)
-    }
-
-    fn pending(&self) -> impl Iterator<Item = &VisaProposal> {
-        self.proposals.iter().filter(|p| p.status == "pending")
-    }
-
-    fn waiting(&self, d: &VisaDraft) -> Option<Uuid> {
-        self.submissions
-            .iter()
-            .find(|o| {
-                o.outcome == VisaOutcome::Waiting
-                    && o.matches_account
-                    && o.task == d.task.id
-                    && o.revision == Some(d.revision)
-                    && o.terms == d.task.source
-            })
-            .map(|o| o.id)
-    }
-
-    fn proposal_current(&self, p: &VisaProposal) -> bool {
-        let unexp = chrono::DateTime::parse_from_rfc3339(&p.expires_at)
-            .is_ok_and(|t| t > chrono::Utc::now());
-        let ok_d = self.workspace.drafts.get(&p.task_id).is_some_and(|d| {
-            p.draft_revision == d.revision && d.task.source.as_ref() == Some(&p.terms_sha256)
-        });
-        p.policy_epoch == self.policy_epoch
-            && self.posture_hash.as_ref() == Some(&p.posture_hash)
-            && unexp
-            && ok_d
-    }
-
-    fn ready(&self) -> bool {
-        self.inspection.as_ref().is_some_and(|r| r.ready)
-    }
-}
-
-const CONSOLE: &str = "https://app.visacli.sh";
-const DOCS: &str = "https://app.visacli.sh/docs/client-integrations";
-const AGENTS: &str = "https://app.visacli.sh/agents";
-const WALLET: &str = "https://app.visacli.sh/wallet";
-const MCP_PROMPT: &str = concat!(
-    "Use Cloak's local Visa MCP tools (cloak_visa_status, cloak_visa_list_tasks, ",
-    "cloak_visa_draft_save, cloak_visa_review_draft, cloak_visa_propose_submission) ",
-    "to draft and stage a free 0 OUSD bounty submission for my review. ",
-    "Never bypass Cloak's disclosure checks or spend funds."
-);
-
-fn is_static_visa_url(url: &str) -> bool {
-    matches!(url, CONSOLE | DOCS | AGENTS | WALLET)
-}
-
-fn timestamp(v: Option<i64>) -> String {
-    v.and_then(|s| chrono::DateTime::from_timestamp(s, 0))
-        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| "Unknown".into())
-}
-
-fn format_plain_ousd(m: u64) -> String {
-    let v = format!("{}.{:06}", m / 1_000_000, m % 1_000_000);
-    v.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-fn format_ousd(m: Option<u64>) -> String {
-    m.map_or_else(|| "—".into(), |v| format!("{} OUSD", format_plain_ousd(v)))
-}
-
-fn parse_ousd_micros(raw: &str) -> Option<u64> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let (w, f) = match s.split_once('.') {
-        Some((w, f)) if !w.is_empty() && !f.is_empty() && f.len() <= 6 => (w, f),
-        None => (s, ""),
-        _ => return None,
-    };
-    let ok = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
-    (ok(w) && ok(f))
-        .then(|| {
-            w.parse::<u64>()
-                .ok()?
-                .checked_mul(1_000_000)?
-                .checked_add(format!("{f:0<6}").parse().ok()?)
-        })
-        .flatten()
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum VisaPage {
-    #[default]
-    Overview,
-    Tasks,
-    Activity,
-}
-
-impl VisaPage {
-    const ITEMS: &'static [(Self, &'static str)] = &[
-        (Self::Overview, "Overview"),
-        (Self::Tasks, "Tasks"),
-        (Self::Activity, "Activity"),
-    ];
-}
-
-#[derive(Clone, Copy)]
-enum VisaConfirm {
-    Disconnect,
-    ClearFiles,
-    Submit,
-}
-
-#[derive(Clone, Copy)]
-enum VisaNavTarget {
-    Boundless,
-    Apps,
-    Taskmarket,
-}
-
-#[derive(Clone, Copy)]
-enum VisaAction {
-    Run(Command),
-    Page(VisaPage),
-    Drafts,
-    Settings,
-    Nav(VisaNavTarget),
-    Link(&'static str),
-    Arm(VisaConfirm),
-    Stop,
-    Cancel,
-    Confirm,
-    Details,
-    Fingerprint,
-    CopyText(&'static str),
-    NewDraft,
-    UpdateBrief,
-    AttachFiles,
-    ComposeChat,
-}
-
-use VisaAction::*;
-
-fn next_step(s: &VisaSnapshot, online: bool, terms: bool) -> (&'static str, VisaAction) {
-    use VisaRuntimeState::*;
-    let Some(r) = &s.inspection else {
-        return ("Check installation", Run(Inspect));
-    };
-    if !r.ready {
-        return match (r.state, online && r.can_install) {
-            (NotInstalled | NodeMissing | NodeUnverified, true) => {
-                ("Install Visa CLI", Run(Install))
-            }
-            (DependenciesDrifted, true) => ("Sync Visa CLI", Run(Install)),
-            (WrongVersion, true) => ("Update Visa CLI", Run(Install)),
-            (EntryMismatch, true) => ("Reinstall Visa CLI", Run(Install)),
-            _ => ("Check again", Run(Inspect)),
-        };
-    }
-    if !online {
-        ("Open Settings", Settings)
-    } else if !terms || !s.enabled() {
-        let cmd = pick(s.account.is_some(), Refresh, Connect);
-        (
-            "Verify Visa card & connect",
-            Run(pick(s.enabled(), cmd, Enable)),
-        )
-    } else if s.account.is_some() {
-        ("Find work", Page(VisaPage::Tasks))
-    } else {
-        (
-            pick(s.setting_up, "Continue setup", "Add & verify Visa card"),
-            Run(Connect),
-        )
-    }
-}
-
-fn online_cmd(cmd: Command) -> bool {
-    matches!(
-        cmd,
-        Install | Enable | Connect | Refresh | Find | IncludeAll | Submit | Check
-    )
-}
-
+#[cfg(feature = "pack-work-markets")]
 fn live_online(service: &DesktopService, tok: GuardToken) -> bool {
     service.snapshot().is_ok_and(|s| {
         WorkPosture::from_snapshot(&s).is_online()
@@ -358,11 +69,13 @@ fn live_online(service: &DesktopService, tok: GuardToken) -> bool {
     })
 }
 
+#[cfg(feature = "pack-work-markets")]
 struct VisaInputs {
     fields: [Entity<InputState>; 4], // 0: search, 1: filter, 2: event_filter, 3: payout
     draft: Entity<TextareaState>,
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct VisaUi {
     page: VisaPage,
@@ -384,6 +97,7 @@ struct VisaUi {
     details: bool,
 }
 
+#[cfg(feature = "pack-work-markets")]
 enum LinkSource {
     Static,
     Handoff {
@@ -394,12 +108,14 @@ enum LinkSource {
     },
 }
 
+#[cfg(feature = "pack-work-markets")]
 enum Reply {
     Snapshot(Box<VisaSnapshot>),
     Local(VisaLocalResult),
     Composed { task_id: String, prompt: String },
 }
 
+#[cfg(feature = "pack-work-markets")]
 #[derive(Default)]
 struct RunArgs {
     operation: Option<Uuid>,
@@ -409,8 +125,10 @@ struct RunArgs {
     payout_text: Option<String>,
 }
 
+#[cfg(feature = "pack-work-markets")]
 type Cx<'a> = Context<'a, VisaPanelView>;
 
+#[cfg(feature = "pack-work-markets")]
 struct VisaPanelView {
     work_view: WeakEntity<WorkWorkbenchView>,
     session: Entity<AppSession>,
@@ -426,6 +144,25 @@ struct VisaPanelView {
     ui: VisaUi,
 }
 
+#[cfg(not(feature = "pack-work-markets"))]
+impl WorkWorkbenchView {
+    pub(super) fn render_visa_panel(
+        &self,
+        _s: &AppSession,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Ui::col().child(
+            EmptyState::new(
+                "visa-pack-disabled",
+                "Work Markets pack not installed",
+                "Enable the optional `pack-work-markets` feature to browse Visa tasks and drafts.",
+            )
+            .render(cx),
+        )
+    }
+}
+
+#[cfg(feature = "pack-work-markets")]
 impl WorkWorkbenchView {
     pub(super) fn render_visa_panel(
         &self,
@@ -450,12 +187,14 @@ impl WorkWorkbenchView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Drop for VisaPanelView {
     fn drop(&mut self) {
         self.cancel_in_flight();
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl VisaPanelView {
     fn new(work: &WorkWorkbenchView, owner: Entity<WorkWorkbenchView>, cx: &mut Cx) -> Self {
         cx.observe(&work.session, |v, _, cx| v.sync(cx)).detach();
@@ -2204,6 +1943,7 @@ impl VisaPanelView {
     }
 }
 
+#[cfg(feature = "pack-work-markets")]
 impl Render for VisaPanelView {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         self.ensure_mounted(w, cx);

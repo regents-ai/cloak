@@ -1,0 +1,17 @@
+[package]
+name = "cloak-pack-p2p-serving"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Optional Regents Cloak pack for P2P model serving, Swarm library, Darkbloom, Antseed, and Skycloak."
+
+[dependencies]
+chrono.workspace = true
+cloak-core.workspace = true
+cloak-model-share.workspace = true
+cloak-pack-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

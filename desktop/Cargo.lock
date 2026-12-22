@@ -1515,8 +1515,11 @@ dependencies = [
  "chrono",
  "cloak-core",
  "cloak-desktop-service",
+ "cloak-pack-p2p-serving",
+ "cloak-pack-regents-network",
  "cloak-pack-science-notebooks",
  "cloak-pack-sdk",
+ "cloak-pack-work-markets",
  "cloak-platform",
  "cloak-preferences",
  "cloak-ui-kit",
@@ -1630,6 +1633,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloak-pack-p2p-serving"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
+ "cloak-model-share",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "cloak-pack-regents-network"
+version = "0.12.0"
+dependencies = [
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "cloak-pack-science-notebooks"
 version = "0.12.0"
 dependencies = [
@@ -1648,9 +1676,25 @@ dependencies = [
 name = "cloak-pack-sdk"
 version = "0.12.0"
 dependencies = [
+ "cap-std",
  "cloak-core",
  "serde",
  "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "cloak-pack-work-markets"
+version = "0.12.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cloak-core",
+ "cloak-pack-sdk",
+ "serde",
+ "serde_json",
+ "smol",
+ "uuid",
  "zeroize",
 ]
 
