@@ -1190,6 +1190,8 @@ final class AppSettings {
             case .localUseDownloadedVoice: reset(key, \.localUseDownloadedVoice); case .spendGuardEnabled: reset(key, \.spendGuardEnabled); case .spendDailyLimitUSD: reset(key, \.spendDailyLimitUSD)
             case .spendMonthlyLimitUSD: reset(key, \.spendMonthlyLimitUSD); case .spendPerCallLimitUSD: reset(key, \.spendPerCallLimitUSD); case .spendAllowedNetworks: reset(key, \.spendAllowedNetworks)
             case .localReasoningEffort: reset(key, \.localReasoningEffort); case .preferredMlxEngine: reset(key, \.preferredMlxEngine); case .showAgentTooltips: reset(key, \.showAgentTooltips); case .externalLocalServerURL, .externalLocalModelID, .externalLocalServerName, .externalLocalEngine: reset(key, \.externalLocalSelection); case .customLocalServerEndpoints: reset(key, \.customLocalServerEndpoints)
+            case .externalLocalSupportsVideo:
+                reset(key, \.externalLocalSelection)
             case .smartPrivatePreset: reset(key, \.smartPrivatePreset); case .smartAutoFailover: reset(key, \.smartAutoFailover); case .servingPauseOnBattery: reset(key, \.servingPauseOnBattery)
             case .servingPauseOnHighThermal: reset(key, \.servingPauseOnHighThermal); case .servingQuietHoursEnabled: reset(key, \.servingQuietHoursEnabled); case .servingQuietStartHour: reset(key, \.servingQuietStartHour)
             case .servingQuietEndHour: reset(key, \.servingQuietEndHour); case .servingInUseComputePercent: reset(key, \.servingInUseComputePercent); case .servingInUseMaxRAMGB: reset(key, \.servingInUseMaxRAMGB)
