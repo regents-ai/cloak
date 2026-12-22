@@ -988,7 +988,8 @@ impl WorkspaceWindow {
             });
         #[cfg(any(test, feature = "fixture-pilot"))]
         let actions = if self.service.is_fixture_mode() && plan.proposal_id == "p1" {
-            let btns: [(&str, &str, fn(&mut Self, &mut Context<Self>)); 3] = [
+            type FixtureCb = fn(&mut WorkspaceWindow, &mut Context<WorkspaceWindow>);
+            let btns: [(&str, &str, FixtureCb); 3] = [
                 (
                     "wallet-mutate-p1-amount",
                     "Simulate Rev 8 (+1 atomic unit)",
