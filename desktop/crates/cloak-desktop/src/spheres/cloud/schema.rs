@@ -46,7 +46,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "zkapi",
         "zkAPI",
-        "Unlinkable one-time ETH tickets over Tor via macOS Sealed VM.",
+        "One-time ETH tickets over Tor via macOS Sealed VM.",
     ),
     (
         "near",
@@ -82,7 +82,7 @@ const PROVIDER_META: &[(&str, &str, &str)] = &[
     (
         "tempo",
         "Boundless",
-        "Base USDC per request, Tempo USDC.e channel, or Boundless API key.",
+        "Base USDC, Tempo USDC.e or API key. Check the model for zero data retention.",
     ),
     (
         "prime_inference",
@@ -332,7 +332,7 @@ pub fn build_provider_schemas(
             if modes.is_empty() && !route_defs.is_empty() {
                 modes = reg.evaluated_modes_for(key.id(), ctx);
             }
-            if boundless_detail {
+            if key == CloudProviderKey::Boundless {
                 let mode = match ui.boundless_method {
                     BoundlessMethod::Base => "x402",
                     BoundlessMethod::Tempo => "mpp",

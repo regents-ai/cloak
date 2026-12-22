@@ -76,7 +76,7 @@ impl RetentionBasis {
         match raw {
             "localOnly" => Self::LocalOnly,
             "zeroRetentionContract" => Self::ZeroRetentionContract,
-            "providerStandard" => Self::ProviderStandard,
+            "providerStandard" | "zeroRetentionByModel" => Self::ProviderStandard,
             _ => Self::Unknown,
         }
     }

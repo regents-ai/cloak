@@ -84,9 +84,9 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
     use CloudProviderKey::*;
     &[
         (
-            "Anonymous & Unlinkable",
+            "Anonymous Network",
             PrivacyBadgeTone::AnonymousTor,
-            "Unlinkable · Tor",
+            "One-time tickets · Tor",
             &[Zkapi],
         ),
         (
@@ -99,7 +99,7 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Zero-Retention & Oblivious",
             PrivacyBadgeTone::PrivateCloud,
             "OHTTP / ZDR",
-            &[OpenGradient, Venice, Surplus],
+            &[OpenGradient, Venice, Surplus, Boundless],
         ),
         (
             "Direct & Gateway",
@@ -107,7 +107,6 @@ pub(super) const CLOUD_PROVIDER_TIERS: &[(&str, PrivacyBadgeTone, &str, &[CloudP
             "Direct / Gateway",
             &[
                 Pearl,
-                Boundless,
                 Dolphin,
                 Engy,
                 OpenRouter,

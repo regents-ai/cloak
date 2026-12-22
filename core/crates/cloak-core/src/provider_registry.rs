@@ -184,12 +184,15 @@ pub enum AccountLinkage { None, UnlinkableZkTicket, SingleWallet, AccountApiKey 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub enum RetentionPolicyKind {
     LocalOnly, ZeroRetentionVerified, ZeroRetentionContract,
+    /// The gallery can advertise ZDR, but a provider alone cannot satisfy a strict grant.
+    ZeroRetentionByModel,
     TransientWithErrorLogException { days: u16 }, SafetyRetentionPossible, ProviderStandard, Unknown,
 }
 impl RetentionPolicyKind {
     pub const fn strength_rank(self) -> u8 {
         match self { Self::LocalOnly => 6, Self::ZeroRetentionVerified => 5, Self::ZeroRetentionContract => 4,
-            Self::TransientWithErrorLogException { .. } => 3, Self::SafetyRetentionPossible => 2, Self::ProviderStandard => 1, Self::Unknown => 0 }
+            Self::TransientWithErrorLogException { .. } => 3, Self::SafetyRetentionPossible => 2,
+            Self::ZeroRetentionByModel | Self::ProviderStandard => 1, Self::Unknown => 0 }
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -247,7 +250,7 @@ pub struct ProviderOverlayEntry {
 pub struct SignedCatalogOverlay { pub catalog_revision: String, pub providers: Vec<ProviderOverlayEntry> }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
-pub enum CloudPrivacyTag { Unlinkable, AnonNet, E2ee, Attested, Zdr, Standard }
+pub enum CloudPrivacyTag { AnonNet, E2ee, Attested, Zdr, Standard }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
 pub struct PrivacyTagMeta { pub id: CloudPrivacyTag, pub label: String, pub tooltip: String, pub light_hex: String, pub dark_hex: String }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
@@ -441,13 +444,16 @@ impl ProviderRegistry {
 
         for def in self.providers.values().filter(|d| d.id != "local") {
             let category = match def.protocol {
-                ProtocolFamily::ZkapiUnlinkable => "Anonymous & Unlinkable",
+                ProtocolFamily::ZkapiUnlinkable => "Anonymous Network",
                 ProtocolFamily::NearTeeE2ee
                 | ProtocolFamily::PhalaAciAttested
                 | ProtocolFamily::OrbioIncognitoV1
                 | ProtocolFamily::ChutesAttestedE2ee
                 | ProtocolFamily::BlackthornGpuMpcE2ee => "Encrypted & Attested",
                 ProtocolFamily::OpenGradientOhttp | ProtocolFamily::VeniceX402 | ProtocolFamily::SurplusX402 => "Zero-Retention & Oblivious",
+                _ if def.privacy_matrix.retention_policy.kind == RetentionPolicyKind::ZeroRetentionByModel => {
+                    "Zero-Retention & Oblivious"
+                }
                 _ => "Direct & Gateway",
             };
             let supports_tor = !matches!(def.tor_support, TorSupportPolicy::NotApplicable | TorSupportPolicy::BlockedByProvider);

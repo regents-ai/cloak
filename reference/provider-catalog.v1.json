@@ -102,7 +102,11 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://boundless.computer (Zero-data-retention inference; Tempo MPP removes API accounts, though wallet/channel remains linkable)", "checkedAt": "2026-12-22" },
+        "retentionPolicy": {
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
+          "checkedAt": "2026-12-22"
+        },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -154,7 +158,11 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "accountApiKey",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-22" },
+        "retentionPolicy": {
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
+          "checkedAt": "2026-12-22"
+        },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": { "accountBilled": { "meteringDelayNote": "Uses prepaid Boundless credits." } }
@@ -180,7 +188,11 @@
       "privacyMatrix": {
         "executionLocation": "directCloudHost",
         "accountLinkage": "singleWallet",
-        "retentionPolicy": { "kind": "zeroRetentionContract", "policySource": "https://regents.sh/docs/cloak/cloud/boundless", "checkedAt": "2026-12-22" },
+        "retentionPolicy": {
+          "kind": "zeroRetentionByModel",
+          "policySource": "https://inference.boundless.network/docs/zdr-privacy",
+          "checkedAt": "2026-12-22"
+        },
         "plaintextAccess": "servingHostOnly",
         "verificationStatus": "none",
         "paymentVisibility": "onchainWallet"
@@ -1119,11 +1131,16 @@
   ],
   "privacyTaxonomy": {
     "tags": [
-      { "id": "unlinkable", "label": "Unlinkable", "tooltip": "Cloak does not send a reusable account, API key, or wallet identity with each inference request.", "lightHex": "#CC79A7", "darkHex": "#E6A4D0" },
       { "id": "anonNet", "label": "Anon Net", "tooltip": "The inference endpoint does not directly learn your source IP because Cloak routes through Tor or an oblivious relay.", "lightHex": "#E69F00", "darkHex": "#F4B942" },
       { "id": "e2ee", "label": "E2EE", "tooltip": "Your prompt is encrypted on your device to the model-serving enclave, not merely protected by website TLS.", "lightHex": "#0072B2", "darkHex": "#56B4E9" },
       { "id": "attested", "label": "Attested", "tooltip": "Cloak locally verifies hardware-backed evidence binding the protected execution environment to the key it trusts.", "lightHex": "#009E73", "darkHex": "#35C49A" },
-      { "id": "zdr", "label": "ZDR", "tooltip": "This mode is configured not to retain prompt or response content after processing, blocking requests if unavailable.", "lightHex": "#D55E00", "darkHex": "#FF7A59" },
+      {
+        "id": "zdr",
+        "label": "ZDR",
+        "tooltip": "Zero data retention for prompts and replies on supported models. Billing records may remain.",
+        "lightHex": "#D55E00",
+        "darkHex": "#FF7A59"
+      },
       { "id": "standard", "label": "Standard", "tooltip": "Normal account or API inference over HTTPS; no stronger privacy property above is enforced by Cloak for this mode.", "lightHex": "#6B7280", "darkHex": "#AAB2BF" }
     ],
     "providers": [
@@ -1131,7 +1148,15 @@
         "providerId": "zkapi",
         "catalogIds": ["zkapi"],
         "modes": [
-          { "id": "anon", "label": "Anon Inference (Tor)", "baseEnforcedTags": ["unlinkable", "anonNet"], "upstreamTags": [], "torGate": "required", "runnableByDefault": true, "caveat": "One-time ZK credentials prevent account/wallet linkage over Tor, but do not encrypt prompts away from the upstream model host." }
+          {
+            "id": "anon",
+            "label": "Anon Inference (Tor)",
+            "baseEnforcedTags": ["anonNet"],
+            "upstreamTags": [],
+            "torGate": "required",
+            "runnableByDefault": true,
+            "caveat": "One-time proofs hide the account or wallet. The model host can still read the prompt."
+          }
         ]
       },
       {
@@ -1187,9 +1212,33 @@
         "providerId": "boundless",
         "catalogIds": ["tempo", "boundless_x402", "boundless_key"],
         "modes": [
-          { "id": "mpp", "label": "Tempo MPP (USDC.e)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Your Tempo wallet and payment channel can still link requests." },
-          { "id": "key", "label": "API key", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Boundless can link requests to your account." },
-          { "id": "x402", "label": "Base x402 (USDC)", "baseEnforcedTags": ["zdr"], "upstreamTags": [], "torGate": "tokenTor", "runnableByDefault": true, "caveat": "Zero-data-retention inference. Getting a quote shares the messages with Boundless, and payments are public on Base." }
+          {
+            "id": "mpp",
+            "label": "Tempo MPP (USDC.e)",
+            "baseEnforcedTags": ["zdr"],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "runnableByDefault": true,
+            "caveat": "ZDR depends on the model. Your Tempo wallet and channel can link requests."
+          },
+          {
+            "id": "key",
+            "label": "API key",
+            "baseEnforcedTags": ["zdr"],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "runnableByDefault": true,
+            "caveat": "ZDR depends on the model. Billing records stay linked to your account."
+          },
+          {
+            "id": "x402",
+            "label": "Base x402 (USDC)",
+            "baseEnforcedTags": ["zdr"],
+            "upstreamTags": [],
+            "torGate": "tokenTor",
+            "runnableByDefault": true,
+            "caveat": "Quotes share prompts. ZDR depends on the model. Public payments can link Base and Tempo wallets."
+          }
         ]
       },
       {

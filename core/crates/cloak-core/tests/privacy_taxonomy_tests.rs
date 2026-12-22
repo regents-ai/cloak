@@ -9,13 +9,13 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     let reg = ProviderRegistry::bundled();
     let mut ctx = RuntimePrivacyContext::default();
     let tax = reg.evaluate_taxonomy(&ctx);
-    assert_eq!(tax.tags.len(), 6);
-    assert_eq!(tax.providers.len(), 18);
+    assert_eq!(tax.tags.len(), 5);
+    assert_eq!(tax.providers.len(), 19);
     let modes_of = |id: &str| {
         tax.providers.iter().find(|p| p.provider_id == id).expect(id).modes.clone()
     };
 
-    // Standard is mutually exclusive with all 5 stronger tags within any single mode.
+    // Standard is mutually exclusive with all stronger tags within any single mode.
     for p in &tax.providers {
         for m in &p.modes {
             if m.enforced_tags.contains(&CloudPrivacyTag::Standard) {
@@ -56,7 +56,7 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
 
     // zkAPI: requires Tor running (not runnable when tor_running = false); never E2EE/Attested/ZDR.
     let zk = modes_of("zkapi");
-    assert!(!provider_matches_tags(&zk, &[CloudPrivacyTag::Unlinkable, CloudPrivacyTag::AnonNet]));
+    assert!(!provider_matches_tags(&zk, &[CloudPrivacyTag::AnonNet]));
     assert!(!provider_matches_tags(&zk, &[CloudPrivacyTag::E2ee]));
     assert!(!provider_matches_tags(&zk, &[CloudPrivacyTag::Zdr]));
 
@@ -74,9 +74,9 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     let bt = modes_of("blackthorn");
     assert!(provider_matches_tags(&bt, &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&bt, &[CloudPrivacyTag::Standard]));
-    assert!(!provider_matches_tags(&bt, &[CloudPrivacyTag::Unlinkable]));
+    assert!(!provider_matches_tags(&bt, &[CloudPrivacyTag::AnonNet]));
 
-    // Boundless enforces ZDR by default (zero-data-retention).
+    // Boundless offers ZDR on eligible models.
     let bl = modes_of("boundless");
     assert!(provider_matches_tags(&bl, &[CloudPrivacyTag::Zdr]));
     assert!(!provider_matches_tags(&bl, &[CloudPrivacyTag::Standard]));
@@ -106,7 +106,7 @@ fn mode_first_taxonomy_prevents_false_unions_and_upstream_leakage() {
     assert!(provider_matches_tags(&live_of("phala"), &[CloudPrivacyTag::Attested, CloudPrivacyTag::Zdr, CloudPrivacyTag::AnonNet]));
     assert!(provider_matches_tags(&live_of("venice"), &[CloudPrivacyTag::AnonNet, CloudPrivacyTag::Zdr]));
     if cfg!(target_os = "macos") {
-        assert!(provider_matches_tags(&live_of("zkapi"), &[CloudPrivacyTag::Unlinkable, CloudPrivacyTag::AnonNet]));
+        assert!(provider_matches_tags(&live_of("zkapi"), &[CloudPrivacyTag::AnonNet]));
     }
     ctx.chutes_e2ee_enabled = true;
     let chutes_e2ee = reg.evaluated_modes_for("chutes", &ctx);
@@ -145,7 +145,6 @@ fn chutes_https_and_zkapi_tor_and_platform_gates_hold() {
     ctx.tor_running = false;
     let zk_no_tor = reg.evaluated_modes_for("zkapi", &ctx);
     assert!(zk_no_tor.iter().all(|m| !m.runnable && m.enforced_tags.is_empty()));
-    assert!(!provider_matches_tags(&zk_no_tor, &[CloudPrivacyTag::Unlinkable]));
     assert!(!provider_matches_tags(&zk_no_tor, &[CloudPrivacyTag::AnonNet]));
 
     ctx.tor_running = true;
@@ -154,7 +153,7 @@ fn chutes_https_and_zkapi_tor_and_platform_gates_hold() {
     let platform_supported = zkapi_supported_on_platform(PlatformKind::current());
     assert_eq!(anon.runnable, platform_supported);
     if platform_supported {
-        assert_eq!(anon.enforced_tags, vec![CloudPrivacyTag::Unlinkable, CloudPrivacyTag::AnonNet]);
+        assert_eq!(anon.enforced_tags, vec![CloudPrivacyTag::AnonNet]);
         assert!(!provider_matches_tags(&zk_tor, &[CloudPrivacyTag::E2ee]));
         assert!(!provider_matches_tags(&zk_tor, &[CloudPrivacyTag::Standard]));
     } else {
