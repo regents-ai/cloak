@@ -1,17 +1,7 @@
 //! Linux KVM + pinned Firecracker networkless execution guest backend (`x86_64` / `aarch64`).
 //!
-//! Security & lifecycle invariants:
-//! - Launches Firecracker with `--no-api --config-file <cfg>` from an owner-only (`0o700`)
-//!   staging directory checked with `reject_symlink_path`.
-//! - Zero network devices (`network-interfaces` omitted), zero MMDS (`mmds-config` omitted),
-//!   zero block drives (`drives: []`), and a strict `512 MiB` RAM cap.
-//! - Single `virtio-vsock` device (`guest_cid = 3`) over a host Unix domain socket; connects with
-//!   the Firecracker `CONNECT 41370\n` -> `OK <host_port>\n` handshake without reading past `\n`.
-//! - Verifies the `firecracker` binary against `manifest.json` + `verify_sidecar_before_spawn`
-//!   immediately before launch; spawns via `storage::spawn_managed_child` (`setpgid(0, 0)`,
-//!   `PR_SET_NO_NEW_PRIVS`, `PR_SET_PDEATHSIG(SIGKILL)` from a process-lifetime spawner thread)
-//!   and attaches `ProcessJobObject` for process-group termination on cancel/timeout/drop.
-//! - Never invokes `/dev/kvm` or spawns processes when `cfg!(any(test, feature = "fixture-pilot"))`.
+//! Launches verified Firecracker with `--no-api --config-file`, zero NIC/MMDS/drives, 512 MiB cap,
+//! single `virtio-vsock` (`guest_cid = 3`), `spawn_managed_child` + `ProcessJobObject` cleanup.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -27,8 +17,6 @@ pub const MAX_UNIX_SOCKET_PATH_BYTES: usize = 100;
 const MAX_VSOCK_HANDSHAKE_LINE_BYTES: usize = 128;
 
 /// Builds a structurally networkless Firecracker `--config-file` JSON document.
-/// Omits `network-interfaces` and `mmds-config`, attaches zero block drives, caps RAM at
-/// `EXECUTION_GUEST_RAM_MIB` (512 MiB), and exposes only `virtio-vsock` and `entropy`.
 pub fn build_vm_config_json(kernel_path: &Path, initrd_path: &Path, uds_path: &Path) -> Value {
     json!({
         "boot-source": {
@@ -63,18 +51,18 @@ pub fn check_uds_path_len(uds_path: &Path) -> Result<(), String> {
 /// Validates a single Firecracker host->guest vsock reply line (`OK <nonzero_u32_port>\n`).
 pub fn validate_vsock_connect_reply(line: &[u8]) -> Result<u32, String> {
     let text = std::str::from_utf8(line)
-        .map_err(|_| "Firecracker vsock handshake returned non-UTF-8 bytes.".to_owned())?;
+        .map_err(|_| "Firecracker vsock handshake returned non-UTF-8 bytes.")?;
     let trimmed = text.strip_suffix('\n').unwrap_or(text);
     let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
     let port_str = trimmed
         .strip_prefix("OK ")
-        .ok_or_else(|| "Firecracker vsock handshake rejected connection.".to_owned())?;
-    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Firecracker vsock handshake returned an invalid host port.".into());
-    }
+        .ok_or("Firecracker vsock handshake rejected connection.")?;
     let port = port_str
-        .parse::<u32>()
-        .map_err(|_| "Firecracker vsock handshake returned an invalid host port.".to_owned())?;
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| port_str.parse::<u32>().ok())
+        .flatten()
+        .ok_or("Firecracker vsock handshake returned an invalid host port.")?;
     if port == 0 {
         return Err("Firecracker vsock handshake returned port 0.".into());
     }
@@ -115,13 +103,11 @@ mod imp {
     use tokio::net::UnixStream;
 
     use super::{build_vm_config_json, check_uds_path_len, read_vsock_ok_line};
-    use crate::domains::workspace_agent::execution_guest::manifest::{
-        resolve_non_symlink_path, verify_helper_binary_strict,
-    };
+    use crate::domains::workspace_agent::execution_guest::manifest::resolve_non_symlink_path;
     use crate::domains::workspace_agent::execution_guest::{
         CheckReceipt, EXECUTION_GUEST_VSOCK_PORT, GuestExchangeCtx, GuestJob, PreparedGuestImage,
         ProbePrereqKind, ResolvedHostLauncher, exchange_guest_frames, prepare_owner_only_dir,
-        run_with_guest_timeout, write_staged_owner_only,
+        run_with_guest_timeout,
     };
 
     const VSOCK_CONNECT_DEADLINE: Duration = Duration::from_secs(12);
@@ -141,8 +127,7 @@ mod imp {
         if meta.file_type().is_symlink() || !meta.file_type().is_char_device() {
             return ProbePrereqKind::KvmSymlinkOrError;
         }
-        let rc = unsafe { libc::access(c"/dev/kvm".as_ptr(), libc::R_OK | libc::W_OK) };
-        if rc == 0 {
+        if unsafe { libc::access(c"/dev/kvm".as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
             return ProbePrereqKind::None;
         }
         match std::io::Error::last_os_error().raw_os_error() {
@@ -172,6 +157,11 @@ mod imp {
     }
 
     impl ManagedFirecracker {
+        fn kill_now(&mut self) {
+            self.job.terminate_all();
+            let _ = self.child.kill();
+        }
+
         fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
             if self.reaped {
                 return Ok(None);
@@ -207,8 +197,7 @@ mod imp {
             if self.reaped {
                 return Ok(());
             }
-            self.job.terminate_all();
-            let _ = self.child.kill();
+            self.kill_now();
             self.wait_exit_within(Duration::from_secs(2))
                 .await?
                 .map(|_| ())
@@ -219,8 +208,7 @@ mod imp {
     impl Drop for ManagedFirecracker {
         fn drop(&mut self) {
             if !self.reaped {
-                self.job.terminate_all();
-                let _ = self.child.kill();
+                self.kill_now();
                 let _ = self.child.try_wait();
             }
         }
@@ -228,11 +216,9 @@ mod imp {
 
     fn create_owner_only_runtime_dir() -> Result<tempfile::TempDir, String> {
         let base = storage::default_runtime_dir();
-        if storage::reject_symlink_path(&base).is_ok()
-            && storage::make_owner_only_dir(&base).is_ok()
+        if prepare_owner_only_dir(&base, "runtime dir").is_ok()
             && let Ok(dir) = tempfile::Builder::new().prefix("eg-").tempdir_in(&base)
-            && storage::reject_symlink_path(dir.path()).is_ok()
-            && storage::make_owner_only_dir(dir.path()).is_ok()
+            && prepare_owner_only_dir(dir.path(), "Firecracker runtime dir").is_ok()
             && check_uds_path_len(&dir.path().join("v.sock")).is_ok()
         {
             return Ok(dir);
@@ -252,71 +238,42 @@ mod imp {
     ) -> Result<UnixStream, String> {
         let deadline = Instant::now() + VSOCK_CONNECT_DEADLINE;
         let connect_cmd = format!("CONNECT {EXECUTION_GUEST_VSOCK_PORT}\n");
-        loop {
+        let check_alive = |vm: &mut ManagedFirecracker| -> Result<(), String> {
             if let Some(status) = vm.try_wait()? {
                 return Err(format!(
                     "Firecracker exited before the isolated guest opened vsock ({status})."
                 ));
             }
+            Ok(())
+        };
+        loop {
+            check_alive(vm)?;
             storage::reject_symlink_path(uds_path)
                 .map_err(|e| format!("Refused symlink at Firecracker vsock path: {e}"))?;
             let attempt = async {
                 let mut stream = UnixStream::connect(uds_path)
                     .await
-                    .map_err(|e| format!("connect failed: {e}"))?;
+                    .map_err(|e| e.to_string())?;
                 stream
                     .write_all(connect_cmd.as_bytes())
                     .await
-                    .map_err(|e| format!("write CONNECT failed: {e}"))?;
-                stream
-                    .flush()
-                    .await
-                    .map_err(|e| format!("flush CONNECT failed: {e}"))?;
-                let _host_port = read_vsock_ok_line(&mut stream).await?;
+                    .map_err(|e| e.to_string())?;
+                stream.flush().await.map_err(|e| e.to_string())?;
+                read_vsock_ok_line(&mut stream).await?;
                 Ok::<UnixStream, String>(stream)
             };
-            match tokio::time::timeout(VSOCK_ATTEMPT_TIMEOUT, attempt).await {
-                Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(_)) | Err(_) => {
-                    if let Some(status) = vm.try_wait()? {
-                        return Err(format!(
-                            "Firecracker exited before the isolated guest opened vsock ({status})."
-                        ));
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(concat!(
-                            "Could not connect to the Firecracker Linux guest over vsock. ",
-                            "No result was recorded."
-                        )
-                        .into());
-                    }
-                    tokio::time::sleep(VSOCK_RETRY_INTERVAL).await;
-                }
+            if let Ok(Ok(stream)) = tokio::time::timeout(VSOCK_ATTEMPT_TIMEOUT, attempt).await {
+                return Ok(stream);
             }
+            check_alive(vm)?;
+            if Instant::now() >= deadline {
+                return Err(
+                    "Could not connect to the Firecracker Linux guest over vsock. No result was recorded."
+                        .into(),
+                );
+            }
+            tokio::time::sleep(VSOCK_RETRY_INTERVAL).await;
         }
-    }
-
-    async fn run_session(
-        vm: &mut ManagedFirecracker,
-        uds_path: &Path,
-        job: GuestJob,
-        image_digest: &str,
-        stage_label: &str,
-        on_step: &(dyn Fn(String) + Send + Sync),
-    ) -> Result<CheckReceipt, String> {
-        let stream = connect_vsock_with_retry(vm, uds_path).await?;
-        let (mut reader, mut writer) = stream.into_split();
-        let ctx = GuestExchangeCtx {
-            image_digest,
-            stage_label,
-            on_step,
-            shutdown_after_send: false,
-        };
-        let receipt = exchange_guest_frames(&mut reader, &mut writer, job, &ctx).await?;
-        drop(writer);
-        drop(reader);
-        on_step("Closing isolated Linux".into());
-        Ok(receipt)
     }
 
     pub(in crate::domains::workspace_agent::execution_guest) async fn execute_guest(
@@ -327,30 +284,25 @@ mod imp {
         cancel_rx: &smol::channel::Receiver<()>,
         on_step: &(dyn Fn(String) + Send + Sync),
     ) -> Result<Option<CheckReceipt>, String> {
-        let (firecracker, manifest_path) = (&launcher.binary, &launcher.manifest_path);
-        if cfg!(any(test, feature = "fixture-pilot")) {
-            return Err(
-                "Firecracker execution is disabled in fixture-pilot / test builds. No command ran."
-                    .into(),
-            );
-        }
-        verify_helper_binary_strict(firecracker, manifest_path, "Firecracker VMM")?;
-        if probe_kvm() != ProbePrereqKind::None {
-            return Err("/dev/kvm is not accessible for read/write. No command ran.".into());
-        }
-
+        launcher.ensure_live_ready(
+            "Firecracker",
+            probe_kvm() == ProbePrereqKind::None,
+            "/dev/kvm is not accessible for read/write. No command ran.",
+        )?;
         let runtime_dir = create_owner_only_runtime_dir()?;
         let uds_path = runtime_dir.path().join("v.sock");
-        let cfg_path = runtime_dir.path().join("vm-config.json");
-        let cfg_bytes = serde_json::to_vec(&build_vm_config_json(
-            &image.kernel_path(),
-            &image.initrd_path(),
-            &uds_path,
-        ))
-        .map_err(|e| format!("Could not serialize Firecracker config: {e}"))?;
-        write_staged_owner_only(&cfg_path, &cfg_bytes, "Firecracker config file")?;
+        let cfg_path = ResolvedHostLauncher::stage_config_json(
+            runtime_dir.path(),
+            "vm-config.json",
+            &build_vm_config_json(
+                &image.workdir().join(image.kernel_file_name()),
+                &image.workdir().join("initrd"),
+                &uds_path,
+            ),
+            "Firecracker config",
+        )?;
 
-        let mut cmd = Command::new(firecracker);
+        let mut cmd = Command::new(&launcher.binary);
         cmd.current_dir(runtime_dir.path())
             .env_clear()
             .args(["--no-api", "--config-file"])
@@ -375,19 +327,21 @@ mod imp {
             return Err(format!("Could not bind Firecracker process guard: {e}"));
         }
 
-        let result = run_with_guest_timeout(
-            cancel_rx,
-            run_session(
-                &mut vm,
-                &uds_path,
-                job,
-                image.image_digest(),
+        let result = run_with_guest_timeout(cancel_rx, async {
+            let stream = connect_vsock_with_retry(&mut vm, &uds_path).await?;
+            let (mut reader, mut writer) = stream.into_split();
+            let ctx = GuestExchangeCtx {
+                image_digest: &image.digest,
                 stage_label,
                 on_step,
-            ),
-        )
+                shutdown_after_send: false,
+            };
+            let receipt = exchange_guest_frames(&mut reader, &mut writer, job, &ctx).await?;
+            drop((writer, reader));
+            on_step("Closing isolated Linux".into());
+            Ok(receipt)
+        })
         .await;
-        // A guest may halt without exiting the VMM on x86_64. Check exit even with a receipt.
         if let Ok(Some(receipt)) = &result
             && let Some(status) = vm.wait_exit_within(GUEST_SHUTDOWN_GRACE).await?
             && !status.success()
