@@ -797,14 +797,55 @@ fn start_of_local_day(dt: DateTime<Utc>) -> DateTime<Utc> { dt.date_naive().and_
     pub generated_at: DateTime<Utc>, pub total_requests: usize, pub reported_count: usize, pub estimated_count: usize, pub unresolved_count: usize, pub diem_credits_micro_usd: u64,
     pub account_credits_usd_micro_usd: u64, pub wallet_stablecoin_micro_usd: u64, pub total_compute_micro_usd: u64, pub provider_breakdowns: Vec<CloudSpendProviderBreakdown>,
     pub receipts: Vec<SpendReceipt>, }
-fn normalize_provider_id(raw: &str) -> String { let lower = raw.trim().to_lowercase(); if lower.contains("venice") { "venice".into() }
-    else if lower.contains("boundless") || lower.contains("tempo") { "boundless".into() } else if lower.contains("near") { "near".into() }
-    else if lower.contains("zkapi") || lower.contains("anon") { "zkapi".into() } else if lower.contains("prime") { "prime_inference".into() }
-    else if lower.contains("openrouter") { "openrouter".into() } else if lower.contains("engy") { "engy".into() } else if lower.contains("deepinfra") { "deepinfra".into() }
-    else if lower.contains("akash") { "akashml".into() } else if lower.contains("malibu") { "malibu".into() } else if lower.contains("chutes") { "chutes".into() } else { lower } }
-fn display_provider_name(provider_id: &str) -> String { match provider_id { "venice" => "Venice", "boundless" => "Boundless", "near" => "NEAR AI", "zkapi" => "Anon Inference",
-        "prime_inference" => "Prime Inference", "openrouter" => "OpenRouter", "engy" => "Engy (SN53)",
-        "deepinfra" => "DeepInfra", "akashml" => "AkashML", "malibu" => "Malibu", "chutes" => "Chutes (SN64)", "phala" => "Phala", other => other, }.into() }
+fn normalize_provider_id(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    if lower.contains("venice") {
+        "venice".into()
+    } else if lower.contains("boundless") || lower.contains("tempo") {
+        "boundless".into()
+    } else if lower.contains("near") {
+        "near".into()
+    } else if lower.contains("zkapi") || lower.contains("anon") {
+        "zkapi".into()
+    } else if lower.contains("prime") {
+        "prime_inference".into()
+    } else if lower.contains("openrouter") {
+        "openrouter".into()
+    } else if lower.contains("engy") {
+        "engy".into()
+    } else if lower.contains("deepinfra") {
+        "deepinfra".into()
+    } else if lower.contains("akash") {
+        "akashml".into()
+    } else if lower.contains("dolphin") || lower.contains("dphn") {
+        "dolphin".into()
+    } else if lower.contains("malibu") {
+        "malibu".into()
+    } else if lower.contains("chutes") {
+        "chutes".into()
+    } else {
+        lower
+    }
+}
+fn display_provider_name(provider_id: &str) -> String {
+    match provider_id {
+        "venice" => "Venice",
+        "boundless" => "Boundless",
+        "near" => "NEAR AI",
+        "zkapi" => "Anon Inference",
+        "prime_inference" => "Prime Inference",
+        "openrouter" => "OpenRouter",
+        "engy" => "Engy (SN53)",
+        "deepinfra" => "DeepInfra",
+        "akashml" => "AkashML",
+        "dolphin" => "Dolphin",
+        "malibu" => "Malibu",
+        "chutes" => "Chutes (SN64)",
+        "phala" => "Phala",
+        other => other,
+    }
+    .into()
+}
 pub fn summarize_spend_receipts(receipts: &[SpendReceipt], timeframe: &str, provider_filter: &str, now: DateTime<Utc>) -> CloudSpendSummary { let cutoff = match timeframe {
         "today" => Some(start_of_local_day(now)), "7d" | "sevenDays" => Some(now - chrono::Duration::days(7)), "30d" | "thirtyDays" => Some(now - chrono::Duration::days(30)),
         _ => None, }; let filter_norm = provider_filter.trim().to_lowercase(); let mut filtered: Vec<SpendReceipt> = receipts.iter()

@@ -284,6 +284,7 @@ impl PrimeModelProfile {
             DoorRoute::BoundlessKey => Some("boundless_key"),
             DoorRoute::Engy => Some("engy"), DoorRoute::DeepInfra => Some("deepinfra"),
             DoorRoute::AkashMl => Some("akashml"),
+            DoorRoute::Dolphin => Some("dolphin"),
             DoorRoute::Malibu => Some("malibu"),
             DoorRoute::Gray => Some("gray"),
             DoorRoute::Antseed => Some("antseed"),

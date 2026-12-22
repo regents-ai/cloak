@@ -32,13 +32,16 @@ pub use providers::{
     AKASHML_API_BASE, AkashMlHooks, BOUNDLESS_KEY_API_BASE, BoundlessKeyHooks,
     BoundlessX402Client, BoundlessX402Outcome, CHUTES_API_BASE, CHUTES_STANDARD_HTTPS_WARNING,
     CHUTES_WINDOWS_UNSUPPORTED_NOTE, ChutesStandardHttpsHooks, DEEPINFRA_API_BASE,
-    DeepInfraHooks, ENGY_API_BASE, EngyHooks, MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks,
+    DOLPHIN_API_BASE, DOLPHIN_DEFAULT_MODEL, DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL,
+    DeepInfraHooks, DolphinHooks, DolphinModelMetric, DolphinPoolStats, ENGY_API_BASE, EngyHooks,
+    MALIBU_API_BASE, MALIBU_DEFAULT_MODEL, MalibuHooks,
     OPENROUTER_API_BASE, OPENROUTER_AUTH_URL, OpenRouterHooks, OpenRouterPkceSession,
     OpenRouterZdrStatus, PearlHooks, PreparedCompatRequest, PrimeHooks, ReviewedBoundlessQuote,
     TOPLOC_UNVERIFIED_NOTE, boundless_base_network, compat_complete, compat_list_models,
     compat_postprocess, compat_postprocess_with_evidence, compat_prepare_request, compat_stream,
     ensure_prompt_cache_prefix_stable, exchange_and_inspect_pkce_key, extract_toploc_evidence,
-    normalize_boundless_x402_body, parse_openrouter_key_info,
+    normalize_boundless_x402_body, parse_dolphin_models_metrics, parse_dolphin_pool_stats,
+    parse_openrouter_key_info,
 };
 pub use serving_router::{
     AdaptiveConcurrencyController, RouteSelection, ServingRouter, ThermalLevel, WorkerDescriptor,

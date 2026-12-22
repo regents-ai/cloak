@@ -401,6 +401,10 @@ route_catalog! {
         | "Transient inputs with up to 30-day error-log retention exception."
         | ["Standard"]
         | [("akashml:meta-llama/Llama-3.3-70B-Instruct", "Llama 3.3 70B (AkashML)", 131, 200, 600)];
+    "dolphin" / "Private Cloud" => "Dolphin" | "Lighthouse Pool" | "lighthouse.dphn.ai"
+        | "Decentralized GPU pool via Lighthouse; hardware faults fall back to OpenRouter ZDR."
+        | ["Standard"]
+        | [("dolphin:deepseek-ai/DeepSeek-V4.1-Flash", "DeepSeek V4.1 Flash (Dolphin)", 1_048, 100, 450)];
     "chutes" / "Private Cloud" => "Chutes (SN64)" | "Standard HTTPS" | "llm.chutes.ai"
         | "Standard HTTPS active; gateway sees routing & billing metadata."
         | ["Standard"]

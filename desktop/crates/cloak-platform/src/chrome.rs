@@ -260,6 +260,7 @@ sub_route_enum! {
         Engy => "engy" | ["sn53"],
         DeepInfra => "deepinfra" | ["deep-infra"],
         AkashMl => "akashml" | ["akash-ml", "akash"],
+        Dolphin => "dolphin" | ["dphn", "dolphin-network", "dolphin_network"],
         Malibu => "malibu",
         Chutes => "chutes" | ["sn64"],
         Orbio => "orbio" | ["orbio_incognito", "orbio_gateway", "orbio-incognito", "orbio-gateway"],

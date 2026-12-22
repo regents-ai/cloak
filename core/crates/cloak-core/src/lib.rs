@@ -46,6 +46,7 @@ pub mod credentials;
 pub mod darkbloom_host;
 pub mod darkbloom_mcp;
 pub mod diagnostics;
+pub mod dolphin;
 pub mod encrypted_kv_cache;
 pub mod external_mcp;
 pub mod firewall;
@@ -305,6 +306,11 @@ pub use benchmarks::{
     score_tool_call_response, sign_payload, sign_payload_at_key_path, sign_payload_with_key,
     submission_endpoint_url, submit_envelope, submit_envelope_with_agent, suite_request_bodies,
     validate_payload, validate_strict_json_object, verify_envelope,
+};
+pub use dolphin::{
+    DOLPHIN_API_BASE, DOLPHIN_DEFAULT_MODEL, DOLPHIN_METRICS_MODELS_URL, DOLPHIN_METRICS_STATS_URL,
+    DolphinModelMetric, DolphinPoolStats, format_dolphin_pool_detail, parse_dolphin_models_metrics,
+    parse_dolphin_pool_stats,
 };
 pub use gray::{
     GRAY_ACTIVITY_CONSOLE_URL, GRAY_ANTHROPIC_BASE, GRAY_API_BASE, GRAY_API_ORIGIN,

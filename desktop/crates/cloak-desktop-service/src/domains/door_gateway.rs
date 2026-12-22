@@ -2577,9 +2577,7 @@ impl DesktopService {
         policy.daily_limit_micro_usd = limits.daily_limit_micro_usd;
         policy.monthly_limit_micro_usd = limits.monthly_limit_micro_usd;
         policy.per_request_limit_micro_usd = limits.per_request_limit_micro_usd;
-        let result = rt
-            .door_state
-            .edit_file_app(app_id, revision, Some(policy));
+        let result = rt.door_state.edit_file_app(app_id, revision, Some(policy));
         let mut g = self.lock_inner();
         g.broadcast_current(ServiceEventKind::ConnectedAppsChanged);
         if result.is_ok() {
@@ -2645,8 +2643,7 @@ impl DesktopService {
             .cloned()
             .collect();
         let retained_count = events.len();
-        let default_transport =
-            cloak_door::effective_transport_for_route(&cfg, cfg.default_route);
+        let default_transport = cloak_door::effective_transport_for_route(&cfg, cfg.default_route);
         Ok(DoorRoutingMapSnapshot {
             events,
             blocked_events,

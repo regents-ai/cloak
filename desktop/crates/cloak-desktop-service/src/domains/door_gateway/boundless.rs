@@ -650,6 +650,8 @@ fn normalize_cloud_provider_id(raw: &str) -> String {
         "deepinfra".into()
     } else if low.contains("akash") {
         "akashml".into()
+    } else if low.contains("dolphin") || low.contains("dphn") {
+        "dolphin".into()
     } else if low.contains("malibu") {
         "malibu".into()
     } else if low.contains("chutes") {
@@ -685,6 +687,7 @@ fn cloud_provider_display_name(provider_id: &str) -> String {
         "engy" => "Engy",
         "deepinfra" => "DeepInfra",
         "akashml" => "AkashML",
+        "dolphin" => "Dolphin",
         "malibu" => "Malibu",
         "chutes" => "Chutes",
         "phala" => "Phala",

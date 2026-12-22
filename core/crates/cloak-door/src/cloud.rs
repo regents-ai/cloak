@@ -1217,7 +1217,7 @@ impl CompositeUpstreamAdapter {
         use DoorRoute::*;
         matches!(
             route,
-            PrimeInference | BoundlessKey | OpenRouter | Engy | DeepInfra | AkashMl
+            PrimeInference | BoundlessKey | OpenRouter | Engy | DeepInfra | AkashMl | Dolphin
                 | Malibu | Antseed | Chutes | OrbioGateway | Pearl | Blackthorn | Gray
         )
     }

@@ -6,10 +6,10 @@ use cloak_core::{DoorRoute, SecurityProfile, SmartPrivatePreset};
 use serde::{Deserialize, Serialize};
 use crate::decisions::{DecisionEngine, SmartRouteDecision};
 
-const EXTENDED_ROUTES: [DoorRoute; 10] = [
+const EXTENDED_ROUTES: [DoorRoute; 11] = [
     DoorRoute::Surplus, DoorRoute::PrimeInference, DoorRoute::OpenRouter, DoorRoute::Engy,
-    DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Malibu, DoorRoute::Gray,
-    DoorRoute::Chutes, DoorRoute::Phala,
+    DoorRoute::DeepInfra, DoorRoute::AkashMl, DoorRoute::Dolphin, DoorRoute::Malibu,
+    DoorRoute::Gray, DoorRoute::Chutes, DoorRoute::Phala,
 ];
 
 const fn core_preset_order(preset: SmartPrivatePreset) -> [DoorRoute; 4] {

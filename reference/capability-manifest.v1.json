@@ -30,10 +30,10 @@
   "providerSummary": {
     "catalogSchemaVersion": 1,
     "catalogRevision": "2026-12-09.1",
-    "totalRouteDefinitions": 24,
+    "totalRouteDefinitions": 25,
     "localRouteCount": 1,
-    "cloudRouteCount": 23,
-    "cloudProviderGroupCount": 22,
+    "cloudRouteCount": 24,
+    "cloudProviderGroupCount": 23,
     "cloudProviderGroups": [
       "akashml",
       "antseed",
@@ -42,6 +42,7 @@
       "boundless_x402",
       "chutes",
       "deepinfra",
+      "dolphin",
       "engy",
       "gray",
       "malibu",
@@ -570,11 +571,11 @@
           "core/crates/cloak-door/src/server.rs",
           "windows/src/views/ChatView.tsx"
         ],
-        "liveFilesSha256": "sha256:08d98bdbb3aa10b76cb98ae80308342fb5aacef17ac9f2a2e32c92ca37d73762",
+        "liveFilesSha256": "sha256:3d1af3d37ba4a06da66ce229b5933705de5e03df1ab81934d9c471b8f09fe9cb",
         "platforms": {
           "rust_core": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:08d98bdbb3aa10b76cb98ae80308342fb5aacef17ac9f2a2e32c92ca37d73762",
+            "expectedFilesSha256": "sha256:3d1af3d37ba4a06da66ce229b5933705de5e03df1ab81934d9c471b8f09fe9cb",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -582,7 +583,7 @@
           },
           "macos": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:08d98bdbb3aa10b76cb98ae80308342fb5aacef17ac9f2a2e32c92ca37d73762",
+            "expectedFilesSha256": "sha256:3d1af3d37ba4a06da66ce229b5933705de5e03df1ab81934d9c471b8f09fe9cb",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -590,7 +591,7 @@
           },
           "windows": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:08d98bdbb3aa10b76cb98ae80308342fb5aacef17ac9f2a2e32c92ca37d73762",
+            "expectedFilesSha256": "sha256:3d1af3d37ba4a06da66ce229b5933705de5e03df1ab81934d9c471b8f09fe9cb",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -598,7 +599,7 @@
           },
           "linux": {
             "status": "awaiting_behavioral_verification",
-            "expectedFilesSha256": "sha256:08d98bdbb3aa10b76cb98ae80308342fb5aacef17ac9f2a2e32c92ca37d73762",
+            "expectedFilesSha256": "sha256:3d1af3d37ba4a06da66ce229b5933705de5e03df1ab81934d9c471b8f09fe9cb",
             "command": null,
             "suite": null,
             "configuration": null,
@@ -1163,6 +1164,25 @@
       "executionLocation": "routedGatewayAndHost",
       "accountLinkage": "accountApiKey",
       "retentionKind": "zeroRetentionContract",
+      "cancellationSemantics": "streamAbortBestEffort",
+      "supportedPlatforms": {
+        "macos": true,
+        "linux": true,
+        "windows": true
+      }
+    },
+    {
+      "id": "dolphin",
+      "displayName": "Dolphin",
+      "doorRoute": "dolphin",
+      "protocol": "openAiCompat",
+      "requiredProfile": "privateCloud",
+      "torSupport": "optInExperimental",
+      "plaintextAccess": "gatewayAndServingHost",
+      "verificationStatus": "none",
+      "executionLocation": "routedGatewayAndHost",
+      "accountLinkage": "accountApiKey",
+      "retentionKind": "providerStandard",
       "cancellationSemantics": "streamAbortBestEffort",
       "supportedPlatforms": {
         "macos": true,

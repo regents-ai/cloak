@@ -141,6 +141,11 @@ impl Parity070State {
             DoorRoute::Engy => ("Engy (SN53) account credits", Some(if cfg.engy_require_zdr { "ZDR required (blocks if unavailable)" } else { "Standard Engy worker pool" }.into()), false),
             DoorRoute::DeepInfra => ("DeepInfra direct account", Some("Direct serving host (no gateway)".into()), false),
             DoorRoute::AkashMl => ("AkashML direct account", Some("Transient with up to 30-day error-log exception".into()), false),
+            DoorRoute::Dolphin => (
+                "Dolphin USD credits",
+                Some("Lighthouse GPU pool; hardware faults fall back to OpenRouter ZDR".into()),
+                false,
+            ),
             DoorRoute::Malibu => ("Malibu API key (1M free tokens/day)", Some("Apple Silicon pool; hosts see plaintext, no compute integrity proofs".into()), false),
             DoorRoute::Antseed => (
                 "Antseed Base USDC buyer deposit",

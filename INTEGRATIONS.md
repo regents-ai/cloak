@@ -119,6 +119,14 @@ Repository references: [README.md](README.md), [docs/tech-stack.md](docs/tech-st
 - **Watch for:** Credential/proof compatibility; deposit and recovery rules; expiry changes; model/API availability; security notices; improvements to setup and payment recovery.
 - **Boundary:** Keep payment unlinkability separate from prompt-content, history, and timing correlation. A monitoring run never funds, withdraws, or exercises a paid request.
 
+### Dolphin Network
+- **ID:** `dolphin`
+- **Status:** Active (`v0.12.0` GPUI — 3-OS parity across macOS, Windows, and Linux via shared `cloak-core`, `cloak-door`, and GPUI Cloud detail view)
+- **User benefit:** Route OpenAI-compatible inference across Dolphin's decentralized Lighthouse GPU pool (`deepseek-ai/DeepSeek-V4.1-Flash` at 1M context) behind Cloak's Privacy Shield, local spend caps, and Multi-Tier Cloud Waterfall, paired with live keyless pool telemetry and pricing from `api.dphn.ai`.
+- **Cloak baseline:** Shipped across `core/crates/cloak-core/src/dolphin.rs`, `core/crates/cloak-door/src/providers/dolphin.rs` (`DoorRoute::Dolphin`, `https://lighthouse.dphn.ai/run/text-v/v1`), `reference/provider-catalog.v1.json` (`dolphin`), and GPUI `Cloud → Dolphin` (`desktop/crates/cloak-desktop/src/spheres/cloud/`). Enforces strict `402` credit-exhaustion refusal (`dolphin_insufficient_credits`), `429 Retry-After` Waterfall cooldowns, and Tor-aware live pool/pricing probes against `https://api.dphn.ai/metrics/network/{models,stats}`.
+- **Primary sources:** [Dolphin Network API docs](https://dphn.ai/docs/dphn-api), [Live model pricing API](https://api.dphn.ai/metrics/network/models), [Live network stats API](https://api.dphn.ai/metrics/network/stats), [Dolphin Network overview](https://dphn.ai/network), [`dphnAI/sonar`](https://github.com/dphnAI/sonar).
+- **Boundary:** Lighthouse and community GPU workers see prompt plaintext over HTTPS, server-side logprobs validation is not verified locally by Cloak, and hardware faults can fall back to OpenRouter ZDR providers (`dphn.ai/docs/dphn-api`). Account API keys are provisioned by the user at `https://app.dphn.ai` (external browser only; never scraped) and stay restricted to the **All modes** (`PrivateCloud`) security profile.
+
 ### Tinfoil
 - **ID:** `tinfoil`
 - **Status:** Planned

@@ -50,6 +50,7 @@ pub enum DoorRoute {
     Pearl,
     Blackthorn,
     Gray,
+    Dolphin,
 }
 
 type RouteMeta = (
@@ -71,13 +72,13 @@ const LOCAL_PROVIDER: (&str, &str) = match PlatformKind::current() {
 };
 
 impl DoorRoute {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Local, Self::Near, Self::Venice, Self::Tempo, Self::Surplus,
         Self::BoundlessX402, Self::BoundlessKey, Self::Zkapi,
         Self::PrimeInference, Self::OpenRouter, Self::Engy, Self::DeepInfra, Self::AkashMl, Self::Malibu, Self::Antseed, Self::Chutes,
         Self::OrbioIncognito, Self::OrbioGateway,
         Self::OpenGradientPrivate, Self::OpenGradientVerified, Self::Phala, Self::Pearl,
-        Self::Blackthorn, Self::Gray,
+        Self::Blackthorn, Self::Gray, Self::Dolphin,
     ];
 
     /// Parses any canonical route slug (`as_str`) or documented CLI alias into a [`DoorRoute`].
@@ -98,6 +99,7 @@ impl DoorRoute {
             "opengradient" => Some(Self::OpenGradientPrivate),
             "arcium" | "arcium_blackthorn" => Some(Self::Blackthorn),
             "gray_ai" | "grayai" | "megaeth_gray" => Some(Self::Gray),
+            "dphn" | "dolphin_network" | "dolphin_ai" => Some(Self::Dolphin),
             _ => None,
         }
     }
@@ -159,6 +161,10 @@ impl DoorRoute {
             Self::AkashMl => (
                 "akashml", "AkashML", "AkashML", "AkashML · Managed Direct Key", "AkashML", "api.akashml.com", true,
                 "AkashML API key", "Billed to your managed AkashML credits (no AKT wallet required).",
+            ),
+            Self::Dolphin => (
+                "dolphin", "Dolphin", "Dolphin", "Dolphin · Decentralized Inference Pool", "Dolphin", "lighthouse.dphn.ai", true,
+                "Dolphin API key", "Prepaid Dolphin USD credits at app.dphn.ai (HTTP 402 when exhausted).",
             ),
             Self::Malibu => (
                 "malibu", "Malibu", "Malibu", "Malibu · Apple Silicon Pool", "Malibu", "api.malibu.tech", true,
@@ -333,7 +339,8 @@ impl SecurityProfile {
             | DoorRoute::Phala
             | DoorRoute::Pearl
             | DoorRoute::Blackthorn
-            | DoorRoute::Gray => {
+            | DoorRoute::Gray
+            | DoorRoute::Dolphin => {
                 self.allows_token_inference()
             }
         }
