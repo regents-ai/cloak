@@ -475,15 +475,26 @@ impl WorkWorkbenchView {
 
     fn import_join(&mut self, raw: &str, name: Option<String>, cx: &mut Cx) {
         let res = self.service.antseed_colony_import_join(raw).map(|p| {
+            let svc = p.service.trim();
             name.map_or_else(
                 || {
+                    let tag = if svc.is_empty() {
+                        "pool ready (pick model)"
+                    } else {
+                        svc
+                    };
                     format!(
-                        "Imported Colony join plan ({} · {}).",
-                        p.service,
+                        "Imported Colony join plan ({tag} · {}).",
                         ColonyPlan::normalized_pool_url(&p.pool)
                     )
                 },
-                |n| format!("Imported {n} (service: {}).", p.service),
+                |n| {
+                    if svc.is_empty() {
+                        format!("Imported {n}. Select a pool service or local model next.")
+                    } else {
+                        format!("Imported {n} (service: {svc}).")
+                    }
+                },
             )
         });
         self.apply_colony_plan_result(res, cx);
@@ -518,7 +529,7 @@ impl WorkWorkbenchView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Select Antseed Colony Join (.command) file".into()),
+            prompt: Some("Select Antseed Colony Join (.command or .zip) file".into()),
         });
         let slot = &mut self.local.antseed_cockpit.join_picker_slot;
         slot.busy = true;

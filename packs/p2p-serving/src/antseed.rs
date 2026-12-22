@@ -318,8 +318,12 @@ pub fn format_colony_session_fields(s: &AntseedColonySessionRecord) -> (String, 
 }
 
 pub fn read_colony_join_file(path: &Path) -> Result<(String, String), String> {
-    let Some(bytes) = read_bounded_regular_file_if_present(path, 64 * 1024, "colony-join-file")
-        .map_err(|e| format!("Could not read Join file: {e}"))?
+    let Some(bytes) = read_bounded_regular_file_if_present(
+        path,
+        cloak_core::colony_e2e::COLONY_MAX_JOIN_ARCHIVE_BYTES as u64,
+        "colony-join-file",
+    )
+    .map_err(|e| format!("Could not read Join file: {e}"))?
     else {
         return Err("Selected Join file no longer exists.".into());
     };
@@ -327,7 +331,8 @@ pub fn read_colony_join_file(path: &Path) -> Result<(String, String), String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Join file".into());
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), name))
+    let text = cloak_core::colony_e2e::read_join_text_from_bytes(&bytes)?;
+    Ok((text, name))
 }
 
 /// Checks whether the local Malibu owner-only control Unix socket is alive and strictly owned

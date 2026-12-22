@@ -393,7 +393,7 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
                 non_empty(&pl.local_base_url, "no loopback URL"),
                 pl.free_per_hour
             ),
-            _ => "Import a Colony Join (.command) file or paste flags below. Parsed as text only."
+            _ => "Import a Colony Join (.command or .zip) file or paste flags below. Parsed as data only."
                 .into(),
         };
         r.act(
@@ -401,7 +401,7 @@ fn build_colony_tab(p: &mut ViewPage<AntCmd>, i: &AntseedViewInput<'_>, dis: boo
             psum,
             ViewAction::ghost(
                 "antseed-colony-pick-join",
-                "Import .command File…",
+                "Import Join (.command / .zip)…",
                 dis || busy,
                 AntCmd::PickJoinFile,
             ),

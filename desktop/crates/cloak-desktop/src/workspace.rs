@@ -979,7 +979,8 @@ impl WorkspaceWindow {
             });
             return;
         }
-        self.return_link = Some((return_label.into(), return_dest));
+        self.return_link = Some((return_label.into(), return_dest.clone()));
+        self.sync_current_nav_destination(return_dest, window, cx);
         self.traffic_inspector_open = false;
         self.agents_popover_open = false;
         let _ = self.navigate_destination(target, window, cx);
@@ -1005,8 +1006,26 @@ impl WorkspaceWindow {
             cx.notify();
             return false;
         }
-        let _ = self.navigate_destination(dest, window, cx);
+        if self.nav_history_snapshot(cx).back.last() == Some(&dest) {
+            return self.navigate_back(window, cx);
+        }
+        let _ = self.navigate_destination_no_history(dest, window, cx);
         true
+    }
+
+    pub(crate) fn navigate_back_button(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.help_open {
+            self.close_help_guide(window, cx);
+            return true;
+        }
+        if self.follow_return_link(window, cx) {
+            return true;
+        }
+        self.navigate_back(window, cx)
     }
 
     pub(crate) fn sync_command_wheel_visibility(&mut self, cx: &mut Context<Self>) {
@@ -2551,6 +2570,20 @@ impl WorkspaceWindow {
                     cx,
                 )
             }));
+        let nav_history = self.nav_history_snapshot(cx);
+        let back_label = if self.help_open {
+            Some("previous page".to_owned())
+        } else if let Some((lbl, _)) = self.return_link.as_ref() {
+            Some(lbl.clone())
+        } else {
+            nav_history
+                .back
+                .last()
+                .and_then(|d| destination_sphere(d).map(|s| s.full_title().to_owned()))
+        };
+        let can_go_back = !sess.locked
+            && (self.help_open || self.return_link.is_some() || !nav_history.back.is_empty());
+
         h_flex()
             .id("cloak-top-status-bar")
             .w_full()
@@ -2587,6 +2620,24 @@ impl WorkspaceWindow {
                                     cx.notify();
                                 }))
                                 .child(BrandMark::icon(LucideIcon::PanelLeft, 14.)),
+                        )
+                    })
+                    .when(can_go_back, |el| {
+                        let tip = match back_label.as_deref() {
+                            Some(lbl) => format!("Back to {lbl} (⌘[)"),
+                            None => "Back (⌘[)".to_owned(),
+                        };
+                        el.child(
+                            Button::new("topbar-nav-back")
+                                .xsmall()
+                                .ghost()
+                                .accessibility_id("topbar-nav-back")
+                                .accessibility_label(tip.clone())
+                                .tooltip(tip)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let _ = this.navigate_back_button(window, cx);
+                                }))
+                                .child(BrandMark::icon(LucideIcon::ArrowLeft, 14.)),
                         )
                     })
                     .child(
