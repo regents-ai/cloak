@@ -244,7 +244,11 @@ impl WorkspaceWindow {
                 .child(Btn::view(
                     "blackthorn-mode-local-bridge-btn",
                     "Local CLI Bridge",
-                    if !direct_cvm { Btn::Primary } else { Btn::Ghost },
+                    if !direct_cvm {
+                        Btn::Primary
+                    } else {
+                        Btn::Ghost
+                    },
                     mode_disabled,
                     |this, cx| {
                         if let Some((ui, live)) = this.live_cloud_ctx(cx) {

@@ -443,12 +443,15 @@ async fn probe_blackthorn_live(
 ) -> Result<ProviderProbeOutcome, Box<ProviderProbeOutcome>> {
     let (profile, offline) = (ctx.stamp.effective_profile, ctx.stamp.offline);
     if ctx.blackthorn_connection_mode == BlackthornConnectionMode::DirectCvm {
-        let cvm = probe_blackthorn_direct_cvm(profile, offline, ctx.via_tor, ctx.tor_proxy.as_deref())
-            .await
-            .map_err(|e| ctx.diag("Could not check Blackthorn Direct CVM", &e))?;
-        let _ = reject_symlink_path(&cloak_core::blackthorn::blackthorn_state_path(&ctx.data_dir))
-            .ok()
-            .and_then(|()| record_blackthorn_cvm_probe(&ctx.data_dir, cvm.clone()).ok());
+        let cvm =
+            probe_blackthorn_direct_cvm(profile, offline, ctx.via_tor, ctx.tor_proxy.as_deref())
+                .await
+                .map_err(|e| ctx.diag("Could not check Blackthorn Direct CVM", &e))?;
+        let _ = reject_symlink_path(&cloak_core::blackthorn::blackthorn_state_path(
+            &ctx.data_dir,
+        ))
+        .ok()
+        .and_then(|()| record_blackthorn_cvm_probe(&ctx.data_dir, cvm.clone()).ok());
         let models = if cvm.cvm_models.is_empty() {
             "No CVM models advertised".into()
         } else {
