@@ -49,11 +49,14 @@ impl QuestionEdit {
         inp.is_composing() || inp.value().as_ref() != self.item.text
     }
 }
+mod submission;
+
 struct Submit {
     scope: SaveAckScope,
     text: String,
     queue: bool,
     rev: Option<u64>,
+    next: String,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -401,7 +404,7 @@ impl SavedWork {
                 self.capture(w, cx);
                 self.view = None;
                 self.debounce = None;
-                self.submits.clear();
+                self.cancel_pending_sends();
                 self.closing = None;
                 if self.secondary {
                     super::popout::set_pending_dock(&self.thread_id, false, cx);
@@ -575,13 +578,19 @@ impl SavedWork {
     }
 
     fn show_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let text = (!self.locked)
-            .then(|| self.edits.get(&self.thread_id))
-            .flatten()
-            .filter(|e| self.view.as_ref().is_some_and(|v| v.scope == e.scope))
-            .map(|e| e.text.as_str())
-            .or_else(|| self.view.as_ref().map(|v| v.draft.as_str()))
-            .unwrap_or_default();
+        let text = self.view.as_ref().filter(|_| !self.locked).map_or("", |v| {
+            self.submits
+                .get(&self.thread_id)
+                .filter(|s| s.scope == v.scope)
+                .map(|s| s.next.as_str())
+                .or_else(|| {
+                    self.edits
+                        .get(&self.thread_id)
+                        .filter(|e| e.scope == v.scope)
+                        .map(|e| e.text.as_str())
+                })
+                .unwrap_or(&v.draft)
+        });
         if self.input.read(cx).value().as_ref() != text {
             self.input
                 .update(cx, |i, cx| i.set_value(text.to_owned(), w, cx));
@@ -594,7 +603,6 @@ impl SavedWork {
         let inp = self.input.read(cx);
         let text = inp.value();
         if inp.is_composing() {
-            self.submits.remove(&self.thread_id);
             return;
         }
         if text == self.displayed {
@@ -615,7 +623,11 @@ impl SavedWork {
         self.closing = None;
         self.displayed = text.clone();
         self.message = None;
-        self.submits.remove(&self.thread_id);
+        if let Some(s) = self.submits.get_mut(&self.thread_id) {
+            s.next = text.to_string();
+            cx.notify();
+            return;
+        }
         let edit = self
             .edits
             .entry(self.thread_id.clone())
@@ -643,13 +655,19 @@ impl SavedWork {
             return;
         }
         if is_quitting(cx) {
-            self.submits.clear();
+            self.cancel_pending_sends();
             self.closing = None;
         }
-        let Some(edit) = self.edits.values().find(|e| !e.conflict).cloned() else {
-            while let Some((_, sub)) = self.submits.pop_first() {
-                self.dispatch(sub, w, cx);
-            }
+        if self.dispatch_next(w, cx) {
+            return;
+        }
+        let Some(edit) = self
+            .edits
+            .values()
+            .filter(|e| !e.conflict)
+            .min_by_key(|e| !self.submits.contains_key(&e.scope.thread_id))
+            .cloned()
+        else {
             if let Some(intent) = self.closing.take()
                 && self.prepare_close(intent, w, cx)
             {
@@ -691,7 +709,7 @@ impl SavedWork {
                         Ok(v) if v.scope == sent.scope && v.draft == sent.text => {
                             if e.text == sent.text {
                                 if save_failed(&v) {
-                                    if ed.submits.remove(&id).is_some() && ed.thread_id == id {
+                                    if ed.submits.contains_key(&id) && ed.thread_id == id {
                                         ed.message = Some("Question not sent.".into());
                                     }
                                 } else if let Some(p) = ed.submits.get_mut(&id)
@@ -741,75 +759,6 @@ impl SavedWork {
             && inp.value() == self.displayed
             && !is_quitting(cx))
         .then(|| (v.scope.clone(), v.draft_rev))
-    }
-
-    pub(crate) fn send(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.capture(w, cx);
-        let Some(v) = &self.view else { return };
-        if is_quitting(cx) || self.displayed.trim().is_empty() || self.input.read(cx).is_composing()
-        {
-            return;
-        }
-        let dirty = self.edits.get(&self.thread_id);
-        if dirty.is_some_and(|e| e.conflict) {
-            self.compare(w, cx);
-            return;
-        }
-        self.submits.insert(
-            self.thread_id.clone(),
-            Submit {
-                scope: v.scope.clone(),
-                text: self.displayed.to_string(),
-                queue: v.thread.run_state.is_active(),
-                rev: dirty.is_none().then_some(v.draft_rev),
-            },
-        );
-        self.write_next(w, cx);
-    }
-
-    fn dispatch(&mut self, sub: Submit, w: &mut Window, cx: &mut Context<Self>) {
-        let id = &sub.scope.thread_id;
-        let vis = self.view.as_ref().is_some_and(|v| v.scope == sub.scope);
-        let Some(rev) = sub.rev.filter(|_| !self.edits.contains_key(id)) else {
-            if vis {
-                self.message = Some("Draft changed. Review it before sending.".into());
-                cx.notify();
-            }
-            return;
-        };
-        let out = if sub.queue {
-            self.service
-                .chat_queue_draft_scoped(&sub.scope, rev)
-                .map(|_| ())
-        } else {
-            let req = format!(
-                "{}-{}-{}-{}-{}",
-                self.window_key, sub.scope.service_gen, id, sub.scope.thread_gen, rev
-            );
-            self.service
-                .chat_start_turn_scoped(&sub.scope, rev, &req, &sub.text)
-                .map(|_| ())
-        };
-        let msg = match out {
-            Ok(()) => None,
-            Err(StartTurnError::DraftConflict(_)) => {
-                self.edits.insert(
-                    id.clone(),
-                    Edit {
-                        scope: sub.scope,
-                        expected: rev,
-                        text: sub.text,
-                        conflict: true,
-                    },
-                );
-                None
-            }
-            Err(e) => start_error(e),
-        };
-        if vis {
-            self.message = msg;
-            self.refresh(w, cx);
-        }
     }
 
     fn stop(&mut self, tid: &str, rg: u64, w: &mut Window, cx: &mut Context<Self>) {
@@ -1168,6 +1117,7 @@ before requesting this action again."
     pub(crate) fn has_local_work(&self, cx: &App) -> bool {
         let inp = self.input.read(cx);
         !self.edits.is_empty()
+            || !self.submits.is_empty()
             || self.writing.is_some()
             || inp.is_composing()
             || inp.value() != self.displayed
@@ -1240,7 +1190,7 @@ before requesting this action again."
             self.refresh(w, cx);
             return false;
         }
-        if self.writing.is_some() || !self.edits.is_empty() {
+        if self.writing.is_some() || !self.edits.is_empty() || !self.submits.is_empty() {
             self.closing = Some(intent);
             self.write_next(w, cx);
             return false;
@@ -1790,6 +1740,7 @@ impl Render for SavedWork {
         let same = conflict && self.displayed.as_ref() == v.draft;
         let inp = self.input.read(cx);
         let dirty = self.edits.contains_key(&self.thread_id)
+            || self.submits.contains_key(&self.thread_id)
             || inp.is_composing()
             || inp.value() != self.displayed
             || v.has_pending_save;
@@ -2083,7 +2034,7 @@ fn collect_editors(cx: &mut App, drain: bool) -> (bool, Unwritten) {
             ed.update(cx, |e, cx| {
                 if clear_pending {
                     e.closing = None;
-                    e.submits.clear();
+                    e.cancel_pending_sends();
                 }
                 if drain && !e.locked {
                     e.sync(w, cx);

@@ -6660,13 +6660,35 @@ fn append_stream_delta(target: &StreamTarget, delta: &str) {
         && route_allowed_for_posture(t.effective_route_id(), profile, offline)
     {
         t.append_streaming_delta(target.asst_msg_id, delta);
+        let notify = t.save.take_stream_update();
+        // Join an existing chat writer or own this checkpoint. In both cases disk
+        // I/O runs outside the service lock, including during Stop or a draft save.
+        let drain = t.save.stream_checkpoint_due()
+            && !g
+                .workspace_agent
+                .chat_writes
+                .contains_key(&target.thread_id);
+        if drain {
+            g.workspace_agent
+                .chat_writes
+                .insert(target.thread_id.clone(), Default::default());
+        }
         saved_chat::on_stream_delta_locked(
             &mut g,
             &target.thread_id,
             target.run_gen,
             target.asst_msg_id,
         );
-        broadcast_workspace_update(&mut g, Some(target.thread_id.clone()));
+        if notify {
+            broadcast_workspace_update(&mut g, Some(target.thread_id.clone()));
+        }
+        if drain {
+            drop(DesktopService::drain_chat_writes(
+                &arc,
+                g,
+                &target.thread_id,
+            ));
+        }
     }
 }
 

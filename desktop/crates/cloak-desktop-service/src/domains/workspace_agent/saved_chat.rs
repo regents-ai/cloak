@@ -484,6 +484,7 @@ pub(crate) struct SavedChatThreadMeta {
     pub active_turn_id: Option<u64>,
     pub active_run_gen: u64,
     pub last_stream_checkpoint_at: StreamCheckpoint,
+    pub last_stream_update: StreamCheckpoint,
     pub in_flight_turn: Option<SavedTurn>,
     pub in_flight_waiting_send: Option<PendingWaitingSend>,
     pub pending_waiting_sends: BTreeMap<u64, PendingWaitingSend>,
@@ -494,6 +495,28 @@ pub(crate) struct SavedChatThreadMeta {
 }
 
 impl SavedChatThreadMeta {
+    pub(super) fn stream_checkpoint_due(&self) -> bool {
+        // Use the same frame time before and after taking the partial snapshot,
+        // so a slow copy cannot switch the checkpoint to a synchronous write.
+        let frame = self.last_stream_update.0.unwrap_or_else(Instant::now);
+        self.last_stream_checkpoint_at
+            .0
+            .is_none_or(|at| frame.saturating_duration_since(at) >= STREAM_CHECKPOINT_INTERVAL)
+    }
+
+    // Keep every token in memory. The terminal event publishes the final text immediately.
+    pub(super) fn take_stream_update(&mut self) -> bool {
+        if self
+            .last_stream_update
+            .0
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(33))
+        {
+            return false;
+        }
+        self.last_stream_update = StreamCheckpoint(Some(Instant::now()));
+        true
+    }
+
     pub(crate) fn has_tool_attempt(&self, run_gen: u64) -> bool {
         self.tool_steps.iter().any(|step| step.run_gen == run_gen)
     }
@@ -1329,11 +1352,7 @@ pub(crate) fn on_stream_delta_locked(
     t.save.latest_snapshot_seq = t.save.latest_snapshot_seq.saturating_add(1);
     let partial = capture_partial_turn_from_thread(t, run_gen, asst_msg_id, t.save.stream_seq);
     t.save.partial_turn = partial;
-    if t.save
-        .last_stream_checkpoint_at
-        .0
-        .is_some_and(|prev| prev.elapsed() < STREAM_CHECKPOINT_INTERVAL)
-    {
+    if !t.save.stream_checkpoint_due() {
         return;
     }
     let snap = t.save.latest_snapshot_seq;
@@ -1365,6 +1384,7 @@ pub(crate) fn on_run_terminal_locked(
         t.save.clear_active_run();
     }
     t.save.last_stream_checkpoint_at = StreamCheckpoint(None);
+    t.save.last_stream_update = StreamCheckpoint(None);
     let waiting = t.save.pending_waiting_sends.remove(&run_gen);
     let in_flight_waiting = waiting.is_none() && t.save.in_flight_waiting_send.is_some();
     let dispatching = t.save.in_flight_turn.is_some() || in_flight_waiting;
@@ -1602,7 +1622,15 @@ impl DesktopService {
         self.drain_chat(g, id)
     }
 
-    pub(super) fn drain_chat<'a>(&'a self, mut g: ChatGuard<'a>, id: &str) -> ChatGuard<'a> {
+    pub(super) fn drain_chat<'a>(&'a self, g: ChatGuard<'a>, id: &str) -> ChatGuard<'a> {
+        Self::drain_chat_writes(&self.inner, g, id)
+    }
+
+    pub(super) fn drain_chat_writes<'a>(
+        inner: &'a std::sync::Mutex<ServiceInner>,
+        mut g: ChatGuard<'a>,
+        id: &str,
+    ) -> ChatGuard<'a> {
         // A runtime callback may add the terminal event or request a newer checkpoint while
         // we are unlocked. Always finish the transcript before acknowledging the sidecar.
         loop {
@@ -1613,7 +1641,7 @@ impl DesktopService {
                 let mut io = wa.gate_store.writer(id, true);
                 drop(g);
                 let result = io.append_host_event_with_blobs(id, saved, kind, payload, blobs);
-                g = self.lock_inner();
+                g = inner.lock().expect("service lock");
                 let wa = &mut g.workspace_agent;
                 wa.gate_store.commit_writer(io);
                 if result.is_ok() && kind == GateRecordKind::Event {
@@ -1626,7 +1654,7 @@ impl DesktopService {
                 let io = g.workspace_agent.gate_store.writer(id, false);
                 drop(g);
                 let result = save.write(&io);
-                g = self.lock_inner();
+                g = inner.lock().expect("service lock");
                 let _ = save.commit(&mut g, result);
             } else {
                 let write = g.workspace_agent.chat_writes.remove(id).unwrap();
@@ -2104,6 +2132,7 @@ impl DesktopService {
                 t.save.active_turn_id = Some(turn_id);
                 t.save.active_run_gen = run_gen;
                 t.save.last_stream_checkpoint_at = StreamCheckpoint(None);
+                t.save.last_stream_update = StreamCheckpoint(None);
                 t.save.partial_turn = partial;
             }
             t.save.record_accepted_turn(receipt.clone());
