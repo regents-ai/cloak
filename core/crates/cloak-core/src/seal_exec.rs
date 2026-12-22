@@ -1107,13 +1107,45 @@ async fn run_sandboxed_process(
         c
     };
     configure_unix_worker_cmd(&mut cmd, spec.state_dir);
+    let parent_pid = unsafe { libc::getpid() };
     unsafe {
         cmd.pre_exec(move || {
-            let _ = libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+            let _ = libc::prctl(
+                libc::PR_SET_DUMPABLE,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            );
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGTERM as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
-            if libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd.as_raw_fd(), 0u32) != 0 {
+            if libc::getppid() != parent_pid {
+                libc::_exit(128 + libc::SIGTERM);
+            }
+            if libc::prctl(
+                libc::PR_SET_NO_NEW_PRIVS,
+                1 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+                0 as libc::c_ulong,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::syscall(
+                libc::SYS_landlock_restrict_self,
+                ruleset_fd.as_raw_fd(),
+                0u32,
+            ) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

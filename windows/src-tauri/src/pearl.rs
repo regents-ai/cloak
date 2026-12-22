@@ -162,6 +162,8 @@ pub(crate) fn settle_pearl_chat_turn(
             status,
             partial_stream,
             client_stopped,
+            latency_ms: None,
+            privacy_masked_count: 0,
             raw_summary,
         },
     );

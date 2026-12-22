@@ -24,7 +24,7 @@ use super::{
     BlackthornAttestationBundle, BlackthornCliVerifyReport, BlackthornError, BlackthornVerifyCheck,
     blackthorn_bridge_base_url, compute_policy_sha256, enforce_blackthorn_network_allowed,
     parse_blackthorn_cli_verify_report, validate_blackthorn_bridge_url, validate_blackthorn_port,
-    verify_policy_against_transparency,
+    verify_blackthorn_cli_sigstore_bundle, verify_policy_against_transparency,
 };
 
 pub const BLACKTHORN_CLI_DOWNLOAD_BASE: &str = "https://bin.arcium.com/download/blackthorn";
@@ -317,7 +317,8 @@ fn install_cli_bytes(data_dir: &Path, bytes: &[u8]) -> Result<BlackthornCliInfo,
     Ok(detect_blackthorn_cli_in(Some(data_dir)))
 }
 
-/// Downloads the official platform binary over HTTPS and checks its format and reported version.
+/// Downloads the official platform binary over HTTPS and verifies its Sigstore Fulcio + Rekor
+/// signature, executable format, and reported version before installing.
 pub async fn install_blackthorn_cli(
     data_dir: &Path,
     profile: SecurityProfile,
@@ -353,7 +354,8 @@ pub async fn install_blackthorn_cli(
             "Arcium did not return a valid Blackthorn release version of 0.9.1 or later.".into(),
         ));
     }
-    let bytes = fetch_bytes(&client, &format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/blackthorn_{arch}_{os}_{ver}"), 64 * 1024 * 1024).await?;
+    let url = format!("{BLACKTHORN_CLI_DOWNLOAD_BASE}/blackthorn_{arch}_{os}_{ver}");
+    let bytes = fetch_bytes(&client, &url, 64 * 1024 * 1024).await?;
     let valid_magic = match os {
         "macos" => [0xfeedfacfu32, 0xcffaedfe, 0xcafebabe, 0xbebafeca]
             .iter()
@@ -366,6 +368,11 @@ pub async fn install_blackthorn_cli(
             "The Blackthorn download is incomplete or has the wrong executable format.".into(),
         ));
     }
+    let sigstore_url = format!("{url}.sigstore.json");
+    let sigstore_json = fetch_bounded_text(&client, &sigstore_url).await?;
+    verify_blackthorn_cli_sigstore_bundle(&bytes, &sigstore_json, ver).map_err(|e| {
+        BlackthornError::VerificationFailed(format!("Blackthorn CLI signature check failed: {e}"))
+    })?;
     let dir = data_dir.to_path_buf();
     tokio::task::spawn_blocking(move || install_cli_bytes(&dir, &bytes))
         .await

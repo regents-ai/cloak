@@ -982,10 +982,16 @@ impl DesktopService {
 
         let env = self.check_zama_fence(req.network, sgen, epoch)?;
         let now = Utc::now();
+        let stage =
+            if req.kind == ZamaOperationKind::ConvertToPublic && req.existing_op_id.is_some() {
+                cloak_core::approval_contract::ApprovalStage::FinalPublish
+            } else {
+                cloak_core::approval_contract::ApprovalStage::Execute
+            };
         let intent = ZamaApprovalIntent {
             network: req.network,
             kind: req.kind,
-            stage: cloak_core::approval_contract::ApprovalStage::Execute,
+            stage,
             wrapper_address: req.wrapper_address.clone(),
             recipient_or_target: req.recipient_or_target.clone(),
             plaintext_amount_atomic: req.amount_atomic.clone(),

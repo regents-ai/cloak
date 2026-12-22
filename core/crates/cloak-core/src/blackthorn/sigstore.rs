@@ -9,7 +9,12 @@ use ring::signature::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const WORKFLOW_PREFIX: &str = "https://github.com/arcium-hq/blackthorn-transparency/.github/workflows/";
+const WORKFLOW_PREFIX: &str =
+    "https://github.com/arcium-hq/blackthorn-transparency/.github/workflows/";
+const CLI_WORKFLOW_PREFIX: &str = concat!(
+    "https://github.com/arcium-hq/blackthorn/",
+    ".github/workflows/blackthorn-release.yml@refs/tags/blackthorn-v"
+);
 const GITHUB_ISSUER: &str = "https://token.actions.githubusercontent.com";
 
 // Sigstore Public Good trusted_root.json, pinned independently of the supplied bundle.
@@ -44,10 +49,17 @@ const FULCIO_POINTS: [&str; 3] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSigstoreBundle {
     pub log_index: i64,
+    /// Authenticated by the verified Rekor signed entry timestamp and checked against cert validity.
     pub integrated_time: i64,
     pub signer_uri: String,
     pub issuer_uri: String,
     pub rekor_origin: String,
+}
+
+#[derive(Clone, Copy)]
+enum SignerPolicy<'a> {
+    TransparencyMain,
+    CliReleaseTag(&'a str),
 }
 
 pub fn is_full_sigstore_bundle(bundle_json: &str) -> bool {
@@ -135,7 +147,7 @@ fn leaf_key(spki: &[u8]) -> Result<UnparsedPublicKey<&[u8]>, String> {
     Ok(UnparsedPublicKey::new(verifier, point))
 }
 
-fn workflow_uri(san: &[u8]) -> Result<&str, String> {
+fn workflow_uri<'a>(san: &'a [u8], expected: SignerPolicy<'_>) -> Result<&'a str, String> {
     let mut names = Der(Der(san).only(0x30)?);
     let mut signer = None;
     while !names.0.is_empty() {
@@ -143,14 +155,32 @@ fn workflow_uri(san: &[u8]) -> Result<&str, String> {
         let name = names.take(tag)?;
         if tag == 0x86 {
             let uri = std::str::from_utf8(name).map_err(|_| "Invalid Fulcio signer URI.")?;
-            if uri.starts_with(WORKFLOW_PREFIX) && uri.ends_with("@refs/heads/main") { signer = Some(uri); }
+            let matches = match expected {
+                SignerPolicy::TransparencyMain => {
+                    uri.starts_with(WORKFLOW_PREFIX) && uri.ends_with("@refs/heads/main")
+                }
+                SignerPolicy::CliReleaseTag(ver) => {
+                    uri.strip_prefix(CLI_WORKFLOW_PREFIX) == Some(ver)
+                }
+            };
+            if matches {
+                signer = Some(uri);
+            }
         }
     }
-    signer.ok_or_else(|| "Expected the Blackthorn release workflow on main.".into())
+    let err = match expected {
+        SignerPolicy::TransparencyMain => "Expected the Blackthorn release workflow on main.",
+        SignerPolicy::CliReleaseTag(_) => "Expected Arcium's Blackthorn CLI release workflow tag.",
+    };
+    signer.ok_or_else(|| err.into())
 }
 
-fn certificate_identity(extensions: &[u8]) -> Result<&str, String> {
+fn certificate_identity<'a>(
+    extensions: &'a [u8],
+    expected: SignerPolicy<'_>,
+) -> Result<&'a str, String> {
     const SAN: &[u8] = b"\x55\x1d\x11";
+    const BASIC_CONSTRAINTS: &[u8] = b"\x55\x1d\x13";
     const ISSUER_V1: &[u8] = b"\x2b\x06\x01\x04\x01\x83\xbf\x30\x01\x01";
     const ISSUER_V2: &[u8] = b"\x2b\x06\x01\x04\x01\x83\xbf\x30\x01\x08";
 
@@ -159,52 +189,90 @@ fn certificate_identity(extensions: &[u8]) -> Result<&str, String> {
     while !exts.0.is_empty() {
         let mut ext = Der(exts.take(0x30)?);
         let oid = ext.take(0x06)?;
-        if ext.tag()? == 0x01 && ext.take(0x01)? != [0xff] { return Err("Invalid critical extension flag.".into()); }
+        if ext.tag()? == 0x01 && ext.take(0x01)? != [0xff] {
+            return Err("Invalid critical extension flag.".into());
+        }
         let value = ext.take(0x04)?;
         ext.finish()?;
         match oid {
             SAN if signer.is_some() => return Err("Duplicate Fulcio subject names.".into()),
-            SAN => signer = Some(workflow_uri(value)?),
+            SAN => signer = Some(workflow_uri(value, expected)?),
+            BASIC_CONSTRAINTS => {
+                let mut bc = Der(Der(value).only(0x30)?);
+                if !bc.0.is_empty() && bc.tag()? == 0x01 && bc.take(0x01)? != [0x00] {
+                    return Err("Fulcio leaf certificate cannot be a CA.".into());
+                }
+            }
             ISSUER_V1 | ISSUER_V2 => {
-                let issuer = if oid == ISSUER_V2 { Der(value).only(0x0c)? } else { value };
-                if issuer != GITHUB_ISSUER.as_bytes() { return Err("The Fulcio issuer is not GitHub Actions.".into()); }
+                let issuer = if oid == ISSUER_V2 {
+                    Der(value).only(0x0c)?
+                } else {
+                    value
+                };
+                if issuer != GITHUB_ISSUER.as_bytes() {
+                    return Err("The Fulcio issuer is not GitHub Actions.".into());
+                }
                 issuer_found = true;
             }
             _ => {}
         }
     }
-    if !issuer_found { return Err("Missing Fulcio OIDC issuer.".into()); }
+    if !issuer_found {
+        return Err("Missing Fulcio OIDC issuer.".into());
+    }
     signer.ok_or_else(|| "Missing Fulcio subject names.".into())
 }
 
-fn verify_certificate(der: &[u8]) -> Result<Leaf<'_>, String> {
+fn verify_certificate<'a>(der: &'a [u8], expected: SignerPolicy<'_>) -> Result<Leaf<'a>, String> {
     const ECDSA_SHA384: &[u8] = b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03";
     let mut cert = Der(Der(der).only(0x30)?);
     let fields = cert.0;
     let mut tbs = Der(cert.take(0x30)?);
     let tbs_raw = &fields[..fields.len() - cert.0.len()];
-    if cert.take(0x30)? != ECDSA_SHA384 { return Err("Unexpected Fulcio certificate signature algorithm.".into()); }
+    if cert.take(0x30)? != ECDSA_SHA384 {
+        return Err("Unexpected Fulcio certificate signature algorithm.".into());
+    }
     let cert_sig = cert.bits()?;
     cert.finish()?;
     let trusted = FULCIO_POINTS.iter().any(|pt| {
-        hex::decode(pt).is_ok_and(|k| UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, k).verify(tbs_raw, cert_sig).is_ok())
+        hex::decode(pt).is_ok_and(|k| {
+            UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, k)
+                .verify(tbs_raw, cert_sig)
+                .is_ok()
+        })
     });
-    if !trusted { return Err("The certificate signature did not match a pinned Fulcio key.".into()); }
-    if tbs.tag()? == 0xa0 { Der(tbs.take(0xa0)?).only(0x02)?; }
+    if !trusted {
+        return Err("The certificate signature did not match a pinned Fulcio key.".into());
+    }
+    if tbs.tag()? == 0xa0 {
+        Der(tbs.take(0xa0)?).only(0x02)?;
+    }
     tbs.take(0x02)?;
-    if tbs.take(0x30)? != ECDSA_SHA384 { return Err("Inconsistent Fulcio signature algorithms.".into()); }
+    if tbs.take(0x30)? != ECDSA_SHA384 {
+        return Err("Inconsistent Fulcio signature algorithms.".into());
+    }
     tbs.take(0x30)?;
     let mut validity = Der(tbs.take(0x30)?);
     let (not_before, not_after) = (validity.time()?, validity.time()?);
     validity.finish()?;
+    if not_before > not_after {
+        return Err("Invalid Fulcio certificate validity window.".into());
+    }
     tbs.take(0x30)?;
     let key = leaf_key(tbs.take(0x30)?)?;
     for opt in [0x81, 0x82] {
-        if tbs.tag()? == opt { tbs.take(opt)?; }
+        if tbs.tag()? == opt {
+            tbs.take(opt)?;
+        }
     }
-    let signer_uri = certificate_identity(tbs.take(0xa3)?)?;
+    let signer_uri = certificate_identity(tbs.take(0xa3)?, expected)?;
     tbs.finish()?;
-    Ok(Leaf { key, signer_uri, not_before, not_after })
+    Ok(Leaf {
+        key,
+        signer_uri,
+        not_before,
+        not_after,
+    })
 }
 
 fn verify_rekor_body(leaf_bytes: &[u8], digest: &[u8], signature: &[u8], certificate: &[u8]) -> Result<(), String> {
@@ -231,16 +299,26 @@ fn hash_bytes(encoded: &str) -> Result<[u8; 32], String> {
     decode(encoded)?.try_into().map_err(|_| "Invalid Rekor hash length.".into())
 }
 
-fn verify_inclusion(leaf_bytes: &[u8], proof: &Value) -> Result<(u64, u64), String> {
+fn verify_inclusion(leaf_bytes: &[u8], proof: &Value) -> Result<u64, String> {
     let proof_index = as_u64(&proof["logIndex"]).ok_or("Invalid Rekor proof index.")?;
     let size = as_u64(&proof["treeSize"]).ok_or("Invalid Rekor tree size.")?;
-    if proof_index >= size { return Err("The Rekor proof index is outside the tree.".into()); }
+    if proof_index >= size {
+        return Err("The Rekor proof index is outside the tree.".into());
+    }
     let root = hash_bytes(text(proof, "/rootHash")?)?;
-    let path = proof["hashes"].as_array().ok_or("Missing Rekor inclusion path.")?;
+    let path = proof["hashes"]
+        .as_array()
+        .ok_or("Missing Rekor inclusion path.")?;
     let (mut index, mut last) = (proof_index, size - 1);
-    let mut hash: [u8; 32] = Sha256::new().chain_update([0]).chain_update(leaf_bytes).finalize().into();
+    let mut hash: [u8; 32] = Sha256::new()
+        .chain_update([0])
+        .chain_update(leaf_bytes)
+        .finalize()
+        .into();
     for sibling in path {
-        if last == 0 { return Err("The Rekor inclusion path is too long.".into()); }
+        if last == 0 {
+            return Err("The Rekor inclusion path is too long.".into());
+        }
         let sibling = hash_bytes(sibling.as_str().ok_or("Invalid Rekor inclusion hash.")?)?;
         let (left, right) = if index & 1 == 1 || index == last {
             while index & 1 == 0 && index != 0 {
@@ -251,75 +329,151 @@ fn verify_inclusion(leaf_bytes: &[u8], proof: &Value) -> Result<(u64, u64), Stri
         } else {
             (hash, sibling)
         };
-        hash = Sha256::new().chain_update([1]).chain_update(left).chain_update(right).finalize().into();
+        hash = Sha256::new()
+            .chain_update([1])
+            .chain_update(left)
+            .chain_update(right)
+            .finalize()
+            .into();
         index >>= 1;
         last >>= 1;
     }
-    if last != 0 || hash != root { return Err("The Rekor Merkle inclusion proof is invalid.".into()); }
-    Ok((proof_index, size))
+    if last != 0 || hash != root {
+        return Err("The Rekor Merkle inclusion proof is invalid.".into());
+    }
+    Ok(size)
 }
 
-fn verify_checkpoint(proof: &Value, size: u64, spki: &[u8], key: &UnparsedPublicKey<&[u8]>) -> Result<String, String> {
-    let (body, signatures) = text(proof, "/checkpoint/envelope")?.split_once("\n\n").ok_or("Invalid Rekor checkpoint envelope.")?;
+fn verify_checkpoint(
+    proof: &Value,
+    size: u64,
+    key_hint: &[u8; 4],
+    key: &UnparsedPublicKey<&[u8]>,
+) -> Result<String, String> {
+    let (body, signatures) = text(proof, "/checkpoint/envelope")?
+        .split_once("\n\n")
+        .ok_or("Invalid Rekor checkpoint envelope.")?;
     let mut lines = body.split('\n');
     let origin = lines.next().unwrap_or_default();
-    if origin.trim().is_empty() || lines.next() != Some(size.to_string().as_str())
-        || lines.next() != Some(text(proof, "/rootHash")?) || lines.next().is_some()
+    if origin.trim().is_empty()
+        || lines.next() != Some(size.to_string().as_str())
+        || lines.next() != Some(text(proof, "/rootHash")?)
+        || lines.next().is_some()
     {
         return Err("The Rekor checkpoint does not match the inclusion proof.".into());
     }
-    let (signed, hint) = (format!("{body}\n"), Sha256::digest(spki));
+    let signed = format!("{body}\n");
     let verified = signatures.lines().any(|line| {
-        line.strip_prefix("\u{2014} ").and_then(|s| s.split_whitespace().next_back()).and_then(|tok| B64.decode(tok).ok())
-            .is_some_and(|sig| sig.len() > 4 && sig[..4] == hint[..4] && key.verify(signed.as_bytes(), &sig[4..]).is_ok())
+        line.strip_prefix("\u{2014} ")
+            .and_then(|s| s.split_whitespace().next_back())
+            .and_then(|tok| B64.decode(tok).ok())
+            .is_some_and(|sig| {
+                sig.len() > 4
+                    && &sig[..4] == key_hint
+                    && key.verify(signed.as_bytes(), &sig[4..]).is_ok()
+            })
     });
-    if !verified { return Err("The Rekor checkpoint signature is invalid.".into()); }
+    if !verified {
+        return Err("The Rekor checkpoint signature is invalid.".into());
+    }
     Ok(origin.into())
 }
 
-pub fn verify_sigstore_bundle(statement_bytes: &[u8], bundle_json: &str) -> Result<VerifiedSigstoreBundle, String> {
-    let bundle: Value = serde_json::from_str(bundle_json).map_err(|_| "Invalid Sigstore bundle JSON.")?;
+pub fn verify_sigstore_bundle(
+    statement_bytes: &[u8],
+    bundle_json: &str,
+) -> Result<VerifiedSigstoreBundle, String> {
+    verify_sigstore_bundle_with(statement_bytes, bundle_json, SignerPolicy::TransparencyMain)
+}
+
+pub fn verify_blackthorn_cli_sigstore_bundle(
+    binary_bytes: &[u8],
+    bundle_json: &str,
+    version: &str,
+) -> Result<VerifiedSigstoreBundle, String> {
+    verify_sigstore_bundle_with(
+        binary_bytes,
+        bundle_json,
+        SignerPolicy::CliReleaseTag(version),
+    )
+}
+
+fn verify_sigstore_bundle_with(
+    payload_bytes: &[u8],
+    bundle_json: &str,
+    expected: SignerPolicy<'_>,
+) -> Result<VerifiedSigstoreBundle, String> {
+    let bundle: Value =
+        serde_json::from_str(bundle_json).map_err(|_| "Invalid Sigstore bundle JSON.")?;
     if !text(&bundle, "/mediaType")?.starts_with("application/vnd.dev.sigstore.bundle.v0.") {
         return Err("Unsupported Sigstore bundle media type.".into());
     }
-    let (digest, msg) = (Sha256::digest(statement_bytes), &bundle["messageSignature"]);
-    if text(msg, "/messageDigest/algorithm")? != "SHA2_256" || decode(text(msg, "/messageDigest/digest")?)? != digest[..] {
-        return Err("The Sigstore digest does not match the statement.".into());
+    let digest = Sha256::digest(payload_bytes);
+    let msg = &bundle["messageSignature"];
+    if text(msg, "/messageDigest/algorithm")? != "SHA2_256"
+        || decode(text(msg, "/messageDigest/digest")?)? != digest[..]
+    {
+        return Err("The Sigstore digest does not match the payload.".into());
     }
-    let (signature, material) = (decode(text(msg, "/signature")?)?, &bundle["verificationMaterial"]);
+    let signature = decode(text(msg, "/signature")?)?;
+    let material = &bundle["verificationMaterial"];
     let cert_der = decode(text(material, "/certificate/rawBytes")?)?;
-    let leaf = verify_certificate(&cert_der)?;
-    leaf.key.verify(statement_bytes, &signature).map_err(|_| "Invalid statement signature.")?;
+    let leaf = verify_certificate(&cert_der, expected)?;
+    leaf.key
+        .verify(payload_bytes, &signature)
+        .map_err(|_| "Invalid payload signature.")?;
 
-    let entry = material.pointer("/tlogEntries/0").ok_or("Missing Rekor entry.")?;
-    let log_index = as_i64(&entry["logIndex"]).filter(|&i| i >= 0).ok_or("Invalid Rekor log index.")?;
-    let integrated_time = as_i64(&entry["integratedTime"]).ok_or("Invalid Rekor integration time.")?;
-    let log_id_hex = hex::encode(decode(text(entry, "/logId/keyId")?)?);
-    let (spki_hex, key_len, alg): (&str, usize, &'static dyn VerificationAlgorithm) = match log_id_hex.as_str() {
-        REKOR_ID => (REKOR_SPKI, 65, &ECDSA_P256_SHA256_ASN1),
-        REKOR_2025_ID => (REKOR_2025_SPKI, 32, &ED25519),
-        _ => return Err("Unknown Rekor log ID.".into()),
-    };
+    let entry = material
+        .pointer("/tlogEntries/0")
+        .ok_or("Missing Rekor entry.")?;
+    let log_index = as_i64(&entry["logIndex"])
+        .filter(|&i| i >= 0)
+        .ok_or("Invalid Rekor log index.")?;
+    let integrated_time =
+        as_i64(&entry["integratedTime"]).ok_or("Invalid Rekor integration time.")?;
+    let log_id_bytes: [u8; 32] = decode(text(entry, "/logId/keyId")?)?
+        .try_into()
+        .map_err(|_| "Invalid Rekor log ID length.")?;
+    let log_id_hex = hex::encode(log_id_bytes);
+    let key_hint: [u8; 4] = [
+        log_id_bytes[0],
+        log_id_bytes[1],
+        log_id_bytes[2],
+        log_id_bytes[3],
+    ];
+    let (spki_hex, key_len, alg): (&str, usize, &'static dyn VerificationAlgorithm) =
+        match log_id_hex.as_str() {
+            REKOR_ID => (REKOR_SPKI, 65, &ECDSA_P256_SHA256_ASN1),
+            REKOR_2025_ID => (REKOR_2025_SPKI, 32, &ED25519),
+            _ => return Err("Unknown Rekor log ID.".into()),
+        };
     let spki = hex::decode(spki_hex).map_err(|_| "Invalid pinned Rekor key.")?;
-    let offset = spki.len().checked_sub(key_len).ok_or("Invalid Rekor key length.")?;
+    let offset = spki
+        .len()
+        .checked_sub(key_len)
+        .ok_or("Invalid Rekor key length.")?;
     let key = UnparsedPublicKey::new(alg, &spki[offset..]);
-    if !(leaf.not_before..=leaf.not_after).contains(&integrated_time) {
-        return Err("The Fulcio certificate was not valid at the Rekor integration time.".into());
-    }
+
     let cb_b64 = text(entry, "/canonicalizedBody")?;
     let leaf_bytes = decode(cb_b64)?;
     verify_rekor_body(&leaf_bytes, &digest, &signature, &cert_der)?;
     let proof = &entry["inclusionProof"];
-    let (proof_index, size) = verify_inclusion(&leaf_bytes, proof)?;
-    let rekor_origin = verify_checkpoint(proof, size, &spki, &key)?;
-    if let Some(promise) = entry.get("inclusionPromise").filter(|v| !v.is_null()) {
-        let set = decode(text(promise, "/signedEntryTimestamp")?)?;
-        let payload = format!(
-            r#"{{"body":"{cb_b64}","integratedTime":{integrated_time},"logID":"{log_id_hex}","logIndex":{log_index}}}"#
-        );
-        key.verify(payload.as_bytes(), &set).map_err(|_| "Invalid Rekor signed entry timestamp.")?;
-    } else if log_index as u64 != proof_index {
-        return Err("The unsigned Rekor index differs from the proven index.".into());
+    let size = verify_inclusion(&leaf_bytes, proof)?;
+    let rekor_origin = verify_checkpoint(proof, size, &key_hint, &key)?;
+    // Require a verified signed entry timestamp so integratedTime is cryptographically authenticated.
+    let promise = entry
+        .get("inclusionPromise")
+        .filter(|v| !v.is_null())
+        .ok_or("Missing Rekor signed entry timestamp (inclusionPromise).")?;
+    let set = decode(text(promise, "/signedEntryTimestamp")?)?;
+    // Only the already decoded base64 body, hex log ID and decimal integers enter this JSON.
+    let payload = format!(
+        r#"{{"body":"{cb_b64}","integratedTime":{integrated_time},"logID":"{log_id_hex}","logIndex":{log_index}}}"#
+    );
+    key.verify(payload.as_bytes(), &set)
+        .map_err(|_| "Invalid Rekor signed entry timestamp.")?;
+    if !(leaf.not_before..=leaf.not_after).contains(&integrated_time) {
+        return Err("The Fulcio certificate was not valid at the Rekor integration time.".into());
     }
     Ok(VerifiedSigstoreBundle {
         log_index,

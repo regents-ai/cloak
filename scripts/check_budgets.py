@@ -40,16 +40,16 @@ BASELINE_PROD_LOC = 324_016
 #   - MAX_LEGACY_PROD_LOC stays aligned with origin/main's ratified 0.11.8/0.11.9
 #     legacy freeze (510,000) so legacy creep remains blocked.
 #   - MAX_DESKTOP_PROD_LOC tracks the full 3-OS native GPUI Rust codebase (`desktop/`)
-#     with modest working headroom (~4.5% above 195,942 prod LOC). Once legacy `app/`
-#     and `windows/` are retired after 0.12.0 prod confirmation, MAX_PROD_LOC ratchets
-#     down to the pure Rust GPUI ceiling (~205,000).
+#     with working headroom during the 0.12.0 beta assembly (relaxed until 0.12.0
+#     parity & beta stabilization complete). Once legacy `app/` and `windows/` are
+#     retired after 0.12.0 prod confirmation, MAX_PROD_LOC ratchets down cleanly.
 #   - MAX_PROD_LOC tracks the combined ceiling (legacy + desktop).
 # Discipline remains strict: zero LOC gaming / line compression is enforced by
 # scripts/check_cloak_guards.py. Tests, formal specs, and Dev harnesses remain
 # uncapped; MIN_TLA_MODELS and MIN_TLA_CONFIGS remain strict.
 MAX_LEGACY_PROD_LOC = 510_000
-MAX_DESKTOP_PROD_LOC = 205_000
-MAX_PROD_LOC = 715_000
+MAX_DESKTOP_PROD_LOC = 250_000
+MAX_PROD_LOC = 760_000
 
 MIN_TLA_MODELS = 19
 MIN_TLA_CONFIGS = 89

@@ -414,6 +414,7 @@ impl From<&InstalledModelStatus> for GgufModelStatusDto {
             CatalogCategory::EverydayAgentic => "everydayAgentic",
             CatalogCategory::SmarterSlower => "smarterSlower",
             CatalogCategory::Scientific => "scientific",
+            CatalogCategory::UncensoredAbliterated => "uncensoredAbliterated",
         };
         let primary = spec.files.iter().find(|f| f.is_weights_gguf()).or_else(|| spec.files.first());
         let mut capabilities = Vec::new();

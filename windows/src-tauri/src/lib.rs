@@ -749,9 +749,12 @@ impl CloakRuntime {
         let cfg = self.door_state.config();
         let (profile, sw) = (cfg.effective_security_profile(), &cfg.firewall_snapshot);
         let ok = |r: DoorRoute| profile.allows_route(r) && match r {
-            DoorRoute::Local | DoorRoute::Antseed => true, DoorRoute::Near => !sw.near_tor, DoorRoute::PrimeInference => !cfg.prime_tor,
+            DoorRoute::Local | DoorRoute::Antseed | DoorRoute::Blackthorn => true,
+            DoorRoute::Near => !sw.near_tor,
+            DoorRoute::PrimeInference => !cfg.prime_tor,
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => !cfg.orbio_tor,
             DoorRoute::Pearl => !cfg.pearl_tor,
+            DoorRoute::Gray => !cfg.gray_via_tor,
             DoorRoute::Venice | DoorRoute::Surplus | DoorRoute::OpenRouter | DoorRoute::Engy
             | DoorRoute::DeepInfra
             | DoorRoute::AkashMl
@@ -2330,12 +2333,13 @@ fn prepare_cloud_request(request: &ChatTurnRequest, cfg: &CloakConfig, turn: &Pr
         turn_id: request.turn_id.to_string(), sent_at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         route: request.route, model: request.model.clone(), destination: request.route.destination_host().into(),
         via_tor: match request.route {
-            DoorRoute::Local | DoorRoute::Antseed => false,
+            DoorRoute::Local | DoorRoute::Antseed | DoorRoute::Blackthorn => false,
             DoorRoute::Near => fw.near_tor,
             DoorRoute::Zkapi => true,
             DoorRoute::PrimeInference => cfg.prime_tor,
             DoorRoute::OrbioIncognito | DoorRoute::OrbioGateway => cfg.orbio_tor,
             DoorRoute::Pearl => cfg.pearl_tor,
+            DoorRoute::Gray => cfg.gray_via_tor,
             _ => fw.token_tor,
         },
         message: protected_prompt(&protected.data).ok_or_else(unreadable_message)?,
@@ -2418,10 +2422,18 @@ async fn resolve_compat_route_auth(
     if route == DoorRoute::Antseed {
         return Ok((false, Some(String::new())));
     }
+    if route == DoorRoute::Blackthorn {
+        let saved = lock_state(&rt.credentials)
+            .ok()
+            .and_then(|c| c.provider_api_key("blackthorn").map(str::to_string))
+            .unwrap_or_default();
+        return Ok((false, Some(saved)));
+    }
     let via_tor = match route {
         DoorRoute::PrimeInference => cfg.prime_tor,
         DoorRoute::OrbioGateway => cfg.orbio_tor,
         DoorRoute::Pearl => cfg.pearl_tor,
+        DoorRoute::Gray => cfg.gray_via_tor,
         _ => cfg.firewall_snapshot.token_tor,
     };
     let key = if route == DoorRoute::OrbioGateway {
@@ -2765,7 +2777,9 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
         | DoorRoute::Antseed
         | DoorRoute::Chutes
         | DoorRoute::OrbioGateway
-        | DoorRoute::Pearl) => {
+        | DoorRoute::Pearl
+        | DoorRoute::Blackthorn
+        | DoorRoute::Gray) => {
             let pid = route.as_str();
             let (via_tor, key) = match resolve_compat_route_auth(rt, cfg, route).await {
                 Ok(v) => v,
@@ -2775,11 +2789,19 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                 }
                 Err(err) => return Err(err),
             };
-            let mut base = vec![if route == DoorRoute::Antseed { "Local P2P buyer (127.0.0.1:8377)" } else { transport_chip(via_tor) }];
+            let transport_label = if route == DoorRoute::Antseed {
+                "Local P2P buyer (127.0.0.1:8377)"
+            } else if route == DoorRoute::Blackthorn {
+                "Local Blackthorn GPU-CC bridge (127.0.0.1)"
+            } else {
+                transport_chip(via_tor)
+            };
+            let mut base = vec![transport_label];
             if route == DoorRoute::Chutes { base.push("Standard HTTPS (not client-encrypted)"); }
             if route == DoorRoute::OrbioGateway { base.push("Standard Cloud Gateway (not Incognito attested)"); }
             if route == DoorRoute::AkashMl { base.push("Transient · 30d error-log exception"); }
             if route == DoorRoute::Malibu { base.push("Apple Silicon pool · weight hashes only (no compute proof)"); }
+            if route == DoorRoute::Gray { base.push("Intel TDX gateway · serving hosts see plaintext"); }
             if route == DoorRoute::Pearl {
                 base.push(cfg.pearl_residency.label());
                 base.push(cloak_core::load_pearl_state(&rt.data_dir).profile.store_prompts.honesty_label());
@@ -2799,7 +2821,7 @@ async fn dispatch_cloud_route(ctx: &CloudTurnCtx<'_>, on_reply: &Channel<String>
                     } else {
                         None
                     };
-                    match if route == DoorRoute::Antseed {
+                    match if matches!(route, DoorRoute::Antseed | DoorRoute::Blackthorn) {
                         cloak_door::CompatTransport::direct().map_err(|e| AppError::Runtime(e.message))
                     } else {
                         compat_transport(rt, via_tor, rt.chat_identity(&ctx.request.chat_id, route)?).await
@@ -2972,6 +2994,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::Near => (FK::AccountCredit, CS::Unknown, None, "NEAR TEE"),
         DoorRoute::Phala => (FK::AccountCredit, CS::Unknown, nz, "Phala"),
         DoorRoute::Pearl => (FK::AccountCredit, CS::Unknown, nz, "Pearl Inference"),
+        DoorRoute::Blackthorn => (FK::AccountCredit, CS::Unknown, nz, "Arcium Blackthorn"),
         DoorRoute::PrimeInference => (FK::AccountCredit, CS::Unknown, nz, "Prime Inference"),
         DoorRoute::OpenRouter => (FK::AccountCredit, CS::Unknown, nz, "OpenRouter"),
         DoorRoute::Engy => (FK::AccountCredit, CS::Unknown, nz, "Engy (SN53)"),
@@ -2979,6 +3002,7 @@ fn record_cloud_usage_receipt(rt: &CloakRuntime, turn_id: &str, route: DoorRoute
         DoorRoute::AkashMl => (FK::AccountCredit, CS::Unknown, nz, "AkashML"),
         DoorRoute::Dolphin => (FK::AccountCredit, CS::Unknown, nz, "Dolphin"),
         DoorRoute::Malibu => (FK::AccountCredit, CS::Unknown, nz, "Malibu"),
+        DoorRoute::Gray => (FK::AccountCredit, CS::Unknown, nz, "Gray.ai gCREDIT"),
         DoorRoute::Antseed => (FK::WalletPayment, CS::Unknown, nz, "Antseed P2P (Base USDC)"),
         DoorRoute::Chutes => (FK::AccountCredit, CS::Unknown, nz, "Chutes (SN64)"),
         DoorRoute::OrbioIncognito => (FK::AccountCredit, CS::Unknown, nz, "Orbio Incognito (Attested)"),
@@ -3547,10 +3571,12 @@ rt_cmds! { async
             | DoorRoute::Antseed
             | DoorRoute::Chutes
             | DoorRoute::OrbioGateway
-            | DoorRoute::Pearl) => {
+            | DoorRoute::Pearl
+            | DoorRoute::Blackthorn
+            | DoorRoute::Gray) => {
                 let (via_tor, api_key) = resolve_compat_route_auth(rt, &cfg, route).await?;
                 if via_tor && rt.vm_sender().is_none() { return Err(AppError::Runtime(format!("Start Cloak to load {} models over Tor.", route.display_name()))); }
-                let tr = if route == DoorRoute::Antseed {
+                let tr = if matches!(route, DoorRoute::Antseed | DoorRoute::Blackthorn) {
                     cloak_door::CompatTransport::direct()
                         .map_err(|e| AppError::Runtime(e.message))?
                 } else {
@@ -4233,6 +4259,7 @@ async fn get_provider_privacy_taxonomy(runtime: State<'_, Arc<CloakRuntime>>) ->
         surplus_require_zdr: cfg.surplus_require_zdr, venice_all_tiers: cfg.venice_all_tiers,
         openrouter_require_zdr: cfg.openrouter_require_zdr, engy_require_zdr: cfg.engy_require_zdr,
         prime_show_gateway: cfg.prime_show_gateway_models, chutes_e2ee_enabled: cfg.chutes_e2ee_enabled,
+        gray_tor: cfg.gray_via_tor, gray_trusted_hosts: cfg.gray_trusted_hosts,
     };
     Ok(serde_json::to_value(cloak_core::ProviderRegistry::bundled().evaluate_taxonomy(&ctx)).unwrap_or_else(|_| json!({})))
 }

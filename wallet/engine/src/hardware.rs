@@ -53,6 +53,7 @@ pub const MIN_TREZOR_SAFE_5_FW: SemVer = SemVer::new(2, 7, 0);
 
 /// Ledger APDU constants (Ethereum app).
 pub const LEDGER_CLA_ETH: u8 = 0xE0;
+pub const LEDGER_INS_GET_PUBLIC_KEY: u8 = 0x02;
 pub const LEDGER_INS_SIGN_TRANSACTION: u8 = 0x04;
 pub const LEDGER_INS_GET_APP_CONFIG: u8 = 0x06;
 pub const LEDGER_INS_SIGN_PERSONAL_MESSAGE: u8 = 0x08;
@@ -63,6 +64,8 @@ pub const HID_PACKET_SIZE: usize = 64;
 
 /// Trezor USB wire framing constants.
 pub const TREZOR_MSG_INITIALIZE: u16 = 0;
+pub const TREZOR_MSG_ETHEREUM_GET_ADDRESS: u16 = 56;
+pub const TREZOR_MSG_ETHEREUM_ADDRESS: u16 = 57;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX: u16 = 58;
 pub const TREZOR_MSG_ETHEREUM_SIGN_MESSAGE: u16 = 64;
 pub const TREZOR_MSG_ETHEREUM_SIGN_TX_EIP1559: u16 = 452;
@@ -166,6 +169,8 @@ pub struct HardwareDeviceInfo {
     pub version_allowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_address: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -388,6 +393,7 @@ pub fn inspect_device_status(
             app_version: app.map(|a| a.to_string()),
             version_allowed: true,
             block_reason: None,
+            device_address: None,
         },
         Err(err) => HardwareDeviceInfo {
             device_id,
@@ -398,6 +404,7 @@ pub fn inspect_device_status(
             app_version,
             version_allowed: false,
             block_reason: Some(err.message),
+            device_address: None,
         },
     }
 }
@@ -435,11 +442,12 @@ pub fn hardware_devices(req: &HardwareDevicesRequest) -> HardwareDevicesResponse
             })
             .collect()
     } else {
-        crate::usb_hid::enumerate_usb_hid_devices()
+        crate::usb_hid::enumerate_usb_hid_devices(req.account_index)
     };
 
     #[cfg(not(any(test, debug_assertions)))]
-    let devices: Vec<HardwareDeviceInfo> = crate::usb_hid::enumerate_usb_hid_devices();
+    let devices: Vec<HardwareDeviceInfo> =
+        crate::usb_hid::enumerate_usb_hid_devices(req.account_index);
 
     HardwareDevicesResponse {
         usb_only: true,
@@ -648,6 +656,15 @@ fn ledger_chunk_apdus(ins: u8, payload: &[u8]) -> Vec<Vec<u8>> {
             apdu
         })
         .collect()
+}
+
+/// Builds Ledger Ethereum `GET_PUBLIC_KEY` (`INS=0x02`, no display confirm) APDU for `account_index`.
+pub fn ledger_build_get_address_apdu(account_index: u32) -> Vec<u8> {
+    let path = ledger_encode_eth_bip32_path(account_index);
+    let mut apdu = Vec::with_capacity(5 + path.len());
+    apdu.extend_from_slice(&[LEDGER_CLA_ETH, LEDGER_INS_GET_PUBLIC_KEY, 0x00, 0x00, path.len() as u8]);
+    apdu.extend_from_slice(&path);
+    apdu
 }
 
 /// Builds Ledger Ethereum `SIGN_PERSONAL_MESSAGE` (`INS=0x08`) APDU chunk(s).
@@ -899,6 +916,12 @@ pub fn trezor_build_sign_eip1559_packets(
     ))
 }
 
+pub fn trezor_build_get_address_packets(account_index: u32) -> Vec<[u8; HID_PACKET_SIZE]> {
+    let mut pb = Vec::new();
+    pb_eth_path(&mut pb, account_index);
+    trezor_frame_wire_message(TREZOR_MSG_ETHEREUM_GET_ADDRESS, &pb)
+}
+
 pub fn trezor_build_sign_typed_hash_packets(
     account_index: u32,
     domain_hash: B256,
@@ -994,11 +1017,19 @@ pub fn hardware_sign_tx_with_transport(
     let live_sig_hex = if req.signature_hex.is_none() && execute_over_usb {
         let sig_bytes = if vendor == "ledger" {
             let apdus = ledger_apdus.as_deref().unwrap_or(&[]);
-            crate::usb_hid::execute_ledger_apdus_over_usb(&model, device_id, apdus)?
+            crate::usb_hid::execute_ledger_apdus_over_usb(
+                &model,
+                device_id,
+                req.account_index,
+                expected_addr,
+                apdus,
+            )?
         } else {
             crate::usb_hid::execute_trezor_packets_over_usb(
                 &model,
                 device_id,
+                req.account_index,
+                expected_addr,
                 &packets,
                 is_typed_hash,
             )?

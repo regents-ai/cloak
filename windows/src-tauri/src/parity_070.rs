@@ -121,6 +121,14 @@ impl Parity070State {
             DoorRoute::Near => ("NEAR AI account", None, false),
             DoorRoute::Phala => ("Phala account", Some("Verified TEE gateway · zero retention".into()), false),
             DoorRoute::Pearl => ("Pearl prepaid USD key", Some("Dynamic catalog · Store prompts: Unknown / user declared".into()), false),
+            DoorRoute::Blackthorn => (
+                "Arcium Blackthorn key",
+                Some(
+                    "GPU-only CC + 3-party MPC (no CPU TEE); sealed via local blackthorn serve"
+                        .into(),
+                ),
+                false,
+            ),
             DoorRoute::Venice => match cfg.venice_pays {
                 cloak_core::VenicePays::Key => ("Venice API key", (!has_venice_key).then(|| "No Venice key saved yet.".into()), !has_venice_key),
                 cloak_core::VenicePays::Wallet => ("Venice Base USDC wallet", Some("Paid per turn on Base".into()), false),
@@ -128,8 +136,6 @@ impl Parity070State {
             DoorRoute::BoundlessX402 => ("Boundless Base USDC", Some(crate::BOUNDLESS_BASE_UNAVAILABLE.into()), true),
             DoorRoute::BoundlessKey => ("Boundless API key", Some("Billed to your Boundless account".into()), false),
             DoorRoute::Tempo => ("Boundless Tempo USDC.e", Some("Paid per turn from Tempo deposit".into()), false),
-            DoorRoute::BoundlessX402 => ("Boundless Base USDC (x402)", Some("Exact Base USDC quote reviewed before signing".into()), false),
-            DoorRoute::BoundlessKey => ("Boundless API key", Some("Prepaid Boundless credits".into()), false),
             DoorRoute::Surplus => (
                 if has_surplus_key { "Surplus API key / Base USDC" } else { "Surplus Base USDC (x402)" },
                 Some(format!("Per-turn cap {} · {}", format_micro_usd(cfg.surplus_max_turn_micro_usd), if cfg.surplus_require_zdr { "ZDR required" } else { "ZDR relaxed" })),
@@ -147,6 +153,17 @@ impl Parity070State {
                 false,
             ),
             DoorRoute::Malibu => ("Malibu API key (1M free tokens/day)", Some("Apple Silicon pool; hosts see plaintext, no compute integrity proofs".into()), false),
+            DoorRoute::Gray => (
+                "Gray.ai gCREDIT (MegaETH)",
+                Some(
+                    concat!(
+                        "Intel TDX gateway · serving hosts see plaintext · ",
+                        "receipts verifiable via gray-lane-verify"
+                    )
+                    .into(),
+                ),
+                false,
+            ),
             DoorRoute::Antseed => (
                 "Antseed Base USDC buyer deposit",
                 Some("Local P2P buyer (127.0.0.1:8377); serving peers read prompt plaintext".into()),

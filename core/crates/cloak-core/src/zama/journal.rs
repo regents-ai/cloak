@@ -676,6 +676,122 @@ pub struct ZamaAuthorizeOutcome {
     pub operation: ZamaOperationRecord,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZamaStageSignedOpRequest {
+    pub network: ZamaNetwork,
+    pub kind: ZamaOperationKind,
+    pub stage: ApprovalStage,
+    pub asset_symbol: String,
+    pub wrapper_address: String,
+    #[serde(default)]
+    pub underlying_token: Option<String>,
+    pub recipient: String,
+    pub plaintext_amount_atomic: String,
+    pub tx_hash: String,
+    #[serde(default)]
+    pub unwrap_request_id: Option<String>,
+    #[serde(default)]
+    pub burnt_amount_handle: Option<String>,
+    #[serde(default)]
+    pub existing_op_id: Option<String>,
+    pub approval_binding_digest: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Persists an in-flight `ZamaOperationRecord` with deterministic `signed.txHash` and
+/// `needs_reconcile_on_reopen = true` BEFORE `broadcastRawTransaction`, ensuring crash-safe
+/// recovery even if broadcast, step-2 confirmation, or post-broadcast networking fails.
+pub fn stage_zama_signed_operation(
+    data_dir: &Path,
+    req: ZamaStageSignedOpRequest,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let tx_hash = validate_tx_hash(&req.tx_hash, "txHash")?;
+    let wrapper = validate_evm_address(&req.wrapper_address, "wrapperAddress")?;
+    let recipient = validate_evm_address(&req.recipient, "recipient")?;
+    if let Some(ref op_id) = req.existing_op_id {
+        return mutate_zama_op(data_dir, op_id, |op| {
+            if req.stage == ApprovalStage::FinalPublish {
+                op.finalize_tx_hash = Some(tx_hash.clone());
+            } else {
+                op.tx_hash = Some(tx_hash.clone());
+            }
+            op.approval_binding_digest = Some(req.approval_binding_digest.clone());
+            op.needs_reconcile_on_reopen = true;
+            op.note = req
+                .note
+                .clone()
+                .or_else(|| Some("Signed transaction staged before broadcast.".into()));
+            op.updated_at = now.to_rfc3339();
+            Ok(())
+        });
+    }
+    let now_str = now.to_rfc3339();
+    let record = ZamaOperationRecord {
+        op_id: format!("zop_{}", Uuid::new_v4().simple()),
+        network: req.network,
+        kind: req.kind,
+        phase: ZamaOperationPhase::Confirming,
+        asset_symbol: req.asset_symbol,
+        wrapper_address: wrapper,
+        underlying_token: req.underlying_token,
+        recipient: Some(recipient),
+        public_transition_amount_atomic: (req.kind != ZamaOperationKind::ConfidentialTransfer)
+            .then_some(req.plaintext_amount_atomic),
+        tx_hash: Some(tx_hash),
+        unwrap_request_id: req.unwrap_request_id,
+        burnt_amount_handle: req.burnt_amount_handle,
+        finalize_tx_hash: None,
+        approval_binding_digest: Some(req.approval_binding_digest),
+        needs_reconcile_on_reopen: true,
+        note: req
+            .note
+            .or_else(|| Some("Signed transaction staged before broadcast.".into())),
+        error_message: None,
+        created_at: now_str.clone(),
+        updated_at: now_str,
+    };
+    record_zama_operation(data_dir, record)
+}
+
+/// Transitions a previously staged signed operation after RPC broadcast succeeds without
+/// re-checking post-broadcast approval TTL or live Tor posture.
+pub fn mark_zama_operation_broadcast(
+    data_dir: &Path,
+    op_id: &str,
+    tx_hash: &str,
+    stage: ApprovalStage,
+    source_proposal_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ZamaOperationRecord, ZamaError> {
+    let validated_hash = validate_tx_hash(tx_hash, "txHash")?;
+    let op = mutate_zama_op(data_dir, op_id, |op| {
+        if stage == ApprovalStage::FinalPublish {
+            op.finalize_tx_hash = Some(validated_hash.clone());
+            op.phase = ZamaOperationPhase::Confirming;
+            op.note = Some("Broadcast unwrap finalization; awaiting onchain confirmation.".into());
+        } else {
+            op.tx_hash = Some(validated_hash.clone());
+            op.phase = if op.kind == ZamaOperationKind::ConvertToPublic {
+                ZamaOperationPhase::WaitingForFinalization
+            } else {
+                ZamaOperationPhase::Submitted
+            };
+            op.note = Some("Broadcast with verified ApprovalBindingV3.".into());
+        }
+        op.needs_reconcile_on_reopen = true;
+        op.error_message = None;
+        op.updated_at = now.to_rfc3339();
+        Ok(())
+    })?;
+    if let Some(prop_id) = source_proposal_id {
+        let _ = update_zama_proposal_status(data_dir, prop_id, ZamaProposalStatus::Approved);
+    }
+    Ok(op)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute_verified_zama_action(
     data_dir: &Path,

@@ -175,7 +175,12 @@ pub fn dispatch_zama_mcp_tool(data_dir: &Path, name: &str, args: &Value, ctx: &D
             let ttl_seconds = args.get("ttlSeconds").and_then(Value::as_i64).unwrap_or(600);
             let default_rat = a.opt_str_raw("rationale").unwrap_or("Confidential token transfer prepared by agent");
             let scrub = |raw: &str, max_len: usize| -> Result<String, McpErr> {
-                let g = guard_untrusted_text(raw, DEFAULT_GUARD_MAX_BYTES.min(max_len), &[], &ctx.private_corpus);
+                let g = guard_untrusted_text(
+                    raw,
+                    DEFAULT_GUARD_MAX_BYTES.min(max_len),
+                    &ctx.private_terms,
+                    &ctx.private_corpus,
+                );
                 if !g.allowed {
                     let msg = g.findings.first().cloned().unwrap_or_else(|| {
                         "Proposal rationale blocked by Cloak disclosure/injection guard.".into()

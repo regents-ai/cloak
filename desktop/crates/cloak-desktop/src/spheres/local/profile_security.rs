@@ -1378,7 +1378,9 @@ impl WorkspaceWindow {
             )
             .right(Btn::v_ghost("local-pack-rescan-disk", "Rescan Disk", Self::rescan_runtime_packs_on_disk, cx))
             .render(cx);
-        let hook = self.mount_runtime_packs_lifecycle_hook(cx).into_any_element();
+        let hook = self
+            .mount_runtime_packs_lifecycle_hook(cx)
+            .into_any_element();
         let mut form = FormPageBuilder::new("local-offline-packs-page")
             .gap(12.)
             .standalone(hook, cx);
@@ -2462,21 +2464,19 @@ fn render_inbox_row(
             locked,
             cx,
         ))
-        .children(
-            ops.into_iter()
-                .filter(|(show, ..)| *show)
-                .map(|(_, pre, lbl, kind, extra_dis, op)| {
-                    let row_id = id.clone();
-                    Btn::v_win(
-                        format!("inbox-{pre}-{id}"),
-                        lbl,
-                        kind,
-                        read_only || !item.is_live || extra_dis,
-                        move |this, _, cx| this.apply_inbox_mutation(&row_id, op.clone(), cx),
-                        cx,
-                    )
-                }),
-        );
+        .children(ops.into_iter().filter(|(show, ..)| *show).map(
+            |(_, pre, lbl, kind, extra_dis, op)| {
+                let row_id = id.clone();
+                Btn::v_win(
+                    format!("inbox-{pre}-{id}"),
+                    lbl,
+                    kind,
+                    read_only || !item.is_live || extra_dis,
+                    move |this, _, cx| this.apply_inbox_mutation(&row_id, op.clone(), cx),
+                    cx,
+                )
+            },
+        ));
     let full_title = format!("{} · {}", collapse_ws(&item.title), item.status);
     let full_sub = format!(
         "{} · {} · {}",
@@ -2719,10 +2719,9 @@ fn render_pqc_cookbook(cb: PqcCookbookEntry, locked: bool, cx: WinRef<'_, '_>) -
             .map(|n| Ui::quiet(format!("Watch out: {n}"), cx)),
     )
     .children(
-        cb.sources
-            .iter()
-            .enumerate()
-            .map(|(i, url)| render_wrapped_url_row(format!("local-pqc-source-{i}"), "Source", url, cx)),
+        cb.sources.iter().enumerate().map(|(i, url)| {
+            render_wrapped_url_row(format!("local-pqc-source-{i}"), "Source", url, cx)
+        }),
     )
     .child(Btn::v_win_act(
         "local-pqc-cookbook-close",

@@ -3,6 +3,155 @@
     <channel>
         <title>Cloak</title>
         <item>
+            <title>0.11.11</title>
+            <pubDate>Mon, 21 Dec 2026 21:14:09 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1766</sparkle:version>
+            <sparkle:shortVersionString>0.11.11</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.11 for Mac
+
+- Adds Arcium Blackthorn GPU-CC attestation, Monerium SEPA/EURe, NostrFace P2P catalog, and adaptive local inference.
+- Upgrades Wallet-Signer USB HID & Safe passkeys, Cloak Agent structured tools, and Darkbloom/NEAR/Pearl/Yukon/Visa.
+- Adds Aztec/Zama/SEAL private rail upgrades, Taskmarket 500 MiB media staging, and 70x faster Yukon 1k-row lists.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Regents-Cloak-0.11.11-1766.dmg" length="123522548" type="application/octet-stream" sparkle:edSignature="LfxlrhJ6VmH8Hf23RPKlFZb75mrwhy/iDfNRmIxT0NjMAPP7+KFXW6MFLnZlEUht7w5GhZMOF81nn8oVkTpKBw=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1710.delta" sparkle:deltaFrom="1710" length="28643546" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="SxSSkynIKtbaW2IzrGEDRodUnEDB/fykxb7KLP4oxH479cDfmyCs06io4U/XJoT3+sZiynXoHDq06WNneOpMCw=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1704.delta" sparkle:deltaFrom="1704" length="53337520" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="7nBCE3Cep5yAMnt08FJh6+RMJehn5yGTpXWtGScQ+Mi7oPJA6zwv0qMTsQxrTMM9EHwDaY9UHyZQHFut1Vk4Bg=="/>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.11-1766/Cloak1766-1703.delta" sparkle:deltaFrom="1703" length="53335171" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="DQO7hq6YHJzIvJpsZIDgaGim5WTXUWAZDu49zG4Q/oY0qmZoWB9w8i+oUlvXXpQMFPE9w0RaBMshLv+bhCmYDw=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
+            <title>0.11.10</title>
+            <pubDate>Mon, 21 Dec 2026 17:15:09 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1710</sparkle:version>
+            <sparkle:shortVersionString>0.11.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.10 for Mac
+
+- Adds Multi-Tier Cloud Waterfall with drag-to-reorder, Weighted Round Robin, provider mute, and auto cooldowns.
+- Adds 1-click Codex/Astra, Claude Code & Pi subagent delegation plus persistent 9h+ Astra worker streaming.
+- Adds Beginner Mode quickstart gallery (Settings → General) and Network Watcher leak alert toasts with bug reports.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.10-1710/Regents-Cloak-0.11.10-1710.dmg" length="121201139" type="application/octet-stream" sparkle:edSignature="WCoFFNGQ3bJp756GtEpsYyZ/4lQz0ZNZlinM9oSbNhC3zBmo1EASSfgm75UA7TqR34Cu0Vl16DskGosG8k0DCg=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.10-1710/Cloak1710-1704.delta" sparkle:deltaFrom="1704" length="46325885" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="h4xd1TPfhO3WjyiSKjk1FTDwzROOJbP6r0R0ollMhDQBj0MHXh9tgCuSg67Ec4Z3K+dG3cNwDTzVv6owsLZvCQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
+            <title>0.11.9</title>
+            <pubDate>Mon, 21 Dec 2026 12:44:47 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1704</sparkle:version>
+            <sparkle:shortVersionString>0.11.9</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.9 for Mac
+
+- Adds Mac menu bar Cloud Routing toggle (Tor or Direct), 1-click agent setup, and custom 1h Boundless caps.
+- Fixes Base x402 payment & refund confirmation (RPC failover + recovery) and interactive Keychain unlock.
+- Adds Claude Desktop, Oh My Pi, T3 Desktop & Codex.app wirers, Nanocode Boundless sessions, and 20% off plans.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.9-1704/Regents-Cloak-0.11.9-1704.dmg" length="114767859" type="application/octet-stream" sparkle:edSignature="uZaICMo6tH2ZCYkHnByThSfufcH9hWVXH2AzMp9N7YrY0YOkOgFBWzaYhzUZuBCmPjfK76utjVyZn8/teAHhBQ=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.9-1704/Cloak1704-1703.delta" sparkle:deltaFrom="1703" length="179741" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="Q6XNb6sgC9P1yvqlGc5Zvep/Vef605B9NfHydOXZ5pG8lCrTDxdxHM/Syah0vrvd5gX7oP2cKV2Qt/9VYm+zCQ=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
+            <title>0.11.8</title>
+            <pubDate>Sun, 20 Dec 2026 15:59:01 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1685</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
+
+- Interactive Tour for Base x402 & Tempo MPP, clear Tor status text, and Base quote, refund & 1-hour app task caps.
+- Upgrades Boundless, Visa, Antseed (verifier repair), Darkbloom, Yukon, and Pearl with desktop-native workflows.
+- Fixes Sparkle ML-DSA-65 delta updates, POIDH Tor keep-alive, OpenFace speed, local model filters & security guards.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1685/Regents-Cloak-0.11.8-1685.dmg" length="113098226" type="application/octet-stream" sparkle:edSignature="pZGEkqOUt7mTKCiCs6wKocctR8lp9Jr5qvP5SlLpbXVRT8Nz1UeFsxumB+pdolDyhrJh3Sj6ghjATqWFKHq1DQ=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 13:06:51 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1656</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.8 Beta for Mac
+
+- Choose Base or Tempo in Cloud → Boundless. See how much remains in your Tempo deposit.
+- On Base, compare the upfront payment with the estimated cost and refund. Open the receipt from your answer.
+- Approve each Connected App request or set a one-hour Base limit for one app, model and task. Stop it in Apps.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1656/Regents-Cloak-0.11.8-1656.dmg" length="112485875" type="application/octet-stream" sparkle:edSignature="cZeDuUkQ7WqMot+bGl2AQU0lVTKipRPfcX40qa0EZTDLyC/k5ChbQeaeNZmwmxXEfZ1ckDeb/KYsbGX56U97DA=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 10:16:39 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1652</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1652/Regents-Cloak-0.11.8-1652.dmg" length="112410099" type="application/octet-stream" sparkle:edSignature="SRzGAQoVPWQnT5ryBXIVz/wu5lQU69480Lq5YBZGW3NXQYWeLw0yuQUdXWyOw+CvvKH2jyIdRmNBY/7zHBOmAQ=="/>
+        </item>
+        <item>
+            <title>0.11.8</title>
+            <pubDate>Sat, 19 Dec 2026 02:53:34 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1649</sparkle:version>
+            <sparkle:shortVersionString>0.11.8</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.8-1649/Regents-Cloak-0.11.8-1649.dmg" length="112395763" type="application/octet-stream" sparkle:edSignature="KuEwaHYOWD/6ZmUq4g3+hGZ4fJdAuoXLPCKoRkfgIFyntc6fc/5DtGbaJp5X6h5WgCIPyFrhNMET0q+IKtfoBg=="/>
+        </item>
+        <item>
+            <title>0.11.7</title>
+            <pubDate>Thu, 17 Dec 2026 13:23:51 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1636</sparkle:version>
+            <sparkle:shortVersionString>0.11.7</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.7-1636/Regents-Cloak-0.11.7-1636.dmg" length="111793651" type="application/octet-stream" sparkle:edSignature="k+AOSyPDhZzKpCsO3BcHX2OzGBVmODjCeMjiRYGu48ufMXWtF4k6CnGmdTsZ5YTnaofO97ArxRjSUUU5S23WDQ=="/>
+        </item>
+        <item>
+            <title>0.11.6</title>
+            <pubDate>Thu, 17 Dec 2026 10:16:54 -0500</pubDate>
+            <link>https://regents.sh/cloak</link>
+            <sparkle:fullReleaseNotesLink>https://github.com/regents-ai/cloak/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:channel>beta</sparkle:channel>
+            <sparkle:version>1634</sparkle:version>
+            <sparkle:shortVersionString>0.11.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="plain-text"><![CDATA[Cloak 0.11.6 for Mac
+
+- 12 spotlights: Pearl 10x, Antseed 10x, NEAR, Venice, Surplus, Darkbloom, Taskmarket, Yukon, POIDH, Zcash, RAILGUN, Zama.
+- Adds Blackthorn, Gray.ai, Monerium, Gnosis VPN, SIWA MCP, Visa, plus Malibu, Arkhai, Bio, Aztec & Tacit 10x.
+- 165 MCP tools, 23 domains, 22 routes, 21 Lean 4 proofs, uncensored filter, feedback alerts & 14 CVE fixes.
+]]></description>
+            <enclosure url="https://github.com/regents-ai/cloak/releases/download/0.11.6-1634/Regents-Cloak-0.11.6-1634.dmg" length="110722546" type="application/octet-stream" sparkle:edSignature="jJOd4eOE+C8kFpZPAwiCuNsx0OGXPewNhtIrXcQ6hmVZaSKqqshBHi0NII7b6hOt4NDa3+2MIpjviK7vQ1iOCA=="/>
+        </item>
+        <item>
             <title>0.11.5</title>
             <pubDate>Wed, 16 Dec 2026 05:55:49 -0500</pubDate>
             <link>https://regents.sh/cloak</link>

@@ -10,6 +10,8 @@ pub const SEPOLIA_WRAPPER_REGISTRY_ADDRESS: &str = "0x2f0750Bbb0A246059d80e94c45
 pub const MAINNET_WRAPPER_REGISTRY_ADDRESS: &str = "0xeb5015fF021DB115aCe010f23F55C2591059bBA0";
 pub const SEPOLIA_ACL_CONTRACT_ADDRESS: &str = "0xf0Ffdc93b7E186bC2f8CB3dAA75D86d1930A433D";
 pub const MAINNET_ACL_CONTRACT_ADDRESS: &str = "0xcA2E8f1F656CD25C01F05d0b243Ab1ecd4a8ffb6";
+pub const SEPOLIA_DECRYPTION_VERIFYING_CONTRACT: &str = "0x5D8BD78e2ea6bbE41f26dFe9fdaEAa349e077478";
+pub const MAINNET_DECRYPTION_VERIFYING_CONTRACT: &str = "0x0f6024a97684f7d90ddb0fAAD79cB15F2C888D24";
 pub const SEPOLIA_USDC_ADDRESS: &str = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238";
 pub const MAINNET_USDC_ADDRESS: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 
@@ -46,6 +48,8 @@ pub struct ZamaDeploymentSnapshot {
     pub wrapper_registry_address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acl_contract_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decryption_verifying_contract: Option<String>,
     pub default_chain_rpc_url: String,
     pub default_fhe_rpc_url: String,
     pub default_relayer_url: String,
@@ -64,27 +68,48 @@ fn curated_usdc(asset_id: &str, display_name: &str, addr: &str, network: ZamaNet
 
 /// Returns Cloak's reviewed deployment snapshot for the requested Zama network.
 pub fn reviewed_zama_deployment(network: ZamaNetwork) -> ZamaDeploymentSnapshot {
-    let (source, reg, acl, rpc, relayer, assets) = match network {
+    let (source, reg, acl, dec, rpc, relayer, assets) = match network {
         ZamaNetwork::Sepolia => (
-            "zama-ai/protocol-registry (testnet.json)", Some(SEPOLIA_WRAPPER_REGISTRY_ADDRESS), Some(SEPOLIA_ACL_CONTRACT_ADDRESS),
-            "https://ethereum-sepolia-rpc.publicnode.com", "https://relayer.testnet.zama.org",
+            "zama-ai/protocol-registry (testnet.json)",
+            Some(SEPOLIA_WRAPPER_REGISTRY_ADDRESS),
+            Some(SEPOLIA_ACL_CONTRACT_ADDRESS),
+            Some(SEPOLIA_DECRYPTION_VERIFYING_CONTRACT),
+            "https://ethereum-sepolia-rpc.publicnode.com",
+            "https://relayer.testnet.zama.org",
             vec![curated_usdc("sepolia-cusdc", "Confidential USDC (Sepolia)", SEPOLIA_USDC_ADDRESS, network)],
         ),
         ZamaNetwork::EthereumMainnet => (
-            "zama-ai/protocol-registry (mainnet.json)", Some(MAINNET_WRAPPER_REGISTRY_ADDRESS), Some(MAINNET_ACL_CONTRACT_ADDRESS),
-            "https://ethereum-rpc.publicnode.com", "https://relayer.mainnet.zama.org",
+            "zama-ai/protocol-registry (mainnet.json)",
+            Some(MAINNET_WRAPPER_REGISTRY_ADDRESS),
+            Some(MAINNET_ACL_CONTRACT_ADDRESS),
+            Some(MAINNET_DECRYPTION_VERIFYING_CONTRACT),
+            "https://ethereum-rpc.publicnode.com",
+            "https://relayer.mainnet.zama.org",
             vec![curated_usdc("mainnet-cusdc", "Confidential USDC", MAINNET_USDC_ADDRESS, network)],
         ),
         ZamaNetwork::PolygonMainnet => (
-            "zama-ai/protocol-registry (mainnet.json — explicit wrapper review required)", None, None,
-            "https://polygon-bor-rpc.publicnode.com", "https://relayer.mainnet.zama.org", Vec::new(),
+            "zama-ai/protocol-registry (mainnet.json — explicit wrapper review required)",
+            None,
+            None,
+            None,
+            "https://polygon-bor-rpc.publicnode.com",
+            "https://relayer.mainnet.zama.org",
+            Vec::new(),
         ),
     };
     ZamaDeploymentSnapshot {
-        network, chain_id: network.chain_id(), registry_source: source.into(),
-        wrapper_registry_address: reg.map(str::to_string), acl_contract_address: acl.map(str::to_string),
-        default_chain_rpc_url: rpc.into(), default_fhe_rpc_url: rpc.into(), default_relayer_url: relayer.into(),
-        requires_relayer_api_key: network.requires_relayer_api_key(), telemetry_mode: "off".into(), curated_assets: assets,
+        network,
+        chain_id: network.chain_id(),
+        registry_source: source.into(),
+        wrapper_registry_address: reg.map(str::to_string),
+        acl_contract_address: acl.map(str::to_string),
+        decryption_verifying_contract: dec.map(str::to_string),
+        default_chain_rpc_url: rpc.into(),
+        default_fhe_rpc_url: rpc.into(),
+        default_relayer_url: relayer.into(),
+        requires_relayer_api_key: network.requires_relayer_api_key(),
+        telemetry_mode: "off".into(),
+        curated_assets: assets,
     }
 }
 
