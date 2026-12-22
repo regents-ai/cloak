@@ -44,7 +44,7 @@ impl Render for RegentsWorkbenchView {
                 .child(self.render_product_results_section(mode, online, compact, rem_scale, cx)),
             _ => {
                 let mut w = wb.child(self.render_product_controls(online, cx));
-                if self.st.editing_draft {
+                if self.st.draft_editor_slug == Some(self.st.active_slug) {
                     w = w.child(self.render_local_draft_editor(cx));
                 }
                 w = w.child(
@@ -419,8 +419,8 @@ impl RegentsWorkbenchView {
                     txt,
                     Btn::Ghost,
                     cx.listener(|t, _, w, cx| {
-                        if t.st.editing_draft {
-                            t.st.editing_draft = false;
+                        if t.st.draft_editor_slug == Some(t.st.active_slug) {
+                            t.close_draft_editor();
                             cx.notify();
                         } else {
                             t.open_draft_editor(w, cx);
@@ -449,11 +449,7 @@ impl RegentsWorkbenchView {
                 "regents-draft-done",
                 "Save Draft",
                 false,
-                |t, cx| {
-                    t.st.editing_draft = false;
-                    t.st.status_notice = Some("Draft saved for this session only.".into());
-                    cx.notify();
-                },
+                Self::save_active_draft,
                 cx,
             ))
             .secondary(Btn::v_ghost(
@@ -467,7 +463,7 @@ impl RegentsWorkbenchView {
                 "Discard",
                 move |t, cx| {
                     t.st.drafts.remove(&slug);
-                    t.st.editing_draft = false;
+                    t.close_draft_editor();
                     cx.notify();
                 },
                 cx,

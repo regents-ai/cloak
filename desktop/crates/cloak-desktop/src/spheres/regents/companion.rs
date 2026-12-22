@@ -37,7 +37,7 @@ use super::handoff_bridge::{
 };
 use super::schema::{
     CLOAK_HANDOFF_BONJOUR_SERVICE, CLOAK_HANDOFF_CAPABILITIES, CLOAK_HANDOFF_DEFAULT_PORT,
-    PkceDeviceLinkState, SiwaAgentIdentity, connected_account, format_account_label,
+    PkceDeviceLinkState, RegentsSlug, SiwaAgentIdentity, connected_account, format_account_label,
     map_siwa_records, regents_online_allowed, validate_siwa_agent_name,
 };
 use super::state::{RegentsWorkbenchView, request_allowed};
@@ -64,12 +64,14 @@ impl RegentsWorkbenchView {
 
     fn spawn_order_req<T: Send + 'static>(
         &mut self,
+        read_only: bool,
         work: impl Future<Output = Result<T, String>> + Send + 'static,
         fail: &'static str,
         ok: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let svc = self.service.clone();
+        self.st.orders_read_only = read_only;
         spawn_slot_tokio(
             self,
             cx,
@@ -77,7 +79,12 @@ impl RegentsWorkbenchView {
             |v| &mut v.st.orders_slot,
             work,
             move |t, _, res, cx| {
+                t.st.orders_read_only = false;
                 if t.st.regents_via_tor || !t.session_allows_request(true) {
+                    return cx.notify();
+                }
+                let show_orders = t.st.is_visible && Self::shows_orders_card(t.st.active_slug);
+                if read_only && !show_orders {
                     return cx.notify();
                 }
                 match res {
@@ -89,7 +96,11 @@ impl RegentsWorkbenchView {
                             t.techtree_orders.clear();
                             t.st.orders_auto_synced = false;
                         }
-                        t.fail(format!("{fail}: {e}"), cx);
+                        if show_orders {
+                            t.fail(format!("{fail}: {e}"), cx);
+                        } else {
+                            cx.notify();
+                        }
                     }
                 }
             },
@@ -293,6 +304,7 @@ impl RegentsWorkbenchView {
             );
         }
         self.st.orders_slot.cancel();
+        self.st.orders_read_only = false;
         self.st.account_poll_task = None;
         self.clear_link_challenge();
         let (dir, svc) = (self.service.data_dir(), self.service.clone());
@@ -343,6 +355,7 @@ impl RegentsWorkbenchView {
         }
         let dir = self.service.data_dir();
         self.spawn_order_req(
+            true,
             async move { fetch_techtree_orders(&dir).await },
             "Could not fetch Techtree orders",
             |t, orders, cx| {
@@ -379,6 +392,7 @@ impl RegentsWorkbenchView {
         };
         let (oid, dir) = (o.id.clone(), self.service.data_dir());
         self.spawn_order_req(
+            false,
             async move {
                 download_techtree_order_package(
                     &dir,
@@ -394,15 +408,19 @@ impl RegentsWorkbenchView {
                     it.verified_saved_path = Some(dl.saved_path.clone());
                     it.package_sha256 = Some(dl.sha256.clone());
                 }
-                let sz = Format::plural(dl.size_bytes, "byte", "bytes");
-                let sha = Format::end_truncate(&dl.sha256, 13);
-                t.ok_note(
-                    format!(
-                        "Downloaded & SHA-256 verified {} ({sz}, {sha}) -> {}",
-                        dl.filename, dl.saved_path
-                    ),
-                    cx,
-                );
+                if t.st.is_visible && Self::shows_orders_card(t.st.active_slug) {
+                    let sz = Format::plural(dl.size_bytes, "byte", "bytes");
+                    let sha = Format::end_truncate(&dl.sha256, 13);
+                    t.ok_note(
+                        format!(
+                            "Downloaded & SHA-256 verified {} ({sz}, {sha}) -> {}",
+                            dl.filename, dl.saved_path
+                        ),
+                        cx,
+                    );
+                } else {
+                    cx.notify();
+                }
             },
             cx,
         );
@@ -530,6 +548,7 @@ impl RegentsWorkbenchView {
                 cx,
             );
         }
+        self.st.siwa_read_only = status;
         spawn_slot_tokio(
             self,
             cx,
@@ -537,6 +556,7 @@ impl RegentsWorkbenchView {
             |v| &mut v.st.siwa_slot,
             async move { run_siwa_agent(prof, off, via_tor, proxy.as_deref(), req, &dir).await },
             move |t, _, res, cx| {
+                t.st.siwa_read_only = false;
                 let ok = if local {
                     !t.session.read(cx).locked
                 } else {
@@ -545,9 +565,19 @@ impl RegentsWorkbenchView {
                 if !ok {
                     return cx.notify();
                 }
+                let on_siwa = t.st.is_visible
+                    && (t.st.active_slug == RegentsSlug::Siwa || t.st.agents_modal_open);
+                if status && !on_siwa {
+                    return cx.notify();
+                }
                 let note_opt = match res {
                     Ok(n) => n,
-                    Err(e) => return t.fail(format!("{fail}: {}", redact_diagnostic_text(&e)), cx),
+                    Err(e) => {
+                        if on_siwa {
+                            return t.fail(format!("{fail}: {}", redact_diagnostic_text(&e)), cx);
+                        }
+                        return cx.notify();
+                    }
                 };
                 t.siwa_agents = load_siwa(&t.service);
                 let note = if let Some(nm) = created {
@@ -560,11 +590,16 @@ impl RegentsWorkbenchView {
                         .map(|a| a.agent_id.clone());
                     format!("Created & persisted local SIWA identity '{nm}' in SecretStore.")
                 } else {
+                    t.sync_siwa_selection();
                     note_opt.unwrap_or_else(|| {
                         "Paired SIWA identity with Regents via RFC 9421 signed handshake (one-time code cleared).".into()
                     })
                 };
-                t.ok_note(note, cx);
+                if on_siwa {
+                    t.ok_note(note, cx);
+                } else {
+                    cx.notify();
+                }
             },
         );
     }

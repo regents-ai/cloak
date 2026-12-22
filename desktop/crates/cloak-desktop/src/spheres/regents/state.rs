@@ -21,7 +21,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::spheres::shared_integration::{AsyncSlot, set_opt_input, spawn_bg_ui, spawn_slot_tokio};
+use crate::spheres::shared_integration::{
+    AsyncSlot, read_opt_input, set_opt_input, spawn_bg_ui, spawn_slot_tokio,
+};
 use crate::state::{AppSession, CloakSphere, HostReadOnlyStore, SessionPosture};
 use crate::workspace::WorkspaceWindow;
 
@@ -59,13 +61,16 @@ pub(crate) struct RegentsFlags {
     pub filter_query: String,
     pub selected_result_id: Option<String>,
     pub drafts: BTreeMap<RegentsSlug, RegentsLocalDraft>,
-    pub editing_draft: bool,
+    pub draft_editor_slug: Option<RegentsSlug>,
+    pub draft_editor_seed: Option<(String, String)>,
     pub ask_include_source: bool,
     pub pending_external_url: Option<String>,
     pub regents_via_tor: bool,
     pub account_slot: AsyncSlot,
     pub orders_slot: AsyncSlot,
+    pub orders_read_only: bool,
     pub siwa_slot: AsyncSlot,
+    pub siwa_read_only: bool,
     pub lookup_slot: AsyncSlot,
     pub pending_device_link: Option<PendingDeviceLink>,
     pub active_lookup_request_id: Option<String>,
@@ -238,12 +243,27 @@ impl RegentsWorkbenchView {
             .is_ok_and(|s| request_allowed(&s, online))
     }
 
+    pub(super) fn shows_orders_card(slug: RegentsSlug) -> bool {
+        matches!(slug, RegentsSlug::Gallery | RegentsSlug::Techtree)
+    }
+
     pub fn apply_sub_route(&mut self, sub: Option<&str>, item_id: Option<&str>) {
-        let target = sub
-            .map(RegentsSlug::from_slug)
-            .unwrap_or(self.st.active_slug);
-        let changed = self.st.active_slug != target;
+        let previous = self.st.active_slug;
+        let target = sub.map(RegentsSlug::from_slug).unwrap_or(previous);
+        let changed = previous != target;
         self.invalidate_in_flight();
+        if changed && self.st.orders_read_only && !Self::shows_orders_card(target) {
+            self.st.orders_slot.cancel();
+            self.st.orders_read_only = false;
+        }
+        if changed
+            && previous == RegentsSlug::Siwa
+            && !self.st.agents_modal_open
+            && self.st.siwa_read_only
+        {
+            self.st.siwa_slot.cancel();
+            self.st.siwa_read_only = false;
+        }
         self.st.active_slug = target;
         if let Some(id) = item_id.filter(|s| !s.is_empty()) {
             self.st.selected_result_id = Some(id.to_owned());
@@ -255,7 +275,7 @@ impl RegentsWorkbenchView {
             self.st.pending_clear_search = true;
             self.reset_scroll();
         }
-        self.st.editing_draft = false;
+        self.close_draft_editor();
         self.st.pending_external_url = None;
     }
 
@@ -279,28 +299,21 @@ impl RegentsWorkbenchView {
             let [search, title, body, siwa_name, siwa_code] = specs.map(|(ph, lim, mask)| {
                 cx.new(|cx| InputCap::capped_input(w, cx, ph, lim).masked(mask))
             });
-            type InputCb = fn(&mut RegentsWorkbenchView, String);
+            type InputCb = fn(&mut RegentsWorkbenchView, String, &App);
             let cbs: [(&Entity<InputState>, InputCb); 4] = [
-                (&search, |v, q| {
+                (&search, |v, q, _| {
                     v.st.filter_query = q;
                     v.reset_scroll();
                 }),
-                (&title, |v, x| {
-                    if let Some(d) = v.st.drafts.get_mut(&v.st.active_slug) {
-                        d.title = x;
-                    }
-                }),
-                (&body, |v, x| {
-                    if let Some(d) = v.st.drafts.get_mut(&v.st.active_slug) {
-                        d.body = x;
-                    }
-                }),
-                (&siwa_code, |_, _| {}),
+                (&title, |v, _, cx| v.sync_edited_draft(cx)),
+                (&body, |v, _, cx| v.sync_edited_draft(cx)),
+                (&siwa_code, |_, _, _| {}),
             ];
             self._subscriptions.extend(cbs.into_iter().map(|(f, upd)| {
                 cx.subscribe_in(f, w, move |t, st, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::Change) {
-                        upd(t, st.read(cx).value().to_string());
+                        let val = st.read(cx).value().to_string();
+                        upd(t, val, cx);
                         cx.notify();
                     }
                 })
@@ -340,29 +353,93 @@ impl RegentsWorkbenchView {
     pub(crate) fn close_agents_modal(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         set_opt_input(&self.st.inputs.siwa_code, "", w, cx);
         self.st.agents_modal_open = false;
+        if self.st.siwa_read_only && self.st.active_slug != RegentsSlug::Siwa {
+            self.st.siwa_slot.cancel();
+            self.st.siwa_read_only = false;
+        }
+    }
+
+    pub(super) fn close_draft_editor(&mut self) {
+        self.st.draft_editor_slug = None;
+        self.st.draft_editor_seed = None;
+    }
+
+    fn sync_edited_draft(&mut self, cx: &App) {
+        let Some(slug) = self
+            .st
+            .draft_editor_slug
+            .filter(|&s| s == self.st.active_slug)
+        else {
+            return;
+        };
+        let title = read_opt_input(&self.st.inputs.draft_title, cx);
+        let body = read_opt_input(&self.st.inputs.draft_body, cx);
+        if self
+            .st
+            .draft_editor_seed
+            .as_ref()
+            .is_some_and(|(t, b)| t == &title && b == &body)
+        {
+            return;
+        }
+        self.st.draft_editor_seed = None;
+        if title.trim().is_empty() && body.trim().is_empty() {
+            self.st.drafts.remove(&slug);
+        } else {
+            self.st
+                .drafts
+                .insert(slug, RegentsLocalDraft { slug, title, body });
+        }
     }
 
     pub(crate) fn open_draft_editor(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let slug = self.st.active_slug;
-        let d = self
-            .st
-            .drafts
-            .entry(slug)
-            .or_insert_with(|| RegentsLocalDraft {
-                slug,
-                title: format!("{} session note", slug.spec().display_title),
-                body: "What I observed — next safe step".into(),
-            })
-            .clone();
-        set_opt_input(&self.st.inputs.draft_title, d.title, w, cx);
-        set_opt_input(&self.st.inputs.draft_body, d.body, w, cx);
-        self.st.editing_draft = true;
+        let (title, body) = if let Some(d) = self.st.drafts.get(&slug) {
+            (d.title.clone(), d.body.clone())
+        } else if slug == RegentsSlug::Patchbay {
+            (self.st.filter_query.trim().to_owned(), String::new())
+        } else if let Some(sel) = self.selected_result() {
+            (sel.title, sel.detail)
+        } else {
+            (String::new(), String::new())
+        };
+        self.st.draft_editor_slug = None;
+        self.st.draft_editor_seed = Some((title.clone(), body.clone()));
+        set_opt_input(&self.st.inputs.draft_title, title, w, cx);
+        set_opt_input(&self.st.inputs.draft_body, body, w, cx);
+        self.st.draft_editor_slug = Some(slug);
         cx.notify();
     }
 
+    pub(crate) fn save_active_draft(&mut self, cx: &mut Context<Self>) {
+        let slug = self.st.active_slug;
+        if self.st.draft_editor_slug != Some(slug) {
+            return;
+        }
+        self.st.draft_editor_seed = None;
+        self.sync_edited_draft(cx);
+        self.close_draft_editor();
+        if self.st.drafts.contains_key(&slug) {
+            self.ok_note("Draft saved for this session only.", cx);
+        } else {
+            self.ok_note("Empty draft discarded.", cx);
+        }
+    }
+
     pub(crate) fn copy_active_draft(&mut self, cx: &mut Context<Self>) {
-        if let Some(d) = self.st.drafts.get(&self.st.active_slug) {
-            let text = format!("{}\n\n{}", d.title.trim(), d.body.trim())
+        let pair = if self.st.draft_editor_slug == Some(self.st.active_slug) {
+            Some((
+                read_opt_input(&self.st.inputs.draft_title, cx),
+                read_opt_input(&self.st.inputs.draft_body, cx),
+            ))
+        } else {
+            self.st
+                .drafts
+                .get(&self.st.active_slug)
+                .map(|d| (d.title.clone(), d.body.clone()))
+        };
+        if let Some((title, body)) = pair {
+            let text = format!("{}\n\n{}", title.trim(), body.trim())
                 .trim()
                 .to_owned();
             if !text.is_empty() {
@@ -386,13 +463,25 @@ impl RegentsWorkbenchView {
         self.invalidate_in_flight();
         self.abort_account_and_orders();
         self.st.siwa_slot.cancel();
+        self.st.siwa_read_only = false;
     }
 
     fn abort_account_and_orders(&mut self) {
         self.st.account_slot.cancel();
         self.st.orders_slot.cancel();
+        self.st.orders_read_only = false;
         self.st.account_poll_task = None;
         self.st.account_loading = false;
+    }
+
+    pub(super) fn sync_siwa_selection(&mut self) {
+        let keep = self
+            .selected_siwa_id
+            .as_deref()
+            .is_some_and(|id| self.siwa_agents.iter().any(|a| a.agent_id == id));
+        if !keep {
+            self.selected_siwa_id = self.siwa_agents.first().map(|a| a.agent_id.clone());
+        }
     }
 
     pub(crate) fn cancel_account_and_order_ops_for_tor(&mut self) {
@@ -438,11 +527,12 @@ impl RegentsWorkbenchView {
                 let live = t.break_ui_mode(cx) == BreakUiMode::Normal;
                 if live {
                     t.siwa_agents = agents;
-                    t.selected_siwa_id = t.siwa_agents.first().map(|a| a.agent_id.clone());
+                    t.sync_siwa_selection();
                 }
                 let sync = matches!(t.account_state, PkceDeviceLinkState::Connected { .. })
                     && !t.st.orders_auto_synced
                     && t.st.is_visible
+                    && Self::shows_orders_card(t.st.active_slug)
                     && !t.st.regents_via_tor
                     && live
                     && regents_online_allowed(s.security_profile, s.offline_session_enforced);
@@ -467,7 +557,24 @@ impl RegentsWorkbenchView {
         }
         self.st.is_visible = vis;
         if !vis {
-            self.abort_all_remote_ops();
+            if sess.locked
+                || !regents_online_allowed(sess.security_profile, sess.offline_session_enforced)
+            {
+                self.abort_all_remote_ops();
+            } else {
+                self.invalidate_in_flight();
+                self.st.account_slot.cancel();
+                self.st.account_poll_task = None;
+                self.st.account_loading = false;
+                if self.st.orders_read_only {
+                    self.st.orders_slot.cancel();
+                    self.st.orders_read_only = false;
+                }
+                if self.st.siwa_read_only {
+                    self.st.siwa_slot.cancel();
+                    self.st.siwa_read_only = false;
+                }
+            }
             self.st.pending_external_url = None;
             self.companion.pause();
         } else {
@@ -518,7 +625,8 @@ impl RegentsWorkbenchView {
             || self.st.siwa_slot.busy
             || matches!(self.account_state, PkceDeviceLinkState::Pending { .. });
         let close = (!online && active)
-            || (sess.locked && (active || self.st.agents_modal_open || self.st.editing_draft));
+            || (sess.locked
+                && (active || self.st.agents_modal_open || self.st.draft_editor_slug.is_some()));
         if cur == self.last_posture && !close {
             return false;
         }
@@ -530,7 +638,7 @@ impl RegentsWorkbenchView {
             self.companion.teardown();
             if sess.locked {
                 self.st.agents_modal_open = false;
-                self.st.editing_draft = false;
+                self.close_draft_editor();
                 self.st.account_loaded = false;
                 self.st.orders_auto_synced = false;
                 self.account_state = PkceDeviceLinkState::Disconnected;
@@ -737,6 +845,7 @@ impl RegentsWorkbenchView {
                 }
                 (RegentsSlug::Defend, _) => {
                     let Some(body) = nonblank(self.st.drafts.get(&slug).map(|d| d.body.as_str()))
+                        .filter(|b| b.starts_with('{'))
                     else {
                         return self.pick_and_validate_defend_record(op_label, cx);
                     };
@@ -878,7 +987,7 @@ impl RegentsWorkbenchView {
                 };
                 if slug == RegentsSlug::Siwa && t.break_ui_mode(cx) == BreakUiMode::Normal {
                     t.siwa_agents = load_siwa(&t.service);
-                    t.selected_siwa_id = t.siwa_agents.first().map(|a| a.agent_id.clone());
+                    t.sync_siwa_selection();
                 }
                 if op_label == "Inspect details"
                     && let Some(f) = items.first()

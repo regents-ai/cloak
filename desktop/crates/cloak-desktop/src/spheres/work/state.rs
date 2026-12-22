@@ -402,6 +402,7 @@ default_struct! {
         pub pearl_wb: PearlWorkbenchState,
         pub poidh: LiveLoadState<PoidhLocalReadout>,
         pub poidh_slot: WorkAsyncSlot,
+        pub poidh_slot_read_only: bool,
         pub poidh_feed: LiveLoadState<PoidhFeedResult>,
         pub poidh_via_tor: bool = true,
         pub poidh_note: Option<(bool, String)>,
@@ -855,6 +856,16 @@ impl WorkWorkbenchView {
             self.tm.last_selected_id = self.selected_item_id.clone();
             self.tm.cancel_aux();
         }
+        if changed && previous == WorkTabId::Arkhai {
+            self.arkhai.cancel_read_only();
+        }
+        if changed
+            && previous == WorkTabId::Poidh
+            && (self.local.poidh_slot_read_only || self.local.poidh_slot.busy)
+        {
+            self.local.poidh_slot.cancel();
+            self.local.poidh_slot_read_only = false;
+        }
         self.invalidate_in_flight();
         self.live_dots.cancel();
         self.active_tab = target;
@@ -1122,7 +1133,11 @@ impl WorkWorkbenchView {
         }
         self.is_visible = vis;
         if !vis {
-            self.local.poidh_slot.cancel();
+            if s.locked || self.local.poidh_slot_read_only || self.local.poidh_slot.busy {
+                self.local.poidh_slot.cancel();
+                self.local.poidh_slot_read_only = false;
+            }
+            self.arkhai.cancel_read_only();
             super::imd::suspend_imd_panel(&self.window_id, s.locked, cx);
             self.live_dots.cancel();
             self.tm.cancel_aux();
@@ -1171,6 +1186,7 @@ impl WorkWorkbenchView {
         }
         if down || drift {
             self.local.poidh_slot.cancel();
+            self.local.poidh_slot_read_only = false;
             self.invalidate_in_flight();
             self.tm.cancel_aux();
             if down
@@ -1320,6 +1336,8 @@ impl WorkWorkbenchView {
         self.darkbloom.clear_pending_confirmations();
         super::yukon::on_yukon_break_ui_changed(&self.window_id, mode, cx);
         self.local.poidh_slot.cancel();
+        self.local.poidh_slot_read_only = false;
+        self.arkhai.cancel_read_only();
         super::poidh::on_poidh_break_ui_changed(&self.window_id, mode, cx);
         let locked = self.session.read(cx).locked;
         super::imd::suspend_imd_panel(&self.window_id, locked, cx);

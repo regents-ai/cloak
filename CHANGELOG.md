@@ -4,6 +4,7 @@ All notable changes to Cloak are documented in this file.
 
 ## Unreleased
 
+- Work keeps unfinished Arkhai forms when changing tabs. Regents keeps drafts with the correct app, and leaving a tab cancels obsolete reads without forgetting submitted work.
 - Chat accepts the next draft immediately after Return. Queued questions stay separate, and long replies save in the background while you type or press Stop.
 - Connected Apps now checks coding tool settings and backups through bounded, read-only file access before proposing a change.
 - Connected Apps previews the files a coding tool will change and preserves edits made outside Cloak. Codex and Claude Code can apply and restore their own subagent settings independently.

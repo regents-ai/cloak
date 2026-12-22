@@ -297,6 +297,21 @@ impl WorkWorkbenchView {
         .flatten()
     }
 
+    fn poidh_exec_guard(&self, req_tor: bool, cx: &App) -> Option<GuardToken> {
+        let s = self.session.read(cx);
+        let ok = self.break_ui_mode(cx) == BreakUiMode::Normal
+            && WorkPosture::from_session(s).is_online();
+        ok.then(|| {
+            GuardToken::from_session(
+                s,
+                self.local.poidh_slot.gen_id,
+                Some(WorkTabId::Poidh.slug()),
+                req_tor || self.local.poidh_via_tor,
+            )
+        })
+        .flatten()
+    }
+
     fn poidh_ops(&mut self, cx: &mut Cx) -> Option<&[PoidhOpRecord]> {
         if self.local.poidh.loaded().is_none() {
             self.load_poidh_state(cx);
@@ -350,6 +365,7 @@ impl WorkWorkbenchView {
             op.estimated_max_fee_eth
         );
         self.local.poidh_slot.cancel();
+        self.local.poidh_slot_read_only = false;
         let chk = owner_presence(self.service.clone(), prompt, ds.posture);
         let ok = spawn_guarded(
             self,
@@ -411,39 +427,54 @@ impl WorkWorkbenchView {
         work: impl Future<Output = Result<String, String>> + Send + 'static,
         cx: &mut Cx,
     ) {
+        let read_only = id.is_none();
         self.local.poidh_slot.cancel();
-        let ok = spawn_guarded(
-            self,
-            cx,
-            &self.service,
-            (&self.local.poidh_slot.abort, None),
-            move |v, cx| v.poidh_guard(req_tor, cx),
-            work,
-            move |v, mut res, cx| {
-                v.local.poidh_slot.finish();
-                v.load_poidh_state(cx);
-                if let (Some(id), Err(e), Some(l)) = (&id, &mut res, v.local.poidh.loaded())
-                    && let Some(op) = l.ops.iter().find(|o| &o.op_id == id)
-                    && let Some(h) = &op.tx_hash
-                {
-                    *e = format!("{:?} · {h} · {e}", op.status);
-                }
-                if let Some(d) = &mut v.proposal_drawer
-                    && id.as_ref() == Some(&d.row_id)
-                {
-                    d.outcome_status = Some(match &res {
-                        Ok(m) | Err(m) => m.clone(),
-                    });
-                }
-                match res {
-                    Ok(m) => v.succeed(m, cx),
-                    Err(e) => v.fail(e, cx),
-                }
-            },
-        );
+        self.local.poidh_slot_read_only = read_only;
+        let ok = self.poidh_guard(req_tor, cx).is_some()
+            && spawn_guarded(
+                self,
+                cx,
+                &self.service,
+                (&self.local.poidh_slot.abort, None),
+                move |v, cx| {
+                    if read_only {
+                        v.poidh_guard(req_tor, cx)
+                    } else {
+                        v.poidh_exec_guard(req_tor, cx)
+                    }
+                },
+                work,
+                move |v, mut res, cx| {
+                    v.local.poidh_slot_read_only = false;
+                    v.local.poidh_slot.finish();
+                    if !(v.is_visible && v.active_tab == WorkTabId::Poidh) {
+                        v.local.poidh = LiveLoadState::NotLoaded;
+                        return cx.notify();
+                    }
+                    v.load_poidh_state(cx);
+                    if let (Some(id), Err(e), Some(l)) = (&id, &mut res, v.local.poidh.loaded())
+                        && let Some(op) = l.ops.iter().find(|o| &o.op_id == id)
+                        && let Some(h) = &op.tx_hash
+                    {
+                        *e = format!("{:?} · {h} · {e}", op.status);
+                    }
+                    if let Some(d) = &mut v.proposal_drawer
+                        && id.as_ref() == Some(&d.row_id)
+                    {
+                        d.outcome_status = Some(match &res {
+                            Ok(m) | Err(m) => m.clone(),
+                        });
+                    }
+                    match res {
+                        Ok(m) => v.succeed(m, cx),
+                        Err(e) => v.fail(e, cx),
+                    }
+                },
+            );
         if ok {
             self.succeed("Checking POIDH transaction status…", cx);
         } else {
+            self.local.poidh_slot_read_only = false;
             self.fail("Session changed. Refresh local operations.", cx);
         }
     }
@@ -930,9 +961,15 @@ impl PoidhPanelView {
                 self.suspend();
             } else {
                 self.hide(cx);
+                let force_cancel = reset || !p.cloud_allowed();
                 let work = self.work_view.clone();
                 cx.defer(move |cx| {
-                    let _ = work.update(cx, |v, _| v.local.poidh_slot.cancel());
+                    let _ = work.update(cx, |v, _| {
+                        if force_cancel || v.local.poidh_slot_read_only || v.local.poidh_slot.busy {
+                            v.local.poidh_slot.cancel();
+                            v.local.poidh_slot_read_only = false;
+                        }
+                    });
                 });
             }
             if reset || !p.cloud_allowed() || p.policy_epoch != self.posture.policy_epoch {

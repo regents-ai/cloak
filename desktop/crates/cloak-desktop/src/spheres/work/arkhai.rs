@@ -79,6 +79,8 @@ pub(crate) struct ArkhaiUiState(());
 
 #[cfg(not(feature = "pack-work-markets"))]
 impl ArkhaiUiState {
+    pub(super) fn cancel_read_only(&mut self) {}
+
     pub(super) fn cancel_and_clear_ephemeral(&mut self, _locked: bool) {}
 }
 
@@ -128,6 +130,7 @@ default_struct! {
         input_subs: Vec<Subscription>,
         vals: [String; 5],
         net_slot: WorkAsyncSlot,
+        net_read_only: bool,
         wallet_address: Option<String>,
         wallet_status: Option<ArkhaiWalletStatus>,
         wallet_error: Option<String>,
@@ -181,8 +184,16 @@ impl ArkhaiUiState {
         }
     }
 
+    pub(super) fn cancel_read_only(&mut self) {
+        if self.net_read_only {
+            self.net_slot.cancel();
+            self.net_read_only = false;
+        }
+    }
+
     pub(super) fn cancel_and_clear_ephemeral(&mut self, locked: bool) {
         self.net_slot.cancel();
+        self.net_read_only = false;
         self.pending_api_tokens.clear();
         self.contact_reveal = None;
         self.pending_fulfillment_uid = None;
@@ -380,7 +391,7 @@ impl WorkWorkbenchView {
     fn spawn_net<T: Send + 'static, F: Future<Output = Result<T, ArkhaiError>> + Send + 'static>(
         &mut self,
         msg: &'static str,
-        cancellable: bool,
+        (cancellable, read_only): (bool, bool),
         start: impl FnOnce(Net) -> F,
         on_res: impl FnOnce(&mut Self, T, &mut Cx) + 'static,
         cx: &mut Cx,
@@ -420,16 +431,18 @@ impl WorkWorkbenchView {
         let join = self.service.runtime_bridge().handle().spawn(start(net));
         let slot = &mut self.arkhai.net_slot;
         slot.busy = true;
+        self.arkhai.net_read_only = read_only;
         if cancellable {
             let ab = join.abort_handle();
-            slot.abort.arm(move || ab.abort());
+            self.arkhai.net_slot.abort.arm(move || ab.abort());
         }
-        slot.task = Some(cx.spawn(async move |weak, cx| {
+        self.arkhai.net_slot.task = Some(cx.spawn(async move |weak, cx| {
             let res = join.await;
             let _ = weak.update(cx, |v, cx| {
                 if v.arkhai.net_slot.gen_id != gid {
                     return;
                 }
+                v.arkhai.net_read_only = false;
                 v.arkhai.net_slot.finish();
                 cx.notify();
                 let live = v.session.read(cx);
@@ -476,7 +489,6 @@ impl WorkWorkbenchView {
 
     fn set_tab(&mut self, tab: ArkhaiTab, cx: &mut Cx) {
         if self.arkhai.sub_tab != tab {
-            self.arkhai.clear_inputs();
             self.arkhai.contact_reveal = None;
         }
         self.arkhai.sub_tab = tab;
@@ -599,7 +611,7 @@ impl WorkWorkbenchView {
             v.arkhai.orderbook = LiveLoadState::Loaded(b);
             v.succeed("Listings updated.", cx);
         };
-        self.spawn_net("Fetching listings…", true, go, done, cx);
+        self.spawn_net("Fetching listings…", (true, true), go, done, cx);
     }
 
     fn create_wallet(&mut self, cx: &mut Cx) {
@@ -649,7 +661,7 @@ impl WorkWorkbenchView {
                 v.succeed("Arkhai balances updated.", cx);
             }
         };
-        self.spawn_net("Checking balances…", true, go, done, cx);
+        self.spawn_net("Checking balances…", (true, true), go, done, cx);
     }
 
     fn run_router(&mut self, cx: &mut Cx) {
@@ -896,7 +908,8 @@ impl WorkWorkbenchView {
         let slot = &mut self.arkhai.net_slot;
         let gid = slot.cancel();
         slot.busy = true;
-        slot.task = Some(cx.spawn(async move |weak, cx| {
+        self.arkhai.net_read_only = false;
+        self.arkhai.net_slot.task = Some(cx.spawn(async move |weak, cx| {
             let ok = auth
                 .recv()
                 .await
@@ -905,6 +918,7 @@ impl WorkWorkbenchView {
                 if v.arkhai.net_slot.gen_id != gid {
                     return;
                 }
+                v.arkhai.net_read_only = false;
                 v.arkhai.net_slot.finish();
                 cx.notify();
                 if !ok {
@@ -916,10 +930,11 @@ impl WorkWorkbenchView {
                         && d.effect_digest_sha256 == ds.effect_digest_sha256
                         && d.bound_revision == v.fetch_token.revision
                 });
-                let p_ok = v
-                    .service
-                    .snapshot()
-                    .is_ok_and(|s| WorkPosture::from_snapshot(&s) == ds.posture);
+                let p_ok = v.is_visible
+                    && v.active_tab == WorkTabId::Arkhai
+                    && v.service
+                        .snapshot()
+                        .is_ok_and(|s| WorkPosture::from_snapshot(&s) == ds.posture);
                 if d_ok && p_ok {
                     let same = v
                         .review(&deal, &ds.operation_id, v.session.read(cx))
@@ -956,7 +971,7 @@ impl WorkWorkbenchView {
             v.load_arkhai_snapshot(cx);
             v.succeed(m, cx);
         };
-        self.spawn_net("Sending transaction…", false, go, done, cx);
+        self.spawn_net("Sending transaction…", (false, false), go, done, cx);
     }
 
     pub(super) fn reconcile_arkhai_deals(&mut self, cx: &mut Cx) {
@@ -1011,7 +1026,7 @@ impl WorkWorkbenchView {
         };
         self.spawn_net(
             "Checking transaction receipts…",
-            true,
+            (true, true),
             go,
             move |v, res, cx| {
                 let (mut ok, mut p, mut rev, mut err) = (0, 0, 0, 0);
@@ -1119,7 +1134,7 @@ impl WorkWorkbenchView {
             Err(e) => return self.fail(e, cx),
         };
         let go = move |n: Net| n.negotiate_new(req);
-        self.spawn_net("Requesting terms…", true, go, Self::save_ag, cx);
+        self.spawn_net("Requesting terms…", (true, false), go, Self::save_ag, cx);
     }
 
     fn ag_act(&mut self, ag: ScmAgreementRecord, act: &'static str, cx: &mut Cx) {
@@ -1177,7 +1192,7 @@ impl WorkWorkbenchView {
             v.save_ag(ag, cx);
             v.arkhai.contact_reveal = rev;
         };
-        self.spawn_net("Contacting storefront…", true, go, done, cx);
+        self.spawn_net("Contacting storefront…", (true, false), go, done, cx);
     }
 
     fn save_door_key(&mut self, mut ag: ScmAgreementRecord, cx: &mut Cx) {
@@ -1234,7 +1249,13 @@ impl WorkWorkbenchView {
         };
         let reg = act == "publish";
         let go = move |n: Net| n.publish(input.listing, reg, extra, pins);
-        self.spawn_net("Publishing listing…", true, go, Self::save_listing, cx);
+        self.spawn_net(
+            "Publishing listing…",
+            (true, false),
+            go,
+            Self::save_listing,
+            cx,
+        );
     }
 
     fn manage_listing(&mut self, l: ScmSellerListingRecord, act: &'static str, cx: &mut Cx) {
@@ -1243,7 +1264,13 @@ impl WorkWorkbenchView {
         };
         let pins = self.pins(&l.target_url);
         let go = move |n: Net| n.manage_listing(l, id, act, pins);
-        self.spawn_net("Updating listing…", true, go, Self::save_listing, cx);
+        self.spawn_net(
+            "Updating listing…",
+            (true, false),
+            go,
+            Self::save_listing,
+            cx,
+        );
     }
 
     pub(super) fn render_arkhai_panel(&self, s: &AppSession, cx: &mut Cx) -> impl IntoElement {
