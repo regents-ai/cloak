@@ -767,10 +767,7 @@ impl WorkspaceWindow {
                 true,
                 move |svc| {
                     let cloud = svc.cloud_routing_snapshot();
-                    if !cloud.blocked
-                        && cloud.ranked_routes.contains(&route)
-                        && route != cloud.selected_route
-                    {
+                    if cloud.ranked_routes.contains(&route) && route != cloud.selected_route {
                         return svc.cloud_routing_select_route(route);
                     }
                     Ok(cloud)

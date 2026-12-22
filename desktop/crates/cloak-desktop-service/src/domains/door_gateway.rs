@@ -441,16 +441,18 @@ struct PolicyFieldPatch {
     cover_traffic: Option<bool>,
     rewrite_enabled: Option<bool>,
     cloud_backups: Option<(Option<Value>, Option<Value>)>,
+    cloud_suspended: Option<bool>,
 }
 
 impl PolicyFieldPatch {
-    fn fields(&self) -> [(&'static str, Option<bool>); 5] {
+    fn fields(&self) -> [(&'static str, Option<bool>); 6] {
         [
             ("block_secrets", self.block_secrets),
             ("mask_entities", self.mask_entities),
             ("neural_pii_enabled", self.neural_pii_enabled),
             ("cover_traffic", self.cover_traffic),
             ("rewrite_enabled", self.rewrite_enabled),
+            ("cloud_suspended", self.cloud_suspended),
         ]
     }
 
@@ -1079,6 +1081,9 @@ impl DoorGatewayRuntime {
             SpendLedger::open_live(Some(data_dir.join("spend-ledger.json")), 200)
         };
         let mut door_state = DoorState::new(cfg, spend_ledger, upstream).with_apps_path(apps_path);
+        if policy.cloud_suspended {
+            door_state.set_connected_app_route(DoorRoute::Local);
+        }
         if !fixture_mode && !has_external_readonly_host {
             door_state = door_state.with_boundless(Arc::clone(&composite));
         }
@@ -2970,11 +2975,45 @@ impl DesktopService {
         self.door_gateway_snapshot()
     }
 
-    /// Updates `DoorState.default_route` and reconciles managed Tor + probes.
-    pub fn door_gateway_set_default_route(&self, route: DoorRoute) -> DoorGatewaySnapshot {
+    // Turning cloud off applies immediately. Turning it back on waits for the
+    // preference to be saved, so a failed save never expands access.
+    pub(super) fn set_connected_app_route(&self, route: DoorRoute) -> Result<(), ServiceError> {
         let rt = self.door_rt();
-        rt.door_state.update_config(|c| c.default_route = route);
-        self.finish_route_config_change(&rt)
+        let result = {
+            let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
+            let _io = lock_unpoison(&rt.policy_io_lock);
+            let suspended = route == DoorRoute::Local;
+            {
+                let g = self.lock_inner();
+                let disallowed = g.meta.offline_session_enforced
+                    || g.meta.apps_paused
+                    || wire_to_profile(&g.meta.security_profile)
+                        .route_refusal(route)
+                        .is_some();
+                if g.meta.locked || rt.is_readonly_or_closed() || (!suspended && disallowed) {
+                    return Err(ServiceError::ExecutionBlocked(
+                        "Review Connected Apps before switching.".into(),
+                    ));
+                }
+            }
+            if suspended {
+                rt.door_state.set_connected_app_route(route);
+            }
+            let saved = rt.save_policy_patch(PolicyFieldPatch {
+                cloud_suspended: Some(suspended),
+                ..Default::default()
+            });
+            if saved.is_ok() && !suspended {
+                rt.door_state.set_connected_app_route(route);
+            }
+            self.lock_inner()
+                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
+            saved
+        };
+        self.finish_route_config_change(&rt);
+        result.map_err(|e| {
+            ServiceError::ExecutionBlocked(format!("Could not save cloud routing. {e}"))
+        })
     }
 
     /// Updates the shared `token_tor` routing toggle (Venice / Surplus / Boundless)

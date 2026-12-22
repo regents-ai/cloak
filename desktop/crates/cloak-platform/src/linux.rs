@@ -1165,6 +1165,7 @@ mod linux_native_shell {
         "<method name=\"GetGroupProperties\"><arg type=\"ai\" direction=\"in\"/>",
         "<arg type=\"as\" direction=\"in\"/><arg type=\"a(ia{sv})\" direction=\"out\"/></method>",
         "<method name=\"AboutToShow\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method>",
+        "<method name=\"EventGroup\"><arg type=\"a(isvu)\" direction=\"in\"/><arg type=\"ai\" direction=\"out\"/></method>",
         "<method name=\"Event\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/>",
         "<arg type=\"v\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/></method>",
         "<property name=\"Version\" type=\"u\" access=\"read\"/>",
@@ -1352,7 +1353,14 @@ mod linux_native_shell {
     }
 
     unsafe fn read_i32_arg(d: &LibDbus, msg: *mut c_void, it: &mut DBusMessageIter) -> Option<i32> {
-        if unsafe { (d.iter_init)(msg, it) == 0 || (d.iter_arg_type)(it) != DBUS_TYPE_INT32 } {
+        if unsafe { (d.iter_init)(msg, it) } == 0 {
+            return None;
+        }
+        unsafe { read_i32(d, it) }
+    }
+
+    unsafe fn read_i32(d: &LibDbus, it: &mut DBusMessageIter) -> Option<i32> {
+        if unsafe { (d.iter_arg_type)(it) } != DBUS_TYPE_INT32 {
             return None;
         }
         let mut v = 0i32;
@@ -1711,9 +1719,7 @@ mod linux_native_shell {
                     {
                         let mut entries = zero_iter();
                         (d.iter_recurse)(&mut it, &mut entries);
-                        while (d.iter_arg_type)(&mut entries) == DBUS_TYPE_INT32 {
-                            let mut id = 0i32;
-                            (d.iter_get_basic)(&mut entries, ptr::from_mut(&mut id).cast());
+                        while let Some(id) = read_i32(d, &mut entries) {
                             ids.insert(id);
                             if (d.iter_next)(&mut entries) == 0 {
                                 break;
@@ -1744,18 +1750,55 @@ mod linux_native_shell {
                 }
                 return DBUS_HANDLER_HANDLED;
             }
-            if unsafe { is_call(d, msg, menu_iface, c"Event") } {
+            // GTK batches menu clicks. KDE can send a single click instead.
+            let grouped = unsafe { is_call(d, msg, menu_iface, c"EventGroup") };
+            if grouped || unsafe { is_call(d, msg, menu_iface, c"Event") } {
                 let mut it = zero_iter();
-                if let Some(id) = unsafe { read_i32_arg(d, msg, &mut it) } {
-                    unsafe { (d.iter_next)(&mut it) };
-                    if unsafe { read_str_arg(d, &mut it) }.as_deref() == Some("clicked")
+                let dispatch = |event: &mut DBusMessageIter| -> Option<i32> {
+                    let id = unsafe { read_i32(d, event)? };
+                    if unsafe { (d.iter_next)(event) } == 0
+                        || unsafe { read_str_arg(d, event) }.as_deref() != Some("clicked")
+                    {
+                        return None;
+                    }
+                    if let Some(action) = TrayAction::from_tag(id as isize)
                         && menu_rows(&ctx.model().0).any(|(tag, item)| tag == id && item.enabled)
-                        && let Some(action) = TrayAction::from_tag(id as isize)
                     {
                         (ctx.callback)(action);
+                        None
+                    } else {
+                        Some(id)
+                    }
+                };
+                unsafe {
+                    let present = (d.iter_init)(msg, &mut it) != 0;
+                    if grouped {
+                        send_return(d, conn, msg, |out| {
+                            with_container(d, out, DBUS_TYPE_ARRAY, Some(c"i"), |errors| {
+                                if !present || (d.iter_arg_type)(&mut it) != DBUS_TYPE_ARRAY {
+                                    return;
+                                }
+                                let mut list = zero_iter();
+                                (d.iter_recurse)(&mut it, &mut list);
+                                while (d.iter_arg_type)(&mut list) == DBUS_TYPE_STRUCT {
+                                    let mut event = zero_iter();
+                                    (d.iter_recurse)(&mut list, &mut event);
+                                    if let Some(id) = dispatch(&mut event) {
+                                        append_basic(d, errors, DBUS_TYPE_INT32, &id);
+                                    }
+                                    if (d.iter_next)(&mut list) == 0 {
+                                        break;
+                                    }
+                                }
+                            });
+                        });
+                    } else {
+                        if present {
+                            dispatch(&mut it);
+                        }
+                        send_and_unref(d, conn, (d.new_return)(msg));
                     }
                 }
-                unsafe { send_and_unref(d, conn, (d.new_return)(msg)) };
                 return DBUS_HANDLER_HANDLED;
             }
             unsafe { handle_tray_query(ctx, conn, msg, TrayObject::Menu) }

@@ -544,6 +544,8 @@ pub struct DoorGatewayPolicy {
     pub rewrite_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud_backups: Option<(bool, CloudBackupPlan)>,
+    #[serde(default)]
+    pub cloud_suspended: bool,
 }
 
 impl Default for DoorGatewayPolicy {
@@ -556,6 +558,7 @@ impl Default for DoorGatewayPolicy {
             cover_traffic: true,
             rewrite_enabled: true,
             cloud_backups: None,
+            cloud_suspended: false,
         }
     }
 }

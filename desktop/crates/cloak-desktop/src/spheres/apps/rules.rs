@@ -1026,6 +1026,12 @@ impl WorkspaceWindow {
         let (route, r_lbl) = (cloud.selected_route, cloud.route_label.clone());
         let status = if stamp.offline {
             "Off · Offline session".to_owned()
+        } else if cloud.blocked {
+            if cloud.security_profile.route_refusal(route).is_some() {
+                format!("{r_lbl} · Unavailable in this mode")
+            } else {
+                format!("Apps paused · {r_lbl}")
+            }
         } else if cloud.enabled {
             let tr = Format::pick(
                 cloud.token_tor,

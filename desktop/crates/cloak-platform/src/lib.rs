@@ -616,6 +616,8 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
         "Cloud Routing".into()
     } else if state.offline_session {
         "Cloud Routing: Offline".into()
+    } else if state.door_paused {
+        format!("Cloud Routing · Apps paused · {route_name}")
     } else if state.cloud_routing_enabled {
         format!("✓ Cloud Routing: On ({route_name} · {transport_tag})")
     } else {
@@ -636,12 +638,12 @@ pub fn build_native_tray_menu(state: &TrayMenuState, is_macos: bool) -> Vec<Tray
     ];
     if unlk && !state.offline_session {
         for (action, label) in &state.cloud_choices {
-            rows.push(item(*action, label.clone(), cloud_ok, ""));
+            rows.push(item(*action, label.clone(), true, ""));
         }
         rows.push(item(
             CycleCloudProvider,
             format!("Next Provider · {next_name}"),
-            cloud_ok,
+            true,
             "",
         ));
         rows.push(item(

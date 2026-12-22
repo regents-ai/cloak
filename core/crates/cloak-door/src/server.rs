@@ -364,6 +364,7 @@ impl Default for LiveParanoidReadiness {
 
 struct DoorInner {
     config: CloakConfig, apps: Vec<ConnectedAppRecord>, apps_path: Option<PathBuf>, saved_apps: Vec<ConnectedAppRecord>,
+    apps_local_only: bool,
     saved_apps_digest: Option<[u8; 32]>, app_revisions: HashMap<Uuid, watch::Sender<Uuid>>, apps_unavailable: bool,
     spend_ledger: SpendLedger, redaction_maps: SessionLruMap<RedactionMap>, activity: VecDeque<ActivityEntryDto>,
     routing_events: VecDeque<DoorRoutingEvent>,
@@ -375,6 +376,13 @@ struct DoorInner {
 }
 
 impl DoorInner {
+    // Suspending cloud access is an overlay. Never write it into an individual app's policy.
+    fn request_policy(&self, app: &ConnectedAppRecord) -> ConnectedAppPolicy {
+        let mut policy = app.policy.clone();
+        policy.local_only |= self.apps_local_only;
+        policy
+    }
+
     // Model listings and connection probes can inspect an existing session but
     // must not advance the weighted rotation or keep idle conversations alive.
     fn backup_session(&mut self, key: &SessionKey, completion: bool, now: Instant) -> u64 {
@@ -415,6 +423,7 @@ impl DoorState {
             changes: tokio::sync::watch::channel(()).0,
             inner: Arc::new(Mutex::new(DoorInner {
                 config, apps: Vec::new(), apps_path: None, saved_apps: Vec::new(), saved_apps_digest: None,
+                apps_local_only: false,
                 app_revisions: HashMap::new(), apps_unavailable: false, spend_ledger, redaction_maps: SessionLruMap::default(),
                 activity: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
                 routing_events: VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES),
@@ -488,6 +497,22 @@ impl DoorState {
         token
     }
     pub fn config(&self) -> CloakConfig { self.lock_inner().config.clone() }
+    pub fn connected_app_route(&self) -> (DoorRoute, bool) {
+        let g = self.lock_inner();
+        (g.config.default_route, g.apps_local_only)
+    }
+    pub fn set_connected_app_route(&self, route: DoorRoute) {
+        let mut g = self.lock_inner();
+        let suspended = route == DoorRoute::Local;
+        if (g.config.default_route, g.apps_local_only) != (route, suspended) {
+            g.config.default_route = route;
+            g.apps_local_only = suspended;
+            g.app_revisions.clear();
+            g.models_cache.clear();
+            g.backup_sessions = SessionLruMap::default();
+            g.next_backup_session = 0;
+        }
+    }
     pub fn cloud_backup_plan(&self) -> (bool, CloudBackupPlan) {
         let g = self.lock_inner();
         (g.config.smart_auto_failover, g.config.cloud_backups())
@@ -608,7 +633,8 @@ impl DoorState {
         self.lock_inner().provider_health.record_for_model(route, model, failure, accepted_paid_work, Instant::now());
     }
     fn app_policy(&self, app_id: Uuid) -> Option<ConnectedAppPolicy> {
-        self.lock_inner().apps.iter().find(|a| a.id == app_id).map(|a| a.policy.clone())
+        let g = self.lock_inner();
+        g.apps.iter().find(|a| a.id == app_id).map(|a| g.request_policy(a))
     }
     pub(crate) fn app_local_only(&self, app_id: Uuid) -> bool { self.app_policy(app_id).is_some_and(|p| p.local_only) }
     pub(crate) fn check_registration(&self, id: Uuid, revision: Uuid) -> Result<(), DoorFailure> {
@@ -793,8 +819,9 @@ impl DoorState {
 
 impl DoorState {
     fn refusal_before_send(&self, app_id: Uuid, route: DoorRoute) -> Option<DoorFailure> {
-        let (paused, policy) = (self.lock_inner().config.door_paused, self.app_policy(app_id));
-        if paused {
+        let g = self.lock_inner();
+        let policy = g.apps.iter().find(|a| a.id == app_id).map(|a| g.request_policy(a));
+        if g.config.door_paused {
             Some(DoorFailure::unavailable(
                 "connected_apps_paused", "Connected apps are paused in Cloak. Resume connected apps to send new requests.",
             ))
@@ -1271,7 +1298,8 @@ fn admit_request_scoped(
         app.requests = app.requests.saturating_add(1);
         app.last_used = Some(Utc::now());
     }
-    let (id, name, policy) = (app.id, app.name.clone(), app.policy.clone());
+    let (id, name) = (app.id, app.name.clone());
+    let policy = g.request_policy(&g.apps[idx]);
     let eff = g.config.effective_door_model(policy.project_id);
     let model_override = [policy.model_override.as_deref(), Some(eff.as_str())]
         .into_iter().flatten().map(str::trim).find(|m| !m.is_empty()).map(str::to_string);

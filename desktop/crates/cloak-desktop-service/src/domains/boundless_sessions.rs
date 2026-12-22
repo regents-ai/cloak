@@ -22,9 +22,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::domains::door_gateway::load_readonly_cloak_config as load_readonly_config;
-use crate::domains::types::{
-    ConnectedAppSpendLimits, LifecycleEvent, ServiceError, ServiceEventKind,
-};
+use crate::domains::types::{ConnectedAppSpendLimits, ServiceError, ServiceEventKind};
 use crate::domains::workspace_agent::runtime::{
     load_provider_api_key_readonly, load_provider_wallet_readonly,
 };
@@ -288,7 +286,8 @@ pub(crate) struct BoundlessRuntimeState {
     pub active_session: Option<BoundlessTaskSession>,
     pub active_passes: BTreeMap<Uuid, ScopedBoundlessAgentPass>,
     pub recent_receipts: VecDeque<BoundlessReceiptEntry>,
-    pub cloud_routing: CloudAgentRoutingState,
+    /// Next choice while the global switch is off. Door owns active routing.
+    pub next_cloud_route: Option<DoorRoute>,
 }
 
 /// Ordered list of every cloud `DoorRoute` supported by Cloak's extensible agent routing.
@@ -452,25 +451,6 @@ pub fn cloud_route_effective_for_tool(_tool_id: &str, route: DoorRoute) -> DoorR
     route
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct CloudAgentRoutingState {
-    pub selected_route: DoorRoute,
-    pub enabled: bool,
-    pub saved_non_cloud_route: DoorRoute,
-    pub suspended_app_ids: Vec<Uuid>,
-}
-
-impl Default for CloudAgentRoutingState {
-    fn default() -> Self {
-        Self {
-            selected_route: DoorRoute::Tempo,
-            enabled: false,
-            saved_non_cloud_route: DoorRoute::Local,
-            suspended_app_ids: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAgentRoutingSnapshot {
@@ -497,6 +477,26 @@ pub struct CloudAgentRoutingSnapshot {
     pub skipped_paused_apps: Vec<String>,
     #[serde(default)]
     pub incompatible_apps: Vec<IncompatibleCloudApp>,
+}
+
+fn current_session(g: &ServiceInner, spend_fp: &str) -> Option<BoundlessSessionSnapshot> {
+    let now = Instant::now();
+    g.boundless
+        .active_session
+        .as_ref()
+        .filter(|s| {
+            !g.meta.locked
+                && !g.meta.offline_session_enforced
+                && wire_to_profile(&g.meta.security_profile).allows_token_inference()
+                && s.is_live(
+                    now,
+                    g.meta.policy_epoch,
+                    g.meta.service_generation,
+                    spend_fp,
+                    g.meta.apps_paused,
+                )
+        })
+        .map(|s| s.snapshot(now))
 }
 
 impl BoundlessRuntimeState {
@@ -679,24 +679,7 @@ impl DesktopService {
         let spend_fp = spend_policy_fingerprint(&policy);
         let (ws_root, ro, tor_available, active, passes, receipts) = {
             let g = self.lock_inner();
-            let now = Instant::now();
-            let live_session = g
-                .boundless
-                .active_session
-                .as_ref()
-                .filter(|s| {
-                    !g.meta.locked
-                        && !g.meta.offline_session_enforced
-                        && wire_to_profile(&g.meta.security_profile).allows_token_inference()
-                        && s.is_live(
-                            now,
-                            g.meta.policy_epoch,
-                            g.meta.service_generation,
-                            &spend_fp,
-                            g.meta.apps_paused,
-                        )
-                })
-                .map(|s| s.snapshot(now));
+            let live_session = current_session(&g, &spend_fp);
             (
                 g.workspace_agent.workspace_root.clone(),
                 g.readonly_host_dir.clone(),
@@ -1215,38 +1198,37 @@ impl DesktopService {
     /// posture/compatibility disclosures read directly from Door's gateway.
     pub fn cloud_routing_snapshot(&self) -> CloudAgentRoutingSnapshot {
         let door = self.door_gateway_snapshot();
-        let boundless = self.boundless_snapshot();
         let (app_states, _apps_err) = self.connected_app_rules();
-        let (
-            state_enabled,
-            selected_route,
-            profile,
-            offline,
-            locked,
-            apps_paused,
-            readonly_host_dir,
-        ) = {
+        let rt = self.lock_inner().door_gateway.get();
+        let (default, suspended) = rt
+            .as_ref()
+            .map(|r| r.door_state.connected_app_route())
+            .unwrap_or((DoorRoute::Local, true));
+        let cfg = rt
+            .as_ref()
+            .map(|r| r.door_state.config())
+            .unwrap_or_default();
+        let spend_fp = spend_policy_fingerprint(&cfg.spend_policy);
+        let per_call_cap_micro_usd = effective_boundless_per_call_cap_micro_usd(&cfg.spend_policy);
+        let (selected_route, profile, offline, locked, apps_paused, tor_available, session) = {
             let g = self.lock_inner();
-            let profile = wire_to_profile(&g.meta.security_profile);
+            let choice = if default.is_cloud() && !suspended && !g.meta.apps_paused {
+                default
+            } else {
+                g.boundless
+                    .next_cloud_route
+                    .or_else(|| default.is_cloud().then_some(default))
+                    .unwrap_or(DoorRoute::Tempo)
+            };
             (
-                g.boundless.cloud_routing.enabled,
-                g.boundless.cloud_routing.selected_route,
-                profile,
+                choice,
+                wire_to_profile(&g.meta.security_profile),
                 g.meta.offline_session_enforced,
                 g.meta.locked,
                 g.meta.apps_paused,
-                g.readonly_host_dir.clone(),
+                g.meta.tor_available,
+                current_session(&g, &spend_fp),
             )
-        };
-        let cfg = load_readonly_config(&self.data_dir(), readonly_host_dir.as_deref());
-        let selected_route = if selected_route == DoorRoute::Local {
-            if cfg.default_route != DoorRoute::Local {
-                cfg.default_route
-            } else {
-                DoorRoute::Tempo
-            }
-        } else {
-            selected_route
         };
         let effective_profile = if offline {
             cloak_core::security_profile::SecurityProfile::LocalOnly
@@ -1272,9 +1254,12 @@ impl DesktopService {
                 skipped_local_only_apps.push(app.saved.name.clone());
                 continue;
             }
-            if uses_cloud_route(policy, cfg.default_route) {
+            if !suspended && uses_cloud_route(policy, default) {
                 routed_agent_count += 1;
                 daily_caps.insert(policy.daily_limit_micro_usd);
+            }
+            if policy.route.is_some() {
+                continue;
             }
             let compat = cloud_route_compatibility_for_app(&app.saved.name, selected_route);
             if !compat.compatible {
@@ -1289,23 +1274,20 @@ impl DesktopService {
         let enabled = !locked
             && !offline
             && !apps_paused
+            && !suspended
             && route_allowed
-            && (state_enabled
-                || (cfg.default_route != DoorRoute::Local && door.running)
-                || routed_agent_count > 0);
-        let blocked = locked
-            || offline
-            || (paranoid && effective_profile.route_refusal(selected_route).is_some());
+            && (default.is_cloud() || routed_agent_count > 0);
+        let blocked = locked || offline || apps_paused || !route_allowed;
         let token_tor = if selected_route == DoorRoute::Zkapi {
             true
         } else if cloud_route_uses_tor_toggle(selected_route) {
-            boundless.token_tor
+            cfg.firewall_snapshot.token_tor
         } else {
             false
         };
         let can_toggle_tor =
             !locked && !offline && !paranoid && cloud_route_uses_tor_toggle(selected_route);
-        let active_session_label = boundless.active_session.as_ref().map(|s| {
+        let active_session_label = session.as_ref().map(|s| {
             let rem = s
                 .remaining_micro_usd
                 .map_or_else(|| "Standard".into(), format_micro_usd);
@@ -1318,19 +1300,15 @@ impl DesktopService {
             "Daily caps vary by app".into()
         } else if let Some(Some(cap)) = daily_caps.first() {
             format!("{}/day per app", format_micro_usd(*cap))
-        } else if boundless.spend_guard_enabled {
-            format!(
-                "Up to {}/req",
-                format_micro_usd(boundless.per_call_cap_micro_usd)
-            )
+        } else if cfg.spend_policy.enabled {
+            format!("Up to {}/req", format_micro_usd(per_call_cap_micro_usd))
         } else {
             "Standard limits".into()
         };
         let ranked_routes = if locked || offline {
             Vec::new()
         } else {
-            self.cloud_backup_plan()
-                .1
+            cfg.cloud_backups()
                 .tiers
                 .into_iter()
                 .flatten()
@@ -1347,7 +1325,7 @@ impl DesktopService {
             next_route_label: cloud_route_short_label(cloud_route_next_in_cycle(selected_route))
                 .into(),
             token_tor,
-            tor_available: boundless.tor_available,
+            tor_available,
             can_toggle_tor,
             security_profile: effective_profile,
             offline,
@@ -1356,7 +1334,7 @@ impl DesktopService {
             routed_agent_count,
             active_session_label,
             allowance_label,
-            per_call_cap_micro_usd: boundless.per_call_cap_micro_usd,
+            per_call_cap_micro_usd,
             skipped_local_only_apps,
             skipped_paused_apps,
             incompatible_apps,
@@ -1372,99 +1350,25 @@ impl DesktopService {
         enable: bool,
         route: Option<DoorRoute>,
     ) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        let (locked, offline, profile) = {
-            let g = self.lock_inner();
-            (
-                g.meta.locked,
-                g.meta.offline_session_enforced,
-                wire_to_profile(&g.meta.security_profile),
-            )
-        };
-        if locked {
-            return Err(ServiceError::ExecutionBlocked(
-                "Unlock Cloak before changing cloud agent routing.".into(),
-            ));
-        }
-        let door_snap = self.door_gateway_snapshot();
         if enable {
-            if offline {
-                return Err(ServiceError::ExecutionBlocked(
-                    "End Offline Session before enabling cloud routing.".into(),
-                ));
-            }
-            let target = {
-                let g = self.lock_inner();
-                route
-                    .filter(|&r| r != DoorRoute::Local)
-                    .unwrap_or(g.boundless.cloud_routing.selected_route)
-            };
-            let target = if target == DoorRoute::Local {
-                DoorRoute::Tempo
-            } else {
-                target
-            };
-            if door_snap.paranoid.enabled
-                && cloak_core::security_profile::SecurityProfile::AnonCloud
-                    .route_refusal(target)
-                    .is_some()
-            {
-                return Err(ServiceError::ExecutionBlocked(format!(
-                    "{} requires turning off Paranoid Mode (or switch to Anon Inference / NEAR AI).",
-                    cloud_route_short_label(target)
-                )));
-            }
-            if !door_snap.paranoid.enabled && profile.route_refusal(target).is_some() {
-                self.handle_lifecycle_event(LifecycleEvent::SecurityProfileChanged(
-                    cloak_core::security_profile::SecurityProfile::PrivateCloud,
-                ))?;
-            }
-            let ro_dir = self.lock_inner().readonly_host_dir.clone();
-            let current_cfg = load_readonly_config(&self.data_dir(), ro_dir.as_deref());
-            let suspended_ids = self
-                .lock_inner()
-                .boundless
-                .cloud_routing
-                .suspended_app_ids
-                .clone();
-            self.handle_lifecycle_event(LifecycleEvent::DoorPaused(false))?;
-            self.update_connected_apps_cloud_posture(true, target, &suspended_ids)?;
-            self.door_gateway_set_default_route(target);
-            {
-                let mut g = self.lock_inner();
-                if current_cfg.default_route == DoorRoute::Local {
-                    g.boundless.cloud_routing.saved_non_cloud_route = DoorRoute::Local;
-                }
-                g.boundless.cloud_routing.selected_route = target;
-                g.boundless.cloud_routing.enabled = true;
-                g.boundless.cloud_routing.suspended_app_ids.clear();
-                broadcast_workspace_update(&mut g, None);
-            }
-            Ok(self.cloud_routing_snapshot())
+            let target = route
+                .filter(|r| r.is_cloud())
+                .unwrap_or_else(|| self.cloud_routing_snapshot().selected_route);
+            self.set_connected_app_route(target)?;
+            self.lock_inner().boundless.next_cloud_route = Some(target);
         } else {
-            let restore_route = {
+            let previous = self.cloud_routing_snapshot().selected_route;
+            {
                 let mut g = self.lock_inner();
                 g.boundless.invalidate_all();
-                g.boundless.cloud_routing.enabled = false;
-                g.boundless.cloud_routing.saved_non_cloud_route
-            };
-            self.door_gateway_set_default_route(restore_route);
-            let suspended = self.update_connected_apps_cloud_posture(false, restore_route, &[])?;
-            {
-                let mut g = self.lock_inner();
-                for id in suspended {
-                    if !g.boundless.cloud_routing.suspended_app_ids.contains(&id) {
-                        g.boundless.cloud_routing.suspended_app_ids.push(id);
-                    }
-                }
-                broadcast_workspace_update(&mut g, None);
+                g.boundless.next_cloud_route = Some(previous);
             }
-            Ok(self.cloud_routing_snapshot())
+            self.set_connected_app_route(DoorRoute::Local)?;
         }
+        Ok(self.cloud_routing_snapshot())
     }
 
-    /// Selects ANY cloud provider (`DoorRoute`) for Cloud Agent Routing; updates active Door
-    /// default route and compatible non-paused, non-local-only connected apps through Door's
-    /// revision-aware gateway.
+    /// Switch the default. Explicit app routes and model pins remain untouched.
     pub fn cloud_routing_select_route(
         &self,
         route: DoorRoute,
@@ -1472,41 +1376,18 @@ impl DesktopService {
         if route == DoorRoute::Local {
             return self.cloud_routing_set_enabled(false, None);
         }
-        let (was_enabled, offline) = {
-            let g = self.lock_inner();
-            if g.meta.locked {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Unlock Cloak before switching cloud providers.".into(),
-                ));
-            }
-            (
-                g.boundless.cloud_routing.enabled,
-                g.meta.offline_session_enforced,
-            )
-        };
-        if was_enabled {
-            if offline {
-                return Err(ServiceError::ExecutionBlocked(
-                    "End Offline Session before switching cloud providers.".into(),
-                ));
-            }
-            let door_snap = self.door_gateway_snapshot();
-            if door_snap.paranoid.enabled
-                && cloak_core::security_profile::SecurityProfile::AnonCloud
-                    .route_refusal(route)
-                    .is_some()
-            {
-                return Err(ServiceError::ExecutionBlocked(format!(
-                    "{} requires turning off Paranoid Mode (or switch to Anon Inference / NEAR AI).",
-                    cloud_route_short_label(route)
-                )));
-            }
-            self.update_connected_apps_cloud_posture(true, route, &[])?;
-            self.door_gateway_set_default_route(route);
+        let snap = self.cloud_routing_snapshot();
+        if self.lock_inner().meta.locked || snap.offline {
+            return Err(ServiceError::ExecutionBlocked(
+                "Cloud routing is unavailable.".into(),
+            ));
+        }
+        if snap.enabled {
+            self.set_connected_app_route(route)?;
         }
         {
             let mut g = self.lock_inner();
-            g.boundless.cloud_routing.selected_route = route;
+            g.boundless.next_cloud_route = Some(route);
             if !matches!(
                 route,
                 DoorRoute::Tempo | DoorRoute::BoundlessX402 | DoorRoute::BoundlessKey
@@ -1519,10 +1400,7 @@ impl DesktopService {
     }
 
     pub fn cloud_routing_cycle_route(&self) -> Result<CloudAgentRoutingSnapshot, ServiceError> {
-        let next = {
-            let g = self.lock_inner();
-            cloud_route_next_in_cycle(g.boundless.cloud_routing.selected_route)
-        };
+        let next = cloud_route_next_in_cycle(self.cloud_routing_snapshot().selected_route);
         self.cloud_routing_select_route(next)
     }
 
@@ -1578,14 +1456,14 @@ impl DesktopService {
                 "Could not read Connected Apps: {err}"
             )));
         }
-        let default = rt.door_state.config().default_route;
+        let (default, suspended) = rt.door_state.connected_app_route();
         let mut eligible = 0;
         let mut changes = Vec::new();
         for app in apps {
             let Some(mut policy) = app.effective else {
                 continue;
             };
-            if !uses_cloud_route(&policy, default) {
+            if suspended || !uses_cloud_route(&policy, default) {
                 continue;
             }
             eligible += 1;
@@ -1633,90 +1511,6 @@ impl DesktopService {
             eligible,
             updated: written,
         })
-    }
-
-    fn update_connected_apps_cloud_posture(
-        &self,
-        enable: bool,
-        target_route: DoorRoute,
-        restore_ids: &[Uuid],
-    ) -> Result<Vec<Uuid>, ServiceError> {
-        let _dispatch = self.dispatch_invalidation_gate.lock().expect("gate");
-        let rt = {
-            let g = self.lock_inner();
-            if g.meta.locked {
-                return Err(ServiceError::ExecutionBlocked(
-                    "Unlock Cloak before updating connected apps.".into(),
-                ));
-            }
-            g.door_gateway.get().ok_or_else(|| {
-                ServiceError::ExecutionBlocked("App rules are unavailable.".into())
-            })?
-        };
-        if rt.is_readonly_or_closed() {
-            return Ok(Vec::new());
-        }
-        let (apps, read_err) = rt.door_state.file_app_states();
-        if let Some(err) = read_err {
-            return Err(ServiceError::ExecutionBlocked(format!(
-                "Could not read Connected Apps: {err}"
-            )));
-        }
-        let mut touched = Vec::new();
-        let mut attempted_edit = false;
-        for app in apps {
-            let Some(mut policy) = app.effective else {
-                continue;
-            };
-            // Always preserve explicit per-app Pause and Local Only posture.
-            if policy.is_paused || policy.local_only {
-                continue;
-            }
-            if enable {
-                let is_cloud = policy.route.is_some_and(|r| r != DoorRoute::Local);
-                let was_suspended = restore_ids.contains(&app.saved.id);
-                if !(is_cloud || was_suspended) {
-                    continue;
-                }
-                if !cloud_route_compatibility_for_app(&app.saved.name, target_route).compatible {
-                    continue;
-                }
-                if policy.route != Some(target_route) {
-                    policy.route = Some(target_route);
-                    attempted_edit = true;
-                    rt.door_state
-                        .edit_file_app(app.saved.id, app.revision, Some(policy))
-                        .map_err(|e| {
-                            self.lock_inner()
-                                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-                            ServiceError::ExecutionBlocked(format!(
-                                "Could not update {}: {e}",
-                                app.saved.name
-                            ))
-                        })?;
-                }
-                touched.push(app.saved.id);
-            } else if policy.route.is_some_and(|r| r != DoorRoute::Local) {
-                policy.route = Some(DoorRoute::Local);
-                attempted_edit = true;
-                rt.door_state
-                    .edit_file_app(app.saved.id, app.revision, Some(policy))
-                    .map_err(|e| {
-                        self.lock_inner()
-                            .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-                        ServiceError::ExecutionBlocked(format!(
-                            "Could not update {}: {e}",
-                            app.saved.name
-                        ))
-                    })?;
-                touched.push(app.saved.id);
-            }
-        }
-        if attempted_edit {
-            self.lock_inner()
-                .broadcast_current(ServiceEventKind::ConnectedAppsChanged);
-        }
-        Ok(touched)
     }
 }
 
