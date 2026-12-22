@@ -640,10 +640,9 @@ impl WorkspaceWindow {
                     ),
                     cx,
                     move |w, cx| {
-                        let daily = make_cap_input("Daily USD (blank = global)", d0, w, cx);
-                        let monthly = make_cap_input("Monthly USD (blank = global)", m0, w, cx);
-                        let per_request =
-                            make_cap_input("Per-request USD (blank = global)", p0, w, cx);
+                        let daily = make_cap_input("Global limit", d0, w, cx);
+                        let monthly = make_cap_input("Global limit", m0, w, cx);
+                        let per_request = make_cap_input("Global limit", p0, w, cx);
                         let _subs = [&daily, &monthly, &per_request].map(|ent| {
                             let ws = ws.clone();
                             cx.subscribe(ent, move |_: &mut SpendDraft, _, ev, cx| {
@@ -773,11 +772,11 @@ impl WorkspaceWindow {
                         t.update_apps_ui(cx, |st| st.spend_cap_error = None);
                     }));
                 let staged_note = if item.local_only {
-                    Some("Disabled while Only use Local is on.")
+                    Some("Local only")
                 } else if dirty && draft_inherit {
-                    Some("Staged: click Apply Caps to clear custom limits and inherit global.")
+                    Some("Apply to remove custom limits.")
                 } else if dirty {
-                    Some("Staged custom caps — click Apply Caps to save.")
+                    Some("Unsaved changes")
                 } else {
                     None
                 };
@@ -824,35 +823,32 @@ impl WorkspaceWindow {
                                 .justify_between()
                                 .items_center()
                                 .gap_2()
-                                .child(UiSurface::quiet(
-                                    concat!(
-                                        "Inherit global defaults (changes stay staged until ",
-                                        "Apply Caps; never alters route, Local Only, or pause)."
-                                    ),
-                                    cx,
-                                ))
+                                .child(UiSurface::quiet("Use global limits", cx))
                                 .child(inherit_sw),
                         )
                         .child(
                             UiSurface::row_wrap()
                                 .gap_2()
-                                .child(UiSurface::flex_input(
+                                .child(UiSurface::labeled_input(
                                     format!("app-cap-d-{app_id}"),
-                                    120.0,
+                                    "Daily · USD",
                                     &d_in,
                                     inputs_disabled,
+                                    cx,
                                 ))
-                                .child(UiSurface::flex_input(
+                                .child(UiSurface::labeled_input(
                                     format!("app-cap-m-{app_id}"),
-                                    120.0,
+                                    "Monthly · USD",
                                     &m_in,
                                     inputs_disabled,
+                                    cx,
                                 ))
-                                .child(UiSurface::flex_input(
+                                .child(UiSurface::labeled_input(
                                     format!("app-cap-p-{app_id}"),
-                                    120.0,
+                                    "Per request · USD",
                                     &p_in,
                                     inputs_disabled,
+                                    cx,
                                 )),
                         )
                         .when_some(staged_note, |el, note| el.child(UiSurface::quiet(note, cx)))
