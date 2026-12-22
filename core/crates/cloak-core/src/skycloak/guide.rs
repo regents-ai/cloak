@@ -64,88 +64,50 @@ pub struct PredictionPacingGate {
 impl PredictionPacingGate {
     pub fn new(thread_id: impl Into<String>, run_gen: u64) -> Self {
         Self {
-            thread_id: thread_id.into(),
-            run_gen,
+            thread_id: thread_id.into(), run_gen,
             inner: Arc::new(Mutex::new(PacingInner {
-                state: PacingState::Running,
-                predictions_admitted: 0,
-                pending_redirect: None,
-                waiting_before_prediction: false,
+                state: PacingState::Running, predictions_admitted: 0,
+                pending_redirect: None, waiting_before_prediction: false,
             })),
             notify: Arc::new(Notify::new()),
         }
     }
 
-    pub fn thread_id(&self) -> &str {
-        &self.thread_id
-    }
+    pub fn thread_id(&self) -> &str { &self.thread_id }
+    pub const fn run_gen(&self) -> u64 { self.run_gen }
 
-    pub const fn run_gen(&self) -> u64 {
-        self.run_gen
+    fn update_if_active(&self, f: impl FnOnce(&mut PacingInner)) {
+        if let Ok(mut g) = self.inner.lock() && !matches!(g.state, PacingState::Stopped { .. }) {
+            f(&mut g);
+        }
+        self.notify.notify_waiters();
     }
 
     pub fn pause(&self, reason: impl Into<String>) {
-        if let Ok(mut g) = self.inner.lock()
-            && !matches!(g.state, PacingState::Stopped { .. })
-        {
-            g.state = PacingState::Paused {
-                reason: reason.into(),
-            };
-        }
-        self.notify.notify_waiters();
+        self.update_if_active(|g| g.state = PacingState::Paused { reason: reason.into() });
     }
-
-    pub fn resume(&self) {
-        if let Ok(mut g) = self.inner.lock()
-            && !matches!(g.state, PacingState::Stopped { .. })
-        {
-            g.state = PacingState::Running;
-        }
-        self.notify.notify_waiters();
-    }
-
-    pub fn step_once(&self) {
-        if let Ok(mut g) = self.inner.lock()
-            && !matches!(g.state, PacingState::Stopped { .. })
-        {
-            g.state = PacingState::StepOnce;
-        }
-        self.notify.notify_waiters();
-    }
+    pub fn resume(&self) { self.update_if_active(|g| g.state = PacingState::Running); }
+    pub fn step_once(&self) { self.update_if_active(|g| g.state = PacingState::StepOnce); }
 
     pub fn redirect(&self, instruction: impl Into<String>) {
         let trimmed = instruction.into().trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        if let Ok(mut g) = self.inner.lock()
-            && !matches!(g.state, PacingState::Stopped { .. })
-        {
+        if trimmed.is_empty() { return; }
+        self.update_if_active(|g| {
             g.pending_redirect = Some(trimmed);
-            if matches!(g.state, PacingState::Paused { .. }) {
-                g.state = PacingState::Running;
-            }
-        }
-        self.notify.notify_waiters();
+            if matches!(g.state, PacingState::Paused { .. }) { g.state = PacingState::Running; }
+        });
     }
 
     pub fn stop(&self, reason: impl Into<String>) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.state = PacingState::Stopped {
-                reason: reason.into(),
-            };
-        }
+        if let Ok(mut g) = self.inner.lock() { g.state = PacingState::Stopped { reason: reason.into() }; }
         self.notify.notify_waiters();
     }
 
     pub fn snapshot(&self) -> PacingSnapshot {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         PacingSnapshot {
-            thread_id: self.thread_id.clone(),
-            run_gen: self.run_gen,
-            state: g.state.clone(),
-            predictions_admitted: g.predictions_admitted,
-            pending_redirect: g.pending_redirect.clone(),
+            thread_id: self.thread_id.clone(), run_gen: self.run_gen, state: g.state.clone(),
+            predictions_admitted: g.predictions_admitted, pending_redirect: g.pending_redirect.clone(),
             waiting_before_prediction: g.waiting_before_prediction,
         }
     }
@@ -156,7 +118,6 @@ impl PredictionPacingGate {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-
             let decision = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 match g.state.clone() {
@@ -164,37 +125,19 @@ impl PredictionPacingGate {
                         g.waiting_before_prediction = false;
                         Some(PacingDecision::Stopped(reason))
                     }
-                    PacingState::Running => {
+                    PacingState::Running | PacingState::StepOnce => {
                         g.waiting_before_prediction = false;
                         g.predictions_admitted = g.predictions_admitted.saturating_add(1);
-                        let redir = g.pending_redirect.take();
-                        Some(match redir {
-                            Some(note) => PacingDecision::ProceedWithRedirect(note),
-                            None => PacingDecision::Proceed,
-                        })
+                        if matches!(g.state, PacingState::StepOnce) {
+                            g.state = PacingState::Paused { reason: "Paused after single step.".into() };
+                        }
+                        Some(g.pending_redirect.take()
+                            .map_or(PacingDecision::Proceed, PacingDecision::ProceedWithRedirect))
                     }
-                    PacingState::StepOnce => {
-                        g.waiting_before_prediction = false;
-                        g.predictions_admitted = g.predictions_admitted.saturating_add(1);
-                        g.state = PacingState::Paused {
-                            reason: "Paused after single step.".into(),
-                        };
-                        let redir = g.pending_redirect.take();
-                        Some(match redir {
-                            Some(note) => PacingDecision::ProceedWithRedirect(note),
-                            None => PacingDecision::Proceed,
-                        })
-                    }
-                    PacingState::Paused { .. } => {
-                        g.waiting_before_prediction = true;
-                        None
-                    }
+                    PacingState::Paused { .. } => { g.waiting_before_prediction = true; None }
                 }
             };
-
-            if let Some(d) = decision {
-                return d;
-            }
+            if let Some(d) = decision { return d; }
             notified.await;
         }
     }
@@ -208,28 +151,19 @@ pub enum ToolMutationClass {
     PossiblyMutating,
 }
 
+const READONLY_TOOLS: &[&str] = &[
+    "read_file", "list_files", "search_files", "vcs_status_readonly", "read_passages",
+    "observe_screen", "read_observation", "highlight_guide", "recall_context", "step_details",
+];
+
 /// Classifies a tool invocation conservatively: unknown tools default to `PossiblyMutating`.
-pub fn classify_tool_mutation(
-    tool_name: &str,
-    likely_mutating_hint: Option<bool>,
-) -> ToolMutationClass {
-    if likely_mutating_hint == Some(true) {
-        return ToolMutationClass::PossiblyMutating;
-    }
+pub fn classify_tool_mutation(tool_name: &str, likely_mutating_hint: Option<bool>) -> ToolMutationClass {
+    if likely_mutating_hint == Some(true) { return ToolMutationClass::PossiblyMutating; }
     let normalized = tool_name.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "read_file"
-        | "list_files"
-        | "search_files"
-        | "vcs_status_readonly"
-        | "read_passages"
-        | "observe_screen"
-        | "read_observation"
-        | "highlight_guide"
-        | "recall_context"
-        | "step_details" => ToolMutationClass::ReadOnly,
-        _ if likely_mutating_hint == Some(false) => ToolMutationClass::ReadOnly,
-        _ => ToolMutationClass::PossiblyMutating,
+    if READONLY_TOOLS.contains(&normalized.as_str()) || likely_mutating_hint == Some(false) {
+        ToolMutationClass::ReadOnly
+    } else {
+        ToolMutationClass::PossiblyMutating
     }
 }
 
@@ -272,31 +206,18 @@ pub struct UncertainCallRecord {
 
 impl UncertainCallRecord {
     pub fn new(
-        thread_id: impl Into<String>,
-        run_gen: u64,
-        call_id: impl Into<String>,
-        tool_name: impl Into<String>,
-        target_fingerprint: impl Into<String>,
-        interrupted_reason: impl Into<String>,
+        thread_id: impl Into<String>, run_gen: u64, call_id: impl Into<String>,
+        tool_name: impl Into<String>, target_fingerprint: impl Into<String>, interrupted_reason: impl Into<String>,
     ) -> Self {
         Self {
             uncertain_call_id: format!("ucall_{}", &Uuid::new_v4().simple().to_string()[..12]),
-            thread_id: thread_id.into(),
-            run_gen,
-            call_id: call_id.into(),
-            tool_name: tool_name.into(),
-            target_fingerprint: target_fingerprint.into(),
-            interrupted_reason: interrupted_reason.into(),
-            recorded_at: Utc::now(),
-            resolution: None,
-            reconciled_at: None,
+            thread_id: thread_id.into(), run_gen, call_id: call_id.into(), tool_name: tool_name.into(),
+            target_fingerprint: target_fingerprint.into(), interrupted_reason: interrupted_reason.into(),
+            recorded_at: Utc::now(), resolution: None, reconciled_at: None,
         }
     }
 
-    pub const fn is_unresolved(&self) -> bool {
-        self.resolution.is_none()
-    }
-
+    pub const fn is_unresolved(&self) -> bool { self.resolution.is_none() }
     pub fn resolve(&mut self, resolution: UncertainCallResolution) {
         self.resolution = Some(resolution);
         self.reconciled_at = Some(Utc::now());
@@ -320,54 +241,31 @@ pub struct ResumePolicyGuard;
 
 impl ResumePolicyGuard {
     pub fn validate_resume(
-        original: &ResumePolicyLimits,
-        requested: &ResumePolicyLimits,
+        original: &ResumePolicyLimits, requested: &ResumePolicyLimits,
         unresolved_uncertain_calls: &[UncertainCallRecord],
     ) -> Result<(), SkycloakError> {
-        if let Some(uc) = unresolved_uncertain_calls
-            .iter()
-            .find(|c| c.is_unresolved())
-        {
+        if let Some(uc) = unresolved_uncertain_calls.iter().find(|c| c.is_unresolved()) {
             return Err(SkycloakError::ActionUncertain(
                 uc.uncertain_call_id.clone(),
-                format!(
-                    "Reconcile interrupted '{}' call before resuming.",
-                    uc.tool_name
-                ),
+                format!("Reconcile interrupted '{}' call before resuming.", uc.tool_name),
             ));
         }
-        if original.route_id != requested.route_id || original.model_id != requested.model_id {
-            return Err(SkycloakError::ResumeRejected(
-                "Route or pinned model drifted since the task paused; start a fresh turn.".into(),
-            ));
-        }
-        if original.target_fingerprint != requested.target_fingerprint {
-            return Err(SkycloakError::ResumeRejected(
-                "Target workspace or window identity changed; revalidate before continuing.".into(),
-            ));
-        }
-        if requested.max_tool_calls > original.max_tool_calls {
-            return Err(SkycloakError::ResumeRejected(
-                "Resume cannot widen max_tool_calls beyond the original task limit.".into(),
-            ));
-        }
-        if requested.max_steps > original.max_steps {
-            return Err(SkycloakError::ResumeRejected(
-                "Resume cannot widen max_steps beyond the original task limit.".into(),
-            ));
-        }
-        match (original.budget_micro_usd, requested.budget_micro_usd) {
-            (Some(orig_cap), Some(req_cap)) if req_cap > orig_cap => {
-                return Err(SkycloakError::ResumeRejected(
-                    "Resume cannot raise the spending limit above the original task cap.".into(),
-                ));
-            }
-            (Some(_), None) => {
-                return Err(SkycloakError::ResumeRejected(
-                    "Resume cannot remove an existing spending cap.".into(),
-                ));
-            }
-            _ => {}
+        let budget_widened = matches!((original.budget_micro_usd, requested.budget_micro_usd), (Some(o), Some(r)) if r > o);
+        let budget_removed = matches!((original.budget_micro_usd, requested.budget_micro_usd), (Some(_), None));
+        let checks = [
+            (original.route_id != requested.route_id || original.model_id != requested.model_id,
+             "Route or pinned model drifted since the task paused; start a fresh turn."),
+            (original.target_fingerprint != requested.target_fingerprint,
+             "Target workspace or window identity changed; revalidate before continuing."),
+            (requested.max_tool_calls > original.max_tool_calls,
+             "Resume cannot widen max_tool_calls beyond the original task limit."),
+            (requested.max_steps > original.max_steps,
+             "Resume cannot widen max_steps beyond the original task limit."),
+            (budget_widened, "Resume cannot raise the spending limit above the original task cap."),
+            (budget_removed, "Resume cannot remove an existing spending cap."),
+        ];
+        for (failed, msg) in checks {
+            if failed { return Err(SkycloakError::ResumeRejected(msg.into())); }
         }
         Ok(())
     }
@@ -377,18 +275,13 @@ impl ResumePolicyGuard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ObservationSourceKind {
-    /// Fresh tool/controller result observed during the active run (citable as completion proof).
     LiveToolObservation,
-    /// Recalled from compacted archive via `recall_context` (never citable as fresh proof).
     ArchivedRecall,
-    /// Read from prior step history via `step_details` (never citable as fresh proof).
     StepHistory,
 }
 
 impl ObservationSourceKind {
-    pub const fn is_citable_evidence(self) -> bool {
-        matches!(self, Self::LiveToolObservation)
-    }
+    pub const fn is_citable_evidence(self) -> bool { matches!(self, Self::LiveToolObservation) }
 }
 
 /// Compact role-scoped step observation recorded in `EvidenceLedger`.
@@ -428,120 +321,63 @@ pub struct EvidenceLedger {
 }
 
 impl EvidenceLedger {
-    pub fn begin_in_flight_call(&mut self, call_id: impl Into<String>) {
-        self.in_flight_call_ids.insert(call_id.into());
-    }
-
-    pub fn finish_in_flight_call(&mut self, call_id: &str) {
-        self.in_flight_call_ids.remove(call_id);
-    }
-
-    pub fn has_in_flight_calls(&self) -> bool {
-        !self.in_flight_call_ids.is_empty()
-    }
+    pub fn begin_in_flight_call(&mut self, call_id: impl Into<String>) { self.in_flight_call_ids.insert(call_id.into()); }
+    pub fn finish_in_flight_call(&mut self, call_id: &str) { self.in_flight_call_ids.remove(call_id); }
+    pub fn has_in_flight_calls(&self) -> bool { !self.in_flight_call_ids.is_empty() }
+    pub fn steps(&self) -> &[EvidenceStep] { &self.steps }
+    pub fn archived_steps(&self) -> &[EvidenceStep] { &self.archived_steps }
 
     pub fn record_observation(
-        &mut self,
-        provenance: (ObservationSourceKind, ToolMutationClass),
-        tool_name: impl Into<String>,
-        summary: impl Into<String>,
-        target_sha256: Option<String>,
-        elapsed_ms: u64,
-        ok: bool,
+        &mut self, provenance: (ObservationSourceKind, ToolMutationClass), tool_name: impl Into<String>,
+        summary: impl Into<String>, target_sha256: Option<String>, elapsed_ms: u64, ok: bool,
     ) -> String {
         let (source_kind, mutation_class) = provenance;
         let step_index = (self.archived_steps.len() + self.steps.len() + 1) as u32;
         let obs_id = format!("obs-{step_index:03}");
         self.steps.push(EvidenceStep {
-            observation_id: obs_id.clone(),
-            step_index,
-            source_kind,
-            mutation_class,
-            tool_name: tool_name.into(),
-            summary: summary.into(),
-            target_sha256,
-            elapsed_ms,
-            ok,
+            observation_id: obs_id.clone(), step_index, source_kind, mutation_class,
+            tool_name: tool_name.into(), summary: summary.into(), target_sha256, elapsed_ms, ok,
         });
         obs_id
     }
 
-    pub fn steps(&self) -> &[EvidenceStep] {
-        &self.steps
-    }
-
-    pub fn archived_steps(&self) -> &[EvidenceStep] {
-        &self.archived_steps
-    }
-
     pub fn eligible_observation_ids(&self) -> Vec<String> {
-        self.steps
-            .iter()
-            .filter(|s| s.ok && s.source_kind.is_citable_evidence())
-            .map(|s| s.observation_id.clone())
-            .collect()
+        self.steps.iter().filter(|s| s.ok && s.source_kind.is_citable_evidence())
+            .map(|s| s.observation_id.clone()).collect()
     }
 
     /// Reads an archived step as non-citable `ArchivedRecall` history (never fresh proof).
     pub fn recall_archived_step(&mut self, observation_id: &str) -> Option<EvidenceStep> {
-        let found = self
-            .archived_steps
-            .iter()
-            .find(|s| s.observation_id == observation_id)?
-            .clone();
+        let found = self.archived_steps.iter().find(|s| s.observation_id == observation_id)?.clone();
         self.record_observation(
-            (
-                ObservationSourceKind::ArchivedRecall,
-                ToolMutationClass::ReadOnly,
-            ),
-            "recall_context",
-            format!("Recalled {}: {}", found.observation_id, found.summary),
-            found.target_sha256.clone(),
-            0,
-            true,
+            (ObservationSourceKind::ArchivedRecall, ToolMutationClass::ReadOnly),
+            "recall_context", format!("Recalled {}: {}", found.observation_id, found.summary),
+            found.target_sha256.clone(), 0, true,
         );
         Some(found)
     }
 
-    /// Archives active steps BEFORE compacting into a 5-section handoff. Refuses to compact while
-    /// any tool call/result pair is still in flight.
+    /// Archives active steps BEFORE compacting into a 5-section handoff. Refuses while calls are in flight.
     pub fn archive_and_compact(
-        &mut self,
-        objective: impl Into<String>,
-        uncertain_calls: &[UncertainCallRecord],
-        remaining_work: Vec<String>,
+        &mut self, objective: impl Into<String>, uncertain_calls: &[UncertainCallRecord], remaining_work: Vec<String>,
     ) -> Result<ArchiveHandoffSummary, SkycloakError> {
         if self.has_in_flight_calls() {
             return Err(SkycloakError::ResumeRejected(
                 "Cannot compact context while a tool call/result pair is still in flight.".into(),
             ));
         }
-        let mut verified_facts = Vec::new();
-        let mut targets = BTreeSet::new();
-        for step in &self.steps {
-            if step.ok && step.source_kind.is_citable_evidence() {
-                verified_facts.push(format!(
-                    "[{}] {}: {}",
-                    step.observation_id, step.tool_name, step.summary
-                ));
-                if let Some(h) = &step.target_sha256 {
-                    targets.insert(h.clone());
-                }
-            }
+        let (mut verified_facts, mut targets) = (Vec::new(), BTreeSet::new());
+        for s in self.steps.iter().filter(|s| s.ok && s.source_kind.is_citable_evidence()) {
+            verified_facts.push(format!("[{}] {}: {}", s.observation_id, s.tool_name, s.summary));
+            if let Some(h) = &s.target_sha256 { targets.insert(h.clone()); }
         }
         self.archived_steps.append(&mut self.steps);
-        let uncertain_notes = uncertain_calls
-            .iter()
-            .filter(|u| u.is_unresolved())
-            .map(|u| format!("{} ({})", u.tool_name, u.uncertain_call_id))
-            .collect();
+        let uncertain_notes = uncertain_calls.iter().filter(|u| u.is_unresolved())
+            .map(|u| format!("{} ({})", u.tool_name, u.uncertain_call_id)).collect();
         Ok(ArchiveHandoffSummary {
-            archived_step_count: self.archived_steps.len(),
-            objective: objective.into(),
-            verified_facts,
-            active_targets: targets.into_iter().collect(),
-            uncertain_calls: uncertain_notes,
-            remaining_work,
+            archived_step_count: self.archived_steps.len(), objective: objective.into(),
+            verified_facts, active_targets: targets.into_iter().collect(),
+            uncertain_calls: uncertain_notes, remaining_work,
         })
     }
 }
@@ -606,42 +442,23 @@ pub struct CompletionAssessment {
 /// Evaluates whether a turn's claimed completion is backed by fresh `LiveToolObservation`
 /// evidence (rejecting archived recall/history citations and unresolved mutating calls).
 pub fn assess_completion(
-    ledger: &EvidenceLedger,
-    requirements: &[SkillVerificationCheck],
-    uncertain_calls: &[UncertainCallRecord],
+    ledger: &EvidenceLedger, requirements: &[SkillVerificationCheck], uncertain_calls: &[UncertainCallRecord],
 ) -> CompletionAssessment {
-    let by_id: BTreeMap<&str, &EvidenceStep> = ledger
-        .steps()
-        .iter()
-        .chain(ledger.archived_steps().iter())
-        .map(|s| (s.observation_id.as_str(), s))
-        .collect();
-    let eligible_observation_count = ledger
-        .steps()
-        .iter()
-        .filter(|s| s.ok && s.source_kind.is_citable_evidence())
-        .count();
+    let by_id: BTreeMap<&str, &EvidenceStep> = ledger.steps().iter().chain(ledger.archived_steps().iter())
+        .map(|s| (s.observation_id.as_str(), s)).collect();
+    let eligible_observation_count = ledger.steps().iter().filter(|s| s.ok && s.source_kind.is_citable_evidence()).count();
     let unresolved_uncertain_calls = uncertain_calls.iter().filter(|u| u.is_unresolved()).count();
-
-    let mut checks = Vec::with_capacity(requirements.len());
-    let mut rejected_history_citations = 0usize;
+    let (mut checks, mut rejected_history_citations) = (Vec::with_capacity(requirements.len()), 0usize);
     let mut all_satisfied = !requirements.is_empty();
 
     for req in requirements {
-        let mut valid_cites = Vec::new();
-        let mut bad_cites = Vec::new();
+        let (mut valid_cites, mut bad_cites) = (Vec::new(), Vec::new());
         for cid in &req.cited_observation_ids {
             match by_id.get(cid.as_str()) {
                 Some(step) if step.ok && step.source_kind.is_citable_evidence() => {
-                    let prefix_ok = req
-                        .required_tool_prefix
-                        .as_deref()
-                        .is_none_or(|pfx| step.tool_name.starts_with(pfx));
-                    if prefix_ok {
+                    if req.required_tool_prefix.as_deref().is_none_or(|pfx| step.tool_name.starts_with(pfx)) {
                         valid_cites.push(cid.clone());
-                    } else {
-                        bad_cites.push(format!("{cid} (wrong tool)"));
-                    }
+                    } else { bad_cites.push(format!("{cid} (wrong tool)")); }
                 }
                 Some(step) if !step.source_kind.is_citable_evidence() => {
                     rejected_history_citations += 1;
@@ -653,22 +470,15 @@ pub fn assess_completion(
         }
         let verdict = if !valid_cites.is_empty() && bad_cites.is_empty() {
             RequirementVerdict::Satisfied
-        } else if !bad_cites.is_empty() {
-            all_satisfied = false;
-            RequirementVerdict::Unmet
         } else {
             all_satisfied = false;
-            RequirementVerdict::Unknown
+            if !bad_cites.is_empty() { RequirementVerdict::Unmet } else { RequirementVerdict::Unknown }
         };
         checks.push(RequirementCheck {
-            requirement_id: req.check_id.clone(),
-            description: req.description.clone(),
-            verdict,
-            cited_observation_ids: valid_cites,
-            rejected_citations: bad_cites,
+            requirement_id: req.check_id.clone(), description: req.description.clone(),
+            verdict, cited_observation_ids: valid_cites, rejected_citations: bad_cites,
         });
     }
-
     let verdict = if unresolved_uncertain_calls > 0 {
         CompletionVerdict::BlockedByUncertainCall
     } else if (all_satisfied || requirements.is_empty()) && eligible_observation_count > 0 {
@@ -676,31 +486,18 @@ pub fn assess_completion(
     } else {
         CompletionVerdict::IncompleteNeedsEvidence
     };
-
     let summary = match verdict {
-        CompletionVerdict::VerifiedComplete => {
-            format!("Verified with {eligible_observation_count} fresh tool observation(s).")
-        }
+        CompletionVerdict::VerifiedComplete => format!("Verified with {eligible_observation_count} fresh tool observation(s)."),
         CompletionVerdict::BlockedByUncertainCall => format!(
             "{unresolved_uncertain_calls} interrupted mutating call(s) need reconciliation before completion."
         ),
-        CompletionVerdict::IncompleteNeedsEvidence => {
-            if rejected_history_citations > 0 {
-                format!(
-                    "Rejected {rejected_history_citations} archived/history citation(s); fresh observation required."
-                )
-            } else {
-                "Model ended turn without fresh tool observation evidence.".into()
-            }
-        }
+        CompletionVerdict::IncompleteNeedsEvidence if rejected_history_citations > 0 => format!(
+            "Rejected {rejected_history_citations} archived/history citation(s); fresh observation required."
+        ),
+        CompletionVerdict::IncompleteNeedsEvidence => "Model ended turn without fresh tool observation evidence.".into(),
     };
-
     CompletionAssessment {
-        verdict,
-        eligible_observation_count,
-        rejected_history_citations,
-        unresolved_uncertain_calls,
-        requirements: checks,
-        summary,
+        verdict, eligible_observation_count, rejected_history_citations,
+        unresolved_uncertain_calls, requirements: checks, summary,
     }
 }
